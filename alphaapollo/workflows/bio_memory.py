@@ -8,7 +8,6 @@ turns, tool logs, hidden labels, and telemetry are deliberately excluded.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
@@ -27,12 +26,14 @@ from alphaapollo.evolving.memory import (
     MemoryScope,
     SharedMemory,
     TieredMemory,
-    canonical_entry_id,
+    WorkingMemory,
 )
 from alphaapollo.evolving.memory.scratchpad import SCRATCHPAD_FILE_CAP, bounded_scratchpad
 from alphaapollo.evolving.memory_profile import NAMED_PROFILES, MemoryProfile
-from alphaapollo.workflows._memory_journal import JournalDecodeError, read_journal_records
+from alphaapollo.workflows.config import MemoryConfig
+from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
+from alphaapollo.workflows.records import WorkflowInput
 
 _FROZEN = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
@@ -96,7 +97,17 @@ class BioReasoningRecord(BaseModel):
 
 
 class BioMemorySession:
-    """Recall scoped evidence and persist only coordinator-verified outcomes."""
+    """Bio calling conventions over the one Workflow memory engine.
+
+    A thin facade: projection lives in :class:`BioMemoryAdapter`, and storage,
+    two-phase journaling, run-scoped recovery, and retrieval live in
+    :class:`WorkflowMemorySession` — the same single implementation Math and
+    Robotics use, instead of a parallel copy of the same machinery.
+    """
+
+    _BRANCH_INDEX = 0
+    _OBSERVE_STEP = "evolve"
+    _RECALL_STEP = "proposal"
 
     def __init__(
         self,
@@ -114,32 +125,49 @@ class BioMemorySession:
         if config.mode is MemoryMode.OFF:
             if memory is not None:
                 raise ValueError("mode='off' cannot accept a memory backend")
-            self._memory: SharedMemory | None = None
-            self._scratchpad = ""
+            self._session: WorkflowMemorySession | None = None
             return
-        if config.mode is MemoryMode.PERSISTENT:
-            if memory is not None:
-                raise ValueError("mode='persistent' must resolve its backend through the registry")
-            if config.persistent_backend is None or config.persistent_config is None:
-                raise RuntimeError("validated persistent memory configuration is incomplete")
-            persistent = backends.build(config.persistent_backend, config.persistent_config)
-            self._memory = TieredMemory(
-                persistent=persistent,
-                default_tiers=self.config.resolved_profile.tier_names,
-            )
-        else:
-            self._memory = (
-                memory
-                if memory is not None
-                else TieredMemory(default_tiers=self.config.resolved_profile.tier_names)
-            )
-        self._scratchpad = ""
-        self._recover_uncommitted_writes()
+        if config.mode is MemoryMode.PERSISTENT and memory is not None:
+            raise ValueError("mode='persistent' must resolve its backend through the registry")
+        tiered: TieredMemory | None = None
+        if memory is not None:
+            if isinstance(memory, TieredMemory):
+                tiered = memory
+            elif isinstance(memory, WorkingMemory):
+                tiered = TieredMemory(
+                    working=memory,
+                    default_tiers=config.resolved_profile.tier_names,
+                )
+            else:
+                raise TypeError("injected bio memory must be a WorkingMemory or TieredMemory")
+        self._input = WorkflowInput(input_id=config.task_id, problem=_BIO_OBJECTIVE)
+        self._session = WorkflowMemorySession(
+            MemoryConfig(
+                # Names a builtin for config-driven launches only; the injected
+                # BioMemoryAdapter below takes precedence and this value is
+                # never consulted.
+                adapter="verification",
+                mode="persistent" if config.mode is MemoryMode.PERSISTENT else "working",
+                top_k=config.top_k,
+                profile=config.profile,
+                persistent_backend=config.persistent_backend,
+                persistent_config=config.persistent_config,
+            ),
+            workflow_name="bio",
+            run_id=config.run_id,
+            journal_path=config.journal_path,
+            memory=tiered,
+            backends=backends,
+            adapter=BioMemoryAdapter(
+                namespace_id=config.namespace_id,
+                discovery_budget_count=config.discovery_budget_count,
+            ),
+        )
 
     def recall(self, context: ProposalContext) -> tuple[Mapping[str, Any], ...]:
         """Return structured evidence for ephemeral prompt transformation."""
 
-        if self._memory is None:
+        if self._session is None:
             return ()
         head = context.accepted_head
         prefix = head.ranking[: self.config.discovery_budget_count]
@@ -147,7 +175,12 @@ class BioMemorySession:
             f"improve {self.config.task_id} after round {head.revision}; "
             f"accepted discovery prefix {' '.join(prefix)}"
         )
-        entries = self._memory.query(query, reader=self.scope, top_k=self.config.top_k)
+        entries, _ = self._session.recall(
+            self._input,
+            branch_index=self._BRANCH_INDEX,
+            step_id=self._RECALL_STEP,
+            prompt=query,
+        )
         recalled: list[Mapping[str, Any]] = []
         for entry in entries:
             try:
@@ -156,30 +189,19 @@ class BioMemorySession:
                 continue
             if isinstance(value, Mapping):
                 recalled.append(dict(value))
-        self._append_journal(
-            {
-                "version": 1,
-                "kind": "memory_retrieve",
-                "tiers": list(self.config.resolved_profile.tier_names),
-                "entry_ids": [canonical_entry_id(entry) for entry in entries],
-                "records": recalled,
-            }
-        )
         if self.config.resolved_profile.scratchpad:
-            scratchpad, truncated = bounded_scratchpad(self._scratchpad)
-            record = {
-                "schema_version": 1,
-                "domain": "branch_scratchpad",
-                "content": scratchpad,
-                "truncated": truncated,
-                "trust": "model-authored own notes; not verified evidence",
-            }
-            recalled.append(record)
-            self._append_journal(
+            raw = self._session.scratchpad_content(
+                input_id=self.config.task_id,
+                branch_index=self._BRANCH_INDEX,
+            )
+            scratchpad, truncated = bounded_scratchpad(raw)
+            recalled.append(
                 {
-                    "version": 1,
-                    "kind": "scratchpad_retrieve",
-                    "record": record,
+                    "schema_version": 1,
+                    "domain": "branch_scratchpad",
+                    "content": scratchpad,
+                    "truncated": truncated,
+                    "trust": "model-authored own notes; not verified evidence",
                 }
             )
         return tuple(recalled)
@@ -187,168 +209,32 @@ class BioMemorySession:
     def sync_scratchpad(self, content: str, *, source_event_id: str) -> None:
         """Commit a complete model-authored scratchpad after one proposal succeeds."""
 
+        if self._session is None:
+            return
         if not self.config.resolved_profile.scratchpad:
             return
         if len(content) > SCRATCHPAD_FILE_CAP:
             raise ValueError(f"scratchpad exceeds {SCRATCHPAD_FILE_CAP} characters")
         if not source_event_id.strip():
             raise ValueError("source_event_id must be non-empty")
-        if content == self._scratchpad:
-            return
-        self._scratchpad = content
-        self._append_journal(
-            {
-                "version": 1,
-                "kind": "scratchpad_update",
-                "source_event_id": source_event_id,
-                "content": content,
-            }
+        self._session.sync_scratchpad(
+            input_id=self.config.task_id,
+            branch_index=self._BRANCH_INDEX,
+            step_id=source_event_id,
+            content=content,
         )
 
     def observe(self, result: EvolutionResult) -> None:
         """Write a result only after the sandbox evaluation is durably recorded."""
 
-        if self._memory is None:
+        if self._session is None:
             return
-        candidate = result.candidate
-        evaluation = result.evaluation
-        if candidate is None or evaluation is None:
-            return
-        budget = self.config.discovery_budget_count
-        history = result.state.aggregate_history
-        prior = next((item for item in reversed(history[:-1]) if item.accepted), None)
-        prior_prefix = () if prior is None else prior.ranking[:budget]
-        tested_prefix = candidate.ranking[:budget]
-        delta_budget = (
-            0.0 if prior is None else evaluation.recall_at_budget - prior.recall_at_budget
+        self._session.observe_output(
+            self._input,
+            branch_index=self._BRANCH_INDEX,
+            step_id=self._OBSERVE_STEP,
+            output=result,
         )
-        delta_fdr = 0.0 if prior is None else evaluation.recall_at_fdr - prior.recall_at_fdr
-        record = BioReasoningRecord(
-            objective=(
-                "Improve Recall@Budget while preserving Recall@FDR using only "
-                "gold-free virtual-cell evidence."
-            ),
-            round=candidate.revision,
-            model_hypothesis=candidate.rationale[:2_000],
-            tested_budget_prefix=tested_prefix,
-            moved_into_budget=tuple(item for item in tested_prefix if item not in prior_prefix),
-            moved_out_of_budget=tuple(item for item in prior_prefix if item not in tested_prefix),
-            verified_observation={
-                "recall_at_budget": evaluation.recall_at_budget,
-                "recall_at_fdr": evaluation.recall_at_fdr,
-                "cost": evaluation.cost,
-                "delta_recall_at_budget": delta_budget,
-                "delta_recall_at_fdr": delta_fdr,
-            },
-            decision="accepted" if result.accepted else "rejected",
-            decision_reason=result.reason,
-            implication=_implication(result.accepted, delta_budget, delta_fdr),
-            artifact_refs=tuple(
-                dict.fromkeys(
-                    (
-                        evaluation.ranking_ref,
-                        *evaluation.state_evidence_refs,
-                        *result.event_artifact_refs,
-                    )
-                )
-            ),
-        )
-        entry = MemoryEntry(
-            kind=MemoryKind.RESULT,
-            content=record.model_dump_json(),
-            scope=self.scope,
-            provenance=MemoryProvenance(
-                actor_id="bio-evolution-coordinator",
-                source_event_id=(
-                    result.event_artifact_refs[0]
-                    if result.event_artifact_refs
-                    else evaluation.ranking_ref
-                ),
-                artifact_ids=record.artifact_refs,
-            ),
-            # Evaluation aggregates are benchmark-run evidence, not general facts.
-            lifetime=MemoryLifetime.RUN,
-        )
-        self._durable_write(entry)
-
-    def _durable_write(self, entry: MemoryEntry) -> None:
-        if self._memory is None:  # defensive; observe exits before constructing an entry
-            raise RuntimeError("memory is disabled")
-        entry_id = canonical_entry_id(entry)
-        self._append_journal(
-            {
-                "version": 1,
-                "kind": "write_intent",
-                "entry_id": entry_id,
-                "entry": entry.model_dump(mode="json"),
-            }
-        )
-        stored_id = self._memory.write(entry)
-        if stored_id != entry_id:
-            raise RuntimeError("memory backend returned a non-canonical entry id")
-        self._append_journal({"version": 1, "kind": "write_committed", "entry_id": entry_id})
-
-    def _recover_uncommitted_writes(self) -> None:
-        if self._memory is None:
-            return
-        path = self.config.journal_path
-        if not path.exists() or not path.stat().st_size:
-            return
-        intents: dict[str, MemoryEntry] = {}
-        committed: set[str] = set()
-        try:
-            records = read_journal_records(path)
-        except JournalDecodeError as exc:
-            raise ValueError(f"invalid Bio memory journal at line {exc.line_number}") from exc
-        for record in records:
-            try:
-                item = record.value
-                if not isinstance(item, Mapping):
-                    raise ValueError
-                if item.get("run_id") != self.config.run_id:
-                    continue
-                if item["version"] != 1:
-                    raise ValueError
-                if item["kind"] == "write_intent":
-                    entry = MemoryEntry.model_validate_json(json.dumps(item["entry"]))
-                    if canonical_entry_id(entry) != item["entry_id"]:
-                        raise ValueError
-                    intents[item["entry_id"]] = entry
-                elif item["kind"] == "write_committed":
-                    committed.add(item["entry_id"])
-                elif item["kind"] == "scratchpad_update":
-                    content = str(item["content"])
-                    if len(content) > SCRATCHPAD_FILE_CAP:
-                        raise ValueError
-                    self._scratchpad = content
-                elif item["kind"] in {"memory_retrieve", "scratchpad_retrieve"}:
-                    continue
-                else:
-                    raise ValueError
-            except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-                raise ValueError(
-                    f"invalid Bio memory journal at line {record.line_number}"
-                ) from exc
-        for entry_id, entry in intents.items():
-            if entry_id in committed:
-                # Warm process-local memory from the durable journal as well.
-                warm = getattr(self._memory, "warm", None)
-                if callable(warm):
-                    warm(entry)
-                continue
-            stored_id = self._memory.write(entry)
-            if stored_id != entry_id:
-                raise RuntimeError("memory recovery returned a non-canonical entry id")
-            self._append_journal({"version": 1, "kind": "write_committed", "entry_id": entry_id})
-
-    def _append_journal(self, record: Mapping[str, Any]) -> None:
-        path = self.config.journal_path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        event = {"version": 1, "run_id": self.config.run_id, **dict(record)}
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
 
 
 _BIO_OBJECTIVE = (

@@ -381,7 +381,9 @@ def test_bio_recovery_rejects_corruption_before_the_final_record(tmp_path) -> No
         mode=MemoryMode.WORKING,
     )
 
-    with pytest.raises(ValueError, match="line 2"):
+    # The shared engine reports mid-journal corruption as RuntimeError; only
+    # the error type changed with the facade migration, not the behavior.
+    with pytest.raises(RuntimeError, match="line 2"):
         BioMemorySession(config)
 
 
