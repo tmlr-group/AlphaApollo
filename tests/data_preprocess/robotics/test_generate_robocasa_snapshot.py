@@ -18,6 +18,11 @@ import pytest
 from alphaapollo.data_preprocess.robotics import generate_robocasa_snapshot as gen
 from alphaapollo.data_preprocess.robotics.prepare_robocasa import SNAPSHOT_PATH
 
+#: What the stubbed generator run is supposed to have imported. robocasa is
+#: stubbed by the ``runtime`` fixture; robosuite is deliberately absent, which
+#: is what makes its pin resolve to ``UNRESOLVED_PIN``.
+_STUB_UPSTREAM_VERSIONS = {"robocasa": "1.0.1"}
+
 
 def _committed_rows() -> list[dict]:
     return [
@@ -203,6 +208,14 @@ class _Runtime:
 @pytest.fixture
 def runtime(monkeypatch: pytest.MonkeyPatch) -> _Runtime:
     stub = _Runtime(["AlphaTask", "BetaTask", "GammaTask", "Kitchen"], failing=["Kitchen"])
+    # Pin resolution reads real installed distributions, so without this the
+    # sidecar assertions below would depend on what happens to be installed on
+    # the machine. robosuite in particular is a LIBERO dependency, so a checkout
+    # set up to run the LIBERO backend resolved it to a real version and failed a
+    # test that is not about robosuite at all. The stub declares exactly which
+    # upstream packages this run is supposed to have seen.
+    monkeypatch.setattr(gen, "_package_version", _STUB_UPSTREAM_VERSIONS.get)
+    monkeypatch.setattr(gen, "_package_commit", lambda module_name: None)
     package = ModuleType("robocasa")
     package.__path__ = []  # type: ignore[attr-defined]
     package.__version__ = "1.0.1"  # type: ignore[attr-defined]
@@ -336,8 +349,8 @@ def test_main_writes_the_snapshot_and_its_sidecar(runtime: _Runtime, tmp_path: P
     # GammaTask has no registry entry, so it keeps the env constructor default.
     assert meta["horizon_env_default"] == ["GammaTask"]
     assert meta["protocol"]["generator_seed"] == gen.GENERATOR_SEED
-    # Resolved from what this run imported: the stub declares a version, and
-    # robosuite is not installed here at all.
+    # Resolved from what this run is declared to have imported: the stub names
+    # robocasa and omits robosuite. Not from what is installed on the machine.
     assert meta["upstream_pins"] == {"robocasa": "1.0.1", "robosuite": gen.UNRESOLVED_PIN}
 
 
@@ -358,6 +371,31 @@ def test_main_records_the_seed_it_was_given(runtime: _Runtime, tmp_path: Path) -
 
 def test_resolved_pin_reports_unresolved_rather_than_a_stale_guess() -> None:
     assert gen._resolved_pin("no_such_upstream_package") == gen.UNRESOLVED_PIN
+
+
+@pytest.mark.parametrize(
+    ("version", "commit", "expected"),
+    [
+        ("1.2.3", "abc1234", "1.2.3+abc1234"),
+        # Either half alone still identifies the checkout better than nothing.
+        ("1.2.3", None, "1.2.3"),
+        (None, "abc1234", "abc1234"),
+        # Only when both are missing is the pin genuinely unknown.
+        (None, None, gen.UNRESOLVED_PIN),
+    ],
+)
+def test_resolved_pin_joins_the_halves_it_actually_has(
+    monkeypatch: pytest.MonkeyPatch,
+    version: str | None,
+    commit: str | None,
+    expected: str,
+) -> None:
+    """A sidecar reader must be able to tell "not recorded" from "recorded as this"."""
+
+    monkeypatch.setattr(gen, "_package_version", lambda _name: version)
+    monkeypatch.setattr(gen, "_package_commit", lambda _name: commit)
+
+    assert gen._resolved_pin("any_package") == expected
 
 
 @pytest.mark.parametrize(
