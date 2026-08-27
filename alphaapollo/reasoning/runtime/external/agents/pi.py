@@ -50,7 +50,12 @@ from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.bridge.content import mcp_content_blocks
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import normalize_mcp_servers
-from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
+from alphaapollo.reasoning.runtime.external.cli import (
+    CancellableSession,
+    CliSettings,
+    finalize_outcome,
+    run_cli,
+)
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
@@ -86,7 +91,7 @@ _INITIAL_CONTENT_VERSION = 1
 _MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024
 
 
-class PiSession:
+class PiSession(CancellableSession):
     """One headless ``pi -p --mode json`` invocation per task."""
 
     def __init__(
@@ -196,7 +201,11 @@ class PiSession:
             settings = replace(settings, env=run_env)
         try:
             run = run_cli(
-                self.argv(task), prompt=task.prompt, workspace=workspace, settings=settings
+                self.argv(task),
+                prompt=task.prompt,
+                workspace=workspace,
+                settings=settings,
+                cancel=self._cancel,
             )
         except BaseException:
             if initial_content_path is not None:

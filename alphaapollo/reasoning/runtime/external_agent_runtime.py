@@ -619,6 +619,7 @@ class ExternalAgentRuntime(AgentRuntime):
         temperature: float = 1.0,
         max_tokens: int = 4096,
         top_p: float = 1.0,
+        post_termination_grace_s: float = 30.0,
     ) -> None:
         if not callable(session_factory):
             raise TypeError("session_factory must be callable")
@@ -631,6 +632,12 @@ class ExternalAgentRuntime(AgentRuntime):
             raise ValueError("concurrency must be at least one")
         if not isinstance(keep_workspaces, bool):
             raise TypeError("keep_workspaces must be a bool")
+        if (
+            isinstance(post_termination_grace_s, bool)
+            or not isinstance(post_termination_grace_s, (int, float))
+            or post_termination_grace_s < 0
+        ):
+            raise ValueError("post_termination_grace_s must be a non-negative number")
         self._session_factory = session_factory
         self._agent = agent
         self._model = model
@@ -638,6 +645,13 @@ class ExternalAgentRuntime(AgentRuntime):
         self._keep_workspaces = keep_workspaces
         self._concurrency = concurrency
         self._environment_factory = environment_factory
+        # An external agent owns its model loop, so no turn cap here can bound
+        # it. The Environment's budget is the real cap, and this is how it is
+        # made to bind: once the Environment is terminal the agent has a short
+        # grace period to say something final, then its process tree goes down.
+        # Without it the agent keeps taking billable turns against a decided
+        # episode until its wall-clock timeout.
+        self._post_termination_grace_s = float(post_termination_grace_s)
         # Declared, not enforced: an external agent decides its own decoding, so
         # this records what AlphaApollo asked for, never what it guarantees.
         self._sampling = SamplingOptions(
@@ -697,6 +711,21 @@ class ExternalAgentRuntime(AgentRuntime):
                 environment_init = None
                 rejected_post_termination_calls = 0
                 execution_error: BaseException | None = None
+                stop_signal = threading.Event()
+                stop_timer: threading.Timer | None = None
+
+                def _arm_stop(reason: str) -> None:
+                    """Stop the agent once the Environment can no longer be advanced."""
+
+                    nonlocal stop_timer
+                    del reason
+                    if self._post_termination_grace_s <= 0:
+                        stop_signal.set()
+                        return
+                    stop_timer = threading.Timer(self._post_termination_grace_s, stop_signal.set)
+                    stop_timer.daemon = True
+                    stop_timer.start()
+
                 try:
                     if self._environment_factory is not None:
                         environment = self._environment_factory(task)
@@ -729,7 +758,14 @@ class ExternalAgentRuntime(AgentRuntime):
                         environment_socket = socket_bridge.RuntimeEnvironmentSocket(
                             environment,
                             workspaces[index] / socket_bridge.ENVIRONMENT_SOCKET_NAME,
+                            on_terminal=_arm_stop,
                         )
+                        # Optional, like prepare_initial_observation: a session
+                        # that cannot be stopped early still runs, it just keeps
+                        # its wall-clock timeout as the only bound.
+                        set_cancellation = getattr(session, "set_cancellation", None)
+                        if callable(set_cancellation):
+                            set_cancellation(stop_signal)
                     outcome = session.run(session_task, workspace=workspaces[index])
                     if not isinstance(outcome, ExternalRunOutcome):
                         raise TypeError(
@@ -777,6 +813,8 @@ class ExternalAgentRuntime(AgentRuntime):
                     raise
                 finally:
                     cleanup_errors: list[BaseException] = []
+                    if stop_timer is not None:
+                        stop_timer.cancel()
                     if environment_socket is not None:
                         try:
                             environment_socket.close()

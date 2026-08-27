@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -313,3 +314,40 @@ def test_live_codex_solves_a_tool_using_task(tmp_path: Path) -> None:
     assert "204" in result.final_text
     assert any(turn.generation_response.tool_calls for turn in result.turns)
     assert all(turn.generation_response.is_trainable is False for turn in result.turns)
+
+
+class TestCancellation:
+    def test_the_runtime_stop_signal_reaches_the_cli(self) -> None:
+        recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
+        session = CodexSession(runner=recorder)
+        event = threading.Event()
+        session.set_cancellation(event)
+
+        session.run(_task(), workspace=Path("/tmp"))
+
+        assert recorder.kwargs["cancel"] is event
+
+    def test_an_unstopped_session_passes_no_signal(self) -> None:
+        recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
+
+        CodexSession(runner=recorder).run(_task(), workspace=Path("/tmp"))
+
+        assert "cancel" not in recorder.kwargs
+
+    def test_a_cancelled_run_is_reported_as_cancelled(self) -> None:
+        def cancelled(argv: list[str], **kwargs: Any) -> CliRun:
+            del argv, kwargs
+            return CliRun(
+                '{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}\n',
+                "",
+                -1,
+                timed_out=False,
+                cancelled=True,
+            )
+
+        outcome = CodexSession(runner=cancelled).run(_task(), workspace=Path("/tmp"))
+
+        assert outcome.termination_reason == "cancelled"
+        assert outcome.provider_metadata["cancelled_by_runtime"] is True
+        # What the agent managed to say before the stop is still the record.
+        assert outcome.final_text == "partial"

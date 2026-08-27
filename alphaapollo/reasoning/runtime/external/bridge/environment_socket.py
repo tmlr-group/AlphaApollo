@@ -19,7 +19,7 @@ import os
 import secrets
 import socket
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +38,15 @@ __all__ = [
 ]
 
 ENVIRONMENT_SOCKET_NAME = ".alphaapollo-environment.json"
+
+#: Said to the agent, not just about it. A model that reads "already
+#: terminated" as a transient fault retries, and every retry is billed, so
+#: the refusal states plainly that the episode is over and what to do next.
+_TERMINATED_GUIDANCE = (
+    "The episode has ended and this environment will not accept further tool "
+    "calls. Retrying will fail identically. Stop calling tools now and end "
+    "your turn with a brief final message."
+)
 _MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 _CLOSE_TIMEOUT_S = 2.0
 
@@ -49,11 +58,20 @@ class _MessageTooLargeError(ValueError):
 class RuntimeEnvironmentSocket:
     """Serve one initialized Environment and retain its real transitions."""
 
-    def __init__(self, environment: Any, path: Path) -> None:
+    def __init__(
+        self,
+        environment: Any,
+        path: Path,
+        *,
+        on_terminal: Callable[[str], None] | None = None,
+    ) -> None:
         if not callable(getattr(environment, "step", None)):
             raise TypeError("Environment must expose step()")
+        if on_terminal is not None and not callable(on_terminal):
+            raise TypeError("on_terminal must be callable when provided")
         self._environment = environment
         self._path = path
+        self._on_terminal = on_terminal
         self._token = secrets.token_urlsafe(32)
         self._transitions: list[EnvironmentTransition] = []
         self._errors: list[BaseException] = []
@@ -169,8 +187,9 @@ class RuntimeEnvironmentSocket:
                     connection,
                     _error_response(
                         "environment_terminated",
-                        "Runtime-owned Environment has already terminated",
+                        _TERMINATED_GUIDANCE,
                         termination_reason=terminal_reason,
+                        retryable=False,
                     ),
                 )
                 return
@@ -181,8 +200,8 @@ class RuntimeEnvironmentSocket:
             transition = normalize_environment_transition(self._environment.step(action))
             with self._state_lock:
                 self._transitions.append(transition)
-                if transition.done:
-                    self._terminal_reason = transition.termination_reason
+            if transition.done:
+                self._latch_terminal(transition.termination_reason or "completed")
             payload = _tool_payload(transition)
             response = {
                 "payload": payload,
@@ -254,8 +273,30 @@ class RuntimeEnvironmentSocket:
 
         with self._state_lock:
             self._errors.append(exc)
-            if self._terminal_reason is None:
-                self._terminal_reason = reason
+        self._latch_terminal(reason)
+
+    def _latch_terminal(self, reason: str) -> None:
+        """Record the first terminal reason and notify the owner exactly once.
+
+        The notification is what lets the Runtime stop an agent that would
+        otherwise keep taking billable turns against an episode that is already
+        decided. It runs outside the state lock: the callback stops a process
+        tree, and holding the lock across that would block the very tool call
+        whose response is still being written.
+        """
+
+        with self._state_lock:
+            if self._terminal_reason is not None:
+                return
+            self._terminal_reason = reason
+            notify = self._on_terminal
+        if notify is None:
+            return
+        try:
+            notify(reason)
+        except BaseException as exc:  # noqa: BLE001 - surfaced by the owning Runtime
+            with self._state_lock:
+                self._errors.append(exc)
 
 
 class EnvironmentSocketToolBridge:

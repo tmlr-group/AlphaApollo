@@ -442,8 +442,9 @@ def test_oversized_image_response_is_an_explicit_bounded_error(
     )
     assert retry.observation_payload()["error"] == {
         "code": "environment_terminated",
-        "message": "Runtime-owned Environment has already terminated",
+        "message": environment_socket_module._TERMINATED_GUIDANCE,
         "termination_reason": "environment_bridge_response_too_large",
+        "retryable": False,
     }
     assert len(owner.transitions) == 1
     assert owner.rejected_post_termination_calls == 1
@@ -482,8 +483,9 @@ def test_post_step_projection_failure_seals_the_action_boundary(tmp_path: Path) 
     assert failed.observation_payload()["error"]["code"] == "environment_bridge_failed"
     assert retry.observation_payload()["error"] == {
         "code": "environment_terminated",
-        "message": "Runtime-owned Environment has already terminated",
+        "message": environment_socket_module._TERMINATED_GUIDANCE,
         "termination_reason": "environment_bridge_failed",
+        "retryable": False,
     }
     assert environment.steps == 1
     assert len(owner.transitions) == 1
@@ -860,3 +862,181 @@ def test_live_claude_code_solves_a_task_with_only_bridged_tools(tmp_path: Path) 
     called = [call.name for turn in result.turns for call in turn.generation_response.tool_calls]
     assert called == ["mcp__alphaapollo__bash"]
     assert all(turn.generation_response.is_trainable is False for turn in result.turns)
+
+
+def test_termination_notifies_the_owner_exactly_once(tmp_path: Path) -> None:
+    """The Runtime learns the episode is over so it can stop paying for it.
+
+    An external agent owns its model loop, so a terminal Environment is the only
+    signal AlphaApollo has that further turns are billable but pointless.
+    """
+
+    class _Environment:
+        def __init__(self) -> None:
+            self.steps = 0
+
+        def step(self, action: object) -> EnvironmentTransition:
+            del action
+            self.steps += 1
+            return EnvironmentTransition(
+                observation='<tool_response>\n{"ok": true, "content": "done"}\n</tool_response>',
+                reward=1.0,
+                done=True,
+                success=True,
+                termination_reason="max_turns_exhausted",
+            )
+
+    notified: list[str] = []
+    environment = _Environment()
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(environment, endpoint, on_terminal=notified.append)
+    try:
+        bridge = EnvironmentSocketToolBridge(endpoint)
+        first = bridge.dispatch(
+            {"id": "one", "function": {"name": "bash", "arguments": {"command": "echo one"}}}, None
+        )
+        # Two further calls: the episode is over, so neither reaches the
+        # Environment and neither re-notifies the owner.
+        second = bridge.dispatch(
+            {"id": "two", "function": {"name": "bash", "arguments": {"command": "echo two"}}}, None
+        )
+        third = bridge.dispatch(
+            {"id": "three", "function": {"name": "bash", "arguments": {"command": "echo three"}}},
+            None,
+        )
+    finally:
+        owner.close()
+
+    assert notified == ["max_turns_exhausted"]
+    assert environment.steps == 1
+    assert first.observation_payload()["ok"] is True
+    for refused in (second, third):
+        error = refused.observation_payload()["error"]
+        assert error["code"] == "environment_terminated"
+        assert error["retryable"] is False
+        # The refusal has to be actionable: a model that reads it as transient
+        # retries, and every retry is billed.
+        assert "Stop calling tools now" in error["message"]
+    assert owner.rejected_post_termination_calls == 2
+    assert owner.errors == ()
+
+
+def test_terminal_notification_failure_is_reported_not_swallowed(tmp_path: Path) -> None:
+    class _Environment:
+        def step(self, action: object) -> EnvironmentTransition:
+            del action
+            return EnvironmentTransition(
+                observation='<tool_response>\n{"ok": true, "content": "done"}\n</tool_response>',
+                reward=1.0,
+                done=True,
+                success=True,
+                termination_reason="completed",
+            )
+
+    def _explode(reason: str) -> None:
+        raise RuntimeError(f"cannot stop the agent: {reason}")
+
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(_Environment(), endpoint, on_terminal=_explode)
+    try:
+        result = EnvironmentSocketToolBridge(endpoint).dispatch(
+            {"id": "one", "function": {"name": "bash", "arguments": {"command": "echo one"}}}, None
+        )
+    finally:
+        owner.close()
+
+    # The transition still stands; the Runtime is told the stop never armed.
+    assert result.observation_payload()["ok"] is True
+    assert len(owner.errors) == 1
+    assert "cannot stop the agent" in str(owner.errors[0])
+
+
+def test_terminal_notification_may_read_socket_state_without_deadlock(tmp_path: Path) -> None:
+    """The notification must not run while the state lock is held.
+
+    The Runtime's callback stops a process tree and may inspect the socket. If
+    it were invoked under the state lock, any callback touching a locked
+    property would hang the serving thread, and the tool call in flight would
+    never get its response.
+    """
+
+    class _Environment:
+        def step(self, action: object) -> EnvironmentTransition:
+            del action
+            return EnvironmentTransition(
+                observation='<tool_response>\n{"ok": true, "content": "done"}\n</tool_response>',
+                reward=1.0,
+                done=True,
+                success=True,
+                termination_reason="completed",
+            )
+
+    seen: list[int] = []
+    holder: dict[str, RuntimeEnvironmentSocket] = {}
+
+    def _inspect(reason: str) -> None:
+        del reason
+        # Both take the socket's state lock.
+        seen.append(len(holder["socket"].transitions))
+        seen.append(holder["socket"].rejected_post_termination_calls)
+
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(_Environment(), endpoint, on_terminal=_inspect)
+    holder["socket"] = owner
+    try:
+        result = EnvironmentSocketToolBridge(endpoint).dispatch(
+            {"id": "one", "function": {"name": "bash", "arguments": {"command": "echo one"}}},
+            None,
+        )
+    finally:
+        owner.close()
+
+    assert result.observation_payload()["ok"] is True
+    assert seen == [1, 0]
+
+
+def test_concurrent_post_termination_calls_notify_once_and_count_each(tmp_path: Path) -> None:
+    """A single-fire latch must hold when refusals arrive at the same moment."""
+
+    class _Environment:
+        def step(self, action: object) -> EnvironmentTransition:
+            del action
+            return EnvironmentTransition(
+                observation='<tool_response>\n{"ok": true, "content": "done"}\n</tool_response>',
+                reward=1.0,
+                done=True,
+                success=True,
+                termination_reason="max_episode_steps_exhausted",
+            )
+
+    notified: list[str] = []
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(_Environment(), endpoint, on_terminal=notified.append)
+    bridge = EnvironmentSocketToolBridge(endpoint)
+    try:
+        bridge.dispatch(
+            {"id": "one", "function": {"name": "bash", "arguments": {"command": "echo one"}}},
+            None,
+        )
+        errors: list[str] = []
+        barrier = threading.Barrier(6)
+
+        def _refused(index: int) -> None:
+            barrier.wait(10.0)
+            outcome = bridge.dispatch(
+                {"id": f"r{index}", "function": {"name": "bash", "arguments": {}}},
+                None,
+            )
+            errors.append(outcome.observation_payload()["error"]["code"])
+
+        threads = [threading.Thread(target=_refused, args=(i,)) for i in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(20.0)
+    finally:
+        owner.close()
+
+    assert notified == ["max_episode_steps_exhausted"]
+    assert errors == ["environment_terminated"] * 6
+    assert owner.rejected_post_termination_calls == 6

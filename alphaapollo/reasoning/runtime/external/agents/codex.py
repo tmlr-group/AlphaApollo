@@ -54,7 +54,12 @@ from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     codex_config_overrides,
     normalize_mcp_servers,
 )
-from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
+from alphaapollo.reasoning.runtime.external.cli import (
+    CancellableSession,
+    CliSettings,
+    finalize_outcome,
+    run_cli,
+)
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
@@ -70,7 +75,7 @@ _SANDBOX_MODES = ("read-only", "workspace-write", "danger-full-access")
 _ACTION_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_search")
 
 
-class CodexSession:
+class CodexSession(CancellableSession):
     """One headless ``codex exec`` invocation per task."""
 
     def __init__(
@@ -142,7 +147,13 @@ class CodexSession:
             raise TypeError("task must be an AgentTask")
         # Codex has no --system-prompt, so the role's system text is prepended.
         prompt = f"{task.system}\n\n{task.prompt}" if task.system else task.prompt
-        run = run_cli(self.argv(), prompt=prompt, workspace=workspace, settings=self._settings)
+        run = run_cli(
+            self.argv(),
+            prompt=prompt,
+            workspace=workspace,
+            settings=self._settings,
+            cancel=self._cancel,
+        )
         return finalize_outcome(
             parse_exec_json(run.stdout),
             run,

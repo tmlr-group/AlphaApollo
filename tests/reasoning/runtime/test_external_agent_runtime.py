@@ -1057,3 +1057,109 @@ class TestProcessGroup:
         assert run.timed_out is True
         assert run.stdout == '{"type":"a"}\n'
         assert run.dropped_partial_record is True
+
+
+class _TerminatingEnvironment:
+    """Ends the episode on the agent's first tool call."""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    def init(self, _context: object) -> EnvironmentInitResult:
+        return EnvironmentInitResult(observation=None)
+
+    def step(self, action: object) -> EnvironmentTransition:
+        del action
+        return EnvironmentTransition(
+            observation='<tool_response>\n{"ok": true, "content": "1"}\n</tool_response>',
+            reward=1.0,
+            done=True,
+            success=True,
+            termination_reason="max_turns_exhausted",
+            metadata={"tool_request": {"tool_id": "bash"}},
+        )
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _StopWatchingSession:
+    """Records whether the Runtime armed a stop, and when it fired."""
+
+    instances: list[_StopWatchingSession] = []
+
+    def __init__(self) -> None:
+        self.cancellation: threading.Event | None = None
+        self.stopped_before_returning = False
+        _StopWatchingSession.instances.append(self)
+
+    def set_cancellation(self, event: threading.Event) -> None:
+        self.cancellation = event
+
+    def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+        del task
+        bridge = EnvironmentSocketToolBridge(workspace / ENVIRONMENT_SOCKET_NAME)
+        call = _tool_call()
+        result = bridge.dispatch(
+            {"id": call.id, "function": {"name": call.name, "arguments": {"command": "echo 1"}}},
+            None,
+        )
+        # A real agent would keep taking billable turns here. The stop is what
+        # ends that, so assert it is already armed by the time control returns.
+        assert self.cancellation is not None
+        self.stopped_before_returning = self.cancellation.wait(5.0)
+        return ExternalRunOutcome(
+            final_text="answer",
+            events=(
+                ExternalEvent(kind="tool_call", tool_call=call),
+                ExternalEvent(
+                    kind="tool_result",
+                    content=json.dumps(result.observation_payload(), sort_keys=True),
+                    call_id=call.id,
+                    tool_id=call.name,
+                ),
+            ),
+        )
+
+    def close(self) -> None:
+        return None
+
+
+class TestPostTerminationStop:
+    def test_environment_termination_stops_the_agent(self) -> None:
+        _StopWatchingSession.instances.clear()
+        runtime = ExternalAgentRuntime(
+            _StopWatchingSession,
+            agent="fake",
+            model="m",
+            environment_factory=lambda _task: _TerminatingEnvironment(),
+            # Zero grace: the assertion is about the mechanism, not the delay.
+            post_termination_grace_s=0.0,
+        )
+        runtime.run_batch([_task()])
+
+        session = _StopWatchingSession.instances[0]
+        assert session.stopped_before_returning is True
+
+    def test_no_stop_is_armed_while_the_episode_is_still_live(self) -> None:
+        runtime = ExternalAgentRuntime(
+            _EnvironmentCallingSession,
+            agent="fake",
+            model="m",
+            environment_factory=lambda _task: _RecordingEnvironment(),
+            post_termination_grace_s=0.0,
+        )
+        result = runtime.run_batch([_task()])[0]
+
+        # _RecordingEnvironment stays live through the tool call, so the only
+        # terminal transition is the synthesized final one.
+        assert result.metadata["environment"]["rejected_post_termination_tool_calls"] == 0
+
+    def test_a_negative_grace_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="post_termination_grace_s"):
+            ExternalAgentRuntime(
+                session_factory("fake"),
+                agent="fake",
+                model="m",
+                post_termination_grace_s=-1.0,
+            )

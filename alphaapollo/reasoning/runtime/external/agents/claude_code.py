@@ -48,7 +48,12 @@ from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     claude_mcp_config,
     normalize_mcp_servers,
 )
-from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
+from alphaapollo.reasoning.runtime.external.cli import (
+    CancellableSession,
+    CliSettings,
+    finalize_outcome,
+    run_cli,
+)
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
@@ -62,7 +67,7 @@ __all__ = ["ClaudeCodeSession", "parse_stream_json"]
 _TRUNCATED_SUBTYPES = ("error_max_turns", "error_max_budget")
 
 
-class ClaudeCodeSession:
+class ClaudeCodeSession(CancellableSession):
     """One headless ``claude -p`` invocation per task.
 
     ``runner`` is injectable so tests never need the real CLI, an API key, or a
@@ -158,7 +163,11 @@ class ClaudeCodeSession:
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
         run = run_cli(
-            self.argv(task), prompt=task.prompt, workspace=workspace, settings=self._settings
+            self.argv(task),
+            prompt=task.prompt,
+            workspace=workspace,
+            settings=self._settings,
+            cancel=self._cancel,
         )
         return finalize_outcome(
             parse_stream_json(run.stdout), run, timeout_s=self._settings.timeout_s
