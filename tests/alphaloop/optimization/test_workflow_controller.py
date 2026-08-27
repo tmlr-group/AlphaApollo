@@ -11,7 +11,10 @@ from alphaapollo.workflows.config import (
     config_digest,
     parse_run_config,
 )
-from alphaloop.operators.workflow import WorkflowMutationPolicy
+from alphaloop.operators.workflow import (
+    WorkflowMutationPolicy,
+    validate_workflow_candidate,
+)
 from alphaloop.optimization import (
     ExecutionEvidence,
     ReasoningModuleVersion,
@@ -51,6 +54,11 @@ def _config(tmp_path: Path) -> RunConfig:
 
 def _rename(config: RunConfig, name: str) -> RunConfig:
     return replace(config, workflow=replace(config.workflow, name=name))
+
+
+def _replace_role(config: RunConfig, **changes: object) -> RunConfig:
+    role = replace(config.workflow.roles[0], **changes)
+    return replace(config, workflow=replace(config.workflow, roles=(role,)))
 
 
 class _Adapter:
@@ -233,6 +241,60 @@ def test_disallowed_workflow_field_change_fails_closed(tmp_path: Path) -> None:
     assert "workflow.roles" in str(result.candidate.error)
 
 
+def test_role_prompt_authority_changes_only_the_selected_inline_prompt(tmp_path: Path) -> None:
+    incumbent = _config(tmp_path)
+    candidate = _replace_role(incumbent, system_prompt="changed prompt")
+    policy = WorkflowMutationPolicy(
+        frozenset(),
+        mutable_role_prompts=frozenset({"solver"}),
+    )
+
+    validate_workflow_candidate(incumbent, candidate, policy)
+
+
+def test_role_prompt_authority_rejects_other_role_fields(tmp_path: Path) -> None:
+    incumbent = _config(tmp_path)
+    policy = WorkflowMutationPolicy(
+        frozenset(),
+        mutable_role_prompts=frozenset({"solver"}),
+    )
+    candidates = {
+        "model": _replace_role(incumbent, model="optimizer-selected-model"),
+        "tools": _replace_role(incumbent, tools=("bash",)),
+        "prompt_ref": _replace_role(
+            incumbent,
+            system_prompt=None,
+            prompt_ref="roles.model_default",
+        ),
+    }
+
+    for field_name, candidate in candidates.items():
+        with pytest.raises(ValueError, match=rf"roles\[solver\].{field_name}"):
+            validate_workflow_candidate(incumbent, candidate, policy)
+
+
+def test_role_prompt_authority_rejects_role_identity_changes(tmp_path: Path) -> None:
+    incumbent = _config(tmp_path)
+    role = replace(incumbent.workflow.roles[0], id="renamed")
+    step = replace(incumbent.workflow.steps[0], role="renamed")
+    candidate = replace(
+        incumbent,
+        workflow=replace(incumbent.workflow, roles=(role,), steps=(step,)),
+    )
+    policy = WorkflowMutationPolicy(
+        frozenset({"workflow.steps"}),
+        mutable_role_prompts=frozenset({"solver"}),
+    )
+
+    with pytest.raises(ValueError, match="workflow.roles"):
+        validate_workflow_candidate(incumbent, candidate, policy)
+
+
+def test_coarse_role_field_authority_is_not_a_supported_policy() -> None:
+    with pytest.raises(ValueError, match="workflow.roles"):
+        WorkflowMutationPolicy(frozenset({"workflow.roles"}))
+
+
 def test_stale_and_unchanged_proposals_retain_incumbent(tmp_path: Path) -> None:
     class ProposalOptimizer:
         method_id = "proposal"
@@ -279,6 +341,120 @@ def test_trial_budget_exhaustion_is_auditable_and_retains_incumbent(tmp_path: Pa
     assert result.reason == "trial_budget_exhausted"
     assert result.trial_count == 1
     assert adapter.evaluated == ["trial-first"]
+
+
+@pytest.mark.parametrize("failure", ["parent", "digest", "artifact"])
+def test_materialized_candidate_must_match_validated_proposal(
+    tmp_path: Path,
+    failure: str,
+) -> None:
+    incumbent = _config(tmp_path)
+    adapter = _Adapter(incumbent, {"incumbent": 0.4, "candidate": 0.9})
+
+    def corrupt_materialization(
+        parent: ReasoningModuleVersion,
+        candidate: RunConfig,
+        candidate_id: str,
+    ) -> ReasoningModuleVersion:
+        digest = config_digest(candidate)
+        version = ReasoningModuleVersion(
+            f"v-{candidate_id}",
+            None if failure == "parent" else parent.version_id,
+            f"artifact://{candidate_id}",
+            "wrong-digest" if failure == "digest" else digest,
+        )
+        adapter.configs[version.artifact_ref] = incumbent if failure == "artifact" else candidate
+        return version
+
+    adapter.materialize_workflow = corrupt_materialization  # type: ignore[method-assign]
+
+    result = _controller(_OneShotOptimizer(), adapter).run(adapter.seed)
+
+    assert result.promoted is False
+    assert result.selected_version == adapter.seed
+    assert result.reason == "materialization_failed"
+    assert result.candidate is not None and result.candidate.status == "failed"
+    assert adapter.evaluated == []
+
+
+def test_materialization_exception_is_auditable_and_retains_incumbent(tmp_path: Path) -> None:
+    adapter = _Adapter(_config(tmp_path), {})
+
+    def fail_materialization(
+        parent: ReasoningModuleVersion,
+        candidate: RunConfig,
+        candidate_id: str,
+    ) -> ReasoningModuleVersion:
+        del parent, candidate, candidate_id
+        raise RuntimeError("artifact store unavailable")
+
+    adapter.materialize_workflow = fail_materialization  # type: ignore[method-assign]
+
+    result = _controller(_OneShotOptimizer(), adapter).run(adapter.seed)
+
+    assert result.promoted is False
+    assert result.reason == "materialization_failed"
+    assert result.candidate is not None
+    assert result.candidate.error == "RuntimeError: artifact store unavailable"
+    assert adapter.evaluated == []
+
+
+def test_trial_materialization_binding_is_checked_before_execution(tmp_path: Path) -> None:
+    adapter = _Adapter(_config(tmp_path), {"trial-search-0": 0.5})
+
+    def wrong_parent(
+        parent: ReasoningModuleVersion,
+        candidate: RunConfig,
+        candidate_id: str,
+    ) -> ReasoningModuleVersion:
+        return ReasoningModuleVersion(
+            f"v-{candidate_id}",
+            None,
+            f"artifact://{candidate_id}",
+            config_digest(candidate),
+        )
+
+    adapter.materialize_workflow = wrong_parent  # type: ignore[method-assign]
+
+    result = _controller(_IterativeOptimizer(), adapter).run(adapter.seed)
+
+    assert result.promoted is False
+    assert result.reason == "optimizer_failed"
+    assert result.trial_count == 1
+    assert result.candidate is not None
+    assert "wrong parent" in str(result.candidate.error)
+    assert adapter.evaluated == []
+
+
+@pytest.mark.parametrize("malformed", ["candidate_id", "workflow_digest"])
+def test_malformed_final_evidence_fails_closed(tmp_path: Path, malformed: str) -> None:
+    adapter = _Adapter(_config(tmp_path), {"incumbent": 0.4})
+
+    def evaluate(
+        version: ReasoningModuleVersion,
+        candidate_id: str,
+    ) -> ExecutionEvidence:
+        if candidate_id == "incumbent":
+            return _Adapter.evaluate(adapter, version, candidate_id)
+        return ExecutionEvidence(
+            "wrong-candidate" if malformed == "candidate_id" else candidate_id,
+            "complete",
+            workflow_digest=(
+                "wrong-digest" if malformed == "workflow_digest" else version.workflow_digest
+            ),
+            score=0.9,
+        )
+
+    adapter.evaluate = evaluate  # type: ignore[method-assign]
+
+    result = _controller(_OneShotOptimizer(), adapter).run(adapter.seed)
+
+    assert result.promoted is False
+    assert result.selected_version == adapter.seed
+    assert result.reason == "candidate_failed"
+    assert result.candidate is not None and result.candidate.status == "failed"
+    assert result.candidate.candidate_id == "candidate"
+    assert result.candidate.workflow_digest == result.candidate_version.workflow_digest
 
 
 @pytest.mark.parametrize(

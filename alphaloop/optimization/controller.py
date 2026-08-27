@@ -97,7 +97,8 @@ class _MeteredWorkflowTrialEvaluator:
                 f"Workflow trial budget exhausted ({self._budget.max_trials})"
             )
         self._trials_used += 1
-        version = self._adapter.materialize_workflow(
+        version = _materialize_validated_workflow(
+            self._adapter,
             self._incumbent_version,
             candidate,
             f"trial-{candidate_id}",
@@ -176,13 +177,23 @@ class WorkflowOptimizationController:
                 trial_count=trials.trials_used,
             )
 
-        candidate_version = self._adapter.materialize_workflow(
-            incumbent_version,
-            proposal.candidate_config,
-            "candidate",
-        )
-        incumbent = _evaluate_version(self._adapter, incumbent_version, "incumbent")
-        candidate = _evaluate_version(self._adapter, candidate_version, "candidate")
+        try:
+            candidate_version = _materialize_validated_workflow(
+                self._adapter,
+                incumbent_version,
+                proposal.candidate_config,
+                "candidate",
+            )
+        except Exception as exc:  # noqa: BLE001 - materialization boundary fails closed
+            return self._rejected(
+                incumbent_version,
+                reason="materialization_failed",
+                error=f"{type(exc).__name__}: {exc}",
+                proposal=proposal,
+                trial_count=trials.trials_used,
+            )
+        incumbent = _evaluate_workflow_version(self._adapter, incumbent_version, "incumbent")
+        candidate = _evaluate_workflow_version(self._adapter, candidate_version, "candidate")
         selected, reason = gate_decision(incumbent, candidate)
         return WorkflowOptimizationResult(
             selected=selected,
@@ -265,3 +276,47 @@ def _evaluate_version(
     if evidence.workflow_digest != version.workflow_digest:
         raise ValueError("evaluation evidence does not match the requested module version")
     return evidence
+
+
+def _materialize_validated_workflow(
+    adapter: WorkflowReasoningModuleAdapter,
+    parent: ReasoningModuleVersion,
+    candidate: RunConfig,
+    candidate_id: str,
+) -> ReasoningModuleVersion:
+    """Materialize one child and prove it still names the validated candidate."""
+
+    expected_digest = config_digest(candidate)
+    version = adapter.materialize_workflow(parent, candidate, candidate_id)
+    if not isinstance(version, ReasoningModuleVersion):
+        raise TypeError("materialize_workflow must return a ReasoningModuleVersion")
+    if version.parent_version_id != parent.version_id:
+        raise ValueError("materialized Workflow version has the wrong parent")
+    if version.workflow_digest != expected_digest:
+        raise ValueError("materialized Workflow version has the wrong digest")
+    resolved = adapter.read_config(version)
+    if not isinstance(resolved, RunConfig):
+        raise TypeError("materialized Workflow artifact must resolve to a RunConfig")
+    if resolved != candidate:
+        raise ValueError("materialized Workflow artifact does not match the validated candidate")
+    if config_digest(resolved) != expected_digest:
+        raise ValueError("materialized Workflow artifact has the wrong digest")
+    return version
+
+
+def _evaluate_workflow_version(
+    adapter: WorkflowReasoningModuleAdapter,
+    version: ReasoningModuleVersion,
+    candidate_id: str,
+) -> ExecutionEvidence:
+    """Convert malformed adapter evidence into failed promotion evidence."""
+
+    try:
+        return _evaluate_version(adapter, version, candidate_id)
+    except Exception as exc:  # noqa: BLE001 - Workflow promotion must fail closed
+        return ExecutionEvidence(
+            candidate_id=candidate_id,
+            status="failed",
+            workflow_digest=version.workflow_digest,
+            error=f"{type(exc).__name__}: {exc}",
+        )

@@ -43,4 +43,6 @@ The API key is read only from the environment and is excluded from Workflow dige
 Workflow optimizers implement the method-neutral `WorkflowOptimizer` protocol. Iterative
 methods receive a metered trial evaluator that reuses `WorkflowRunner`; candidate methods
 cannot replace the dataset, runtimes, verifiers, Environment, output, execution, or scorer.
-The composition root selects the Workflow fields a mutation family may change.
+The composition root selects the top-level Workflow fields a mutation family may change and
+names any roles whose inline system prompts are mutable. Prompt authority does not grant
+authority over a role's model, tools, target, identity, or prompt reference.
