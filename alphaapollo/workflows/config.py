@@ -556,9 +556,10 @@ class MemoryConfig:
 
     def __post_init__(self) -> None:
         _require_non_empty_string(self.adapter, "memory.adapter")
-        if self.adapter not in {"verification", "robotics"}:
+        if self.adapter not in {"verification", "robotics", "unified"}:
             raise ConfigError(
-                "memory.adapter must be one of the built-in adapters: 'verification' or 'robotics'"
+                "memory.adapter must be one of the built-in adapters: "
+                "'verification', 'robotics', or 'unified'"
             )
         if self.mode not in {"working", "persistent"}:
             raise ConfigError(
