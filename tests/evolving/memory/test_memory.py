@@ -234,3 +234,39 @@ def test_mem0_adapter_rejects_lifetime_metadata_mismatch() -> None:
     client.records[0]["metadata"]["alphaapollo_lifetime"] = "persistent"
 
     assert adapter.query("verified result", reader=entry.scope) == ()
+
+
+def test_two_run_repeated_writes_are_distinct_persistent_records() -> None:
+    """#340 contract (c): per-run evidence, no cross-run dedup, both retrievable.
+
+    canonical_entry_id hashes the full entry including scope.run_id, so the
+    same logical outcome written in two runs stores two records; a later run
+    sees both through the PERSISTENT visibility exemption.
+    """
+
+    first = _entry("accepted G2-first prefix", run="run-1", lifetime=MemoryLifetime.PERSISTENT)
+    second = _entry("accepted G2-first prefix", run="run-2", lifetime=MemoryLifetime.PERSISTENT)
+    assert canonical_entry_id(first) != canonical_entry_id(second)
+
+    reader = MemoryScope(namespace_id="bio", task_id="gene-task", run_id="run-3")
+
+    # Working store as the durable stand-in.
+    store = WorkingMemory()
+    store.write(first)
+    store.write(second)
+    assert len(store) == 2
+    found = store.query("accepted G2-first prefix", reader=reader, top_k=5)
+    assert {canonical_entry_id(entry) for entry in found} == {
+        canonical_entry_id(first),
+        canonical_entry_id(second),
+    }
+
+    # Real backend shape via the Mem0 fake: persistent-channel routing included.
+    adapter = Mem0MemoryAdapter(_FakeMem0())
+    adapter.write(first)
+    adapter.write(second)
+    recalled = adapter.query("accepted G2-first prefix", reader=reader, top_k=5)
+    assert {canonical_entry_id(entry) for entry in recalled} == {
+        canonical_entry_id(first),
+        canonical_entry_id(second),
+    }

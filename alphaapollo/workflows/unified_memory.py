@@ -34,22 +34,36 @@ class UnifiedMemoryAdapter:
     entries move off their domain namespaces when a run opts in.
     """
 
-    def __init__(self, *, bio_discovery_budget_count: int | None = None) -> None:
-        self._verification = VerificationMemoryAdapter()
-        self._robotics = RoboticsMemoryAdapter()
+    def __init__(
+        self,
+        *,
+        cross_run: bool = False,
+        bio_discovery_budget_count: int | None = None,
+    ) -> None:
+        self._cross_run = bool(cross_run)
+        # Delegates carry the flag so the entries they project switch lifetime
+        # with it (#340); the unified scope below owns the task-id switch.
+        self._verification = VerificationMemoryAdapter(cross_run=cross_run)
+        self._robotics = RoboticsMemoryAdapter(cross_run=cross_run)
         self._bio = (
             None
             if bio_discovery_budget_count is None
             else BioMemoryAdapter(
                 namespace_id="alphaapollo-bio",
                 discovery_budget_count=bio_discovery_budget_count,
+                cross_run=cross_run,
             )
         )
 
     def scope(self, *, context: WorkflowMemoryContext) -> MemoryScope:
+        task_id = (
+            context.workflow_input.input_id
+            if self._cross_run
+            else f"{context.workflow_input.input_id}:branch-{context.branch_index}"
+        )
         return MemoryScope(
             namespace_id=f"workflow:{context.workflow_name}",
-            task_id=f"{context.workflow_input.input_id}:branch-{context.branch_index}",
+            task_id=task_id,
             run_id=context.run_id,
         )
 

@@ -551,6 +551,7 @@ class MemoryConfig:
     mode: str = "working"
     top_k: int = 3
     profile: str = "semantic"
+    cross_run: bool = False
     persistent_backend: str | None = None
     persistent_config: Mapping[str, Any] | None = None
 
@@ -561,6 +562,12 @@ class MemoryConfig:
                 "memory.adapter must be one of the built-in adapters: "
                 "'verification', 'robotics', or 'unified'"
             )
+        if not isinstance(self.cross_run, bool):
+            raise ConfigError("memory.cross_run must be a boolean")
+        if self.cross_run and self.mode != "persistent":
+            # A persistent lifetime in a process-local store silently buys
+            # nothing; a loud contradiction beats a quiet no-op.
+            raise ConfigError("memory.cross_run requires memory.mode='persistent'")
         if self.mode not in {"working", "persistent"}:
             raise ConfigError(
                 "memory.mode must be 'working' or 'persistent'; omit memory to disable it"

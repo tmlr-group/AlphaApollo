@@ -513,3 +513,44 @@ def test_bio_adapter_fails_closed_on_incomplete_results() -> None:
     empty = EvolutionRunState(run_id="run-1", candidates=("G1",))
     unevaluated = EvolutionResult(state=empty, accepted=False, reason="failed")
     assert adapter.project_output(unevaluated, context=context, scope=scope) is None
+
+
+def test_bio_cross_run_requires_persistent_mode(tmp_path) -> None:
+    with pytest.raises(ValueError, match="cross_run"):
+        BioMemoryConfig(
+            task_id="gene-task",
+            run_id="run-1",
+            journal_path=tmp_path / "memory.jsonl",
+            discovery_budget_count=1,
+            mode=MemoryMode.WORKING,
+            cross_run=True,
+        )
+
+
+def test_bio_cross_run_recall_via_the_facade(tmp_path) -> None:
+    """#340: a second Bio run recalls the first run's verified outcome."""
+
+    store = WorkingMemory()
+    registry = MemoryBackendRegistry()
+    registry.register("example-framework", lambda config: store)
+
+    def config_for(run_id: str) -> BioMemoryConfig:
+        return BioMemoryConfig(
+            task_id="gene-task",
+            run_id=run_id,
+            journal_path=tmp_path / f"memory-{run_id}.jsonl",
+            discovery_budget_count=1,
+            mode=MemoryMode.PERSISTENT,
+            cross_run=True,
+            persistent_backend="example-framework",
+            persistent_config={},
+        )
+
+    first = BioMemorySession(config_for("run-1"), backends=registry)
+    result, candidate = _accepted_result()
+    first.observe(result)
+
+    second = BioMemorySession(config_for("run-2"), backends=registry)
+    recalled = second.recall(ProposalContext(accepted_head=candidate))
+
+    assert recalled and recalled[0]["decision"] == "accepted"

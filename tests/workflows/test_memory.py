@@ -27,7 +27,7 @@ from alphaapollo.reasoning.verification import (
     VerificationResult,
     Verifier,
 )
-from alphaapollo.workflows.config import MemoryConfig, parse_workflow_config
+from alphaapollo.workflows.config import ConfigError, MemoryConfig, parse_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.memory import (
     WORKFLOW_MEMORY_HEADER,
@@ -891,3 +891,166 @@ def test_recall_returns_entries_and_scratchpad_without_rendering(tmp_path) -> No
         if json.loads(line)["kind"] == "memory_retrieve"
     ][-1]
     assert last_retrieve["entry_ids"] == []
+
+
+def test_cross_run_requires_persistent_mode() -> None:
+    with pytest.raises(ConfigError, match="cross_run"):
+        MemoryConfig(cross_run=True)
+
+
+def test_default_adapters_keep_todays_scope_and_lifetime() -> None:
+    """cross_run=False is byte-identical to the pre-#340 behavior."""
+
+    from alphaapollo.workflows.robotics_memory import RoboticsMemoryAdapter
+    from alphaapollo.workflows.verification_memory import VerificationMemoryAdapter
+
+    context = WorkflowMemoryContext(
+        workflow_name="wf",
+        run_id="run-1",
+        workflow_input=WorkflowInput(input_id="task-one", problem="problem"),
+        branch_index=0,
+        step_id="verify",
+    )
+    verification = VerificationMemoryAdapter()
+    scope = verification.scope(context=context)
+    assert scope.task_id == "task-one:branch-0"
+    entry = verification.project_output(
+        VerificationResult(
+            request_id="verify-1",
+            verdict="fail",
+            candidate="candidate",
+            candidate_ref="ref",
+            feedback="feedback",
+        ),
+        context=context,
+        scope=scope,
+    )
+    assert entry is not None and entry.lifetime is MemoryLifetime.RUN
+    assert RoboticsMemoryAdapter().scope(context=context).task_id == "task-one:branch-0"
+
+
+def _cross_run_registry(store: WorkingMemory) -> MemoryBackendRegistry:
+    registry = MemoryBackendRegistry()
+    registry.register("example-framework", lambda config: store)
+    return registry
+
+
+def _cross_run_session(run_id: str, store: WorkingMemory, tmp_path, adapter: str):
+    return WorkflowMemorySession(
+        MemoryConfig(
+            adapter=adapter,
+            mode="persistent",
+            cross_run=True,
+            persistent_backend="example-framework",
+            persistent_config={},
+        ),
+        workflow_name="wf",
+        run_id=run_id,
+        journal_path=tmp_path / f"memory-{run_id}.jsonl",
+        backends=_cross_run_registry(store),
+    )
+
+
+def test_verification_cross_run_recall_reaches_the_next_run(tmp_path) -> None:
+    """#340: run B recalls run A's verifier judgment for the same task."""
+
+    store = WorkingMemory()
+    workflow_input = WorkflowInput(input_id="task-one", problem="problem ERR42")
+
+    first = _cross_run_session("run-1", store, tmp_path, "verification")
+    first.observe_verification(
+        workflow_input,
+        branch_index=0,
+        step_id="verify",
+        result=VerificationResult(
+            request_id="verify-1",
+            verdict="fail",
+            candidate="candidate ERR42",
+            candidate_ref="candidate-ref",
+            feedback="repair ERR42 exactly",
+        ),
+    )
+
+    second = _cross_run_session("run-2", store, tmp_path, "verification")
+    prompt = second.augment_prompt(
+        workflow_input,
+        branch_index=1,  # a different branch too: persistent scope has no branch
+        step_id="revise",
+        prompt="fix ERR42",
+    )
+
+    assert WORKFLOW_MEMORY_HEADER in prompt
+    assert "repair ERR42 exactly" in prompt
+
+
+def test_robotics_cross_run_recall_reaches_the_next_run(tmp_path) -> None:
+    store = WorkingMemory()
+    workflow_input = WorkflowInput(input_id="episode-one", problem="open the drawer")
+    terminal = AgentResult(
+        task_id="episode-one:solve:1",
+        final_text="episode stalled",
+        turns=(
+            AgentTurn(
+                index=0,
+                generation_request=object(),
+                generation_response=object(),
+                environment_transition=EnvironmentTransition(
+                    observation={"environment_success": False},
+                    reward=0.0,
+                    done=True,
+                    success=False,
+                    termination_reason="time_limit",
+                    metadata={"event_id": "episode-one:terminal", "turns_used": 60},
+                ),
+            ),
+        ),
+    )
+
+    first = _cross_run_session("run-1", store, tmp_path, "robotics")
+    first.observe_output(workflow_input, branch_index=0, step_id="solve", output=terminal)
+
+    second = _cross_run_session("run-2", store, tmp_path, "robotics")
+    prompt = second.augment_prompt(
+        workflow_input, branch_index=0, step_id="solve", prompt="try again"
+    )
+
+    assert WORKFLOW_MEMORY_HEADER in prompt
+    assert '"termination_reason":"time_limit"' in prompt
+
+
+def test_run_lifetime_entries_stay_invisible_across_runs(tmp_path) -> None:
+    """Isolation regression: without cross_run, nothing crosses the boundary."""
+
+    store = WorkingMemory()
+    workflow_input = WorkflowInput(input_id="task-one", problem="problem ERR42")
+
+    def session(run_id: str):
+        return WorkflowMemorySession(
+            MemoryConfig(
+                mode="persistent",
+                persistent_backend="example-framework",
+                persistent_config={},
+            ),
+            workflow_name="wf",
+            run_id=run_id,
+            journal_path=tmp_path / f"memory-{run_id}.jsonl",
+            backends=_cross_run_registry(store),
+        )
+
+    session("run-1").observe_verification(
+        workflow_input,
+        branch_index=0,
+        step_id="verify",
+        result=VerificationResult(
+            request_id="verify-1",
+            verdict="fail",
+            candidate="candidate ERR42",
+            candidate_ref="candidate-ref",
+            feedback="repair ERR42 exactly",
+        ),
+    )
+    prompt = session("run-2").augment_prompt(
+        workflow_input, branch_index=0, step_id="revise", prompt="fix ERR42"
+    )
+
+    assert WORKFLOW_MEMORY_HEADER not in prompt

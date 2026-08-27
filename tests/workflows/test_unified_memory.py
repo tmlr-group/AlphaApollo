@@ -228,3 +228,19 @@ def test_unknown_adapter_names_stay_rejected() -> None:
         MemoryConfig(adapter="everything")
     with pytest.raises(ValueError, match="unified"):
         build_workflow_memory_adapter("everything")
+
+
+def test_unified_cross_run_switches_scope_and_lifetime() -> None:
+    """#340 through the unified adapter: one switch, all three projections."""
+
+    from alphaapollo.evolving.memory import MemoryLifetime
+
+    unified = build_workflow_memory_adapter("unified", cross_run=True)
+    context = _context()
+    scope = unified.scope(context=context)
+    assert scope.task_id == "task-one"  # branch suffix dropped
+
+    entry = unified.project_output(_verification_output(), context=context, scope=scope)
+    assert entry is not None and entry.lifetime is MemoryLifetime.PERSISTENT
+    robotics_entry = unified.project_output(_robotics_output(), context=context, scope=scope)
+    assert robotics_entry is not None and robotics_entry.lifetime is MemoryLifetime.PERSISTENT
