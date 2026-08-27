@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,7 +20,12 @@ from alphaapollo.workflows.config import (
 from alphaapollo.workflows.records import WorkflowResult
 from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run as run_workflow
-from examples.math.registry import register_math_verifiers
+from examples.math.registry import (
+    TASKS,
+    MathTask,
+    register_math_verifiers,
+    write_math_replay,
+)
 from examples.math.run_metrics import (
     agent_results,
     agent_seconds,
@@ -32,69 +36,6 @@ from examples.math.run_metrics import (
 )
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-
-
-@dataclass(frozen=True, slots=True)
-class MathTask:
-    name: str
-    directory: str
-    input_id: str
-    verifier_key: str
-    bundle: str
-
-    @property
-    def root(self) -> Path:
-        return REPOSITORY_ROOT / "examples" / "math" / self.directory
-
-    @property
-    def config_path(self) -> Path:
-        return self.root / "config.yaml"
-
-    @property
-    def publish_path(self) -> Path:
-        return REPOSITORY_ROOT / "demo" / "bundles" / "math" / self.bundle / "run-data.js"
-
-
-TASKS = {
-    task.name: task
-    for task in (
-        MathTask(
-            "steiner",
-            "steiner",
-            "euclidean-steiner-scale-suite",
-            "steiner_verifier",
-            "steiner-scale",
-        ),
-        MathTask(
-            "robot-routing",
-            "robot_routing",
-            "warehouse-mapf-scale-suite",
-            "robot_routing_verifier",
-            "warehouse-mapf",
-        ),
-        MathTask(
-            "non-obtuse-mesh",
-            "non_obtuse_mesh",
-            "non-obtuse-delaunay-mesh",
-            "mesh_verifier",
-            "non-obtuse-mesh",
-        ),
-        MathTask(
-            "jobshop",
-            "jobshop",
-            "flexible-job-shop-scheduling",
-            "jobshop_verifier",
-            "jobshop",
-        ),
-        MathTask(
-            "cgal-remeshing",
-            "cgal_remeshing",
-            "cgal-feature-remeshing",
-            "cgal_verifier",
-            "cgal-remeshing",
-        ),
-    )
-}
 
 
 def configured_run(
@@ -220,19 +161,7 @@ def _display_path(path: Path) -> str:
 
 
 def _write_replay(task: MathTask, payload: dict[str, Any], path: Path) -> None:
-    if task.name == "steiner":
-        from examples.math.steiner.problem import write_demo_javascript
-    elif task.name == "robot-routing":
-        from examples.math.robot_routing.problem import write_demo_javascript
-    elif task.name == "non-obtuse-mesh":
-        from examples.math.non_obtuse_mesh.problem import write_demo_javascript
-    elif task.name == "jobshop":
-        from examples.math.jobshop.problem import write_demo_javascript
-    elif task.name == "cgal-remeshing":
-        from examples.math.cgal_remeshing.problem import write_demo_javascript
-    else:
-        raise ValueError(f"Math task {task.name!r} has no replay writer")
-    write_demo_javascript(payload, path)
+    write_math_replay(task, payload, path)
 
 
 def main() -> int:
