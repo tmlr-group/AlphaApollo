@@ -30,6 +30,7 @@ api = ["openai>=1.0"]
 mcp = ["mcp>=1.27,<2"]
 test = [
     "pytest>=7.0",
+    "pillow>=10",
     "pyarrow>=15,<26",
     "sympy>=1.12,<2",
     "pyyaml>=6.0",
@@ -41,6 +42,7 @@ test = [
 dev = [
     "openai>=1.0",
     "pytest>=7.0",
+    "pillow>=10",
     "pyarrow>=15,<26",
     "sympy>=1.12,<2",
     "ruff==0.15.6",

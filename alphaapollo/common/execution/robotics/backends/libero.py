@@ -961,6 +961,7 @@ class LiberoBackend:
                 "bddl_file": spec["bddl_file"],
                 "environment_version": task.environment_version,
                 "camera": {"height": self._camera_height, "width": self._camera_width},
+                "image_orientation": "raw",
                 "reset_context": reset_context,
                 "seed_lifecycle": seed_lifecycle,
             }

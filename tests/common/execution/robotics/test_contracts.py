@@ -11,6 +11,7 @@ from alphaapollo.common.execution.robotics import (
     RobotAction,
     RobotCameraRole,
     RobotGroundedPoint,
+    RobotImageOrientation,
     RobotObservation,
     RobotResetResult,
     RobotTask,
@@ -116,6 +117,7 @@ def test_public_observation_has_typed_views_and_selected_proprioception() -> Non
     assert public.rgb_views[0].name == "fixed_camera"
     assert public.rgb_views[0].role is RobotCameraRole.FIXED
     assert public.rgb_views[0].artifact_ref.id == fixed_id
+    assert public.rgb_views[0].orientation is None
     assert public.proprioception == PublicRobotProprioception(
         joint_positions_rad=(0.1, 0.2),
         gripper_joint_positions_m=(0.04, -0.04),
@@ -123,6 +125,37 @@ def test_public_observation_has_typed_views_and_selected_proprioception() -> Non
         end_effector_quaternion_xyzw=(0.0, 0.0, 0.0, 1.0),
     )
     assert not hasattr(public, "to_dict")
+
+
+def test_public_observation_preserves_declared_image_orientation() -> None:
+    fixed_id = "2" * 64
+    observation = RobotObservation(
+        state={},
+        artifact_refs=({"id": fixed_id, "type": "image/png"},),
+        backend_metadata={
+            "artifact_roles": {"fixed_camera": fixed_id},
+            "environment": {"image_orientation": "raw"},
+        },
+    )
+
+    public = to_public_robot_observation(observation)
+
+    assert public.rgb_views[0].orientation is RobotImageOrientation.RAW
+
+
+def test_public_observation_rejects_unknown_image_orientation() -> None:
+    fixed_id = "3" * 64
+    observation = RobotObservation(
+        state={},
+        artifact_refs=({"id": fixed_id, "type": "image/png"},),
+        backend_metadata={
+            "artifact_roles": {"fixed_camera": fixed_id},
+            "environment": {"image_orientation": "sideways"},
+        },
+    )
+
+    with pytest.raises(ValueError, match="image_orientation is unsupported"):
+        to_public_robot_observation(observation)
 
 
 def test_public_proprioception_enforces_documented_shapes() -> None:

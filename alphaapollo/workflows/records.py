@@ -344,7 +344,10 @@ RESULT_SCHEMA_VERSION = 6
 # v3 records the closed public Driver request instead of the private Episode
 # and raw Backend observation, and resume reprojects that request from the
 # private trace before accepting it.
-ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION = 3
+# v4 records every public RGB view's orientation, including an explicit null
+# when the Backend did not declare one, so resume can detect orientation changes
+# while reprojecting the private observation trace.
+ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION = 4
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
 
@@ -809,6 +812,7 @@ def _public_observation_evidence(observation: object) -> dict[str, Any]:
             {
                 "name": view.name,
                 "role": view.role.value,
+                "orientation": (None if view.orientation is None else view.orientation.value),
                 "image_handle": {
                     "artifact_id": view.artifact_ref.id,
                     "media_type": view.artifact_ref.type,

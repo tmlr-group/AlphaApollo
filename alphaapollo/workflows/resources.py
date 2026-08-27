@@ -1718,7 +1718,8 @@ class _ScriptedVLAProvider:
             _non_empty_string(model, "environment fake VLA model")
 
     def predict(self, request: object) -> object:
-        from alphaapollo.common.execution.tools.robotics import VLARequest, VLAResult
+        from alphaapollo.common.execution.tools.robotics import VLARequest
+        from alphaapollo.common.generation.vla import VLAResult
 
         if not isinstance(request, VLARequest):
             raise TypeError("fake VLA provider expects VLARequest")

@@ -87,7 +87,10 @@ class _VLAProvider:
             ),
             provider="fake-vla",
             model="fake-v1",
-            metadata={"checkpoint": "artifact://vla/fake-v1"},
+            metadata={
+                "checkpoint": "artifact://vla/fake-v1",
+                "inference_index": len(self.requests),
+            },
         )
 
     def close(self) -> None:
@@ -344,12 +347,17 @@ def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> No
     assert payload["simulator_steps_executed"] == 4
     assert payload["vla_inference_calls"] == 2
     assert payload["action_chunks"] == 2
+    assert payload["inference_metadata"] == [
+        {"checkpoint": "artifact://vla/fake-v1", "inference_index": 1},
+        {"checkpoint": "artifact://vla/fake-v1", "inference_index": 2},
+    ]
     assert set(payload) == {
         "actions_requested",
         "actions_executed",
         "simulator_steps_executed",
         "vla_inference_calls",
         "action_chunks",
+        "inference_metadata",
     }
 
 
@@ -380,6 +388,9 @@ def test_vla_act_timeout_budget_spans_re_predictions(monkeypatch) -> None:
     assert payload["action_chunks"] == 1
     assert payload["actions_executed"] == len(backend.calls)
     assert payload["actions_executed"] < 10
+    assert payload["inference_metadata"] == [
+        {"checkpoint": "artifact://vla/fake-v1", "inference_index": 1}
+    ]
 
 
 def test_vla_act_fails_recoverably_when_budget_expires_before_any_action(
@@ -404,6 +415,7 @@ def test_vla_act_fails_recoverably_when_budget_expires_before_any_action(
     payload = _failure_payload(response)
     assert "timeout budget exhausted" in payload["error"]
     assert "timeout budget exhausted" in payload["traceback"]
+    assert payload["inference_metadata"] == []
     assert provider.requests == []
 
 
@@ -424,6 +436,7 @@ def test_vla_act_refuses_terminal_episode_without_provider_round_trip() -> None:
     payload = _failure_payload(response)
     assert "already terminal" in payload["error"]
     assert "already terminal" in payload["traceback"]
+    assert payload["inference_metadata"] == []
     assert provider.requests == []
 
 
@@ -449,12 +462,16 @@ def test_vla_act_stops_chunk_on_backend_terminal_success() -> None:
     assert payload["simulator_steps_executed"] == 1
     assert payload["vla_inference_calls"] == 1
     assert payload["action_chunks"] == 1
+    assert payload["inference_metadata"] == [
+        {"checkpoint": "artifact://vla/fake-v1", "inference_index": 1}
+    ]
     assert set(payload) == {
         "actions_requested",
         "actions_executed",
         "simulator_steps_executed",
         "vla_inference_calls",
         "action_chunks",
+        "inference_metadata",
     }
 
 
@@ -655,6 +672,7 @@ def test_mcp_vla_adapter_hides_transport_and_normalizes_structured_result() -> N
         {
             "name": "camera_view_1",
             "role": "auxiliary_camera",
+            "orientation": None,
             "image_handle": {"artifact_id": "frame-1", "media_type": "image/png"},
         }
     ]
@@ -879,6 +897,7 @@ def test_vla_act_invalid_max_actions_uses_rpent_bad_arguments_payload() -> None:
     assert payload == {
         "error": "bad arguments for vla_act: max_actions must be a positive integer",
         "got": arguments,
+        "inference_metadata": [],
     }
     assert backend.calls == []
 
@@ -1570,6 +1589,9 @@ def test_vla_act_provider_failure_after_a_chunk_reports_authoritative_counters()
     assert payload["actions_requested"] == 2
     assert payload["vla_inference_calls"] == 2
     assert payload["action_chunks"] == 1
+    assert payload["inference_metadata"] == [
+        {"checkpoint": "artifact://vla/fake-v1", "inference_index": 1}
+    ]
 
 
 def test_vla_act_provider_failure_before_actions_reports_exact_zero_counters() -> None:
@@ -1596,6 +1618,7 @@ def test_vla_act_provider_failure_before_actions_reports_exact_zero_counters() -
     assert payload["actions_requested"] == 0
     assert payload["vla_inference_calls"] == 1
     assert payload["action_chunks"] == 0
+    assert payload["inference_metadata"] == []
     assert "progress_uncertain" not in payload
 
 
@@ -1626,6 +1649,30 @@ def test_vla_act_lost_backend_response_marks_progress_uncertain() -> None:
     assert payload["actions_requested"] == 2
     assert payload["vla_inference_calls"] == 1
     assert payload["action_chunks"] == 1
+    assert payload["inference_metadata"] == [
+        {"checkpoint": "artifact://vla/fake-v1", "inference_index": 1}
+    ]
+
+
+def test_vla_act_retains_result_metadata_before_action_budget_validation() -> None:
+    handlers, _, _, backend = _handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-invalid-chunk",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup", "max_actions": 1},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["error"].endswith("returned 2 actions; limit is 1")
+    assert payload["inference_metadata"] == [
+        {"checkpoint": "artifact://vla/fake-v1", "inference_index": 1}
+    ]
+    assert backend.calls == []
 
 
 def test_vla_act_stale_backend_snapshot_marks_progress_uncertain() -> None:

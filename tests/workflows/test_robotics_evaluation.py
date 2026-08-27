@@ -134,6 +134,27 @@ def _input(state: int, *, task_index: int = 0) -> WorkflowInput:
     )
 
 
+def _rgb_observation(step: int, *, orientation: str | None) -> dict[str, object]:
+    fixed_id = f"fixed-frame-{step}"
+    wrist_id = f"wrist-frame-{step}"
+    backend_metadata: dict[str, object] = {
+        "artifact_roles": {
+            "fixed_camera": fixed_id,
+            "wrist_camera": wrist_id,
+        }
+    }
+    if orientation is not None:
+        backend_metadata["environment"] = {"image_orientation": orientation}
+    return {
+        "state": {"step": step},
+        "artifact_refs": [
+            {"id": fixed_id, "type": "image/png"},
+            {"id": wrist_id, "type": "image/png"},
+        ],
+        "backend_metadata": backend_metadata,
+    }
+
+
 def _rewrite_evidence_with_matching_digest(
     evidence_path: Path,
     trace: dict[str, object],
@@ -446,6 +467,50 @@ def test_end_to_end_uses_run_record_resume_and_completeness_report(tmp_path: Pat
     assert not list((tmp_path / "output").glob("*.jsonl"))
 
 
+@pytest.mark.parametrize(
+    ("orientation", "expected_orientation"),
+    [(None, None), ("raw", "raw")],
+)
+def test_driver_request_evidence_records_each_rgb_view_orientation(
+    tmp_path: Path,
+    orientation: str | None,
+    expected_orientation: str | None,
+) -> None:
+    raw = _raw_config(tmp_path)
+    backend_options = raw["environment"]["options"]["backend"]["options"]  # type: ignore[index]
+    backend_options["transitions"][0]["observation"] = _rgb_observation(  # type: ignore[index]
+        1,
+        orientation=orientation,
+    )
+    config = parse_run_config(raw)
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
+    views = trace["driver_attempts"][0]["request"]["observation"]["rgb_views"]
+    assert views == [
+        {
+            "name": "fixed_camera",
+            "role": "fixed_camera",
+            "orientation": expected_orientation,
+            "image_handle": {
+                "artifact_id": "fixed-frame-1",
+                "media_type": "image/png",
+            },
+        },
+        {
+            "name": "wrist_camera",
+            "role": "wrist_camera",
+            "orientation": expected_orientation,
+            "image_handle": {
+                "artifact_id": "wrist-frame-1",
+                "media_type": "image/png",
+            },
+        },
+    ]
+
+
 def test_task_environment_reuses_one_resource_for_task_rollouts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -494,7 +559,7 @@ def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
 
     evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
     trace = json.loads(evidence_path.read_text(encoding="utf-8"))
-    assert trace["episode_evidence_schema_version"] == 3
+    assert trace["episode_evidence_schema_version"] == 4
     assert "driver_calls" not in trace
     assert len(trace["driver_attempts"]) == 1
     attempt = trace["driver_attempts"][0]
@@ -592,7 +657,7 @@ def test_resume_refuses_a_result_whose_episode_evidence_was_modified(tmp_path: P
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
 
     restored = json.loads(evidence_path.read_text(encoding="utf-8"))
-    assert restored["episode_evidence_schema_version"] == 3
+    assert restored["episode_evidence_schema_version"] == 4
 
 
 def test_resume_refuses_tampered_public_driver_request_with_matching_digest(
@@ -637,6 +702,36 @@ def test_resume_reprojects_private_observation_before_accepting_driver_evidence(
         "rgb_views": [],
         "proprioception": None,
     }
+
+
+def test_resume_reprojects_private_rgb_orientation_with_matching_digest(
+    tmp_path: Path,
+) -> None:
+    raw = _raw_config(tmp_path)
+    backend_options = raw["environment"]["options"]["backend"]["options"]  # type: ignore[index]
+    backend_options["transitions"][0]["observation"] = _rgb_observation(  # type: ignore[index]
+        1,
+        orientation="raw",
+    )
+    config = parse_run_config(raw)
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
+    request_view = trace["driver_attempts"][0]["request"]["observation"]["rgb_views"][0]
+    assert request_view["orientation"] == "raw"
+    for key in ("actions", "action_attempts"):
+        private_metadata = trace[key][0]["transition"]["observation"]["backend_metadata"]
+        assert private_metadata["environment"]["image_orientation"] == "raw"
+        private_metadata["environment"]["image_orientation"] = "upright"
+    _rewrite_evidence_with_matching_digest(evidence_path, trace)
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
+    restored_view = restored["driver_attempts"][0]["request"]["observation"]["rgb_views"][0]
+    restored_private = restored["actions"][0]["transition"]["observation"]["backend_metadata"]
+    assert restored_view["orientation"] == "raw"
+    assert restored_private["environment"]["image_orientation"] == "raw"
 
 
 @pytest.mark.parametrize(

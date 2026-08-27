@@ -175,6 +175,16 @@ def test_common_has_no_product_line_imports() -> None:
     assert _find_violations(_COMMON_ROOT, _PRODUCT_PREFIXES) == []
 
 
+def test_vla_generation_does_not_import_execution_tools() -> None:
+    assert (
+        _find_violations(
+            _COMMON_ROOT / "generation" / "vla",
+            {"alphaapollo.common.execution.tools"},
+        )
+        == []
+    )
+
+
 def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Path) -> None:
     root = tmp_path / "alphaapollo"
     source = root / "common" / "probe.py"
@@ -266,7 +276,7 @@ import sys
 for name in (
     'docker', 'openai', 'torch', 'ray', 'verl', 'vllm', 'sglang',
     'requests', 'sympy', 'gym', 'gym_sokoban', 'pyarrow', 'datasets',
-    'openpi_client',
+    'openpi_client', 'PIL',
 ):
     sys.modules[name] = None
 import alphaapollo.common
@@ -275,6 +285,8 @@ import alphaapollo.common.environment
 import alphaapollo.common.execution
 import alphaapollo.common.generation
 import alphaapollo.common.generation.vla
+import alphaapollo.common.generation.vla.adapters
+import alphaapollo.common.generation.vla.adapters.libero_openpi
 import alphaapollo.common.grader
 import alphaapollo.common.prompts
 import alphaapollo.common.trajectory
