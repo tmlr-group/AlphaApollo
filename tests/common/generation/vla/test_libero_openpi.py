@@ -496,6 +496,26 @@ def test_adapter_propagates_missing_artifact_without_inference(
     assert image_tools_stub == []
 
 
+def test_adapter_does_not_reclassify_artifact_loader_system_failure(
+    tmp_path: Path,
+    image_tools_stub: list[np.ndarray],
+) -> None:
+    store = ArtifactStore(tmp_path / "artifacts")
+    policy = _FakePolicy()
+
+    def unavailable_loader(_ref: ArtifactRef) -> bytes:
+        raise PermissionError("artifact storage is unavailable")
+
+    with pytest.raises(PermissionError, match="artifact storage is unavailable"):
+        _infer(
+            LiberoOpenPIAdapter(policy=policy, load_artifact=unavailable_loader),
+            _observation(store),
+        )
+
+    assert policy.inputs == []
+    assert image_tools_stub == []
+
+
 def test_adapter_propagates_artifact_digest_mismatch_without_inference(
     tmp_path: Path,
     image_tools_stub: list[np.ndarray],
@@ -955,7 +975,19 @@ def test_supported_adapter_exports_have_one_identity() -> None:
         *adapters.__all__,
         "OpenPIClientPolicy",
         "VLAPolicy",
+        "VLAResult",
     ]
+
+
+def test_vla_result_compatibility_exports_have_one_identity() -> None:
+    from alphaapollo.common.execution.tools.robotics import VLAResult as RoboticsResult
+    from alphaapollo.common.execution.tools.robotics.vla import VLAResult as ToolModuleResult
+    from alphaapollo.common.generation.vla import VLAResult
+    from alphaapollo.common.generation.vla.result import VLAResult as ResultImplementation
+
+    assert VLAResult is ResultImplementation
+    assert RoboticsResult is ResultImplementation
+    assert ToolModuleResult is ResultImplementation
 
 
 def test_call_site_contract_matches_the_pinned_real_image_tools() -> None:

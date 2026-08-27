@@ -22,9 +22,11 @@ primitive. Their filenames are kept stable for import compatibility:
 
 - `generation/base.py` and `generation/backends/` own text generation.
   `generation/vla/` is a parallel VLA inference package: its root owns the raw
-  mapping-to-mapping contract and optional clients, while `adapters/` owns
-  benchmark-specific model-boundary conversion. It owns no robot execution,
-  Agent, or Workflow policy.
+  mapping-to-mapping contract and optional clients, `result.py` owns the
+  provider-neutral validated action result, and `adapters/` owns
+  benchmark-specific model-boundary conversion. The former execution-tool
+  result paths remain compatibility re-exports. This package owns no robot
+  execution, Agent, or Workflow policy.
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.

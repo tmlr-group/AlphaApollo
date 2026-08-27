@@ -175,6 +175,16 @@ def test_common_has_no_product_line_imports() -> None:
     assert _find_violations(_COMMON_ROOT, _PRODUCT_PREFIXES) == []
 
 
+def test_vla_generation_does_not_import_execution_tools() -> None:
+    assert (
+        _find_violations(
+            _COMMON_ROOT / "generation" / "vla",
+            {"alphaapollo.common.execution.tools"},
+        )
+        == []
+    )
+
+
 def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Path) -> None:
     root = tmp_path / "alphaapollo"
     source = root / "common" / "probe.py"

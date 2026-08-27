@@ -43,8 +43,8 @@ from alphaapollo.common.execution.robotics import (
     RobotImageOrientation,
     RobotProtocolError,
 )
-from alphaapollo.common.execution.tools.robotics.vla import VLAResult
 from alphaapollo.common.generation.vla.base import VLAPolicy
+from alphaapollo.common.generation.vla.result import VLAResult
 
 __all__ = [
     "LIBERO_OPENPI_ADAPTER_IDENTITY",
@@ -86,6 +86,8 @@ _STATE_FIELDS = (
     "gripper_joint_positions_m[1]",
 )
 
+# Missing or corrupt evidence is normalized by loaders as ``ValueError``.
+# Storage and runtime failures must propagate so evaluation marks the run system-invalid.
 ArtifactLoader = Callable[[ArtifactRef], bytes]
 
 
