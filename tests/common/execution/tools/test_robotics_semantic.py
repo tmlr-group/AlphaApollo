@@ -40,12 +40,16 @@ from alphaapollo.common.execution.tools.robotics import (
     FINISH_SPEC,
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_TOOL_SPECS,
+    InspectionTools,
     MCPPerceptionProvider,
     MCPProviderError,
     MCPVLAProvider,
     PerceptionRequest,
     PerceptionResult,
+    PerceptionTools,
+    PrimitiveTools,
     RoboticsToolExecutor,
+    VLAActTool,
     VLARequest,
     VLAResult,
     build_robotics_tool_executors,
@@ -241,6 +245,37 @@ def _handlers() -> tuple[
         episode=_episode(backend),
     )
     return handlers, vla, perception, backend
+
+
+@pytest.mark.parametrize(
+    "consumer",
+    ("vla", "perception", "inspection", "primitive", "factory"),
+)
+def test_robotics_consumers_reject_raw_backend_before_dispatch(consumer: str) -> None:
+    backend = _Backend()
+    vla = _VLAProvider()
+    perception = _PerceptionProvider()
+    constructors = {
+        "vla": lambda: VLAActTool(provider=vla, episode=backend),
+        "perception": lambda: PerceptionTools(provider=perception, episode=backend),
+        "inspection": lambda: InspectionTools(episode=backend),
+        "primitive": lambda: PrimitiveTools(episode=backend),
+        "factory": lambda: build_robotics_tool_executors(
+            vla_provider=vla,
+            perception_provider=perception,
+            episode=backend,
+        ),
+    }
+
+    with pytest.raises(TypeError, match="episode must implement RobotEpisode"):
+        constructors[consumer]()
+
+    assert backend.calls == []
+    assert backend.closes == 0
+    assert vla.requests == []
+    assert vla.closes == 0
+    assert perception.requests == []
+    assert perception.closes == 0
 
 
 def _invoke(

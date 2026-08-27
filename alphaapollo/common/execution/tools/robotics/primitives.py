@@ -32,6 +32,7 @@ from alphaapollo.common.execution.robotics import (
     PublicRobotTransition,
     RobotAction,
     RobotEpisode,
+    is_robot_episode,
 )
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -174,7 +175,7 @@ class PrimitiveTools:
     episode: RobotEpisode
 
     def __post_init__(self) -> None:
-        if not isinstance(self.episode, RobotEpisode):
+        if not is_robot_episode(self.episode):
             raise TypeError("episode must implement RobotEpisode")
 
     # -- shared plumbing ------------------------------------------------------

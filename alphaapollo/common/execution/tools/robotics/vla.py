@@ -21,6 +21,7 @@ from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
     PublicRobotTransition,
     RobotEpisode,
+    is_robot_episode,
 )
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -134,7 +135,7 @@ class VLAActTool:
     def __post_init__(self) -> None:
         if not isinstance(self.provider, VLAProvider):
             raise TypeError("provider must implement VLAProvider")
-        if not isinstance(self.episode, RobotEpisode):
+        if not is_robot_episode(self.episode):
             raise TypeError("episode must implement RobotEpisode")
         self.default_max_actions = _positive_int(
             self.default_max_actions,

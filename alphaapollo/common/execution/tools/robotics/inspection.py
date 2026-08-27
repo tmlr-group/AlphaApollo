@@ -19,7 +19,8 @@ from typing import Any
 
 from alphaapollo.common.execution.robotics import (
     RobotEpisode,
-    RobotInspectionEpisode,
+    is_robot_episode,
+    is_robot_inspection_episode,
 )
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -101,7 +102,7 @@ class InspectionTools:
     episode: RobotEpisode
 
     def __post_init__(self) -> None:
-        if not isinstance(self.episode, RobotEpisode):
+        if not is_robot_episode(self.episode):
             raise TypeError("episode must implement RobotEpisode")
 
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
@@ -126,7 +127,7 @@ class InspectionTools:
                     "termination_reason": status.termination_reason,
                 }
             elif request.tool_id == VIEW_CAMERA_META_SPEC.tool_id:
-                if not isinstance(self.episode, RobotInspectionEpisode):
+                if not is_robot_inspection_episode(self.episode):
                     raise RuntimeError("this episode does not publish camera metadata")
                 cameras = thaw_json(self.episode.camera_metadata())
                 if not cameras:
@@ -144,7 +145,7 @@ class InspectionTools:
                     cameras = {selected: cameras[selected]}
                 payload = {"cameras": cameras}
             else:
-                if not isinstance(self.episode, RobotInspectionEpisode):
+                if not is_robot_inspection_episode(self.episode):
                     raise RuntimeError(
                         "this episode does not expose live metric depth for back_project"
                     )

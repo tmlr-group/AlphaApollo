@@ -17,7 +17,8 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
     RobotEpisode,
-    RobotInspectionEpisode,
+    is_robot_episode,
+    is_robot_inspection_episode,
 )
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -189,7 +190,7 @@ class PerceptionTools:
     def __post_init__(self) -> None:
         if not isinstance(self.provider, PerceptionProvider):
             raise TypeError("provider must implement PerceptionProvider")
-        if not isinstance(self.episode, RobotEpisode):
+        if not is_robot_episode(self.episode):
             raise TypeError("episode must implement RobotEpisode")
         if (
             isinstance(self.default_min_score, bool)
@@ -233,7 +234,7 @@ class PerceptionTools:
                 pixel_x, pixel_y = self._centroid_pixel(item)
                 item["camera"] = camera
                 item["centroid_pixel"] = {"x": pixel_x, "y": pixel_y}
-                if not isinstance(self.episode, RobotInspectionEpisode):
+                if not is_robot_inspection_episode(self.episode):
                     raise RuntimeError("episode does not expose live metric depth")
                 point = self.episode.back_project(
                     camera=camera,

@@ -284,6 +284,26 @@ class ScriptedBridge:
         self.closed = True
 
 
+def test_environment_rejects_raw_backend_before_lifecycle_side_effects() -> None:
+    backend = FakeRobotBackend()
+    bridge = ScriptedBridge([])
+
+    with pytest.raises(TypeError, match="episode must implement RobotEpisode"):
+        RobotEnvironment(
+            episode=backend,
+            instruction="pick the red cube",
+            task_id="t1",
+            benchmark="fake",
+            tool_bridge=bridge,
+        )
+
+    assert backend.reset_calls == []
+    assert backend.reset_contexts == []
+    assert backend.steps_used == 0
+    assert backend.close_count == 0
+    assert bridge.dispatched == []
+
+
 def _environment(
     *,
     backend: Any,

@@ -11,10 +11,14 @@ import math
 from collections.abc import Mapping, Sequence
 from inspect import getattr_static
 from types import MappingProxyType
-from typing import Any
+from typing import Any, ClassVar, Literal
 
 from alphaapollo.common.artifacts.schemas import require_json_value
-from alphaapollo.common.execution.robotics.protocol import RobotBackend, RobotGeometryBackend
+from alphaapollo.common.execution.robotics.protocol import (
+    ROBOT_EPISODE_CAPABILITY,
+    RobotBackend,
+    RobotGeometryBackend,
+)
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     PublicRobotObservation,
@@ -168,6 +172,10 @@ class BackendRobotEpisode:
     backend provenance never leave this adapter.  A bound instance permits one
     reset attempt so it cannot silently switch tasks underneath an Agent.
     """
+
+    _alphaapollo_robot_episode_capability: ClassVar[Literal["alphaapollo.robot_episode.v1"]] = (
+        ROBOT_EPISODE_CAPABILITY
+    )
 
     __slots__ = (
         "_backend",

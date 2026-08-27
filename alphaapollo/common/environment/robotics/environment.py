@@ -24,7 +24,6 @@ import math
 import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import replace
-from inspect import getattr_static
 from typing import Any
 
 from alphaapollo.common.environment.base import (
@@ -51,6 +50,7 @@ from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
     RobotEpisode,
     RobotEpisodeStatus,
+    is_robot_episode,
 )
 from alphaapollo.common.execution.tools import ToolCatalog
 from alphaapollo.common.execution.tools.robotics import (
@@ -75,45 +75,6 @@ _TERMINATION_ENVIRONMENT = "environment_terminated"
 _TERMINATION_TURNS = "max_turns_exhausted"
 _TERMINATION_STEPS = "max_episode_steps_exhausted"
 _TERMINATION_INTERNAL = "internal_error"
-
-_ROBOT_EPISODE_MEMBERS = (
-    "reset",
-    "observe",
-    "execute",
-    "status",
-    "close",
-)
-_ROBOT_BACKEND_MEMBERS = (
-    "reset",
-    "observe",
-    "execute",
-    "close",
-    "terminated",
-    "truncated",
-    "success",
-    "termination_reason",
-    "steps_used",
-)
-_MISSING = object()
-
-
-def _implements_robot_backend(value: object) -> bool:
-    """Check the structural contract without evaluating backend properties.
-
-    Python 3.10's runtime-checkable Protocol implementation uses ``hasattr``
-    for data members. That evaluates properties such as ``success`` during
-    construction and can consume or fail a simulator-backed verdict before the
-    episode starts. Static lookup preserves the structural check without
-    reading live backend state.
-    """
-
-    return all(
-        getattr_static(value, name, _MISSING) is not _MISSING for name in _ROBOT_BACKEND_MEMBERS
-    )
-
-
-def _implements_robot_episode(value: object) -> bool:
-    return all(callable(getattr(value, name, None)) for name in _ROBOT_EPISODE_MEMBERS)
 
 
 def _positive_int_or_none(value: object, *, name: str) -> int | None:
@@ -187,7 +148,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         load_artifact: ArtifactLoader | None = None,
         catalog: ToolCatalog | None = None,
     ) -> None:
-        if not _implements_robot_episode(episode):
+        if not is_robot_episode(episode):
             raise TypeError("episode must implement RobotEpisode")
         instruction = _require_non_empty_string(instruction, name="instruction")
         task_id = _require_non_empty_string(task_id, name="task_id")

@@ -19,12 +19,15 @@ from alphaapollo.common.execution.robotics.evaluation_episode import (
     run_robot_episode,
 )
 from alphaapollo.common.execution.robotics.protocol import (
+    ROBOT_EPISODE_CAPABILITY,
     RobotBackend,
     RobotEpisode,
     RobotEvidenceError,
     RobotGeometryBackend,
     RobotInspectionEpisode,
     RobotProtocolError,
+    is_robot_episode,
+    is_robot_inspection_episode,
 )
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
@@ -48,6 +51,7 @@ from alphaapollo.common.execution.robotics.schemas import (
 
 __all__ = [
     "BackendRobotEpisode",
+    "ROBOT_EPISODE_CAPABILITY",
     "ActionAttemptEvidence",
     "ActionEvidence",
     "ActionPhase",
@@ -83,6 +87,8 @@ __all__ = [
     "RobotResetResult",
     "RobotTask",
     "RobotTransition",
+    "is_robot_episode",
+    "is_robot_inspection_episode",
     "public_camera_name_map",
     "run_robot_episode",
     "to_public_robot_observation",

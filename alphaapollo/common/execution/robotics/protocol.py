@@ -8,7 +8,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Protocol, runtime_checkable
+from inspect import getattr_static
+from typing import Any, ClassVar, Final, Literal, Protocol, TypeGuard, runtime_checkable
 
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
@@ -23,6 +24,14 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotTask,
     RobotTransition,
 )
+
+ROBOT_EPISODE_CAPABILITY: Final[Literal["alphaapollo.robot_episode.v1"]] = (
+    "alphaapollo.robot_episode.v1"
+)
+_ROBOT_EPISODE_MARKER = "_alphaapollo_robot_episode_capability"
+_ROBOT_EPISODE_METHODS = ("reset", "observe", "execute", "status", "close")
+_ROBOT_INSPECTION_METHODS = ("camera_metadata", "camera_names", "back_project")
+_MISSING = object()
 
 
 class RobotProtocolError(RuntimeError):
@@ -86,9 +95,16 @@ class RobotGeometryBackend(Protocol):
     ) -> RobotGroundedPoint: ...
 
 
-@runtime_checkable
 class RobotEpisode(Protocol):
-    """Public, episode-bound capability consumed by environments and tools."""
+    """Public, episode-bound capability consumed by environments and tools.
+
+    The class-level marker deliberately makes this contract structurally
+    disjoint from :class:`RobotBackend`. Runtime Protocol checks compare
+    member names rather than signatures, and the two execution surfaces
+    otherwise expose the same five method names.
+    """
+
+    _alphaapollo_robot_episode_capability: ClassVar[Literal["alphaapollo.robot_episode.v1"]]
 
     def reset(self) -> PublicRobotResetResult: ...
 
@@ -101,7 +117,6 @@ class RobotEpisode(Protocol):
     def close(self) -> None: ...
 
 
-@runtime_checkable
 class RobotInspectionEpisode(RobotEpisode, Protocol):
     """Optional public scene-inspection capabilities for semantic tools."""
 
@@ -118,10 +133,38 @@ class RobotInspectionEpisode(RobotEpisode, Protocol):
     ) -> RobotGroundedPoint: ...
 
 
+def _has_static_callable_member(value: object, name: str) -> bool:
+    member = getattr_static(value, name, _MISSING)
+    if isinstance(member, (classmethod, staticmethod)):
+        member = member.__func__
+    return callable(member)
+
+
+def is_robot_episode(value: object) -> TypeGuard[RobotEpisode]:
+    """Recognize an explicit public episode without evaluating descriptors."""
+
+    marker = getattr_static(type(value), _ROBOT_EPISODE_MARKER, _MISSING)
+    if type(marker) is not str or marker != ROBOT_EPISODE_CAPABILITY:
+        return False
+    return all(_has_static_callable_member(value, name) for name in _ROBOT_EPISODE_METHODS)
+
+
+def is_robot_inspection_episode(value: object) -> TypeGuard[RobotInspectionEpisode]:
+    """Recognize the optional public inspection surface without live reads."""
+
+    return is_robot_episode(value) and all(
+        _has_static_callable_member(value, name) for name in _ROBOT_INSPECTION_METHODS
+    )
+
+
 __all__ = [
+    "ROBOT_EPISODE_CAPABILITY",
     "RobotBackend",
     "RobotEpisode",
     "RobotEvidenceError",
     "RobotGeometryBackend",
+    "RobotInspectionEpisode",
     "RobotProtocolError",
+    "is_robot_episode",
+    "is_robot_inspection_episode",
 ]

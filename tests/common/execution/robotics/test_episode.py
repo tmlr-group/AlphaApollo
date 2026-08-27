@@ -7,14 +7,21 @@ import traceback
 import pytest
 
 from alphaapollo.common.execution.robotics import (
+    ROBOT_EPISODE_CAPABILITY,
     BackendRobotEpisode,
     EpisodeResetContext,
+    PublicRobotObservation,
+    PublicRobotResetResult,
+    PublicRobotTransition,
     RobotAction,
     RobotBackend,
+    RobotEpisodeStatus,
     RobotGroundedPoint,
     RobotObservation,
     RobotTask,
     RobotTransition,
+    is_robot_episode,
+    is_robot_inspection_episode,
 )
 from alphaapollo.common.execution.robotics.backends import FakeBackend
 
@@ -75,6 +82,59 @@ def _bound_episode(backend: RobotBackend) -> BackendRobotEpisode:
             simulator_seed=7,
         ),
     )
+
+
+class _ExternalRobotEpisode:
+    """Structurally valid public episode supplied outside the built-in adapter."""
+
+    _alphaapollo_robot_episode_capability = ROBOT_EPISODE_CAPABILITY
+
+    def reset(self) -> PublicRobotResetResult:
+        raise NotImplementedError
+
+    def observe(self) -> PublicRobotObservation:
+        raise NotImplementedError
+
+    def execute(self, action: RobotAction) -> PublicRobotTransition:
+        raise NotImplementedError
+
+    def status(self) -> RobotEpisodeStatus:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        return None
+
+
+def test_episode_capability_is_disjoint_from_raw_backend() -> None:
+    episode, backend = _episode()
+
+    assert not is_robot_episode(backend)
+    assert not is_robot_inspection_episode(backend)
+    assert is_robot_episode(episode)
+    assert is_robot_inspection_episode(episode)
+
+
+def test_episode_capability_preserves_external_structural_implementations() -> None:
+    episode = _ExternalRobotEpisode()
+
+    assert is_robot_episode(episode)
+    assert not is_robot_inspection_episode(episode)
+
+
+def test_episode_capability_rejects_unknown_marker_versions() -> None:
+    class FutureEpisode(_ExternalRobotEpisode):
+        _alphaapollo_robot_episode_capability = "alphaapollo.robot_episode.v2"
+
+    assert not is_robot_episode(FutureEpisode())
+
+
+def test_episode_capability_does_not_evaluate_marker_descriptors() -> None:
+    class PropertyMarkedEpisode(_ExternalRobotEpisode):
+        @property
+        def _alphaapollo_robot_episode_capability(self) -> str:
+            raise AssertionError("runtime validation must not evaluate descriptors")
+
+    assert not is_robot_episode(PropertyMarkedEpisode())
 
 
 def test_bound_episode_returns_only_public_dtos_and_atomic_status() -> None:
