@@ -6,7 +6,10 @@ from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from typing import Any, Protocol
 
+from alphaapollo.workflows.config import RunConfig, config_digest
+
 OPTIMIZATION_INTERFACE_VERSION = "reasoning-module.prompt.v2"
+WORKFLOW_OPTIMIZATION_INTERFACE_VERSION = "reasoning-module.workflow.v1"
 
 
 def text_digest(text: str) -> str:
@@ -155,6 +158,90 @@ class OptimizationResult:
         return asdict(self)
 
 
+@dataclass(frozen=True, slots=True)
+class WorkflowOptimizationBudget:
+    """Maximum complete Workflow trials available to one optimizer call."""
+
+    max_trials: int
+
+    def __post_init__(self) -> None:
+        if isinstance(self.max_trials, bool) or not isinstance(self.max_trials, int):
+            raise TypeError("max_trials must be an integer")
+        if self.max_trials < 0:
+            raise ValueError("max_trials must be non-negative")
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowCandidateProposal:
+    """One authoritative RunConfig candidate and its method-owned search record."""
+
+    method_id: str
+    parent_workflow_digest: str
+    candidate_config: RunConfig = field(repr=False)
+    mutation_record: dict[str, Any] = field(default_factory=dict)
+    search_record: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for name in ("method_id", "parent_workflow_digest"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be non-empty")
+        if not isinstance(self.candidate_config, RunConfig):
+            raise TypeError("candidate_config must be a RunConfig")
+        for name in ("mutation_record", "search_record"):
+            if not isinstance(getattr(self, name), dict):
+                raise TypeError(f"{name} must be a dict")
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowOptimizationResult:
+    """Auditable outcome for one method-agnostic Workflow optimization call."""
+
+    selected: str
+    selected_version: ReasoningModuleVersion
+    reason: str
+    method_id: str
+    incumbent_version: ReasoningModuleVersion
+    proposal: WorkflowCandidateProposal | None = field(default=None, repr=False)
+    candidate_version: ReasoningModuleVersion | None = None
+    incumbent: ExecutionEvidence | None = None
+    candidate: ExecutionEvidence | None = None
+    trial_count: int = 0
+    interface_version: str = WORKFLOW_OPTIMIZATION_INTERFACE_VERSION
+
+    @property
+    def promoted(self) -> bool:
+        return self.selected == "candidate"
+
+    def to_record(self) -> dict[str, Any]:
+        """Return an audit record without duplicating the RunConfig artifact."""
+
+        record = {
+            "selected": self.selected,
+            "selected_version": asdict(self.selected_version),
+            "reason": self.reason,
+            "method_id": self.method_id,
+            "incumbent_version": asdict(self.incumbent_version),
+            "proposal": None,
+            "candidate_version": (
+                asdict(self.candidate_version) if self.candidate_version is not None else None
+            ),
+            "incumbent": asdict(self.incumbent) if self.incumbent is not None else None,
+            "candidate": asdict(self.candidate) if self.candidate is not None else None,
+            "trial_count": self.trial_count,
+            "interface_version": self.interface_version,
+        }
+        if self.proposal is not None:
+            record["proposal"] = {
+                "method_id": self.proposal.method_id,
+                "parent_workflow_digest": self.proposal.parent_workflow_digest,
+                "candidate_workflow_digest": config_digest(self.proposal.candidate_config),
+                "mutation_record": dict(self.proposal.mutation_record),
+                "search_record": dict(self.proposal.search_record),
+            }
+        return record
+
+
 class PromptOperator(Protocol):
     @property
     def target(self) -> RolePromptTarget: ...
@@ -173,6 +260,49 @@ class ReasoningModuleAdapter(Protocol):
         self,
         parent: ReasoningModuleVersion,
         patch: PromptPatch,
+        candidate_id: str,
+    ) -> ReasoningModuleVersion: ...
+
+    def evaluate(
+        self,
+        version: ReasoningModuleVersion,
+        candidate_id: str,
+    ) -> ExecutionEvidence: ...
+
+
+class WorkflowTrialEvaluator(Protocol):
+    """AlphaLoop-owned capability for bounded intermediate Workflow trials."""
+
+    @property
+    def trials_used(self) -> int: ...
+
+    def evaluate(self, candidate: RunConfig, *, candidate_id: str) -> ExecutionEvidence: ...
+
+
+class WorkflowOptimizer(Protocol):
+    """Method-neutral proposal strategy with no promotion authority."""
+
+    @property
+    def method_id(self) -> str: ...
+
+    def optimize(
+        self,
+        incumbent: RunConfig,
+        *,
+        budget: WorkflowOptimizationBudget,
+        evaluate_trial: WorkflowTrialEvaluator,
+    ) -> WorkflowCandidateProposal: ...
+
+
+class WorkflowReasoningModuleAdapter(Protocol):
+    """Materialization and existing execution required by the Workflow controller."""
+
+    def read_config(self, version: ReasoningModuleVersion) -> RunConfig: ...
+
+    def materialize_workflow(
+        self,
+        parent: ReasoningModuleVersion,
+        candidate: RunConfig,
         candidate_id: str,
     ) -> ReasoningModuleVersion: ...
 

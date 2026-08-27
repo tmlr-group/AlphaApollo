@@ -138,8 +138,13 @@ class BioMemorySession:
                     working=memory,
                     default_tiers=config.resolved_profile.tier_names,
                 )
+            elif isinstance(memory, SharedMemory):
+                tiered = TieredMemory(
+                    persistent=memory,
+                    default_tiers=config.resolved_profile.tier_names,
+                )
             else:
-                raise TypeError("injected bio memory must be a WorkingMemory or TieredMemory")
+                raise TypeError("injected bio memory must implement SharedMemory")
         self._input = WorkflowInput(input_id=config.task_id, problem=_BIO_OBJECTIVE)
         self._session = WorkflowMemorySession(
             MemoryConfig(

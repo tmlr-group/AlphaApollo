@@ -1,4 +1,4 @@
-"""Atomic final comparison evaluated behind one test-once claim."""
+"""Atomic Bio ranking comparisons evaluated behind one test-once claim."""
 
 from __future__ import annotations
 

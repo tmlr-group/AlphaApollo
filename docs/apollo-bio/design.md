@@ -347,8 +347,9 @@ Boundaries:
 
 1. `data_preprocess/bio/` owns task construction and real input preparation. It never imports Agent,
    workflow, or UI code.
-2. `common/execution/bio/evaluation/` is the sole owner of protected labels, official metric adapters,
-   and test-once behavior. Agent, STATE tools, UI, and composition never read those labels.
+2. `common/grader/bio/` is the sole owner of protected labels, official metric adapters, Podman
+   grading, and test-once behavior. The former `common/execution/bio/evaluation/` import path is no
+   longer supported. Agent, STATE tools, UI, and composition never read protected labels.
 3. `common/execution/tools/bio/` owns scientific ToolSpecs and adapters; its `sandbox.py` owns only
    public scientific-tool isolation and cannot import or reuse protected evaluator state.
    `common/environment/bio/` owns tool grants and environment binding. Neither package imports

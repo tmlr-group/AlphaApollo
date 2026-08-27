@@ -166,6 +166,41 @@ def test_persistent_mode_uses_a_registered_non_mem0_provider(tmp_path) -> None:
     assert session.recall(ProposalContext(accepted_head=candidate))[0]["decision"] == "accepted"
 
 
+def test_working_mode_preserves_shared_memory_injection_contract(tmp_path) -> None:
+    class CustomSharedMemory:
+        def __init__(self) -> None:
+            self.entries: list[MemoryEntry] = []
+
+        def write(self, entry: MemoryEntry) -> str:
+            self.entries.append(entry)
+            return canonical_entry_id(entry)
+
+        def query(self, query, *, reader, top_k=5):
+            del query
+            return tuple(entry for entry in self.entries if entry.visible_to(reader))[:top_k]
+
+        def dedup(self, entry, *, threshold=0.95):
+            del threshold
+            entry_id = canonical_entry_id(entry)
+            return any(canonical_entry_id(stored) == entry_id for stored in self.entries)
+
+    memory = CustomSharedMemory()
+    config = BioMemoryConfig(
+        task_id="gene-task",
+        run_id="run-1",
+        journal_path=tmp_path / "memory.jsonl",
+        discovery_budget_count=1,
+        mode=MemoryMode.WORKING,
+    )
+    session = BioMemorySession(config, memory=memory)
+    result, candidate = _accepted_result()
+
+    session.observe(result)
+
+    assert len(memory.entries) == 1
+    assert session.recall(ProposalContext(accepted_head=candidate))[0]["decision"] == "accepted"
+
+
 @pytest.mark.parametrize("mode", [MemoryMode.OFF, MemoryMode.WORKING])
 def test_nonpersistent_modes_reject_backend_configuration(tmp_path, mode) -> None:
     with pytest.raises(ValueError, match="requires mode='persistent'"):
@@ -395,10 +430,6 @@ def test_bio_adapter_projects_byte_identical_entries_to_the_session(tmp_path) ->
     facade migration cannot silently change what Bio remembers.
     """
 
-    from alphaapollo.workflows.bio_memory import _BIO_OBJECTIVE, BioMemoryAdapter
-    from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
-    from alphaapollo.workflows.records import WorkflowInput
-
     config = BioMemoryConfig(
         task_id="gene-task",
         run_id="run-1",
@@ -416,21 +447,51 @@ def test_bio_adapter_projects_byte_identical_entries_to_the_session(tmp_path) ->
         if json.loads(line)["kind"] == "write_intent"
     )
 
-    adapter = BioMemoryAdapter(
-        namespace_id=config.namespace_id,
-        discovery_budget_count=config.discovery_budget_count,
+    stored = MemoryEntry.model_validate_json(json.dumps(intent["entry"]))
+    expected_record = {
+        "schema_version": 1,
+        "domain": "bio_ranking",
+        "objective": (
+            "Improve Recall@Budget while preserving Recall@FDR using only gold-free "
+            "virtual-cell evidence."
+        ),
+        "round": 1,
+        "model_hypothesis": "Move G2 into the fixed budget to test stronger VC evidence.",
+        "tested_budget_prefix": ["G2"],
+        "moved_into_budget": ["G2"],
+        "moved_out_of_budget": ["G1"],
+        "verified_observation": {
+            "recall_at_budget": 0.6,
+            "recall_at_fdr": 0.7,
+            "cost": 1.0,
+            "delta_recall_at_budget": 0.6 - 0.4,
+            "delta_recall_at_fdr": 0.0,
+        },
+        "decision": "accepted",
+        "decision_reason": "accepted",
+        "implication": (
+            "Retain this tested prefix as the new head; use its verified gains as the "
+            "baseline for the next controlled revision."
+        ),
+        "artifact_refs": ["ranking-artifact", "state-artifact", "event-artifact"],
+    }
+    expected = MemoryEntry(
+        kind=MemoryKind.RESULT,
+        content=json.dumps(expected_record, ensure_ascii=False, separators=(",", ":")),
+        scope=MemoryScope(
+            namespace_id="alphaapollo-bio",
+            task_id="gene-task",
+            run_id="run-1",
+        ),
+        provenance=MemoryProvenance(
+            actor_id="bio-evolution-coordinator",
+            source_event_id="event-artifact",
+            artifact_ids=("ranking-artifact", "state-artifact", "event-artifact"),
+        ),
     )
-    context = WorkflowMemoryContext(
-        workflow_name="bio",
-        run_id=config.run_id,
-        workflow_input=WorkflowInput(input_id=config.task_id, problem=_BIO_OBJECTIVE),
-        branch_index=0,
-        step_id="evolve",
-    )
-    entry = adapter.project_output(result, context=context, scope=adapter.scope(context=context))
 
-    assert entry is not None
-    assert canonical_entry_id(entry) == intent["entry_id"]
+    assert stored == expected
+    assert intent["entry_id"] == canonical_entry_id(expected)
 
 
 def test_bio_adapter_fails_closed_on_incomplete_results() -> None:

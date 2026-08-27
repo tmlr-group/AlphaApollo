@@ -9,7 +9,7 @@ Learning, and Evolving.
 - `generation/`: one model generation and backend adapters (Issue #185).
 - `environment/`: task action projection and Environment transitions.
 - `execution/`: typed tools, isolated backends, sessions, and workspaces.
-- `grader/`: policy-free answer normalization and deterministic grading.
+- `grader/`: policy-free answer grading plus protected domain ranking graders.
 - `prompts/`: canonical prompt resources and policy-free rendering shared by
   Learning and Reasoning.
 - `trajectory/`: complete episode capture, read-back, and persistence.
@@ -61,10 +61,11 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/tools/builtins/files.py` is the stable workspace-tool facade.
   Worker source, command construction, and host-side adapters live separately
   under `execution/tools/builtins/_files/`.
-- `execution/bio/schemas.py` owns public Bio row identity, while
-  `execution/bio/evaluation/` owns exact-index submissions, PerturbHD metrics,
-  Podman isolation, budgets, and the test-once bundle. Protected labels do not
-  cross this evaluator boundary.
+- `grader/bio/` owns public Bio row identity, exact-index submissions,
+  PerturbHD metrics, Podman isolation, budgets, and the test-once bundle.
+  Protected labels do not cross this grading boundary. Bio grading code imports
+  this package directly; the former `execution/bio/evaluation/` compatibility
+  package has been removed.
 - `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
   executor. `environment/bio/environment.py` binds that executor to the shared
   `DefaultEnvironment` grant and budget policy.

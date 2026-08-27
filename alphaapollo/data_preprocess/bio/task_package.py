@@ -8,7 +8,7 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from alphaapollo.common.execution.bio import CandidateKey
+from alphaapollo.common.grader.bio.models import CandidateKey
 
 
 @dataclass(frozen=True, slots=True)

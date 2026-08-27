@@ -36,6 +36,15 @@ The API key is read only from the environment and is excluded from Workflow dige
 - `config.py`: strict loading and task materialization paths for one-file recipes.
 - `configs/circle_packing_gepa.yaml`: the complete runnable Circle Packing + GEPA recipe.
 - `main.py`: compose and run one prompt-optimization iteration.
-- `optimization/tracker.py`, `optimization/selection.py`, `operators/workflow.py`, and
-  `operators/tool.py`: documented deferred
-  boundaries; they intentionally expose no unimplemented behavior.
+- `operators/workflow.py`: controller-owned Workflow mutation allowlist and fixed-envelope validation.
+- `optimization/tracker.py`, `optimization/selection.py`, and `operators/tool.py`: documented
+  deferred boundaries; they intentionally expose no unimplemented behavior.
+
+Workflow optimizers implement the method-neutral `WorkflowOptimizer` protocol. Iterative
+methods receive a metered trial evaluator that reuses `WorkflowRunner`; candidate methods
+cannot replace the dataset, runtimes, verifiers, Environment, output, execution, or scorer.
+The controller assigns each trial a monotonic execution ID, so repeated optimizer-provided
+candidate labels cannot overwrite an earlier trial's artifacts or evaluation evidence.
+The composition root selects the top-level Workflow fields a mutation family may change and
+names any roles whose inline system prompts are mutable. Prompt authority does not grant
+authority over a role's model, tools, target, identity, or prompt reference.

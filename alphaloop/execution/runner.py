@@ -54,6 +54,11 @@ class WorkflowRunner:
     ) -> str:
         return _role_prompt(self._resolve(version), target.role_id)
 
+    def read_config(self, version: ReasoningModuleVersion) -> RunConfig:
+        """Return the immutable authoritative config for a module version."""
+
+        return self._resolve(version)
+
     def materialize(
         self,
         parent: ReasoningModuleVersion,
@@ -85,6 +90,34 @@ class WorkflowRunner:
             workflow_digest=digest,
         )
         self._configs[version.artifact_ref] = candidate_config
+        return version
+
+    def materialize_workflow(
+        self,
+        parent: ReasoningModuleVersion,
+        candidate: RunConfig,
+        candidate_id: str,
+    ) -> ReasoningModuleVersion:
+        """Bind a validated complete Workflow candidate to one child version."""
+
+        if not _CANDIDATE_ID.fullmatch(candidate_id):
+            raise ValueError("candidate_id must be a safe path component")
+        self._resolve(parent)
+        if not isinstance(candidate, RunConfig):
+            raise TypeError("candidate must be a RunConfig")
+        validate_composition_config(candidate)
+        digest = config_digest(candidate)
+        lineage_digest = sha256(
+            f"{parent.version_id}\0{candidate_id}\0{digest}".encode()
+        ).hexdigest()[:12]
+        version_id = f"v-{lineage_digest}"
+        version = ReasoningModuleVersion(
+            version_id=version_id,
+            parent_version_id=parent.version_id,
+            artifact_ref=f"alphaapollo://workflow/{version_id}",
+            workflow_digest=digest,
+        )
+        self._configs[version.artifact_ref] = candidate
         return version
 
     def evaluate(
