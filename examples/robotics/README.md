@@ -1,5 +1,76 @@
 # Robotics demo
 
+## Canonical OpenPI evaluation runs
+
+The two leaves under `configs/runs/` exercise the shared evaluator through its
+one canonical CLI:
+
+- `libero_openpi_pi05_direct.yaml` calls OpenPI directly and lets the evaluator
+  execute five actions from every native ten-action prediction;
+- `libero_openpi_pi05_agentic.yaml` adds an AlphaApollo Agent that can use only
+  `vla_act` and `finish`. The Agent attaches to the already-reset Episode and
+  cannot reset, close, or step the raw Backend outside the controller ledger.
+
+Configuration has three owners. The packaged evaluation Profile owns benchmark
+semantics (suite sizes, seeds, camera shape, settling, horizons, and retry
+policy). The run leaf owns scope, coverage, dataset selection, method, and
+output. `alphaapollo/configs/deployment/openpi/{local,remote}.yaml` owns how the
+OpenPI service is reached or launched. Duplicating a Profile-owned field in a
+run, deployment, runtime, or Backend config is a preflight error.
+
+Both runnable leaves select the managed `local` deployment. To use an
+operator-owned service, copy the desired run leaf and change only its deployment
+default from `local` to `remote`, then fill the host, port, and expected public
+checkpoint identity in that deployment selection. The external recipe contains
+no launcher, checkpoint locator, or shutdown option, so AlphaApollo never owns
+or signals that service.
+
+Prepare one integrity-checked suite build first:
+
+```bash
+python -m alphaapollo.data_preprocess.robotics.prepare_libero \
+  --suite libero_spatial \
+  --environment-version libero-runtime-v1 \
+  --output-root /absolute/path/to/prepared-data
+```
+
+Then provide operator-owned locations and the public checkpoint label. The
+dataset variable names the concrete build directory containing
+`manifest.json`, not the parent output root:
+
+```bash
+export ALPHAAPOLLO_LIBERO_DATASET=/absolute/path/to/prepared-data/libero_spatial/v1
+export ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT=/absolute/path/to/run/artifacts
+export ALPHAAPOLLO_OPENPI_CHECKPOINT=gs://openpi-assets/checkpoints/pi05_libero
+export ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY=openpi-assets/pi05_libero
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/direct
+
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/libero_openpi_pi05_direct.yaml
+```
+
+For Agentic evaluation, also point the reasoning Runtime at an
+OpenAI-compatible model and use a fresh run directory:
+
+```bash
+export ALPHAAPOLLO_AGENT_BASE_URL=http://127.0.0.1:8001/v1
+export ALPHAAPOLLO_AGENT_API_KEY=EMPTY
+export ALPHAAPOLLO_AGENT_MODEL=served-model
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/agentic
+
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/libero_openpi_pi05_agentic.yaml
+```
+
+Both shipped leaves are deliberately `diagnostic`. The current OpenPI server
+reports the operator-provided checkpoint label but explicitly reports
+`checkpoint_identity_verified: false`; asking for `formal` therefore fails
+before the first simulator reset instead of silently downgrading the score.
+Every accepted run writes a location- and credential-free `run_manifest.json`
+after the OpenPI handshake and before constructing the LIBERO Backend. Real
+runs are sequential (`concurrency: 1`), non-resumable, and abort after the first
+uncertain OpenPI inference failure.
+
 Two runnable Workflow recipes for the robotics environment, kept together with
 the data and services they need:
 

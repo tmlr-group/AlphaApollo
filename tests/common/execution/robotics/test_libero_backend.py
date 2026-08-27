@@ -212,7 +212,9 @@ def _episode_spec(
         prediction_horizon=2,
         replan_steps=1,
         policy_horizon=2,
+        requested_scope="diagnostic",
         formal_scope=False,
+        run_manifest_digest="a" * 64,
         driver_identity="never-called-v1",
         task=task or _task(),
     )

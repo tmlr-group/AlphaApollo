@@ -1,0 +1,288 @@
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+
+from alphaapollo.common.execution.robotics import (
+    AgenticEvaluationDriver,
+    AgenticRunOutcome,
+    AgenticVLAProvider,
+    EpisodeInteraction,
+    EpisodeResetContext,
+    PublicRobotObservation,
+    PublicRobotProprioception,
+    RobotAction,
+    RobotObservation,
+    RobotTask,
+    RobotTransition,
+)
+from alphaapollo.common.execution.robotics.backends import FakeBackend
+from alphaapollo.common.execution.tools.robotics import VLARequest, VLAResult
+
+
+def _public_observation(position: float = 0.0) -> PublicRobotObservation:
+    return PublicRobotObservation(
+        proprioception=PublicRobotProprioception(joint_positions_rad=(position,))
+    )
+
+
+def _action(index: int) -> RobotAction:
+    return RobotAction(
+        kind="continuous",
+        arguments={"values": [float(index)] * 7},
+        provenance={"provider": "openpi", "chunk_index": index},
+    )
+
+
+def _result(call: int = 0) -> VLAResult:
+    return VLAResult(
+        actions=tuple(_action(index) for index in range(10)),
+        provider="openpi",
+        model="pi05",
+        metadata={"adapter": {"revision": "test-v1"}, "call": call},
+    )
+
+
+class _Adapter:
+    def __init__(self) -> None:
+        self.calls: list[tuple[PublicRobotObservation, str]] = []
+
+    def infer(self, *, observation: PublicRobotObservation, prompt: str) -> VLAResult:
+        self.calls.append((observation, prompt))
+        return _result(len(self.calls) - 1)
+
+
+def _request(
+    *,
+    observation: PublicRobotObservation | None = None,
+    max_actions: int = 25,
+    timeout_s: float | None = None,
+) -> VLARequest:
+    return VLARequest(
+        instruction="move toward the cup",
+        observation=observation or _public_observation(),
+        max_actions=max_actions,
+        timeout_s=timeout_s,
+    )
+
+
+def _interaction() -> EpisodeInteraction:
+    task = RobotTask(
+        task_id="row-0",
+        benchmark="libero",
+        instruction="put the cup away",
+        environment_version="libero-v1",
+    )
+    context = EpisodeResetContext(
+        episode_id="run:suite:000:000",
+        initial_state_index=0,
+        simulator_seed=7,
+    )
+    backend = FakeBackend(
+        initial_observation=RobotObservation(state={"step": 0}),
+        transitions=(
+            RobotTransition(
+                observation=RobotObservation(state={"step": 1}),
+                steps_used=1,
+                terminated=False,
+                truncated=False,
+                success=None,
+            ),
+        ),
+    )
+    reset = backend.reset(task, context)
+    return EpisodeInteraction(
+        backend=backend,
+        task=task,
+        reset_context=context,
+        reset=reset,
+        observation=reset.observation,
+        policy_horizon=10,
+    )
+
+
+def test_agentic_provider_keeps_native_evidence_and_exposes_only_replan_budget() -> None:
+    adapter = _Adapter()
+    provider = AgenticVLAProvider(
+        adapter=adapter,
+        prediction_horizon=10,
+        replan_steps=5,
+    )
+
+    first = provider.predict(_request(max_actions=12))
+    second_observation = _public_observation(1.0)
+    second = provider.predict(_request(observation=second_observation, max_actions=3))
+
+    assert len(first.actions) == 5
+    assert len(second.actions) == 3
+    assert adapter.calls == [
+        (_public_observation(), "move toward the cup"),
+        (second_observation, "move toward the cup"),
+    ]
+    assert first.metadata["replanning"] == {
+        "prediction_horizon": 10,
+        "replan_steps": 5,
+        "request_max_actions": 12,
+        "native_action_count": 10,
+        "exposed_action_count": 5,
+    }
+    assert provider.evidence[0]["metadata"] == {
+        "adapter": {"revision": "test-v1"},
+        "call": 0,
+    }
+    assert provider.evidence[1]["native_action_count"] == 10
+    assert provider.evidence[1]["exposed_action_count"] == 3
+
+
+def test_agentic_provider_caps_actions_at_the_live_policy_horizon() -> None:
+    adapter = _Adapter()
+    remaining = 2
+    provider = AgenticVLAProvider(
+        adapter=adapter,
+        prediction_horizon=10,
+        replan_steps=5,
+        remaining_policy_steps=lambda: remaining,
+    )
+
+    result = provider.predict(_request(max_actions=8))
+
+    assert len(result.actions) == 2
+    assert len(adapter.calls) == 1
+    assert provider.evidence[0]["native_action_count"] == 10
+    assert provider.evidence[0]["remaining_policy_steps"] == 2
+    assert result.metadata["replanning"]["remaining_policy_steps"] == 2
+
+
+def test_agentic_provider_timeout_poison_closes_once_and_never_retries() -> None:
+    entered = threading.Event()
+    released = threading.Event()
+    poison_errors: list[BaseException] = []
+    close_calls = 0
+
+    class BlockingAdapter:
+        calls = 0
+
+        def infer(self, *, observation: PublicRobotObservation, prompt: str) -> VLAResult:
+            del observation, prompt
+            self.calls += 1
+            entered.set()
+            released.wait(timeout=1.0)
+            return _result()
+
+    adapter = BlockingAdapter()
+
+    def close() -> None:
+        nonlocal close_calls
+        close_calls += 1
+        released.set()
+
+    provider = AgenticVLAProvider(
+        adapter=adapter,
+        prediction_horizon=10,
+        replan_steps=5,
+        poison=poison_errors.append,
+        close_on_fatal=close,
+    )
+    try:
+        with pytest.raises(TimeoutError, match="no retry"):
+            provider.predict(_request(timeout_s=0.01))
+        assert entered.is_set()
+        assert isinstance(provider.fatal_error, TimeoutError)
+        assert len(poison_errors) == 1
+        assert close_calls == 1
+
+        with pytest.raises(RuntimeError, match="permanently fatal"):
+            provider.predict(_request())
+        provider.close()
+
+        assert adapter.calls == 1
+        assert close_calls == 1
+    finally:
+        released.set()
+
+
+def test_agentic_provider_timeout_does_not_wait_for_blocked_cleanup() -> None:
+    release_inference = threading.Event()
+    release_close = threading.Event()
+    close_started = threading.Event()
+
+    class BlockingAdapter:
+        def infer(self, *, observation: PublicRobotObservation, prompt: str) -> VLAResult:
+            del observation, prompt
+            release_inference.wait(timeout=1.0)
+            return _result()
+
+    def blocked_close() -> None:
+        close_started.set()
+        release_close.wait(timeout=1.0)
+
+    provider = AgenticVLAProvider(
+        adapter=BlockingAdapter(),
+        prediction_horizon=10,
+        replan_steps=5,
+        close_on_fatal=blocked_close,
+    )
+    started = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError, match="no retry"):
+            provider.predict(_request(timeout_s=0.01))
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 0.08
+        assert close_started.wait(timeout=0.2)
+        assert provider.evidence == (
+            {
+                "schema_version": 1,
+                "status": "failed",
+                "request_max_actions": 25,
+                "timeout_s": 0.01,
+                "error": {
+                    "type": "TimeoutError",
+                    "message": "Agentic VLA inference exceeded 0.01s; no retry is allowed",
+                },
+            },
+        )
+    finally:
+        release_inference.set()
+        release_close.set()
+
+
+def test_agentic_driver_returns_runtime_neutral_outcome() -> None:
+    interaction = _interaction()
+    calls: list[EpisodeInteraction] = []
+
+    def runner(value: EpisodeInteraction) -> AgenticRunOutcome:
+        calls.append(value)
+        return AgenticRunOutcome(
+            termination_reason="policy_horizon_exhausted",
+            usage={"input_tokens": 12, "output_tokens": 3},
+            evidence={"trajectory_digest": "abc123", "turns": 2},
+        )
+
+    outcome = AgenticEvaluationDriver(runner).run_episode(interaction)
+
+    assert calls == [interaction]
+    assert outcome.termination_reason == "policy_horizon_exhausted"
+    assert outcome.usage == {"input_tokens": 12, "output_tokens": 3}
+    assert outcome.evidence == {"trajectory_digest": "abc123", "turns": 2}
+    assert interaction.fatal_error is None
+
+
+def test_agentic_driver_latches_an_invalid_runner_result() -> None:
+    interaction = _interaction()
+    driver = AgenticEvaluationDriver(lambda _interaction: {"status": "done"})
+
+    with pytest.raises(TypeError, match="AgenticRunOutcome"):
+        driver.run_episode(interaction)
+
+    assert isinstance(interaction.fatal_error, TypeError)
+
+
+def test_agentic_outcome_rejects_non_json_evidence() -> None:
+    with pytest.raises((TypeError, ValueError), match="evidence"):
+        AgenticRunOutcome(
+            termination_reason="done",
+            evidence={"unsafe": object()},
+        )

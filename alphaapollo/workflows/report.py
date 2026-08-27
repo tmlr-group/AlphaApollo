@@ -176,17 +176,33 @@ def _build_robotics_report(
     evidence = [record.evaluation for record in records]
     assert all(item is not None for item in evidence)
     identities = {
-        (item.profile_id, item.profile_digest, item.driver_identity)
+        (
+            item.profile_id,
+            item.profile_digest,
+            item.driver_identity,
+            item.requested_scope,
+            item.run_manifest_digest,
+        )
         for item in evidence
         if item is not None
     }
     if len(identities) != 1:
         raise ValueError("robotics report records mix Profile or method identities")
-    profile_id, profile_digest, driver_identity = next(iter(identities))
+    (
+        profile_id,
+        profile_digest,
+        driver_identity,
+        requested_scope,
+        run_manifest_digest,
+    ) = next(iter(identities))
     formal_sets = {item.formal_suites for item in evidence if item is not None}
     if len(formal_sets) != 1:
         raise ValueError("robotics report records disagree on formal Suite scope")
     formal_suites = next(iter(formal_sets))
+    if requested_scope == "diagnostic" and formal_suites:
+        raise ValueError("diagnostic robotics records cannot declare formal Suites")
+    if requested_scope == "formal" and not formal_suites:
+        raise ValueError("formal robotics records must declare the formal Suite set")
     observed_schedule = tuple(_robotics_record_identity(record) for record in records)
     if len({identity[0] for identity in observed_schedule}) != len(observed_schedule):
         raise ValueError("robotics report contains duplicate Episode IDs")
@@ -202,6 +218,19 @@ def _build_robotics_report(
             "observed_digest": _robotics_schedule_digest(observed_schedule),
             "matches": schedule_matches,
         }
+    diagnostic_suite_keys: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    diagnostic_task_rollouts: dict[tuple[str, str, int], set[int]] = defaultdict(set)
+    if requested_scope == "diagnostic" and expected_schedule is not None:
+        for (
+            _episode_id,
+            suite,
+            task_uid,
+            task_index,
+            rollout_index,
+            _initial_state_index,
+        ) in expected_schedule:
+            diagnostic_suite_keys[suite].add((task_index, rollout_index))
+            diagnostic_task_rollouts[(suite, task_uid, task_index)].add(rollout_index)
 
     by_suite: dict[str, list[RunRecord]] = defaultdict(list)
     invalid_episodes: list[dict[str, Any]] = []
@@ -235,7 +264,7 @@ def _build_robotics_report(
         }
         if len(declarations) != 1:
             raise ValueError(f"Suite {suite_name!r} records disagree on expected coverage")
-        expected = first.suite_task_count * first.rollouts_per_task
+        profile_expected = first.suite_task_count * first.rollouts_per_task
         formal_scopes = {
             item.evaluation.formal_scope for item in suite_records if item.evaluation is not None
         }
@@ -252,11 +281,16 @@ def _build_robotics_report(
         }
         if len(episode_keys) != len(suite_records):
             raise ValueError(f"Suite {suite_name!r} contains duplicate Episode identities")
-        expected_keys = {
-            (task_index, rollout_index)
-            for task_index in range(first.suite_task_count)
-            for rollout_index in range(first.rollouts_per_task)
-        }
+        if requested_scope == "diagnostic":
+            expected_keys = diagnostic_suite_keys.get(suite_name, set())
+            expected = len(expected_keys)
+        else:
+            expected_keys = {
+                (task_index, rollout_index)
+                for task_index in range(first.suite_task_count)
+                for rollout_index in range(first.rollouts_per_task)
+            }
+            expected = profile_expected
         invalid = sum(
             item.evaluation.validity != "VALID"
             for item in suite_records
@@ -295,9 +329,15 @@ def _build_robotics_report(
                 for item in task_records
                 if item.evaluation is not None
             )
-            task_complete = (
-                task_rollouts == set(range(task_first.rollouts_per_task)) and task_invalid == 0
-            )
+            if requested_scope == "diagnostic":
+                expected_task_rollouts = diagnostic_task_rollouts.get(
+                    (suite_name, task_uid, task_first.task_index),
+                    set(),
+                )
+            else:
+                expected_task_rollouts = set(range(task_first.rollouts_per_task))
+            task_expected = len(expected_task_rollouts)
+            task_complete = task_rollouts == expected_task_rollouts and task_invalid == 0
             task_successes = sum(item.correct is True for item in task_records)
             task_failures = sum(item.correct is False for item in task_records)
             task_is_formal = task_first.formal_scope and complete
@@ -308,15 +348,15 @@ def _build_robotics_report(
                 "formal_scope": task_is_formal,
                 "score_scope": "FORMAL" if task_is_formal else "DIAGNOSTIC",
                 "status": "COMPLETE" if task_complete else "INCOMPLETE_NOT_SCORED",
-                "expected_episodes": task_first.rollouts_per_task,
+                "expected_episodes": task_expected,
                 "observed_episodes": len(task_records),
                 "valid_episodes": len(task_records) - task_invalid,
                 "invalid_episodes": task_invalid,
                 "successes": task_successes,
                 "failures": task_failures,
             }
-            if task_complete:
-                task_summary["success_rate"] = task_successes / task_first.rollouts_per_task
+            if task_complete and task_expected:
+                task_summary["success_rate"] = task_successes / task_expected
             if task_uid in tasks:
                 raise ValueError(f"robotics report contains duplicate Task UID {task_uid!r}")
             tasks[task_uid] = task_summary
@@ -332,16 +372,24 @@ def _build_robotics_report(
             "failures": failures,
             "tasks": task_uids,
         }
-        if complete:
+        if complete and expected:
             summary["success_rate"] = successes / expected
         suites[suite_name] = summary
 
     if formal_suites:
-        formal_complete = all(
+        # A formal score is meaningful only against the exact, externally
+        # supplied Profile schedule.  The declarations embedded in records are
+        # useful consistency evidence, but cannot prove that a missing Task or
+        # Suite was ever expected.
+        formal_complete = schedule_matches is True and all(
             suite in suites and suites[suite]["status"] == "COMPLETE" for suite in formal_suites
         )
-        formal_expected = sum(
-            suites[suite]["expected_episodes"] for suite in formal_suites if suite in suites
+        formal_expected = (
+            sum(1 for identity in expected_schedule if identity[1] in formal_suites)
+            if expected_schedule is not None
+            else sum(
+                suites[suite]["expected_episodes"] for suite in formal_suites if suite in suites
+            )
         )
         formal_successes = sum(
             suites[suite]["successes"] for suite in formal_suites if suite in suites
@@ -362,7 +410,7 @@ def _build_robotics_report(
         diagnostic_complete = (
             schedule_matches is True
             and not invalid_episodes
-            and bool(tasks)
+            and bool(expected_schedule)
             and all(summary["status"] == "COMPLETE" for summary in tasks.values())
         )
         overall = {
@@ -381,6 +429,8 @@ def _build_robotics_report(
             "driver_identity": driver_identity,
             "profile_id": profile_id,
             "profile_digest": profile_digest,
+            "requested_scope": requested_scope,
+            "run_manifest_digest": run_manifest_digest,
             "config_digest": config_digest,
             "code_sha": code_sha,
             "n_records": len(records),
@@ -1049,6 +1099,8 @@ def _format_robotics_report_markdown(report: Mapping[str, Any]) -> str:
         f"- status: **{report['status']}**",
         f"- profile: `{prov['profile_id']}` / `{prov['profile_digest']}`",
         f"- driver: `{prov['driver_identity']}` | records: {prov['n_records']}",
+        f"- requested scope: `{prov['requested_scope']}` | "
+        f"run manifest: `{prov['run_manifest_digest']}`",
         "",
         "| Suite | scope | status | observed / expected | valid | invalid | successes | rate |",
         "|---|---|---|---|---|---|---|---|",

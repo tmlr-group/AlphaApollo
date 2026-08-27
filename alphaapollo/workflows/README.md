@@ -55,6 +55,19 @@ The main dependency paths are:
   → `persist_results()`.
 - Repeated or scored execution: `run()` → `run_batch()` → `scoring.run_cell()`
   → `run_workflow()` → post-execution grading → `report.build_report()`.
+- Robotics evaluation: `run_robotics_evaluation()` performs static Profile,
+  dataset, and schedule preflight; composes one run-scoped policy and verifies
+  its handshake; atomically writes `run_manifest.json`; then activates one
+  Backend and executes the ordered Episodes through `EpisodeInteraction`.
+
+Robotics uses the same `python -m alphaapollo.workflows.main --config ...`
+entry point. Its configuration is intentionally split across the packaged
+evaluation Profile, a run leaf, and an OpenPI deployment resource. The resolved
+manifest derives method identity from the Profile, prepared dataset, adapter,
+deployment handshake, Backend, and driver/runtime settings; user labels,
+credentials, endpoints, and local paths are not treated as evidence. The
+current OpenPI handshake cannot content-attest a checkpoint, so real example
+runs are diagnostic and a formal request fails before reset.
 
 Render one or more completed or in-flight run directories as a self-contained
 HTML trajectory viewer with the workflow-owned module entry point:

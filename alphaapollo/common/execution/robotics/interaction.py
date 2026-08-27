@@ -1,0 +1,515 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""Controller-owned access to one already-reset robot evaluation Episode.
+
+The evaluator constructs :class:`EpisodeInteraction` only after reset and
+settling.  From that point on the interaction is the sole owner of the raw
+Backend reference.  Decision Drivers ask the controller to execute actions;
+Agent Environments receive a one-shot :class:`ControllerBackendProxy` that can
+attach to, but never reset or close, the raw Backend.
+
+This module deliberately does not import ``EpisodeSpec`` or evaluator evidence
+records.  The evaluator is allowed to import and project this policy ledger;
+the reverse dependency would create a cycle at the composition boundary.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from inspect import getattr_static
+
+from alphaapollo.common.execution.robotics.protocol import (
+    RobotBackend,
+    RobotProtocolError,
+)
+from alphaapollo.common.execution.robotics.schemas import (
+    EpisodeResetContext,
+    RobotAction,
+    RobotObservation,
+    RobotResetResult,
+    RobotTask,
+    RobotTransition,
+)
+
+__all__ = [
+    "ControllerBackendProxy",
+    "EpisodeInteraction",
+    "PolicyActionAttempt",
+    "PolicyActionEvidence",
+]
+
+
+_ROBOT_BACKEND_MEMBERS = (
+    "reset",
+    "observe",
+    "execute",
+    "close",
+    "terminated",
+    "truncated",
+    "success",
+    "termination_reason",
+    "steps_used",
+)
+_MISSING = object()
+_HORIZON_REASON = "policy_horizon_exhausted"
+
+
+def _implements_robot_backend(value: object) -> bool:
+    """Check the structural contract without evaluating live properties."""
+
+    return all(
+        getattr_static(value, name, _MISSING) is not _MISSING for name in _ROBOT_BACKEND_MEMBERS
+    )
+
+
+def _non_negative_int(value: object, *, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+    return value
+
+
+def _positive_int(value: object, *, name: str) -> int:
+    normalized = _non_negative_int(value, name=name)
+    if normalized == 0:
+        raise ValueError(f"{name} must be positive")
+    return normalized
+
+
+def _exception_text(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyActionEvidence:
+    """One policy action whose Backend transition passed every contract check."""
+
+    policy_index: int
+    action: RobotAction
+    raw_steps_before: int
+    transition: RobotTransition
+
+    def __post_init__(self) -> None:
+        _non_negative_int(self.policy_index, name="policy_index")
+        _non_negative_int(self.raw_steps_before, name="raw_steps_before")
+        if not isinstance(self.action, RobotAction):
+            raise TypeError("action must be a RobotAction")
+        if not isinstance(self.transition, RobotTransition):
+            raise TypeError("transition must be a RobotTransition")
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyActionAttempt:
+    """One raw Backend call, including a call that failed after moving."""
+
+    policy_index: int
+    action: RobotAction
+    raw_steps_before: int
+    raw_steps_after: int | None
+    transition: RobotTransition | None
+    error: str | None
+
+    def __post_init__(self) -> None:
+        _non_negative_int(self.policy_index, name="policy_index")
+        _non_negative_int(self.raw_steps_before, name="raw_steps_before")
+        if self.raw_steps_after is not None:
+            _non_negative_int(self.raw_steps_after, name="raw_steps_after")
+        if not isinstance(self.action, RobotAction):
+            raise TypeError("action must be a RobotAction")
+        if self.transition is not None and not isinstance(self.transition, RobotTransition):
+            raise TypeError("transition must be a RobotTransition or None")
+        if self.error is not None and (not isinstance(self.error, str) or not self.error):
+            raise ValueError("error must be a non-empty string when provided")
+
+    @property
+    def consumed(self) -> bool:
+        return self.raw_steps_after == self.raw_steps_before + 1
+
+
+class EpisodeInteraction:
+    """Execute and audit policy actions for one post-settling Episode.
+
+    ``reset`` is the evidence returned by the controller's one raw reset.
+    ``observation`` is the later post-settling observation from which policy
+    execution starts.  The raw step count at construction becomes the origin
+    for the policy-relative view exposed to Agent tooling.
+    """
+
+    def __init__(
+        self,
+        *,
+        backend: RobotBackend,
+        task: RobotTask,
+        reset_context: EpisodeResetContext,
+        reset: RobotResetResult,
+        observation: RobotObservation,
+        policy_horizon: int,
+    ) -> None:
+        if not _implements_robot_backend(backend):
+            raise TypeError("backend must implement RobotBackend")
+        if not isinstance(task, RobotTask):
+            raise TypeError("task must be a RobotTask")
+        if not isinstance(reset_context, EpisodeResetContext):
+            raise TypeError("reset_context must be an EpisodeResetContext")
+        if not isinstance(reset, RobotResetResult):
+            raise TypeError("reset must be a RobotResetResult")
+        if not isinstance(observation, RobotObservation):
+            raise TypeError("observation must be a RobotObservation")
+
+        raw_step_origin = _non_negative_int(backend.steps_used, name="backend.steps_used")
+        observed = backend.observe()
+        if not isinstance(observed, RobotObservation) or observed != observation:
+            raise RobotProtocolError(
+                "post-settling observation does not match the authoritative Backend"
+            )
+        if backend.terminated or backend.truncated or backend.success is not None:
+            raise RobotProtocolError("post-settling Backend must be active with unknown success")
+        if backend.termination_reason is not None:
+            raise RobotProtocolError("active post-settling Backend cannot have a terminal reason")
+
+        self._backend = backend
+        self._task = task
+        self._reset_context = reset_context
+        self._reset = reset
+        self._observation = observation
+        self._policy_horizon = _positive_int(policy_horizon, name="policy_horizon")
+        self._raw_step_origin = raw_step_origin
+        self._policy_steps = 0
+        self._actions: list[PolicyActionEvidence] = []
+        self._attempts: list[PolicyActionAttempt] = []
+        self._fatal: BaseException | None = None
+        self._proxy_claimed = False
+        self._proxy: ControllerBackendProxy | None = None
+
+    @property
+    def task(self) -> RobotTask:
+        return self._task
+
+    @property
+    def reset_context(self) -> EpisodeResetContext:
+        return self._reset_context
+
+    @property
+    def reset(self) -> RobotResetResult:
+        return self._reset
+
+    @property
+    def observation(self) -> RobotObservation:
+        """Return the last confirmed raw observation, even after a fatal error."""
+
+        return self._observation
+
+    @property
+    def policy_horizon(self) -> int:
+        return self._policy_horizon
+
+    @property
+    def policy_steps(self) -> int:
+        return self._policy_steps
+
+    @property
+    def remaining_policy_steps(self) -> int:
+        return max(0, self._policy_horizon - self._policy_steps)
+
+    @property
+    def raw_step_origin(self) -> int:
+        return self._raw_step_origin
+
+    @property
+    def actions(self) -> tuple[PolicyActionEvidence, ...]:
+        return tuple(self._actions)
+
+    @property
+    def action_attempts(self) -> tuple[PolicyActionAttempt, ...]:
+        return tuple(self._attempts)
+
+    @property
+    def fatal_error(self) -> BaseException | None:
+        return self._fatal
+
+    @property
+    def horizon_exhausted(self) -> bool:
+        return self._policy_steps >= self._policy_horizon
+
+    @property
+    def terminal(self) -> bool:
+        return bool(self._backend.terminated or self._backend.truncated) or self.horizon_exhausted
+
+    @property
+    def success(self) -> bool | None:
+        if self._backend.terminated or self._backend.truncated:
+            return self._backend.success
+        if self.horizon_exhausted:
+            return False
+        return None
+
+    @property
+    def termination_reason(self) -> str | None:
+        if self._backend.terminated or self._backend.truncated:
+            return self._backend.termination_reason
+        if self.horizon_exhausted:
+            return _HORIZON_REASON
+        return None
+
+    def latch_fatal(self, error: BaseException) -> None:
+        """Retain the first fatal error; later failures cannot hide its cause."""
+
+        if not isinstance(error, BaseException):
+            raise TypeError("fatal error must derive from BaseException")
+        if self._fatal is None:
+            self._fatal = error
+
+    def raise_if_fatal(self) -> None:
+        if self._fatal is not None:
+            raise self._fatal
+
+    def attach_backend(self) -> ControllerBackendProxy:
+        """Claim the Episode's sole non-owning Backend attachment."""
+
+        self.raise_if_fatal()
+        if self.terminal:
+            raise RuntimeError("cannot attach to a terminal Episode interaction")
+        if self._proxy_claimed:
+            raise RuntimeError("Episode interaction permits exactly one Backend attachment")
+        proxy = ControllerBackendProxy(self)
+        self._proxy_claimed = True
+        self._proxy = proxy
+        return proxy
+
+    def execute_policy(self, action: RobotAction) -> RobotTransition:
+        """Execute one raw action and append a complete policy ledger entry."""
+
+        self.raise_if_fatal()
+        if not isinstance(action, RobotAction):
+            raise TypeError("action must be a RobotAction")
+        if self.terminal:
+            raise RuntimeError("cannot execute an action after the policy Episode is terminal")
+
+        policy_index = self._policy_steps
+        before = self._read_raw_steps()
+        expected_before = self._raw_step_origin + self._policy_steps
+        if before != expected_before:
+            error = RobotProtocolError(
+                "raw Backend steps changed outside EpisodeInteraction: "
+                f"expected {expected_before}, got {before}"
+            )
+            self._attempts.append(
+                PolicyActionAttempt(
+                    policy_index=policy_index,
+                    action=action,
+                    raw_steps_before=before,
+                    raw_steps_after=before,
+                    transition=None,
+                    error=_exception_text(error),
+                )
+            )
+            self.latch_fatal(error)
+            raise error
+
+        transition: RobotTransition | None = None
+        after: int | None = None
+        consumed = False
+        try:
+            candidate = self._backend.execute(action)
+            if isinstance(candidate, RobotTransition):
+                transition = candidate
+            after = self._read_raw_steps()
+            if after == before + 1:
+                consumed = True
+                self._policy_steps += 1
+            if transition is None:
+                raise RobotProtocolError("backend.execute() must return RobotTransition")
+            if after != before + 1 or transition.steps_used != after:
+                raise RobotProtocolError(
+                    "each policy action must advance raw Backend steps exactly once"
+                )
+            observed = self._backend.observe()
+            if not isinstance(observed, RobotObservation) or observed != transition.observation:
+                raise RobotProtocolError(
+                    "RobotTransition observation disagrees with authoritative Backend state"
+                )
+            if (
+                transition.terminated != self._backend.terminated
+                or transition.truncated != self._backend.truncated
+                or transition.success != self._backend.success
+                or transition.termination_reason != self._backend.termination_reason
+            ):
+                raise RobotProtocolError(
+                    "RobotTransition terminal state disagrees with authoritative Backend state"
+                )
+            self._observation = observed
+        except Exception as exc:
+            if after is None:
+                after = self._safe_raw_steps()
+            if not consumed and after == before + 1:
+                consumed = True
+                self._policy_steps += 1
+            if consumed:
+                observed = self._safe_observation()
+                if observed is not None:
+                    self._observation = observed
+            self._attempts.append(
+                PolicyActionAttempt(
+                    policy_index=policy_index,
+                    action=action,
+                    raw_steps_before=before,
+                    raw_steps_after=after,
+                    transition=transition,
+                    error=_exception_text(exc),
+                )
+            )
+            self.latch_fatal(exc)
+            raise
+
+        assert transition is not None and after is not None
+        self._actions.append(
+            PolicyActionEvidence(
+                policy_index=policy_index,
+                action=action,
+                raw_steps_before=before,
+                transition=transition,
+            )
+        )
+        self._attempts.append(
+            PolicyActionAttempt(
+                policy_index=policy_index,
+                action=action,
+                raw_steps_before=before,
+                raw_steps_after=after,
+                transition=transition,
+                error=None,
+            )
+        )
+        return transition
+
+    def _proxy_transition(self, transition: RobotTransition) -> RobotTransition:
+        """Translate a raw transition to the Agent's policy-relative view."""
+
+        if self.horizon_exhausted and not transition.done:
+            terminated = False
+            truncated = True
+            success: bool | None = False
+            reason = _HORIZON_REASON
+        else:
+            terminated = transition.terminated
+            truncated = transition.truncated
+            success = transition.success
+            reason = transition.termination_reason
+        info = dict(transition.info)
+        info["episode_interaction"] = {
+            "raw_steps_used": transition.steps_used,
+            "policy_steps_used": self._policy_steps,
+            "policy_horizon": self._policy_horizon,
+        }
+        return RobotTransition(
+            observation=transition.observation,
+            steps_used=self._policy_steps,
+            terminated=terminated,
+            truncated=truncated,
+            success=success,
+            termination_reason=reason,
+            info=info,
+        )
+
+    def _read_raw_steps(self) -> int:
+        return _non_negative_int(self._backend.steps_used, name="backend.steps_used")
+
+    def _safe_raw_steps(self) -> int | None:
+        try:
+            return self._read_raw_steps()
+        except Exception:
+            return None
+
+    def _safe_observation(self) -> RobotObservation | None:
+        try:
+            observation = self._backend.observe()
+        except Exception:
+            return None
+        return observation if isinstance(observation, RobotObservation) else None
+
+    def _detach(self, proxy: ControllerBackendProxy) -> None:
+        if self._proxy is proxy:
+            self._proxy = None
+
+
+class ControllerBackendProxy:
+    """One-shot, attach-only policy view over an :class:`EpisodeInteraction`."""
+
+    def __init__(self, interaction: EpisodeInteraction) -> None:
+        if not isinstance(interaction, EpisodeInteraction):
+            raise TypeError("interaction must be an EpisodeInteraction")
+        self._interaction = interaction
+        self._initialized = False
+        self._closed = False
+
+    def reset(
+        self,
+        task: RobotTask,
+        context: EpisodeResetContext,
+    ) -> RobotResetResult:
+        self._require_open()
+        if self._initialized:
+            raise RuntimeError("attached Backend proxy may be initialized only once")
+        if task != self._interaction.task:
+            raise RobotProtocolError("attached Backend task does not match the controller task")
+        if context != self._interaction.reset_context:
+            raise RobotProtocolError(
+                "attached Backend reset context does not match the controller context"
+            )
+        self._interaction.raise_if_fatal()
+        self._initialized = True
+        return RobotResetResult(
+            observation=self._interaction.observation,
+            info=dict(self._interaction.reset.info),
+        )
+
+    def observe(self) -> RobotObservation:
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        return self._interaction.observation
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        self._require_initialized()
+        transition = self._interaction.execute_policy(action)
+        return self._interaction._proxy_transition(transition)
+
+    @property
+    def terminated(self) -> bool:
+        return bool(self._interaction._backend.terminated)
+
+    @property
+    def truncated(self) -> bool:
+        if self._interaction._backend.terminated or self._interaction._backend.truncated:
+            return bool(self._interaction._backend.truncated)
+        return self._interaction.horizon_exhausted
+
+    @property
+    def success(self) -> bool | None:
+        return self._interaction.success
+
+    @property
+    def termination_reason(self) -> str | None:
+        return self._interaction.termination_reason
+
+    @property
+    def steps_used(self) -> int:
+        return self._interaction.policy_steps
+
+    def close(self) -> None:
+        """Detach this view without closing the controller-owned raw Backend."""
+
+        if self._closed:
+            return
+        self._closed = True
+        self._interaction._detach(self)
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("attached Backend proxy is closed")
+
+    def _require_initialized(self) -> None:
+        self._require_open()
+        if not self._initialized:
+            raise RuntimeError("attached Backend proxy must be initialized before use")

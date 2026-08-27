@@ -51,6 +51,8 @@ if TYPE_CHECKING:
 __all__ = [
     "EvaluationEvidence",
     "ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION",
+    "ROBOTICS_RUN_MANIFEST_SCHEMA_VERSION",
+    "RoboticsRunManifest",
     "StepResult",
     "RESULT_SCHEMA_VERSION",
     "RunRecord",
@@ -60,6 +62,7 @@ __all__ = [
     "WorkflowResult",
     "load_run_record",
     "write_robot_episode_evidence",
+    "write_robotics_run_manifest",
     "write_run_record",
 ]
 
@@ -340,15 +343,175 @@ class ScoredTask:
 # v6: a robotics row references a complete, digested Episode trace and records
 # the evaluator identity that produced it. Older rows cannot prove either, so
 # accepting them for resume would let a new evaluator publish stale evidence.
-RESULT_SCHEMA_VERSION = 6
+#
+# v7 binds robotics rows to requested scope and a resolved RunManifest digest,
+# and retains complete JSON evidence for each Driver decision. Older rows cannot
+# prove those facts and must rerun rather than be reinterpreted.
+RESULT_SCHEMA_VERSION = 7
 # v3 records the closed public Driver request instead of the private Episode
 # and raw Backend observation, and resume reprojects that request from the
 # private trace before accepting it.
 # v4 records every public RGB view's orientation, including an explicit null
 # when the Backend did not declare one, so resume can detect orientation changes
 # while reprojecting the private observation trace.
-ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION = 4
+# v5 adds RunManifest/scope binding, complete Driver evidence, and interactive
+# Driver execution semantics to the Episode trace.
+ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION = 5
+ROBOTICS_RUN_MANIFEST_SCHEMA_VERSION = 1
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
+
+
+_MANIFEST_FORBIDDEN_KEYS = frozenset(
+    {
+        "api_key",
+        "api_key_env",
+        "artifact_root",
+        "base_url",
+        "checkpoint",
+        "checkpoint_locator",
+        "credential",
+        "credentials",
+        "cwd",
+        "directory",
+        "endpoint",
+        "host",
+        "hostname",
+        "location",
+        "output_directory",
+        "password",
+        "path",
+        "port",
+        "secret",
+        "token",
+        "uri",
+        "url",
+        "workdir",
+        "working_directory",
+    }
+)
+_MANIFEST_FORBIDDEN_KEY_SUFFIXES = (
+    "_credential",
+    "_credentials",
+    "_directory",
+    "_endpoint",
+    "_host",
+    "_location",
+    "_locator",
+    "_password",
+    "_path",
+    "_port",
+    "_secret",
+    "_token",
+    "_uri",
+    "_url",
+)
+
+
+def _plain_manifest_json(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _plain_manifest_json(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_plain_manifest_json(item) for item in value]
+    return value
+
+
+def _reject_manifest_locations_and_secrets(value: object, *, path: str = "$") -> None:
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            normalized_key = key.strip().lower().replace("-", "_")
+            if normalized_key in _MANIFEST_FORBIDDEN_KEYS or normalized_key.endswith(
+                _MANIFEST_FORBIDDEN_KEY_SUFFIXES
+            ):
+                raise ValueError(
+                    f"RunManifest must not persist location or credential field {path}.{key}"
+                )
+            _reject_manifest_locations_and_secrets(item, path=f"{path}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _reject_manifest_locations_and_secrets(item, path=f"{path}[{index}]")
+    elif isinstance(value, str) and (
+        value.startswith(("/", "~/", "file://"))
+        or "://" in value
+        or (len(value) >= 3 and value[1] == ":" and value[2] in {"/", "\\"})
+    ):
+        raise ValueError(f"RunManifest must not persist location value {path}")
+
+
+@dataclass(frozen=True, slots=True)
+class RoboticsRunManifest:
+    """Resolved, location-free identity written before the first robot reset."""
+
+    requested_scope: str
+    profile: Mapping[str, Any]
+    dataset: Mapping[str, Any]
+    evaluator: Mapping[str, Any]
+    schedule: Mapping[str, Any]
+    adapter: Mapping[str, Any]
+    deployment: Mapping[str, Any]
+    backend: Mapping[str, Any]
+    method: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        if self.requested_scope not in {"diagnostic", "formal"}:
+            raise ValueError("RunManifest requested_scope must be 'diagnostic' or 'formal'")
+        for name in (
+            "profile",
+            "dataset",
+            "evaluator",
+            "schedule",
+            "adapter",
+            "deployment",
+            "backend",
+            "method",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, Mapping):
+                raise TypeError(f"RunManifest {name} must be a mapping")
+            frozen = _freeze_json_mapping(value, where=f"RunManifest.{name}")
+            _reject_manifest_locations_and_secrets(frozen, path=f"$.{name}")
+            object.__setattr__(self, name, frozen)
+
+    @property
+    def method_identity(self) -> str:
+        encoded = json.dumps(
+            {
+                "profile": _plain_manifest_json(self.profile),
+                "dataset": _plain_manifest_json(self.dataset),
+                "adapter": _plain_manifest_json(self.adapter),
+                "deployment": _plain_manifest_json(self.deployment),
+                "backend": _plain_manifest_json(self.backend),
+                "method": _plain_manifest_json(self.method),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "run_manifest_schema_version": ROBOTICS_RUN_MANIFEST_SCHEMA_VERSION,
+            "requested_scope": self.requested_scope,
+            "profile": _plain_manifest_json(self.profile),
+            "dataset": _plain_manifest_json(self.dataset),
+            "evaluator": _plain_manifest_json(self.evaluator),
+            "schedule": _plain_manifest_json(self.schedule),
+            "adapter": _plain_manifest_json(self.adapter),
+            "deployment": _plain_manifest_json(self.deployment),
+            "backend": _plain_manifest_json(self.backend),
+            "method": _plain_manifest_json(self.method),
+            "method_identity": self.method_identity,
+        }
+
+    @property
+    def digest(self) -> str:
+        encoded = json.dumps(
+            self.to_json(),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _problem_fingerprint(
@@ -387,6 +550,8 @@ class EvaluationEvidence:
     rollout_index: int
     initial_state_index: int
     driver_identity: str
+    requested_scope: str
+    run_manifest_digest: str
     validity: str
     invalid_reason: str | None
     formal_scope: bool
@@ -402,11 +567,20 @@ class EvaluationEvidence:
             "suite",
             "task_uid",
             "driver_identity",
+            "run_manifest_digest",
             "validity",
         ):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"evaluation.{name} must be a non-empty string")
+        if self.requested_scope not in {"diagnostic", "formal"}:
+            raise ValueError("evaluation.requested_scope must be 'diagnostic' or 'formal'")
+        if len(self.run_manifest_digest) != 64 or any(
+            character not in "0123456789abcdef" for character in self.run_manifest_digest
+        ):
+            raise ValueError("evaluation.run_manifest_digest must be a lowercase SHA-256 digest")
+        if self.formal_scope and self.requested_scope != "formal":
+            raise ValueError("evaluation.formal_scope requires requested_scope='formal'")
         if self.validity not in {
             "VALID",
             "EVIDENCE_INVALID",
@@ -435,6 +609,10 @@ class EvaluationEvidence:
             raise ValueError("evaluation.formal_suites must contain non-empty strings")
         if len(set(suites)) != len(suites):
             raise ValueError("evaluation.formal_suites must be unique")
+        if self.requested_scope == "diagnostic" and suites:
+            raise ValueError("diagnostic evaluation evidence cannot declare formal Suites")
+        if self.requested_scope == "formal" and not suites:
+            raise ValueError("formal evaluation evidence requires the formal Suite set")
         if (
             not isinstance(self.evidence_digest, str)
             or len(self.evidence_digest) != 64
@@ -661,6 +839,82 @@ def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def write_robotics_run_manifest(
+    path: Path,
+    manifest: RoboticsRunManifest,
+    *,
+    allow_existing: bool = True,
+) -> str:
+    """Atomically publish one resolved manifest without replacing a conflict.
+
+    A fully flushed temporary inode is linked into place with no replacement.
+    Concurrent writers can therefore publish the same identity idempotently
+    when ``allow_existing`` is true, while a different identity fails without
+    ever exposing a partial document. Non-resumable real runs set
+    ``allow_existing`` false so only one process can reserve the output root.
+    """
+
+    if not isinstance(path, Path):
+        raise TypeError("path must be a pathlib.Path")
+    if not isinstance(manifest, RoboticsRunManifest):
+        raise TypeError("manifest must be a RoboticsRunManifest")
+    if not isinstance(allow_existing, bool):
+        raise TypeError("allow_existing must be a bool")
+    payload = manifest.to_json()
+    canonical_payload = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+
+    def verify_existing() -> None:
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"existing RunManifest is unreadable: {exc}") from exc
+        try:
+            existing_canonical = json.dumps(
+                existing,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"existing RunManifest is unreadable: {exc}") from exc
+        if existing_canonical != canonical_payload:
+            raise ValueError("existing RunManifest conflicts with the resolved run identity")
+
+    if path.exists():
+        if not allow_existing:
+            raise ValueError("RunManifest already exists for a non-resumable run")
+        verify_existing()
+        return manifest.digest
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, indent=2, ensure_ascii=False, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            if not allow_existing:
+                raise ValueError("RunManifest already exists for a non-resumable run") from None
+            verify_existing()
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+    return manifest.digest
+
+
 def write_robot_episode_evidence(
     path: Path,
     result: object,
@@ -752,19 +1006,28 @@ def _robot_episode_evidence_payload(
                             else attempt.decision.stop_reason.value
                         ),
                         "usage": dict(attempt.decision.usage),
+                        "evidence": _plain_manifest_json(attempt.decision.evidence),
                     }
                 ),
                 "executed_actions": attempt.executed_actions,
-                "discarded_actions": (
-                    None
-                    if attempt.decision is None
-                    else len(attempt.decision.actions) - attempt.executed_actions
-                ),
+                "discarded_actions": _driver_discarded_actions(attempt),
                 "error": attempt.error,
             }
             for attempt in result.driver_attempts
         ],
     }
+
+
+def _driver_discarded_actions(attempt: object) -> int | None:
+    """Project pending-chunk versus controller-interactive Driver semantics."""
+
+    decision = getattr(attempt, "decision", None)
+    if decision is None:
+        return None
+    evidence = decision.evidence
+    if evidence.get("execution_mode") == "interactive":
+        return 0
+    return len(decision.actions) - attempt.executed_actions
 
 
 def _driver_request_evidence(request: object) -> dict[str, Any]:
@@ -935,6 +1198,8 @@ def _evaluation_evidence_from_json(value: object) -> EvaluationEvidence | None:
         rollout_index=value["rollout_index"],
         initial_state_index=value["initial_state_index"],
         driver_identity=value["driver_identity"],
+        requested_scope=value["requested_scope"],
+        run_manifest_digest=value["run_manifest_digest"],
         validity=value["validity"],
         invalid_reason=value.get("invalid_reason"),
         formal_scope=value["formal_scope"],
@@ -978,6 +1243,8 @@ def _robot_episode_projection_matches(
         "profile_digest",
         "suite",
         "task_uid",
+        "requested_scope",
+        "run_manifest_digest",
         "driver_identity",
     )
     episode_indexes = (
@@ -1042,7 +1309,11 @@ def _robot_episode_projection_matches(
     if not _projection_value_matches(result["policy_steps"], policy_steps):
         return False
 
-    driver_metrics = _robot_driver_attempt_metrics(driver_attempts, episode)
+    driver_metrics = _robot_driver_attempt_metrics(
+        driver_attempts,
+        episode,
+        action_attempts,
+    )
     if driver_metrics is None:
         return False
     if not _robot_driver_observations_match(
@@ -1052,7 +1323,12 @@ def _robot_episode_projection_matches(
         actions=actions,
     ):
         return False
-    if not _robot_driver_stop_semantics_match(driver_attempts, result):
+    if not _robot_driver_stop_semantics_match(
+        driver_attempts,
+        result,
+        episode=episode,
+        actions=actions,
+    ):
         return False
     rounds, prompt_tokens, completion_tokens = driver_metrics
 
@@ -1098,6 +1374,8 @@ def _robot_episode_projection_matches(
         "rollout_index": episode["rollout_index"],
         "initial_state_index": episode["initial_state_index"],
         "driver_identity": episode["driver_identity"],
+        "requested_scope": episode["requested_scope"],
+        "run_manifest_digest": episode["run_manifest_digest"],
         "validity": validity,
         "invalid_reason": invalid_reason,
         "formal_scope": episode["formal_scope"],
@@ -1134,10 +1412,16 @@ def _robot_action_attempt_metrics(attempts: list[object]) -> tuple[int, int, int
 def _robot_driver_attempt_metrics(
     attempts: list[object],
     episode: Mapping[str, Any],
+    action_attempts: list[object],
 ) -> tuple[int, int, int] | None:
     task = episode.get("task")
     policy_horizon = episode.get("policy_horizon")
-    if not isinstance(task, Mapping) or not _is_positive_int(policy_horizon):
+    settling_steps = episode.get("settling_steps")
+    if (
+        not isinstance(task, Mapping)
+        or not _is_positive_int(policy_horizon)
+        or not _is_positive_int(settling_steps)
+    ):
         return None
     expected_request = {
         "episode_id": episode.get("episode_id"),
@@ -1157,6 +1441,7 @@ def _robot_driver_attempt_metrics(
     prompt_tokens = 0
     completion_tokens = 0
     policy_steps_before = 0
+    interactive_calls = 0
     for call_index, attempt in enumerate(attempts):
         if not isinstance(attempt, Mapping):
             return None
@@ -1189,11 +1474,13 @@ def _robot_driver_attempt_metrics(
             "actions",
             "stop_reason",
             "usage",
+            "evidence",
         }:
             return None
         actions = decision.get("actions")
         stop_reason = decision.get("stop_reason")
         usage = decision.get("usage")
+        decision_evidence = decision.get("evidence")
         if (
             not isinstance(actions, list)
             or stop_reason
@@ -1205,9 +1492,32 @@ def _robot_driver_attempt_metrics(
             }
             or bool(actions) == (stop_reason is not None)
             or not isinstance(usage, Mapping)
+            or not isinstance(decision_evidence, Mapping)
         ):
             return None
-        if executed_actions > len(actions) or not _projection_value_matches(
+        interactive = decision_evidence.get("execution_mode") == "interactive"
+        if interactive:
+            interactive_calls += 1
+            action_attempt_start = decision_evidence.get("action_attempt_start")
+            action_attempt_end = decision_evidence.get("action_attempt_end")
+            if (
+                actions
+                or stop_reason is None
+                or attempt.get("discarded_actions") != 0
+                or not _is_non_negative_int(action_attempt_start)
+                or not _is_non_negative_int(action_attempt_end)
+                or action_attempt_end < action_attempt_start
+                or action_attempt_start != settling_steps + policy_steps_before
+                or action_attempt_end > len(action_attempts)
+                or not _interactive_action_attempts_match(
+                    action_attempts[action_attempt_start:action_attempt_end],
+                    policy_steps_before=policy_steps_before,
+                    executed_actions=executed_actions,
+                    driver_error=error,
+                )
+            ):
+                return None
+        elif executed_actions > len(actions) or not _projection_value_matches(
             attempt.get("discarded_actions"), len(actions) - executed_actions
         ):
             return None
@@ -1217,7 +1527,46 @@ def _robot_driver_attempt_metrics(
         prompt_tokens += usage.get("prompt_tokens", 0)
         completion_tokens += usage.get("completion_tokens", 0)
         policy_steps_before += executed_actions
+    if interactive_calls and (interactive_calls != 1 or len(attempts) != 1):
+        return None
     return len(attempts), prompt_tokens, completion_tokens
+
+
+def _interactive_action_attempts_match(
+    attempts: list[object],
+    *,
+    policy_steps_before: int,
+    executed_actions: int,
+    driver_error: object,
+) -> bool:
+    """Bind an interactive Driver claim to its authoritative policy ledger slice."""
+
+    if len(attempts) < executed_actions or len(attempts) > executed_actions + 1:
+        return False
+    if driver_error is None and len(attempts) != executed_actions:
+        return False
+    consumed = 0
+    for offset, attempt in enumerate(attempts):
+        if (
+            not isinstance(attempt, Mapping)
+            or attempt.get("phase") != "policy"
+            or not _projection_value_matches(
+                attempt.get("phase_index"),
+                policy_steps_before + consumed,
+            )
+        ):
+            return False
+        if attempt.get("consumed") is True:
+            consumed += 1
+            continue
+        if (
+            attempt.get("consumed") is not False
+            or offset != len(attempts) - 1
+            or driver_error is None
+            or not _is_non_empty_string(attempt.get("error"))
+        ):
+            return False
+    return consumed == executed_actions
 
 
 def _canonical_robot_episode_fingerprint(episode: Mapping[str, Any]) -> str | None:
@@ -1355,14 +1704,23 @@ def _project_public_observation_evidence(
 def _robot_driver_stop_semantics_match(
     attempts: list[object],
     result: Mapping[str, Any],
+    *,
+    episode: Mapping[str, Any],
+    actions: list[object],
 ) -> bool:
     terminal_reason = result.get("terminal_reason")
     stop_attempts: list[tuple[int, Mapping[str, Any], str]] = []
+    interactive_attempts: list[tuple[int, Mapping[str, Any]]] = []
     for attempt_index, attempt in enumerate(attempts):
         if not isinstance(attempt, Mapping):
             return False
         decision = attempt.get("decision")
-        if not isinstance(decision, Mapping) or decision.get("stop_reason") is None:
+        if not isinstance(decision, Mapping):
+            continue
+        evidence = decision.get("evidence")
+        if isinstance(evidence, Mapping) and evidence.get("execution_mode") == "interactive":
+            interactive_attempts.append((attempt_index, attempt))
+        if decision.get("stop_reason") is None:
             continue
         stop_reason = decision.get("stop_reason")
         if not isinstance(stop_reason, str):
@@ -1377,6 +1735,27 @@ def _robot_driver_stop_semantics_match(
         "driver_stop:unrecoverable": "unrecoverable",
     }.get(terminal_reason)
     if expected_stop_reason is None:
+        if interactive_attempts:
+            return (
+                len(interactive_attempts) == 1
+                and interactive_attempts[0][0] == len(attempts) - 1
+                and len(stop_attempts) == 1
+                and _interactive_terminal_result_is_grounded(
+                    result,
+                    episode=episode,
+                    actions=actions,
+                )
+                and (
+                    result.get("validity") == "VALID"
+                    or (
+                        _is_non_empty_string(interactive_attempts[0][1].get("error"))
+                        and interactive_attempts[0][1].get("error") == result.get("error")
+                    )
+                )
+                and not (
+                    isinstance(terminal_reason, str) and terminal_reason.startswith("driver_stop:")
+                )
+            )
         return not stop_attempts and not (
             isinstance(terminal_reason, str) and terminal_reason.startswith("driver_stop:")
         )
@@ -1385,8 +1764,16 @@ def _robot_driver_stop_semantics_match(
     _attempt_index, final_attempt, stop_reason = stop_attempts[0]
     if stop_reason != expected_stop_reason:
         return False
+    final_decision = final_attempt.get("decision")
+    final_evidence = final_decision.get("evidence") if isinstance(final_decision, Mapping) else None
+    interactive = (
+        isinstance(final_evidence, Mapping)
+        and final_evidence.get("execution_mode") == "interactive"
+    )
 
-    if terminal_reason == "driver_stop:completed":
+    if terminal_reason == "driver_stop:completed" or (
+        interactive and terminal_reason == "driver_stop:method_budget_exhausted"
+    ):
         return (
             final_attempt.get("error") is None
             and result.get("validity") == "VALID"
@@ -1406,6 +1793,35 @@ def _robot_driver_stop_semantics_match(
         and result.get("outcome") is None
         and result.get("failure_stage") == "driver"
     )
+
+
+def _interactive_terminal_result_is_grounded(
+    result: Mapping[str, Any],
+    *,
+    episode: Mapping[str, Any],
+    actions: list[object],
+) -> bool:
+    """Keep Agent STOP text from becoming the benchmark success oracle."""
+
+    if result.get("validity") != "VALID":
+        return True
+    outcome = result.get("outcome")
+    if outcome == "SUCCESS":
+        policy_actions = [
+            action
+            for action in actions
+            if isinstance(action, Mapping) and action.get("phase") == "policy"
+        ]
+        if not policy_actions:
+            return False
+        transition = policy_actions[-1].get("transition")
+        return isinstance(transition, Mapping) and transition.get("success") is True
+    if outcome == "FAILURE" and result.get("terminal_reason") == "policy_horizon_exhausted":
+        return _projection_value_matches(
+            result.get("policy_steps"),
+            episode.get("policy_horizon"),
+        )
+    return False
 
 
 def _is_non_empty_string(value: object) -> bool:

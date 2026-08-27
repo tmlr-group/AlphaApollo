@@ -10,14 +10,17 @@ from pathlib import Path
 import pytest
 import yaml
 
+import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows.resources as resources_module
 import alphaapollo.workflows.run as run_module
 from alphaapollo.common.execution.robotics import DriverDecision, DriverStopReason
+from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
 from alphaapollo.workflows.config import (
     ConfigError,
     evaluation_profile_digest,
     parse_run_config,
 )
+from alphaapollo.workflows.data import InputDataError
 from alphaapollo.workflows.main import main as run_cli
 from alphaapollo.workflows.records import WorkflowInput
 from alphaapollo.workflows.resources import validate_composition_config
@@ -106,9 +109,14 @@ def _raw_config(tmp_path: Path) -> dict[str, object]:
         "execution": {
             "mode": "robotics_evaluation",
             "run_id": "test-run",
+            "scope": "diagnostic",
             "concurrency": 1,
             "resume": True,
-            "coverage": {"suites": ["suite_a"], "tasks": "all"},
+            "coverage": {
+                "suites": ["suite_a"],
+                "tasks": "all",
+                "rollouts": "all",
+            },
         },
         "scoring": {"type": "robotics_episode"},
         "evaluation_profile": _profile(),
@@ -155,6 +163,89 @@ def _rgb_observation(step: int, *, orientation: str | None) -> dict[str, object]
     }
 
 
+def _real_libero_config(tmp_path: Path) -> dict[str, object]:
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    raw = _raw_config(tmp_path)
+    profile = raw["evaluation_profile"]
+    assert isinstance(profile, dict)
+    profile.update(
+        benchmark_revision="8f1084e3132a39270c3a13ebe37270a43ece2a01",
+        rollouts_per_task=1,
+        prediction_horizon=LIBERO_OPENPI_ADAPTER_IDENTITY.native_action_chunk_size,
+        replan_steps=5,
+        suites=[
+            {
+                "name": "libero_spatial",
+                "task_count": 2,
+                "policy_horizon": 220,
+                "formal_score": True,
+            }
+        ],
+    )
+    raw["environment"] = {
+        "type": "robotics",
+        "options": {
+            "artifact_root": str(tmp_path / "artifacts"),
+            "backend": {"type": "libero", "options": {}},
+        },
+    }
+    raw["deployment"] = {
+        "type": "openpi",
+        "options": {
+            "lifecycle": "managed",
+            "host": "127.0.0.1",
+            "port": 54321,
+            "checkpoint": str(checkpoint),
+            "startup_timeout_s": 1,
+            "infer_timeout_s": 2,
+            "shutdown_timeout_s": 1,
+            "expected": {
+                "openpi_source_revision": (LIBERO_OPENPI_ADAPTER_IDENTITY.openpi_source_revision),
+                "policy_config": LIBERO_OPENPI_ADAPTER_IDENTITY.policy_config,
+                "checkpoint_identity": "public-checkpoint-id",
+                "model_type": LIBERO_OPENPI_ADAPTER_IDENTITY.model_type,
+            },
+        },
+    }
+    raw["driver"] = {"type": "direct", "options": {}}
+    execution = raw["execution"]
+    assert isinstance(execution, dict)
+    execution.update(
+        resume=False,
+        coverage={
+            "suites": ["libero_spatial"],
+            "tasks": "all",
+            "rollouts": "all",
+        },
+    )
+    return raw
+
+
+def _real_libero_input(task_index: int) -> WorkflowInput:
+    task_name = f"task_{task_index}"
+    return WorkflowInput(
+        input_id=f"libero-spatial-{task_index}-0",
+        problem="perform task",
+        task_payload={
+            "instruction": "perform task",
+            "benchmark": "libero",
+            "environment_version": "libero-v1.0.1",
+            "backend_metadata": {
+                "suite": "libero_spatial",
+                "task_order_index": task_index,
+                "task_index": task_index,
+                "task_name": task_name,
+                "problem_folder": "libero_spatial",
+                "bddl_file": f"{task_name}.bddl",
+                "init_states_file": f"{task_name}.pruned_init",
+                "initial_state_index": 0,
+                "source_revision": "8f1084e3132a39270c3a13ebe37270a43ece2a01",
+            },
+        },
+    )
+
+
 def _rewrite_evidence_with_matching_digest(
     evidence_path: Path,
     trace: dict[str, object],
@@ -189,6 +280,7 @@ def test_profile_owned_fields_fail_preflight_before_resource_construction(
         raw["environment"]["options"]["policy_horizon"] = 10  # type: ignore[index]
         expected = "environment.options.policy_horizon"
     elif owner == "deployment":
+        raw["driver"] = {"type": "direct", "options": {}}
         raw["deployment"] = {
             "type": "openpi",
             "options": {"nested": {"settling_steps": 5}},
@@ -270,7 +362,8 @@ def test_robotics_evaluation_rejects_unused_workflow_resources(
     raw = _raw_config(tmp_path)
     raw[field] = {"unused": {"type": "fake", "options": {}}}
 
-    with pytest.raises(ConfigError, match="rejects unused runtimes and verifiers"):
+    expected = "requires runtimes: \\{\\}" if field == "runtimes" else "requires verifiers: \\{\\}"
+    with pytest.raises(ConfigError, match=expected):
         parse_run_config(raw)
 
 
@@ -418,6 +511,69 @@ def test_prepared_task_identity_must_match_the_profile(
         )
 
 
+@pytest.mark.parametrize(
+    ("invalid_field", "match"),
+    [
+        ("max_episode_steps", r"Profile-owned field.*max_episode_steps"),
+        ("prediction_horizon", r"Profile-owned field.*prediction_horizon"),
+        ("missing:bddl_file", r"LIBERO task metadata is missing.*bddl_file"),
+    ],
+)
+def test_every_prepared_libero_row_fails_before_runtime_resources_are_constructed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_field: str,
+    match: str,
+) -> None:
+    config = parse_run_config(_real_libero_config(tmp_path))
+    invalid = _real_libero_input(1)
+    payload = dict(invalid.task_payload)
+    metadata = dict(payload["backend_metadata"])
+    if invalid_field.startswith("missing:"):
+        del metadata[invalid_field.removeprefix("missing:")]
+    else:
+        metadata[invalid_field] = 10
+    payload["backend_metadata"] = metadata
+    invalid = WorkflowInput(
+        input_id=invalid.input_id,
+        problem=invalid.problem,
+        task_payload=payload,
+    )
+
+    constructions: list[str] = []
+
+    def forbidden_constructor(name: str):
+        def construct(*_args: object, **_kwargs: object) -> object:
+            constructions.append(name)
+            raise AssertionError(f"{name} was constructed before prepared-row preflight")
+
+        return construct
+
+    monkeypatch.setattr(
+        resources_module,
+        "_start_managed_openpi",
+        forbidden_constructor("managed OpenPI process"),
+    )
+    monkeypatch.setattr(
+        vla_module,
+        "OpenPIClientPolicy",
+        forbidden_constructor("OpenPI policy"),
+    )
+    monkeypatch.setattr(
+        resources_module,
+        "_libero_robot_backend",
+        forbidden_constructor("LIBERO backend"),
+    )
+
+    with pytest.raises(InputDataError, match=match):
+        run_robotics_evaluation(
+            config,
+            inputs=[_real_libero_input(0), invalid],
+        )
+
+    assert constructions == []
+
+
 def test_end_to_end_uses_run_record_resume_and_completeness_report(tmp_path: Path) -> None:
     config = parse_run_config(_raw_config(tmp_path))
 
@@ -462,7 +618,11 @@ def test_end_to_end_uses_run_record_resume_and_completeness_report(tmp_path: Pat
     assert len(stored["evaluation"]["evidence_digest"]) == 64
     assert trace["evaluator_identity"] == stored["evaluator_identity"]
     assert report["provenance"]["code_sha"] == stored["evaluator_identity"]
-    assert not list((tmp_path / "output").glob("*manifest*"))
+    manifest = json.loads((tmp_path / "output" / "run_manifest.json").read_text())
+    assert manifest["method_identity"] == report["provenance"]["driver_identity"]
+    assert (
+        report["provenance"]["run_manifest_digest"] == stored["evaluation"]["run_manifest_digest"]
+    )
     assert not list((tmp_path / "output").glob("*summary*"))
     assert not list((tmp_path / "output").glob("*.jsonl"))
 
@@ -559,7 +719,7 @@ def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
 
     evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
     trace = json.loads(evidence_path.read_text(encoding="utf-8"))
-    assert trace["episode_evidence_schema_version"] == 4
+    assert trace["episode_evidence_schema_version"] == 5
     assert "driver_calls" not in trace
     assert len(trace["driver_attempts"]) == 1
     attempt = trace["driver_attempts"][0]
@@ -626,10 +786,15 @@ def test_resume_identity_covers_resource_config_and_the_full_prepared_task(
     failed = run_robotics_evaluation(
         changed_resources,
         inputs=[_input(0), _input(1)],
+        workdir=tmp_path / "changed-resource",
     )
 
     assert failed["suites"]["suite_a"]["success_rate"] == 0.0
-    assert len(list((tmp_path / "output" / "episodes").glob("*/result.json"))) == 4
+    first_manifest = json.loads((tmp_path / "output" / "run_manifest.json").read_text())
+    resource_manifest = json.loads(
+        (tmp_path / "changed-resource" / "run_manifest.json").read_text()
+    )
+    assert first_manifest["method_identity"] != resource_manifest["method_identity"]
 
     changed_inputs: list[WorkflowInput] = []
     for state in range(2):
@@ -643,9 +808,13 @@ def test_resume_identity_covers_resource_config_and_the_full_prepared_task(
                 task_payload=payload,
             )
         )
-    run_robotics_evaluation(first, inputs=changed_inputs)
-
-    assert len(list((tmp_path / "output" / "episodes").glob("*/result.json"))) == 6
+    run_robotics_evaluation(
+        first,
+        inputs=changed_inputs,
+        workdir=tmp_path / "changed-input",
+    )
+    input_manifest = json.loads((tmp_path / "changed-input" / "run_manifest.json").read_text())
+    assert first_manifest["method_identity"] != input_manifest["method_identity"]
 
 
 def test_resume_refuses_a_result_whose_episode_evidence_was_modified(tmp_path: Path) -> None:
@@ -657,7 +826,21 @@ def test_resume_refuses_a_result_whose_episode_evidence_was_modified(tmp_path: P
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
 
     restored = json.loads(evidence_path.read_text(encoding="utf-8"))
-    assert restored["episode_evidence_schema_version"] == 4
+    assert restored["episode_evidence_schema_version"] == 5
+
+
+def test_resume_refuses_orientation_only_v4_episode_evidence(tmp_path: Path) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
+    trace["episode_evidence_schema_version"] = 4
+    _rewrite_evidence_with_matching_digest(evidence_path, trace)
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert restored["episode_evidence_schema_version"] == 5
 
 
 def test_resume_refuses_tampered_public_driver_request_with_matching_digest(
@@ -887,11 +1070,17 @@ def test_resume_is_scoped_to_the_evaluator_code_identity(
 
     monkeypatch.setattr(run_module.subprocess, "run", clean_git)
     first = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-    second = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    second = run_robotics_evaluation(
+        config,
+        inputs=[_input(0), _input(1)],
+        workdir=tmp_path / "second-output",
+    )
 
     first_identity = f"git:{revision}:clean:source:{'1' * 64}"
     second_identity = f"git:{revision}:clean:source:{'2' * 64}"
-    results = list((tmp_path / "output" / "episodes").glob("*/result.json"))
+    results = list((tmp_path / "output" / "episodes").glob("*/result.json")) + list(
+        (tmp_path / "second-output" / "episodes").glob("*/result.json")
+    )
     assert len(results) == 4
     assert first["provenance"]["code_sha"] == first_identity
     assert second["provenance"]["code_sha"] == second_identity
@@ -927,9 +1116,15 @@ def test_unknown_evaluator_code_identity_disables_resume(
     monkeypatch.setattr(run_module, "_robotics_source_digest", lambda: None)
 
     first = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-    second = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    second = run_robotics_evaluation(
+        config,
+        inputs=[_input(0), _input(1)],
+        workdir=tmp_path / "second-output",
+    )
 
-    results = list((tmp_path / "output" / "episodes").glob("*/result.json"))
+    results = list((tmp_path / "output" / "episodes").glob("*/result.json")) + list(
+        (tmp_path / "second-output" / "episodes").glob("*/result.json")
+    )
     assert len(results) == 4
     assert first["provenance"]["code_sha"].startswith("unavailable:")
     assert second["provenance"]["code_sha"].startswith("unavailable:")

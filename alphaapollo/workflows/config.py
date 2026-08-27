@@ -101,6 +101,7 @@ _DATASET_FORMATS = frozenset({"json", "jsonl", "parquet"})
 # guessing a schema from private data.
 _TASK_PAYLOAD_ENVELOPES = frozenset({"direct", "robot_task"})
 _OUTPUT_FORMATS = frozenset({"json", "jsonl"})
+_ROBOTICS_EXECUTION_SCOPES = frozenset({"diagnostic", "formal"})
 _MAX_LOOP_ITERATIONS = 100
 _MAX_SEMANTIC_ROUTE_STATES = 100_000
 _MAX_ENSEMBLE_REPLICAS = 64
@@ -643,18 +644,42 @@ class CoverageConfig:
 
     suites: tuple[str, ...]
     tasks: str | tuple[str, ...] = "all"
+    rollouts: str | tuple[int, ...] = "all"
 
     def __post_init__(self) -> None:
         suites = _string_tuple(self.suites, where="execution.coverage.suites")
         if not suites or len(set(suites)) != len(suites):
             raise ConfigError("execution.coverage.suites must be non-empty and unique")
         object.__setattr__(self, "suites", suites)
-        if self.tasks == "all":
+        if self.tasks != "all":
+            tasks = _string_tuple(self.tasks, where="execution.coverage.tasks")
+            if not tasks or len(set(tasks)) != len(tasks):
+                raise ConfigError(
+                    "execution.coverage.tasks must be 'all' or a non-empty unique list"
+                )
+            object.__setattr__(self, "tasks", tasks)
+
+        if self.rollouts == "all":
             return
-        tasks = _string_tuple(self.tasks, where="execution.coverage.tasks")
-        if not tasks or len(set(tasks)) != len(tasks):
-            raise ConfigError("execution.coverage.tasks must be 'all' or a non-empty unique list")
-        object.__setattr__(self, "tasks", tasks)
+        if not isinstance(self.rollouts, (tuple, list)):
+            raise ConfigError(
+                "execution.coverage.rollouts must be 'all' or a non-empty unique list "
+                "of non-negative integers"
+            )
+        rollouts = tuple(self.rollouts)
+        if (
+            not rollouts
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+                for value in rollouts
+            )
+            or len(set(rollouts)) != len(rollouts)
+        ):
+            raise ConfigError(
+                "execution.coverage.rollouts must be 'all' or a non-empty unique list "
+                "of non-negative integers"
+            )
+        object.__setattr__(self, "rollouts", rollouts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -669,6 +694,7 @@ class ExecutionConfig:
     mode: str = "workflow"
     run_id: str | None = None
     coverage: CoverageConfig | None = None
+    scope: str | None = None
 
     def __post_init__(self) -> None:
         if self.mode not in {"workflow", "robotics_evaluation"}:
@@ -683,8 +709,8 @@ class ExecutionConfig:
         if not isinstance(self.resume, bool):
             raise ConfigError("execution.resume must be a bool")
         if self.mode == "workflow":
-            if self.run_id is not None or self.coverage is not None:
-                raise ConfigError("workflow execution does not accept run_id or coverage")
+            if self.scope is not None or self.run_id is not None or self.coverage is not None:
+                raise ConfigError("workflow execution does not accept scope, run_id, or coverage")
         else:
             forbidden = []
             if self.samples != 1:
@@ -698,6 +724,10 @@ class ExecutionConfig:
                     "robotics_evaluation execution rejects Workflow fields: " + ", ".join(forbidden)
                 )
             _require_non_empty_string(self.run_id, "execution.run_id")
+            if self.scope not in _ROBOTICS_EXECUTION_SCOPES:
+                raise ConfigError(
+                    "robotics_evaluation execution requires scope='diagnostic' or 'formal'"
+                )
             if not isinstance(self.coverage, CoverageConfig):
                 raise ConfigError("robotics_evaluation execution requires coverage")
 
@@ -800,10 +830,8 @@ class RunConfig:
         else:
             if self.workflow is not None:
                 raise ConfigError("robotics_evaluation execution requires workflow: null")
-            if runtimes or verifiers:
-                raise ConfigError(
-                    "robotics_evaluation execution rejects unused runtimes and verifiers"
-                )
+            if verifiers:
+                raise ConfigError("robotics_evaluation execution requires verifiers: {}")
             if self.evaluation_profile is None:
                 raise ConfigError("robotics_evaluation execution requires evaluation_profile")
             if self.driver is None:
@@ -812,6 +840,32 @@ class RunConfig:
                 raise ConfigError(
                     "robotics_evaluation execution requires scoring.type='robotics_episode'"
                 )
+            driver_type = self.driver.type
+            if driver_type not in {"fake", "direct", "agent"}:
+                raise ConfigError(
+                    "robotics_evaluation driver.type must be 'fake', 'direct', or 'agent'"
+                )
+            if driver_type in {"fake", "direct"} and runtimes:
+                raise ConfigError(
+                    f"robotics_evaluation {driver_type} driver requires runtimes: {{}}"
+                )
+            if driver_type == "fake":
+                if self.deployment is not None:
+                    raise ConfigError("robotics_evaluation fake driver rejects deployment")
+            else:
+                if self.deployment is None:
+                    raise ConfigError(
+                        f"robotics_evaluation {driver_type} driver requires deployment"
+                    )
+            if driver_type == "agent":
+                runtime = self.driver.options.get("runtime")
+                _require_non_empty_string(runtime, "driver.options.runtime")
+                assert isinstance(runtime, str)
+                if set(runtimes) != {runtime}:
+                    raise ConfigError(
+                        "robotics_evaluation agent driver requires runtimes to contain exactly "
+                        f"driver.options.runtime {runtime!r}"
+                    )
 
 
 # ---- 2. Loading and Hydra composition -------------------------------------
@@ -1289,7 +1343,17 @@ def _parse_execution(value: Any) -> ExecutionConfig:
     raw = _mapping(value, where)
     _reject_unknown(
         raw,
-        {"mode", "samples", "seed", "limit", "concurrency", "resume", "run_id", "coverage"},
+        {
+            "mode",
+            "scope",
+            "samples",
+            "seed",
+            "limit",
+            "concurrency",
+            "resume",
+            "run_id",
+            "coverage",
+        },
         where,
     )
     mode = _raw_string(raw.get("mode", "workflow"), f"{where}.mode")
@@ -1302,7 +1366,7 @@ def _parse_execution(value: Any) -> ExecutionConfig:
     coverage = None
     if raw.get("coverage") is not None:
         coverage_raw = _mapping(raw["coverage"], f"{where}.coverage")
-        _reject_unknown(coverage_raw, {"suites", "tasks"}, f"{where}.coverage")
+        _reject_unknown(coverage_raw, {"suites", "tasks", "rollouts"}, f"{where}.coverage")
         _require_keys(coverage_raw, {"suites"}, f"{where}.coverage")
         tasks_raw = coverage_raw.get("tasks", "all")
         tasks: str | tuple[str, ...]
@@ -1310,12 +1374,24 @@ def _parse_execution(value: Any) -> ExecutionConfig:
             tasks = "all"
         else:
             tasks = _raw_string_tuple(tasks_raw, f"{where}.coverage.tasks")
+        rollouts_raw = coverage_raw.get("rollouts", "all")
+        rollouts: str | tuple[int, ...]
+        if rollouts_raw == "all":
+            rollouts = "all"
+        else:
+            values = _sequence(rollouts_raw, f"{where}.coverage.rollouts")
+            rollouts = tuple(
+                _raw_int(value, f"{where}.coverage.rollouts[{index}]")
+                for index, value in enumerate(values)
+            )
         coverage = CoverageConfig(
             suites=_raw_string_tuple(coverage_raw["suites"], f"{where}.coverage.suites"),
             tasks=tasks,
+            rollouts=rollouts,
         )
     return ExecutionConfig(
         mode=mode,
+        scope=_optional_string(raw.get("scope"), f"{where}.scope"),
         samples=_raw_int(raw.get("samples", 1), f"{where}.samples"),
         seed=_raw_int(raw.get("seed", 0), f"{where}.seed"),
         limit=(_raw_int(raw["limit"], f"{where}.limit") if raw.get("limit") is not None else None),
@@ -1936,7 +2012,7 @@ def config_digest(config: RunConfig | object) -> str:
         for key in ("concurrency", "limit", "resume"):
             execution.pop(key, None)
         if execution.get("mode") == "workflow":
-            for key in ("mode", "run_id", "coverage"):
+            for key in ("mode", "scope", "run_id", "coverage"):
                 execution.pop(key, None)
     for resource in payload.get("runtimes", {}).values():
         backend_options = resource.get("options", {}).get("backend", {}).get("options", {})

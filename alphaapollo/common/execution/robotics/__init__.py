@@ -1,6 +1,14 @@
 """Robot execution contracts shared by tools, environments, and backends."""
 
 from alphaapollo.common.execution.robotics.episode import BackendRobotEpisode
+from alphaapollo.common.execution.robotics.drivers import (
+    AgentEpisodeRunner,
+    AgenticEvaluationDriver,
+    AgenticRunFailure,
+    AgenticRunOutcome,
+    AgenticVLAProvider,
+    DirectEvaluationDriver,
+)
 from alphaapollo.common.execution.robotics.evaluation_episode import (
     ActionAttemptEvidence,
     ActionEvidence,
@@ -15,8 +23,15 @@ from alphaapollo.common.execution.robotics.evaluation_episode import (
     EpisodeResult,
     EpisodeSpec,
     EpisodeValidity,
+    InteractiveRobotEvaluationDriver,
     RobotEvaluationDriver,
     run_robot_episode,
+)
+from alphaapollo.common.execution.robotics.interaction import (
+    ControllerBackendProxy,
+    EpisodeInteraction,
+    PolicyActionAttempt,
+    PolicyActionEvidence,
 )
 from alphaapollo.common.execution.robotics.protocol import (
     ROBOT_EPISODE_CAPABILITY,
@@ -55,16 +70,25 @@ __all__ = [
     "ActionAttemptEvidence",
     "ActionEvidence",
     "ActionPhase",
+    "AgentEpisodeRunner",
+    "AgenticEvaluationDriver",
+    "AgenticRunFailure",
+    "AgenticRunOutcome",
+    "AgenticVLAProvider",
+    "ControllerBackendProxy",
+    "DirectEvaluationDriver",
     "DriverAttemptEvidence",
     "DriverCallEvidence",
     "DriverDecision",
     "DriverRequest",
     "DriverStopReason",
     "EpisodeFailureStage",
+    "EpisodeInteraction",
     "EpisodeOutcome",
     "EpisodeResult",
     "EpisodeSpec",
     "EpisodeValidity",
+    "InteractiveRobotEvaluationDriver",
     "RobotEvaluationDriver",
     "EpisodeResetContext",
     "PublicRobotObservation",
@@ -72,6 +96,8 @@ __all__ = [
     "PublicRobotProprioception",
     "PublicRobotRGBView",
     "PublicRobotTransition",
+    "PolicyActionAttempt",
+    "PolicyActionEvidence",
     "RobotAction",
     "RobotBackend",
     "RobotEpisode",

@@ -59,6 +59,7 @@ from alphaapollo.workflows.records import (
 __all__ = [
     "Cell",
     "InputDataError",
+    "agent_trajectory_record",
     "align_public_inputs_with_private_gold",
     "expand_cells",
     "load_prepared_inputs",
@@ -461,6 +462,12 @@ def _trajectory_results(results: Sequence[WorkflowResult]) -> list[AgentResult]:
                 seen.add(agent_result.task_id)
                 ordered.append(agent_result)
     return ordered
+
+
+def agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
+    """Return the canonical durable projection for one Agent trajectory."""
+
+    return _agent_trajectory_record(result)
 
 
 def _agent_trajectory_record(result: AgentResult) -> dict[str, Any]:

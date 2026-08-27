@@ -3,10 +3,13 @@ from __future__ import annotations
 from dataclasses import replace
 
 from alphaapollo.common.execution.robotics import (
+    AgenticRunFailure,
+    AgenticRunOutcome,
     DriverDecision,
     DriverRequest,
     DriverStopReason,
     EpisodeFailureStage,
+    EpisodeInteraction,
     EpisodeOutcome,
     EpisodeSpec,
     EpisodeValidity,
@@ -65,7 +68,9 @@ def _spec(**changes: object) -> EpisodeSpec:
         prediction_horizon=2,
         replan_steps=1,
         policy_horizon=2,
+        requested_scope="diagnostic",
         formal_scope=False,
+        run_manifest_digest="a" * 64,
         driver_identity="fake-v1",
         task=RobotTask(
             task_id="row-0",
@@ -142,6 +147,30 @@ class _ConsumeThenFailBackend(FakeBackend):
         if self.steps_used == 2:
             raise RuntimeError("failure after native step consumption")
         return transition
+
+
+class _TerminalMutationBackend(FakeBackend):
+    def forge_success_without_action(self) -> None:
+        self._terminated = True
+        self._truncated = False
+        self._success = True
+        self._termination_reason = "forged_success"
+
+
+class _InteractiveDriver:
+    def __init__(self, *actions: RobotAction, termination_reason: str = "completed") -> None:
+        self.actions = actions
+        self.termination_reason = termination_reason
+        self.calls = 0
+
+    def run_episode(self, interaction: EpisodeInteraction) -> AgenticRunOutcome:
+        self.calls += 1
+        for action in self.actions:
+            interaction.execute_policy(action)
+        return AgenticRunOutcome(
+            termination_reason=self.termination_reason,
+            evidence={"trajectory": []},
+        )
 
 
 def test_package_facade_exports_the_non_reserved_evaluation_module() -> None:
@@ -263,6 +292,193 @@ def test_success_is_checked_after_every_native_action() -> None:
     assert result.correct is True
     assert result.policy_steps == 1
     assert result.reset is not None
+
+
+def test_direct_driver_keeps_the_complete_chunk_while_controller_replans() -> None:
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1), _transition(2), _transition(3)),
+    )
+    prediction = tuple(_action(f"predicted-{index}") for index in range(4))
+
+    result = run_robot_episode(
+        _spec(prediction_horizon=4, replan_steps=2, policy_horizon=2),
+        _Driver(DriverDecision(actions=prediction)),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.VALID
+    assert result.outcome is EpisodeOutcome.FAILURE
+    assert len(result.driver_attempts) == 1
+    attempt = result.driver_attempts[0]
+    assert attempt.decision is not None
+    assert attempt.decision.actions == prediction
+    assert attempt.executed_actions == 2
+    assert tuple(item.action for item in result.actions[1:]) == prediction[:2]
+    assert backend.steps_used == 3
+
+
+def test_interactive_driver_runs_once_and_backend_oracle_declares_success() -> None:
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1), _transition(2, success=True)),
+    )
+    driver = _InteractiveDriver(_action("agent-action"))
+
+    result = run_robot_episode(_spec(), driver, backend)
+
+    assert driver.calls == 1
+    assert result.validity is EpisodeValidity.VALID
+    assert result.outcome is EpisodeOutcome.SUCCESS
+    assert result.correct is True
+    assert result.policy_steps == 1
+    assert len(result.driver_attempts) == 1
+    attempt = result.driver_attempts[0]
+    assert attempt.executed_actions == 1
+    assert attempt.decision is not None
+    assert attempt.decision.evidence["execution_mode"] == "interactive"
+
+
+def test_agent_completed_without_backend_success_is_a_valid_failure() -> None:
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1), _transition(2)),
+    )
+    driver = _InteractiveDriver(_action("agent-action"))
+
+    result = run_robot_episode(_spec(policy_horizon=3), driver, backend)
+
+    assert driver.calls == 1
+    assert result.validity is EpisodeValidity.VALID
+    assert result.outcome is EpisodeOutcome.FAILURE
+    assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert result.terminal_reason == "driver_stop:completed"
+    assert result.correct is False
+    assert result.policy_steps == 1
+
+
+def test_interactive_backend_bypass_is_protocol_invalid() -> None:
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1), _transition(2)),
+    )
+
+    class _BypassingInteractiveDriver:
+        def run_episode(self, _interaction: EpisodeInteraction) -> AgenticRunOutcome:
+            backend.execute(_action("bypass"))
+            return AgenticRunOutcome(
+                termination_reason="completed",
+                evidence={"trajectory": []},
+            )
+
+    result = run_robot_episode(_spec(), _BypassingInteractiveDriver(), backend)
+
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert result.policy_steps == 0
+    assert backend.steps_used == 2
+    assert len(result.driver_attempts) == 1
+    assert result.driver_attempts[0].executed_actions == 0
+    assert "cumulative steps" in (result.error or "")
+
+
+def test_interactive_terminal_only_bypass_is_protocol_invalid() -> None:
+    backend = _TerminalMutationBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1),),
+    )
+
+    class _VerdictBypassingInteractiveDriver:
+        def run_episode(self, _interaction: EpisodeInteraction) -> AgenticRunOutcome:
+            backend.forge_success_without_action()
+            return AgenticRunOutcome(
+                termination_reason="completed",
+                evidence={"trajectory": []},
+            )
+
+    result = run_robot_episode(_spec(), _VerdictBypassingInteractiveDriver(), backend)
+
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert result.outcome is None
+    assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert result.policy_steps == 0
+    assert "terminal state changed outside EpisodeInteraction" in (result.error or "")
+
+
+def test_interactive_internal_or_unknown_exit_is_system_invalid() -> None:
+    for termination_reason in ("internal_error", "future_runtime_failure"):
+        backend = FakeBackend(
+            initial_observation=_observation(),
+            transitions=(_transition(1),),
+        )
+
+        result = run_robot_episode(
+            _spec(),
+            _InteractiveDriver(termination_reason=termination_reason),
+            backend,
+        )
+
+        assert result.validity is EpisodeValidity.SYSTEM_INVALID
+        assert result.outcome is None
+        assert result.failure_stage is EpisodeFailureStage.DRIVER
+        assert result.terminal_reason == "system_invalid"
+        assert result.driver_attempts[0].decision is not None
+        assert result.driver_attempts[0].decision.stop_reason is DriverStopReason.UNRECOVERABLE
+
+
+def test_interactive_failure_preserves_consumed_action_attempt() -> None:
+    backend = _ConsumeThenFailBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1), _transition(2)),
+    )
+    driver = _InteractiveDriver(_action("agent-action"))
+
+    result = run_robot_episode(_spec(), driver, backend)
+
+    assert driver.calls == 1
+    assert result.validity is EpisodeValidity.SYSTEM_INVALID
+    assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert result.policy_steps == 1
+    assert len(result.driver_attempts) == 1
+    assert result.driver_attempts[0].executed_actions == 1
+    assert "failure after native step consumption" in (result.driver_attempts[0].error or "")
+    policy_attempt = result.action_attempts[-1]
+    assert policy_attempt.phase.value == "policy"
+    assert policy_attempt.consumed is True
+    assert "failure after native step consumption" in (policy_attempt.error or "")
+
+
+def test_interactive_failure_preserves_agent_and_vla_attempt_evidence() -> None:
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1),),
+    )
+
+    class _FailingInteractiveDriver:
+        def run_episode(self, _interaction: EpisodeInteraction) -> AgenticRunOutcome:
+            raise AgenticRunFailure(
+                "TimeoutError: inference timed out",
+                evidence={
+                    "trajectory": [{"turn": 0}],
+                    "vla_inferences": [
+                        {
+                            "status": "failed",
+                            "error": {"type": "TimeoutError"},
+                        }
+                    ],
+                },
+            )
+
+    result = run_robot_episode(_spec(), _FailingInteractiveDriver(), backend)
+
+    assert result.validity is EpisodeValidity.SYSTEM_INVALID
+    attempt = result.driver_attempts[0]
+    assert attempt.decision is not None
+    agent_evidence = attempt.decision.evidence["agent"]
+    assert agent_evidence["trajectory"][0]["turn"] == 0
+    inference = agent_evidence["vla_inferences"][0]
+    assert inference["status"] == "failed"
+    assert inference["error"]["type"] == "TimeoutError"
 
 
 def test_completed_stop_is_a_valid_benchmark_failure() -> None:
@@ -491,7 +707,7 @@ def test_policy_horizon_exhaustion_is_a_valid_failure() -> None:
 
 
 def test_complete_formal_reset_evidence_is_preserved() -> None:
-    spec = _spec(formal_scope=True)
+    spec = _spec(formal_scope=True, requested_scope="formal")
     backend = FakeBackend(
         initial_observation=_observation(),
         transitions=(_transition(1),),
@@ -510,7 +726,7 @@ def test_complete_formal_reset_evidence_is_preserved() -> None:
 
 
 def test_missing_formal_reset_provenance_is_evidence_invalid() -> None:
-    spec = _spec(formal_scope=True)
+    spec = _spec(formal_scope=True, requested_scope="formal")
     info = _formal_reset_info(spec)
     del info["runtime_provenance"]
     backend = FakeBackend(
@@ -533,7 +749,7 @@ def test_missing_formal_reset_provenance_is_evidence_invalid() -> None:
 
 
 def test_mismatched_formal_reset_context_is_evidence_invalid() -> None:
-    spec = _spec(formal_scope=True)
+    spec = _spec(formal_scope=True, requested_scope="formal")
     info = _formal_reset_info(spec)
     info["reset_context"] = {
         "episode_id": "different-episode",
@@ -558,7 +774,7 @@ def test_mismatched_formal_reset_context_is_evidence_invalid() -> None:
 
 
 def test_wrong_formal_seed_scope_is_protocol_invalid() -> None:
-    spec = _spec(formal_scope=True)
+    spec = _spec(formal_scope=True, requested_scope="formal")
     info = _formal_reset_info(spec)
     lifecycle = dict(info["seed_lifecycle"])  # type: ignore[arg-type]
     lifecycle["seed_scope"] = "episode"
@@ -583,7 +799,12 @@ def test_wrong_formal_seed_scope_is_protocol_invalid() -> None:
 
 
 def test_reseeding_a_later_formal_rollout_is_protocol_invalid() -> None:
-    spec = _spec(formal_scope=True, rollout_index=1, initial_state_index=1)
+    spec = _spec(
+        formal_scope=True,
+        requested_scope="formal",
+        rollout_index=1,
+        initial_state_index=1,
+    )
     info = _formal_reset_info(spec)
     lifecycle = dict(info["seed_lifecycle"])  # type: ignore[arg-type]
     lifecycle.update(simulator_seed_applied=True, environment_reused=False)

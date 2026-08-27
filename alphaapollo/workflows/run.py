@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -28,7 +29,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -41,6 +42,7 @@ from alphaapollo.common.execution.robotics import (
     RobotTask,
     run_robot_episode,
 )
+from alphaapollo.common.execution.robotics.backends import validate_libero_task
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -64,6 +66,7 @@ from alphaapollo.workflows.data import (
 from alphaapollo.workflows.data import validate_inputs as _validate_injected_inputs
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.records import (
+    RoboticsRunManifest,
     RunRecord,
     ScoredTask,
     WorkflowInput,
@@ -71,6 +74,7 @@ from alphaapollo.workflows.records import (
     _canonical_robot_episode_fingerprint,
     load_run_record,
     write_robot_episode_evidence,
+    write_robotics_run_manifest,
     write_run_record,
 )
 from alphaapollo.workflows.report import (
@@ -83,6 +87,7 @@ from alphaapollo.workflows.report import (
     resource_summary,
 )
 from alphaapollo.workflows.resources import (
+    PROFILE_OWNED_OPTION_KEYS,
     compose_resources,
     compose_robotics_evaluation_resources,
     validate_composition_config,
@@ -296,6 +301,8 @@ def build_robotics_episode_plan(
     inputs: Sequence[WorkflowInput],
     *,
     driver_identity: str,
+    run_manifest_digest: str = "0" * 64,
+    formal_execution: bool = False,
 ) -> tuple[EpisodeSpec, ...]:
     """Validate prepared LIBERO rows and schedule deterministic EpisodeSpecs."""
 
@@ -305,11 +312,8 @@ def build_robotics_episode_plan(
     coverage = config.execution.coverage
     assert profile is not None and coverage is not None and config.execution.run_id is not None
     requested_suites = set(coverage.suites)
-    # PR #330 composes one fresh FakeBackend/FakeDriver per Episode. It cannot
-    # prove the Profile's task-environment seed lifecycle, Dataset/Simulator
-    # revisions, deployed method, checkpoint, or adapter identity, so every run
-    # through this vertical slice is diagnostic even with a packaged Profile.
-    formal_execution = False
+    requested_scope = config.execution.scope
+    assert requested_scope is not None
     unknown = sorted(requested_suites - set(profile.suite_names))
     if unknown:
         raise ConfigError(f"coverage selects Suites absent from the Profile: {unknown}")
@@ -317,6 +321,10 @@ def build_robotics_episode_plan(
     groups: dict[tuple[str, int, str], dict[int, RobotTask]] = defaultdict(dict)
     task_signatures: dict[tuple[str, int, str], str] = {}
     task_names_by_index: dict[tuple[str, int], str] = {}
+    backend_config = config.environment.options.get("backend")
+    validate_libero_rows = (
+        isinstance(backend_config, Mapping) and backend_config.get("type") == "libero"
+    )
     for row_index, item in enumerate(_validate_injected_inputs(inputs)):
         payload = item.task_payload
         try:
@@ -377,6 +385,24 @@ def build_robotics_episode_plan(
         key = (suite, task_index, task_name)
         semantic_metadata = dict(metadata)
         semantic_metadata.pop("initial_state_index", None)
+        profile_owned = sorted(PROFILE_OWNED_OPTION_KEYS.intersection(semantic_metadata))
+        if profile_owned:
+            raise InputDataError(
+                f"prepared robotics row {row_index} backend_metadata contains "
+                f"Profile-owned field(s) {profile_owned}"
+            )
+        try:
+            task = RobotTask(
+                task_id=item.input_id,
+                benchmark=benchmark,
+                instruction=instruction,
+                environment_version=environment_version,
+                backend_metadata=semantic_metadata,
+            )
+            if validate_libero_rows:
+                validate_libero_task(task)
+        except (TypeError, ValueError) as exc:
+            raise InputDataError(f"invalid prepared robotics row {row_index}: {exc}") from exc
         signature = json.dumps(
             {
                 "instruction": instruction,
@@ -396,16 +422,7 @@ def build_robotics_episode_plan(
             raise InputDataError(
                 f"duplicate Initial State {initial_state_index} for {suite}/{task_index}"
             )
-        try:
-            groups[key][initial_state_index] = RobotTask(
-                task_id=item.input_id,
-                benchmark=benchmark,
-                instruction=instruction,
-                environment_version=environment_version,
-                backend_metadata=metadata,
-            )
-        except (TypeError, ValueError) as exc:
-            raise InputDataError(f"invalid prepared robotics row {row_index}: {exc}") from exc
+        groups[key][initial_state_index] = task
 
     tasks: list[_PreparedRobotTask] = []
     for (suite, task_index, task_name), states in groups.items():
@@ -444,6 +461,26 @@ def build_robotics_episode_plan(
         raise ConfigError(
             f"robotics evaluation coverage selects Suites with no prepared Tasks: {empty_suites}"
         )
+    if requested_scope == "formal":
+        for suite_name in profile.suite_names:
+            expected = list(range(profile.suite(suite_name).task_count))
+            actual = sorted(task.task_index for task in by_suite.get(suite_name, ()))
+            if actual != expected:
+                raise ConfigError(
+                    f"formal robotics evaluation requires every Profile Task in {suite_name}; "
+                    f"expected indexes {expected}, got {actual}"
+                )
+
+    selected_rollouts = None if coverage.rollouts == "all" else set(coverage.rollouts)
+    if selected_rollouts is not None:
+        invalid_rollouts = sorted(
+            index for index in selected_rollouts if index >= profile.rollouts_per_task
+        )
+        if invalid_rollouts:
+            raise ConfigError(
+                "coverage selects rollout indexes outside the Profile's rollouts_per_task: "
+                f"{invalid_rollouts}"
+            )
 
     digest = evaluation_profile_digest(profile)
     settling_action = RobotAction(
@@ -470,6 +507,8 @@ def build_robotics_episode_plan(
                     f"Profile requires {profile.rollouts_per_task}"
                 )
             for rollout_index in range(profile.rollouts_per_task):
+                if selected_rollouts is not None and rollout_index not in selected_rollouts:
+                    continue
                 state_index = (
                     rollout_index
                     if profile.initial_state_selection == "rollout_index"
@@ -495,7 +534,13 @@ def build_robotics_episode_plan(
                         prediction_horizon=profile.prediction_horizon,
                         replan_steps=profile.replan_steps,
                         policy_horizon=suite_profile.policy_horizon,
-                        formal_scope=suite_profile.formal_score and formal_execution,
+                        requested_scope=requested_scope,
+                        formal_scope=(
+                            suite_profile.formal_score
+                            and formal_execution
+                            and requested_scope == "formal"
+                        ),
+                        run_manifest_digest=run_manifest_digest,
                         driver_identity=driver_identity,
                         task=task.initial_states[state_index],
                     )
@@ -577,6 +622,210 @@ def _robotics_evaluator_identity() -> str:
     return f"git:{revision}:{state}:source:{source_digest}"
 
 
+def _plain_json(value: Any) -> Any:
+    """Materialize immutable JSON containers for canonical hashing."""
+
+    if isinstance(value, Mapping):
+        return {str(key): _plain_json(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_plain_json(item) for item in value]
+    return value
+
+
+def _canonical_sha256(value: object) -> str:
+    encoded = json.dumps(
+        _plain_json(value),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _materialized_robotics_input_digest(inputs: Sequence[WorkflowInput]) -> str:
+    return _canonical_sha256(
+        [
+            {
+                "input_id": item.input_id,
+                "problem": item.problem,
+                "metadata": item.metadata,
+                "task_payload": item.task_payload,
+            }
+            for item in inputs
+        ]
+    )
+
+
+def _prepared_dataset_root(config: RunConfig) -> Path:
+    """Locate the one prepared build that owns both configured split files."""
+
+    paths = [config.dataset.path.resolve()]
+    if config.dataset.task_payload_path is not None:
+        paths.append(config.dataset.task_payload_path.resolve())
+    try:
+        common = Path(os.path.commonpath([str(path) for path in paths]))
+    except ValueError as exc:
+        raise InputDataError(
+            "robotics public and private dataset files must belong to one prepared build"
+        ) from exc
+    if common.is_file():
+        common = common.parent
+    for candidate in (common, *common.parents):
+        if (candidate / "manifest.json").is_file():
+            return candidate
+    raise InputDataError(
+        "real robotics evaluation requires public/private files from a prepared dataset "
+        "directory containing manifest.json"
+    )
+
+
+def _robotics_dataset_identity(
+    config: RunConfig,
+    inputs: Sequence[WorkflowInput],
+    *,
+    injected: bool,
+) -> dict[str, Any]:
+    """Resolve a location-free, integrity-checked identity for the scheduled rows."""
+
+    materialized_digest = _materialized_robotics_input_digest(inputs)
+    assert config.driver is not None
+    if config.driver.type == "fake":
+        return {
+            "type": "diagnostic_fixture",
+            "input_mode": "injected" if injected else "configured",
+            "rows": len(inputs),
+            "materialized_sha256": materialized_digest,
+        }
+
+    if config.dataset.task_payload_path is None:
+        raise InputDataError(
+            "real robotics evaluation requires dataset.task_payload_path from the same "
+            "prepared dataset build"
+        )
+    from alphaapollo.data_preprocess import open_dataset, read_manifest
+
+    root = _prepared_dataset_root(config)
+    try:
+        prepared = open_dataset(root)
+        manifest = read_manifest(prepared.manifest_path)
+    except (OSError, ValueError) as exc:
+        raise InputDataError(f"could not verify prepared robotics dataset: {exc}") from exc
+
+    public_path = config.dataset.path.resolve()
+    private_path = config.dataset.task_payload_path.resolve()
+    matching_splits = [
+        name
+        for name, candidate in prepared.public_splits.items()
+        if candidate.resolve() == public_path
+        and prepared.private_splits[name].resolve() == private_path
+    ]
+    if config.dataset.split is not None:
+        matching_splits = [name for name in matching_splits if name == config.dataset.split]
+    if len(matching_splits) != 1:
+        raise InputDataError(
+            "dataset.path and dataset.task_payload_path must name one matching public/private "
+            "split declared by the prepared dataset manifest"
+        )
+    split_name = matching_splits[0]
+    split = manifest.splits[split_name]
+
+    if injected:
+        configured = load_prepared_inputs(config)
+        if _materialized_robotics_input_digest(configured) != materialized_digest:
+            raise InputDataError(
+                "injected real robotics inputs do not match the integrity-checked configured "
+                "prepared dataset split"
+            )
+
+    manifest_payload = manifest.model_dump(mode="json")
+    output_format = getattr(manifest.output_format, "value", manifest.output_format)
+    return {
+        "type": "prepared_dataset",
+        "manifest_schema_version": manifest.schema_version,
+        "row_schema_version": manifest.row_schema_version,
+        "dataset_name": manifest.dataset_name,
+        "dataset_version": manifest.dataset_version,
+        "build_id": manifest.build_id,
+        "builder_name": manifest.builder_name,
+        "builder_version": manifest.builder_version,
+        "source_revision": manifest.source_revision,
+        "source_fingerprint": manifest.source_fingerprint,
+        "output_format": str(output_format),
+        "split": split_name,
+        "rows": split.rows,
+        "public_sha256": split.public_sha256,
+        "private_sha256": split.private_sha256,
+        "manifest_sha256": _canonical_sha256(manifest_payload),
+        "materialized_sha256": materialized_digest,
+    }
+
+
+def _robotics_schedule(
+    episodes: Sequence[EpisodeSpec],
+) -> tuple[tuple[str, str, str, int, int, int], ...]:
+    return tuple(
+        (
+            spec.episode_id,
+            spec.suite,
+            spec.task_uid,
+            spec.task_index,
+            spec.rollout_index,
+            spec.initial_state_index,
+        )
+        for spec in episodes
+    )
+
+
+def _robotics_schedule_identity(
+    config: RunConfig,
+    episodes: Sequence[EpisodeSpec],
+) -> dict[str, Any]:
+    coverage = config.execution.coverage
+    assert coverage is not None and config.execution.run_id is not None
+    schedule = _robotics_schedule(episodes)
+    return {
+        "run_id": config.execution.run_id,
+        "coverage": {
+            "suites": list(coverage.suites),
+            "tasks": coverage.tasks,
+            "rollouts": coverage.rollouts,
+        },
+        "tasks": [
+            {
+                "suite": suite,
+                "task_uid": task_uid,
+                "task_index": task_index,
+            }
+            for suite, task_uid, task_index in sorted(
+                {(item[1], item[2], item[3]) for item in schedule}
+            )
+        ],
+        "episode_count": len(schedule),
+        "schedule_sha256": _canonical_sha256(schedule),
+    }
+
+
+def _reject_existing_real_robotics_artifacts(root: Path, *, report_name: str) -> None:
+    """Keep a non-resumable real run from replacing or mixing prior evidence."""
+    candidates = [
+        root / "run_manifest.json",
+        root / "episodes",
+        root / report_name,
+        root / "report.md",
+    ]
+    existing: list[str] = []
+    for candidate in candidates:
+        relative = candidate.relative_to(root).as_posix()
+        if candidate.exists() and relative not in existing:
+            existing.append(relative)
+    if existing:
+        raise ConfigError(
+            "real robotics evaluation requires a fresh output directory; "
+            f"existing run artifacts: {', '.join(existing)}"
+        )
+
+
 def run_robotics_evaluation(
     config: RunConfig,
     *,
@@ -584,66 +833,126 @@ def run_robotics_evaluation(
     workdir: str | Path | None = None,
     resume: bool | None = None,
 ) -> dict[str, Any]:
-    """Schedule, execute, persist, and report robot Episodes via RunRecord."""
+    """Run one manifest-bound, run-scoped robotics evaluation."""
 
     normalized = coerce_config(config)
     if normalized.execution.mode != "robotics_evaluation":
         raise ConfigError("run_robotics_evaluation requires robotics_evaluation mode")
+
+    # Everything through Episode planning is a side-effect-free preflight.  In
+    # particular, an invalid coverage or dataset must fail before a managed
+    # OpenPI process is spawned and before a simulator Backend can be created.
     validate_composition_config(normalized)
+    profile = normalized.evaluation_profile
+    assert profile is not None and normalized.driver is not None
+    root = Path(workdir or normalized.output.directory)
+    should_resume = normalized.execution.resume if resume is None else resume
+    if normalized.driver.type != "fake":
+        if should_resume:
+            raise ConfigError("real robotics evaluation does not support resume")
+        report_name = normalized.scoring.report_name if normalized.scoring else "report.json"
+        _reject_existing_real_robotics_artifacts(root, report_name=report_name)
+
+    injected = inputs is not None
     materialized = (
         load_prepared_inputs(normalized) if inputs is None else _validate_injected_inputs(inputs)
     )
-    assert normalized.driver is not None
-    driver_identity = str(normalized.driver.options["identity"])
-    episodes = build_robotics_episode_plan(
-        normalized, materialized, driver_identity=driver_identity
+    provisional_episodes = build_robotics_episode_plan(
+        normalized,
+        materialized,
+        driver_identity="pending-run-manifest",
     )
-    profile = normalized.evaluation_profile
-    assert profile is not None
-    run_identity = config_digest(normalized)
+    dataset_identity = _robotics_dataset_identity(
+        normalized,
+        materialized,
+        injected=injected,
+    )
     evaluator_identity = _robotics_evaluator_identity()
-    formal_suites = (
-        profile.formal_suite_names if any(episode.formal_scope for episode in episodes) else ()
-    )
-    root = Path(workdir or normalized.output.directory)
-    root.mkdir(parents=True, exist_ok=True)
-    should_resume = normalized.execution.resume if resume is None else resume
-    try:
-        import numpy as np
+    schedule_identity = _robotics_schedule_identity(normalized, provisional_episodes)
 
-        np.random.seed(profile.numpy_seed)
-    except ImportError:  # pragma: no cover
-        pass
-
-    def _episode_cache_context(
-        indexed: tuple[int, EpisodeSpec],
-    ) -> tuple[int, EpisodeSpec, Any, str, Path, Path]:
-        index, spec = indexed
-        suite = profile.suite(spec.suite)
-        fingerprint = _robotics_episode_fingerprint(spec)
-        cache_identity = json.dumps(
-            {
-                "config_digest": run_identity,
-                "episode_fingerprint": fingerprint,
-                "evaluator_identity": evaluator_identity,
+    records: list[RunRecord] = []
+    with compose_robotics_evaluation_resources(normalized) as resources:
+        manifest = RoboticsRunManifest(
+            requested_scope=normalized.execution.scope or "diagnostic",
+            profile={
+                "profile_id": profile.profile_id,
+                "profile_digest": evaluation_profile_digest(profile),
+                "resolved": asdict(profile),
             },
-            sort_keys=True,
-            separators=(",", ":"),
+            dataset=dataset_identity,
+            evaluator={"identity": evaluator_identity},
+            schedule=schedule_identity,
+            adapter=resources.adapter_identity,
+            deployment=resources.deployment_identity,
+            backend=resources.backend_identity,
+            method=resources.method,
         )
-        cache_key = hashlib.sha256(cache_identity.encode()).hexdigest()
-        episode_root = root / "episodes" / cache_key
-        result_path = episode_root / "result.json"
-        evidence_path = episode_root / "episode.json"
-        return index, spec, suite, fingerprint, result_path, evidence_path
+        try:
+            run_identity = write_robotics_run_manifest(
+                root / "run_manifest.json",
+                manifest,
+                allow_existing=normalized.driver.type == "fake",
+            )
+        except ValueError as exc:
+            raise ConfigError(f"could not publish robotics RunManifest: {exc}") from exc
 
-    def _load_cached_episode(
-        indexed: tuple[int, EpisodeSpec],
-    ) -> RunRecord | None:
-        index, spec, suite, fingerprint, result_path, _evidence_path = _episode_cache_context(
-            indexed
+        driver_identity = manifest.method_identity
+        formal_execution = (
+            normalized.execution.scope == "formal" and resources.checkpoint_identity_verified
         )
-        if should_resume:
-            cached = load_run_record(
+        episodes = tuple(
+            replace(
+                spec,
+                requested_scope=normalized.execution.scope or "diagnostic",
+                formal_scope=formal_execution and profile.suite(spec.suite).formal_score,
+                run_manifest_digest=run_identity,
+                driver_identity=driver_identity,
+            )
+            for spec in provisional_episodes
+        )
+        formal_suites = profile.formal_suite_names if formal_execution else ()
+
+        try:
+            import numpy as np
+
+            np.random.seed(profile.numpy_seed)
+        except ImportError:  # pragma: no cover
+            pass
+
+        def episode_cache_context(
+            indexed: tuple[int, EpisodeSpec],
+        ) -> tuple[int, EpisodeSpec, Any, str, Path, Path]:
+            index, spec = indexed
+            suite = profile.suite(spec.suite)
+            fingerprint = _robotics_episode_fingerprint(spec)
+            cache_key = _canonical_sha256(
+                {
+                    "run_manifest_digest": run_identity,
+                    "episode_fingerprint": fingerprint,
+                }
+            )
+            episode_root = root / "episodes" / cache_key
+            return (
+                index,
+                spec,
+                suite,
+                fingerprint,
+                episode_root / "result.json",
+                episode_root / "episode.json",
+            )
+
+        def load_cached_episode(indexed: tuple[int, EpisodeSpec]) -> RunRecord | None:
+            (
+                index,
+                spec,
+                suite,
+                fingerprint,
+                result_path,
+                _evidence_path,
+            ) = episode_cache_context(indexed)
+            if not should_resume:
+                return None
+            return load_run_record(
                 result_path,
                 problem_id=spec.episode_id,
                 identity_digest=run_identity,
@@ -654,136 +963,96 @@ def run_robotics_evaluation(
                 expected_rollouts_per_task=profile.rollouts_per_task,
                 expected_formal_suites=tuple(formal_suites),
             )
-            if cached is not None:
-                return cached
-        return None
 
-    def _run_episode(
-        indexed: tuple[int, EpisodeSpec],
-        *,
-        resources: Any | None = None,
-        allow_resume: bool = True,
-    ) -> RunRecord:
-        index, spec, suite, fingerprint, result_path, evidence_path = _episode_cache_context(
-            indexed
-        )
-        if allow_resume:
-            cached = _load_cached_episode(indexed)
-            if cached is not None:
-                return cached
-        started = time.monotonic()
-        result = None
-
-        def execute_with_resources(active_resources: Any) -> None:
-            nonlocal result
+        def persist_fresh_episode(
+            indexed: tuple[int, EpisodeSpec],
+            backend: object,
+        ) -> RunRecord:
+            (
+                index,
+                spec,
+                suite,
+                fingerprint,
+                result_path,
+                evidence_path,
+            ) = episode_cache_context(indexed)
+            started = time.monotonic()
+            result = None
             for _attempt in range(profile.invalid_episode_retries + 1):
                 result = run_robot_episode(
                     spec,
-                    active_resources.driver,
-                    active_resources.backend,  # type: ignore[arg-type]
+                    resources.driver,
+                    backend,  # type: ignore[arg-type]
                 )
-                if result.validity is EpisodeValidity.VALID:
+                if result.validity is EpisodeValidity.VALID or resources.fatal_error is not None:
                     break
+            assert result is not None
 
-        if resources is None:
-            with compose_robotics_evaluation_resources(normalized) as owned_resources:
-                execute_with_resources(owned_resources)
-        else:
-            execute_with_resources(resources)
-        assert result is not None
-        from alphaapollo.workflows.scoring import robotics_episode_to_run_record
+            from alphaapollo.workflows.scoring import robotics_episode_to_run_record
 
-        evidence_digest = write_robot_episode_evidence(
-            evidence_path,
-            result,
-            evaluator_identity=evaluator_identity,
-        )
-        record = robotics_episode_to_run_record(
-            result,
-            problem_index=index,
-            suite_task_count=suite.task_count,
-            rollouts_per_task=profile.rollouts_per_task,
-            formal_suites=formal_suites,
-            evidence_digest=evidence_digest,
-            trajectory_location=evidence_path,
-            wall_seconds=time.monotonic() - started,
-        )
-        write_run_record(
-            result_path,
-            record,
-            identity_digest=run_identity,
-            fingerprint=fingerprint,
-            evaluator_identity=evaluator_identity,
-            error=result.error,
-        )
-        return record
-
-    def _prime_task_environment(resources: Any, spec: EpisodeSpec) -> None:
-        """Restore a cached rollout's environment state before the next rollout.
-
-        A cached result cannot carry a live simulator instance.  Resetting the
-        same Backend for each cached preceding rollout establishes the
-        task-environment reuse contract without re-running the Driver or policy.
-        """
-
-        reset = resources.backend.reset(
-            spec.task,
-            EpisodeResetContext(
-                episode_id=spec.episode_id,
-                initial_state_index=spec.initial_state_index,
-                simulator_seed=spec.reset_seed,
-            ),
-        )
-        if not isinstance(reset, RobotResetResult):
-            raise RuntimeError(
-                "Backend reset while priming a cached Episode returned invalid evidence"
+            evidence_digest = write_robot_episode_evidence(
+                evidence_path,
+                result,
+                evaluator_identity=evaluator_identity,
             )
+            record = robotics_episode_to_run_record(
+                result,
+                problem_index=index,
+                suite_task_count=suite.task_count,
+                rollouts_per_task=profile.rollouts_per_task,
+                formal_suites=formal_suites,
+                evidence_digest=evidence_digest,
+                trajectory_location=evidence_path,
+                wall_seconds=time.monotonic() - started,
+            )
+            write_run_record(
+                result_path,
+                record,
+                identity_digest=run_identity,
+                fingerprint=fingerprint,
+                evaluator_identity=evaluator_identity,
+                error=result.error,
+            )
+            if resources.fatal_error is not None:
+                raise RuntimeError(
+                    "OpenPI inference failed; the run-scoped policy was quarantined and "
+                    "no Episode retry or later reset was attempted"
+                ) from resources.fatal_error
+            return record
 
-    def execute_task_group(group: Sequence[tuple[int, EpisodeSpec]]) -> list[RunRecord]:
-        cached = {index: _load_cached_episode((index, spec)) for index, spec in group}
-        if all(cached[index] is not None for index, _spec in group):
-            return [cached[index] for index, _spec in group if cached[index] is not None]
+        def prime_cached_task_environment(backend: object, spec: EpisodeSpec) -> None:
+            reset = backend.reset(  # type: ignore[attr-defined]
+                spec.task,
+                EpisodeResetContext(
+                    episode_id=spec.episode_id,
+                    initial_state_index=spec.initial_state_index,
+                    simulator_seed=spec.reset_seed,
+                ),
+            )
+            if not isinstance(reset, RobotResetResult):
+                raise RuntimeError(
+                    "Backend reset while priming a cached Episode returned invalid evidence"
+                )
 
-        records: list[RunRecord] = []
-        with compose_robotics_evaluation_resources(normalized) as resources:
-            for indexed_episode in group:
-                index, spec = indexed_episode
+        indexed = list(enumerate(episodes))
+        cached = {index: load_cached_episode(item) for index, item in enumerate(indexed)}
+        if all(record is not None for record in cached.values()):
+            records = [cached[index] for index in range(len(indexed)) if cached[index] is not None]
+        else:
+            # Real runs are validated to concurrency=1/resume=false.  Keeping the
+            # diagnostic fixture on the same ordered path makes the resource and
+            # simulator lifetime contract identical in tests and production.
+            backend = resources.activate_backend()
+            for index, item in enumerate(indexed):
                 cached_record = cached[index]
                 if cached_record is not None:
-                    _prime_task_environment(resources, spec)
+                    if item[1].simulator_seed_scope == "task_environment":
+                        prime_cached_task_environment(backend, item[1])
                     records.append(cached_record)
                 else:
-                    records.append(
-                        _run_episode(
-                            indexed_episode,
-                            resources=resources,
-                            allow_resume=False,
-                        )
-                    )
-        return records
+                    records.append(persist_fresh_episode(item, backend))
 
-    indexed = list(enumerate(episodes))
-    if all(spec.simulator_seed_scope == "task_environment" for spec in episodes):
-        grouped: dict[tuple[str, str, int], list[tuple[int, EpisodeSpec]]] = defaultdict(list)
-        for item in indexed:
-            _index, spec = item
-            grouped[(spec.suite, spec.task_uid, spec.task_index)].append(item)
-        groups = list(grouped.values())
-        workers = min(normalized.execution.concurrency, len(groups)) or 1
-        if workers == 1:
-            grouped_records = [execute_task_group(group) for group in groups]
-        else:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                grouped_records = list(pool.map(execute_task_group, groups))
-        records = [record for group_records in grouped_records for record in group_records]
-        records.sort(key=lambda record: record.problem_index)
-    else:
-        workers = min(normalized.execution.concurrency, len(indexed)) or 1
-        if workers == 1:
-            records = [_run_episode(item) for item in indexed]
-        else:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                records = list(pool.map(_run_episode, indexed))
+    schedule = _robotics_schedule(episodes)
     report = build_report(
         records,
         model=driver_identity,
@@ -795,17 +1064,7 @@ def run_robotics_evaluation(
             "prediction_horizon": profile.prediction_horizon,
             "replan_steps": profile.replan_steps,
         },
-        robotics_schedule=tuple(
-            (
-                spec.episode_id,
-                spec.suite,
-                spec.task_uid,
-                spec.task_index,
-                spec.rollout_index,
-                spec.initial_state_index,
-            )
-            for spec in episodes
-        ),
+        robotics_schedule=schedule,
     )
     report_name = normalized.scoring.report_name if normalized.scoring else "report.json"
     (root / report_name).write_text(json.dumps(report, indent=2), encoding="utf-8")

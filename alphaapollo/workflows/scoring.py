@@ -666,6 +666,8 @@ def robotics_episode_to_run_record(
         rollout_index=result.spec.rollout_index,
         initial_state_index=result.spec.initial_state_index,
         driver_identity=result.spec.driver_identity,
+        requested_scope=result.spec.requested_scope,
+        run_manifest_digest=result.spec.run_manifest_digest,
         validity=result.validity.value,
         invalid_reason=invalid_reason,
         formal_scope=result.spec.formal_scope,

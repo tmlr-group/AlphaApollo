@@ -18,6 +18,8 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
 
+from alphaapollo.common.artifacts.schemas import require_json_value
+from alphaapollo.common.execution.robotics.interaction import EpisodeInteraction
 from alphaapollo.common.execution.robotics.protocol import (
     RobotBackend,
     RobotEvidenceError,
@@ -85,6 +87,30 @@ def _positive_int(value: object, *, path: str) -> int:
     return value
 
 
+def _freeze_json(value: object) -> object:
+    if isinstance(value, Mapping):
+        return MappingProxyType({str(key): _freeze_json(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_json(item) for item in value)
+    return value
+
+
+def _copy_json(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {str(key): _copy_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_copy_json(item) for item in value]
+    return value
+
+
+def _json_evidence(value: Mapping[str, object], *, path: str) -> Mapping[str, object]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{path} must be a mapping")
+    copied = _copy_json(value)
+    require_json_value(copied, path=path)
+    return _freeze_json(copied)  # type: ignore[return-value]
+
+
 @dataclass(frozen=True, slots=True)
 class EpisodeSpec:
     episode_id: str
@@ -102,7 +128,9 @@ class EpisodeSpec:
     prediction_horizon: int
     replan_steps: int
     policy_horizon: int
+    requested_scope: str
     formal_scope: bool
+    run_manifest_digest: str
     driver_identity: str
     task: RobotTask
 
@@ -113,6 +141,8 @@ class EpisodeSpec:
             "profile_digest",
             "suite",
             "task_uid",
+            "requested_scope",
+            "run_manifest_digest",
             "driver_identity",
             "simulator_seed_scope",
         ):
@@ -123,8 +153,16 @@ class EpisodeSpec:
             _positive_int(getattr(self, name), path=f"$.{name}")
         if self.replan_steps > self.prediction_horizon:
             raise ValueError("$.replan_steps cannot exceed $.prediction_horizon")
+        if self.requested_scope not in {"diagnostic", "formal"}:
+            raise ValueError("$.requested_scope must be 'diagnostic' or 'formal'")
         if not isinstance(self.formal_scope, bool):
             raise TypeError("$.formal_scope must be a bool")
+        if self.formal_scope and self.requested_scope != "formal":
+            raise ValueError("$.formal_scope requires $.requested_scope='formal'")
+        if len(self.run_manifest_digest) != 64 or any(
+            character not in "0123456789abcdef" for character in self.run_manifest_digest
+        ):
+            raise ValueError("$.run_manifest_digest must be a lowercase SHA-256 digest")
         if not isinstance(self.settling_action, RobotAction):
             raise TypeError("$.settling_action must be a RobotAction")
         if not isinstance(self.task, RobotTask):
@@ -149,7 +187,9 @@ class EpisodeSpec:
             "prediction_horizon": self.prediction_horizon,
             "replan_steps": self.replan_steps,
             "policy_horizon": self.policy_horizon,
+            "requested_scope": self.requested_scope,
             "formal_scope": self.formal_scope,
+            "run_manifest_digest": self.run_manifest_digest,
             "driver_identity": self.driver_identity,
             "task": self.task.to_dict(),
         }
@@ -192,6 +232,7 @@ class DriverDecision:
     actions: tuple[RobotAction, ...] | Sequence[RobotAction] = ()
     stop_reason: DriverStopReason | str | None = None
     usage: Mapping[str, int] = field(default_factory=dict)
+    evidence: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if isinstance(self.actions, (str, bytes)) or not isinstance(self.actions, Sequence):
@@ -216,6 +257,7 @@ class DriverDecision:
         object.__setattr__(self, "actions", actions)
         object.__setattr__(self, "stop_reason", reason)
         object.__setattr__(self, "usage", MappingProxyType(usage))
+        object.__setattr__(self, "evidence", _json_evidence(self.evidence, path="$.evidence"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,6 +362,13 @@ class RobotEvaluationDriver(Protocol):
     def decide(self, request: DriverRequest) -> DriverDecision: ...
 
 
+@runtime_checkable
+class InteractiveRobotEvaluationDriver(Protocol):
+    """Driver that runs one Agent episode through controller-owned interaction."""
+
+    def run_episode(self, interaction: EpisodeInteraction) -> object: ...
+
+
 class _EpisodeProtocolError(RuntimeError):
     def __init__(self, message: str, *, stage: EpisodeFailureStage) -> None:
         self.stage = stage
@@ -369,7 +418,7 @@ def _public_driver_request(
 
 def run_robot_episode(
     spec: EpisodeSpec,
-    driver: RobotEvaluationDriver,
+    driver: RobotEvaluationDriver | InteractiveRobotEvaluationDriver,
     backend: RobotBackend,
 ) -> EpisodeResult:
     """Run one Episode and turn all non-benchmark failures into invalid evidence."""
@@ -430,28 +479,192 @@ def run_robot_episode(
                     stage=EpisodeFailureStage.SETTLING,
                 )
 
-        policy_steps = 0
-        call_index = 0
-        while policy_steps < spec.policy_horizon:
+        interaction = EpisodeInteraction(
+            backend=backend,
+            task=spec.task,
+            reset_context=reset_context,
+            reset=reset,
+            observation=observation,
+            policy_horizon=spec.policy_horizon,
+        )
+
+        if isinstance(driver, InteractiveRobotEvaluationDriver):
             stage = EpisodeFailureStage.DRIVER
             request = _public_driver_request(
                 spec,
-                observation,
-                remaining_policy_steps=spec.policy_horizon - policy_steps,
+                interaction.observation,
+                remaining_policy_steps=interaction.remaining_policy_steps,
+                call_index=0,
+            )
+            interaction_action_start = len(interaction.actions)
+            interaction_attempt_start = len(interaction.action_attempts)
+            episode_attempt_start = len(action_attempts)
+            decision: DriverDecision | None = None
+            try:
+                outcome = driver.run_episode(interaction)
+                _validate_interaction_matches_backend(interaction, backend)
+                termination_reason, usage, outcome_evidence = _interactive_outcome(outcome)
+                _append_interaction_evidence(
+                    interaction,
+                    actions=actions,
+                    attempts=action_attempts,
+                    action_start=interaction_action_start,
+                    attempt_start=interaction_attempt_start,
+                )
+                executed = sum(
+                    attempt.consumed for attempt in action_attempts[episode_attempt_start:]
+                )
+                stop_reason = _interactive_stop_reason(termination_reason)
+                decision = DriverDecision(
+                    stop_reason=stop_reason,
+                    usage=usage,
+                    evidence={
+                        "execution_mode": "interactive",
+                        "action_attempt_start": episode_attempt_start,
+                        "action_attempt_end": len(action_attempts),
+                        "agent_termination_reason": termination_reason,
+                        "agent": outcome_evidence,
+                    },
+                )
+                driver_attempts.append(
+                    DriverAttemptEvidence(
+                        request=request,
+                        decision=decision,
+                        executed_actions=executed,
+                        error=None,
+                    )
+                )
+
+                # Real Backend state is the only success oracle. Agent finish is
+                # advisory and the policy horizon belongs to the controller.
+                if backend.success is True:
+                    return EpisodeResult(
+                        spec=spec,
+                        validity=EpisodeValidity.VALID,
+                        outcome=EpisodeOutcome.SUCCESS,
+                        failure_stage=None,
+                        terminal_reason=backend.termination_reason or "task_success",
+                        actions=tuple(actions),
+                        action_attempts=tuple(action_attempts),
+                        driver_attempts=tuple(driver_attempts),
+                        reset=reset,
+                    )
+                if backend.terminated or backend.truncated:
+                    raise _EpisodeProtocolError(
+                        "backend terminated without benchmark success before the "
+                        "evaluator-owned policy horizon",
+                        stage=EpisodeFailureStage.POLICY,
+                    )
+                if interaction.horizon_exhausted:
+                    return _valid_failure(
+                        spec,
+                        actions,
+                        action_attempts,
+                        driver_attempts,
+                        reset,
+                        stage=EpisodeFailureStage.HORIZON,
+                        reason="policy_horizon_exhausted",
+                    )
+                if stop_reason is DriverStopReason.METHOD_BUDGET_EXHAUSTED:
+                    _validate_auditable_method_budget(outcome_evidence)
+                    return _valid_failure(
+                        spec,
+                        actions,
+                        action_attempts,
+                        driver_attempts,
+                        reset,
+                        stage=EpisodeFailureStage.DRIVER,
+                        reason="driver_stop:method_budget_exhausted",
+                    )
+                if stop_reason is DriverStopReason.UNRECOVERABLE:
+                    raise RuntimeError("Agent runtime reported an unrecoverable termination")
+                return _valid_failure(
+                    spec,
+                    actions,
+                    action_attempts,
+                    driver_attempts,
+                    reset,
+                    stage=EpisodeFailureStage.DRIVER,
+                    reason=f"driver_stop:{stop_reason.value}",
+                )
+            except BaseException as exc:
+                _append_interaction_evidence(
+                    interaction,
+                    actions=actions,
+                    attempts=action_attempts,
+                    action_start=interaction_action_start,
+                    attempt_start=interaction_attempt_start,
+                )
+                executed = sum(
+                    attempt.consumed for attempt in action_attempts[episode_attempt_start:]
+                )
+                if decision is None:
+                    synthesized_evidence: dict[str, object] = {
+                        "execution_mode": "interactive",
+                        "action_attempt_start": episode_attempt_start,
+                        "action_attempt_end": len(action_attempts),
+                        "controller_synthesized": True,
+                    }
+                    failure_evidence = getattr(exc, "evidence", None)
+                    if isinstance(failure_evidence, Mapping):
+                        synthesized_evidence["agent"] = dict(failure_evidence)
+                    decision = DriverDecision(
+                        stop_reason=DriverStopReason.UNRECOVERABLE,
+                        evidence=synthesized_evidence,
+                    )
+                    driver_attempts.append(
+                        DriverAttemptEvidence(
+                            request=request,
+                            decision=decision,
+                            executed_actions=executed,
+                            error=_exception_text(exc),
+                        )
+                    )
+                elif driver_attempts and driver_attempts[-1].decision is decision:
+                    previous = driver_attempts.pop()
+                    driver_attempts.append(
+                        DriverAttemptEvidence(
+                            request=previous.request,
+                            decision=previous.decision,
+                            executed_actions=previous.executed_actions,
+                            error=_exception_text(exc),
+                        )
+                    )
+                raise
+
+        call_index = 0
+        while not interaction.horizon_exhausted:
+            stage = EpisodeFailureStage.DRIVER
+            request = _public_driver_request(
+                spec,
+                interaction.observation,
+                remaining_policy_steps=interaction.remaining_policy_steps,
                 call_index=call_index,
             )
             decision: DriverDecision | None = None
             executed = 0
             attempt_start = len(action_attempts)
+            interaction_action_start = len(interaction.actions)
+            interaction_attempt_start = len(interaction.action_attempts)
+            cursor_before = interaction.policy_steps
             try:
                 candidate_decision = driver.decide(request)
                 if isinstance(candidate_decision, DriverDecision):
                     decision = candidate_decision
                 _validate_driver_did_not_mutate_backend(
                     backend,
-                    expected_steps=len(actions),
-                    expected_observation=observation,
+                    expected_steps=interaction.raw_step_origin + cursor_before,
+                    expected_observation=interaction.observation,
                 )
+                if (
+                    interaction.policy_steps != cursor_before
+                    or len(interaction.actions) != interaction_action_start
+                    or len(interaction.action_attempts) != interaction_attempt_start
+                ):
+                    raise _EpisodeProtocolError(
+                        "decision Driver mutated the EpisodeInteraction cursor",
+                        stage=stage,
+                    )
                 if decision is None:
                     response_type = (
                         f"{type(candidate_decision).__module__}."
@@ -535,22 +748,23 @@ def run_robot_episode(
 
                 execute_count = min(
                     spec.replan_steps,
-                    spec.policy_horizon - policy_steps,
+                    interaction.remaining_policy_steps,
                 )
                 for action in decision.actions[:execute_count]:
                     stage = EpisodeFailureStage.POLICY
-                    evidence, transition = _execute_action(
-                        backend,
-                        action,
-                        phase=ActionPhase.POLICY,
-                        phase_index=policy_steps,
-                        stage=stage,
-                        attempts=action_attempts,
-                    )
-                    actions.append(evidence)
+                    before_attempts = len(interaction.action_attempts)
+                    before_actions = len(interaction.actions)
+                    try:
+                        transition = interaction.execute_policy(action)
+                    finally:
+                        _append_interaction_evidence(
+                            interaction,
+                            actions=actions,
+                            attempts=action_attempts,
+                            action_start=before_actions,
+                            attempt_start=before_attempts,
+                        )
                     executed += 1
-                    policy_steps += 1
-                    observation = transition.observation
                     if transition.success is True:
                         driver_attempts.append(
                             DriverAttemptEvidence(
@@ -671,6 +885,157 @@ def run_robot_episode(
             driver_attempts=tuple(driver_attempts),
             error=f"{type(exc).__name__}: {exc}",
             reset=reset,
+        )
+
+
+def _append_interaction_evidence(
+    interaction: EpisodeInteraction,
+    *,
+    actions: list[ActionEvidence],
+    attempts: list[ActionAttemptEvidence],
+    action_start: int,
+    attempt_start: int,
+) -> None:
+    """Project each controller-owned ledger entry exactly once.
+
+    The caller-provided starts state which entries belonged to this Driver
+    attempt. Counting already projected policy entries makes this helper
+    idempotent when terminal classification itself raises after a successful
+    Agent run and the exception path asks to preserve the same ledger again.
+    """
+
+    policy_actions = sum(item.phase is ActionPhase.POLICY for item in actions)
+    policy_attempts = sum(item.phase is ActionPhase.POLICY for item in attempts)
+    if policy_actions < action_start or policy_attempts < attempt_start:
+        raise RuntimeError("EpisodeInteraction evidence projection lost its cursor")
+    interaction_actions = interaction.actions
+    interaction_attempts = interaction.action_attempts
+    if policy_actions > len(interaction_actions) or policy_attempts > len(interaction_attempts):
+        raise RuntimeError("Episode evidence contains entries absent from EpisodeInteraction")
+
+    attempts.extend(
+        ActionAttemptEvidence(
+            phase=ActionPhase.POLICY,
+            phase_index=item.policy_index,
+            action=item.action,
+            steps_before=item.raw_steps_before,
+            steps_after=item.raw_steps_after,
+            transition=item.transition,
+            error=item.error,
+        )
+        for item in interaction_attempts[policy_attempts:]
+    )
+    actions.extend(
+        ActionEvidence(
+            phase=ActionPhase.POLICY,
+            phase_index=item.policy_index,
+            action=item.action,
+            steps_before=item.raw_steps_before,
+            transition=item.transition,
+        )
+        for item in interaction_actions[policy_actions:]
+    )
+
+
+def _validate_interaction_matches_backend(
+    interaction: EpisodeInteraction,
+    backend: RobotBackend,
+) -> None:
+    """Detect raw Backend mutation that bypassed the interaction ledger."""
+
+    interaction.raise_if_fatal()
+    expected_steps = interaction.raw_step_origin + interaction.policy_steps
+    _validate_backend_state(
+        backend,
+        expected_steps=expected_steps,
+        stage=EpisodeFailureStage.DRIVER,
+    )
+    observed = backend.observe()
+    if not isinstance(observed, RobotObservation) or observed != interaction.observation:
+        raise _EpisodeProtocolError(
+            "raw Backend observation changed outside EpisodeInteraction",
+            stage=EpisodeFailureStage.DRIVER,
+        )
+    if interaction.actions:
+        last_transition = interaction.actions[-1].transition
+        expected_terminal = (
+            last_transition.terminated,
+            last_transition.truncated,
+            last_transition.success,
+            last_transition.termination_reason,
+        )
+    else:
+        expected_terminal = (False, False, None, None)
+    observed_terminal = (
+        backend.terminated,
+        backend.truncated,
+        backend.success,
+        backend.termination_reason,
+    )
+    if observed_terminal != expected_terminal:
+        raise _EpisodeProtocolError(
+            "raw Backend terminal state changed outside EpisodeInteraction",
+            stage=EpisodeFailureStage.DRIVER,
+        )
+
+
+def _interactive_outcome(
+    value: object,
+) -> tuple[str, Mapping[str, int], Mapping[str, object]]:
+    termination_reason = getattr(value, "termination_reason", None)
+    usage = getattr(value, "usage", None)
+    evidence = getattr(value, "evidence", None)
+    if not isinstance(termination_reason, str) or not termination_reason.strip():
+        raise _EpisodeProtocolError(
+            "interactive Driver outcome requires a non-empty termination_reason",
+            stage=EpisodeFailureStage.DRIVER,
+        )
+    if not isinstance(usage, Mapping) or not isinstance(evidence, Mapping):
+        raise _EpisodeProtocolError(
+            "interactive Driver outcome requires usage and evidence mappings",
+            stage=EpisodeFailureStage.DRIVER,
+        )
+    return termination_reason, usage, evidence
+
+
+def _interactive_stop_reason(termination_reason: str) -> DriverStopReason:
+    if termination_reason in {"max_turns", "method_budget_exhausted"}:
+        return DriverStopReason.METHOD_BUDGET_EXHAUSTED
+    if termination_reason in {"completed", "final", "finish", "finished", "model_output"}:
+        return DriverStopReason.COMPLETED
+    # Infrastructure and novel Runtime/Environment exits must never become an
+    # ordinary benchmark failure. The Backend oracle and policy-horizon checks
+    # still take precedence in the controller before this STOP is interpreted.
+    return DriverStopReason.UNRECOVERABLE
+
+
+def _validate_auditable_method_budget(evidence: Mapping[str, object]) -> None:
+    budget = evidence.get("method_budget")
+    if not isinstance(budget, Mapping):
+        raise _EpisodeEvidenceError(
+            "METHOD_BUDGET_EXHAUSTED requires method_budget evidence",
+            stage=EpisodeFailureStage.DRIVER,
+        )
+    if set(budget) != {"kind", "limit", "used", "exhausted"}:
+        raise _EpisodeEvidenceError(
+            "method_budget evidence must contain kind, limit, used, and exhausted",
+            stage=EpisodeFailureStage.DRIVER,
+        )
+    limit = budget["limit"]
+    used = budget["used"]
+    if (
+        budget["kind"] != "agent_turns"
+        or isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or limit <= 0
+        or isinstance(used, bool)
+        or not isinstance(used, int)
+        or used != limit
+        or budget["exhausted"] is not True
+    ):
+        raise _EpisodeEvidenceError(
+            "method_budget does not prove exact exhaustion of the declared Agent turn limit",
+            stage=EpisodeFailureStage.DRIVER,
         )
 
 
