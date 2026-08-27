@@ -20,6 +20,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
 from alphaapollo.reasoning.verification import (
@@ -38,6 +39,9 @@ from alphaapollo.workflows.records import (
     WorkflowStepOutput,
 )
 from alphaapollo.workflows.selection import select_result
+
+if TYPE_CHECKING:
+    from alphaapollo.workflows.memory import WorkflowMemorySession
 
 __all__ = ["WorkflowExecutionError", "WorkflowExecutor"]
 
@@ -86,12 +90,14 @@ class WorkflowExecutor:
         workflow: Workflow,
         runtimes: Mapping[str, AgentRuntime],
         verifiers: Mapping[str, Verifier],
+        memory: WorkflowMemorySession | None = None,
     ) -> None:
         if not isinstance(workflow, Workflow):
             raise TypeError("workflow must be a Workflow")
         self.workflow = workflow
         self._runtimes = _validate_registry(runtimes, "runtimes", "run_batch")
         self._verifiers = _validate_registry(verifiers, "verifiers", "verify_batch")
+        self._memory = memory
         self._validate_targets()
 
     def run(self, workflow_input: WorkflowInput) -> WorkflowResult:
@@ -224,6 +230,25 @@ class WorkflowExecutor:
             model=role.model,
             tools=role.tools,
         )
+        # Memory is an agent-facing context layer.  Environments that validate
+        # the public task instruction (for example Robotics) must still see
+        # the unaugmented prompt when they initialize their episode.
+        metadata["environment_user_prompt"] = rendered_prompt
+        if self._memory is not None:
+            memory_context = self._memory.render_context(
+                slot.workflow_input,
+                branch_index=slot.branch_index,
+                step_id=step.id,
+                prompt=rendered_prompt,
+            )
+            if memory_context:
+                # Environment-backed runtimes replace `AgentTask.prompt` with the
+                # environment-authored observation, so the context also travels
+                # through metadata for the runtime to attach to the first model
+                # message. `invoke_environment_init` strips it before the
+                # environment sees metadata.
+                metadata["agent_memory_context"] = memory_context
+                rendered_prompt = f"{rendered_prompt}\n\n{memory_context}"
         if role.prompt_ref is not None:
             from alphaapollo.common.prompts import prompt_digest, resolve_prompt
 
@@ -307,6 +332,13 @@ class WorkflowExecutor:
                 output=output,
             )
         )
+        if self._memory is not None:
+            self._memory.observe_output(
+                slot.workflow_input,
+                branch_index=slot.branch_index,
+                step_id=step.id,
+                output=output,
+            )
 
         if step.output:
             slot.output = output

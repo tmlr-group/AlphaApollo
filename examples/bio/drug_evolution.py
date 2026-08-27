@@ -34,6 +34,9 @@ from alphaapollo.data_preprocess.bio import (
     DrugPerturbationTask,
     prepare_drug_perturbation_task,
 )
+from alphaapollo.evolving.memory import MemoryMode
+from alphaapollo.evolving.memory_profile import NAMED_PROFILES
+from alphaapollo.workflows.bio_memory import BioMemoryConfig, BioMemorySession
 
 from .agent import (
     AgentProposalTrace,
@@ -342,6 +345,30 @@ def run(args: argparse.Namespace) -> Path:
         )
     )
     traces: list[AgentProposalTrace] = []
+    run_id = f"drug-state-{uuid.uuid4().hex[:10]}"
+    budget_count = math.ceil(len(candidates) * task.verification_budget_fraction)
+    mode = MemoryMode(getattr(args, "memory_mode", MemoryMode.OFF.value))
+    backend_name = getattr(args, "memory_backend", None)
+    backend_config_path = getattr(args, "memory_backend_config", None)
+    backend_config = (
+        json.loads(Path(backend_config_path).read_text(encoding="utf-8"))
+        if backend_config_path
+        else None
+    )
+    memory_session = BioMemorySession(
+        BioMemoryConfig(
+            task_id=f"drug-{task.task_id}",
+            run_id=run_id,
+            journal_path=args.run_dir / "reasoning-memory.jsonl",
+            discovery_budget_count=budget_count,
+            mode=mode,
+            profile=getattr(args, "memory_profile", "semantic"),
+            persistent_backend=(backend_name or "mem0")
+            if mode is MemoryMode.PERSISTENT
+            else backend_name,
+            persistent_config=backend_config,
+        )
+    )
     proposer = ExternalAgentRankingProposer(
         runtime,
         candidates=candidates,
@@ -351,7 +378,7 @@ def run(args: argparse.Namespace) -> Path:
             "dataset": "Tahoe-100M / ST-HVG-Tahoe",
             "objective": "rank compound-dose conditions most likely to be STATE model failures",
             "metric": "Recall@5%; higher is better",
-            "budget_count": math.ceil(len(candidates) * task.verification_budget_fraction),
+            "budget_count": budget_count,
             "public_state_evidence": [
                 {
                     "candidate_id": row.candidate_id,
@@ -374,6 +401,18 @@ def run(args: argparse.Namespace) -> Path:
         trace_sink=traces.append,
         proposal_top_k=math.ceil(len(candidates) * task.verification_budget_fraction),
         candidate_label="compound-dose conditions",
+        reasoning_context_provider=(memory_session.recall if mode is not MemoryMode.OFF else None),
+        scratchpad_sink=(
+            lambda content, source_event_id: memory_session.sync_scratchpad(
+                content,
+                source_event_id=source_event_id,
+            )
+        )
+        if mode is not MemoryMode.OFF and memory_session.config.resolved_profile.scratchpad
+        else None,
+        aggregate_history_window=(
+            memory_session.config.history_window if mode is not MemoryMode.OFF else None
+        ),
     )
     client = SandboxedRankingClient(
         runner=evaluator,
@@ -388,7 +427,8 @@ def run(args: argparse.Namespace) -> Path:
         scientific_client=client,
         event_log=args.run_dir / "trajectory.jsonl",
         artifact_store=artifacts,
-        run_id=f"drug-state-{uuid.uuid4().hex[:10]}",
+        run_id=run_id,
+        result_observer=(memory_session.observe if mode is not MemoryMode.OFF else None),
     )
     ranking = tuple(
         candidates[index]
@@ -486,6 +526,22 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--thinking", default=DEFAULT_THINKING)
     parser.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
+    parser.add_argument(
+        "--memory-mode",
+        choices=tuple(mode.value for mode in MemoryMode),
+        default=MemoryMode.OFF.value,
+    )
+    parser.add_argument(
+        "--memory-profile",
+        choices=tuple(name for name in NAMED_PROFILES if name != "off"),
+        default="semantic",
+    )
+    parser.add_argument("--memory-backend")
+    parser.add_argument(
+        "--memory-backend-config",
+        type=Path,
+        help="provider-specific JSON; required for persistent mode",
+    )
     return parser
 
 

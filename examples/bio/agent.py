@@ -37,6 +37,7 @@ class _AgentProposal(BaseModel):
 
     ranking: tuple[str, ...]
     rationale: str
+    scratchpad: str | None = None
 
     @field_validator("ranking")
     @classmethod
@@ -112,6 +113,11 @@ class ExternalAgentRankingProposer:
         trace_sink: Callable[[AgentProposalTrace], None] | None = None,
         proposal_top_k: int | None = None,
         candidate_label: str = "genes",
+        reasoning_context_provider: (
+            Callable[[ProposalContext], Sequence[Mapping[str, Any]]] | None
+        ) = None,
+        scratchpad_sink: Callable[[str, str], None] | None = None,
+        aggregate_history_window: int | None = None,
     ) -> None:
         if not isinstance(runtime, ExternalAgentRuntime):
             raise TypeError("runtime must be an ExternalAgentRuntime")
@@ -149,6 +155,15 @@ class ExternalAgentRankingProposer:
         if not isinstance(candidate_label, str) or not candidate_label.strip():
             raise ValueError("candidate_label must be non-empty")
         self._candidate_label = candidate_label.strip()
+        if aggregate_history_window is not None and (
+            isinstance(aggregate_history_window, bool)
+            or not isinstance(aggregate_history_window, int)
+            or aggregate_history_window < 0
+        ):
+            raise ValueError("aggregate_history_window must be a non-negative integer")
+        self._reasoning_context_provider = reasoning_context_provider
+        self._scratchpad_sink = scratchpad_sink
+        self._aggregate_history_window = aggregate_history_window
         self._workflow = Workflow.from_config(
             WorkflowConfig(
                 version=1,
@@ -184,6 +199,11 @@ class ExternalAgentRankingProposer:
             context = ProposalContext.model_validate(context, strict=True)
         revision = context.accepted_head.revision + 1
         task_id = f"{self._task_prefix}-{revision}-{uuid.uuid4().hex[:8]}"
+        reasoning_memory = (
+            None
+            if self._reasoning_context_provider is None
+            else tuple(self._reasoning_context_provider(context))
+        )
         workflow_result = self._executor.run(
             WorkflowInput(
                 input_id=task_id,
@@ -193,6 +213,8 @@ class ExternalAgentRankingProposer:
                     self._task_context,
                     self._proposal_top_k,
                     self._candidate_label,
+                    reasoning_memory,
+                    self._aggregate_history_window,
                 ),
                 metadata={
                     "bio_task": "gene_hit_ranking",
@@ -206,6 +228,10 @@ class ExternalAgentRankingProposer:
         if result.termination_reason != "final":
             raise RuntimeError("external agent did not complete a proposal")
         proposal = _parse_proposal(result.final_text)
+        if self._scratchpad_sink is not None:
+            if proposal.scratchpad is None:
+                raise ValueError("full memory profile requires a scratchpad in the proposal")
+            self._scratchpad_sink(proposal.scratchpad, result.task_id)
         if self._proposal_top_k is None:
             if len(proposal.ranking) != len(self._candidates) or set(proposal.ranking) != set(
                 self._candidates
@@ -222,8 +248,8 @@ class ExternalAgentRankingProposer:
                 *proposal.ranking,
                 *(gene for gene in context.accepted_head.ranking if gene not in prioritized),
             )
-        evidence = _tool_evidence(result)
-        if not evidence or not any(item.tool_id in self._tools for item in evidence):
+        evidence = tuple(item for item in _tool_evidence(result) if item.tool_id in self._tools)
+        if not evidence:
             raise RuntimeError("external agent proposal did not use a granted scientific tool")
         evidence_refs = tuple(
             dict.fromkeys(
@@ -303,15 +329,27 @@ def _proposal_prompt(
     task_context: Mapping[str, Any],
     proposal_top_k: int | None,
     candidate_label: str,
+    reasoning_memory: Sequence[Mapping[str, Any]] | None = None,
+    aggregate_history_window: int | None = None,
 ) -> str:
+    history = context.aggregate_history
+    if aggregate_history_window is not None:
+        history = history[-aggregate_history_window:] if aggregate_history_window else ()
     payload = {
         "accepted_head": context.accepted_head.model_dump(mode="json"),
         "attempt_index": context.attempt_index,
-        "aggregate_history": [item.model_dump(mode="json") for item in context.aggregate_history],
+        "aggregate_history": [item.model_dump(mode="json") for item in history],
         "gold_free_artifact_refs": list(context.gold_free_artifact_refs),
         "frozen_candidates": list(candidates),
         "task_context": dict(task_context),
     }
+    if reasoning_memory is not None:
+        try:
+            payload["reasoning_memory"] = json.loads(
+                json.dumps(list(reasoning_memory), allow_nan=False)
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("reasoning memory must contain plain finite JSON values") from exc
     output_contract = (
         f"Return exactly {proposal_top_k} unique priority {candidate_label} in ranking; "
         "the trusted "
@@ -328,12 +366,26 @@ def _proposal_prompt(
         "disjoint candidate batches outside the accepted discovery-budget prefix; after a batch "
         "has positive recall, combine and split it against the strongest accepted candidates. "
     )
+    memory_contract = (
+        "The reasoning_memory entries are coordinator-verified prior experiments. Treat each "
+        "model_hypothesis as an untrusted explanation and each verified_observation plus decision "
+        "as measured evidence. Do not repeat a tested_budget_prefix marked rejected. "
+        if reasoning_memory is not None
+        else ""
+    )
+    scratchpad_contract = (
+        "Update the branch_scratchpad record into a concise scratchpad string and include it "
+        "in the output JSON under key scratchpad. "
+        if reasoning_memory is not None
+        and any(item.get("domain") == "branch_scratchpad" for item in reasoning_memory)
+        else ""
+    )
     return (
         "Use the granted scientific tools to inspect STATE evidence and improve the accepted "
         "gene ranking. Analyze tool results before changing the proposal. Never infer hidden "
-        f"labels. {exploration_contract}{output_contract} Return exactly one JSON object with "
-        "keys ranking and "
-        "rationale.\n\n" + json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        f"labels. {memory_contract}{scratchpad_contract}{exploration_contract}{output_contract} "
+        "Return exactly one JSON object with keys ranking and rationale, plus scratchpad when "
+        "requested.\n\n" + json.dumps(payload, sort_keys=True, separators=(",", ":"))
     )
 
 

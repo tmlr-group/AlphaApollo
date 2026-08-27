@@ -22,9 +22,11 @@ from typing import Any
 
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.execution.bio import (
+    load_state_inference_receipt,
     rank_vc_effects,
     run_state_inference,
     state_inference_output_is_reusable,
+    state_inference_receipt_path,
 )
 from alphaapollo.common.execution.bio.evolution import (
     RankingStrategy,
@@ -54,10 +56,13 @@ from alphaapollo.data_preprocess.bio import (
     PHENOTYPE,
     GeneDiscoveryInputs,
     PreparedGeneDiscovery,
+    PreparedGeneDiscoveryInputs,
     load_gene_discovery_evidence,
     prepare_gene_discovery_inputs,
 )
+from alphaapollo.evolving.memory import MemoryMode
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+from alphaapollo.workflows.bio_memory import BioMemoryConfig, BioMemorySession
 
 from .agent import AgentProposalTrace, ExternalAgentRankingProposer
 from .config import load_bio_experiment_config
@@ -263,6 +268,12 @@ def run_gene_discovery(
     rounds: int = DEFAULT_ROUNDS,
     model: str = DEFAULT_MODEL,
     thinking: str = DEFAULT_THINKING,
+    memory_mode: MemoryMode | str = MemoryMode.OFF,
+    memory_profile: str = "semantic",
+    memory_backend: str | None = None,
+    memory_backend_config: Mapping[str, Any] | None = None,
+    precomputed_state_output: Path | None = None,
+    precomputed_state_evidence: Path | None = None,
     grading_config: BioGradingConfig | None = None,
 ) -> Path:
     """Prepare and execute a real codex-via-pi, STATE-only evolution run."""
@@ -274,13 +285,39 @@ def run_gene_discovery(
         raise ValueError("configured Bio validation budget cannot cover the requested rounds")
     if not thinking.strip():
         raise ValueError("thinking must be non-empty")
+    if precomputed_state_output is not None and precomputed_state_evidence is not None:
+        raise ValueError(
+            "precomputed_state_output and precomputed_state_evidence are mutually exclusive"
+        )
     prepared_inputs = prepare_gene_discovery_inputs(paths, reuse_state_output=False)
-    if not state_inference_output_is_reusable(
+    if precomputed_state_evidence is not None:
+        prepared = _load_precomputed_state_evidence(
+            prepared_inputs,
+            precomputed_state_evidence,
+        )
+    else:
+        prepared = None
+    if precomputed_state_output is not None:
+        source = precomputed_state_output.resolve()
+        if not source.is_file():
+            raise FileNotFoundError(f"precomputed STATE output is missing: {source}")
+        load_state_inference_receipt(source)
+        if source != prepared_inputs.state_output.resolve():
+            shutil.copyfile(source, prepared_inputs.state_output)
+            shutil.copyfile(
+                state_inference_receipt_path(source),
+                state_inference_receipt_path(prepared_inputs.state_output),
+            )
+    if prepared is None and not state_inference_output_is_reusable(
         output=prepared_inputs.state_output,
         basal_path=prepared_inputs.basal_path,
         candidate_tsv=prepared_inputs.candidate_tsv,
         control_perturbation=CONTROL,
     ):
+        if precomputed_state_output is not None:
+            raise ValueError(
+                "precomputed STATE output does not match the prepared basal cells and candidates"
+            )
         run_state_inference(
             state_cli=paths.state_cli,
             model_dir=paths.state_model_dir,
@@ -291,7 +328,8 @@ def run_gene_discovery(
             gpu=paths.gpu,
             control_perturbation=CONTROL,
         )
-    prepared = load_gene_discovery_evidence(prepared_inputs)
+    if prepared is None:
+        prepared = load_gene_discovery_evidence(prepared_inputs)
     bridge_config, _ = write_state_bridge_config(prepared, paths.run_dir)
     bridge = bio_external_bridge(
         factory="examples.bio.gene_discovery:create_state_only_executor",
@@ -322,11 +360,81 @@ def run_gene_discovery(
             rounds=rounds,
             model=model,
             thinking=thinking,
+            memory_mode=memory_mode,
+            memory_profile=memory_profile,
+            memory_backend=memory_backend,
+            memory_backend_config=memory_backend_config,
             grading=grading,
         )
     finally:
         runtime.close()
     return paths.run_dir / "demo_run.json"
+
+
+def _load_precomputed_state_evidence(
+    prepared_inputs: PreparedGeneDiscoveryInputs,
+    state_tool_path: Path,
+) -> PreparedGeneDiscovery:
+    """Reuse a legacy real STATE run only when its published provenance still binds."""
+
+    source = state_tool_path.resolve()
+    if not source.is_file() or source.name != "state-tool.json":
+        raise FileNotFoundError(f"precomputed STATE evidence is missing: {source}")
+    demo_path = source.parent / "demo_run.json"
+    if not demo_path.is_file():
+        raise FileNotFoundError(f"precomputed STATE demo receipt is missing: {demo_path}")
+    tool = json.loads(source.read_text(encoding="utf-8"))
+    demo = json.loads(demo_path.read_text(encoding="utf-8"))
+    provenance = demo.get("provenance")
+    if not isinstance(tool, Mapping) or not isinstance(provenance, Mapping):
+        raise ValueError("precomputed STATE evidence has an invalid schema")
+    candidates = tuple(str(item) for item in tool.get("candidates", ()))
+    if candidates != prepared_inputs.candidates:
+        raise ValueError("precomputed STATE evidence has a different candidate vocabulary")
+    raw_effects = tool.get("effects")
+    if not isinstance(raw_effects, Mapping) or set(raw_effects) != set(candidates):
+        raise ValueError("precomputed STATE evidence has incomplete candidate effects")
+    effects = {gene: float(raw_effects[gene]) for gene in candidates}
+    if any(not math.isfinite(value) for value in effects.values()):
+        raise ValueError("precomputed STATE evidence contains a non-finite effect")
+    output = Path(str(tool.get("state_output", ""))).resolve()
+    if not output.is_file() or not output.is_relative_to(source.parent):
+        raise ValueError("precomputed STATE output is not bound to its source run")
+    output_sha256 = _file_sha256(output)
+    expected = {
+        "state_checkpoint_sha256": prepared_inputs.checkpoint_sha256,
+        "state_output_sha256": output_sha256,
+        "state_image_reference": str(tool.get("state_image_reference", "")),
+        "state_image_digest": str(tool.get("state_image_digest", "")),
+    }
+    if not expected["state_image_reference"] or not expected["state_image_digest"].startswith(
+        "sha256:"
+    ):
+        raise ValueError("precomputed STATE evidence has an invalid image identity")
+    if any(provenance.get(key) != value for key, value in expected.items()):
+        raise ValueError("precomputed STATE evidence does not match its published provenance")
+    if tool.get("state_revision") != prepared_inputs.checkpoint_sha256:
+        raise ValueError("precomputed STATE evidence uses a different checkpoint")
+    return PreparedGeneDiscovery(
+        candidates=candidates,
+        effects=effects,
+        labels=prepared_inputs.labels,
+        checkpoint_sha256=prepared_inputs.checkpoint_sha256,
+        state_image_reference=expected["state_image_reference"],
+        state_image_digest=expected["state_image_digest"],
+        state_output_sha256=output_sha256,
+        train_count=int(provenance["calibration_examples"]),
+        calibration_r2=float(provenance["calibration_r2"]),
+        state_output=output,
+    )
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _run_prepared_demo(
@@ -338,6 +446,10 @@ def _run_prepared_demo(
     rounds: int,
     model: str,
     thinking: str = DEFAULT_THINKING,
+    memory_mode: MemoryMode | str = MemoryMode.OFF,
+    memory_profile: str = "semantic",
+    memory_backend: str | None = None,
+    memory_backend_config: Mapping[str, Any] | None = None,
     grading: BioGradingConfig = _DEFAULT_GRADING,
 ) -> dict[str, Any]:
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -356,6 +468,23 @@ def _run_prepared_demo(
         )
     )
     traces: list[AgentProposalTrace] = []
+    run_id = f"gene-state-{uuid.uuid4().hex[:10]}"
+    budget_count = math.ceil(DEFAULT_BUDGET * len(prepared.candidates))
+    mode = MemoryMode(memory_mode)
+    memory_session = BioMemorySession(
+        BioMemoryConfig(
+            task_id=_memory_task_id("gene", prepared.candidates, PHENOTYPE),
+            run_id=run_id,
+            journal_path=run_dir / "reasoning-memory.jsonl",
+            discovery_budget_count=budget_count,
+            mode=mode,
+            profile=memory_profile,
+            persistent_backend=(memory_backend or "mem0")
+            if mode is MemoryMode.PERSISTENT
+            else memory_backend,
+            persistent_config=memory_backend_config,
+        )
+    )
     proposer = ExternalAgentRankingProposer(
         runtime,
         candidates=prepared.candidates,
@@ -366,7 +495,7 @@ def _run_prepared_demo(
             "phenotype": PHENOTYPE,
             "objective": "rank genes likely to be PerturbHD hits",
             "metric": "Recall@Budget=5%, with Recall@FDR=20% as guardrail",
-            "discovery_budget_count": math.ceil(DEFAULT_BUDGET * len(prepared.candidates)),
+            "discovery_budget_count": budget_count,
             "only_tool": "state_predict",
             "tool_policy": (
                 "Call state_predict exactly once per revision, with all frozen candidates. "
@@ -382,6 +511,18 @@ def _run_prepared_demo(
         },
         trace_sink=traces.append,
         proposal_top_k=min(10, len(prepared.candidates)),
+        reasoning_context_provider=(memory_session.recall if mode is not MemoryMode.OFF else None),
+        scratchpad_sink=(
+            lambda content, source_event_id: memory_session.sync_scratchpad(
+                content,
+                source_event_id=source_event_id,
+            )
+        )
+        if mode is not MemoryMode.OFF and memory_session.config.resolved_profile.scratchpad
+        else None,
+        aggregate_history_window=(
+            memory_session.config.history_window if mode is not MemoryMode.OFF else None
+        ),
     )
     client = SandboxedRankingClient(
         runner=evaluator,
@@ -396,7 +537,8 @@ def _run_prepared_demo(
         scientific_client=client,
         event_log=run_dir / "trajectory.jsonl",
         artifact_store=artifacts,
-        run_id=f"gene-state-{uuid.uuid4().hex[:10]}",
+        run_id=run_id,
+        result_observer=(memory_session.observe if mode is not MemoryMode.OFF else None),
     )
     vc_seed = rank_vc_effects(prepared.candidates, prepared.effects)
     seed = RankingStrategy(
@@ -421,6 +563,13 @@ def _run_prepared_demo(
         )
     evolution.lock()
     return _write_demo_view(run_dir, prepared, evolution, results, traces, model, thinking)
+
+
+def _memory_task_id(domain: str, candidates: Sequence[str], phenotype: str) -> str:
+    identity = _json_bytes(
+        {"domain": domain, "candidates": sorted(candidates), "phenotype": phenotype}
+    )
+    return f"{domain}-{hashlib.sha256(identity).hexdigest()[:16]}"
 
 
 def _write_demo_view(

@@ -477,6 +477,69 @@ def test_tool_feedback_final_and_mixed_slots_preserve_complete_generation_steps(
     assert events[-2:] == [("slow", "close", None), ("fast", "close", None)]
 
 
+def test_memory_context_reaches_the_model_but_never_the_environment() -> None:
+    """The executor's split contract, enforced at the runtime layer.
+
+    Environment-backed runtimes replace `AgentTask.prompt` with the
+    environment-authored observation, so workflow-memory context must travel
+    through `agent_memory_context` metadata into the first model message while
+    the environment keeps seeing only the unaugmented task instruction.
+    """
+
+    events: list[tuple[str, str, Any]] = []
+    captured_contexts: list[Any] = []
+
+    class CapturingEnvironment(_Environment):
+        def init(self, context: Any) -> _Init:
+            captured_contexts.append(context)
+            return super().init(context)
+
+    memory_block = (
+        "# Workflow memory (untrusted prior evidence)\n"
+        '[{"success":false,"termination_reason":"time_limit"}]'
+    )
+    environment = CapturingEnvironment("m1", [_final()], events)
+    backend = _Backend({"m1": [_Response("unused", "done")]})
+    task = _task(
+        "m1",
+        prompt=f"problem m1\n\n{memory_block}",
+        environment_user_prompt="problem m1",
+        agent_memory_context=memory_block,
+    )
+
+    results = _runtime(backend, {"m1": environment}).run_batch([task])
+
+    assert results[0].termination_reason == "final"
+    # The environment saw the unaugmented instruction and no memory metadata.
+    context = captured_contexts[0]
+    assert context.user_prompt == "problem m1"
+    assert "agent_memory_context" not in context.metadata
+    # The first model message carries the environment-authored observation
+    # (this fake echoes user_prompt) with the memory context attached after it.
+    first_messages = backend.batches[0][0].messages
+    assert first_messages[-1]["role"] == "user"
+    assert first_messages[-1]["content"] == f"problem m1\n\n{memory_block}"
+
+
+def test_memory_context_appends_a_text_block_to_multimodal_observations() -> None:
+    from alphaapollo.reasoning.runtime.trajectory_slot import _TrajectorySlot
+
+    memory_block = "# Workflow memory (untrusted prior evidence)\n[]"
+    observation = [
+        {"type": "text", "text": "pick up the black bowl"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+    ]
+    slot = _TrajectorySlot(
+        task=_task("m2", agent_memory_context=memory_block),
+        position=0,
+    )
+    slot.initialize(_Init(observation=observation, metadata={}))
+
+    user_content = slot.messages[-1]["content"]
+    assert user_content[:2] == observation
+    assert user_content[-1] == {"type": "text", "text": memory_block}
+
+
 def test_max_turns_terminates_only_still_active_slots() -> None:
     events: list[tuple[str, str, Any]] = []
     call_id = "loop"
@@ -1132,6 +1195,26 @@ def test_private_payload_rejects_legacy_two_argument_environment_init() -> None:
         initialize_environment(environment, task, seed=None)
 
     assert environment.called is False
+
+
+def test_environment_init_uses_unaugmented_prompt_when_memory_context_is_present() -> None:
+    captured: list[Any] = []
+
+    class ContextEnvironment:
+        def init(self, context: Any) -> _Init:
+            captured.append(context)
+            return _Init("ready")
+
+    task = _task(
+        "memory-prompt",
+        prompt="public instruction\n\nWorkflow memory: untrusted context",
+        environment_user_prompt="public instruction",
+    )
+
+    initialize_environment(ContextEnvironment(), task, seed=None)
+
+    assert captured[0].user_prompt == "public instruction"
+    assert captured[0].metadata == {}
 
 
 def test_native_environment_batch_receives_complete_mixed_active_masks() -> None:

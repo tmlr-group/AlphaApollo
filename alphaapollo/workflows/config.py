@@ -63,6 +63,7 @@ __all__ = [
     "DatasetConfig",
     "ExecutionConfig",
     "EnsembleConfig",
+    "MemoryConfig",
     "OutputConfig",
     "ResourceConfig",
     "RoleConfig",
@@ -543,6 +544,51 @@ class ExecutionConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class MemoryConfig:
+    """Opt-in adapter-driven memory for one Workflow execution."""
+
+    adapter: str = "verification"
+    mode: str = "working"
+    top_k: int = 3
+    profile: str = "semantic"
+    persistent_backend: str | None = None
+    persistent_config: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        _require_non_empty_string(self.adapter, "memory.adapter")
+        if self.adapter not in {"verification", "robotics"}:
+            raise ConfigError(
+                "memory.adapter must be one of the built-in adapters: 'verification' or 'robotics'"
+            )
+        if self.mode not in {"working", "persistent"}:
+            raise ConfigError(
+                "memory.mode must be 'working' or 'persistent'; omit memory to disable it"
+            )
+        _require_int(self.top_k, "memory.top_k", minimum=1, maximum=20)
+        from alphaapollo.evolving.memory_profile import NAMED_PROFILES
+
+        if self.profile not in NAMED_PROFILES or self.profile == "off":
+            raise ConfigError(
+                "memory.profile must be one of "
+                f"{sorted(name for name in NAMED_PROFILES if name != 'off')}"
+            )
+        configured = self.persistent_backend is not None or self.persistent_config is not None
+        if self.mode != "persistent" and configured:
+            raise ConfigError("persistent backend configuration requires memory.mode='persistent'")
+        if self.mode == "persistent":
+            if self.persistent_backend is None or not self.persistent_backend.strip():
+                raise ConfigError("memory.mode='persistent' requires memory.persistent_backend")
+            if self.persistent_config is None:
+                raise ConfigError("memory.mode='persistent' requires memory.persistent_config")
+        if self.persistent_config is not None:
+            object.__setattr__(
+                self,
+                "persistent_config",
+                _freeze_json_mapping(self.persistent_config, "memory.persistent_config"),
+            )
+
+
+@dataclass(frozen=True, slots=True)
 class ScoringConfig:
     """Optional out-of-loop scoring against a private prepared-data projection."""
 
@@ -574,6 +620,7 @@ class RunConfig:
     output: OutputConfig
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
     scoring: ScoringConfig | None = None
+    memory: MemoryConfig | None = None
     grading: BioGradingConfig | None = None
 
     def __post_init__(self) -> None:
@@ -593,6 +640,8 @@ class RunConfig:
             raise ConfigError("run.execution must be an ExecutionConfig")
         if self.scoring is not None and not isinstance(self.scoring, ScoringConfig):
             raise ConfigError("run.scoring must be a ScoringConfig")
+        if self.memory is not None and not isinstance(self.memory, MemoryConfig):
+            raise ConfigError("run.memory must be a MemoryConfig")
         if self.grading is not None and not isinstance(self.grading, BioGradingConfig):
             raise ConfigError("run.grading must be a BioGradingConfig")
         runtimes = _resource_mapping(self.runtimes, "runtimes")
@@ -759,6 +808,7 @@ def parse_run_config(
             "output",
             "execution",
             "scoring",
+            "memory",
             "grading",
         },
         "run config",
@@ -794,6 +844,7 @@ def parse_run_config(
         output=_parse_output(top["output"], root),
         execution=_parse_execution(top.get("execution")),
         scoring=_parse_scoring(scoring_raw, root) if scoring_raw is not None else None,
+        memory=_parse_memory(top.get("memory")),
         grading=_parse_grading(top.get("grading")),
     )
 
@@ -992,6 +1043,31 @@ def _parse_execution(value: Any) -> ExecutionConfig:
         limit=(_raw_int(raw["limit"], f"{where}.limit") if raw.get("limit") is not None else None),
         concurrency=_raw_int(raw.get("concurrency", 1), f"{where}.concurrency"),
         resume=raw.get("resume", True),
+    )
+
+
+def _parse_memory(value: Any) -> MemoryConfig | None:
+    if value is None:
+        return None
+    where = "run.memory"
+    raw = _mapping(value, where)
+    _reject_unknown(
+        raw,
+        {"adapter", "mode", "profile", "top_k", "persistent_backend", "persistent_config"},
+        where,
+    )
+    persistent_config = raw.get("persistent_config")
+    if persistent_config is not None:
+        persistent_config = _mapping(persistent_config, f"{where}.persistent_config")
+    return MemoryConfig(
+        adapter=_raw_string(raw.get("adapter", "verification"), f"{where}.adapter"),
+        mode=_raw_string(raw.get("mode", "working"), f"{where}.mode"),
+        top_k=_raw_int(raw.get("top_k", 3), f"{where}.top_k"),
+        profile=_raw_string(raw.get("profile", "semantic"), f"{where}.profile"),
+        persistent_backend=_optional_string(
+            raw.get("persistent_backend"), f"{where}.persistent_backend"
+        ),
+        persistent_config=persistent_config,
     )
 
 
@@ -1529,6 +1605,10 @@ def config_digest(config: RunConfig | object) -> str:
 
     payload = _jsonable(coerce_config(config))
     payload.pop("output", None)
+    # Adding an opt-in capability must not invalidate every existing memory-off
+    # resume key. Before this field existed, its absent representation was no key.
+    if payload.get("memory") is None:
+        payload.pop("memory", None)
     payload.get("dataset", {}).pop("path", None)
     payload.get("dataset", {}).pop("task_payload_path", None)
     scoring = payload.get("scoring")

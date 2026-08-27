@@ -1,0 +1,28 @@
+defaults:
+  - external_codex_smoke
+  - _self_
+
+# Live one-problem evidence recipe for verifier-aware Workflow memory. The
+# first verifier judgment is stored; reviser/finalizer calls recall only records
+# from the same AIME problem and branch. Requires working Codex CLI credentials.
+memory:
+  mode: working
+  profile: full
+  top_k: 3
+
+runtimes:
+  solver:
+    options:
+      model: gpt-5.6-terra
+      session:
+        # Full profile mirrors .alphaapollo/scratchpad.md through each
+        # otherwise-isolated solver workspace.
+        sandbox: workspace-write
+        timeout_s: 300
+  verifier_runtime:
+    options:
+      model: gpt-5.6-terra
+
+output:
+  directory: ../../../runs/external_codex_terra_memory_full_smoke
+  format: jsonl

@@ -19,12 +19,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 import threading
+import uuid
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -47,6 +49,7 @@ from alphaapollo.workflows.data import (
 )
 from alphaapollo.workflows.data import validate_inputs as _validate_injected_inputs
 from alphaapollo.workflows.executor import WorkflowExecutor
+from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.records import (
     RunRecord,
     ScoredTask,
@@ -63,6 +66,9 @@ from alphaapollo.workflows.report import (
     resource_summary,
 )
 from alphaapollo.workflows.resources import compose_resources, validate_composition_config
+
+if TYPE_CHECKING:
+    from alphaapollo.workflows.memory_adapter import WorkflowMemoryAdapter
 
 __all__ = [
     "load_prepared_inputs",
@@ -242,23 +248,87 @@ def run_workflow(
     config: RunConfig,
     *,
     inputs: Sequence[WorkflowInput] | None = None,
+    memory_adapter: WorkflowMemoryAdapter | None = None,
 ) -> list[WorkflowResult]:
     """Compose, execute, persist, and clean up one validated Workflow run."""
 
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
+    if memory_adapter is not None and config.memory is None:
+        raise ValueError("memory_adapter requires config.memory to be enabled")
     materialized_inputs = (
         load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
     )
     with compose_resources(config) as resources:
+        memory = (
+            WorkflowMemorySession(
+                config.memory,
+                workflow_name=resources.workflow.name,
+                run_id=_workflow_memory_run_id(config, resources.workflow.name),
+                journal_path=config.output.directory / "workflow-memory.jsonl",
+                adapter=memory_adapter,
+            )
+            if config.memory is not None
+            else None
+        )
+        if memory is not None and memory.profile.scratchpad:
+            for runtime in resources.runtimes.values():
+                configure = getattr(runtime, "configure_workspace_hooks", None)
+                if callable(configure):
+                    configure(
+                        prepare=memory.prepare_agent_workspace,
+                        observe=memory.observe_agent_workspace,
+                    )
         executor = WorkflowExecutor(  # type: ignore[arg-type]
             resources.workflow,
             resources.runtimes,
             resources.verifiers,
+            memory=memory,
         )
         results = executor.run_batch(materialized_inputs)
         persist_results(config, results)
         return results
+
+
+def _workflow_memory_run_id(config: RunConfig, workflow_name: str) -> str:
+    """Reuse a durable memory identity when the same configured run resumes."""
+
+    path = config.output.directory / "workflow-memory-run.json"
+    digest = config_digest(config)
+    if config.execution.resume and path.exists():
+        try:
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"invalid workflow memory run metadata: {path}") from exc
+        if (
+            isinstance(metadata, dict)
+            and metadata.get("version") == 1
+            and metadata.get("workflow_name") == workflow_name
+            and metadata.get("config_digest") == digest
+            and isinstance(metadata.get("run_id"), str)
+            and metadata["run_id"].strip()
+        ):
+            return metadata["run_id"]
+
+    run_id = uuid.uuid4().hex
+    metadata = {
+        "version": 1,
+        "workflow_name": workflow_name,
+        "config_digest": digest,
+        "run_id": run_id,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            json.dump(metadata, handle, sort_keys=True, separators=(",", ":"))
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return run_id
 
 
 def _argument_parser() -> _ReturningArgumentParser:

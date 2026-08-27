@@ -139,6 +139,46 @@ def _config(tmp_path: Path) -> RunConfig:
     return parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
 
 
+def test_run_workflow_reuses_memory_run_id_when_resuming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["memory"] = {"mode": "working", "profile": "full"}
+    config = parse_run_config(raw, base_dir=tmp_path)
+    run_ids: list[str] = []
+    sessions: list[workflow_run.WorkflowMemorySession] = []
+    memory_session = workflow_run.WorkflowMemorySession
+
+    class RecordingMemorySession(memory_session):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            run_ids.append(str(kwargs["run_id"]))
+            super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+            sessions.append(self)
+
+    monkeypatch.setattr(workflow_run, "WorkflowMemorySession", RecordingMemorySession)
+    inputs = (WorkflowInput(input_id="aime-one", problem="Solve this problem."),)
+
+    workflow_run.run_workflow(config, inputs=inputs)
+    sessions[0].sync_scratchpad(
+        input_id="aime-one",
+        branch_index=0,
+        step_id="solve",
+        content="recover this note",
+    )
+    workflow_run.run_workflow(config, inputs=inputs)
+
+    assert len(run_ids) == 2
+    assert run_ids[0] == run_ids[1]
+    assert sessions[1].scratchpad_content(input_id="aime-one", branch_index=0) == (
+        "recover this note"
+    )
+    metadata = json.loads(
+        (config.output.directory / "workflow-memory-run.json").read_text(encoding="utf-8")
+    )
+    assert metadata["run_id"] == run_ids[0]
+    assert metadata["config_digest"] == workflow_run.config_digest(config)
+
+
 def _solver_then_verifier(raw: dict[str, Any]) -> dict[str, Any]:
     """Reshape ``_run_mapping`` into ``solve -> verify`` and return the verifier role.
 
