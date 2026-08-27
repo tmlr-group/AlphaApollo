@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from alphaapollo.workflows.data import Cell
 
 __all__ = [
+    "EvaluationEvidence",
     "StepResult",
     "RESULT_SCHEMA_VERSION",
     "RunRecord",
@@ -56,6 +57,8 @@ __all__ = [
     "Workflow",
     "WorkflowInput",
     "WorkflowResult",
+    "load_run_record",
+    "write_run_record",
 ]
 
 WorkflowStepOutput = AgentResult | VerificationResult
@@ -327,7 +330,11 @@ class ScoredTask:
 # that were previously the same ``correct: null`` row. The evidence is in the
 # cell's ``canonical/trajectories.jsonl``, but scoring reads the ledger, so the
 # bump makes those cells re-run rather than be read under the new rule.
-RESULT_SCHEMA_VERSION = 4
+#
+# v5: optional robotics evaluation evidence joins Workflow rows in the same
+# ledger. A v4 row cannot prove Profile/method identity or formal completeness,
+# so it must not be resumed into a robotics-aware report.
+RESULT_SCHEMA_VERSION = 5
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
 
@@ -353,6 +360,66 @@ def _problem_fingerprint(
         sort_keys=True,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationEvidence:
+    """Benchmark identity and completeness evidence attached to an Episode row."""
+
+    profile_id: str
+    profile_digest: str
+    suite: str
+    task_uid: str
+    task_index: int
+    rollout_index: int
+    initial_state_index: int
+    driver_identity: str
+    validity: str
+    invalid_reason: str | None
+    formal_scope: bool
+    suite_task_count: int
+    rollouts_per_task: int
+    formal_suites: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        for name in (
+            "profile_id",
+            "profile_digest",
+            "suite",
+            "task_uid",
+            "driver_identity",
+            "validity",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"evaluation.{name} must be a non-empty string")
+        if self.validity not in {"VALID", "PROTOCOL_INVALID", "SYSTEM_INVALID"}:
+            raise ValueError(f"unsupported evaluation validity {self.validity!r}")
+        if self.validity == "VALID" and self.invalid_reason is not None:
+            raise ValueError("valid evaluation evidence cannot declare invalid_reason")
+        if self.validity != "VALID" and (
+            not isinstance(self.invalid_reason, str) or not self.invalid_reason.strip()
+        ):
+            raise ValueError("invalid evaluation evidence requires invalid_reason")
+        for name in ("task_index", "rollout_index", "initial_state_index"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"evaluation.{name} must be a non-negative int")
+        for name in ("suite_task_count", "rollouts_per_task"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"evaluation.{name} must be a positive int")
+        if not isinstance(self.formal_scope, bool):
+            raise TypeError("evaluation.formal_scope must be a bool")
+        suites = tuple(self.formal_suites)
+        if not suites or any(not isinstance(item, str) or not item for item in suites):
+            raise ValueError("evaluation.formal_suites must contain non-empty strings")
+        if len(set(suites)) != len(suites):
+            raise ValueError("evaluation.formal_suites must be unique")
+        object.__setattr__(self, "formal_suites", suites)
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -427,8 +494,11 @@ class RunRecord:
     retries_exhausted: tuple[str, ...] | None = None
     metrics_evidence_status: str = field(default=METRICS_EVIDENCE_COMPLETE, kw_only=True)
     metrics_evidence_gaps: tuple[str, ...] = field(default=(), kw_only=True)
+    evaluation: EvaluationEvidence | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
+        if self.evaluation is not None and not isinstance(self.evaluation, EvaluationEvidence):
+            raise TypeError("evaluation must be EvaluationEvidence or None")
         if self.metrics_evidence_status not in {
             METRICS_EVIDENCE_COMPLETE,
             METRICS_EVIDENCE_PARTIAL,
@@ -451,6 +521,10 @@ class RunRecord:
                 data.pop(key, None)
         if not self.metrics_evidence_gaps:
             data.pop("metrics_evidence_gaps", None)
+        if self.evaluation is None:
+            data.pop("evaluation", None)
+        else:
+            data["evaluation"] = self.evaluation.to_json()
         return data
 
 
@@ -507,6 +581,20 @@ def _failure_record(
     )
 
 
+def _record_payload(
+    record: RunRecord,
+    *,
+    identity_digest: str,
+    fingerprint: str,
+) -> dict[str, Any]:
+    return {
+        **record.to_json(),
+        "result_schema_version": RESULT_SCHEMA_VERSION,
+        "config_digest": identity_digest,
+        "problem_fingerprint": fingerprint,
+    }
+
+
 def _write_result(
     path: Path,
     record: RunRecord,
@@ -516,13 +604,8 @@ def _write_result(
     *,
     error: str | None,
 ) -> None:
-    payload = {
-        **record.to_json(),
-        "result_schema_version": RESULT_SCHEMA_VERSION,
-        "gold_answer": cell.problem.gold_answer,
-        "config_digest": expected_digest,
-        "problem_fingerprint": fingerprint,
-    }
+    payload = _record_payload(record, identity_digest=expected_digest, fingerprint=fingerprint)
+    payload["gold_answer"] = cell.problem.gold_answer
     if error is not None:
         payload["error"] = error
     trajectory = Path(record.trajectory_location)
@@ -598,41 +681,111 @@ def _load_record(
     if refreshed:
         _write_json(path, data)
     try:
-        return RunRecord(
-            problem_id=data["problem_id"],
-            problem_index=data["problem_index"],
-            condition=data["condition"],
-            seed=data["seed"],
-            final_answer=data["final_answer"],
-            correct=data["correct"],
-            verdict=data["verdict"],
-            certified=data.get("certified", False),
-            rounds=data["rounds"],
-            unreadable_verifier_outputs=data["unreadable_verifier_outputs"],
-            repeated_steps=data["repeated_steps"],
-            termination_reason=data["termination_reason"],
-            output_truncated=data["output_truncated"],
-            solver_tool_calls=data["solver_tool_calls"],
-            verifier_tool_calls=data["verifier_tool_calls"],
-            solver_tool_failures=data["solver_tool_failures"],
-            verifier_tool_failures=data["verifier_tool_failures"],
-            solver_python_tool_failures=data["solver_python_tool_failures"],
-            verifier_python_tool_failures=data["verifier_python_tool_failures"],
-            solver_python_tool_repairs=data["solver_python_tool_repairs"],
-            verifier_python_tool_repairs=data["verifier_python_tool_repairs"],
-            prompt_tokens=data["prompt_tokens"],
-            completion_tokens=data["completion_tokens"],
-            wall_seconds=data["wall_seconds"],
-            trajectory_location=data["trajectory_location"],
-            resumed=True,
-            plan_mode=data.get("plan_mode"),
-            n_branches=data.get("n_branches"),
-            vote=data.get("vote"),
-            retries_exhausted=(
-                tuple(data["retries_exhausted"]) if data.get("retries_exhausted") else None
-            ),
-            metrics_evidence_status=data.get("metrics_evidence_status", METRICS_EVIDENCE_COMPLETE),
-            metrics_evidence_gaps=tuple(data.get("metrics_evidence_gaps", ())),
-        )
+        return _run_record_from_data(data, resumed=True)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _run_record_from_data(data: Mapping[str, Any], *, resumed: bool) -> RunRecord:
+    return RunRecord(
+        problem_id=data["problem_id"],
+        problem_index=data["problem_index"],
+        condition=data["condition"],
+        seed=data["seed"],
+        final_answer=data["final_answer"],
+        correct=data["correct"],
+        verdict=data["verdict"],
+        certified=data.get("certified", False),
+        rounds=data["rounds"],
+        unreadable_verifier_outputs=data["unreadable_verifier_outputs"],
+        repeated_steps=data["repeated_steps"],
+        termination_reason=data["termination_reason"],
+        output_truncated=data["output_truncated"],
+        solver_tool_calls=data["solver_tool_calls"],
+        verifier_tool_calls=data["verifier_tool_calls"],
+        solver_tool_failures=data["solver_tool_failures"],
+        verifier_tool_failures=data["verifier_tool_failures"],
+        solver_python_tool_failures=data["solver_python_tool_failures"],
+        verifier_python_tool_failures=data["verifier_python_tool_failures"],
+        solver_python_tool_repairs=data["solver_python_tool_repairs"],
+        verifier_python_tool_repairs=data["verifier_python_tool_repairs"],
+        prompt_tokens=data["prompt_tokens"],
+        completion_tokens=data["completion_tokens"],
+        wall_seconds=data["wall_seconds"],
+        trajectory_location=data["trajectory_location"],
+        resumed=resumed,
+        plan_mode=data.get("plan_mode"),
+        n_branches=data.get("n_branches"),
+        vote=data.get("vote"),
+        retries_exhausted=(
+            tuple(data["retries_exhausted"]) if data.get("retries_exhausted") else None
+        ),
+        metrics_evidence_status=data.get("metrics_evidence_status", METRICS_EVIDENCE_COMPLETE),
+        metrics_evidence_gaps=tuple(data.get("metrics_evidence_gaps", ())),
+        evaluation=_evaluation_evidence_from_json(data.get("evaluation")),
+    )
+
+
+def _evaluation_evidence_from_json(value: object) -> EvaluationEvidence | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise TypeError("evaluation evidence must be a mapping")
+    return EvaluationEvidence(
+        profile_id=value["profile_id"],
+        profile_digest=value["profile_digest"],
+        suite=value["suite"],
+        task_uid=value["task_uid"],
+        task_index=value["task_index"],
+        rollout_index=value["rollout_index"],
+        initial_state_index=value["initial_state_index"],
+        driver_identity=value["driver_identity"],
+        validity=value["validity"],
+        invalid_reason=value.get("invalid_reason"),
+        formal_scope=value["formal_scope"],
+        suite_task_count=value["suite_task_count"],
+        rollouts_per_task=value["rollouts_per_task"],
+        formal_suites=tuple(value["formal_suites"]),
+    )
+
+
+def write_run_record(
+    path: Path,
+    record: RunRecord,
+    *,
+    identity_digest: str,
+    fingerprint: str,
+    error: str | None = None,
+) -> None:
+    """Persist any RunRecord through the canonical result schema."""
+
+    payload = _record_payload(record, identity_digest=identity_digest, fingerprint=fingerprint)
+    if error is not None:
+        payload["error"] = error
+    _write_json(path, payload)
+
+
+def load_run_record(
+    path: Path,
+    *,
+    problem_id: str,
+    identity_digest: str,
+    fingerprint: str,
+) -> RunRecord | None:
+    """Load one canonical result when all resume identities still match."""
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        data.get("result_schema_version") != RESULT_SCHEMA_VERSION
+        or data.get("problem_id") != problem_id
+        or data.get("config_digest") != identity_digest
+        or data.get("problem_fingerprint") != fingerprint
+    ):
+        return None
+    try:
+        return _run_record_from_data(data, resumed=True)
     except (KeyError, TypeError, ValueError):
         return None

@@ -62,7 +62,13 @@ from alphaapollo.workflows.data import (
 )
 from alphaapollo.workflows.records import Workflow
 
-__all__ = ["ExecutionResources", "compose_resources", "validate_composition_config"]
+__all__ = [
+    "ExecutionResources",
+    "RobotEvaluationResources",
+    "compose_resources",
+    "compose_robotics_evaluation_resources",
+    "validate_composition_config",
+]
 
 
 # ---- 1. Owned adapters and the offline fake backend -----------------------
@@ -438,6 +444,9 @@ def _validate_composition_config(
 ) -> dict[str, _AgentVerifierSpec | None]:
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
+    if config.execution.mode == "robotics_evaluation":
+        _validate_robotics_evaluation_config(config)
+        return {}
     for name, resource in config.runtimes.items():
         _validate_runtime_resource(name, resource)
     _validate_environment_resource(config.environment)
@@ -1443,6 +1452,8 @@ def validate_composition_config(config: RunConfig) -> None:
 def compose_resources(config: RunConfig) -> ExecutionResources:
     """Resolve one validated config into owned Runtime and Verifier registries."""
 
+    if config.execution.mode != "workflow":
+        raise ConfigError("compose_resources is defined only for Workflow execution")
     verifier_specs = _validate_composition_config(config)
     workflow = Workflow.from_config(_effective_workflow_config(config, verifier_specs))
     owned: list[object] = []
@@ -1481,6 +1492,185 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
         verifiers=verifiers,
         _owned=tuple(owned),
     )
+
+
+# ---- Robotics evaluation resource composition -------------------------------
+
+
+_PROFILE_OWNED_OPTION_KEYS = frozenset(
+    {
+        "initial_state_selection",
+        "invalid_episode_retries",
+        "max_episode_steps",
+        "numpy_seed",
+        "policy_horizon",
+        "prediction_horizon",
+        "replan_steps",
+        "rollouts_per_task",
+        "seed",
+        "settling_action",
+        "settling_steps",
+        "simulator_seed",
+        "success_metric",
+    }
+)
+
+
+def _validate_evaluation_profile_ownership(config: RunConfig) -> None:
+    """Reject Profile-owned values outside the Profile before any constructor runs."""
+
+    conflicts: list[str] = []
+
+    def visit(value: object, path: str) -> None:
+        if isinstance(value, Mapping):
+            for key, item in value.items():
+                child = f"{path}.{key}"
+                if key in _PROFILE_OWNED_OPTION_KEYS:
+                    conflicts.append(child)
+                visit(item, child)
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            for index, item in enumerate(value):
+                visit(item, f"{path}[{index}]")
+
+    visit(_thaw_json(config.environment.options), "environment.options")
+    for name, resource in config.runtimes.items():
+        visit(_thaw_json(resource.options), f"runtimes.{name}.options")
+    for name in ("deployment", "driver"):
+        resource = getattr(config, name)
+        if resource is not None:
+            visit(_thaw_json(resource.options), f"{name}.options")
+    if conflicts:
+        raise ConfigError(
+            "evaluation Profile is the only authority for benchmark semantics; remove "
+            f"conflicting fields: {sorted(conflicts)}"
+        )
+
+
+def _validate_robotics_evaluation_config(config: RunConfig) -> None:
+    _validate_evaluation_profile_ownership(config)
+    if config.environment.type != "robotics":
+        raise ConfigError("robotics_evaluation requires environment.type='robotics'")
+    options = _closed_options(
+        config.environment.options,
+        allowed={"backend", "artifact_root"},
+        required={"backend"},
+        where="environment.options",
+    )
+    _validate_robotics_backend(options["backend"], artifact_root=options.get("artifact_root"))
+    assert config.driver is not None
+    if config.driver.type in {"direct", "agent"}:
+        raise ConfigError(
+            f"robotics evaluation driver type {config.driver.type!r} is not implemented in PR #330"
+        )
+    if config.driver.type != "fake":
+        raise ConfigError("robotics evaluation driver.type currently must be 'fake'")
+    driver_options = _closed_options(
+        config.driver.options,
+        allowed={"actions", "stop_reason", "usage", "identity"},
+        required={"identity"},
+        where="driver.options",
+    )
+    _non_empty_string(driver_options["identity"], "driver.options.identity")
+    if bool(driver_options.get("actions")) == (driver_options.get("stop_reason") is not None):
+        raise ConfigError("fake driver requires exactly one of actions or stop_reason")
+    if config.deployment is not None:
+        raise ConfigError("fake robotics evaluation does not accept a deployment resource")
+
+
+class _FakeEvaluationDriver:
+    def __init__(self, *, actions: tuple[object, ...], stop_reason: object, usage: object) -> None:
+        from alphaapollo.common.execution.robotics import DriverDecision
+
+        self._decision = DriverDecision(actions=actions, stop_reason=stop_reason, usage=usage or {})
+
+    def decide(self, _request: object) -> object:
+        return self._decision
+
+    def close(self) -> None:
+        return None
+
+
+@dataclass(slots=True)
+class RobotEvaluationResources:
+    """Lifecycle-owned Backend and Driver for robotics evaluation."""
+
+    backend: object
+    driver: object
+    driver_identity: str
+    _closed: bool = False
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        error = _shutdown_resources((self.driver, self.backend))
+        if error is not None:
+            raise error
+
+    def __enter__(self) -> RobotEvaluationResources:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> bool:
+        try:
+            self.close()
+        except BaseException:
+            if exc is None:
+                raise
+        return False
+
+
+def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationResources:
+    """Construct the PR #330 FakeBackend/FakeDriver vertical slice."""
+
+    _validate_robotics_evaluation_config(config)
+    backend_resource = _nested_resource(
+        config.environment.options["backend"], where="environment.options.backend"
+    )
+    if backend_resource.type != "fake":
+        raise ConfigError(
+            "PR #330 composes only FakeBackend; concrete LIBERO resources remain later work"
+        )
+    backend = _fake_robot_backend(config.environment.options["backend"])
+    try:
+        assert config.driver is not None
+        options = _thaw_json(config.driver.options)
+        from alphaapollo.common.execution.robotics import RobotAction
+
+        raw_actions = options.get("actions", ())
+        if isinstance(raw_actions, (str, bytes)) or not isinstance(raw_actions, Sequence):
+            raise ConfigError("driver.options.actions must be a sequence")
+        actions = tuple(
+            RobotAction(
+                kind=_non_empty_string_value(
+                    item.get("kind"), f"driver.options.actions[{index}].kind"
+                ),
+                arguments=item.get("arguments", {}),
+                provenance=item.get("provenance", {"provider": "fake-driver"}),
+            )
+            for index, item in enumerate(raw_actions)
+            if isinstance(item, Mapping)
+        )
+        if len(actions) != len(raw_actions):
+            raise ConfigError("driver.options.actions entries must be mappings")
+        driver = _FakeEvaluationDriver(
+            actions=actions,
+            stop_reason=options.get("stop_reason"),
+            usage=options.get("usage", {}),
+        )
+    except BaseException:
+        backend.close()
+        raise
+    return RobotEvaluationResources(
+        backend=backend,
+        driver=driver,
+        driver_identity=str(options["identity"]),
+    )
+
+
+def _non_empty_string_value(value: object, where: str) -> str:
+    _non_empty_string(value, where)
+    assert isinstance(value, str)
+    return value
 
 
 # ---- Robotics resource composition (issue #252 places this in resources.py) ----
@@ -1616,7 +1806,7 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
 
     resource = _nested_resource(value, where="environment.options.backend")
     if resource.type == "fake":
-        _fake_robot_backend(value)
+        _fake_robot_backend_spec(value)
         return
     if resource.type not in {"libero", "remote", "robocasa"}:
         raise ConfigError(
@@ -1791,9 +1981,7 @@ def _robot_transition(value: object, *, where: str) -> object:
         raise ConfigError(f"{where} is invalid: {exc}") from exc
 
 
-def _fake_robot_backend(value: object) -> object:
-    from alphaapollo.common.execution.robotics.backends import FakeBackend
-
+def _fake_robot_backend_spec(value: object) -> tuple[object, tuple[object, ...], object]:
     resource = _nested_resource(value, where="environment.options.backend")
     if resource.type != "fake":
         raise ConfigError("environment.options.backend.type currently must be 'fake'")
@@ -1806,19 +1994,28 @@ def _fake_robot_backend(value: object) -> object:
     transitions = options.get("transitions", ())
     if isinstance(transitions, (str, bytes)) or not isinstance(transitions, Sequence):
         raise ConfigError("environment.options.backend.options.transitions must be a sequence")
+    observation = _robot_observation(
+        options["initial_observation"],
+        where="environment.options.backend.options.initial_observation",
+    )
+    parsed_transitions = tuple(
+        _robot_transition(
+            transition,
+            where=f"environment.options.backend.options.transitions[{index}]",
+        )
+        for index, transition in enumerate(transitions)
+    )
+    return observation, parsed_transitions, options.get("reset_info", {})
+
+
+def _fake_robot_backend(value: object) -> object:
+    from alphaapollo.common.execution.robotics.backends import FakeBackend
+
+    observation, transitions, reset_info = _fake_robot_backend_spec(value)
     return FakeBackend(
-        initial_observation=_robot_observation(
-            options["initial_observation"],
-            where="environment.options.backend.options.initial_observation",
-        ),
-        transitions=tuple(
-            _robot_transition(
-                transition,
-                where=f"environment.options.backend.options.transitions[{index}]",
-            )
-            for index, transition in enumerate(transitions)
-        ),
-        reset_info=options.get("reset_info", {}),
+        initial_observation=observation,
+        transitions=transitions,
+        reset_info=reset_info,
     )
 
 

@@ -77,6 +77,17 @@ def build_report(
     decoding: dict[str, Any] | None = None,
     trajectory_note: str | None = None,
 ) -> dict[str, Any]:
+    evaluation_records = [record for record in records if record.evaluation is not None]
+    if evaluation_records:
+        if len(evaluation_records) != len(records):
+            raise ValueError("a report cannot mix Workflow and robotics evaluation records")
+        return _build_robotics_report(
+            records,
+            model=model,
+            config_digest=config_digest,
+            code_sha=code_sha,
+            decoding=decoding,
+        )
     conditions = sorted({r.condition for r in records})
     per_condition = {
         c: _condition_summary([r for r in records if r.condition == c]) for c in conditions
@@ -139,6 +150,117 @@ def build_report(
         }
         report["feedback_ablation"] = feedback_ablation
     return report
+
+
+def _build_robotics_report(
+    records: Sequence[RunRecord],
+    *,
+    model: str,
+    config_digest: str,
+    code_sha: str | None,
+    decoding: dict[str, Any] | None,
+) -> dict[str, Any]:
+    evidence = [record.evaluation for record in records]
+    assert all(item is not None for item in evidence)
+    identities = {
+        (item.profile_id, item.profile_digest, item.driver_identity)
+        for item in evidence
+        if item is not None
+    }
+    if len(identities) != 1:
+        raise ValueError("robotics report records mix Profile or method identities")
+    profile_id, profile_digest, driver_identity = next(iter(identities))
+    formal_sets = {item.formal_suites for item in evidence if item is not None}
+    if len(formal_sets) != 1:
+        raise ValueError("robotics report records disagree on formal Suite scope")
+    formal_suites = next(iter(formal_sets))
+
+    by_suite: dict[str, list[RunRecord]] = defaultdict(list)
+    for record in records:
+        assert record.evaluation is not None
+        by_suite[record.evaluation.suite].append(record)
+    suites: dict[str, Any] = {}
+    for suite_name, suite_records in by_suite.items():
+        first = suite_records[0].evaluation
+        assert first is not None
+        declarations = {
+            (item.evaluation.suite_task_count, item.evaluation.rollouts_per_task)
+            for item in suite_records
+            if item.evaluation is not None
+        }
+        if len(declarations) != 1:
+            raise ValueError(f"Suite {suite_name!r} records disagree on expected coverage")
+        expected = first.suite_task_count * first.rollouts_per_task
+        formal_scopes = {
+            item.evaluation.formal_scope for item in suite_records if item.evaluation is not None
+        }
+        if len(formal_scopes) != 1:
+            raise ValueError(f"Suite {suite_name!r} records disagree on formal scope")
+        episode_keys = {
+            (item.evaluation.task_index, item.evaluation.rollout_index)
+            for item in suite_records
+            if item.evaluation is not None
+        }
+        if len(episode_keys) != len(suite_records):
+            raise ValueError(f"Suite {suite_name!r} contains duplicate Episode identities")
+        expected_keys = {
+            (task_index, rollout_index)
+            for task_index in range(first.suite_task_count)
+            for rollout_index in range(first.rollouts_per_task)
+        }
+        invalid = sum(
+            item.evaluation.validity != "VALID"
+            for item in suite_records
+            if item.evaluation is not None
+        )
+        complete = episode_keys == expected_keys and invalid == 0
+        successes = sum(item.correct is True for item in suite_records)
+        failures = sum(item.correct is False for item in suite_records)
+        summary: dict[str, Any] = {
+            "formal_scope": first.formal_scope,
+            "status": "COMPLETE" if complete else "INCOMPLETE_NOT_SCORED",
+            "expected_episodes": expected,
+            "observed_episodes": len(suite_records),
+            "valid_episodes": len(suite_records) - invalid,
+            "invalid_episodes": invalid,
+            "successes": successes,
+            "failures": failures,
+        }
+        if complete:
+            summary["success_rate"] = successes / expected
+        suites[suite_name] = summary
+
+    formal_complete = all(
+        suite in suites and suites[suite]["status"] == "COMPLETE" for suite in formal_suites
+    )
+    formal_expected = sum(
+        suites[suite]["expected_episodes"] for suite in formal_suites if suite in suites
+    )
+    formal_successes = sum(suites[suite]["successes"] for suite in formal_suites if suite in suites)
+    overall: dict[str, Any] = {
+        "status": "COMPLETE" if formal_complete else "INCOMPLETE_NOT_SCORED",
+        "formal_suites": list(formal_suites),
+        "expected_episodes": formal_expected,
+        "successes": formal_successes,
+    }
+    if formal_complete and formal_expected:
+        overall["success_rate"] = formal_successes / formal_expected
+    return {
+        "type": "robotics_evaluation",
+        "status": overall["status"],
+        "provenance": {
+            "model": model,
+            "driver_identity": driver_identity,
+            "profile_id": profile_id,
+            "profile_digest": profile_digest,
+            "config_digest": config_digest,
+            "code_sha": code_sha,
+            "n_records": len(records),
+            "decoding": decoding or {},
+        },
+        "suites": suites,
+        "overall": overall,
+    }
 
 
 def _plan_mode_summary(records: Sequence[RunRecord]) -> dict[str, Any] | None:
@@ -589,6 +711,8 @@ def decoding_summary(
 
 
 def format_report_markdown(report: dict[str, Any]) -> str:
+    if report.get("type") == "robotics_evaluation":
+        return _format_robotics_report_markdown(report)
     prov = report["provenance"]
     lines = [
         "# AlphaApollo Workflow run report",
@@ -723,6 +847,39 @@ def format_report_markdown(report: dict[str, Any]) -> str:
             no_c = no_pp.get(pid, {}).get("n_correct", 0)
             py_c = py_pp.get(pid, {}).get("n_correct", 0)
             lines.append(f"| {pid} | {no_c} | {py_c} | {deltas[pid]['delta']:+.3f} |")
+    return "\n".join(lines) + "\n"
+
+
+def _format_robotics_report_markdown(report: Mapping[str, Any]) -> str:
+    prov = report["provenance"]
+    lines = [
+        "# AlphaApollo robotics evaluation report",
+        "",
+        f"- status: **{report['status']}**",
+        f"- profile: `{prov['profile_id']}` / `{prov['profile_digest']}`",
+        f"- driver: `{prov['driver_identity']}` | records: {prov['n_records']}",
+        "",
+        "| Suite | scope | status | observed / expected | valid | invalid | successes | rate |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for name, summary in report["suites"].items():
+        rate = summary.get("success_rate")
+        rendered_rate = "NOT SCORED" if rate is None else f"{rate:.3f}"
+        lines.append(
+            f"| {name} | {'formal' if summary['formal_scope'] else 'informal'} | "
+            f"{summary['status']} | {summary['observed_episodes']} / "
+            f"{summary['expected_episodes']} | {summary['valid_episodes']} | "
+            f"{summary['invalid_episodes']} | {summary['successes']} | {rendered_rate} |"
+        )
+    overall = report["overall"]
+    overall_rate = overall.get("success_rate")
+    lines += [
+        "",
+        "## Overall formal score",
+        "",
+        f"- status: **{overall['status']}**",
+        f"- success rate: **{'NOT SCORED' if overall_rate is None else f'{overall_rate:.3f}'}**",
+    ]
     return "\n".join(lines) + "\n"
 
 

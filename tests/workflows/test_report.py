@@ -22,7 +22,7 @@ from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows import scoring as scoring_module
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.main import main as run_cli
-from alphaapollo.workflows.records import RunRecord, ScoredTask
+from alphaapollo.workflows.records import EvaluationEvidence, RunRecord, ScoredTask
 from alphaapollo.workflows.report import (
     build_report,
     every_run_failed,
@@ -599,3 +599,106 @@ def test_cache_over_reported_event_gap_is_rerun(
     result_path.write_text(json.dumps(result))
 
     assert run_batch(config, workdir=tmp_path, problems=_problems()[:1])[0].resumed is False
+
+
+def _robot_record(
+    *,
+    suite: str,
+    task_index: int,
+    rollout_index: int,
+    correct: bool | None,
+    validity: str = "VALID",
+    driver_identity: str = "method-v1",
+) -> RunRecord:
+    return replace(
+        _rec(f"{suite}:{task_index}:{rollout_index}", "robotics_evaluation", 7, correct),
+        evaluation=EvaluationEvidence(
+            profile_id="profile-v1",
+            profile_digest="d" * 64,
+            suite=suite,
+            task_uid=f"{suite}:{task_index}:task",
+            task_index=task_index,
+            rollout_index=rollout_index,
+            initial_state_index=rollout_index,
+            driver_identity=driver_identity,
+            validity=validity,
+            invalid_reason=None if validity == "VALID" else "protocol",
+            formal_scope=True,
+            suite_task_count=1,
+            rollouts_per_task=2,
+            formal_suites=("suite_a", "suite_b"),
+        ),
+    )
+
+
+def test_robotics_report_publishes_suite_then_overall_only_when_complete() -> None:
+    suite_a = [
+        _robot_record(suite="suite_a", task_index=0, rollout_index=0, correct=True),
+        _robot_record(suite="suite_a", task_index=0, rollout_index=1, correct=False),
+    ]
+    partial = build_report(suite_a, model="m", config_digest="c", seed_base=0, k=2)
+
+    assert partial["suites"]["suite_a"]["status"] == "COMPLETE"
+    assert partial["suites"]["suite_a"]["success_rate"] == 0.5
+    assert partial["overall"]["status"] == "INCOMPLETE_NOT_SCORED"
+    assert "success_rate" not in partial["overall"]
+
+    complete = build_report(
+        suite_a
+        + [
+            _robot_record(suite="suite_b", task_index=0, rollout_index=0, correct=True),
+            _robot_record(suite="suite_b", task_index=0, rollout_index=1, correct=True),
+        ],
+        model="m",
+        config_digest="c",
+        seed_base=0,
+        k=2,
+    )
+    assert complete["status"] == "COMPLETE"
+    assert complete["overall"]["success_rate"] == 0.75
+
+
+def test_invalid_robotics_episode_blocks_formal_rate() -> None:
+    records = [
+        _robot_record(suite="suite_a", task_index=0, rollout_index=0, correct=True),
+        _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=1,
+            correct=None,
+            validity="PROTOCOL_INVALID",
+        ),
+    ]
+    report = build_report(records, model="m", config_digest="c", seed_base=0, k=2)
+
+    assert report["suites"]["suite_a"]["status"] == "INCOMPLETE_NOT_SCORED"
+    assert "success_rate" not in report["suites"]["suite_a"]
+
+
+def test_robotics_report_rejects_mixed_record_and_method_identity() -> None:
+    robot = _robot_record(suite="suite_a", task_index=0, rollout_index=0, correct=True)
+    with pytest.raises(ValueError, match="mix Workflow"):
+        build_report(
+            [robot, _rec("plain", "no_tool", 0, True)],
+            model="m",
+            config_digest="c",
+            seed_base=0,
+            k=1,
+        )
+    with pytest.raises(ValueError, match="method identities"):
+        build_report(
+            [
+                robot,
+                _robot_record(
+                    suite="suite_a",
+                    task_index=0,
+                    rollout_index=1,
+                    correct=True,
+                    driver_identity="other",
+                ),
+            ],
+            model="m",
+            config_digest="c",
+            seed_base=0,
+            k=2,
+        )

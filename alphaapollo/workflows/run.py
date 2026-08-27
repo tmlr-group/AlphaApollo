@@ -18,20 +18,32 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import sys
 import threading
-from collections.abc import Callable, Sequence
+import time
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
+from alphaapollo.common.execution.robotics import (
+    EpisodeSpec,
+    EpisodeValidity,
+    RobotAction,
+    RobotTask,
+    run_robot_episode,
+)
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
     coerce_config,
     compose_config_mapping,
     config_digest,
+    evaluation_profile_digest,
     execution_label,
     parse_run_config,
     run_config_for_cell,
@@ -52,6 +64,8 @@ from alphaapollo.workflows.records import (
     ScoredTask,
     WorkflowInput,
     WorkflowResult,
+    load_run_record,
+    write_run_record,
 )
 from alphaapollo.workflows.report import (
     build_report,
@@ -62,13 +76,19 @@ from alphaapollo.workflows.report import (
     model_label,
     resource_summary,
 )
-from alphaapollo.workflows.resources import compose_resources, validate_composition_config
+from alphaapollo.workflows.resources import (
+    compose_resources,
+    compose_robotics_evaluation_resources,
+    validate_composition_config,
+)
 
 __all__ = [
     "load_prepared_inputs",
     "main",
     "read_config_mapping",
+    "build_robotics_episode_plan",
     "run",
+    "run_robotics_evaluation",
     "run_workflow",
 ]
 
@@ -108,7 +128,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
-        if _needs_repeated_run(config):
+        if config.execution.mode == "robotics_evaluation":
+            if namespace.shard is not None or namespace.reverse:
+                raise ConfigError("robotics_evaluation does not support --shard or --reverse")
+            report = run_robotics_evaluation(
+                config,
+                workdir=namespace.workdir,
+                resume=config.execution.resume and not namespace.no_resume,
+            )
+        elif _needs_repeated_run(config):
             shard = _parse_shard(namespace.shard)
             total_inputs = len(load_prepared_inputs(config))
             if config.execution.limit is not None:
@@ -193,11 +221,14 @@ def run(
     resume, optional post-execution scoring, and reporting.
     """
 
-    if not _needs_repeated_run(config):
-        return run_workflow(config, inputs=inputs)
+    normalized = coerce_config(config)
+    if normalized.execution.mode == "robotics_evaluation":
+        return run_robotics_evaluation(normalized, inputs=inputs)
+    if not _needs_repeated_run(normalized):
+        return run_workflow(normalized, inputs=inputs)
     if inputs is not None:
         raise ConfigError("injected inputs are unsupported for repeated or scored runs")
-    return _run_repeated(config)
+    return _run_repeated(normalized)
 
 
 def _run_repeated(
@@ -233,6 +264,315 @@ def _run_repeated(
     )
     root.mkdir(parents=True, exist_ok=True)
     report_name = config.scoring.report_name if config.scoring is not None else "report.json"
+    (root / report_name).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (root / "report.md").write_text(format_report_markdown(report), encoding="utf-8")
+    return report
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedRobotTask:
+    suite: str
+    task_uid: str
+    task_index: int
+    task_name: str
+    initial_states: tuple[RobotTask, ...]
+
+
+def build_robotics_episode_plan(
+    config: RunConfig,
+    inputs: Sequence[WorkflowInput],
+    *,
+    driver_identity: str,
+) -> tuple[EpisodeSpec, ...]:
+    """Validate prepared LIBERO rows and schedule deterministic EpisodeSpecs."""
+
+    if config.execution.mode != "robotics_evaluation":
+        raise ConfigError("robotics Episode planning requires execution.mode=robotics_evaluation")
+    profile = config.evaluation_profile
+    coverage = config.execution.coverage
+    assert profile is not None and coverage is not None and config.execution.run_id is not None
+    requested_suites = set(coverage.suites)
+    unknown = sorted(requested_suites - set(profile.suite_names))
+    if unknown:
+        raise ConfigError(f"coverage selects Suites absent from the Profile: {unknown}")
+
+    groups: dict[tuple[str, int, str], dict[int, RobotTask]] = defaultdict(dict)
+    task_signatures: dict[tuple[str, int, str], str] = {}
+    task_names_by_index: dict[tuple[str, int], str] = {}
+    for row_index, item in enumerate(_validate_injected_inputs(inputs)):
+        payload = item.task_payload
+        try:
+            instruction = payload["instruction"]
+            benchmark = payload["benchmark"]
+            environment_version = payload["environment_version"]
+            metadata = payload["backend_metadata"]
+        except KeyError as exc:
+            raise InputDataError(
+                f"prepared robotics row {row_index} is missing task payload field {exc.args[0]!r}"
+            ) from exc
+        if not isinstance(metadata, Mapping):
+            raise InputDataError(
+                f"prepared robotics row {row_index} backend_metadata must be a mapping"
+            )
+        suite = metadata.get("suite")
+        task_index = metadata.get("task_index")
+        task_name = metadata.get("task_name")
+        initial_state_index = metadata.get("initial_state_index")
+        if not isinstance(suite, str) or not suite:
+            raise InputDataError(f"prepared robotics row {row_index} has invalid suite")
+        if isinstance(task_index, bool) or not isinstance(task_index, int) or task_index < 0:
+            raise InputDataError(f"prepared robotics row {row_index} has invalid task_index")
+        if not isinstance(task_name, str) or not task_name:
+            raise InputDataError(f"prepared robotics row {row_index} has invalid task_name")
+        if (
+            isinstance(initial_state_index, bool)
+            or not isinstance(initial_state_index, int)
+            or initial_state_index < 0
+        ):
+            raise InputDataError(
+                f"prepared robotics row {row_index} has invalid initial_state_index"
+            )
+        index_key = (suite, task_index)
+        previous_name = task_names_by_index.setdefault(index_key, task_name)
+        if previous_name != task_name:
+            raise InputDataError(
+                f"prepared rows disagree on Task name for {suite}/{task_index}: "
+                f"{previous_name!r} vs {task_name!r}"
+            )
+        key = (suite, task_index, task_name)
+        semantic_metadata = dict(metadata)
+        semantic_metadata.pop("initial_state_index", None)
+        signature = json.dumps(
+            {
+                "instruction": instruction,
+                "benchmark": benchmark,
+                "environment_version": environment_version,
+                "backend_metadata": semantic_metadata,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        previous_signature = task_signatures.setdefault(key, signature)
+        if previous_signature != signature:
+            raise InputDataError(
+                f"prepared Initial States disagree on Task metadata for {suite}/{task_index}"
+            )
+        if initial_state_index in groups[key]:
+            raise InputDataError(
+                f"duplicate Initial State {initial_state_index} for {suite}/{task_index}"
+            )
+        try:
+            groups[key][initial_state_index] = RobotTask(
+                task_id=item.input_id,
+                benchmark=benchmark,
+                instruction=instruction,
+                environment_version=environment_version,
+                backend_metadata=metadata,
+            )
+        except (TypeError, ValueError) as exc:
+            raise InputDataError(f"invalid prepared robotics row {row_index}: {exc}") from exc
+
+    tasks: list[_PreparedRobotTask] = []
+    for (suite, task_index, task_name), states in groups.items():
+        indexes = sorted(states)
+        if indexes != list(range(len(indexes))):
+            raise InputDataError(
+                f"Initial State indexes for {suite}/{task_index} must be contiguous from zero"
+            )
+        tasks.append(
+            _PreparedRobotTask(
+                suite=suite,
+                task_uid=f"{suite}:{task_index}:{task_name}",
+                task_index=task_index,
+                task_name=task_name,
+                initial_states=tuple(states[index] for index in indexes),
+            )
+        )
+
+    selected_tasks = None if coverage.tasks == "all" else set(coverage.tasks)
+    known_task_uids = {task.task_uid for task in tasks}
+    if selected_tasks is not None:
+        missing = sorted(selected_tasks - known_task_uids)
+        if missing:
+            raise ConfigError(f"coverage selects unknown Task UIDs: {missing}")
+    by_suite: dict[str, list[_PreparedRobotTask]] = defaultdict(list)
+    for task in tasks:
+        if task.suite in requested_suites and (
+            selected_tasks is None or task.task_uid in selected_tasks
+        ):
+            by_suite[task.suite].append(task)
+
+    digest = evaluation_profile_digest(profile)
+    settling_action = RobotAction(
+        kind="continuous",
+        arguments={"values": list(profile.settling_action)},
+        provenance={"evaluation_profile_id": profile.profile_id},
+    )
+    episodes: list[EpisodeSpec] = []
+    for suite_name in profile.suite_names:
+        if suite_name not in requested_suites:
+            continue
+        suite_profile = profile.suite(suite_name)
+        for task in sorted(by_suite.get(suite_name, ()), key=lambda value: value.task_index):
+            if task.task_index >= suite_profile.task_count:
+                raise InputDataError(
+                    f"Task index {task.task_index} exceeds Profile task_count for {suite_name}"
+                )
+            if (
+                profile.initial_state_selection == "rollout_index"
+                and len(task.initial_states) < profile.rollouts_per_task
+            ):
+                raise InputDataError(
+                    f"{task.task_uid} has {len(task.initial_states)} Initial States; "
+                    f"Profile requires {profile.rollouts_per_task}"
+                )
+            for rollout_index in range(profile.rollouts_per_task):
+                state_index = (
+                    rollout_index
+                    if profile.initial_state_selection == "rollout_index"
+                    else rollout_index % len(task.initial_states)
+                )
+                episodes.append(
+                    EpisodeSpec(
+                        episode_id=(
+                            f"{config.execution.run_id}:{suite_name}:{task.task_index:03d}:"
+                            f"{rollout_index:03d}"
+                        ),
+                        profile_id=profile.profile_id,
+                        profile_digest=digest,
+                        suite=suite_name,
+                        task_uid=task.task_uid,
+                        task_index=task.task_index,
+                        rollout_index=rollout_index,
+                        initial_state_index=state_index,
+                        reset_seed=profile.simulator_seed,
+                        settling_action=settling_action,
+                        settling_steps=profile.settling_steps,
+                        prediction_horizon=profile.prediction_horizon,
+                        replan_steps=profile.replan_steps,
+                        policy_horizon=suite_profile.policy_horizon,
+                        formal_scope=suite_profile.formal_score,
+                        driver_identity=driver_identity,
+                        task=task.initial_states[state_index],
+                    )
+                )
+    if not episodes:
+        raise ConfigError("robotics evaluation coverage schedules no Episodes")
+    return tuple(episodes)
+
+
+def _robotics_episode_identity(spec: EpisodeSpec) -> str:
+    payload = {
+        "profile_digest": spec.profile_digest,
+        "suite": spec.suite,
+        "task_uid": spec.task_uid,
+        "rollout_index": spec.rollout_index,
+        "initial_state_index": spec.initial_state_index,
+        "driver_identity": spec.driver_identity,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def run_robotics_evaluation(
+    config: RunConfig,
+    *,
+    inputs: Sequence[WorkflowInput] | None = None,
+    workdir: str | Path | None = None,
+    resume: bool | None = None,
+) -> dict[str, Any]:
+    """Schedule, execute, persist, and report robot Episodes via RunRecord."""
+
+    normalized = coerce_config(config)
+    if normalized.execution.mode != "robotics_evaluation":
+        raise ConfigError("run_robotics_evaluation requires robotics_evaluation mode")
+    validate_composition_config(normalized)
+    materialized = (
+        load_prepared_inputs(normalized) if inputs is None else _validate_injected_inputs(inputs)
+    )
+    assert normalized.driver is not None
+    driver_identity = str(normalized.driver.options["identity"])
+    episodes = build_robotics_episode_plan(
+        normalized, materialized, driver_identity=driver_identity
+    )
+    profile = normalized.evaluation_profile
+    assert profile is not None
+    root = Path(workdir or normalized.output.directory)
+    root.mkdir(parents=True, exist_ok=True)
+    should_resume = normalized.execution.resume if resume is None else resume
+    try:
+        import numpy as np
+
+        np.random.seed(profile.numpy_seed)
+    except ImportError:  # pragma: no cover
+        pass
+
+    def execute(indexed: tuple[int, EpisodeSpec]) -> RunRecord:
+        index, spec = indexed
+        identity = _robotics_episode_identity(spec)
+        result_path = root / "episodes" / identity / "result.json"
+        if should_resume:
+            cached = load_run_record(
+                result_path,
+                problem_id=spec.episode_id,
+                identity_digest=identity,
+                fingerprint=identity,
+            )
+            if cached is not None:
+                return cached
+        started = time.monotonic()
+        result = None
+        for _attempt in range(profile.invalid_episode_retries + 1):
+            with compose_robotics_evaluation_resources(normalized) as resources:
+                result = run_robot_episode(
+                    spec,
+                    resources.driver,
+                    resources.backend,  # type: ignore[arg-type]
+                )
+            if result.validity is EpisodeValidity.VALID:
+                break
+        assert result is not None
+        suite = profile.suite(spec.suite)
+        from alphaapollo.workflows.scoring import robotics_episode_to_run_record
+
+        record = robotics_episode_to_run_record(
+            result,
+            problem_index=index,
+            suite_task_count=suite.task_count,
+            rollouts_per_task=profile.rollouts_per_task,
+            formal_suites=profile.formal_suite_names,
+            trajectory_location=result_path,
+            wall_seconds=time.monotonic() - started,
+        )
+        write_run_record(
+            result_path,
+            record,
+            identity_digest=identity,
+            fingerprint=identity,
+            error=result.error,
+        )
+        return record
+
+    indexed = list(enumerate(episodes))
+    workers = min(normalized.execution.concurrency, len(indexed)) or 1
+    if workers == 1:
+        records = [execute(item) for item in indexed]
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            records = list(pool.map(execute, indexed))
+    report = build_report(
+        records,
+        model=driver_identity,
+        config_digest=config_digest(normalized),
+        seed_base=profile.simulator_seed,
+        k=profile.rollouts_per_task,
+        code_sha=git_sha(),
+        decoding={
+            "prediction_horizon": profile.prediction_horizon,
+            "replan_steps": profile.replan_steps,
+        },
+    )
+    report_name = normalized.scoring.report_name if normalized.scoring else "report.json"
     (root / report_name).write_text(json.dumps(report, indent=2), encoding="utf-8")
     (root / "report.md").write_text(format_report_markdown(report), encoding="utf-8")
     return report

@@ -1082,3 +1082,109 @@ def test_ensemble_requires_an_explicit_valid_replica_count() -> None:
     assert declared.selection_key == "declared_answer"
     with pytest.raises(ConfigError, match="selection_key"):
         EnsembleConfig(replicas=3, selection_key="python:callable")
+
+
+def _robot_profile_mapping() -> dict[str, object]:
+    return {
+        "profile_id": "test_profile_v1",
+        "authority_revision": "authority",
+        "benchmark_revision": "benchmark",
+        "rollouts_per_task": 2,
+        "numpy_seed": 7,
+        "simulator_seed": 7,
+        "settling_action": [0.0] * 7,
+        "settling_steps": 1,
+        "prediction_horizon": 2,
+        "replan_steps": 1,
+        "invalid_episode_retries": 0,
+        "initial_state_selection": "rollout_index_mod_available",
+        "success_metric": "backend_task_success",
+        "suites": [{"name": "suite", "task_count": 1, "policy_horizon": 10}],
+    }
+
+
+def test_packaged_robot_evaluation_profile_composes_from_nested_group(tmp_path: Path) -> None:
+    source = tmp_path / "run.yaml"
+    source.write_text(
+        """
+defaults:
+  - evaluation_profile/robotics/libero@evaluation_profile: openpi_pi05_v1
+  - _self_
+version: 1
+workflow: null
+dataset: {path: data.jsonl}
+runtimes: {}
+verifiers: {}
+environment:
+  type: robotics
+  options:
+    backend:
+      type: fake
+      options:
+        initial_observation: {state: {}}
+deployment: null
+driver: {type: fake, options: {identity: fake-v1, stop_reason: completed}}
+output: {directory: out}
+execution:
+  mode: robotics_evaluation
+  run_id: packaged-profile
+  coverage: {suites: [libero_spatial], tasks: all}
+scoring: {type: robotics_episode}
+""",
+        encoding="utf-8",
+    )
+
+    config = load_run_config(source)
+
+    assert config.workflow is None
+    assert config.evaluation_profile is not None
+    assert config.evaluation_profile.profile_id == "openpi_pi05_libero_v1"
+    packaged = importlib.resources.files("alphaapollo.configs").joinpath(
+        "evaluation_profile/robotics/libero/openpi_pi05_v1.yaml"
+    )
+    assert packaged.is_file()
+
+
+@pytest.mark.parametrize(
+    ("mutation", "match"),
+    [
+        (lambda raw: raw.pop("prediction_horizon"), "missing run.evaluation_profile keys"),
+        (lambda raw: raw.update(unknown=1), "unknown run.evaluation_profile keys"),
+        (lambda raw: raw.update(replan_steps=3), "cannot exceed"),
+        (
+            lambda raw: raw.update(suites=[raw["suites"][0], raw["suites"][0]]),
+            "duplicate names",
+        ),
+    ],
+)
+def test_robot_profile_rejects_missing_unknown_and_invalid_semantics(
+    mutation: object,
+    match: str,
+) -> None:
+    raw = _robot_profile_mapping()
+    mutation(raw)  # type: ignore[operator]
+    with pytest.raises(ConfigError, match=match):
+        workflow_config.parse_robot_evaluation_profile(raw)
+
+
+def test_robotics_execution_rejects_workflow_sampling_fields(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": None,
+        "dataset": {"path": "data.jsonl"},
+        "runtimes": {},
+        "verifiers": {},
+        "environment": {"type": "robotics", "options": {}},
+        "driver": {"type": "fake", "options": {}},
+        "output": {"directory": "out"},
+        "execution": {
+            "mode": "robotics_evaluation",
+            "run_id": "run",
+            "coverage": {"suites": ["suite"]},
+            "samples": 2,
+        },
+        "scoring": {"type": "robotics_episode"},
+        "evaluation_profile": _robot_profile_mapping(),
+    }
+    with pytest.raises(ConfigError, match="rejects Workflow fields: samples"):
+        parse_run_config(raw, base_dir=tmp_path)
