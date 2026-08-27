@@ -57,7 +57,7 @@ def _observation(*, frame: str = "frame-1") -> RobotObservation:
         state={"camera": {"artifact_id": f"sha256:{frame}", "media_type": "image/png"}},
         artifact_refs=({"id": frame, "location": f"artifact://{frame}", "type": "image/png"},),
         timestamp="2026-08-16T00:00:00Z",
-        backend_metadata={"backend": "fake"},
+        backend_metadata={"backend": "fake", "artifact_roles": {"sideview_image": frame}},
     )
 
 

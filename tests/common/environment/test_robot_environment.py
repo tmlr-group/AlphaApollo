@@ -341,6 +341,7 @@ def test_init_fails_closed_when_image_artifacts_have_no_loader() -> None:
     backend._observation = RobotObservation(
         state=[],
         artifact_refs=(ArtifactRef(id="4" * 64, type="image/png", created_by="test"),),
+        backend_metadata={"artifact_roles": {"fixed_camera": "4" * 64}},
     )
     env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
 
@@ -1392,6 +1393,7 @@ def test_artifact_load_fault_is_an_episode_local_failure() -> None:
                 created_by="test",
             ),
         ),
+        backend_metadata={"artifact_roles": {"fixed_camera": digest}},
     )
 
     transition = env.step("inspect the scene")
@@ -1424,6 +1426,7 @@ def test_invalid_image_artifact_is_an_episode_local_failure(
     backend._observation = RobotObservation(
         state=[],
         artifact_refs=(ArtifactRef(id=digest, type="image/png", created_by="test"),),
+        backend_metadata={"artifact_roles": {"fixed_camera": digest}},
     )
 
     transition = env.step("inspect the scene")
@@ -1459,6 +1462,7 @@ def test_continuation_uses_images_preloaded_during_the_environment_step() -> Non
                 created_by="test",
             ),
         ),
+        backend_metadata={"artifact_roles": {"fixed_camera": digest}},
     )
     transition = env.step("inspect the scene")
 
@@ -1469,7 +1473,7 @@ def test_continuation_uses_images_preloaded_during_the_environment_step() -> Non
 
     assert len(loaded) == 1
     assert messages[-1]["role"] == "user"
-    assert messages[-1]["content"][0] == {"type": "text", "text": "CAMERA_VIEW_1"}
+    assert messages[-1]["content"][0] == {"type": "text", "text": "FIXED_CAMERA"}
     assert messages[-1]["content"][1]["type"] == "image_url"
     assert messages[-1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
 
