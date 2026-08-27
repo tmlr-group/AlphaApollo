@@ -26,8 +26,8 @@ from alphaapollo.common.execution.robotics.protocol import (
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     PublicRobotObservation,
-    PublicRobotResetResult,
     PublicRobotProprioception,
+    PublicRobotResetResult,
     PublicRobotRGBView,
     PublicRobotTransition,
     RobotAction,

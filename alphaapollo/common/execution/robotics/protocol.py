@@ -7,11 +7,16 @@
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from collections.abc import Mapping
+from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
+    PublicRobotObservation,
+    PublicRobotResetResult,
+    PublicRobotTransition,
     RobotAction,
+    RobotEpisodeStatus,
     RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
@@ -48,6 +53,8 @@ class RobotBackend(Protocol):
 
     def execute(self, action: RobotAction) -> RobotTransition: ...
 
+    def status(self) -> RobotEpisodeStatus: ...
+
     def close(self) -> None: ...
 
     @property
@@ -79,8 +86,41 @@ class RobotGeometryBackend(Protocol):
     ) -> RobotGroundedPoint: ...
 
 
+@runtime_checkable
+class RobotEpisode(Protocol):
+    """Public, episode-bound capability consumed by environments and tools."""
+
+    def reset(self) -> PublicRobotResetResult: ...
+
+    def observe(self) -> PublicRobotObservation: ...
+
+    def execute(self, action: RobotAction) -> PublicRobotTransition: ...
+
+    def status(self) -> RobotEpisodeStatus: ...
+
+    def close(self) -> None: ...
+
+
+@runtime_checkable
+class RobotInspectionEpisode(RobotEpisode, Protocol):
+    """Optional public scene-inspection capabilities for semantic tools."""
+
+    def camera_metadata(self) -> Mapping[str, Any]: ...
+
+    def camera_names(self) -> tuple[str, ...]: ...
+
+    def back_project(
+        self,
+        *,
+        camera: str,
+        pixel_x: int,
+        pixel_y: int,
+    ) -> RobotGroundedPoint: ...
+
+
 __all__ = [
     "RobotBackend",
+    "RobotEpisode",
     "RobotEvidenceError",
     "RobotGeometryBackend",
     "RobotProtocolError",

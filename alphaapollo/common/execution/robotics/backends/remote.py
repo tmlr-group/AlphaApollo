@@ -19,6 +19,7 @@ from typing import Any, Protocol, runtime_checkable
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
+    RobotEpisodeStatus,
     RobotObservation,
     RobotResetResult,
     RobotTask,
@@ -351,6 +352,25 @@ class RemoteBackend:
     @property
     def steps_used(self) -> int:
         return self._steps_used
+
+    def status(self) -> RobotEpisodeStatus:
+        """Return the last synchronized atomic snapshot of the remote episode.
+
+        Refuses while the episode is unknown after a lost response, so a
+        stale local count can never be published as authoritative. The
+        worker protocol does not yet carry a settle audit, so
+        ``reset_settle_steps`` reports zero.
+        """
+
+        self._require_active("read status")
+        self._require_synchronized()
+        return RobotEpisodeStatus(
+            terminated=self._terminated,
+            truncated=self._truncated,
+            success=self._success,
+            termination_reason=self._termination_reason,
+            episode_steps_used=self._steps_used,
+        )
 
     def reset(
         self,
