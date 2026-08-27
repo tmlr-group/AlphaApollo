@@ -335,3 +335,52 @@ def test_bound_episode_is_poisoned_after_an_unvalidated_dispatched_action() -> N
         episode.status()
 
     episode.close()
+
+
+def test_camera_metadata_projects_only_public_calibration_fields() -> None:
+    # A backend camera record may carry private fields (its raw camera name,
+    # provenance, oracle data); the exported capability must project only the
+    # explicit calibration allowlist, and back-projection errors must speak
+    # the public alias, never the Backend key.
+    digest = "f" * 64
+    observation = RobotObservation(
+        state={"proprio": {"robot0_eef_pos": [0.1, 0.2, 0.3]}},
+        artifact_refs=({"id": digest, "type": "image/png", "created_by": "test"},),
+        backend_metadata={
+            "artifact_roles": {"robot0_agentview_image": digest},
+            "cameras": {
+                "robot0_agentview_image": {
+                    "name": "robot0_agentview",
+                    "private_scene_id": "PRIVATE-CANARY",
+                    "width": 4,
+                    "height": 4,
+                    "intrinsics": [[1, 0, 2], [0, 1, 2], [0, 0, 1]],
+                    "extrinsics": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+                }
+            },
+        },
+    )
+    backend = FakeBackend(initial_observation=observation)
+    episode = BackendRobotEpisode(
+        backend=backend,
+        task=RobotTask(
+            task_id="task-1",
+            benchmark="fake",
+            instruction="pick the cup",
+            environment_version="test-v1",
+        ),
+        reset_context=EpisodeResetContext(
+            episode_id="episode-1",
+            initial_state_index=0,
+            simulator_seed=7,
+        ),
+    )
+    episode.reset()
+
+    cameras = episode.camera_metadata()
+    assert set(cameras) == {"fixed_camera"}
+    record = dict(cameras["fixed_camera"])
+    assert set(record) == {"width", "height", "intrinsics", "extrinsics"}
+    assert "PRIVATE-CANARY" not in repr(cameras)
+    assert "robot0_agentview" not in repr(cameras)
+    episode.close()

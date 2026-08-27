@@ -1088,7 +1088,9 @@ def test_view_camera_meta_selects_and_rejects_cameras() -> None:
         ExecutionContext(session_id="episode-1", timeout_s=5),
     )
     payload = json.loads(ok.stdout)
-    assert payload["cameras"]["fixed_camera"]["name"] == "agentview"
+    # Backend camera names are private; only calibration fields cross.
+    assert "name" not in payload["cameras"]["fixed_camera"]
+    assert payload["cameras"]["fixed_camera"]["width"] == 4
 
     unknown = _invoke(
         handlers,
@@ -1460,8 +1462,9 @@ def test_robocasa_camera_aliases_round_trip_from_observation_to_back_project() -
     )
     cameras = json.loads(meta.stdout)["cameras"]
     assert sorted(cameras) == ["camera_view_1", "fixed_camera", "wrist_camera"]
-    assert cameras["fixed_camera"]["name"] == "agentview_left"
-    assert cameras["wrist_camera"]["name"] == "eye_in_hand"
+    assert "name" not in cameras["fixed_camera"]
+    assert "name" not in cameras["wrist_camera"]
+    assert cameras["fixed_camera"]["width"] == 4
 
     # Every name the observation advertised must be a valid back_project input.
     for public_name in ("fixed_camera", "wrist_camera", "camera_view_1"):

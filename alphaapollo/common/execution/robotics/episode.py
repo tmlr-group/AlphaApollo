@@ -41,6 +41,11 @@ _BACKEND_MEMBERS = (
 )
 _MISSING = object()
 
+# The only calibration fields a camera record may carry across the public
+# boundary; anything else (backend camera names, provenance, oracle data)
+# stays private.
+_PUBLIC_CALIBRATION_FIELDS = ("width", "height", "intrinsics", "extrinsics")
+
 
 def _implements_robot_backend(value: object) -> bool:
     """Check backend structure without evaluating live-state properties."""
@@ -259,9 +264,16 @@ class BackendRobotEpisode:
         if not cameras:
             return cameras
         registry = self._camera_registry(observation)
+        # Project each record through the explicit calibration allowlist so
+        # Backend-private fields (raw camera names, provenance, oracle data)
+        # never cross the exported capability, not merely the Agent layer.
         return _freeze_public_json(
             {
-                public_name: _thaw_json(cameras[backend_key])
+                public_name: {
+                    field: _thaw_json(cameras[backend_key][field])
+                    for field in _PUBLIC_CALIBRATION_FIELDS
+                    if isinstance(cameras[backend_key], Mapping) and field in cameras[backend_key]
+                }
                 for public_name, backend_key in registry.items()
                 if backend_key in cameras
             }
@@ -287,11 +299,17 @@ class BackendRobotEpisode:
         backend_camera = registry.get(camera)
         if backend_camera is None:
             raise ValueError(f"unknown camera {camera!r}; available: {sorted(registry)}")
-        point = self._backend.back_project(
-            camera=backend_camera,
-            pixel_x=pixel_x,
-            pixel_y=pixel_y,
-        )
+        try:
+            point = self._backend.back_project(
+                camera=backend_camera,
+                pixel_x=pixel_x,
+                pixel_y=pixel_y,
+            )
+        except Exception as exc:
+            # Backend errors may quote the private camera key; rewrite them in
+            # terms of the public alias before they cross the boundary.
+            message = str(exc).replace(backend_camera, camera)
+            raise RuntimeError(f"back_project failed: {message}") from None
         # Re-label with the public alias so the Backend camera key never
         # leaves the adapter.
         return RobotGroundedPoint(
