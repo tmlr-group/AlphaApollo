@@ -22,7 +22,7 @@ from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows import scoring as scoring_module
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.main import main as run_cli
-from alphaapollo.workflows.records import RunRecord, ScoredTask
+from alphaapollo.workflows.records import EvaluationEvidence, RunRecord, ScoredTask
 from alphaapollo.workflows.report import (
     build_report,
     every_run_failed,
@@ -599,3 +599,367 @@ def test_cache_over_reported_event_gap_is_rerun(
     result_path.write_text(json.dumps(result))
 
     assert run_batch(config, workdir=tmp_path, problems=_problems()[:1])[0].resumed is False
+
+
+def _robot_record(
+    *,
+    suite: str,
+    task_index: int,
+    rollout_index: int,
+    correct: bool | None,
+    validity: str = "VALID",
+    driver_identity: str = "method-v1",
+    formal_scope: bool = True,
+    suite_task_count: int = 1,
+    rollouts_per_task: int = 2,
+    formal_suites: tuple[str, ...] = ("suite_a", "suite_b"),
+) -> RunRecord:
+    return replace(
+        _rec(f"{suite}:{task_index}:{rollout_index}", "robotics_evaluation", 7, correct),
+        evaluation=EvaluationEvidence(
+            profile_id="profile-v1",
+            profile_digest="d" * 64,
+            suite=suite,
+            task_uid=f"{suite}:{task_index}:task",
+            task_index=task_index,
+            rollout_index=rollout_index,
+            initial_state_index=rollout_index,
+            driver_identity=driver_identity,
+            validity=validity,
+            invalid_reason=None if validity == "VALID" else "protocol",
+            formal_scope=formal_scope,
+            suite_task_count=suite_task_count,
+            rollouts_per_task=rollouts_per_task,
+            formal_suites=formal_suites,
+            evidence_digest="e" * 64,
+        ),
+    )
+
+
+def _robot_schedule(
+    records: list[RunRecord],
+) -> tuple[tuple[str, str, str, int, int, int], ...]:
+    schedule = []
+    for record in records:
+        evidence = record.evaluation
+        assert evidence is not None
+        schedule.append(
+            (
+                record.problem_id,
+                evidence.suite,
+                evidence.task_uid,
+                evidence.task_index,
+                evidence.rollout_index,
+                evidence.initial_state_index,
+            )
+        )
+    return tuple(schedule)
+
+
+def test_robotics_report_publishes_suite_then_overall_only_when_complete() -> None:
+    suite_a = [
+        _robot_record(suite="suite_a", task_index=0, rollout_index=0, correct=True),
+        _robot_record(suite="suite_a", task_index=0, rollout_index=1, correct=False),
+    ]
+    partial = build_report(suite_a, model="m", config_digest="c", seed_base=0, k=2)
+
+    assert partial["suites"]["suite_a"]["status"] == "COMPLETE"
+    assert partial["suites"]["suite_a"]["success_rate"] == 0.5
+    assert partial["tasks"]["suite_a:0:task"]["score_scope"] == "FORMAL"
+    assert partial["overall"]["status"] == "INCOMPLETE_NOT_SCORED"
+    assert "success_rate" not in partial["overall"]
+
+    complete = build_report(
+        suite_a
+        + [
+            _robot_record(suite="suite_b", task_index=0, rollout_index=0, correct=True),
+            _robot_record(suite="suite_b", task_index=0, rollout_index=1, correct=True),
+        ],
+        model="m",
+        config_digest="c",
+        seed_base=0,
+        k=2,
+    )
+    assert complete["status"] == "COMPLETE"
+    assert complete["overall"]["success_rate"] == 0.75
+    assert complete["overall"]["aggregation"] == "unweighted_suite_macro_average"
+
+
+def test_robotics_overall_rate_is_an_unweighted_suite_macro_average() -> None:
+    records = [
+        _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=0,
+            correct=True,
+            rollouts_per_task=1,
+        ),
+        *[
+            _robot_record(
+                suite="suite_b",
+                task_index=0,
+                rollout_index=rollout,
+                correct=False,
+                rollouts_per_task=3,
+            )
+            for rollout in range(3)
+        ],
+    ]
+
+    report = build_report(records, model="m", config_digest="c", seed_base=0, k=3)
+
+    assert report["suites"]["suite_a"]["success_rate"] == 1.0
+    assert report["suites"]["suite_b"]["success_rate"] == 0.0
+    assert report["overall"]["success_rate"] == 0.5
+
+
+def test_robotics_report_scores_complete_tasks_inside_an_incomplete_suite() -> None:
+    records = [
+        _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=0,
+            correct=True,
+            suite_task_count=2,
+        ),
+        _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=1,
+            correct=False,
+            suite_task_count=2,
+        ),
+        _robot_record(
+            suite="suite_a",
+            task_index=1,
+            rollout_index=0,
+            correct=None,
+            validity="PROTOCOL_INVALID",
+            suite_task_count=2,
+        ),
+    ]
+
+    report = build_report(records, model="m", config_digest="c", seed_base=0, k=2)
+
+    assert report["suites"]["suite_a"]["status"] == "INCOMPLETE_NOT_SCORED"
+    task = report["tasks"]["suite_a:0:task"]
+    assert task["status"] == "COMPLETE"
+    assert task["formal_scope"] is False
+    assert task["score_scope"] == "DIAGNOSTIC"
+    assert task["success_rate"] == 0.5
+
+
+def test_invalid_robotics_episode_blocks_formal_rate() -> None:
+    records = [
+        _robot_record(suite="suite_a", task_index=0, rollout_index=0, correct=True),
+        _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=1,
+            correct=None,
+            validity="PROTOCOL_INVALID",
+        ),
+    ]
+    report = build_report(records, model="m", config_digest="c", seed_base=0, k=2)
+
+    assert report["suites"]["suite_a"]["status"] == "INCOMPLETE_NOT_SCORED"
+    assert "success_rate" not in report["suites"]["suite_a"]
+    assert report["invalid_episodes"] == [
+        {
+            "episode_id": "suite_a:0:1",
+            "suite": "suite_a",
+            "task_uid": "suite_a:0:task",
+            "task_index": 0,
+            "rollout_index": 1,
+            "initial_state_index": 1,
+            "validity": "PROTOCOL_INVALID",
+            "reason": "protocol",
+            "evidence_location": records[1].trajectory_location,
+            "evidence_digest": "e" * 64,
+        }
+    ]
+
+
+def test_diagnostic_robotics_report_never_claims_a_formal_score() -> None:
+    records = [
+        _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=rollout,
+            correct=rollout == 0,
+            formal_scope=False,
+            formal_suites=(),
+        )
+        for rollout in range(2)
+    ]
+
+    report = build_report(
+        records,
+        model="fake",
+        config_digest="c",
+        seed_base=0,
+        k=2,
+        robotics_schedule=_robot_schedule(records),
+    )
+
+    assert report["status"] == "DIAGNOSTIC_COMPLETE"
+    assert report["overall"]["status"] == "NOT_APPLICABLE"
+    assert "success_rate" not in report["overall"]
+    assert report["suites"]["suite_a"]["success_rate"] == 0.5
+
+
+def test_diagnostic_report_without_a_declared_schedule_fails_closed() -> None:
+    records = [
+        _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=rollout,
+            correct=True,
+            formal_scope=False,
+            formal_suites=(),
+        )
+        for rollout in range(2)
+    ]
+
+    report = build_report(records, model="fake", config_digest="c", seed_base=0, k=2)
+
+    assert report["status"] == "DIAGNOSTIC_INCOMPLETE"
+    assert "robotics_schedule" not in report["provenance"]
+
+
+def test_complete_diagnostic_task_subset_is_complete_without_scoring_the_suite() -> None:
+    records = [
+        _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=rollout,
+            correct=rollout == 0,
+            formal_scope=False,
+            suite_task_count=2,
+            formal_suites=(),
+        )
+        for rollout in range(2)
+    ]
+
+    report = build_report(
+        records,
+        model="fake",
+        config_digest="c",
+        seed_base=0,
+        k=2,
+        robotics_schedule=_robot_schedule(records),
+    )
+
+    assert report["status"] == "DIAGNOSTIC_COMPLETE"
+    assert report["suites"]["suite_a"]["status"] == "INCOMPLETE_NOT_SCORED"
+    assert report["tasks"]["suite_a:0:task"]["status"] == "COMPLETE"
+    assert report["provenance"]["robotics_schedule"]["matches"] is True
+
+
+def test_missing_scheduled_diagnostic_episode_is_incomplete() -> None:
+    scheduled_records = [
+        _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=rollout,
+            correct=True,
+            formal_scope=False,
+            suite_task_count=2,
+            formal_suites=(),
+        )
+        for rollout in range(2)
+    ]
+
+    report = build_report(
+        scheduled_records[:1],
+        model="fake",
+        config_digest="c",
+        seed_base=0,
+        k=2,
+        robotics_schedule=_robot_schedule(scheduled_records),
+    )
+
+    assert report["status"] == "DIAGNOSTIC_INCOMPLETE"
+    assert report["provenance"]["robotics_schedule"]["matches"] is False
+    assert report["provenance"]["robotics_schedule"]["expected_episodes"] == 2
+    assert report["provenance"]["robotics_schedule"]["observed_episodes"] == 1
+
+
+def test_invalid_scheduled_diagnostic_episode_is_incomplete() -> None:
+    records = [
+        _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=0,
+            correct=True,
+            formal_scope=False,
+            formal_suites=(),
+        ),
+        _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=1,
+            correct=None,
+            validity="PROTOCOL_INVALID",
+            formal_scope=False,
+            formal_suites=(),
+        ),
+    ]
+
+    report = build_report(
+        records,
+        model="fake",
+        config_digest="c",
+        seed_base=0,
+        k=2,
+        robotics_schedule=_robot_schedule(records),
+    )
+
+    assert report["status"] == "DIAGNOSTIC_INCOMPLETE"
+    assert report["provenance"]["robotics_schedule"]["matches"] is True
+    assert len(report["invalid_episodes"]) == 1
+
+
+def test_all_invalid_robotics_episodes_are_a_failed_run() -> None:
+    invalid = [
+        _robot_record(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=rollout,
+            correct=None,
+            validity="SYSTEM_INVALID",
+        )
+        for rollout in range(2)
+    ]
+    report = build_report(invalid, model="m", config_digest="c", seed_base=0, k=2)
+
+    assert every_run_failed(report) is True
+
+
+def test_robotics_report_rejects_mixed_record_and_method_identity() -> None:
+    robot = _robot_record(suite="suite_a", task_index=0, rollout_index=0, correct=True)
+    with pytest.raises(ValueError, match="mix Workflow"):
+        build_report(
+            [robot, _rec("plain", "no_tool", 0, True)],
+            model="m",
+            config_digest="c",
+            seed_base=0,
+            k=1,
+        )
+    with pytest.raises(ValueError, match="method identities"):
+        build_report(
+            [
+                robot,
+                _robot_record(
+                    suite="suite_a",
+                    task_index=0,
+                    rollout_index=1,
+                    correct=True,
+                    driver_identity="other",
+                ),
+            ],
+            model="m",
+            config_digest="c",
+            seed_base=0,
+            k=2,
+        )

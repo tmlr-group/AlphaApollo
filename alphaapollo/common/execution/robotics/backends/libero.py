@@ -46,6 +46,10 @@ from alphaapollo.common.execution.robotics.backends.recording import (
     open_mp4_sink,
 )
 from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
+from alphaapollo.common.execution.robotics.protocol import (
+    RobotEvidenceError,
+    RobotProtocolError,
+)
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
@@ -193,6 +197,18 @@ class LiberoConformanceError(RuntimeError):
         self.info = dict(info)
 
 
+class _LiberoProtocolValueError(RobotProtocolError, ValueError):
+    """Protocol error that preserves legacy direct-backend ``ValueError`` catches."""
+
+
+class _LiberoEvidenceValueError(RobotEvidenceError, ValueError):
+    """Evidence error that preserves legacy direct-backend ``ValueError`` catches."""
+
+
+class _LiberoProtocolTypeError(RobotProtocolError, TypeError):
+    """Protocol error that preserves legacy direct-backend ``TypeError`` catches."""
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -276,12 +292,12 @@ def _git_output(checkout: Path, *args: str) -> str:
 def _module_source(module: Any, *, name: str, root: Path) -> Path:
     source = getattr(module, "__file__", None)
     if not isinstance(source, str) or not source:
-        raise RuntimeError(
+        raise RobotEvidenceError(
             f"imported {name} exposes no source file; refusing foreign LIBERO runtime"
         )
     resolved = Path(source).resolve()
     if not _path_inside(resolved, root):
-        raise RuntimeError(
+        raise RobotProtocolError(
             f"imported {name} from {resolved}, outside pinned official LIBERO source {root}"
         )
     return resolved
@@ -298,13 +314,15 @@ def _preflight_official_libero_runtime() -> dict[str, Any]:
         )
     revision = _git_output(checkout, "rev-parse", "HEAD")
     if revision != _OFFICIAL_LIBERO_REVISION:
-        raise RuntimeError(
+        raise RobotProtocolError(
             "official LIBERO checkout revision mismatch: expected "
             f"{_OFFICIAL_LIBERO_REVISION}, got {revision}"
         )
     dirty = _git_output(checkout, "status", "--porcelain", "--untracked-files=normal")
     if dirty:
-        raise RuntimeError("official LIBERO checkout is dirty; refusing non-reproducible runtime")
+        raise RobotProtocolError(
+            "official LIBERO checkout is dirty; refusing non-reproducible runtime"
+        )
 
     config_dir = Path(os.environ.get("LIBERO_CONFIG_PATH", "~/.libero")).expanduser().resolve()
     config_file = config_dir / "config.yaml"
@@ -328,7 +346,7 @@ def _preflight_official_libero_runtime() -> dict[str, Any]:
     }
     imported_config = Path(getattr(package, "config_file", "")).expanduser().resolve()
     if imported_config != config_file:
-        raise RuntimeError(
+        raise RobotProtocolError(
             f"libero.libero uses config {imported_config}, expected {config_file}; "
             "the module was imported under a different LIBERO_CONFIG_PATH"
         )
@@ -344,7 +362,7 @@ def _preflight_official_libero_runtime() -> dict[str, Any]:
     for key, expected in expected_resources.items():
         actual = Path(get_libero_path(key)).expanduser().resolve()
         if actual != expected.resolve() or not actual.is_dir():
-            raise RuntimeError(
+            raise RobotProtocolError(
                 f"LIBERO {key} root {actual} does not match pinned checkout resource "
                 f"{expected.resolve()}"
             )
@@ -451,7 +469,7 @@ def _resolve_success_oracle(env: Any) -> Callable[[], Any]:
         check = getattr(candidate, "check_success", None)
         if callable(check):
             return check
-    raise RuntimeError(
+    raise RobotEvidenceError(
         "LIBERO env exposes no check_success oracle (checked env and env.env); "
         "refusing to run with a fail-open success signal"
     )
@@ -555,6 +573,22 @@ def _nonempty_str(value: Any, *, name: str) -> str:
     return value.strip()
 
 
+def _required_identity_str(value: Any, *, name: str) -> str:
+    try:
+        return _nonempty_str(value, name=name)
+    except ValueError as exc:
+        raise _LiberoEvidenceValueError(str(exc)) from exc
+
+
+def _required_identity_index(value: Any, *, name: str) -> int:
+    try:
+        return _nonnegative_int(value, name=name)
+    except TypeError as exc:
+        raise _LiberoProtocolTypeError(str(exc)) from exc
+    except ValueError as exc:
+        raise _LiberoProtocolValueError(str(exc)) from exc
+
+
 def _package_identity(
     task: RobotTask,
     metadata: Mapping[str, Any],
@@ -572,28 +606,32 @@ def _package_identity(
 
     declared_distribution = metadata.get("package_distribution")
     if declared_distribution is not None:
-        declared_distribution = _nonempty_str(declared_distribution, name="package_distribution")
+        declared_distribution = _required_identity_str(
+            declared_distribution, name="package_distribution"
+        )
     if declared_distribution != distribution.distribution:
-        raise ValueError(
+        raise _LiberoProtocolValueError(
             f"benchmark {task.benchmark!r} executes "
             f"{distribution.distribution or 'an official checkout'}, but the prepared task "
             f"declares package_distribution={declared_distribution!r}"
         )
     declared_version = metadata.get("package_version")
     if declared_version is not None:
-        declared_version = _nonempty_str(declared_version, name="package_version")
+        declared_version = _required_identity_str(declared_version, name="package_version")
     if distribution.distribution is None:
         if declared_version is not None:
-            raise ValueError(
+            raise _LiberoProtocolValueError(
                 f"benchmark {task.benchmark!r} executes an official checkout and cannot accept "
                 f"package_version={declared_version!r}"
             )
         return {}
     if declared_version is None:
-        raise ValueError(f"benchmark {task.benchmark!r} tasks require package_version")
+        raise _LiberoEvidenceValueError(
+            f"benchmark {task.benchmark!r} tasks require package_version"
+        )
     expected = f"{distribution.distribution}=={declared_version}"
     if task.environment_version.strip() != expected:
-        raise ValueError(
+        raise _LiberoProtocolValueError(
             f"LIBERO environment_version {task.environment_version.strip()!r} does not state the "
             f"prepared package identity {expected!r}"
         )
@@ -613,57 +651,68 @@ def _task_spec(task: RobotTask) -> tuple[LiberoDistribution, dict[str, Any]]:
 
     distribution = _DISTRIBUTION_BY_BENCHMARK.get(task.benchmark.lower())
     if distribution is None:
-        raise ValueError(
+        raise _LiberoProtocolValueError(
             f"LiberoBackend cannot reset benchmark {task.benchmark!r}; expected one of "
             f"{sorted(_DISTRIBUTION_BY_BENCHMARK)}"
         )
     if not task.environment_version.strip():
-        raise ValueError("LIBERO tasks require a non-empty environment_version")
+        raise _LiberoEvidenceValueError("LIBERO tasks require a non-empty environment_version")
     metadata = dict(task.backend_metadata)
     misplaced = sorted({"initial_state_index", "max_episode_steps"}.intersection(metadata))
     if misplaced:
-        raise ValueError(
+        raise _LiberoProtocolValueError(
             "LIBERO RobotTask metadata contains evaluator-owned field(s) "
             f"{misplaced}; pass initial_state_index through EpisodeResetContext and "
             "configure the evaluator horizon outside the Backend"
         )
     missing = [field for field in _REQUIRED_SPEC_FIELDS if field not in metadata]
     if missing:
-        raise ValueError(f"LIBERO task metadata is missing {missing}")
-    suite = _nonempty_str(metadata["suite"], name="suite")
+        raise _LiberoEvidenceValueError(f"LIBERO task metadata is missing {missing}")
+    suite = _required_identity_str(metadata["suite"], name="suite")
     if suite not in distribution.suites:
-        raise ValueError(
+        raise _LiberoProtocolValueError(
             f"benchmark {task.benchmark!r} does not include LIBERO suite {suite!r}; expected one "
             f"of {list(distribution.suites)}"
         )
-    problem_folder = _nonempty_str(metadata["problem_folder"], name="problem_folder")
+    problem_folder = _required_identity_str(metadata["problem_folder"], name="problem_folder")
     if problem_folder not in distribution.suites:
-        raise ValueError(
+        raise _LiberoProtocolValueError(
             f"benchmark {task.benchmark!r} suite {suite!r} declares problem_folder "
             f"{problem_folder!r}, which is not one of its suites; refusing to read task assets "
             "from another package"
         )
     spec: dict[str, Any] = {
         "suite": suite,
-        "task_order_index": _nonnegative_int(metadata["task_order_index"], name="task_order_index"),
-        "task_index": _nonnegative_int(metadata["task_index"], name="task_index"),
-        "task_name": _nonempty_str(metadata["task_name"], name="task_name"),
+        "task_order_index": _required_identity_index(
+            metadata["task_order_index"], name="task_order_index"
+        ),
+        "task_index": _required_identity_index(metadata["task_index"], name="task_index"),
+        "task_name": _required_identity_str(metadata["task_name"], name="task_name"),
         "problem_folder": problem_folder,
-        "bddl_file": _nonempty_str(metadata["bddl_file"], name="bddl_file"),
-        "init_states_file": _nonempty_str(metadata["init_states_file"], name="init_states_file"),
+        "bddl_file": _required_identity_str(metadata["bddl_file"], name="bddl_file"),
+        "init_states_file": _required_identity_str(
+            metadata["init_states_file"], name="init_states_file"
+        ),
         **_package_identity(task, metadata, distribution),
     }
     if distribution.benchmark == "libero":
         source_revision = metadata.get("source_revision")
         if source_revision is None:
-            raise ValueError(
+            raise _LiberoEvidenceValueError(
                 "official LIBERO task metadata is missing source_revision; rebuild the "
                 "prepared dataset from the pinned official checkout"
             )
-        spec["source_revision"] = _nonempty_str(source_revision, name="source_revision")
+        source_revision = _required_identity_str(source_revision, name="source_revision")
+        if source_revision != _OFFICIAL_LIBERO_REVISION:
+            raise _LiberoProtocolValueError(
+                "official LIBERO tasks require source_revision "
+                f"{_OFFICIAL_LIBERO_REVISION!r}, got {source_revision!r}; "
+                "rebuild the prepared dataset from the pinned official checkout"
+            )
+        spec["source_revision"] = source_revision
     for field in _OPTIONAL_SPEC_STRINGS:
         if field in metadata and metadata[field] is not None:
-            spec[field] = _nonempty_str(metadata[field], name=field)
+            spec[field] = _required_identity_str(metadata[field], name=field)
     return distribution, spec
 
 
@@ -809,16 +858,23 @@ class LiberoBackend:
             runtime_provenance: dict[str, Any] | None = None
             if distribution.benchmark == "libero" and self._uses_default_runtime:
                 prepared_revision = spec["source_revision"]
-                if prepared_revision != _OFFICIAL_LIBERO_REVISION:
-                    raise ValueError(
-                        "official LIBERO tasks require source_revision "
-                        f"{_OFFICIAL_LIBERO_REVISION!r}, got {prepared_revision!r}; "
-                        "rebuild the prepared dataset from the pinned official checkout"
-                    )
                 runtime_provenance = _preflight_official_libero_runtime()
+                if not isinstance(runtime_provenance, Mapping):
+                    raise RobotEvidenceError("official LIBERO runtime provenance must be a mapping")
+                for field in ("benchmark", "revision"):
+                    if field not in runtime_provenance:
+                        raise RobotEvidenceError(
+                            f"official LIBERO runtime provenance is missing {field!r}"
+                        )
+                if runtime_provenance["benchmark"] != task.benchmark:
+                    raise RobotProtocolError(
+                        "prepared LIBERO benchmark does not match the runtime provenance: "
+                        f"prepared {task.benchmark!r}, runtime "
+                        f"{runtime_provenance['benchmark']!r}"
+                    )
                 runtime_revision = runtime_provenance.get("revision")
                 if runtime_revision != prepared_revision:
-                    raise RuntimeError(
+                    raise RobotProtocolError(
                         "prepared LIBERO source_revision does not match the runtime checkout: "
                         f"prepared {prepared_revision!r}, runtime {runtime_revision!r}"
                     )
@@ -828,7 +884,7 @@ class LiberoBackend:
             self._validate_suite_task(spec, suite_task, instruction=task.instruction)
             init_states = suite.get_task_init_states(spec["task_index"])
             if context.initial_state_index >= len(init_states):
-                raise ValueError(
+                raise _LiberoProtocolValueError(
                     f"LIBERO initial_state_index {context.initial_state_index} is out of "
                     f"range for {len(init_states)} prepared initial states"
                 )
@@ -844,7 +900,7 @@ class LiberoBackend:
                 env = self._env
                 success_oracle = self._success_oracle
                 if success_oracle is None:
-                    raise RuntimeError("cached LIBERO environment has no success oracle")
+                    raise RobotEvidenceError("cached LIBERO environment has no success oracle")
             else:
                 self._close_env()
                 env_options = {
@@ -863,7 +919,7 @@ class LiberoBackend:
                 self._simulator_seed = context.simulator_seed
                 seed = getattr(env, "seed", None)
                 if not callable(seed):
-                    raise RuntimeError(
+                    raise RobotProtocolError(
                         "LIBERO env exposes no seed(seed) API; refusing an unseeded Episode"
                     )
                 seed(context.simulator_seed)
@@ -874,7 +930,7 @@ class LiberoBackend:
             env.reset()
             raw = env.set_init_state(init_states[context.initial_state_index])
             if bool(success_oracle()):
-                raise RuntimeError(
+                raise RobotProtocolError(
                     "LIBERO initial state is already successful; refusing to score a task "
                     "the policy did not solve"
                 )
@@ -1187,7 +1243,7 @@ class LiberoBackend:
             self._environment_version is not None
             and task.environment_version.strip() != self._environment_version
         ):
-            raise ValueError(
+            raise _LiberoProtocolValueError(
                 "LIBERO environment_version mismatch: the prepared task requires "
                 f"{task.environment_version!r}, this backend serves "
                 f"{self._environment_version!r}"
@@ -1205,24 +1261,24 @@ class LiberoBackend:
         ):
             actual = getattr(suite_task, attribute, None)
             if actual is None:
-                raise ValueError(
+                raise _LiberoEvidenceValueError(
                     f"LIBERO suite task does not expose {attribute!r}; "
                     f"cannot verify the prepared {field} — refusing to run"
                 )
             if actual != spec[field]:
-                raise ValueError(
+                raise _LiberoProtocolValueError(
                     "LIBERO task spec mismatch: prepared "
                     f"{field}={spec[field]!r}, suite has {actual!r}; "
                     "refusing to run a different task"
                 )
         language = getattr(suite_task, "language", None)
         if not isinstance(language, str) or not language.strip():
-            raise ValueError(
+            raise _LiberoEvidenceValueError(
                 "LIBERO suite task does not expose its language; "
                 "cannot verify the prepared instruction — refusing to run"
             )
         if language.strip() != instruction.strip():
-            raise ValueError(
+            raise _LiberoProtocolValueError(
                 "LIBERO task language does not match the prepared instruction; "
                 "refusing to run a different task"
             )
@@ -1413,28 +1469,34 @@ class LiberoBackend:
 
     @staticmethod
     def _action_values(action: RobotAction) -> tuple[float, ...]:
+        if action.kind != "continuous":
+            raise _LiberoProtocolValueError(
+                f"LIBERO actions require kind='continuous', got {action.kind!r}"
+            )
         raw = action.arguments.get("values")
         if isinstance(raw, (str, bytes, bytearray)) or not isinstance(raw, Sequence):
-            raise ValueError("LIBERO actions require a numeric arguments.values array")
+            raise _LiberoProtocolValueError(
+                "LIBERO actions require a numeric arguments.values array"
+            )
         if not raw:
-            raise ValueError("LIBERO action values must not be empty")
+            raise _LiberoProtocolValueError("LIBERO action values must not be empty")
         if any(
             isinstance(item, Sequence) and not isinstance(item, (str, bytes, bytearray))
             for item in raw
         ):
-            raise ValueError(
+            raise _LiberoProtocolValueError(
                 "LIBERO execute() accepts exactly one flat 7-D native Action, not an Action chunk"
             )
         values: list[float] = []
         for index, value in enumerate(raw):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise TypeError(f"LIBERO action value [{index}] must be numeric")
+                raise _LiberoProtocolTypeError(f"LIBERO action value [{index}] must be numeric")
             number = float(value)
             if not math.isfinite(number):
-                raise ValueError(f"LIBERO action value [{index}] must be finite")
+                raise _LiberoProtocolValueError(f"LIBERO action value [{index}] must be finite")
             values.append(number)
         if len(values) != ACTION_DIM:
-            raise ValueError(
+            raise _LiberoProtocolValueError(
                 f"LIBERO actions require {ACTION_DIM} values per step, got {len(values)}"
             )
         return tuple(values)
