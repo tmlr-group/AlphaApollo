@@ -31,6 +31,9 @@ from alphaapollo.common.generation.vla import (
     LiberoOpenPIEvidenceError,
     LiberoOpenPIProtocolError,
 )
+from alphaapollo.common.generation.vla.adapters.libero_openpi import (
+    QUATERNION_NORM_TOLERANCE,
+)
 
 _OPENPI_REVISION = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
 
@@ -274,6 +277,123 @@ def test_adapter_projects_xyzw_quaternion_with_the_pinned_axis_angle_formula(
     np.testing.assert_allclose(
         policy.inputs[0]["observation/state"],
         [0.1, 0.2, 0.3, 0.0, 0.0, np.pi / 2, 0.04, 0.05],
+    )
+
+
+@pytest.mark.parametrize(
+    ("quaternion", "old_projection"),
+    [
+        ((0.0, 0.0, 0.7653669, 1.8477590), "collapsed to exactly zero"),
+        ((0.0, 0.0, 0.1913417, 0.4619398), "reported 27 degrees instead of 45"),
+        ((0.0, 0.0, 0.0003827, 0.0009239), "reported 0.07 degrees instead of 45"),
+        ((0.0, 0.0, 0.0, 0.0), "collapsed to exactly zero"),
+    ],
+    ids=["norm-2", "norm-half", "norm-tiny", "all-zero"],
+)
+def test_adapter_rejects_a_non_unit_quaternion_before_loading_artifacts(
+    tmp_path: Path,
+    image_tools_stub: list[np.ndarray],
+    quaternion: tuple[float, float, float, float],
+    old_projection: str,
+) -> None:
+    """Every one of these silently produced a wrong orientation before the norm check.
+
+    The pinned conversion divides by ``sqrt(1 - w*w)``, which is the rotation
+    angle only on the unit sphere. Off it the result is wrong but still finite
+    and still eight values, so the shape and finiteness checks passed it
+    through to the policy. The first three are one 45-degree rotation about z
+    at norm 2, 0.5 and 0.001; the fourth is the all-zero vector.
+    """
+
+    del old_projection
+    store = ArtifactStore(tmp_path / "artifacts")
+    observation = _observation(
+        store,
+        proprioception=_proprioception(end_effector_quaternion_xyzw=quaternion),
+    )
+    loaded: list[ArtifactRef] = []
+
+    with pytest.raises(LiberoOpenPIProtocolError, match="must be a unit quaternion"):
+        _infer(
+            LiberoOpenPIAdapter(
+                policy=_FakePolicy(),
+                load_artifact=lambda ref: loaded.append(ref) or store.get(ref),
+            ),
+            observation,
+        )
+
+    assert loaded == []
+
+
+@pytest.mark.parametrize(
+    ("offset", "accepted"),
+    [(0.0, True), (QUATERNION_NORM_TOLERANCE, True), (QUATERNION_NORM_TOLERANCE * 10.0, False)],
+    ids=["exact", "at-tolerance", "past-tolerance"],
+)
+def test_adapter_quaternion_norm_check_holds_at_the_tolerance_boundary(
+    tmp_path: Path,
+    image_tools_stub: list[np.ndarray],
+    offset: float,
+    accepted: bool,
+) -> None:
+    """Pin both sides of the bound: float drift must pass, a real fault must not.
+
+    A bound that is too tight fails every Episode on ordinary float32 rounding;
+    one that is too loose lets a genuinely wrong orientation through.
+    """
+
+    store = ArtifactStore(tmp_path / "artifacts")
+    half_angle = np.pi / 4
+    scaled = np.array([0.0, 0.0, np.sin(half_angle), np.cos(half_angle)]) * (1.0 + offset)
+    observation = _observation(
+        store,
+        proprioception=_proprioception(end_effector_quaternion_xyzw=tuple(scaled)),
+    )
+    policy = _FakePolicy()
+    adapter = LiberoOpenPIAdapter(policy=policy, load_artifact=store.get)
+
+    if not accepted:
+        with pytest.raises(LiberoOpenPIProtocolError, match="must be a unit quaternion"):
+            _infer(adapter, observation)
+        return
+
+    _infer(adapter, observation)
+    np.testing.assert_allclose(
+        policy.inputs[0]["observation/state"],
+        [0.1, 0.2, 0.3, 0.0, 0.0, np.pi / 2, 0.04, 0.05],
+        atol=1e-5,
+    )
+
+
+@pytest.mark.parametrize(
+    "quaternion",
+    [(0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0, -1.0)],
+    ids=["identity", "negated-identity"],
+)
+def test_adapter_keeps_unit_quaternions_whose_axis_angle_is_legitimately_zero(
+    tmp_path: Path,
+    image_tools_stub: list[np.ndarray],
+    quaternion: tuple[float, float, float, float],
+) -> None:
+    """The new check must not confuse a real zero rotation with a bad quaternion.
+
+    Both of these are unit quaternions describing no rotation, and the pinned
+    conversion correctly returns a zero axis-angle for them. Rejecting them
+    would break every Episode that starts from a neutral wrist.
+    """
+
+    store = ArtifactStore(tmp_path / "artifacts")
+    observation = _observation(
+        store,
+        proprioception=_proprioception(end_effector_quaternion_xyzw=quaternion),
+    )
+    policy = _FakePolicy()
+
+    _infer(LiberoOpenPIAdapter(policy=policy, load_artifact=store.get), observation)
+
+    np.testing.assert_allclose(
+        policy.inputs[0]["observation/state"],
+        [0.1, 0.2, 0.3, 0.0, 0.0, 0.0, 0.04, 0.05],
     )
 
 
