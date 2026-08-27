@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -14,7 +16,11 @@ from alphaapollo.reasoning.verification import (
 )
 from alphaapollo.workflows.resources import validate_composition_config
 from examples.math.main import TASKS, _display_path, configured_run
-from examples.math.registry import MATH_VERIFIERS, register_math_verifiers
+from examples.math.registry import (
+    MATH_VERIFIERS,
+    discover_math_tasks,
+    register_math_verifiers,
+)
 from examples.math.verifier_support import (
     FeedbackVerifierConfig,
     candidate_process_environment,
@@ -24,7 +30,84 @@ from examples.math.verifier_support import (
 def test_every_math_verifier_is_explicitly_registered() -> None:
     register_math_verifiers()
 
+    assert set(MATH_VERIFIERS) == {task.verifier_name for task in TASKS.values()}
     assert set(MATH_VERIFIERS) <= set(available_custom_verifiers())
+
+
+def test_math_task_is_discovered_from_its_local_manifest(tmp_path: Path) -> None:
+    task_root = tmp_path / "sample_task"
+    shutil.copytree(TASKS["jobshop"].root, task_root)
+    (task_root / "task.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "name": "sample-task",
+                "replay_bundle": "sample-replay",
+            }
+        ),
+        encoding="utf-8",
+    )
+    config_path = task_root / "config.yaml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace("math.jobshop", "math.sample_task"),
+        encoding="utf-8",
+    )
+
+    discovered = discover_math_tasks(tmp_path)
+
+    assert tuple(discovered) == ("sample-task",)
+    assert discovered["sample-task"].input_id == "flexible-job-shop-scheduling"
+    assert discovered["sample-task"].verifier_name == "math.sample_task"
+
+
+def test_math_task_manifest_rejects_unknown_fields(tmp_path: Path) -> None:
+    task_root = tmp_path / "unsafe_task"
+    task_root.mkdir()
+    (task_root / "task.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "name": "unsafe-task",
+                "replay_bundle": "unsafe-task",
+                "verifier_module": "arbitrary.module",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="unknown keys.*verifier_module"):
+        discover_math_tasks(tmp_path)
+
+
+def test_math_task_manifest_rejects_an_incomplete_package(tmp_path: Path) -> None:
+    task_root = tmp_path / "incomplete_task"
+    task_root.mkdir()
+    (task_root / "task.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "name": "incomplete-task",
+                "replay_bundle": "incomplete-task",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="missing required files"):
+        discover_math_tasks(tmp_path)
+
+
+def test_math_task_rejects_a_verifier_outside_its_owned_namespace(tmp_path: Path) -> None:
+    task_root = tmp_path / "jobshop"
+    shutil.copytree(TASKS["jobshop"].root, task_root)
+    config_path = task_root / "config.yaml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace("math.jobshop", "external.provider"),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="custom Verifier name must be 'math.jobshop'"):
+        discover_math_tasks(tmp_path)
 
 
 @pytest.mark.parametrize("task_name", tuple(TASKS))
