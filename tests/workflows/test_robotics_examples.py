@@ -11,6 +11,10 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from alphaapollo.common.environment import EnvironmentContext, TextOnlyToolBridge
+from alphaapollo.common.environment.robotics import RobotEnvironment
+from alphaapollo.common.execution.robotics.backends import LiberoBackend
+from alphaapollo.common.execution.robotics.backends import libero as libero_backend
 from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows.config import parse_run_config
@@ -49,8 +53,53 @@ def test_libero_demo_example_loads_robot_task_payload() -> None:
     assert raw_config["environment"]["options"]["max_turns"] == 60
     assert inputs[0].task_payload["benchmark"] == "libero"
     assert inputs[0].task_payload["environment_version"] == "libero-v1.0.1"
+    assert (
+        inputs[0].task_payload["backend_metadata"]["source_revision"]
+        == libero_backend._OFFICIAL_LIBERO_REVISION
+    )
     assert inputs[0].task_payload["backend_metadata"]["suite"] == "libero_spatial"
     assert inputs[0].task_payload["backend_metadata"]["task_index"] == 0
+
+
+def test_libero_demo_payload_passes_real_backend_task_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_config, config = _demo_config("libero_demo")
+    prepared = workflow_data.load_prepared_inputs(config)[0]
+
+    class ReachedOfficialRuntimePreflight(RuntimeError):
+        pass
+
+    def stop_before_official_runtime() -> dict[str, object]:
+        raise ReachedOfficialRuntimePreflight("validated bundled LIBERO provenance")
+
+    monkeypatch.setattr(
+        libero_backend,
+        "_preflight_official_libero_runtime",
+        stop_before_official_runtime,
+    )
+    environment = RobotEnvironment(
+        backend=LiberoBackend(),
+        tool_bridge=TextOnlyToolBridge(),
+        simulator_seed=raw_config["environment"]["options"]["simulator_seed"],
+    )
+
+    try:
+        with pytest.raises(
+            ReachedOfficialRuntimePreflight,
+            match="validated bundled LIBERO provenance",
+        ):
+            environment.init(
+                EnvironmentContext(
+                    session_id="libero-demo-validation",
+                    actor="solver",
+                    task_id=prepared.input_id,
+                    user_prompt=prepared.problem,
+                    task_payload=dict(prepared.task_payload),
+                )
+            )
+    finally:
+        environment.close()
 
 
 def test_robocasa_demo_example_loads_robot_task_payload() -> None:
