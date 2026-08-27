@@ -11,9 +11,19 @@ from alphaloop.optimization.contracts import (
     ReasoningModuleAdapter,
     ReasoningModuleVersion,
     RolePromptTarget,
+    WorkflowCandidateProposal,
+    WorkflowOptimizationBudget,
+    WorkflowOptimizationResult,
+    WorkflowOptimizer,
+    WorkflowReasoningModuleAdapter,
+    WorkflowTrialEvaluator,
     text_digest,
 )
-from alphaloop.optimization.controller import PromptOptimizationController
+from alphaloop.optimization.controller import (
+    PromptOptimizationController,
+    WorkflowOptimizationController,
+    WorkflowTrialBudgetExceeded,
+)
 
 __all__ = [
     "CandidateProposal",
@@ -27,5 +37,13 @@ __all__ = [
     "ReasoningModuleVersion",
     "RolePromptTarget",
     "PromptOptimizationController",
+    "WorkflowCandidateProposal",
+    "WorkflowOptimizationBudget",
+    "WorkflowOptimizationController",
+    "WorkflowOptimizationResult",
+    "WorkflowOptimizer",
+    "WorkflowReasoningModuleAdapter",
+    "WorkflowTrialBudgetExceeded",
+    "WorkflowTrialEvaluator",
     "text_digest",
 ]
