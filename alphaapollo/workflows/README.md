@@ -146,7 +146,13 @@ same-input, same-branch recalls into later agent steps. `verification` is the
 default and stores normalized verifier judgments. Robotics workflows can use
 `adapter: robotics`; that adapter accepts only a terminal
 `EnvironmentTransition` with an explicit boolean `success`, while any
-model-authored summary is retained as untrusted context. Applications with a
+model-authored summary is retained as untrusted context. `adapter: unified`
+selects one class that dispatches on the output's own type and delegates to
+the single-domain projections (verifier verdicts, terminal environment
+results, and — when constructed directly with a discovery budget —
+coordinator-verified Bio evaluations); its entries live under the
+workflow-generic `workflow:<name>` namespace, and everything unrecognized
+fails closed. Applications with a
 domain-specific adapter can pass it directly to
 `run_workflow(..., memory_adapter=adapter)`, keeping memory independent from
 the verifier interface. Memory is agent-facing only: the runtime preserves the
