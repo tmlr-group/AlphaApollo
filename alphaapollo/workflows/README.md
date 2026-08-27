@@ -152,7 +152,12 @@ the single-domain projections (verifier verdicts, terminal environment
 results, and — when constructed directly with a discovery budget —
 coordinator-verified Bio evaluations); its entries live under the
 workflow-generic `workflow:<name>` namespace, and everything unrecognized
-fails closed. Applications with a
+fails closed. `cross_run: true` (valid only with `mode: persistent`) turns the
+built-in projections into explicit per-run evidence that outlives the run:
+entries become `PERSISTENT`, the task id drops its branch suffix so every run
+of the same input shares one scope, and a later run recalls earlier runs'
+outcomes through the persistent channel — each run's outcome remains a
+distinct attributed record, bounded at recall by `top_k`. Applications with a
 domain-specific adapter can pass it directly to
 `run_workflow(..., memory_adapter=adapter)`, keeping memory independent from
 the verifier interface. Memory is agent-facing only: the runtime preserves the
