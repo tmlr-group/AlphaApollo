@@ -33,9 +33,11 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from alphaapollo.common.execution.robotics import (
+    EpisodeResetContext,
     EpisodeSpec,
     EpisodeValidity,
     RobotAction,
+    RobotResetResult,
     RobotTask,
     run_robot_episode,
 )
@@ -613,7 +615,9 @@ def run_robotics_evaluation(
     except ImportError:  # pragma: no cover
         pass
 
-    def execute(indexed: tuple[int, EpisodeSpec]) -> RunRecord:
+    def _episode_cache_context(
+        indexed: tuple[int, EpisodeSpec],
+    ) -> tuple[int, EpisodeSpec, Any, str, Path, Path]:
         index, spec = indexed
         suite = profile.suite(spec.suite)
         fingerprint = _robotics_episode_fingerprint(spec)
@@ -630,6 +634,14 @@ def run_robotics_evaluation(
         episode_root = root / "episodes" / cache_key
         result_path = episode_root / "result.json"
         evidence_path = episode_root / "episode.json"
+        return index, spec, suite, fingerprint, result_path, evidence_path
+
+    def _load_cached_episode(
+        indexed: tuple[int, EpisodeSpec],
+    ) -> RunRecord | None:
+        index, spec, suite, fingerprint, result_path, _evidence_path = _episode_cache_context(
+            indexed
+        )
         if should_resume:
             cached = load_run_record(
                 result_path,
@@ -644,17 +656,40 @@ def run_robotics_evaluation(
             )
             if cached is not None:
                 return cached
+        return None
+
+    def _run_episode(
+        indexed: tuple[int, EpisodeSpec],
+        *,
+        resources: Any | None = None,
+        allow_resume: bool = True,
+    ) -> RunRecord:
+        index, spec, suite, fingerprint, result_path, evidence_path = _episode_cache_context(
+            indexed
+        )
+        if allow_resume:
+            cached = _load_cached_episode(indexed)
+            if cached is not None:
+                return cached
         started = time.monotonic()
         result = None
-        for _attempt in range(profile.invalid_episode_retries + 1):
-            with compose_robotics_evaluation_resources(normalized) as resources:
+
+        def execute_with_resources(active_resources: Any) -> None:
+            nonlocal result
+            for _attempt in range(profile.invalid_episode_retries + 1):
                 result = run_robot_episode(
                     spec,
-                    resources.driver,
-                    resources.backend,  # type: ignore[arg-type]
+                    active_resources.driver,
+                    active_resources.backend,  # type: ignore[arg-type]
                 )
-            if result.validity is EpisodeValidity.VALID:
-                break
+                if result.validity is EpisodeValidity.VALID:
+                    break
+
+        if resources is None:
+            with compose_robotics_evaluation_resources(normalized) as owned_resources:
+                execute_with_resources(owned_resources)
+        else:
+            execute_with_resources(resources)
         assert result is not None
         from alphaapollo.workflows.scoring import robotics_episode_to_run_record
 
@@ -683,13 +718,72 @@ def run_robotics_evaluation(
         )
         return record
 
+    def _prime_task_environment(resources: Any, spec: EpisodeSpec) -> None:
+        """Restore a cached rollout's environment state before the next rollout.
+
+        A cached result cannot carry a live simulator instance.  Resetting the
+        same Backend for each cached preceding rollout establishes the
+        task-environment reuse contract without re-running the Driver or policy.
+        """
+
+        reset = resources.backend.reset(
+            spec.task,
+            EpisodeResetContext(
+                episode_id=spec.episode_id,
+                initial_state_index=spec.initial_state_index,
+                simulator_seed=spec.reset_seed,
+            ),
+        )
+        if not isinstance(reset, RobotResetResult):
+            raise RuntimeError(
+                "Backend reset while priming a cached Episode returned invalid evidence"
+            )
+
+    def execute_task_group(group: Sequence[tuple[int, EpisodeSpec]]) -> list[RunRecord]:
+        cached = {index: _load_cached_episode((index, spec)) for index, spec in group}
+        if all(cached[index] is not None for index, _spec in group):
+            return [cached[index] for index, _spec in group if cached[index] is not None]
+
+        records: list[RunRecord] = []
+        with compose_robotics_evaluation_resources(normalized) as resources:
+            for indexed_episode in group:
+                index, spec = indexed_episode
+                cached_record = cached[index]
+                if cached_record is not None:
+                    _prime_task_environment(resources, spec)
+                    records.append(cached_record)
+                else:
+                    records.append(
+                        _run_episode(
+                            indexed_episode,
+                            resources=resources,
+                            allow_resume=False,
+                        )
+                    )
+        return records
+
     indexed = list(enumerate(episodes))
-    workers = min(normalized.execution.concurrency, len(indexed)) or 1
-    if workers == 1:
-        records = [execute(item) for item in indexed]
+    if all(spec.simulator_seed_scope == "task_environment" for spec in episodes):
+        grouped: dict[tuple[str, str, int], list[tuple[int, EpisodeSpec]]] = defaultdict(list)
+        for item in indexed:
+            _index, spec = item
+            grouped[(spec.suite, spec.task_uid, spec.task_index)].append(item)
+        groups = list(grouped.values())
+        workers = min(normalized.execution.concurrency, len(groups)) or 1
+        if workers == 1:
+            grouped_records = [execute_task_group(group) for group in groups]
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                grouped_records = list(pool.map(execute_task_group, groups))
+        records = [record for group_records in grouped_records for record in group_records]
+        records.sort(key=lambda record: record.problem_index)
     else:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            records = list(pool.map(execute, indexed))
+        workers = min(normalized.execution.concurrency, len(indexed)) or 1
+        if workers == 1:
+            records = [_run_episode(item) for item in indexed]
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                records = list(pool.map(_run_episode, indexed))
     report = build_report(
         records,
         model=driver_identity,

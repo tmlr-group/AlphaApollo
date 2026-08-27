@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -443,6 +444,30 @@ def test_end_to_end_uses_run_record_resume_and_completeness_report(tmp_path: Pat
     assert not list((tmp_path / "output").glob("*manifest*"))
     assert not list((tmp_path / "output").glob("*summary*"))
     assert not list((tmp_path / "output").glob("*.jsonl"))
+
+
+def test_task_environment_reuses_one_resource_for_task_rollouts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    constructions = 0
+    original = run_module.compose_robotics_evaluation_resources
+
+    @contextmanager
+    def counting_composer(config: object):
+        nonlocal constructions
+        constructions += 1
+        with original(config) as resources:
+            yield resources
+
+    monkeypatch.setattr(run_module, "compose_robotics_evaluation_resources", counting_composer)
+    config = parse_run_config(_raw_config(tmp_path))
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    # Both prepared rows are rollouts of one Task.  A task-environment seed
+    # scope requires one Backend lifetime across those rollouts.
+    assert constructions == 1
 
 
 def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
