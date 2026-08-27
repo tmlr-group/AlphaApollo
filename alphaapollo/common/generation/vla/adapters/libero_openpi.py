@@ -63,6 +63,11 @@ LIBERO_IMAGE_SIZE = 256
 POLICY_IMAGE_SIZE = 224
 NATIVE_ACTION_DIM = 7
 NATIVE_ACTION_CHUNK_SIZE = 10
+# The pinned axis-angle conversion divides by sqrt(1 - w*w), which is only the
+# rotation angle when the quaternion is a unit quaternion. Simulator output is
+# unit to float rounding, so this bound rejects a genuinely wrong input without
+# failing on ordinary float32 drift.
+QUATERNION_NORM_TOLERANCE = 1e-6
 
 ADAPTER_REVISION = "alphaapollo-openpi-libero-v3"
 IMAGE_TRANSFORM_REVISION = (
@@ -484,6 +489,15 @@ class LiberoOpenPIAdapter:
             shape=(4,),
             path="$.observation.proprioception.end_effector_quaternion_xyzw",
         )
+        norm = float(np.linalg.norm(quaternion))
+        if abs(norm - 1.0) > QUATERNION_NORM_TOLERANCE:
+            # Reject instead of renormalizing: a non-unit quaternion means the
+            # Backend published a wrong orientation, and silently repairing it
+            # would hide that fault while still reporting a plausible state.
+            raise LiberoOpenPIProtocolError(
+                "$.observation.proprioception.end_effector_quaternion_xyzw must be a unit "
+                f"quaternion, got norm {norm!r}"
+            )
         gripper = _numeric_vector(
             proprio.gripper_joint_positions_m,
             shape=(2,),
