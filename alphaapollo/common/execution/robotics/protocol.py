@@ -20,6 +20,14 @@ from alphaapollo.common.execution.robotics.schemas import (
 )
 
 
+class RobotProtocolError(RuntimeError):
+    """A backend detected that the requested Episode violates the protocol."""
+
+
+class RobotEvidenceError(RuntimeError):
+    """A backend cannot produce required evidence for the requested Episode."""
+
+
 @runtime_checkable
 class RobotBackend(Protocol):
     """Own robot execution and expose authoritative cumulative episode state.
@@ -71,4 +79,9 @@ class RobotGeometryBackend(Protocol):
     ) -> RobotGroundedPoint: ...
 
 
-__all__ = ["RobotBackend", "RobotGeometryBackend"]
+__all__ = [
+    "RobotBackend",
+    "RobotEvidenceError",
+    "RobotGeometryBackend",
+    "RobotProtocolError",
+]

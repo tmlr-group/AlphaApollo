@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -626,3 +627,77 @@ def _final_output_verification(outcome: WorkflowResult) -> VerificationResult | 
         ):
             return verification
     return None
+
+
+def robotics_episode_to_run_record(
+    result: object,
+    *,
+    problem_index: int,
+    suite_task_count: int,
+    rollouts_per_task: int,
+    formal_suites: Sequence[str],
+    evidence_digest: str,
+    trajectory_location: str | Path,
+    wall_seconds: float,
+) -> RunRecord:
+    """Adapt a common robot Episode result to Apollo's canonical score row."""
+
+    from alphaapollo.common.execution.robotics import EpisodeResult, EpisodeValidity
+    from alphaapollo.common.trajectory.metrics import METRICS_EVIDENCE_UNAVAILABLE
+    from alphaapollo.workflows.records import EvaluationEvidence
+
+    if not isinstance(result, EpisodeResult):
+        raise TypeError("result must be an EpisodeResult")
+    usage: dict[str, int] = defaultdict(int)
+    for attempt in result.driver_attempts:
+        if attempt.decision is None:
+            continue
+        for key, value in attempt.decision.usage.items():
+            usage[key] += value
+    invalid_reason = None
+    if result.validity is not EpisodeValidity.VALID:
+        invalid_reason = result.error or result.terminal_reason
+    evidence = EvaluationEvidence(
+        profile_id=result.spec.profile_id,
+        profile_digest=result.spec.profile_digest,
+        suite=result.spec.suite,
+        task_uid=result.spec.task_uid,
+        task_index=result.spec.task_index,
+        rollout_index=result.spec.rollout_index,
+        initial_state_index=result.spec.initial_state_index,
+        driver_identity=result.spec.driver_identity,
+        validity=result.validity.value,
+        invalid_reason=invalid_reason,
+        formal_scope=result.spec.formal_scope,
+        suite_task_count=suite_task_count,
+        rollouts_per_task=rollouts_per_task,
+        formal_suites=tuple(formal_suites),
+        evidence_digest=evidence_digest,
+    )
+    return RunRecord(
+        problem_id=result.spec.episode_id,
+        problem_index=problem_index,
+        condition="robotics_evaluation",
+        seed=result.spec.reset_seed,
+        final_answer=None,
+        correct=result.correct,
+        verdict=result.outcome.value.lower() if result.outcome is not None else "invalid",
+        rounds=len(result.driver_attempts),
+        repeated_steps=max(0, len(result.driver_attempts) - 1),
+        termination_reason=result.terminal_reason,
+        solver_tool_calls=len(result.action_attempts),
+        verifier_tool_calls=0,
+        solver_tool_failures=sum(attempt.error is not None for attempt in result.action_attempts),
+        verifier_tool_failures=0,
+        solver_python_tool_failures=0,
+        verifier_python_tool_failures=0,
+        solver_python_tool_repairs=0,
+        verifier_python_tool_repairs=0,
+        prompt_tokens=usage.get("prompt_tokens", 0),
+        completion_tokens=usage.get("completion_tokens", 0),
+        wall_seconds=wall_seconds,
+        trajectory_location=str(Path(trajectory_location).resolve()),
+        resumed=False,
+        metrics_evidence_status=METRICS_EVIDENCE_UNAVAILABLE,
+        evaluation=evidence,
+    )

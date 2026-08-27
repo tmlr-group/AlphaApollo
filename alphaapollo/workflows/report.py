@@ -21,6 +21,8 @@ partial or unavailable.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import subprocess
 from collections import defaultdict
@@ -47,7 +49,7 @@ __all__ = [
 
 
 def every_run_failed(report: Mapping[str, Any]) -> bool:
-    """True when every run in this report ended in a typed error.
+    """True when every run failed to produce a scoreable measurement.
 
     A run that never produced an answer and a run that answered wrongly both
     land on ``pass_at_1: 0.000``, and the two mean opposite things: the first is
@@ -59,6 +61,12 @@ def every_run_failed(report: Mapping[str, Any]) -> bool:
     Deliberately all-or-nothing. A run where some cells failed is an ordinary
     partial result that the ``typed-fail (err)`` column already reports.
     """
+
+    if report.get("type") == "robotics_evaluation":
+        suites = report.get("suites") or {}
+        total = int((report.get("provenance") or {}).get("n_records", 0))
+        invalid = sum(int(summary.get("invalid_episodes", 0)) for summary in suites.values())
+        return total > 0 and invalid == total
 
     conditions = report.get("conditions") or {}
     total = sum(int(summary.get("n_runs", 0)) for summary in conditions.values())
@@ -76,7 +84,22 @@ def build_report(
     code_sha: str | None = None,
     decoding: dict[str, Any] | None = None,
     trajectory_note: str | None = None,
+    robotics_schedule: Sequence[tuple[str, str, str, int, int, int]] | None = None,
 ) -> dict[str, Any]:
+    evaluation_records = [record for record in records if record.evaluation is not None]
+    if evaluation_records:
+        if len(evaluation_records) != len(records):
+            raise ValueError("a report cannot mix Workflow and robotics evaluation records")
+        return _build_robotics_report(
+            records,
+            model=model,
+            config_digest=config_digest,
+            code_sha=code_sha,
+            decoding=decoding,
+            robotics_schedule=robotics_schedule,
+        )
+    if robotics_schedule is not None:
+        raise ValueError("robotics_schedule requires robotics evaluation records")
     conditions = sorted({r.condition for r in records})
     per_condition = {
         c: _condition_summary([r for r in records if r.condition == c]) for c in conditions
@@ -139,6 +162,296 @@ def build_report(
         }
         report["feedback_ablation"] = feedback_ablation
     return report
+
+
+def _build_robotics_report(
+    records: Sequence[RunRecord],
+    *,
+    model: str,
+    config_digest: str,
+    code_sha: str | None,
+    decoding: dict[str, Any] | None,
+    robotics_schedule: Sequence[tuple[str, str, str, int, int, int]] | None,
+) -> dict[str, Any]:
+    evidence = [record.evaluation for record in records]
+    assert all(item is not None for item in evidence)
+    identities = {
+        (item.profile_id, item.profile_digest, item.driver_identity)
+        for item in evidence
+        if item is not None
+    }
+    if len(identities) != 1:
+        raise ValueError("robotics report records mix Profile or method identities")
+    profile_id, profile_digest, driver_identity = next(iter(identities))
+    formal_sets = {item.formal_suites for item in evidence if item is not None}
+    if len(formal_sets) != 1:
+        raise ValueError("robotics report records disagree on formal Suite scope")
+    formal_suites = next(iter(formal_sets))
+    observed_schedule = tuple(_robotics_record_identity(record) for record in records)
+    if len({identity[0] for identity in observed_schedule}) != len(observed_schedule):
+        raise ValueError("robotics report contains duplicate Episode IDs")
+    expected_schedule = _validate_robotics_schedule(robotics_schedule)
+    schedule_summary = None
+    schedule_matches = None
+    if expected_schedule is not None:
+        schedule_matches = set(observed_schedule) == set(expected_schedule)
+        schedule_summary = {
+            "expected_episodes": len(expected_schedule),
+            "observed_episodes": len(observed_schedule),
+            "expected_digest": _robotics_schedule_digest(expected_schedule),
+            "observed_digest": _robotics_schedule_digest(observed_schedule),
+            "matches": schedule_matches,
+        }
+
+    by_suite: dict[str, list[RunRecord]] = defaultdict(list)
+    invalid_episodes: list[dict[str, Any]] = []
+    for record in records:
+        assert record.evaluation is not None
+        by_suite[record.evaluation.suite].append(record)
+        if record.evaluation.validity != "VALID":
+            invalid_episodes.append(
+                {
+                    "episode_id": record.problem_id,
+                    "suite": record.evaluation.suite,
+                    "task_uid": record.evaluation.task_uid,
+                    "task_index": record.evaluation.task_index,
+                    "rollout_index": record.evaluation.rollout_index,
+                    "initial_state_index": record.evaluation.initial_state_index,
+                    "validity": record.evaluation.validity,
+                    "reason": record.evaluation.invalid_reason,
+                    "evidence_location": record.trajectory_location,
+                    "evidence_digest": record.evaluation.evidence_digest,
+                }
+            )
+    suites: dict[str, Any] = {}
+    tasks: dict[str, Any] = {}
+    for suite_name, suite_records in sorted(by_suite.items()):
+        first = suite_records[0].evaluation
+        assert first is not None
+        declarations = {
+            (item.evaluation.suite_task_count, item.evaluation.rollouts_per_task)
+            for item in suite_records
+            if item.evaluation is not None
+        }
+        if len(declarations) != 1:
+            raise ValueError(f"Suite {suite_name!r} records disagree on expected coverage")
+        expected = first.suite_task_count * first.rollouts_per_task
+        formal_scopes = {
+            item.evaluation.formal_scope for item in suite_records if item.evaluation is not None
+        }
+        if len(formal_scopes) != 1:
+            raise ValueError(f"Suite {suite_name!r} records disagree on formal scope")
+        if first.formal_scope != (suite_name in formal_suites):
+            raise ValueError(
+                f"Suite {suite_name!r} formal scope disagrees with the declared formal Suites"
+            )
+        episode_keys = {
+            (item.evaluation.task_index, item.evaluation.rollout_index)
+            for item in suite_records
+            if item.evaluation is not None
+        }
+        if len(episode_keys) != len(suite_records):
+            raise ValueError(f"Suite {suite_name!r} contains duplicate Episode identities")
+        expected_keys = {
+            (task_index, rollout_index)
+            for task_index in range(first.suite_task_count)
+            for rollout_index in range(first.rollouts_per_task)
+        }
+        invalid = sum(
+            item.evaluation.validity != "VALID"
+            for item in suite_records
+            if item.evaluation is not None
+        )
+        complete = episode_keys == expected_keys and invalid == 0
+        successes = sum(item.correct is True for item in suite_records)
+        failures = sum(item.correct is False for item in suite_records)
+        by_task: dict[str, list[RunRecord]] = defaultdict(list)
+        task_indexes: dict[int, str] = {}
+        for item in suite_records:
+            assert item.evaluation is not None
+            previous_uid = task_indexes.setdefault(
+                item.evaluation.task_index, item.evaluation.task_uid
+            )
+            if previous_uid != item.evaluation.task_uid:
+                raise ValueError(
+                    f"Suite {suite_name!r} task index {item.evaluation.task_index} "
+                    "maps to multiple Task UIDs"
+                )
+            by_task[item.evaluation.task_uid].append(item)
+        task_uids: list[str] = []
+        for task_uid, task_records in sorted(
+            by_task.items(),
+            key=lambda item: item[1][0].evaluation.task_index,  # type: ignore[union-attr]
+        ):
+            task_first = task_records[0].evaluation
+            assert task_first is not None
+            task_rollouts = {
+                item.evaluation.rollout_index
+                for item in task_records
+                if item.evaluation is not None
+            }
+            task_invalid = sum(
+                item.evaluation.validity != "VALID"
+                for item in task_records
+                if item.evaluation is not None
+            )
+            task_complete = (
+                task_rollouts == set(range(task_first.rollouts_per_task)) and task_invalid == 0
+            )
+            task_successes = sum(item.correct is True for item in task_records)
+            task_failures = sum(item.correct is False for item in task_records)
+            task_is_formal = task_first.formal_scope and complete
+            task_summary: dict[str, Any] = {
+                "suite": suite_name,
+                "task_uid": task_uid,
+                "task_index": task_first.task_index,
+                "formal_scope": task_is_formal,
+                "score_scope": "FORMAL" if task_is_formal else "DIAGNOSTIC",
+                "status": "COMPLETE" if task_complete else "INCOMPLETE_NOT_SCORED",
+                "expected_episodes": task_first.rollouts_per_task,
+                "observed_episodes": len(task_records),
+                "valid_episodes": len(task_records) - task_invalid,
+                "invalid_episodes": task_invalid,
+                "successes": task_successes,
+                "failures": task_failures,
+            }
+            if task_complete:
+                task_summary["success_rate"] = task_successes / task_first.rollouts_per_task
+            if task_uid in tasks:
+                raise ValueError(f"robotics report contains duplicate Task UID {task_uid!r}")
+            tasks[task_uid] = task_summary
+            task_uids.append(task_uid)
+        summary: dict[str, Any] = {
+            "formal_scope": first.formal_scope,
+            "status": "COMPLETE" if complete else "INCOMPLETE_NOT_SCORED",
+            "expected_episodes": expected,
+            "observed_episodes": len(suite_records),
+            "valid_episodes": len(suite_records) - invalid,
+            "invalid_episodes": invalid,
+            "successes": successes,
+            "failures": failures,
+            "tasks": task_uids,
+        }
+        if complete:
+            summary["success_rate"] = successes / expected
+        suites[suite_name] = summary
+
+    if formal_suites:
+        formal_complete = all(
+            suite in suites and suites[suite]["status"] == "COMPLETE" for suite in formal_suites
+        )
+        formal_expected = sum(
+            suites[suite]["expected_episodes"] for suite in formal_suites if suite in suites
+        )
+        formal_successes = sum(
+            suites[suite]["successes"] for suite in formal_suites if suite in suites
+        )
+        overall: dict[str, Any] = {
+            "status": "COMPLETE" if formal_complete else "INCOMPLETE_NOT_SCORED",
+            "formal_suites": list(formal_suites),
+            "expected_episodes": formal_expected,
+            "successes": formal_successes,
+            "aggregation": "unweighted_suite_macro_average",
+        }
+        if formal_complete:
+            overall["success_rate"] = sum(
+                suites[suite]["success_rate"] for suite in formal_suites
+            ) / len(formal_suites)
+        status = overall["status"]
+    else:
+        diagnostic_complete = (
+            schedule_matches is True
+            and not invalid_episodes
+            and bool(tasks)
+            and all(summary["status"] == "COMPLETE" for summary in tasks.values())
+        )
+        overall = {
+            "status": "NOT_APPLICABLE",
+            "formal_suites": [],
+            "expected_episodes": 0,
+            "successes": 0,
+            "aggregation": "unweighted_suite_macro_average",
+        }
+        status = "DIAGNOSTIC_COMPLETE" if diagnostic_complete else "DIAGNOSTIC_INCOMPLETE"
+    return {
+        "type": "robotics_evaluation",
+        "status": status,
+        "provenance": {
+            "model": model,
+            "driver_identity": driver_identity,
+            "profile_id": profile_id,
+            "profile_digest": profile_digest,
+            "config_digest": config_digest,
+            "code_sha": code_sha,
+            "n_records": len(records),
+            "decoding": decoding or {},
+            **({"robotics_schedule": schedule_summary} if schedule_summary is not None else {}),
+        },
+        "suites": suites,
+        "tasks": tasks,
+        "invalid_episodes": sorted(
+            invalid_episodes,
+            key=lambda item: (
+                item["suite"],
+                item["task_index"],
+                item["rollout_index"],
+            ),
+        ),
+        "overall": overall,
+    }
+
+
+def _robotics_record_identity(
+    record: RunRecord,
+) -> tuple[str, str, str, int, int, int]:
+    evidence = record.evaluation
+    assert evidence is not None
+    return (
+        record.problem_id,
+        evidence.suite,
+        evidence.task_uid,
+        evidence.task_index,
+        evidence.rollout_index,
+        evidence.initial_state_index,
+    )
+
+
+def _validate_robotics_schedule(
+    schedule: Sequence[tuple[str, str, str, int, int, int]] | None,
+) -> tuple[tuple[str, str, str, int, int, int], ...] | None:
+    if schedule is None:
+        return None
+    normalized: list[tuple[str, str, str, int, int, int]] = []
+    for index, identity in enumerate(schedule):
+        if not isinstance(identity, tuple) or len(identity) != 6:
+            raise ValueError(f"robotics_schedule[{index}] must be a six-field tuple")
+        episode_id, suite, task_uid, task_index, rollout_index, initial_state_index = identity
+        if any(
+            not isinstance(value, str) or not value.strip()
+            for value in (episode_id, suite, task_uid)
+        ):
+            raise ValueError(
+                f"robotics_schedule[{index}] Episode, Suite, and Task identities "
+                "must be non-empty strings"
+            )
+        if any(
+            isinstance(value, bool) or not isinstance(value, int) or value < 0
+            for value in (task_index, rollout_index, initial_state_index)
+        ):
+            raise ValueError(f"robotics_schedule[{index}] indexes must be non-negative integers")
+        normalized.append(identity)
+    if len({identity[0] for identity in normalized}) != len(normalized):
+        raise ValueError("robotics_schedule contains duplicate Episode IDs")
+    if len(set(normalized)) != len(normalized):
+        raise ValueError("robotics_schedule contains duplicate Episode identities")
+    return tuple(normalized)
+
+
+def _robotics_schedule_digest(
+    schedule: Sequence[tuple[str, str, str, int, int, int]],
+) -> str:
+    encoded = json.dumps(sorted(schedule), separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _plan_mode_summary(records: Sequence[RunRecord]) -> dict[str, Any] | None:
@@ -589,6 +902,8 @@ def decoding_summary(
 
 
 def format_report_markdown(report: dict[str, Any]) -> str:
+    if report.get("type") == "robotics_evaluation":
+        return _format_robotics_report_markdown(report)
     prov = report["provenance"]
     lines = [
         "# AlphaApollo Workflow run report",
@@ -723,6 +1038,77 @@ def format_report_markdown(report: dict[str, Any]) -> str:
             no_c = no_pp.get(pid, {}).get("n_correct", 0)
             py_c = py_pp.get(pid, {}).get("n_correct", 0)
             lines.append(f"| {pid} | {no_c} | {py_c} | {deltas[pid]['delta']:+.3f} |")
+    return "\n".join(lines) + "\n"
+
+
+def _format_robotics_report_markdown(report: Mapping[str, Any]) -> str:
+    prov = report["provenance"]
+    lines = [
+        "# AlphaApollo robotics evaluation report",
+        "",
+        f"- status: **{report['status']}**",
+        f"- profile: `{prov['profile_id']}` / `{prov['profile_digest']}`",
+        f"- driver: `{prov['driver_identity']}` | records: {prov['n_records']}",
+        "",
+        "| Suite | scope | status | observed / expected | valid | invalid | successes | rate |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for name, summary in report["suites"].items():
+        rate = summary.get("success_rate")
+        rendered_rate = "NOT SCORED" if rate is None else f"{rate:.3f}"
+        lines.append(
+            f"| {name} | {'formal' if summary['formal_scope'] else 'diagnostic'} | "
+            f"{summary['status']} | {summary['observed_episodes']} / "
+            f"{summary['expected_episodes']} | {summary['valid_episodes']} | "
+            f"{summary['invalid_episodes']} | {summary['successes']} | {rendered_rate} |"
+        )
+    overall = report["overall"]
+    overall_rate = overall.get("success_rate")
+    lines += [
+        "",
+        "## Overall formal score",
+        "",
+        f"- status: **{overall['status']}**",
+        f"- success rate: **{'NOT SCORED' if overall_rate is None else f'{overall_rate:.3f}'}**",
+    ]
+    if overall["status"] == "NOT_APPLICABLE":
+        lines += [
+            "- this run used diagnostic resources; no formal benchmark score is claimed",
+        ]
+    tasks = report.get("tasks") or {}
+    if tasks:
+        lines += [
+            "",
+            "## Task results",
+            "",
+            "| Task | Suite | scope | status | observed / expected | invalid | successes | rate |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for task_uid, summary in tasks.items():
+            rate = summary.get("success_rate")
+            rendered_rate = "NOT SCORED" if rate is None else f"{rate:.3f}"
+            lines.append(
+                f"| {task_uid} | {summary['suite']} | {summary['score_scope'].lower()} | "
+                f"{summary['status']} | "
+                f"{summary['observed_episodes']} / {summary['expected_episodes']} | "
+                f"{summary['invalid_episodes']} | {summary['successes']} | "
+                f"{rendered_rate} |"
+            )
+    invalid = report.get("invalid_episodes") or []
+    if invalid:
+        lines += [
+            "",
+            "## Invalid episode evidence",
+            "",
+            "| Episode | validity | reason | evidence |",
+            "|---|---|---|---|",
+        ]
+        for item in invalid:
+            lines.append(
+                f"| {item['episode_id']} | {item['validity']} | "
+                f"{item.get('reason') or 'n/a'} | `{item['evidence_location']}` "
+                f"(`{item['evidence_digest']}`) |"
+            )
     return "\n".join(lines) + "\n"
 
 

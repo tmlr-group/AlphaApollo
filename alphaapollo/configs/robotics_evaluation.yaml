@@ -1,0 +1,31 @@
+# Shared robotics-evaluation composition root. Runnable leaves provide the
+# prepared dataset, concrete Backend/Driver resources, and output directory.
+defaults:
+  - evaluation_profile/robotics/libero@evaluation_profile: openpi_pi05_v1
+  - dataset: default
+  - environment: none
+  - _self_
+
+version: 1
+workflow: null
+runtimes: {}
+verifiers: {}
+deployment: null
+driver: ???
+
+execution:
+  mode: robotics_evaluation
+  run_id: ???
+  concurrency: 1
+  resume: true
+  coverage:
+    suites: [libero_spatial, libero_object, libero_goal, libero_10]
+    tasks: all
+
+scoring:
+  type: robotics_episode
+  report_name: report.json
+
+output:
+  directory: ???
+  format: jsonl

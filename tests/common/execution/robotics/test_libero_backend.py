@@ -10,11 +10,18 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.execution.robotics import (
+    DriverDecision,
+    EpisodeFailureStage,
     EpisodeResetContext,
+    EpisodeSpec,
+    EpisodeValidity,
     RobotAction,
     RobotBackend,
+    RobotEvidenceError,
     RobotGeometryBackend,
+    RobotProtocolError,
     RobotTask,
+    run_robot_episode,
 )
 from alphaapollo.common.execution.robotics.backends import (
     LiberoBackend,
@@ -150,6 +157,76 @@ def _action(values: Any = _ACTION) -> RobotAction:
         arguments={"values": list(values)},
         provenance={"provider": "fake-vla"},
     )
+
+
+def _malformed_action(case: str) -> RobotAction:
+    if case == "wrong_kind":
+        return RobotAction(
+            kind="opaque",
+            arguments={"values": list(_ACTION)},
+            provenance={"provider": "fake-vla"},
+        )
+    if case == "missing_values":
+        return RobotAction(kind="continuous", provenance={"provider": "fake-vla"})
+    if case == "empty_values":
+        return _action([])
+    if case == "nested_values":
+        return _action([list(_ACTION)])
+    if case == "nonnumeric_value":
+        values = list(_ACTION)
+        values[2] = "bad"
+        return _action(values)
+    if case == "wrong_dimension":
+        return _action(_ACTION[:-1])
+    if case == "nonfinite_value":
+        action = _action()
+        # RobotAction rejects non-finite JSON at construction. Corrupt the
+        # frozen boundary deliberately to verify the Backend still fails closed.
+        values = list(_ACTION)
+        values[2] = float("nan")
+        object.__setattr__(action, "arguments", {"values": values})
+        return action
+    raise AssertionError(f"unknown malformed action case {case!r}")
+
+
+def _episode_spec(
+    *,
+    task: RobotTask | None = None,
+    initial_state_index: int = 1,
+) -> EpisodeSpec:
+    return EpisodeSpec(
+        episode_id="libero-episode-1",
+        profile_id="libero-profile-v1",
+        profile_digest="a" * 64,
+        suite="libero_spatial",
+        task_uid="libero_spatial:3:task",
+        task_index=3,
+        rollout_index=0,
+        initial_state_index=initial_state_index,
+        reset_seed=7,
+        simulator_seed_scope="task_environment",
+        settling_action=_action(),
+        settling_steps=1,
+        prediction_horizon=2,
+        replan_steps=1,
+        policy_horizon=2,
+        formal_scope=False,
+        driver_identity="never-called-v1",
+        task=task or _task(),
+    )
+
+
+class _NeverCalledDriver:
+    def decide(self, _request: object) -> DriverDecision:
+        raise AssertionError("driver must not run when LIBERO reset is invalid")
+
+
+class _ActionDriver:
+    def __init__(self, action: RobotAction) -> None:
+        self._action = action
+
+    def decide(self, _request: object) -> DriverDecision:
+        return DriverDecision(actions=(self._action, self._action))
 
 
 def _backend(
@@ -678,18 +755,80 @@ def test_libero_backend_rejects_opaque_action_chunks(
     backend = _backend(env, tmp_path / "artifacts")
     backend.reset(_task(), _context())
 
-    with pytest.raises(ValueError, match="exactly one flat 7-D native Action"):
+    with pytest.raises(RobotProtocolError, match="exactly one flat 7-D native Action") as raised:
         backend.execute(_action([list(_ACTION), list(_ACTION), list(_ACTION)]))
+    assert isinstance(raised.value, ValueError)
 
     assert env.actions == []
     assert backend.steps_used == 0
 
 
+@pytest.mark.parametrize(
+    ("case", "message", "legacy_type"),
+    [
+        ("wrong_kind", "require kind='continuous'", ValueError),
+        ("missing_values", "numeric arguments.values array", ValueError),
+        ("empty_values", "must not be empty", ValueError),
+        ("nested_values", "exactly one flat 7-D", ValueError),
+        ("nonnumeric_value", "must be numeric", TypeError),
+        ("wrong_dimension", "require 7 values", ValueError),
+        ("nonfinite_value", "must be finite", ValueError),
+    ],
+)
+def test_libero_action_contract_errors_are_typed_protocol_errors(
+    tmp_path: Path,
+    case: str,
+    message: str,
+    legacy_type: type[Exception],
+) -> None:
+    env = _Env(succeeds_after=None)
+    backend = _backend(env, tmp_path / "artifacts")
+    backend.reset(_task(), _context())
+
+    with pytest.raises(RobotProtocolError, match=message) as raised:
+        backend.execute(_malformed_action(case))
+
+    assert isinstance(raised.value, legacy_type)
+    assert env.actions == []
+    assert backend.steps_used == 0
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("wrong_kind", "require kind='continuous'"),
+        ("nonnumeric_value", "must be numeric"),
+        ("wrong_dimension", "require 7 values"),
+        ("nonfinite_value", "must be finite"),
+    ],
+)
+def test_episode_classifies_malformed_libero_actions_as_protocol_invalid(
+    tmp_path: Path,
+    case: str,
+    message: str,
+) -> None:
+    env = _Env(succeeds_after=None)
+    backend = _backend(env, tmp_path / "artifacts")
+
+    result = run_robot_episode(
+        _episode_spec(),
+        _ActionDriver(_malformed_action(case)),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert result.failure_stage is EpisodeFailureStage.POLICY
+    assert message in (result.error or "")
+    assert result.policy_steps == 0
+    assert len(env.actions) == 1  # Settling succeeded; malformed policy action did not execute.
+
+
 def test_libero_backend_rejects_a_different_suite_task(tmp_path: Path) -> None:
     backend = _backend(_Env(), tmp_path / "artifacts")
 
-    with pytest.raises(ValueError, match="task spec mismatch"):
+    with pytest.raises(RobotProtocolError, match="task spec mismatch") as raised:
         backend.reset(_task(task_name="a_different_task"), _context())
+    assert isinstance(raised.value, ValueError)
 
     with pytest.raises(RuntimeError, match="reset must be called"):
         backend.observe()
@@ -700,8 +839,9 @@ def test_libero_failed_rereset_invalidates_the_previous_episode(tmp_path: Path) 
     backend = _backend(env, tmp_path / "artifacts")
     backend.reset(_task(), _context())
 
-    with pytest.raises(ValueError, match="out of range"):
+    with pytest.raises(RobotProtocolError, match="out of range") as raised:
         backend.reset(_task(), _context(initial_state_index=99))
+    assert isinstance(raised.value, ValueError)
 
     assert env.closed is True
     assert backend.success is None
@@ -1075,10 +1215,93 @@ def test_libero_rejects_an_initially_satisfied_task(tmp_path: Path) -> None:
     env = _Env(succeeds_after=0)
     backend = _backend(env, tmp_path / "artifacts")
 
-    with pytest.raises(RuntimeError, match="initial state is already successful"):
+    with pytest.raises(RobotProtocolError, match="initial state is already successful") as raised:
         backend.reset(_task(), _context())
+    assert isinstance(raised.value, RuntimeError)
 
     assert env.closed is True
+
+
+def test_episode_classifies_libero_initial_success_as_protocol_invalid(
+    tmp_path: Path,
+) -> None:
+    backend = _backend(_Env(succeeds_after=0), tmp_path / "artifacts")
+
+    result = run_robot_episode(_episode_spec(), _NeverCalledDriver(), backend)
+
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert result.failure_stage is EpisodeFailureStage.RESET
+    assert result.reset is None
+    assert "initial state is already successful" in (result.error or "")
+
+
+def test_episode_classifies_missing_libero_source_identity_as_evidence_invalid(
+    tmp_path: Path,
+) -> None:
+    metadata = dict(_task().backend_metadata)
+    del metadata["source_revision"]
+    task = RobotTask(
+        task_id=_task().task_id,
+        benchmark="libero",
+        instruction=_INSTRUCTION,
+        environment_version=_task().environment_version,
+        backend_metadata=metadata,
+    )
+    backend = _backend(_Env(succeeds_after=None), tmp_path / "artifacts")
+
+    result = run_robot_episode(
+        _episode_spec(task=task),
+        _NeverCalledDriver(),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.EVIDENCE_INVALID
+    assert result.failure_stage is EpisodeFailureStage.RESET
+    assert result.reset is None
+    assert "missing source_revision" in (result.error or "")
+
+
+def test_episode_classifies_mismatched_libero_source_identity_as_protocol_invalid(
+    tmp_path: Path,
+) -> None:
+    backend = _backend(_Env(succeeds_after=None), tmp_path / "artifacts")
+
+    result = run_robot_episode(
+        _episode_spec(task=_task(source_revision="0" * 40)),
+        _NeverCalledDriver(),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert result.failure_stage is EpisodeFailureStage.RESET
+    assert result.reset is None
+    assert "official LIBERO tasks require source_revision" in (result.error or "")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("task_index", "3"),
+        ("task_order_index", True),
+    ],
+)
+def test_episode_classifies_malformed_libero_task_indices_as_protocol_invalid(
+    tmp_path: Path,
+    field: str,
+    value: object,
+) -> None:
+    backend = _backend(_Env(succeeds_after=None), tmp_path / "artifacts")
+
+    result = run_robot_episode(
+        _episode_spec(task=_task(**{field: value})),
+        _NeverCalledDriver(),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert result.failure_stage is EpisodeFailureStage.RESET
+    assert result.reset is None
+    assert f"LIBERO {field} must be an integer" in (result.error or "")
 
 
 def test_libero_reset_recording_failure_aborts_recorder(tmp_path: Path) -> None:
@@ -1602,8 +1825,9 @@ def test_libero_task_requires_source_revision_with_rebuild_guidance(tmp_path: Pa
         backend_metadata=metadata,
     )
 
-    with pytest.raises(ValueError, match="missing source_revision.*rebuild"):
+    with pytest.raises(RobotEvidenceError, match="missing source_revision.*rebuild") as raised:
         backend.reset(task, _context())
+    assert isinstance(raised.value, ValueError)
 
 
 def test_default_official_runtime_provenance_is_returned_by_reset(
@@ -1640,6 +1864,51 @@ def test_default_official_runtime_provenance_is_returned_by_reset(
     assert suite.requested == [3]
 
 
+@pytest.mark.parametrize(
+    ("provenance", "expected_validity", "message"),
+    [
+        (
+            {"benchmark": "libero"},
+            EpisodeValidity.EVIDENCE_INVALID,
+            "runtime provenance is missing 'revision'",
+        ),
+        (
+            {
+                "benchmark": "liberopro",
+                "revision": libero_backend._OFFICIAL_LIBERO_REVISION,
+            },
+            EpisodeValidity.PROTOCOL_INVALID,
+            "benchmark does not match the runtime provenance",
+        ),
+    ],
+)
+def test_episode_classifies_invalid_official_runtime_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    provenance: dict[str, str],
+    expected_validity: EpisodeValidity,
+    message: str,
+) -> None:
+    monkeypatch.setattr(
+        libero_backend,
+        "_preflight_official_libero_runtime",
+        lambda: dict(provenance),
+    )
+    backend = LiberoBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+    backend._suite_loader = lambda name, order: _Suite()
+    backend._env_factory = lambda folder, bddl, **options: _Env(succeeds_after=None)
+
+    result = run_robot_episode(_episode_spec(), _NeverCalledDriver(), backend)
+
+    assert result.validity is expected_validity
+    assert result.failure_stage is EpisodeFailureStage.RESET
+    assert result.reset is None
+    assert message in (result.error or "")
+
+
 def test_default_official_runtime_rejects_prepared_runtime_revision_mismatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1650,5 +1919,5 @@ def test_default_official_runtime_rejects_prepared_runtime_revision_mismatch(
     )
     backend = LiberoBackend()
 
-    with pytest.raises(RuntimeError, match="does not match the runtime checkout"):
+    with pytest.raises(RobotProtocolError, match="does not match the runtime checkout"):
         backend.reset(_task(), _context())

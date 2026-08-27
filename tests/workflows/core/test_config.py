@@ -1082,3 +1082,189 @@ def test_ensemble_requires_an_explicit_valid_replica_count() -> None:
     assert declared.selection_key == "declared_answer"
     with pytest.raises(ConfigError, match="selection_key"):
         EnsembleConfig(replicas=3, selection_key="python:callable")
+
+
+def _robot_profile_mapping() -> dict[str, object]:
+    return {
+        "profile_id": "test_profile_v1",
+        "authority_revision": "authority",
+        "benchmark": "test_benchmark",
+        "benchmark_revision": "benchmark",
+        "rollouts_per_task": 2,
+        "numpy_seed": 7,
+        "simulator_seed": 7,
+        "simulator_seed_scope": "task_environment",
+        "camera_height": 256,
+        "camera_width": 256,
+        "settling_action": [0.0] * 7,
+        "settling_steps": 1,
+        "prediction_horizon": 2,
+        "replan_steps": 1,
+        "invalid_episode_retries": 0,
+        "initial_state_selection": "rollout_index_mod_available",
+        "success_metric": "backend_task_success",
+        "suites": [{"name": "suite", "task_count": 1, "policy_horizon": 10}],
+    }
+
+
+_PACKAGED_ROBOT_RUN_YAML = """
+defaults:
+  - evaluation_profile/robotics/libero@evaluation_profile: openpi_pi05_v1
+  - _self_
+version: 1
+workflow: null
+dataset: {path: data.jsonl}
+runtimes: {}
+verifiers: {}
+environment:
+  type: robotics
+  options:
+    backend:
+      type: fake
+      options:
+        initial_observation: {state: {}}
+deployment: null
+driver: {type: fake, options: {identity: fake-v1, stop_reason: completed}}
+output: {directory: out}
+execution:
+  mode: robotics_evaluation
+  run_id: packaged-profile
+  coverage: {suites: [libero_spatial], tasks: all}
+scoring: {type: robotics_episode}
+"""
+
+
+def test_packaged_robot_evaluation_profile_composes_from_nested_group(tmp_path: Path) -> None:
+    source = tmp_path / "run.yaml"
+    source.write_text(_PACKAGED_ROBOT_RUN_YAML, encoding="utf-8")
+
+    config = load_run_config(source)
+
+    assert config.workflow is None
+    assert config.evaluation_profile is not None
+    assert config.evaluation_profile.profile_id == "openpi_pi05_libero_v1"
+    assert config.evaluation_profile.benchmark == "libero"
+    assert config.evaluation_profile.camera_height == 256
+    assert config.evaluation_profile.camera_width == 256
+    assert workflow_config.is_canonical_robot_evaluation_profile(config.evaluation_profile)
+    packaged = importlib.resources.files("alphaapollo.configs").joinpath(
+        "evaluation_profile/robotics/libero/openpi_pi05_v1.yaml"
+    )
+    assert packaged.is_file()
+
+
+def test_reserved_robot_profile_rejects_a_post_composition_override(tmp_path: Path) -> None:
+    source = tmp_path / "run.yaml"
+    source.write_text(_PACKAGED_ROBOT_RUN_YAML, encoding="utf-8")
+    raw = compose_config_mapping(source)
+    profile = raw["evaluation_profile"]
+    assert isinstance(profile, dict)
+    profile["rollouts_per_task"] = 1
+
+    with pytest.raises(ConfigError, match="reserved for the packaged Profile"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+def test_reserved_robot_profile_rejects_a_local_hydra_shadow(tmp_path: Path) -> None:
+    source = tmp_path / "run.yaml"
+    source.write_text(_PACKAGED_ROBOT_RUN_YAML, encoding="utf-8")
+    shadow = tmp_path / "evaluation_profile" / "robotics" / "libero" / "openpi_pi05_v1.yaml"
+    shadow.parent.mkdir(parents=True)
+    packaged = (
+        REPOSITORY_ROOT
+        / "alphaapollo"
+        / "configs"
+        / "evaluation_profile"
+        / "robotics"
+        / "libero"
+        / "openpi_pi05_v1.yaml"
+    )
+    shadow.write_text(
+        packaged.read_text(encoding="utf-8").replace(
+            "rollouts_per_task: 50", "rollouts_per_task: 1"
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="reserved for the packaged Profile"):
+        load_run_config(source)
+
+
+def test_custom_robot_profile_remains_available_for_diagnostic_runs() -> None:
+    raw = _robot_profile_mapping()
+    suites = raw["suites"]
+    assert isinstance(suites, list)
+    suites[0]["formal_score"] = False
+
+    profile = workflow_config.parse_robot_evaluation_profile(raw)
+
+    assert profile.benchmark == "test_benchmark"
+    assert profile.formal_suite_names == ()
+    assert not workflow_config.is_canonical_robot_evaluation_profile(profile)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "match"),
+    [
+        (lambda raw: raw.pop("prediction_horizon"), "missing run.evaluation_profile keys"),
+        (lambda raw: raw.update(unknown=1), "unknown run.evaluation_profile keys"),
+        (lambda raw: raw.update(replan_steps=3), "cannot exceed"),
+        (
+            lambda raw: raw.update(suites=[raw["suites"][0], raw["suites"][0]]),
+            "duplicate names",
+        ),
+    ],
+)
+def test_robot_profile_rejects_missing_unknown_and_invalid_semantics(
+    mutation: object,
+    match: str,
+) -> None:
+    raw = _robot_profile_mapping()
+    mutation(raw)  # type: ignore[operator]
+    with pytest.raises(ConfigError, match=match):
+        workflow_config.parse_robot_evaluation_profile(raw)
+
+
+def test_robotics_execution_rejects_workflow_sampling_fields(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": None,
+        "dataset": {"path": "data.jsonl"},
+        "runtimes": {},
+        "verifiers": {},
+        "environment": {"type": "robotics", "options": {}},
+        "driver": {"type": "fake", "options": {}},
+        "output": {"directory": "out"},
+        "execution": {
+            "mode": "robotics_evaluation",
+            "run_id": "run",
+            "coverage": {"suites": ["suite"]},
+            "samples": 2,
+        },
+        "scoring": {"type": "robotics_episode"},
+        "evaluation_profile": _robot_profile_mapping(),
+    }
+    with pytest.raises(ConfigError, match="rejects Workflow fields: samples"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"samples": 2},
+        {"seed": 42},
+        {"limit": 1},
+    ],
+)
+def test_programmatic_robotics_execution_rejects_workflow_sampling_fields(
+    changes: dict[str, object],
+) -> None:
+    values = {
+        "mode": "robotics_evaluation",
+        "run_id": "run",
+        "coverage": workflow_config.CoverageConfig(suites=("suite",)),
+        **changes,
+    }
+
+    with pytest.raises(ConfigError, match="rejects Workflow fields"):
+        workflow_config.ExecutionConfig(**values)  # type: ignore[arg-type]

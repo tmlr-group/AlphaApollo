@@ -1,0 +1,927 @@
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+import yaml
+
+import alphaapollo.workflows.resources as resources_module
+import alphaapollo.workflows.run as run_module
+from alphaapollo.common.execution.robotics import DriverDecision, DriverStopReason
+from alphaapollo.workflows.config import (
+    ConfigError,
+    evaluation_profile_digest,
+    parse_run_config,
+)
+from alphaapollo.workflows.main import main as run_cli
+from alphaapollo.workflows.records import WorkflowInput
+from alphaapollo.workflows.resources import validate_composition_config
+from alphaapollo.workflows.run import build_robotics_episode_plan, run_robotics_evaluation
+
+
+def _profile() -> dict[str, object]:
+    return {
+        "profile_id": "test_libero_v1",
+        "authority_revision": "authority-1",
+        "benchmark": "libero",
+        "benchmark_revision": "benchmark-1",
+        "rollouts_per_task": 2,
+        "numpy_seed": 7,
+        "simulator_seed": 11,
+        "simulator_seed_scope": "task_environment",
+        "camera_height": 256,
+        "camera_width": 256,
+        "settling_action": [0.0] * 7,
+        "settling_steps": 1,
+        "prediction_horizon": 2,
+        "replan_steps": 1,
+        "invalid_episode_retries": 0,
+        "initial_state_selection": "rollout_index_mod_available",
+        "success_metric": "backend_task_success",
+        "suites": [
+            {
+                "name": "suite_a",
+                "task_count": 1,
+                "policy_horizon": 2,
+                "formal_score": True,
+            }
+        ],
+    }
+
+
+def _raw_config(tmp_path: Path) -> dict[str, object]:
+    observation = {"state": {"step": 0}}
+    transitions = [
+        {
+            "observation": {"state": {"step": 1}},
+            "steps_used": 1,
+            "terminated": False,
+            "truncated": False,
+            "success": None,
+        },
+        {
+            "observation": {"state": {"step": 2}},
+            "steps_used": 2,
+            "terminated": True,
+            "truncated": False,
+            "success": True,
+            "termination_reason": "task_success",
+        },
+    ]
+    return {
+        "version": 1,
+        "workflow": None,
+        "dataset": {"path": str(tmp_path / "unused.jsonl")},
+        "runtimes": {},
+        "verifiers": {},
+        "environment": {
+            "type": "robotics",
+            "options": {
+                "backend": {
+                    "type": "fake",
+                    "options": {
+                        "initial_observation": observation,
+                        "transitions": transitions,
+                    },
+                }
+            },
+        },
+        "deployment": None,
+        "driver": {
+            "type": "fake",
+            "options": {
+                "identity": "fake-method-v1",
+                "actions": [
+                    {"kind": "continuous", "arguments": {"values": [0.0] * 7}},
+                    {"kind": "continuous", "arguments": {"values": [0.0] * 7}},
+                ],
+            },
+        },
+        "output": {"directory": str(tmp_path / "output")},
+        "execution": {
+            "mode": "robotics_evaluation",
+            "run_id": "test-run",
+            "concurrency": 1,
+            "resume": True,
+            "coverage": {"suites": ["suite_a"], "tasks": "all"},
+        },
+        "scoring": {"type": "robotics_episode"},
+        "evaluation_profile": _profile(),
+    }
+
+
+def _input(state: int, *, task_index: int = 0) -> WorkflowInput:
+    return WorkflowInput(
+        input_id=f"row-{task_index}-{state}",
+        problem="perform task",
+        task_payload={
+            "instruction": "perform task",
+            "benchmark": "libero",
+            "environment_version": "libero-v1",
+            "backend_metadata": {
+                "suite": "suite_a",
+                "task_index": task_index,
+                "task_name": f"task_{task_index}",
+                "initial_state_index": state,
+                "source_revision": "benchmark-1",
+            },
+        },
+    )
+
+
+def _rewrite_evidence_with_matching_digest(
+    evidence_path: Path,
+    trace: dict[str, object],
+) -> None:
+    evidence_path.write_text(json.dumps(trace), encoding="utf-8")
+    result_path = evidence_path.with_name("result.json")
+    stored = json.loads(result_path.read_text(encoding="utf-8"))
+    stored["evaluation"]["evidence_digest"] = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+    result_path.write_text(json.dumps(stored), encoding="utf-8")
+
+
+def test_profile_digest_is_stable_and_covers_all_semantics(tmp_path: Path) -> None:
+    first = parse_run_config(_raw_config(tmp_path)).evaluation_profile
+    assert first is not None
+    same = parse_run_config(copy.deepcopy(_raw_config(tmp_path))).evaluation_profile
+    assert same is not None
+    changed_raw = _raw_config(tmp_path)
+    changed_raw["evaluation_profile"]["replan_steps"] = 2  # type: ignore[index]
+    changed = parse_run_config(changed_raw).evaluation_profile
+    assert changed is not None
+
+    assert evaluation_profile_digest(first) == evaluation_profile_digest(same)
+    assert evaluation_profile_digest(first) != evaluation_profile_digest(changed)
+
+
+@pytest.mark.parametrize("owner", ["environment", "deployment", "driver"])
+def test_profile_owned_fields_fail_preflight_before_resource_construction(
+    tmp_path: Path, owner: str
+) -> None:
+    raw = _raw_config(tmp_path)
+    if owner == "environment":
+        raw["environment"]["options"]["policy_horizon"] = 10  # type: ignore[index]
+        expected = "environment.options.policy_horizon"
+    elif owner == "deployment":
+        raw["deployment"] = {
+            "type": "openpi",
+            "options": {"nested": {"settling_steps": 5}},
+        }
+        expected = "deployment.options.nested.settling_steps"
+    elif owner == "driver":
+        raw["driver"]["options"]["policy_horizon"] = 10  # type: ignore[index]
+        expected = "driver.options.policy_horizon"
+    config = parse_run_config(raw)
+
+    with pytest.raises(ConfigError, match=expected):
+        validate_composition_config(config)
+
+
+def test_profile_owned_render_resolution_cannot_be_overridden_by_the_backend(
+    tmp_path: Path,
+) -> None:
+    raw = _raw_config(tmp_path)
+    raw["environment"]["options"]["backend"]["options"]["camera_height"] = 128  # type: ignore[index]
+    config = parse_run_config(raw)
+
+    with pytest.raises(
+        ConfigError,
+        match=r"environment\.options\.backend\.options\.camera_height",
+    ):
+        validate_composition_config(config)
+
+
+def test_fake_only_evaluation_rejects_an_unenacted_profile_render_resolution(
+    tmp_path: Path,
+) -> None:
+    raw = _raw_config(tmp_path)
+    raw["evaluation_profile"]["camera_height"] = 128  # type: ignore[index]
+    config = parse_run_config(raw)
+
+    with pytest.raises(ConfigError, match="cannot enact a custom render resolution"):
+        validate_composition_config(config)
+
+
+@pytest.mark.parametrize(
+    ("options", "match"),
+    [
+        (
+            {"identity": "fake-method-v1", "stop_reason": "not-a-reason"},
+            "unsupported driver stop reason",
+        ),
+        (
+            {
+                "identity": "fake-method-v1",
+                "stop_reason": "completed",
+                "usage": {"tokens": -1},
+            },
+            "non-negative int",
+        ),
+        (
+            {"identity": "fake-method-v1", "actions": "not-a-sequence"},
+            "actions must be a sequence",
+        ),
+    ],
+)
+def test_invalid_fake_driver_decisions_fail_composition_preflight(
+    tmp_path: Path,
+    options: dict[str, object],
+    match: str,
+) -> None:
+    raw = _raw_config(tmp_path)
+    raw["driver"]["options"] = options  # type: ignore[index]
+    config = parse_run_config(raw)
+
+    with pytest.raises(ConfigError, match=match):
+        validate_composition_config(config)
+
+
+@pytest.mark.parametrize("field", ["runtimes", "verifiers"])
+def test_robotics_evaluation_rejects_unused_workflow_resources(
+    tmp_path: Path,
+    field: str,
+) -> None:
+    raw = _raw_config(tmp_path)
+    raw[field] = {"unused": {"type": "fake", "options": {}}}
+
+    with pytest.raises(ConfigError, match="rejects unused runtimes and verifiers"):
+        parse_run_config(raw)
+
+
+def test_episode_plan_preserves_profile_task_rollout_and_initial_state_order(
+    tmp_path: Path,
+) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    plan = build_robotics_episode_plan(
+        config,
+        [_input(1), _input(0)],
+        driver_identity="fake-method-v1",
+    )
+
+    assert [episode.rollout_index for episode in plan] == [0, 1]
+    assert [episode.initial_state_index for episode in plan] == [0, 1]
+    assert [episode.task.task_id for episode in plan] == ["row-0-0", "row-0-1"]
+
+
+def test_episode_plan_rejects_public_and_private_instruction_mismatch(tmp_path: Path) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    original = _input(0)
+    mismatched = WorkflowInput(
+        input_id=original.input_id,
+        problem="different public instruction",
+        task_payload=original.task_payload,
+    )
+
+    with pytest.raises(ValueError, match="public problem does not match.*private task"):
+        build_robotics_episode_plan(
+            config,
+            [mismatched, _input(1)],
+            driver_identity="fake-method-v1",
+        )
+
+
+def test_non_contiguous_initial_states_are_rejected(tmp_path: Path) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    with pytest.raises(ValueError, match="contiguous"):
+        build_robotics_episode_plan(
+            config, [_input(0), _input(2)], driver_identity="fake-method-v1"
+        )
+
+
+def test_every_requested_suite_must_have_prepared_tasks(tmp_path: Path) -> None:
+    raw = _raw_config(tmp_path)
+    raw["evaluation_profile"]["suites"].append(  # type: ignore[index,union-attr]
+        {
+            "name": "suite_b",
+            "task_count": 1,
+            "policy_horizon": 2,
+            "formal_score": True,
+        }
+    )
+    raw["execution"]["coverage"]["suites"] = ["suite_a", "suite_b"]  # type: ignore[index]
+    config = parse_run_config(raw)
+
+    with pytest.raises(ConfigError, match="Suites with no prepared Tasks.*suite_b"):
+        build_robotics_episode_plan(
+            config,
+            [_input(0), _input(1)],
+            driver_identity="fake-method-v1",
+        )
+
+
+def test_task_coverage_cannot_select_a_task_outside_the_requested_suites(
+    tmp_path: Path,
+) -> None:
+    raw = _raw_config(tmp_path)
+    raw["evaluation_profile"]["suites"].append(  # type: ignore[index,union-attr]
+        {
+            "name": "suite_b",
+            "task_count": 1,
+            "policy_horizon": 2,
+            "formal_score": True,
+        }
+    )
+    raw["execution"]["coverage"] = {  # type: ignore[index]
+        "suites": ["suite_a"],
+        "tasks": ["suite_a:0:task_0", "suite_b:0:task_0"],
+    }
+    config = parse_run_config(raw)
+    other = _input(0)
+    payload = dict(other.task_payload)
+    metadata = dict(payload["backend_metadata"])
+    metadata["suite"] = "suite_b"
+    payload["backend_metadata"] = metadata
+    other = WorkflowInput(
+        input_id="suite-b-row-0",
+        problem=other.problem,
+        task_payload=payload,
+    )
+
+    with pytest.raises(ConfigError, match="outside the requested Suites.*suite_b"):
+        build_robotics_episode_plan(
+            config,
+            [_input(0), other],
+            driver_identity="fake-method-v1",
+        )
+
+
+def test_initial_states_must_agree_on_task_metadata(tmp_path: Path) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    changed = _input(1)
+    payload = dict(changed.task_payload)
+    payload["instruction"] = "different instruction"
+    changed = WorkflowInput(
+        input_id=changed.input_id,
+        problem="different instruction",
+        task_payload=payload,
+    )
+    with pytest.raises(ValueError, match="disagree on Task metadata"):
+        build_robotics_episode_plan(config, [_input(0), changed], driver_identity="fake-method-v1")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("benchmark", "robocasa", "does not match Profile benchmark"),
+        ("source_revision", "other-revision", "does not match Profile benchmark_revision"),
+    ],
+)
+def test_prepared_task_identity_must_match_the_profile(
+    tmp_path: Path, field: str, value: str, match: str
+) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    changed = _input(0)
+    payload = dict(changed.task_payload)
+    if field == "benchmark":
+        payload[field] = value
+    else:
+        metadata = dict(payload["backend_metadata"])
+        metadata[field] = value
+        payload["backend_metadata"] = metadata
+    changed = WorkflowInput(
+        input_id=changed.input_id,
+        problem=changed.problem,
+        task_payload=payload,
+    )
+
+    with pytest.raises(ValueError, match=match):
+        build_robotics_episode_plan(
+            config,
+            [changed, _input(1)],
+            driver_identity="fake-method-v1",
+        )
+
+
+def test_end_to_end_uses_run_record_resume_and_completeness_report(tmp_path: Path) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+
+    report = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    resumed = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    assert report["status"] == "DIAGNOSTIC_COMPLETE"
+    assert report["suites"]["suite_a"]["success_rate"] == 1.0
+    assert report["overall"]["status"] == "NOT_APPLICABLE"
+    assert "success_rate" not in report["overall"]
+    assert resumed["status"] == "DIAGNOSTIC_COMPLETE"
+    results = list((tmp_path / "output" / "episodes").glob("*/result.json"))
+    assert len(results) == 2
+    evidence = list((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    assert len(evidence) == 2
+    trace = json.loads(evidence[0].read_text(encoding="utf-8"))
+    assert trace["reset"] is not None
+    assert trace["actions"]
+    assert trace["action_attempts"]
+    assert trace["driver_attempts"]
+    assert trace["driver_attempts"][0]["error"] is None
+    request = trace["driver_attempts"][0]["request"]
+    assert set(request) == {
+        "episode_id",
+        "instruction",
+        "suite",
+        "task_index",
+        "rollout_index",
+        "initial_state_index",
+        "observation",
+        "prediction_horizon",
+        "remaining_policy_steps",
+        "call_index",
+    }
+    assert set(request["observation"]) == {"rgb_views", "proprioception"}
+    assert "task" not in request
+    assert "state" not in request["observation"]
+    assert "backend_metadata" not in request["observation"]
+    assert "timestamp" not in request["observation"]
+    stored = json.loads(results[0].read_text(encoding="utf-8"))
+    assert stored["trajectory_location"] in {str(path.resolve()) for path in evidence}
+    assert len(stored["evaluation"]["evidence_digest"]) == 64
+    assert trace["evaluator_identity"] == stored["evaluator_identity"]
+    assert report["provenance"]["code_sha"] == stored["evaluator_identity"]
+    assert not list((tmp_path / "output").glob("*manifest*"))
+    assert not list((tmp_path / "output").glob("*summary*"))
+    assert not list((tmp_path / "output").glob("*.jsonl"))
+
+
+def test_task_environment_reuses_one_resource_for_task_rollouts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    constructions = 0
+    original = run_module.compose_robotics_evaluation_resources
+
+    @contextmanager
+    def counting_composer(config: object):
+        nonlocal constructions
+        constructions += 1
+        with original(config) as resources:
+            yield resources
+
+    monkeypatch.setattr(run_module, "compose_robotics_evaluation_resources", counting_composer)
+    config = parse_run_config(_raw_config(tmp_path))
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    # Both prepared rows are rollouts of one Task.  A task-environment seed
+    # scope requires one Backend lifetime across those rollouts.
+    assert constructions == 1
+
+
+def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_decision(_driver: object, _request: object) -> object:
+        raise ValueError("provider decode failed")
+
+    monkeypatch.setattr(resources_module._FakeEvaluationDriver, "decide", fail_decision)
+    config = parse_run_config(_raw_config(tmp_path))
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    def fail_if_not_resumed(_driver: object, _request: object) -> object:
+        raise RuntimeError("resume unexpectedly executed the Driver")
+
+    monkeypatch.setattr(
+        resources_module._FakeEvaluationDriver,
+        "decide",
+        fail_if_not_resumed,
+    )
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert trace["episode_evidence_schema_version"] == 3
+    assert "driver_calls" not in trace
+    assert len(trace["driver_attempts"]) == 1
+    attempt = trace["driver_attempts"][0]
+    assert attempt["request"]["call_index"] == 0
+    assert attempt["decision"] is None
+    assert attempt["executed_actions"] == 0
+    assert attempt["discarded_actions"] is None
+    assert attempt["error"] == "ValueError: provider decode failed"
+    result_path = evidence_path.with_name("result.json")
+    stored = json.loads(result_path.read_text(encoding="utf-8"))
+    assert stored["rounds"] == 1
+
+
+def test_unrecoverable_driver_stop_remains_eligible_for_invalid_episode_retry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    def alternate_unrecoverable_and_completed(
+        _driver: object,
+        _request: object,
+    ) -> DriverDecision:
+        nonlocal calls
+        calls += 1
+        reason = DriverStopReason.UNRECOVERABLE if calls % 2 == 1 else DriverStopReason.COMPLETED
+        return DriverDecision(stop_reason=reason)
+
+    monkeypatch.setattr(
+        resources_module._FakeEvaluationDriver,
+        "decide",
+        alternate_unrecoverable_and_completed,
+    )
+    raw = _raw_config(tmp_path)
+    raw["evaluation_profile"]["invalid_episode_retries"] = 1  # type: ignore[index]
+    config = parse_run_config(raw)
+
+    report = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    assert calls == 4
+    assert report["status"] == "DIAGNOSTIC_COMPLETE"
+    assert report["suites"]["suite_a"]["invalid_episodes"] == 0
+    assert report["suites"]["suite_a"]["success_rate"] == 0.0
+
+
+def test_resume_identity_covers_resource_config_and_the_full_prepared_task(
+    tmp_path: Path,
+) -> None:
+    first = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(first, inputs=[_input(0), _input(1)])
+
+    changed_raw = _raw_config(tmp_path)
+    changed_raw["environment"]["options"]["backend"]["options"]["transitions"] = [  # type: ignore[index]
+        {
+            "observation": {"state": {"step": step}},
+            "steps_used": step,
+            "terminated": False,
+            "truncated": False,
+            "success": None,
+        }
+        for step in range(1, 4)
+    ]
+    changed_resources = parse_run_config(changed_raw)
+    failed = run_robotics_evaluation(
+        changed_resources,
+        inputs=[_input(0), _input(1)],
+    )
+
+    assert failed["suites"]["suite_a"]["success_rate"] == 0.0
+    assert len(list((tmp_path / "output" / "episodes").glob("*/result.json"))) == 4
+
+    changed_inputs: list[WorkflowInput] = []
+    for state in range(2):
+        original = _input(state)
+        payload = dict(original.task_payload)
+        payload["instruction"] = "perform the changed task"
+        changed_inputs.append(
+            WorkflowInput(
+                input_id=original.input_id,
+                problem="perform the changed task",
+                task_payload=payload,
+            )
+        )
+    run_robotics_evaluation(first, inputs=changed_inputs)
+
+    assert len(list((tmp_path / "output" / "episodes").glob("*/result.json"))) == 6
+
+
+def test_resume_refuses_a_result_whose_episode_evidence_was_modified(tmp_path: Path) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    evidence_path.write_text('{"tampered": true}', encoding="utf-8")
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert restored["episode_evidence_schema_version"] == 3
+
+
+def test_resume_refuses_tampered_public_driver_request_with_matching_digest(
+    tmp_path: Path,
+) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
+    request = trace["driver_attempts"][0]["request"]
+    original_instruction = request["instruction"]
+    trace["episode"]["task"]["instruction"] = "tampered public instruction"
+    request["instruction"] = "tampered public instruction"
+    _rewrite_evidence_with_matching_digest(evidence_path, trace)
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert restored["episode"]["task"]["instruction"] == original_instruction
+    assert restored["driver_attempts"][0]["request"]["instruction"] == original_instruction
+
+
+def test_resume_reprojects_private_observation_before_accepting_driver_evidence(
+    tmp_path: Path,
+) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
+    request = trace["driver_attempts"][0]["request"]
+    assert request["observation"]["proprioception"] is None
+    request["observation"]["proprioception"] = {
+        "joint_positions_rad": [999.0],
+        "end_effector_frame": "world",
+    }
+    _rewrite_evidence_with_matching_digest(evidence_path, trace)
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert restored["driver_attempts"][0]["request"]["observation"] == {
+        "rgb_views": [],
+        "proprioception": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "terminal_reason"),
+    [
+        (DriverStopReason.UNRECOVERABLE, "driver_stop:unrecoverable"),
+        (
+            DriverStopReason.METHOD_BUDGET_EXHAUSTED,
+            "driver_stop:method_budget_exhausted",
+        ),
+    ],
+)
+def test_resume_rejects_a_driver_stop_that_contradicts_its_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stop_reason: DriverStopReason,
+    terminal_reason: str,
+) -> None:
+    calls = 0
+
+    def stop_driver(_driver: object, _request: object) -> DriverDecision:
+        nonlocal calls
+        calls += 1
+        return DriverDecision(stop_reason=stop_reason)
+
+    monkeypatch.setattr(resources_module._FakeEvaluationDriver, "decide", stop_driver)
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert trace["result"]["terminal_reason"] == terminal_reason
+    trace["driver_attempts"][0]["decision"]["stop_reason"] = "completed"
+    _rewrite_evidence_with_matching_digest(evidence_path, trace)
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert calls == 3
+    assert restored["driver_attempts"][0]["decision"]["stop_reason"] == stop_reason.value
+
+
+def test_resume_rejects_a_stop_inserted_into_driver_exception_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    def fail_driver(_driver: object, _request: object) -> DriverDecision:
+        nonlocal calls
+        calls += 1
+        raise ValueError("provider decode failed")
+
+    monkeypatch.setattr(resources_module._FakeEvaluationDriver, "decide", fail_driver)
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
+    attempt = trace["driver_attempts"][0]
+    assert attempt["decision"] is None
+    attempt["decision"] = {
+        "actions": [],
+        "stop_reason": "unrecoverable",
+        "usage": {},
+    }
+    attempt["discarded_actions"] = 0
+    _rewrite_evidence_with_matching_digest(evidence_path, trace)
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert calls == 3
+    assert restored["driver_attempts"][0]["decision"] is None
+
+
+def test_resume_refuses_a_result_that_contradicts_its_episode_evidence(
+    tmp_path: Path,
+) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    result_path = next((tmp_path / "output" / "episodes").glob("*/result.json"))
+    tampered = json.loads(result_path.read_text(encoding="utf-8"))
+    assert tampered["correct"] is True
+    assert tampered["verdict"] == "success"
+    tampered["correct"] = False
+    tampered["verdict"] = "failure"
+    result_path.write_text(json.dumps(tampered), encoding="utf-8")
+
+    report = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(result_path.read_text(encoding="utf-8"))
+    assert restored["correct"] is True
+    assert restored["verdict"] == "success"
+    assert report["suites"]["suite_a"]["success_rate"] == 1.0
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "problem_index",
+        "suite_task_count",
+        "rollouts_per_task",
+        "formal_suites",
+    ],
+)
+def test_resume_refuses_tampered_plan_and_completeness_declarations(
+    tmp_path: Path,
+    field: str,
+) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    result_path = next((tmp_path / "output" / "episodes").glob("*/result.json"))
+    tampered = json.loads(result_path.read_text(encoding="utf-8"))
+    container = tampered if field == "problem_index" else tampered["evaluation"]
+    original = copy.deepcopy(container[field])
+    container[field] = ["suite_a"] if field == "formal_suites" else original + 100
+    result_path.write_text(json.dumps(tampered), encoding="utf-8")
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(result_path.read_text(encoding="utf-8"))
+    container = restored if field == "problem_index" else restored["evaluation"]
+    assert container[field] == original
+
+
+def test_resume_refuses_a_robotics_result_without_evaluation_evidence(
+    tmp_path: Path,
+) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    result_path = next((tmp_path / "output" / "episodes").glob("*/result.json"))
+    tampered = json.loads(result_path.read_text(encoding="utf-8"))
+    del tampered["evaluation"]
+    result_path.write_text(json.dumps(tampered), encoding="utf-8")
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(result_path.read_text(encoding="utf-8"))
+    assert restored["evaluation"]["validity"] == "VALID"
+
+
+def test_resume_is_scoped_to_the_evaluator_code_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    revision = "a" * 40
+    source_digests = iter(("1" * 64, "2" * 64))
+    monkeypatch.setattr(run_module, "_robotics_source_digest", lambda: next(source_digests))
+
+    def clean_git(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        output = revision if command[1:3] == ["rev-parse", "HEAD"] else ""
+        return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
+
+    monkeypatch.setattr(run_module.subprocess, "run", clean_git)
+    first = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    second = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    first_identity = f"git:{revision}:clean:source:{'1' * 64}"
+    second_identity = f"git:{revision}:clean:source:{'2' * 64}"
+    results = list((tmp_path / "output" / "episodes").glob("*/result.json"))
+    assert len(results) == 4
+    assert first["provenance"]["code_sha"] == first_identity
+    assert second["provenance"]["code_sha"] == second_identity
+    assert {json.loads(path.read_text())["evaluator_identity"] for path in results} == {
+        first_identity,
+        second_identity,
+    }
+
+
+def test_evaluator_identity_marks_a_dirty_worktree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    revision = "b" * 40
+    source_digest = "c" * 64
+    monkeypatch.setattr(run_module, "_robotics_source_digest", lambda: source_digest)
+
+    def dirty_git(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        output = revision if command[1:3] == ["rev-parse", "HEAD"] else " M alphaapollo/x.py\n"
+        return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
+
+    monkeypatch.setattr(run_module.subprocess, "run", dirty_git)
+
+    assert run_module._robotics_evaluator_identity() == (
+        f"git:{revision}:dirty:source:{source_digest}"
+    )
+
+
+def test_unknown_evaluator_code_identity_disables_resume(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    monkeypatch.setattr(run_module, "_robotics_source_digest", lambda: None)
+
+    first = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    second = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    results = list((tmp_path / "output" / "episodes").glob("*/result.json"))
+    assert len(results) == 4
+    assert first["provenance"]["code_sha"].startswith("unavailable:")
+    assert second["provenance"]["code_sha"].startswith("unavailable:")
+    assert len({json.loads(path.read_text())["evaluator_identity"] for path in results}) == 2
+
+
+def test_report_uses_the_code_identity_captured_before_execution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    observed: list[str] = []
+
+    def changing_identity() -> str:
+        value = f"code-{len(observed)}"
+        observed.append(value)
+        return value
+
+    monkeypatch.setattr(run_module, "_robotics_evaluator_identity", changing_identity)
+
+    report = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    assert observed == ["code-0"]
+    assert report["provenance"]["code_sha"] == "code-0"
+
+
+def _write_cli_config(tmp_path: Path, raw: dict[str, object]) -> Path:
+    public = tmp_path / "public.jsonl"
+    private = tmp_path / "private.jsonl"
+    public.write_text(
+        "".join(
+            json.dumps({"id": f"row-0-{state}", "problem": "perform task"}) + "\n"
+            for state in range(2)
+        ),
+        encoding="utf-8",
+    )
+    private.write_text(
+        "".join(
+            json.dumps(
+                {
+                    "id": f"row-0-{state}",
+                    "env_payload": json.dumps(
+                        {
+                            "benchmark": "libero",
+                            "environment_version": "libero-v1",
+                            "suite": "suite_a",
+                            "task_index": 0,
+                            "task_name": "task_0",
+                            "initial_state_index": state,
+                            "source_revision": "benchmark-1",
+                        }
+                    ),
+                }
+            )
+            + "\n"
+            for state in range(2)
+        ),
+        encoding="utf-8",
+    )
+    raw["dataset"] = {
+        "path": str(public),
+        "id_key": "id",
+        "task_payload_path": str(private),
+        "task_payload_key": "env_payload",
+        "task_payload_envelope": "robot_task",
+    }
+    source = tmp_path / "run.yaml"
+    source.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    return source
+
+
+def test_canonical_cli_dispatches_robotics_evaluation(tmp_path: Path) -> None:
+    source = _write_cli_config(tmp_path, _raw_config(tmp_path))
+
+    assert run_cli(["--config", str(source), "--quiet"]) == 0
+    assert (tmp_path / "output" / "report.json").exists()
+
+
+def test_canonical_cli_returns_nonzero_when_every_robot_episode_is_invalid(
+    tmp_path: Path,
+) -> None:
+    raw = _raw_config(tmp_path)
+    raw["driver"]["options"]["actions"] = [  # type: ignore[index]
+        {"kind": "continuous", "arguments": {"values": [0.0] * 7}}
+    ]
+    source = _write_cli_config(tmp_path, raw)
+
+    assert run_cli(["--config", str(source), "--quiet"]) == 1
+    report = json.loads((tmp_path / "output" / "report.json").read_text(encoding="utf-8"))
+    assert report["suites"]["suite_a"]["invalid_episodes"] == 2
