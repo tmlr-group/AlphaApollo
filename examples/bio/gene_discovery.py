@@ -26,17 +26,6 @@ from alphaapollo.common.execution.bio import (
     run_state_inference,
     state_inference_output_is_reusable,
 )
-from alphaapollo.common.execution.bio.evaluation.bundle import evaluate_validation
-from alphaapollo.common.execution.bio.evaluation.ledger import ValidationBudget
-from alphaapollo.common.execution.bio.evaluation.models import (
-    EvaluationKey,
-    RankingRow,
-    RankingSubmission,
-)
-from alphaapollo.common.execution.bio.evaluation.sandbox import (
-    AggregateRunner,
-    PodmanEvaluationSandbox,
-)
 from alphaapollo.common.execution.bio.evolution import (
     RankingStrategy,
     RevisionEvaluation,
@@ -48,6 +37,16 @@ from alphaapollo.common.execution.tools.bio import (
     StatePrediction,
 )
 from alphaapollo.common.execution.tools.bio.mcp import bio_external_bridge
+from alphaapollo.common.grader.bio import (
+    AggregateRunner,
+    BioGradingConfig,
+    EvaluationKey,
+    PodmanEvaluationSandbox,
+    RankingRow,
+    RankingSubmission,
+    ValidationBudget,
+    evaluate_validation,
+)
 from alphaapollo.data_preprocess.bio import (
     CONTROL,
     DATASET_ID,
@@ -61,13 +60,16 @@ from alphaapollo.data_preprocess.bio import (
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 
 from .agent import AgentProposalTrace, ExternalAgentRankingProposer
+from .config import load_bio_experiment_config
 from .gene_loci import load_gene_locus_view
 
-DEFAULT_BUDGET = 0.05
-DEFAULT_FDR = 0.20
-DEFAULT_MODEL = "gpt-5.6-sol"
-DEFAULT_ROUNDS = 15
-DEFAULT_THINKING = "high"
+_GENE_EXPERIMENT = load_bio_experiment_config("gene_discovery")
+_DEFAULT_GRADING = _GENE_EXPERIMENT.grading
+DEFAULT_BUDGET = _DEFAULT_GRADING.metrics.budget_fraction
+DEFAULT_FDR = _DEFAULT_GRADING.metrics.fdr_target
+DEFAULT_MODEL = _GENE_EXPERIMENT.model
+DEFAULT_ROUNDS = _GENE_EXPERIMENT.rounds
+DEFAULT_THINKING = _GENE_EXPERIMENT.reasoning_effort
 
 
 class SandboxedRankingClient:
@@ -172,7 +174,7 @@ def create_state_only_executor(config: Mapping[str, Any]) -> BioScientificToolEx
         benchmark_revision=PERTURBHD_REVISION,
         frozen_candidate_ids=candidates,
         state_basal_artifact=basal,
-        allowed_tool_ids=("state_predict",),
+        allowed_tool_ids=_GENE_EXPERIMENT.tool_ids,
     )
 
 
@@ -202,13 +204,16 @@ def write_state_bridge_config(prepared: PreparedGeneDiscovery, run_dir: Path) ->
     return path, basal_id
 
 
-def build_evaluator_image(prepared: PreparedGeneDiscovery) -> PodmanEvaluationSandbox:
+def build_evaluator_image(
+    prepared: PreparedGeneDiscovery,
+    grading: BioGradingConfig = _DEFAULT_GRADING,
+) -> PodmanEvaluationSandbox:
     """Seal hidden labels into a local image and return its digest-pinned runner."""
 
     protected = {
         "phenotype": PHENOTYPE,
-        "budget": DEFAULT_BUDGET,
-        "fdr": DEFAULT_FDR,
+        "budget": grading.metrics.budget_fraction,
+        "fdr": grading.metrics.fdr_target,
         "labels": dict(prepared.labels),
     }
     digest = hashlib.sha256(_json_bytes(protected)).hexdigest()
@@ -249,14 +254,7 @@ def build_evaluator_image(prepared: PreparedGeneDiscovery) -> PodmanEvaluationSa
             raise RuntimeError("could not resolve protected evaluator image digest")
     finally:
         shutil.rmtree(context)
-    available_cpus = os.sched_getaffinity(0)
-    if not available_cpus:
-        raise RuntimeError("no CPU is available for protected evaluation")
-    return PodmanEvaluationSandbox(
-        image=f"{tag}@{image_digest}",
-        cpus=None,
-        cpu_affinity=str(min(available_cpus)),
-    )
+    return grading.sandbox.build(image=f"{tag}@{image_digest}")
 
 
 def run_gene_discovery(
@@ -265,11 +263,15 @@ def run_gene_discovery(
     rounds: int = DEFAULT_ROUNDS,
     model: str = DEFAULT_MODEL,
     thinking: str = DEFAULT_THINKING,
+    grading_config: BioGradingConfig | None = None,
 ) -> Path:
     """Prepare and execute a real codex-via-pi, STATE-only evolution run."""
 
+    grading = grading_config or _DEFAULT_GRADING
     if rounds < 5:
         raise ValueError("the gene-discovery demo requires at least five evolution rounds")
+    if rounds + 1 > grading.validation_max_calls:
+        raise ValueError("configured Bio validation budget cannot cover the requested rounds")
     if not thinking.strip():
         raise ValueError("thinking must be non-empty")
     prepared_inputs = prepare_gene_discovery_inputs(paths, reuse_state_output=False)
@@ -294,7 +296,7 @@ def run_gene_discovery(
     bridge = bio_external_bridge(
         factory="examples.bio.gene_discovery:create_state_only_executor",
         config=bridge_config,
-        tool_ids=("state_predict",),
+        tool_ids=_GENE_EXPERIMENT.tool_ids,
         max_tool_calls=8,
     )
     from .agent import build_bio_external_agent_runtime
@@ -310,7 +312,7 @@ def run_gene_discovery(
         },
         workspace_root=paths.run_dir / "agent-workspaces",
     )
-    evaluator = build_evaluator_image(prepared)
+    evaluator = build_evaluator_image(prepared, grading)
     try:
         _run_prepared_demo(
             prepared,
@@ -320,6 +322,7 @@ def run_gene_discovery(
             rounds=rounds,
             model=model,
             thinking=thinking,
+            grading=grading,
         )
     finally:
         runtime.close()
@@ -335,6 +338,7 @@ def _run_prepared_demo(
     rounds: int,
     model: str,
     thinking: str = DEFAULT_THINKING,
+    grading: BioGradingConfig = _DEFAULT_GRADING,
 ) -> dict[str, Any]:
     run_dir.mkdir(parents=True, exist_ok=True)
     artifacts = ArtifactStore(run_dir / "artifacts")
@@ -355,7 +359,7 @@ def _run_prepared_demo(
     proposer = ExternalAgentRankingProposer(
         runtime,
         candidates=prepared.candidates,
-        tool_ids=("state_predict",),
+        tool_ids=_GENE_EXPERIMENT.tool_ids,
         task_prefix="perturbhd-k562-state",
         task_context={
             "dataset": DATASET_ID,
@@ -384,7 +388,7 @@ def _run_prepared_demo(
         candidates=prepared.candidates,
         phenotype=PHENOTYPE,
         artifacts=artifacts,
-        validation_budget=ValidationBudget(rounds + 1),
+        validation_budget=grading.validation_budget(),
     )
     evolution = StateEvolutionRunner(
         candidates=prepared.candidates,

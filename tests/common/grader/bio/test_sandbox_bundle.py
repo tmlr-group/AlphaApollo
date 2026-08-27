@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from alphaapollo.common.execution.bio.evaluation import (
+from alphaapollo.common.grader.bio import (
     EvaluationBudgetExhausted,
     EvaluationKey,
     EvaluationSandboxError,

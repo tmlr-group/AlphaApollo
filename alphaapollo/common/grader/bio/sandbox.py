@@ -1,4 +1,4 @@
-"""One-way, label-isolated execution of the protected evaluator image."""
+"""One-way, label-isolated execution of the protected Bio grader image."""
 
 from __future__ import annotations
 

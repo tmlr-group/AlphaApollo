@@ -322,7 +322,8 @@ def run_state_inference(
     """Compatibility entry point that validates host provenance and uses the sandbox.
 
     ``state_cli`` and the model paths identify the operator-selected STATE assets;
-    execution uses their pinned counterparts inside ``alphaapollo-state:v1``.
+    execution uses their pinned counterparts inside the canonical
+    ``alphaapollo-bio-vc:v1`` runtime.
     """
 
     checkpoint = Path(checkpoint)

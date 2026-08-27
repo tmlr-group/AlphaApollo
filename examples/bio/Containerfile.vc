@@ -3,9 +3,9 @@ FROM docker.io/library/python@sha256:876416ecde9aca2bcc90e1fb0c7a9500bbf749f5788
 ARG STATE_VERSION
 ARG STATE_CHECKPOINT_SHA256
 
-LABEL org.opencontainers.image.title="AlphaApollo STATE sandbox"
+LABEL org.opencontainers.image.title="AlphaApollo Bio VC runtime"
 LABEL org.opencontainers.image.version="${STATE_VERSION}"
-LABEL org.opencontainers.image.description="Pinned STATE runtime and Replogle K562 checkpoint"
+LABEL org.opencontainers.image.description="Pinned STATE model and fixed AlphaApollo Bio operations"
 LABEL org.opencontainers.image.state.checkpoint.sha256="${STATE_CHECKPOINT_SHA256}"
 
 ENV VIRTUAL_ENV=/opt/arc-state
@@ -36,9 +36,9 @@ RUN rm -f /opt/arc-state/bin/python /opt/arc-state/bin/python3 /opt/arc-state/bi
     && state --help >/dev/null \
     && python -m py_compile /opt/alphaapollo-bio/*.py \
     && mkdir -p /workspace/inputs /workspace/outputs \
-    && chown -R 65532:65532 /workspace
+    && chown -R 65532:65532 /workspace /opt/alphaapollo-bio
 
 WORKDIR /workspace
 USER 65532:65532
 
-CMD ["state", "--help"]
+CMD ["/opt/arc-state/bin/python", "/opt/alphaapollo-bio/container_entrypoint.py"]

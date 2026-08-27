@@ -1,4 +1,4 @@
-"""Fail-closed budgets for validation and final-test evaluation."""
+"""Fail-closed budgets for Bio validation and final-test grading."""
 
 from __future__ import annotations
 
