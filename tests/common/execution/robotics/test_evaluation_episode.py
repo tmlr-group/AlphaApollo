@@ -4,11 +4,14 @@ from dataclasses import replace
 
 from alphaapollo.common.execution.robotics import (
     DriverDecision,
+    DriverRequest,
     DriverStopReason,
     EpisodeFailureStage,
     EpisodeOutcome,
     EpisodeSpec,
     EpisodeValidity,
+    PublicRobotObservation,
+    PublicRobotProprioception,
     RobotAction,
     RobotObservation,
     RobotTask,
@@ -16,6 +19,9 @@ from alphaapollo.common.execution.robotics import (
     run_robot_episode,
 )
 from alphaapollo.common.execution.robotics.backends import FakeBackend
+from alphaapollo.common.execution.robotics.evaluation_episode import (
+    EpisodeSpec as EvaluationEpisodeSpec,
+)
 
 
 def _observation(step: int = 0) -> RobotObservation:
@@ -108,12 +114,106 @@ class _Driver:
         return self.decision
 
 
+class _CapturingDriver(_Driver):
+    def __init__(self, decision: DriverDecision) -> None:
+        super().__init__(decision)
+        self.requests: list[object] = []
+
+    def decide(self, request: object) -> DriverDecision:
+        self.requests.append(request)
+        return super().decide(request)
+
+
 class _ConsumeThenFailBackend(FakeBackend):
     def execute(self, action: RobotAction) -> RobotTransition:
         transition = super().execute(action)
         if self.steps_used == 2:
             raise RuntimeError("failure after native step consumption")
         return transition
+
+
+def test_package_facade_exports_the_non_reserved_evaluation_module() -> None:
+    assert EpisodeSpec is EvaluationEpisodeSpec
+
+
+def test_driver_receives_only_public_episode_context_and_observation() -> None:
+    private_observation = RobotObservation(
+        state={
+            "proprio": {"robot0_joint_pos": [0.1, 0.2]},
+            "private_state_canary": "state-secret",
+        },
+        timestamp="private-timestamp",
+        backend_metadata={"private_backend_canary": "backend-secret"},
+    )
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(
+            RobotTransition(
+                observation=private_observation,
+                steps_used=1,
+                terminated=False,
+                truncated=False,
+                success=None,
+            ),
+        ),
+    )
+    driver = _CapturingDriver(DriverDecision(stop_reason=DriverStopReason.COMPLETED))
+    private_task = RobotTask(
+        task_id="private-row",
+        benchmark="libero",
+        instruction="do task",
+        environment_version="libero-v1",
+        backend_metadata={"private_task_canary": "task-secret"},
+    )
+
+    result = run_robot_episode(_spec(task=private_task), driver, backend)
+
+    assert len(driver.requests) == 1
+    request = driver.requests[0]
+    assert isinstance(request, DriverRequest)
+    assert request.episode_id == "run:suite:000:000"
+    assert request.instruction == "do task"
+    assert request.suite == "suite"
+    assert request.task_index == 0
+    assert request.rollout_index == 0
+    assert request.initial_state_index == 0
+    assert not hasattr(request, "episode")
+    assert not hasattr(request, "task")
+    assert isinstance(request.observation, PublicRobotObservation)
+    assert request.observation.proprioception == PublicRobotProprioception(
+        joint_positions_rad=(0.1, 0.2)
+    )
+    assert not hasattr(request.observation, "state")
+    assert not hasattr(request.observation, "backend_metadata")
+    assert not hasattr(request.observation, "timestamp")
+    assert result.spec.task.backend_metadata["private_task_canary"] == "task-secret"
+    assert result.actions[0].transition.observation.state["private_state_canary"] == "state-secret"
+
+
+def test_invalid_public_observation_projection_is_protocol_invalid_before_driver_call() -> None:
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(
+            RobotTransition(
+                observation=RobotObservation(
+                    state={"proprio": {"robot0_eef_pos": [0.0, 0.1]}},
+                ),
+                steps_used=1,
+                terminated=False,
+                truncated=False,
+                success=None,
+            ),
+        ),
+    )
+    driver = _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED))
+
+    result = run_robot_episode(_spec(), driver, backend)
+
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert driver.calls == 0
+    assert result.driver_attempts == ()
+    assert "public Driver contract" in (result.error or "")
 
 
 def test_backend_terminal_failure_is_protocol_invalid() -> None:
@@ -153,11 +253,11 @@ def test_success_is_checked_after_every_native_action() -> None:
     assert result.reset is not None
 
 
-def test_typed_stop_is_a_valid_benchmark_failure() -> None:
+def test_completed_stop_is_a_valid_benchmark_failure() -> None:
     backend = FakeBackend(initial_observation=_observation(), transitions=(_transition(1),))
     result = run_robot_episode(
         _spec(),
-        _Driver(DriverDecision(stop_reason=DriverStopReason.UNRECOVERABLE)),
+        _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED)),
         backend,
     )
 
@@ -166,6 +266,29 @@ def test_typed_stop_is_a_valid_benchmark_failure() -> None:
     assert result.failure_stage is EpisodeFailureStage.DRIVER
     assert result.correct is False
     assert result.reset is not None
+
+
+def test_unrecoverable_stop_is_system_invalid_with_driver_evidence() -> None:
+    backend = FakeBackend(initial_observation=_observation(), transitions=(_transition(1),))
+    result = run_robot_episode(
+        _spec(),
+        _Driver(DriverDecision(stop_reason=DriverStopReason.UNRECOVERABLE)),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.SYSTEM_INVALID
+    assert result.outcome is None
+    assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert result.terminal_reason == "driver_stop:unrecoverable"
+    assert result.correct is None
+    assert result.reset is not None
+    assert len(result.driver_attempts) == 1
+    attempt = result.driver_attempts[0]
+    assert attempt.decision is not None
+    assert attempt.decision.stop_reason is DriverStopReason.UNRECOVERABLE
+    assert attempt.executed_actions == 0
+    assert attempt.error == "driver reported UNRECOVERABLE"
+    assert result.error == "driver reported UNRECOVERABLE"
 
 
 def test_unverified_method_budget_stop_is_evidence_invalid() -> None:
@@ -184,9 +307,11 @@ def test_unverified_method_budget_stop_is_evidence_invalid() -> None:
     assert result.validity is EpisodeValidity.EVIDENCE_INVALID
     assert result.outcome is None
     assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert result.terminal_reason == "driver_stop:method_budget_exhausted"
     assert result.correct is None
     assert result.reset is not None
     assert len(result.driver_calls) == 1
+    assert result.driver_calls[0].error == result.error
     assert "predeclared method budget" in (result.error or "")
 
 

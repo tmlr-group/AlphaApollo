@@ -66,6 +66,7 @@ from alphaapollo.workflows.records import (
     ScoredTask,
     WorkflowInput,
     WorkflowResult,
+    _canonical_robot_episode_fingerprint,
     load_run_record,
     write_robot_episode_evidence,
     write_run_record,
@@ -325,6 +326,11 @@ def build_robotics_episode_plan(
             raise InputDataError(
                 f"prepared robotics row {row_index} is missing task payload field {exc.args[0]!r}"
             ) from exc
+        if instruction != item.problem:
+            raise InputDataError(
+                f"prepared robotics row {row_index} public problem does not match its "
+                "private task instruction"
+            )
         if not isinstance(metadata, Mapping):
             raise InputDataError(
                 f"prepared robotics row {row_index} backend_metadata must be a mapping"
@@ -500,8 +506,9 @@ def build_robotics_episode_plan(
 def _robotics_episode_fingerprint(spec: EpisodeSpec) -> str:
     """Hash every prepared task and Profile value that can affect an Episode."""
 
-    encoded = json.dumps(spec.to_dict(), sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    fingerprint = _canonical_robot_episode_fingerprint(spec.to_dict())
+    assert fingerprint is not None
+    return fingerprint
 
 
 def _robotics_source_digest() -> str | None:

@@ -341,7 +341,10 @@ class ScoredTask:
 # the evaluator identity that produced it. Older rows cannot prove either, so
 # accepting them for resume would let a new evaluator publish stale evidence.
 RESULT_SCHEMA_VERSION = 6
-ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION = 2
+# v3 records the closed public Driver request instead of the private Episode
+# and raw Backend observation, and resume reprojects that request from the
+# private trace before accepting it.
+ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION = 3
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
 
@@ -734,13 +737,7 @@ def _robot_episode_evidence_payload(
         ],
         "driver_attempts": [
             {
-                "request": {
-                    "episode_id": attempt.request.episode.episode_id,
-                    "observation": attempt.request.observation.to_dict(),
-                    "prediction_horizon": attempt.request.prediction_horizon,
-                    "remaining_policy_steps": attempt.request.remaining_policy_steps,
-                    "call_index": attempt.request.call_index,
-                },
+                "request": _driver_request_evidence(attempt.request),
                 "decision": (
                     None
                     if attempt.decision is None
@@ -764,6 +761,62 @@ def _robot_episode_evidence_payload(
             }
             for attempt in result.driver_attempts
         ],
+    }
+
+
+def _driver_request_evidence(request: object) -> dict[str, Any]:
+    """Persist exactly the public projection supplied to an evaluation Driver."""
+
+    from alphaapollo.common.execution.robotics import DriverRequest
+
+    assert isinstance(request, DriverRequest)
+    return {
+        "episode_id": request.episode_id,
+        "instruction": request.instruction,
+        "suite": request.suite,
+        "task_index": request.task_index,
+        "rollout_index": request.rollout_index,
+        "initial_state_index": request.initial_state_index,
+        "observation": _public_observation_evidence(request.observation),
+        "prediction_horizon": request.prediction_horizon,
+        "remaining_policy_steps": request.remaining_policy_steps,
+        "call_index": request.call_index,
+    }
+
+
+def _public_observation_evidence(observation: object) -> dict[str, Any]:
+    """Serialize the closed public observation shape used by Driver evidence."""
+
+    from alphaapollo.common.execution.robotics import PublicRobotObservation
+
+    assert isinstance(observation, PublicRobotObservation)
+    proprioception = observation.proprioception
+    proprioception_payload = None
+    if proprioception is not None:
+        proprioception_payload = {
+            name: list(value)
+            for name in (
+                "joint_positions_rad",
+                "gripper_joint_positions_m",
+                "end_effector_position_m",
+                "end_effector_quaternion_xyzw",
+            )
+            if (value := getattr(proprioception, name)) is not None
+        }
+        proprioception_payload["end_effector_frame"] = proprioception.end_effector_frame
+    return {
+        "rgb_views": [
+            {
+                "name": view.name,
+                "role": view.role.value,
+                "image_handle": {
+                    "artifact_id": view.artifact_ref.id,
+                    "media_type": view.artifact_ref.type,
+                },
+            }
+            for view in observation.rgb_views
+        ],
+        "proprioception": proprioception_payload,
     }
 
 
@@ -892,20 +945,26 @@ def _robot_episode_projection_matches(
     record: RunRecord,
     stored: Mapping[str, Any],
     evidence: Mapping[str, Any],
+    *,
+    expected_fingerprint: str,
 ) -> bool:
     """Verify that a robotics score row is exactly projected from its trace."""
 
     evaluation = record.evaluation
     episode = evidence.get("episode")
+    reset = evidence.get("reset")
     result = evidence.get("result")
+    actions = evidence.get("actions")
     action_attempts = evidence.get("action_attempts")
     driver_attempts = evidence.get("driver_attempts")
     if (
         evaluation is None
         or not isinstance(episode, Mapping)
         or not isinstance(result, Mapping)
+        or not isinstance(actions, list)
         or not isinstance(action_attempts, list)
         or not isinstance(driver_attempts, list)
+        or _canonical_robot_episode_fingerprint(episode) != expected_fingerprint
     ):
         return False
 
@@ -979,8 +1038,17 @@ def _robot_episode_projection_matches(
     if not _projection_value_matches(result["policy_steps"], policy_steps):
         return False
 
-    driver_metrics = _robot_driver_attempt_metrics(driver_attempts, episode["episode_id"])
+    driver_metrics = _robot_driver_attempt_metrics(driver_attempts, episode)
     if driver_metrics is None:
+        return False
+    if not _robot_driver_observations_match(
+        driver_attempts,
+        episode=episode,
+        reset=reset,
+        actions=actions,
+    ):
+        return False
+    if not _robot_driver_stop_semantics_match(driver_attempts, result):
         return False
     rounds, prompt_tokens, completion_tokens = driver_metrics
 
@@ -1061,10 +1129,30 @@ def _robot_action_attempt_metrics(attempts: list[object]) -> tuple[int, int, int
 
 def _robot_driver_attempt_metrics(
     attempts: list[object],
-    episode_id: object,
+    episode: Mapping[str, Any],
 ) -> tuple[int, int, int] | None:
+    task = episode.get("task")
+    policy_horizon = episode.get("policy_horizon")
+    if not isinstance(task, Mapping) or not _is_positive_int(policy_horizon):
+        return None
+    expected_request = {
+        "episode_id": episode.get("episode_id"),
+        "instruction": task.get("instruction"),
+        "suite": episode.get("suite"),
+        "task_index": episode.get("task_index"),
+        "rollout_index": episode.get("rollout_index"),
+        "initial_state_index": episode.get("initial_state_index"),
+        "prediction_horizon": episode.get("prediction_horizon"),
+    }
+    request_fields = {
+        *expected_request,
+        "observation",
+        "remaining_policy_steps",
+        "call_index",
+    }
     prompt_tokens = 0
     completion_tokens = 0
+    policy_steps_before = 0
     for call_index, attempt in enumerate(attempts):
         if not isinstance(attempt, Mapping):
             return None
@@ -1074,9 +1162,18 @@ def _robot_driver_attempt_metrics(
         executed_actions = attempt.get("executed_actions")
         if (
             not isinstance(request, Mapping)
-            or request.get("episode_id") != episode_id
+            or set(request) != request_fields
+            or any(
+                not _projection_value_matches(request.get(key), expected)
+                for key, expected in expected_request.items()
+            )
             or not _projection_value_matches(request.get("call_index"), call_index)
+            or not _projection_value_matches(
+                request.get("remaining_policy_steps"),
+                policy_horizon - policy_steps_before,
+            )
             or not _is_non_negative_int(executed_actions)
+            or executed_actions > policy_horizon - policy_steps_before
             or (error is not None and not _is_non_empty_string(error))
         ):
             return None
@@ -1084,11 +1181,27 @@ def _robot_driver_attempt_metrics(
             if executed_actions != 0 or attempt.get("discarded_actions") is not None:
                 return None
             continue
-        if not isinstance(decision, Mapping):
+        if not isinstance(decision, Mapping) or set(decision) != {
+            "actions",
+            "stop_reason",
+            "usage",
+        }:
             return None
         actions = decision.get("actions")
+        stop_reason = decision.get("stop_reason")
         usage = decision.get("usage")
-        if not isinstance(actions, list) or not isinstance(usage, Mapping):
+        if (
+            not isinstance(actions, list)
+            or stop_reason
+            not in {
+                None,
+                "completed",
+                "method_budget_exhausted",
+                "unrecoverable",
+            }
+            or bool(actions) == (stop_reason is not None)
+            or not isinstance(usage, Mapping)
+        ):
             return None
         if executed_actions > len(actions) or not _projection_value_matches(
             attempt.get("discarded_actions"), len(actions) - executed_actions
@@ -1099,7 +1212,196 @@ def _robot_driver_attempt_metrics(
                 return None
         prompt_tokens += usage.get("prompt_tokens", 0)
         completion_tokens += usage.get("completion_tokens", 0)
+        policy_steps_before += executed_actions
     return len(attempts), prompt_tokens, completion_tokens
+
+
+def _canonical_robot_episode_fingerprint(episode: Mapping[str, Any]) -> str | None:
+    """Hash the complete private Episode mapping in its canonical JSON form."""
+
+    try:
+        encoded = json.dumps(
+            episode,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError):
+        return None
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _robot_driver_observations_match(
+    attempts: list[object],
+    *,
+    episode: Mapping[str, Any],
+    reset: object,
+    actions: list[object],
+) -> bool:
+    """Reproject each private pre-call observation and match Driver evidence."""
+
+    if not attempts:
+        return True
+    settling_steps = episode.get("settling_steps")
+    if not _is_positive_int(settling_steps) or not isinstance(reset, Mapping):
+        return False
+    private_observation = reset.get("observation")
+    if not isinstance(private_observation, Mapping):
+        return False
+
+    action_index = 0
+    for settling_index in range(settling_steps):
+        if action_index >= len(actions):
+            return False
+        private_observation = _robot_action_observation(
+            actions[action_index],
+            phase="settling",
+            phase_index=settling_index,
+        )
+        if private_observation is None:
+            return False
+        action_index += 1
+
+    policy_index = 0
+    final_attempt_index = len(attempts) - 1
+    for attempt_index, attempt in enumerate(attempts):
+        if not isinstance(attempt, Mapping):
+            return False
+        request = attempt.get("request")
+        executed_actions = attempt.get("executed_actions")
+        if not isinstance(request, Mapping) or not _is_non_negative_int(executed_actions):
+            return False
+        projected = _project_public_observation_evidence(private_observation)
+        if projected is None or not _projection_value_matches(
+            request.get("observation"), projected
+        ):
+            return False
+
+        available_actions = 0
+        while available_actions < executed_actions and action_index < len(actions):
+            candidate = _robot_action_observation(
+                actions[action_index],
+                phase="policy",
+                phase_index=policy_index,
+            )
+            if candidate is None:
+                return False
+            private_observation = candidate
+            action_index += 1
+            policy_index += 1
+            available_actions += 1
+
+        is_final_error = attempt_index == final_attempt_index and attempt.get("error") is not None
+        if is_final_error:
+            if available_actions not in {
+                executed_actions,
+                max(0, executed_actions - 1),
+            }:
+                return False
+        elif available_actions != executed_actions:
+            return False
+        if attempt_index < final_attempt_index and attempt.get("error") is not None:
+            return False
+
+    return action_index == len(actions)
+
+
+def _robot_action_observation(
+    action: object,
+    *,
+    phase: str,
+    phase_index: int,
+) -> Mapping[str, Any] | None:
+    if (
+        not isinstance(action, Mapping)
+        or action.get("phase") != phase
+        or not _projection_value_matches(action.get("phase_index"), phase_index)
+    ):
+        return None
+    transition = action.get("transition")
+    if not isinstance(transition, Mapping):
+        return None
+    observation = transition.get("observation")
+    return observation if isinstance(observation, Mapping) else None
+
+
+def _project_public_observation_evidence(
+    value: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    from alphaapollo.common.execution.robotics import (
+        RobotObservation,
+        to_public_robot_observation,
+    )
+
+    if set(value) != {"state", "artifact_refs", "timestamp", "backend_metadata"}:
+        return None
+    try:
+        private = RobotObservation(
+            state=value["state"],
+            artifact_refs=value["artifact_refs"],
+            timestamp=value["timestamp"],
+            backend_metadata=value["backend_metadata"],
+        )
+        public = to_public_robot_observation(private)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return _public_observation_evidence(public)
+
+
+def _robot_driver_stop_semantics_match(
+    attempts: list[object],
+    result: Mapping[str, Any],
+) -> bool:
+    terminal_reason = result.get("terminal_reason")
+    stop_attempts: list[tuple[int, Mapping[str, Any], str]] = []
+    for attempt_index, attempt in enumerate(attempts):
+        if not isinstance(attempt, Mapping):
+            return False
+        decision = attempt.get("decision")
+        if not isinstance(decision, Mapping) or decision.get("stop_reason") is None:
+            continue
+        stop_reason = decision.get("stop_reason")
+        if not isinstance(stop_reason, str):
+            return False
+        stop_attempts.append((attempt_index, attempt, stop_reason))
+    if any(index != len(attempts) - 1 for index, _attempt, _reason in stop_attempts):
+        return False
+
+    expected_stop_reason = {
+        "driver_stop:completed": "completed",
+        "driver_stop:method_budget_exhausted": "method_budget_exhausted",
+        "driver_stop:unrecoverable": "unrecoverable",
+    }.get(terminal_reason)
+    if expected_stop_reason is None:
+        return not stop_attempts and not (
+            isinstance(terminal_reason, str) and terminal_reason.startswith("driver_stop:")
+        )
+    if len(stop_attempts) != 1:
+        return False
+    _attempt_index, final_attempt, stop_reason = stop_attempts[0]
+    if stop_reason != expected_stop_reason:
+        return False
+
+    if terminal_reason == "driver_stop:completed":
+        return (
+            final_attempt.get("error") is None
+            and result.get("validity") == "VALID"
+            and result.get("outcome") == "FAILURE"
+            and result.get("failure_stage") == "driver"
+            and result.get("error") is None
+        )
+    expected_validity = (
+        "EVIDENCE_INVALID"
+        if terminal_reason == "driver_stop:method_budget_exhausted"
+        else "SYSTEM_INVALID"
+    )
+    return (
+        _is_non_empty_string(final_attempt.get("error"))
+        and final_attempt.get("error") == result.get("error")
+        and result.get("validity") == expected_validity
+        and result.get("outcome") is None
+        and result.get("failure_stage") == "driver"
+    )
 
 
 def _is_non_empty_string(value: object) -> bool:
@@ -1108,6 +1410,10 @@ def _is_non_empty_string(value: object) -> bool:
 
 def _is_non_negative_int(value: object) -> bool:
     return type(value) is int and value >= 0
+
+
+def _is_positive_int(value: object) -> bool:
+    return type(value) is int and value > 0
 
 
 def _projection_value_matches(actual: object, expected: object) -> bool:
@@ -1219,7 +1525,12 @@ def load_run_record(
             )
             or episode.get("episode_id") != problem_id
             or digest != record.evaluation.evidence_digest
-            or not _robot_episode_projection_matches(record, data, evidence)
+            or not _robot_episode_projection_matches(
+                record,
+                data,
+                evidence,
+                expected_fingerprint=fingerprint,
+            )
         ):
             return None
     return record

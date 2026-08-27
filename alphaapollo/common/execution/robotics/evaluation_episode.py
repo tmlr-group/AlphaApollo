@@ -3,7 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Execute exactly one profile-resolved robot Episode.
+"""Execute exactly one profile-resolved robot evaluation Episode.
 
 This module owns no YAML, Suite scheduling, persistence, or reporting. Its only
 inputs are immutable values already selected by the Workflow layer plus a
@@ -25,11 +25,13 @@ from alphaapollo.common.execution.robotics.protocol import (
 )
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
+    PublicRobotObservation,
     RobotAction,
     RobotObservation,
     RobotResetResult,
     RobotTask,
     RobotTransition,
+    to_public_robot_observation,
 )
 
 
@@ -155,11 +157,34 @@ class EpisodeSpec:
 
 @dataclass(frozen=True, slots=True)
 class DriverRequest:
-    episode: EpisodeSpec
-    observation: RobotObservation
+    """Public-by-construction input for one evaluation Driver call.
+
+    The evaluator retains the private ``EpisodeSpec`` and raw Backend
+    observation. A Driver receives only the public instruction, schedule
+    identity needed for correlation, and the established public observation
+    DTO from Issue #292.
+    """
+
+    episode_id: str
+    instruction: str
+    suite: str
+    task_index: int
+    rollout_index: int
+    initial_state_index: int
+    observation: PublicRobotObservation
     prediction_horizon: int
     remaining_policy_steps: int
     call_index: int
+
+    def __post_init__(self) -> None:
+        for name in ("episode_id", "instruction", "suite"):
+            object.__setattr__(self, name, _non_empty(getattr(self, name), path=f"$.{name}"))
+        for name in ("task_index", "rollout_index", "initial_state_index", "call_index"):
+            _non_negative_int(getattr(self, name), path=f"$.{name}")
+        for name in ("prediction_horizon", "remaining_policy_steps"):
+            _positive_int(getattr(self, name), path=f"$.{name}")
+        if not isinstance(self.observation, PublicRobotObservation):
+            raise TypeError("$.observation must be a PublicRobotObservation")
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +337,36 @@ class _EpisodeEvidenceError(RuntimeError):
         super().__init__(message)
 
 
+def _public_driver_request(
+    spec: EpisodeSpec,
+    observation: RobotObservation,
+    *,
+    remaining_policy_steps: int,
+    call_index: int,
+) -> DriverRequest:
+    """Project private evaluator state onto the only object a Driver receives."""
+
+    try:
+        public_observation = to_public_robot_observation(observation)
+    except (TypeError, ValueError) as exc:
+        raise _EpisodeProtocolError(
+            f"Backend observation cannot satisfy the public Driver contract: {exc}",
+            stage=EpisodeFailureStage.DRIVER,
+        ) from exc
+    return DriverRequest(
+        episode_id=spec.episode_id,
+        instruction=spec.task.instruction,
+        suite=spec.suite,
+        task_index=spec.task_index,
+        rollout_index=spec.rollout_index,
+        initial_state_index=spec.initial_state_index,
+        observation=public_observation,
+        prediction_horizon=spec.prediction_horizon,
+        remaining_policy_steps=remaining_policy_steps,
+        call_index=call_index,
+    )
+
+
 def run_robot_episode(
     spec: EpisodeSpec,
     driver: RobotEvaluationDriver,
@@ -379,10 +434,9 @@ def run_robot_episode(
         call_index = 0
         while policy_steps < spec.policy_horizon:
             stage = EpisodeFailureStage.DRIVER
-            request = DriverRequest(
-                episode=spec,
-                observation=observation,
-                prediction_horizon=spec.prediction_horizon,
+            request = _public_driver_request(
+                spec,
+                observation,
                 remaining_policy_steps=spec.policy_horizon - policy_steps,
                 call_index=call_index,
             )
@@ -409,10 +463,51 @@ def run_robot_episode(
                     )
                 if decision.stop_reason is not None:
                     if decision.stop_reason is DriverStopReason.METHOD_BUDGET_EXHAUSTED:
-                        raise _EpisodeEvidenceError(
+                        error = (
                             "METHOD_BUDGET_EXHAUSTED cannot be scored without a predeclared "
-                            "method budget and auditable exhaustion evidence",
-                            stage=EpisodeFailureStage.DRIVER,
+                            "method budget and auditable exhaustion evidence"
+                        )
+                        driver_attempts.append(
+                            DriverAttemptEvidence(
+                                request=request,
+                                decision=decision,
+                                executed_actions=0,
+                                error=error,
+                            )
+                        )
+                        return EpisodeResult(
+                            spec=spec,
+                            validity=EpisodeValidity.EVIDENCE_INVALID,
+                            outcome=None,
+                            failure_stage=EpisodeFailureStage.DRIVER,
+                            terminal_reason="driver_stop:method_budget_exhausted",
+                            actions=tuple(actions),
+                            action_attempts=tuple(action_attempts),
+                            driver_attempts=tuple(driver_attempts),
+                            error=error,
+                            reset=reset,
+                        )
+                    if decision.stop_reason is DriverStopReason.UNRECOVERABLE:
+                        error = "driver reported UNRECOVERABLE"
+                        driver_attempts.append(
+                            DriverAttemptEvidence(
+                                request=request,
+                                decision=decision,
+                                executed_actions=0,
+                                error=error,
+                            )
+                        )
+                        return EpisodeResult(
+                            spec=spec,
+                            validity=EpisodeValidity.SYSTEM_INVALID,
+                            outcome=None,
+                            failure_stage=EpisodeFailureStage.DRIVER,
+                            terminal_reason="driver_stop:unrecoverable",
+                            actions=tuple(actions),
+                            action_attempts=tuple(action_attempts),
+                            driver_attempts=tuple(driver_attempts),
+                            error=error,
+                            reset=reset,
                         )
                     driver_attempts.append(
                         DriverAttemptEvidence(

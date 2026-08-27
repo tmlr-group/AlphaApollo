@@ -1,6 +1,6 @@
 """Robot execution contracts shared by tools, environments, and backends."""
 
-from alphaapollo.common.execution.robotics.episode import (
+from alphaapollo.common.execution.robotics.evaluation_episode import (
     ActionAttemptEvidence,
     ActionEvidence,
     ActionPhase,

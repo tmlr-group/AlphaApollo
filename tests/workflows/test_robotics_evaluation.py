@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -10,6 +11,7 @@ import yaml
 
 import alphaapollo.workflows.resources as resources_module
 import alphaapollo.workflows.run as run_module
+from alphaapollo.common.execution.robotics import DriverDecision, DriverStopReason
 from alphaapollo.workflows.config import (
     ConfigError,
     evaluation_profile_digest,
@@ -129,6 +131,17 @@ def _input(state: int, *, task_index: int = 0) -> WorkflowInput:
             },
         },
     )
+
+
+def _rewrite_evidence_with_matching_digest(
+    evidence_path: Path,
+    trace: dict[str, object],
+) -> None:
+    evidence_path.write_text(json.dumps(trace), encoding="utf-8")
+    result_path = evidence_path.with_name("result.json")
+    stored = json.loads(result_path.read_text(encoding="utf-8"))
+    stored["evaluation"]["evidence_digest"] = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+    result_path.write_text(json.dumps(stored), encoding="utf-8")
 
 
 def test_profile_digest_is_stable_and_covers_all_semantics(tmp_path: Path) -> None:
@@ -254,6 +267,23 @@ def test_episode_plan_preserves_profile_task_rollout_and_initial_state_order(
     assert [episode.task.task_id for episode in plan] == ["row-0-0", "row-0-1"]
 
 
+def test_episode_plan_rejects_public_and_private_instruction_mismatch(tmp_path: Path) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    original = _input(0)
+    mismatched = WorkflowInput(
+        input_id=original.input_id,
+        problem="different public instruction",
+        task_payload=original.task_payload,
+    )
+
+    with pytest.raises(ValueError, match="public problem does not match.*private task"):
+        build_robotics_episode_plan(
+            config,
+            [mismatched, _input(1)],
+            driver_identity="fake-method-v1",
+        )
+
+
 def test_non_contiguous_initial_states_are_rejected(tmp_path: Path) -> None:
     config = parse_run_config(_raw_config(tmp_path))
     with pytest.raises(ValueError, match="contiguous"):
@@ -326,7 +356,7 @@ def test_initial_states_must_agree_on_task_metadata(tmp_path: Path) -> None:
     payload["instruction"] = "different instruction"
     changed = WorkflowInput(
         input_id=changed.input_id,
-        problem=changed.problem,
+        problem="different instruction",
         task_payload=payload,
     )
     with pytest.raises(ValueError, match="disagree on Task metadata"):
@@ -387,6 +417,24 @@ def test_end_to_end_uses_run_record_resume_and_completeness_report(tmp_path: Pat
     assert trace["action_attempts"]
     assert trace["driver_attempts"]
     assert trace["driver_attempts"][0]["error"] is None
+    request = trace["driver_attempts"][0]["request"]
+    assert set(request) == {
+        "episode_id",
+        "instruction",
+        "suite",
+        "task_index",
+        "rollout_index",
+        "initial_state_index",
+        "observation",
+        "prediction_horizon",
+        "remaining_policy_steps",
+        "call_index",
+    }
+    assert set(request["observation"]) == {"rgb_views", "proprioception"}
+    assert "task" not in request
+    assert "state" not in request["observation"]
+    assert "backend_metadata" not in request["observation"]
+    assert "timestamp" not in request["observation"]
     stored = json.loads(results[0].read_text(encoding="utf-8"))
     assert stored["trajectory_location"] in {str(path.resolve()) for path in evidence}
     assert len(stored["evaluation"]["evidence_digest"]) == 64
@@ -421,7 +469,7 @@ def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
 
     evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
     trace = json.loads(evidence_path.read_text(encoding="utf-8"))
-    assert trace["episode_evidence_schema_version"] == 2
+    assert trace["episode_evidence_schema_version"] == 3
     assert "driver_calls" not in trace
     assert len(trace["driver_attempts"]) == 1
     attempt = trace["driver_attempts"][0]
@@ -433,6 +481,38 @@ def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
     result_path = evidence_path.with_name("result.json")
     stored = json.loads(result_path.read_text(encoding="utf-8"))
     assert stored["rounds"] == 1
+
+
+def test_unrecoverable_driver_stop_remains_eligible_for_invalid_episode_retry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    def alternate_unrecoverable_and_completed(
+        _driver: object,
+        _request: object,
+    ) -> DriverDecision:
+        nonlocal calls
+        calls += 1
+        reason = DriverStopReason.UNRECOVERABLE if calls % 2 == 1 else DriverStopReason.COMPLETED
+        return DriverDecision(stop_reason=reason)
+
+    monkeypatch.setattr(
+        resources_module._FakeEvaluationDriver,
+        "decide",
+        alternate_unrecoverable_and_completed,
+    )
+    raw = _raw_config(tmp_path)
+    raw["evaluation_profile"]["invalid_episode_retries"] = 1  # type: ignore[index]
+    config = parse_run_config(raw)
+
+    report = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    assert calls == 4
+    assert report["status"] == "DIAGNOSTIC_COMPLETE"
+    assert report["suites"]["suite_a"]["invalid_episodes"] == 0
+    assert report["suites"]["suite_a"]["success_rate"] == 0.0
 
 
 def test_resume_identity_covers_resource_config_and_the_full_prepared_task(
@@ -487,7 +567,123 @@ def test_resume_refuses_a_result_whose_episode_evidence_was_modified(tmp_path: P
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
 
     restored = json.loads(evidence_path.read_text(encoding="utf-8"))
-    assert restored["episode_evidence_schema_version"] == 2
+    assert restored["episode_evidence_schema_version"] == 3
+
+
+def test_resume_refuses_tampered_public_driver_request_with_matching_digest(
+    tmp_path: Path,
+) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
+    request = trace["driver_attempts"][0]["request"]
+    original_instruction = request["instruction"]
+    trace["episode"]["task"]["instruction"] = "tampered public instruction"
+    request["instruction"] = "tampered public instruction"
+    _rewrite_evidence_with_matching_digest(evidence_path, trace)
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert restored["episode"]["task"]["instruction"] == original_instruction
+    assert restored["driver_attempts"][0]["request"]["instruction"] == original_instruction
+
+
+def test_resume_reprojects_private_observation_before_accepting_driver_evidence(
+    tmp_path: Path,
+) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
+    request = trace["driver_attempts"][0]["request"]
+    assert request["observation"]["proprioception"] is None
+    request["observation"]["proprioception"] = {
+        "joint_positions_rad": [999.0],
+        "end_effector_frame": "world",
+    }
+    _rewrite_evidence_with_matching_digest(evidence_path, trace)
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert restored["driver_attempts"][0]["request"]["observation"] == {
+        "rgb_views": [],
+        "proprioception": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "terminal_reason"),
+    [
+        (DriverStopReason.UNRECOVERABLE, "driver_stop:unrecoverable"),
+        (
+            DriverStopReason.METHOD_BUDGET_EXHAUSTED,
+            "driver_stop:method_budget_exhausted",
+        ),
+    ],
+)
+def test_resume_rejects_a_driver_stop_that_contradicts_its_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stop_reason: DriverStopReason,
+    terminal_reason: str,
+) -> None:
+    calls = 0
+
+    def stop_driver(_driver: object, _request: object) -> DriverDecision:
+        nonlocal calls
+        calls += 1
+        return DriverDecision(stop_reason=stop_reason)
+
+    monkeypatch.setattr(resources_module._FakeEvaluationDriver, "decide", stop_driver)
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert trace["result"]["terminal_reason"] == terminal_reason
+    trace["driver_attempts"][0]["decision"]["stop_reason"] = "completed"
+    _rewrite_evidence_with_matching_digest(evidence_path, trace)
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert calls == 3
+    assert restored["driver_attempts"][0]["decision"]["stop_reason"] == stop_reason.value
+
+
+def test_resume_rejects_a_stop_inserted_into_driver_exception_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    def fail_driver(_driver: object, _request: object) -> DriverDecision:
+        nonlocal calls
+        calls += 1
+        raise ValueError("provider decode failed")
+
+    monkeypatch.setattr(resources_module._FakeEvaluationDriver, "decide", fail_driver)
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
+    attempt = trace["driver_attempts"][0]
+    assert attempt["decision"] is None
+    attempt["decision"] = {
+        "actions": [],
+        "stop_reason": "unrecoverable",
+        "usage": {},
+    }
+    attempt["discarded_actions"] = 0
+    _rewrite_evidence_with_matching_digest(evidence_path, trace)
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert calls == 3
+    assert restored["driver_attempts"][0]["decision"] is None
 
 
 def test_resume_refuses_a_result_that_contradicts_its_episode_evidence(
