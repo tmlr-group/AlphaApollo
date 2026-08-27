@@ -54,6 +54,9 @@ def _robotics_output() -> AgentResult:
     return AgentResult(
         task_id="task-one:solve:1",
         final_text="The drawer stayed shut.",
+        # The environment-authored episode identity the unified dispatch
+        # requires before treating a terminal AgentResult as robotics output.
+        metadata={"environment_init": {"benchmark": "libero", "task_id": "task-one"}},
         turns=(
             AgentTurn(
                 index=0,
@@ -179,6 +182,39 @@ def test_unified_dispatch_fails_closed() -> None:
     assert unified.project_output(nonterminal, context=context, scope=scope) is None
     # Bio outputs fail closed when the discovery budget is not configured.
     assert unified.project_output(_bio_output(), context=context, scope=scope) is None
+
+
+def test_unified_never_projects_a_math_terminal_as_a_robotics_outcome() -> None:
+    """The default (tool) environment also ends episodes with done=True and a
+    boolean success — budget exhaustion returns success=False — so terminal
+    shape alone must not satisfy the robotics branch. Without the episode
+    identity from a robotics initialization, the entry is refused."""
+
+    unified = UnifiedMemoryAdapter()
+    context = _context()
+    scope = unified.scope(context=context)
+    math_terminal = AgentResult(
+        task_id="task-one:solve:1",
+        final_text="ran out of tool budget",
+        # No environment_init metadata: this is what a default-environment
+        # (Math with tools) result looks like after the env exhausts its turns.
+        turns=(
+            AgentTurn(
+                index=0,
+                generation_request=object(),
+                generation_response=object(),
+                environment_transition=EnvironmentTransition(
+                    observation={"tool": "python"},
+                    reward=0.0,
+                    done=True,
+                    success=False,
+                    termination_reason="limit",
+                ),
+            ),
+        ),
+    )
+
+    assert unified.project_output(math_terminal, context=context, scope=scope) is None
 
 
 def test_unified_adapter_writes_and_recalls_through_the_session(tmp_path) -> None:

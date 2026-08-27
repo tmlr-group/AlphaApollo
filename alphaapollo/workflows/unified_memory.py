@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from alphaapollo.common.execution.bio.evolution import EvolutionResult
 from alphaapollo.evolving.memory import MemoryEntry, MemoryScope
 from alphaapollo.reasoning.runtime import AgentResult
@@ -87,6 +89,18 @@ class UnifiedMemoryAdapter:
         if isinstance(output, VerificationResult):
             return self._verification.project_output(output, context=context, scope=scope)
         if isinstance(output, AgentResult):
+            # Terminal shape alone is not robotics authority. The default
+            # (tool) environment also ends episodes with done=True and a
+            # boolean success — budget exhaustion returns success=False — so a
+            # Math run with tools would otherwise be projected as a robotics
+            # outcome by this branch. Require the environment-authored episode
+            # identity that only robotics initializations carry: the validated
+            # task payload's benchmark, recorded by the runtime under
+            # metadata['environment_init'].
+            metadata = output.metadata if isinstance(output.metadata, Mapping) else {}
+            initialization = metadata.get("environment_init")
+            if not isinstance(initialization, Mapping) or not initialization.get("benchmark"):
+                return None
             return self._robotics.project_output(output, context=context, scope=scope)
         if isinstance(output, EvolutionResult):
             if self._bio is None:
