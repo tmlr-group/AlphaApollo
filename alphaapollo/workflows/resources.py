@@ -1567,6 +1567,7 @@ def _validate_robotics_environment_options(value: object) -> None:
             "artifact_root",
             "max_turns",
             "max_episode_steps",
+            "simulator_seed",
             "tool_timeout_s",
             "feedback_mode",
         },
@@ -1576,6 +1577,13 @@ def _validate_robotics_environment_options(value: object) -> None:
     for name in ("max_turns", "max_episode_steps"):
         if options.get(name) is not None:
             _positive_int(options[name], f"environment.options.{name}")
+    simulator_seed = options.get("simulator_seed")
+    if simulator_seed is not None and (
+        isinstance(simulator_seed, bool)
+        or not isinstance(simulator_seed, int)
+        or simulator_seed < 0
+    ):
+        raise ConfigError("environment.options.simulator_seed must be a non-negative integer")
     timeout = options.get("tool_timeout_s")
     if timeout is not None and (
         isinstance(timeout, bool)
@@ -1672,15 +1680,25 @@ def _validate_enable_depth(options: Mapping[str, Any]) -> None:
 def _validate_libero_backend_options(value: object) -> None:
     """Validate the in-process LIBERO simulator options without importing LIBERO."""
 
+    if isinstance(value, Mapping):
+        migrations = {
+            "max_episode_steps": "environment.options.max_episode_steps",
+            "settle_steps": "the selected evaluation Profile/evaluator",
+            "image_orientation": "the VLA adapter",
+        }
+        for name, owner in migrations.items():
+            if name in value:
+                raise ConfigError(
+                    "environment.options.backend.options."
+                    f"{name} is no longer owned by LiberoBackend; configure it in {owner}"
+                )
+
     options = _closed_options(
         value,
         allowed={
             "camera_height",
             "camera_width",
-            "max_episode_steps",
             "environment_version",
-            "image_orientation",
-            "settle_steps",
             "record_dir",
             "record_fps",
             "enable_depth",
@@ -1689,19 +1707,13 @@ def _validate_libero_backend_options(value: object) -> None:
         where="environment.options.backend.options",
     )
     _validate_enable_depth(options)
-    for name in ("camera_height", "camera_width", "max_episode_steps", "record_fps"):
+    for name in ("camera_height", "camera_width", "record_fps"):
         if name in options:
             candidate = options[name]
             if isinstance(candidate, bool) or not isinstance(candidate, int) or candidate < 1:
                 raise ConfigError(
                     f"environment.options.backend.options.{name} must be a positive integer"
                 )
-    if "settle_steps" in options:
-        candidate = options["settle_steps"]
-        if isinstance(candidate, bool) or not isinstance(candidate, int) or candidate < 0:
-            raise ConfigError(
-                "environment.options.backend.options.settle_steps must be a non-negative integer"
-            )
     if "environment_version" in options:
         _non_empty_string(
             options["environment_version"],
@@ -1711,15 +1723,6 @@ def _validate_libero_backend_options(value: object) -> None:
         _non_empty_string(
             options["record_dir"],
             "environment.options.backend.options.record_dir",
-        )
-    if "image_orientation" in options and options["image_orientation"] not in {
-        "raw",
-        "upright",
-        "rotate_180",
-    }:
-        raise ConfigError(
-            "environment.options.backend.options.image_orientation must be "
-            "'raw', 'upright', or 'rotate_180'"
         )
 
 
@@ -1840,10 +1843,7 @@ def _libero_robot_backend(
         artifact_store=artifact_store,
         camera_height=options.get("camera_height", 256),
         camera_width=options.get("camera_width", 256),
-        max_episode_steps=options.get("max_episode_steps"),
         environment_version=options.get("environment_version"),
-        image_orientation=options.get("image_orientation", "upright"),
-        settle_steps=options.get("settle_steps", 0),
         record_dir=options.get("record_dir"),
         record_fps=options.get("record_fps", 20),
         enable_depth=options.get("enable_depth", False),
@@ -2168,6 +2168,7 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
             catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
             max_turns=options.get("max_turns"),
             max_episode_steps=options.get("max_episode_steps"),
+            simulator_seed=options.get("simulator_seed"),
             tool_timeout_s=options.get("tool_timeout_s"),
             feedback_mode=options.get("feedback_mode", "differentiated"),
             load_artifact=None if artifact_store is None else artifact_store.get,

@@ -15,7 +15,12 @@ from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows import resources as workflow_resources
-from alphaapollo.workflows.config import ConfigError, parse_run_config
+from alphaapollo.workflows.config import (
+    ConfigError,
+    execution_label,
+    parse_run_config,
+    run_config_for_cell,
+)
 from alphaapollo.workflows.records import WorkflowInput
 
 workflow_main = importlib.import_module("alphaapollo.workflows.main")
@@ -65,7 +70,7 @@ def _run_mapping(tmp_path: Path) -> dict[str, Any]:
                         },
                     },
                     "model": "offline-model",
-                    "sampling": {"temperature": 0.0, "max_tokens": 64},
+                    "sampling": {"temperature": 0.0, "max_tokens": 64, "seed": 7},
                     "max_turns": 1,
                 },
             }
@@ -112,6 +117,7 @@ def _robotics_options() -> dict[str, Any]:
         },
         "max_turns": 2,
         "max_episode_steps": 4,
+        "simulator_seed": 7,
     }
 
 
@@ -156,6 +162,7 @@ def test_robotics_resources_run_closed_loop_through_generic_workflow(
                         "suite": "libero_spatial",
                         "task": 3,
                         "seed": 7,
+                        "initial_state_index": 0,
                     },
                 },
             ),
@@ -176,6 +183,89 @@ def test_robotics_resources_run_closed_loop_through_generic_workflow(
     assert payload["tool"]["tool_id"] == "vla_act"
     assert payload["tool"]["exit_code"] == 0
     assert turn.generation_response.tool_calls[0].name == "vla_act"
+
+
+def test_repeated_cell_seed_does_not_replace_robotics_simulator_seed(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["environment"] = {"type": "robotics", "options": _robotics_options()}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    cell = run_config_for_cell(
+        config,
+        run_dir=tmp_path / "cell",
+        condition=execution_label(config),
+        seed=0,
+    )
+
+    assert cell.runtimes["solver"].options["sampling"]["seed"] == 0
+    assert cell.environment.options["simulator_seed"] == 7
+
+
+def test_robocasa_tasks_use_distinct_scene_seeds_in_one_runtime_batch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["workflow"]["roles"][0]["tools"] = ["vla_act", "finish"]
+    raw["runtimes"]["solver"]["options"]["sampling"]["seed"] = 999
+    options = _robotics_options()
+    options.pop("simulator_seed")
+    raw["environment"] = {"type": "robotics", "options": options}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    original_generate = workflow_resources._FakeBackend._generate_one
+    original_robot_backend = workflow_resources._fake_robot_backend
+    robot_backends: list[object] = []
+
+    def vla_call(backend: object, request: object) -> object:
+        response = original_generate(backend, request)  # type: ignore[arg-type]
+        return replace(
+            response,
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=(
+                SimpleNamespace(
+                    id=f"vla-{getattr(request, 'request_id', len(robot_backends))}",
+                    name="vla_act",
+                    arguments=json.dumps({"instruction": "complete the task"}),
+                ),
+            ),
+        )
+
+    def tracked_robot_backend(value: object) -> object:
+        backend = original_robot_backend(value)
+        robot_backends.append(backend)
+        return backend
+
+    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", vla_call)
+    monkeypatch.setattr(workflow_resources, "_fake_robot_backend", tracked_robot_backend)
+
+    def task(index: int, scene_seed: int) -> WorkflowInput:
+        return WorkflowInput(
+            input_id=f"robocasa-{index}",
+            problem=f"complete task {index}",
+            task_payload={
+                "benchmark": "robocasa",
+                "environment_version": "robocasa-v1",
+                "task_name": f"Task{index}",
+                "layout_id": index + 1,
+                "style_id": index + 2,
+                "scene_seed": scene_seed,
+            },
+        )
+
+    results = workflow_main.run_workflow(
+        config,
+        inputs=(task(1, 101), task(2, 202)),
+    )
+
+    assert len(results) == 2
+    reset_contexts = [
+        backend.reset_context  # type: ignore[attr-defined]
+        for backend in robot_backends
+        if backend.reset_context is not None  # type: ignore[attr-defined]
+    ]
+    assert [context.simulator_seed for context in reset_contexts] == [101, 202]
 
 
 def test_robotics_resource_construction_failure_closes_backend(
@@ -203,7 +293,7 @@ def test_robotics_resource_construction_failure_closes_backend(
 
     assert len(created) == 1
     with pytest.raises(RuntimeError, match="fake backend is closed"):
-        created[0].reset(object())  # type: ignore[attr-defined]
+        created[0].reset(object(), object())  # type: ignore[attr-defined]
 
 
 def test_libero_resource_composition_wires_artifact_store_loader(
@@ -279,6 +369,35 @@ def test_libero_resource_validation_checks_recording_options() -> None:
 
     options["backend"]["options"] = {"record_fps": 0}
     with pytest.raises(ConfigError, match="record_fps"):
+        workflow_resources._validate_robotics_environment_options(options)
+
+
+@pytest.mark.parametrize("value", [True, -1, 1.5, "7"])
+def test_robotics_resource_validation_checks_simulator_seed(value: object) -> None:
+    options = _robotics_options()
+    options["simulator_seed"] = value
+
+    with pytest.raises(ConfigError, match="simulator_seed must be a non-negative integer"):
+        workflow_resources._validate_robotics_environment_options(options)
+
+
+@pytest.mark.parametrize(
+    ("name", "owner"),
+    [
+        ("max_episode_steps", "environment.options.max_episode_steps"),
+        ("settle_steps", "evaluation Profile/evaluator"),
+        ("image_orientation", "VLA adapter"),
+    ],
+)
+def test_libero_resource_validation_names_moved_option_owner(
+    name: str,
+    owner: str,
+) -> None:
+    options = _robotics_options()
+    options["artifact_root"] = "runs/test/artifacts"
+    options["backend"] = {"type": "libero", "options": {name: 1}}
+
+    with pytest.raises(ConfigError, match=owner.replace(".", r"\.")):
         workflow_resources._validate_robotics_environment_options(options)
 
 
@@ -447,7 +566,12 @@ def test_robotics_episode_recovers_from_a_provider_failure(
                     "instruction": "pick up the cup",
                     "benchmark": "libero",
                     "environment_version": "libero-v1.0.1",
-                    "backend_metadata": {"suite": "libero_spatial", "task": 3, "seed": 7},
+                    "backend_metadata": {
+                        "suite": "libero_spatial",
+                        "task": 3,
+                        "seed": 7,
+                        "initial_state_index": 0,
+                    },
                 },
             ),
         ),
@@ -568,7 +692,7 @@ def test_a_prepared_robot_task_dataset_drives_the_environment_end_to_end(
         },
         {
             "observation": private_observation,
-            "steps_used": 1,
+            "steps_used": 2,
             "terminated": True,
             "truncated": False,
             "success": True,
@@ -603,6 +727,7 @@ def test_a_prepared_robot_task_dataset_drives_the_environment_end_to_end(
                         "environment_version": "libero-v1.0.1",
                         "suite": "libero_spatial",
                         "task_index": 3,
+                        "initial_state_index": 0,
                         "bddl_file": private_bddl,
                         "init_states_file": private_initial_state,
                         "oracle_state": private_oracle,

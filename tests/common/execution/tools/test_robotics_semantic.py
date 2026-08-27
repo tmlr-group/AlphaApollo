@@ -7,7 +7,7 @@ import json
 import threading
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +15,7 @@ import pytest
 
 from alphaapollo.common.environment.default import ExecutorToolBridge
 from alphaapollo.common.execution.robotics import (
+    EpisodeResetContext,
     PublicRobotObservation,
     RobotAction,
     RobotGroundedPoint,
@@ -118,9 +119,13 @@ class _Backend:
 
     @property
     def steps_used(self) -> int:
-        return len(self.calls) * 3
+        return len(self.calls)
 
-    def reset(self, task: RobotTask) -> RobotResetResult:
+    def reset(
+        self,
+        task: RobotTask,
+        context: EpisodeResetContext,
+    ) -> RobotResetResult:
         return RobotResetResult(observation=self.observe(), info={"task_id": task.task_id})
 
     def observe(self) -> RobotObservation:
@@ -131,7 +136,7 @@ class _Backend:
         terminal = self.terminate_after is not None and len(self.calls) >= self.terminate_after
         return RobotTransition(
             observation=_observation(frame=f"frame-{len(self.calls) + 1}"),
-            steps_used=3,
+            steps_used=len(self.calls),
             terminated=terminal,
             truncated=False,
             success=self.terminal_success if terminal else None,
@@ -336,7 +341,7 @@ def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> No
         "set_gripper",
     ]
     assert payload["actions_executed"] == 4
-    assert payload["simulator_steps_executed"] == 12
+    assert payload["simulator_steps_executed"] == 4
     assert payload["vla_inference_calls"] == 2
     assert payload["action_chunks"] == 2
     assert set(payload) == {
@@ -441,7 +446,7 @@ def test_vla_act_stops_chunk_on_backend_terminal_success() -> None:
     assert len(backend.calls) == 1
     assert payload["actions_requested"] == 2
     assert payload["actions_executed"] == 1
-    assert payload["simulator_steps_executed"] == 3
+    assert payload["simulator_steps_executed"] == 1
     assert payload["vla_inference_calls"] == 1
     assert payload["action_chunks"] == 1
     assert set(payload) == {
@@ -544,8 +549,13 @@ def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> Non
             session_id="episode-catalog",
             actor="solver",
             task_id="t1",
+            seed=7,
             user_prompt="move",
-            task_payload={"benchmark": "fake", "environment_version": "test-v1"},
+            task_payload={
+                "benchmark": "fake",
+                "environment_version": "test-v1",
+                "simulator_seed": 7,
+            },
         )
     )
 
@@ -914,7 +924,11 @@ class _ServoBackend:
     def steps_used(self) -> int:
         return len(self.calls)
 
-    def reset(self, task: RobotTask) -> RobotResetResult:
+    def reset(
+        self,
+        task: RobotTask,
+        context: EpisodeResetContext,
+    ) -> RobotResetResult:
         return RobotResetResult(observation=self.observe())
 
     def observe(self) -> RobotObservation:
@@ -1467,6 +1481,46 @@ class _StaleProgressBackend(_Backend):
         return 0
 
 
+@dataclass
+class _SelfCertifyingStaleBackend(_Backend):
+    """Moves once while both reported cumulative counters remain stale."""
+
+    @property
+    def steps_used(self) -> int:
+        return 0
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        return replace(super().execute(action), steps_used=0)
+
+
+@dataclass
+class _JumpingProgressBackend(_Backend):
+    """Moves once while both reported cumulative counters jump by two."""
+
+    @property
+    def steps_used(self) -> int:
+        return len(self.calls) * 2
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        transition = super().execute(action)
+        return replace(transition, steps_used=len(self.calls) * 2)
+
+
+@dataclass
+class _OffsetProgressBackend(_Backend):
+    """Reports valid one-step progress from a nonzero Episode baseline."""
+
+    offset: int = 7
+
+    @property
+    def steps_used(self) -> int:
+        return self.offset + len(self.calls)
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        transition = super().execute(action)
+        return replace(transition, steps_used=self.steps_used)
+
+
 def test_runtime_failure_uncertain_progress_omits_exact_counters() -> None:
     response = runtime_failure(
         ToolRequest(call_id="failure-envelope", tool_id="vla_act", arguments={}),
@@ -1510,7 +1564,7 @@ def test_vla_act_provider_failure_after_a_chunk_reports_authoritative_counters()
     assert payload["error"] == "VLA service crashed mid-call"
     assert "traceback" in payload
     assert payload["actions_executed"] == 2
-    assert payload["simulator_steps_executed"] == backend.steps_used == 6
+    assert payload["simulator_steps_executed"] == backend.steps_used == 2
     # The provider/runtime accounting stays in the raw tool result for the
     # trajectory record, exactly as on success.
     assert payload["actions_requested"] == 2
@@ -1597,3 +1651,61 @@ def test_vla_act_stale_backend_snapshot_marks_progress_uncertain() -> None:
     assert "actions_executed" not in payload
     assert "simulator_steps_executed" not in payload
     assert len(backend.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("backend", "reported"),
+    [
+        (_SelfCertifyingStaleBackend(), 0),
+        (_JumpingProgressBackend(), 2),
+    ],
+)
+def test_vla_act_rejects_invalid_per_action_cumulative_progress(
+    backend: _Backend,
+    reported: int,
+) -> None:
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        backend=backend,
+    )
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-invalid-action-progress",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup"},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["error"].endswith(f"expected 1, got {reported}")
+    assert payload["progress_uncertain"] is True
+    assert "actions_executed" not in payload
+    assert "simulator_steps_executed" not in payload
+    assert len(backend.calls) == 1
+
+
+def test_vla_act_validates_cumulative_progress_from_a_nonzero_baseline() -> None:
+    backend = _OffsetProgressBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        backend=backend,
+    )
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="vla-offset-progress",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup", "max_actions": 2},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = json.loads(response.stdout)
+    assert response.exit_code == 0
+    assert payload["actions_executed"] == 2
+    assert payload["simulator_steps_executed"] == 2
+    assert backend.steps_used == 9

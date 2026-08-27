@@ -48,6 +48,7 @@ from alphaapollo.common.environment.robotics.projection import (
 )
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.common.execution.robotics import (
+    EpisodeResetContext,
     PublicRobotObservation,
     RobotBackend,
     RobotObservation,
@@ -119,6 +120,16 @@ def _positive_int_or_none(value: object, *, name: str) -> int | None:
     return value
 
 
+def _nonnegative_int_or_none(value: object, *, name: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer when provided")
+    if value < 0:
+        raise ValueError(f"{name} must be non-negative when provided")
+    return value
+
+
 def _require_non_empty_string(value: object, *, name: str) -> str:
     if value is None:
         raise ValueError(f"{name} must be non-empty")
@@ -129,7 +140,11 @@ def _require_non_empty_string(value: object, *, name: str) -> str:
     return value
 
 
-def _backend_metadata_from_payload(task_payload: Mapping[str, Any]) -> dict[str, Any]:
+def _split_task_payload(
+    task_payload: Mapping[str, Any],
+) -> tuple[dict[str, Any], int | None, int | None]:
+    """Separate stable Task metadata from evaluator-owned Episode selection."""
+
     nested = task_payload.get("backend_metadata", {})
     if nested is None:
         nested = {}
@@ -146,7 +161,57 @@ def _backend_metadata_from_payload(task_payload: Mapping[str, Any]) -> dict[str,
             "robotics task payload metadata fields must not appear both flat and "
             f"inside backend_metadata: {joined}"
         )
-    return {**dict(nested), **flat}
+    metadata = {**dict(nested), **flat}
+    initial_state_index = metadata.pop("initial_state_index", None)
+    simulator_seed = metadata.pop("simulator_seed", None)
+    # Older prepared rows may carry an evaluator horizon. Keep accepting those
+    # rows, but do not leak the profile-owned value into stable RobotTask
+    # identity; RobotEnvironment's configured max_episode_steps is authoritative.
+    metadata.pop("max_episode_steps", None)
+    return metadata, initial_state_index, simulator_seed
+
+
+def _resolve_simulator_seed(
+    *,
+    benchmark: str,
+    backend_metadata: Mapping[str, Any],
+    payload_seed: object,
+    configured_seed: int | None,
+) -> int:
+    """Resolve evaluator-owned Simulator identity without using model sampling state."""
+
+    prepared_seed = _nonnegative_int_or_none(
+        payload_seed,
+        name="robotics task payload simulator_seed",
+    )
+    if (
+        prepared_seed is not None
+        and configured_seed is not None
+        and prepared_seed != configured_seed
+    ):
+        raise ValueError(
+            "robotics task payload simulator_seed conflicts with environment.options.simulator_seed"
+        )
+    selected_seed = prepared_seed if prepared_seed is not None else configured_seed
+
+    if benchmark.lower() in {"robocasa", "robocasa365"}:
+        scene_seed = _nonnegative_int_or_none(
+            backend_metadata.get("scene_seed"),
+            name="RoboCasa robotics task payload scene_seed",
+        )
+        if scene_seed is None:
+            raise ValueError("RoboCasa robotics task payload scene_seed is required")
+        if selected_seed is not None and selected_seed != scene_seed:
+            raise ValueError(
+                f"robotics simulator_seed must match the prepared RoboCasa scene_seed {scene_seed}"
+            )
+        return scene_seed
+
+    if selected_seed is None:
+        raise ValueError(
+            "robotics simulator seed is required in task payload or environment options"
+        )
+    return selected_seed
 
 
 def _action_validity(result: ToolResponse | ToolError | None) -> tuple[bool, bool]:
@@ -193,6 +258,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         event_sink: EnvironmentEventSink | None = None,
         max_turns: int | None = None,
         max_episode_steps: int | None = None,
+        simulator_seed: int | None = None,
         tool_timeout_s: float | None = None,
         feedback_mode: FeedbackMode = "differentiated",
         finish_tool_id: str = "finish",
@@ -262,6 +328,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             max_episode_steps,
             name="max_episode_steps",
         )
+        self._simulator_seed = _nonnegative_int_or_none(
+            simulator_seed,
+            name="simulator_seed",
+        )
         self._tool_timeout_s = tool_timeout_s
         self._feedback_mode = feedback_mode
         self._finish_tool_id = finish_tool_id
@@ -294,7 +364,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
         if self._session is not None or self._closed:
             raise EnvironmentLifecycleError(f"init requires created state, got {self.state.value}")
-        task = self._build_task(context)
+        task, reset_context = self._build_reset_request(context)
         session = EnvironmentSession(
             session_id=context.session_id,
             actor=context.actor,
@@ -304,7 +374,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._session = session
         self._task = task
         try:
-            reset = self._backend.reset(task)
+            reset = self._backend.reset(task, reset_context)
             if not isinstance(reset, RobotResetResult):
                 raise TypeError("backend.reset() must return RobotResetResult")
             self._steps = int(self._backend.steps_used)
@@ -538,9 +608,14 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._session.require_active()
         return self._session
 
-    def _build_task(self, context: EnvironmentContext) -> RobotTask:
+    def _build_reset_request(
+        self,
+        context: EnvironmentContext,
+    ) -> tuple[RobotTask, EpisodeResetContext]:
         task_payload = context.task_payload or {}
-        backend_metadata = _backend_metadata_from_payload(task_payload)
+        backend_metadata, initial_state_index, payload_simulator_seed = _split_task_payload(
+            task_payload
+        )
 
         instruction = _require_non_empty_string(
             context.user_prompt,
@@ -565,13 +640,37 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             task_payload.get("environment_version"),
             name="robotics task payload environment_version",
         ).strip()
-        return RobotTask(
+        task = RobotTask(
             task_id=context.task_id or context.session_id,
             benchmark=benchmark,
             instruction=instruction,
             environment_version=environment_version,
             backend_metadata=dict(backend_metadata),
         )
+        if initial_state_index is None:
+            if benchmark.lower() in {"libero", "liberopro"}:
+                raise ValueError(
+                    "LIBERO robotics task payload initial_state_index is required; "
+                    "formal Episodes must not fall back to Initial State 0"
+                )
+            # Backends without an indexed Initial-State set use the sole
+            # canonical selection. LIBERO and LIBERO-Pro are fail-closed above.
+            initial_state_index = 0
+        # EnvironmentContext.seed belongs to runtime/model sampling and must not
+        # select Simulator state. Episode identity comes only from evaluator-owned
+        # task data or environment configuration.
+        simulator_seed = _resolve_simulator_seed(
+            benchmark=benchmark,
+            backend_metadata=backend_metadata,
+            payload_seed=payload_simulator_seed,
+            configured_seed=self._simulator_seed,
+        )
+        reset_context = EpisodeResetContext(
+            episode_id=context.session_id,
+            initial_state_index=initial_state_index,
+            simulator_seed=simulator_seed,
+        )
+        return task, reset_context
 
     def _refresh_oracle(self) -> PublicRobotObservation:
         observation = self._backend.observe()

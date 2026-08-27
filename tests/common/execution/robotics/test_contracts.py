@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from alphaapollo.common.execution.robotics import (
+    EpisodeResetContext,
     PublicRobotObservation,
     PublicRobotProprioception,
     RobotAction,
@@ -27,6 +28,32 @@ def _observation() -> RobotObservation:
         timestamp="2026-08-16T00:00:00Z",
         backend_metadata={"backend": "fake"},
     )
+
+
+def test_episode_reset_context_is_typed_and_json_auditable() -> None:
+    context = EpisodeResetContext(
+        episode_id="episode-7",
+        initial_state_index=3,
+        simulator_seed=7,
+    )
+
+    assert context.to_dict() == {
+        "episode_id": "episode-7",
+        "initial_state_index": 3,
+        "simulator_seed": 7,
+    }
+    with pytest.raises(ValueError, match="initial_state_index"):
+        EpisodeResetContext(
+            episode_id="episode-7",
+            initial_state_index=-1,
+            simulator_seed=7,
+        )
+    with pytest.raises(TypeError, match="simulator_seed"):
+        EpisodeResetContext(
+            episode_id="episode-7",
+            initial_state_index=0,
+            simulator_seed=True,
+        )
 
 
 def test_task_and_reset_result_are_json_safe_and_copied() -> None:

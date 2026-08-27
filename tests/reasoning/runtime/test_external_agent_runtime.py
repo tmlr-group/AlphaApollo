@@ -20,6 +20,10 @@ from alphaapollo.common.environment.base import (
     EnvironmentObservation,
     EnvironmentTransition,
 )
+from alphaapollo.common.environment.default.bridge import TextOnlyToolBridge
+from alphaapollo.common.environment.robotics import RobotEnvironment
+from alphaapollo.common.execution.robotics import RobotObservation
+from alphaapollo.common.execution.robotics.backends import FakeBackend as FakeRobotBackend
 from alphaapollo.common.generation.base import SamplingOptions, ToolCall
 from alphaapollo.common.trajectory.recorder import SensitiveEnvironmentInputError
 from alphaapollo.reasoning.runtime.agent_runtime import AgentResult, AgentTask
@@ -503,6 +507,38 @@ class TestRunBatchContract:
             "Environment-projected problem"
         )
         assert result.metadata["environment_init"] == {"source": "environment"}
+
+    def test_robotics_environment_uses_private_simulator_seed_when_runtime_seed_is_none(
+        self,
+    ) -> None:
+        backends: list[FakeRobotBackend] = []
+
+        def environment_factory(_task: AgentTask) -> RobotEnvironment:
+            backend = FakeRobotBackend(initial_observation=RobotObservation(state={}))
+            backends.append(backend)
+            return RobotEnvironment(backend=backend, tool_bridge=TextOnlyToolBridge())
+
+        runtime = ExternalAgentRuntime(
+            session_factory("fake"),
+            agent="fake",
+            model="m",
+            environment_factory=environment_factory,
+        )
+
+        runtime.run(
+            _task(
+                "robotics-seed",
+                prompt="pick up the cup",
+                task_payload={
+                    "benchmark": "fake",
+                    "environment_version": "test-v1",
+                    "simulator_seed": 37,
+                },
+            )
+        )
+
+        assert backends[0].reset_context is not None
+        assert backends[0].reset_context.simulator_seed == 37
 
     def test_rich_initial_observation_uses_the_session_attachment_boundary(self) -> None:
         image = "iVBORw0KGgo="

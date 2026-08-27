@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
 
 from alphaapollo.common.execution.robotics import (
+    EpisodeResetContext,
     RobotAction,
     RobotBackend,
     RobotGeometryBackend,
     RobotTask,
 )
-from alphaapollo.common.execution.robotics.backends import LiberoBackend
+from alphaapollo.common.execution.robotics.backends import (
+    LiberoBackend,
+    LiberoConformanceError,
+)
 from alphaapollo.common.execution.robotics.backends import libero as libero_backend
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.data_preprocess.robotics import prepare_libero, prepare_liberopro
@@ -34,10 +38,9 @@ def _task(**metadata: Any) -> RobotTask:
         "problem_folder": "libero_spatial",
         "bddl_file": f"{_TASK_NAME}.bddl",
         "init_states_file": f"{_TASK_NAME}.pruned_init",
+        "source_revision": libero_backend._OFFICIAL_LIBERO_REVISION,
         "demonstration_id": "demo_0",
         "demonstration_path": f"libero_spatial/{_TASK_NAME}_demo.hdf5",
-        "initial_state_index": 1,
-        "max_episode_steps": 3,
     }
     values.update(metadata)
     return RobotTask(
@@ -46,6 +49,19 @@ def _task(**metadata: Any) -> RobotTask:
         instruction=_INSTRUCTION,
         environment_version="libero-v1.0.1",
         backend_metadata=values,
+    )
+
+
+def _context(
+    *,
+    episode_id: str = "libero-episode-1",
+    initial_state_index: int = 1,
+    simulator_seed: int = 7,
+) -> EpisodeResetContext:
+    return EpisodeResetContext(
+        episode_id=episode_id,
+        initial_state_index=initial_state_index,
+        simulator_seed=simulator_seed,
     )
 
 
@@ -71,12 +87,28 @@ class _Suite:
 
 
 class _Env:
-    def __init__(self, *, succeeds_after: int | None = 2) -> None:
+    def __init__(
+        self,
+        *,
+        succeeds_after: int | None = 2,
+        native_horizon: int | None = None,
+    ) -> None:
         self.succeeds_after = succeeds_after
+        self.native_horizon = native_horizon
+        self.env = SimpleNamespace(done=False)
         self.steps = 0
         self.closed = False
         self.init_state: Any = None
         self.actions: list[list[float]] = []
+        self.seeds: list[int] = []
+        self.reset_calls = 0
+
+    @property
+    def done(self) -> bool:
+        return self.env.done
+
+    def seed(self, seed: int) -> None:
+        self.seeds.append(seed)
 
     def _obs(self) -> dict[str, Any]:
         return {
@@ -88,7 +120,9 @@ class _Env:
         }
 
     def reset(self) -> dict[str, Any]:
+        self.reset_calls += 1
         self.steps = 0
+        self.env.done = False
         return self._obs()
 
     def set_init_state(self, state: Any) -> dict[str, Any]:
@@ -100,7 +134,8 @@ class _Env:
         self.actions.append(list(action))
         self.steps += 1
         succeeded = self.succeeds_after is not None and self.steps >= self.succeeds_after
-        return self._obs(), 1.0 if succeeded else 0.0, succeeded, {}
+        self.env.done = self.native_horizon is not None and self.steps >= self.native_horizon
+        return self._obs(), 1.0 if succeeded else 0.0, succeeded, {"native_step": self.steps}
 
     def check_success(self) -> bool:
         return self.succeeds_after is not None and self.steps >= self.succeeds_after
@@ -122,15 +157,11 @@ def _backend(
     artifact_dir: Path | None,
     *,
     suite: _Suite | None = None,
-    settle_steps: int | None = 0,
     **kwargs: Any,
 ) -> LiberoBackend:
     store = None if artifact_dir is None else ArtifactStore(artifact_dir)
-    if settle_steps is not None:
-        kwargs.setdefault("settle_steps", settle_steps)
     return LiberoBackend(
         artifact_store=store,
-        image_orientation="raw",
         suite_loader=lambda name, order: suite or _Suite(),
         env_factory=lambda folder, bddl, **options: env,
         image_encoder=lambda image: f"png:{image}".encode(),
@@ -146,24 +177,123 @@ def test_libero_backend_uses_simulator_success_signal_and_publishes_artifacts(
     suite = _Suite()
     backend = _backend(env, tmp_path / "artifacts", suite=suite)
 
-    reset = backend.reset(_task())
+    reset = backend.reset(_task(), _context())
+    assert env.steps == 0
+    assert env.actions == []
+    assert backend.steps_used == 0
     first = backend.execute(_action())
     second = backend.execute(_action())
 
     assert isinstance(backend, RobotBackend)
     assert suite.requested == [3]
+    assert env.seeds == [7]
+    assert env.reset_calls == 1
     assert env.init_state == [1.0, 2.0]
     assert reset.info["environment"]["task_index"] == 3
     assert reset.info["initial_states_available"] == 2
+    assert reset.info["reset_context"] == _context().to_dict()
+    assert reset.info["seed_lifecycle"] == {
+        "simulator_seed_applied": True,
+        "environment_reused": False,
+        "seed_scope": "task_environment",
+    }
     assert reset.observation.state["proprio"]["robot0_eef_pos"] == (0.0, 0.1, 0.2)
     assert reset.observation.artifact_refs[0].type == "image/png"
     assert reset.observation.backend_metadata["artifact_roles"]["fixed_camera"]
     assert first.done is False
     assert first.success is None
+    assert first.steps_used == 1
+    assert first.info["native_step"] == 1
+    assert first.info["official_done"] is False
+    assert first.info["official_success"] is False
+    assert first.info["native_done"] is False
     assert second.terminated is True
     assert second.success is True
+    assert second.steps_used == 2
     assert second.termination_reason == "task_success"
     assert backend.steps_used == 2
+
+
+def test_libero_backend_reuses_one_seeded_environment_for_fifty_task_episodes(
+    tmp_path: Path,
+) -> None:
+    env = _Env(succeeds_after=None)
+    factory_calls = 0
+
+    def factory(folder: str, bddl: str, **options: Any) -> _Env:
+        nonlocal factory_calls
+        factory_calls += 1
+        return env
+
+    backend = LiberoBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        suite_loader=lambda name, order: _Suite(),
+        env_factory=factory,
+        image_encoder=lambda image: b"png",
+    )
+
+    resets = [
+        backend.reset(
+            _task(),
+            _context(
+                episode_id=f"episode-{index}",
+                initial_state_index=index % 2,
+            ),
+        )
+        for index in range(50)
+    ]
+
+    assert factory_calls == 1
+    assert env.seeds == [7]
+    assert env.reset_calls == 50
+    assert resets[0].info["seed_lifecycle"]["simulator_seed_applied"] is True
+    assert resets[0].info["seed_lifecycle"]["environment_reused"] is False
+    assert all(
+        reset.info["seed_lifecycle"]["simulator_seed_applied"] is False for reset in resets[1:]
+    )
+    assert all(reset.info["seed_lifecycle"]["environment_reused"] is True for reset in resets[1:])
+    assert backend.steps_used == 0
+
+
+def test_libero_backend_rebuilds_the_task_environment_when_the_seed_changes(
+    tmp_path: Path,
+) -> None:
+    environments: list[_Env] = []
+
+    def factory(folder: str, bddl: str, **options: Any) -> _Env:
+        environment = _Env(succeeds_after=None)
+        environments.append(environment)
+        return environment
+
+    backend = LiberoBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        suite_loader=lambda name, order: _Suite(),
+        env_factory=factory,
+        image_encoder=lambda image: b"png",
+    )
+
+    backend.reset(_task(), _context(episode_id="episode-7", simulator_seed=7))
+    reset = backend.reset(_task(), _context(episode_id="episode-8", simulator_seed=8))
+
+    assert len(environments) == 2
+    assert environments[0].closed is True
+    assert environments[0].seeds == [7]
+    assert environments[1].seeds == [8]
+    assert reset.info["seed_lifecycle"]["environment_reused"] is False
+    assert reset.info["seed_lifecycle"]["simulator_seed_applied"] is True
+
+
+def test_libero_backend_refuses_an_environment_without_a_seed_api(tmp_path: Path) -> None:
+    env = _Env()
+    env.seed = None  # type: ignore[method-assign]
+    backend = _backend(env, tmp_path / "artifacts")
+
+    with pytest.raises(RuntimeError, match=r"no seed\(seed\) API"):
+        backend.reset(_task(), _context())
+
+    assert env.closed is True
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
 
 
 def test_libero_back_project_uses_current_metric_depth_and_calibration(
@@ -195,9 +325,7 @@ def test_libero_back_project_uses_current_metric_depth_and_calibration(
     )
     backend = LiberoBackend(
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_orientation="raw",
         enable_depth=True,
-        settle_steps=0,
         suite_loader=lambda name, order: _Suite(),
         env_factory=factory,
         image_encoder=lambda image: b"png",
@@ -205,7 +333,7 @@ def test_libero_back_project_uses_current_metric_depth_and_calibration(
         clock=lambda: "2026-08-18T00:00:00Z",
     )
 
-    backend.reset(_task())
+    backend.reset(_task(), _context())
     point = backend.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0)
 
     assert isinstance(backend, RobotGeometryBackend)
@@ -269,9 +397,7 @@ class _GeometryEnv(_Env):
         }
 
 
-def _geometry_backend(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, image_orientation: str
-) -> LiberoBackend:
+def _geometry_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LiberoBackend:
     monkeypatch.setattr(
         "alphaapollo.common.execution.robotics.backends.libero._camera_metadata",
         lambda *args, **kwargs: _GEOMETRY_CAMERA,
@@ -280,9 +406,7 @@ def _geometry_backend(
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         camera_height=_GEOMETRY_SIZE,
         camera_width=_GEOMETRY_SIZE,
-        image_orientation=image_orientation,
         enable_depth=True,
-        settle_steps=0,
         suite_loader=lambda name, order: _Suite(),
         env_factory=lambda folder, bddl, **options: _GeometryEnv(succeeds_after=None),
         image_encoder=lambda image: b"png",
@@ -291,28 +415,9 @@ def _geometry_backend(
     )
 
 
-@pytest.mark.parametrize(
-    ("image_orientation", "displayed_pixel"),
-    [
-        # The published frame is the upright view, so the planner names it directly.
-        ("upright", _GEOMETRY_UPRIGHT_PIXEL),
-        # The published frame is the bottom-up buffer, so the row is mirrored.
-        ("raw", _GEOMETRY_RAW_PIXEL),
-        # The published frame is upright and mirrored horizontally.
-        (
-            "rotate_180",
-            (
-                _GEOMETRY_SIZE - 1 - _GEOMETRY_UPRIGHT_PIXEL[0],
-                _GEOMETRY_UPRIGHT_PIXEL[1],
-            ),
-        ),
-    ],
-)
-def test_libero_back_project_maps_every_display_orientation_to_one_world_point(
+def test_libero_back_project_maps_raw_camera_pixel_to_world_point(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    image_orientation: str,
-    displayed_pixel: tuple[int, int],
 ) -> None:
     """The depth row and the calibration row are mirror images, never the same row.
 
@@ -321,13 +426,13 @@ def test_libero_back_project_maps_every_display_orientation_to_one_world_point(
     side of the optical axis, which is why this pins both rows at once.
     """
 
-    backend = _geometry_backend(tmp_path, monkeypatch, image_orientation=image_orientation)
-    backend.reset(_task())
+    backend = _geometry_backend(tmp_path, monkeypatch)
+    backend.reset(_task(), _context())
 
     point = backend.back_project(
         camera="fixed_camera",
-        pixel_x=displayed_pixel[0],
-        pixel_y=displayed_pixel[1],
+        pixel_x=_GEOMETRY_RAW_PIXEL[0],
+        pixel_y=_GEOMETRY_RAW_PIXEL[1],
     )
 
     assert point.depth_m == _GEOMETRY_DEPTH
@@ -356,16 +461,14 @@ def test_libero_depth_failure_keeps_images_and_the_terminal_transition(
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         camera_height=_GEOMETRY_SIZE,
         camera_width=_GEOMETRY_SIZE,
-        image_orientation="upright",
         enable_depth=True,
-        settle_steps=0,
         suite_loader=lambda name, order: _Suite(),
         env_factory=lambda folder, bddl, **options: _GeometryEnv(succeeds_after=1),
         image_encoder=lambda image: b"png",
         depth_converter=failing_converter,
         clock=lambda: "2026-08-18T00:00:00Z",
     )
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     transition = backend.execute(_action())
 
@@ -399,10 +502,8 @@ def test_libero_image_failure_still_returns_the_successful_transition(tmp_path: 
         suite_loader=lambda name, order: _Suite(),
         env_factory=lambda folder, bddl, *, camera_height, camera_width: env,
         image_encoder=encoder,
-        image_orientation="raw",
-        settle_steps=0,
     )
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     transition = backend.execute(_action())
 
@@ -428,7 +529,7 @@ def test_libero_noncanonical_step_data_is_degraded_without_losing_success(
 
     env = _DivergedEnv(succeeds_after=1)
     backend = _backend(env, tmp_path / "artifacts")
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     transition = backend.execute(_action())
 
@@ -463,7 +564,7 @@ def test_libero_recorder_failure_does_not_discard_the_transition(tmp_path: Path)
         record_dir=tmp_path / "rollout",
         video_sink_factory=_FailingSink,
     )
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     transition = backend.execute(_action())
 
@@ -479,20 +580,52 @@ def test_libero_recorder_failure_does_not_discard_the_transition(tmp_path: Path)
     assert episode["summary"]["steps_recorded"] == 1
 
 
-def test_libero_backend_treats_truncation_as_failure(tmp_path: Path) -> None:
+def test_libero_backend_leaves_evaluator_horizon_outside_native_execution(
+    tmp_path: Path,
+) -> None:
     env = _Env(succeeds_after=None)
     backend = _backend(env, tmp_path / "artifacts")
-    backend.reset(_task(max_episode_steps=1))
+    backend.reset(_task(), _context())
 
     transition = backend.execute(_action())
 
     assert transition.terminated is False
-    assert transition.truncated is True
-    assert transition.success is False
-    assert transition.termination_reason == "time_limit"
+    assert transition.truncated is False
+    assert transition.success is None
+    assert transition.termination_reason is None
 
 
-def test_libero_distinguishes_environment_done_from_time_limit(tmp_path: Path) -> None:
+def test_libero_backend_truncates_at_the_native_simulator_horizon(
+    tmp_path: Path,
+) -> None:
+    env = _Env(succeeds_after=None, native_horizon=2)
+    backend = _backend(env, tmp_path / "artifacts")
+    backend.reset(_task(), _context())
+
+    first = backend.execute(_action())
+    second = backend.execute(_action())
+
+    assert first.done is False
+    assert first.info["native_done"] is False
+    assert second.terminated is False
+    assert second.truncated is True
+    assert second.success is False
+    assert second.termination_reason == "native_horizon"
+    assert second.info == {
+        "native_step": 2,
+        "reward": 0.0,
+        "official_done": False,
+        "official_success": False,
+        "native_done": True,
+    }
+    assert backend.steps_used == 2
+    assert len(env.actions) == 2
+    with pytest.raises(RuntimeError, match="after the LIBERO episode is terminal"):
+        backend.execute(_action())
+    assert len(env.actions) == 2
+
+
+def test_libero_rejects_done_and_success_oracle_disagreement(tmp_path: Path) -> None:
     class _DoneEnv(_Env):
         def step(self, action: list[float]) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
             observation, reward, _done, info = super().step(action)
@@ -500,35 +633,63 @@ def test_libero_distinguishes_environment_done_from_time_limit(tmp_path: Path) -
 
     env = _DoneEnv(succeeds_after=None)
     backend = _backend(env, tmp_path / "artifacts")
-    backend.reset(_task(max_episode_steps=10))
+    backend.reset(_task(), _context())
 
-    transition = backend.execute(_action())
+    with pytest.raises(LiberoConformanceError, match="done and check_success.*disagree") as raised:
+        backend.execute(_action())
 
-    assert transition.truncated is True
-    assert transition.termination_reason == "environment_done"
+    assert raised.value.steps_used == 1
+    assert raised.value.official_done is True
+    assert raised.value.official_success is False
+    assert raised.value.observation.backend_metadata["steps_used"] == 1
+    assert backend.steps_used == 1
+    assert env.closed is True
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
 
 
-def test_libero_backend_executes_action_chunks_and_stops_at_terminal(
+def test_libero_malformed_step_return_preserves_completed_native_step(tmp_path: Path) -> None:
+    class _MalformedSecondReturnEnv(_Env):
+        def step(self, action: list[float]) -> Any:
+            result = super().step(action)
+            return result[:3] if self.steps == 2 else result
+
+    env = _MalformedSecondReturnEnv(succeeds_after=None)
+    backend = _backend(env, tmp_path / "artifacts")
+    backend.reset(_task(), _context())
+
+    first = backend.execute(_action())
+    with pytest.raises(ValueError, match="env.step must return"):
+        backend.execute(_action())
+
+    assert first.steps_used == 1
+    assert env.steps == 2
+    assert len(env.actions) == 2
+    assert backend.steps_used == 2
+    assert env.closed is True
+    with pytest.raises(RuntimeError, match="reset must be called"):
+        backend.observe()
+
+
+def test_libero_backend_rejects_opaque_action_chunks(
     tmp_path: Path,
 ) -> None:
     env = _Env(succeeds_after=2)
     backend = _backend(env, tmp_path / "artifacts")
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
-    transition = backend.execute(_action([list(_ACTION), list(_ACTION), list(_ACTION)]))
+    with pytest.raises(ValueError, match="exactly one flat 7-D native Action"):
+        backend.execute(_action([list(_ACTION), list(_ACTION), list(_ACTION)]))
 
-    assert transition.steps_used == 2
-    assert transition.terminated is True
-    assert transition.success is True
-    assert len(env.actions) == 2
-    assert backend.steps_used == 2
+    assert env.actions == []
+    assert backend.steps_used == 0
 
 
 def test_libero_backend_rejects_a_different_suite_task(tmp_path: Path) -> None:
     backend = _backend(_Env(), tmp_path / "artifacts")
 
     with pytest.raises(ValueError, match="task spec mismatch"):
-        backend.reset(_task(task_name="a_different_task"))
+        backend.reset(_task(task_name="a_different_task"), _context())
 
     with pytest.raises(RuntimeError, match="reset must be called"):
         backend.observe()
@@ -537,10 +698,10 @@ def test_libero_backend_rejects_a_different_suite_task(tmp_path: Path) -> None:
 def test_libero_failed_rereset_invalidates_the_previous_episode(tmp_path: Path) -> None:
     env = _Env()
     backend = _backend(env, tmp_path / "artifacts")
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     with pytest.raises(ValueError, match="out of range"):
-        backend.reset(_task(initial_state_index=99))
+        backend.reset(_task(), _context(initial_state_index=99))
 
     assert env.closed is True
     assert backend.success is None
@@ -557,7 +718,7 @@ def test_libero_backend_rejects_different_task_language(tmp_path: Path) -> None:
     backend = _backend(_Env(), tmp_path / "artifacts", suite=suite)
 
     with pytest.raises(ValueError, match="prepared instruction"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
 
 
 def test_libero_backend_validates_the_prepared_payload(tmp_path: Path) -> None:
@@ -571,14 +732,22 @@ def test_libero_backend_validates_the_prepared_payload(tmp_path: Path) -> None:
                 instruction=_INSTRUCTION,
                 environment_version="libero-v1.0.1",
                 backend_metadata={"suite": "libero_spatial"},
-            )
+            ),
+            _context(),
         )
     with pytest.raises(
         ValueError, match="benchmark 'libero' does not include LIBERO suite 'libero_11'"
     ):
-        backend.reset(_task(suite="libero_11", problem_folder="libero_11"))
+        backend.reset(
+            _task(suite="libero_11", problem_folder="libero_11"),
+            _context(),
+        )
     with pytest.raises(ValueError, match="out of range"):
-        backend.reset(_task(initial_state_index=9))
+        backend.reset(_task(), _context(initial_state_index=9))
+    with pytest.raises(ValueError, match="evaluator-owned"):
+        backend.reset(_task(max_episode_steps=9), _context())
+    with pytest.raises(ValueError, match="evaluator-owned"):
+        backend.reset(_task(initial_state_index=1), _context())
     # An empty environment_version no longer reaches the backend at all: the
     # RobotTask record refuses it as a required identity field.
     with pytest.raises(ValueError, match="environment_version"):
@@ -595,14 +764,14 @@ def test_libero_backend_rejects_an_environment_version_mismatch(tmp_path: Path) 
     backend = _backend(_Env(), tmp_path / "artifacts", environment_version="libero-v1.0.2")
 
     with pytest.raises(ValueError, match="environment_version mismatch"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
 
 
 def test_libero_backend_requires_artifact_store_for_camera_observations() -> None:
     backend = _backend(_Env(), None)
 
     with pytest.raises(RuntimeError, match="artifact_store"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
 
 
 def test_libero_backend_validates_actions_and_closes_the_environment(
@@ -610,7 +779,7 @@ def test_libero_backend_validates_actions_and_closes_the_environment(
 ) -> None:
     env = _Env()
     backend = _backend(env, tmp_path / "artifacts")
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     with pytest.raises(TypeError, match="must be numeric"):
         backend.execute(_action([True] * 7))
@@ -634,7 +803,7 @@ def test_libero_post_step_contract_failure_invalidates_the_episode(tmp_path: Pat
 
     env = _BrokenOracleEnv()
     backend = _backend(env, tmp_path / "artifacts")
-    backend.reset(_task())
+    backend.reset(_task(), _context())
 
     with pytest.raises(RuntimeError, match="oracle disconnected"):
         backend.execute(_action())
@@ -644,7 +813,7 @@ def test_libero_post_step_contract_failure_invalidates_the_episode(tmp_path: Pat
         backend.observe()
 
 
-def test_libero_backend_orients_images_upright(tmp_path: Path) -> None:
+def test_libero_backend_preserves_raw_camera_orientation(tmp_path: Path) -> None:
     np = pytest.importorskip("numpy")
     captured: list[Any] = []
 
@@ -661,16 +830,14 @@ def test_libero_backend_orients_images_upright(tmp_path: Path) -> None:
 
     backend = LiberoBackend(
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_orientation="upright",
         suite_loader=lambda name, order: _Suite(),
         env_factory=lambda folder, bddl, *, camera_height, camera_width: _TinyImageEnv(),
         image_encoder=_encoder,
         clock=lambda: "2026-08-16T00:00:00Z",
-        settle_steps=0,
     )
 
-    backend.reset(_task())
-    assert captured and captured[0][0][0][0] == 255
+    backend.reset(_task(), _context())
+    assert captured and captured[0][0][0][0] == 0
 
 
 def test_libero_backend_records_a_dense_episode_trace_and_video(tmp_path: Path) -> None:
@@ -699,7 +866,7 @@ def test_libero_backend_records_a_dense_episode_trace_and_video(tmp_path: Path) 
         record_fps=10,
         video_sink_factory=_Sink,
     )
-    backend.reset(_task())
+    backend.reset(_task(), _context())
     backend.execute(_action())
     backend.execute(_action())
 
@@ -752,10 +919,10 @@ def test_libero_backend_recorder_closes_open_episodes(tmp_path: Path) -> None:
         record_dir=tmp_path / "rollout",
         video_sink_factory=_Sink,
     )
-    backend.reset(_task(max_episode_steps=99))
+    backend.reset(_task(), _context(episode_id="episode-1"))
     backend.execute(_action())
     # A new reset supersedes the open episode; close() flushes the last one.
-    backend.reset(_task(max_episode_steps=99))
+    backend.reset(_task(), _context(episode_id="episode-2"))
     backend.close()
 
     import json
@@ -788,7 +955,7 @@ def test_libero_backend_video_failure_still_closes_the_simulator(tmp_path: Path)
         record_dir=tmp_path / "rollout",
         video_sink_factory=_BrokenSink,
     )
-    backend.reset(_task(max_episode_steps=99))
+    backend.reset(_task(), _context())
     backend.execute(_action())
 
     with pytest.raises(RuntimeError, match="no ffmpeg plugin"):
@@ -816,19 +983,17 @@ def test_libero_backend_failed_reset_leaves_the_backend_inactive(tmp_path: Path)
     store = ArtifactStore(tmp_path / "artifacts")
     backend = LiberoBackend(
         artifact_store=store,
-        image_orientation="raw",
         suite_loader=lambda name, order: _Suite(),
         env_factory=_factory,
         image_encoder=lambda image: b"png",
         clock=lambda: "2026-08-17T00:00:00Z",
-        settle_steps=0,
     )
-    backend.reset(_task())
+    backend.reset(_task(), _context())
     first = backend.observe()
     assert first is not None
 
     with pytest.raises(FileNotFoundError):
-        backend.reset(_task())
+        backend.reset(_task(task_index=4), _context(episode_id="episode-2"))
 
     # The stale episode must not survive the failed re-reset.
     with pytest.raises(RuntimeError, match="reset must be called"):
@@ -871,7 +1036,7 @@ def test_libero_backend_refuses_an_env_without_a_success_oracle(tmp_path: Path) 
     # robosuite's done is also True on horizon timeout, so success falling
     # back to done would fabricate positives; the backend must fail closed.
     with pytest.raises(RuntimeError, match="check_success oracle"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
     with pytest.raises(RuntimeError, match="reset must be called"):
         backend.observe()
 
@@ -882,6 +1047,9 @@ def test_libero_backend_finds_the_oracle_one_wrapper_down(tmp_path: Path) -> Non
     class _Wrapper:
         def __init__(self) -> None:
             self.env = inner
+
+        def seed(self, seed: int) -> None:
+            inner.seed(seed)
 
         def reset(self) -> dict[str, Any]:
             return inner.reset()
@@ -896,59 +1064,20 @@ def test_libero_backend_finds_the_oracle_one_wrapper_down(tmp_path: Path) -> Non
             inner.close()
 
     backend = _backend(_Wrapper(), tmp_path / "artifacts")  # type: ignore[arg-type]
-    backend.reset(_task())
+    backend.reset(_task(), _context())
     backend.execute(_action())
     transition = backend.execute(_action())
 
     assert transition.terminated is True and transition.success is True
 
 
-def test_libero_rejects_success_reached_during_reset_settling(tmp_path: Path) -> None:
-    env = _Env(succeeds_after=1)
-    backend = _backend(env, tmp_path / "artifacts", settle_steps=2)
-
-    with pytest.raises(RuntimeError, match="settle step reached task success"):
-        backend.reset(_task())
-
-    assert env.steps == 1
-    assert env.closed is True
-    with pytest.raises(RuntimeError, match="reset must be called"):
-        backend.observe()
-
-
 def test_libero_rejects_an_initially_satisfied_task(tmp_path: Path) -> None:
     env = _Env(succeeds_after=0)
-    backend = _backend(env, tmp_path / "artifacts", settle_steps=0)
+    backend = _backend(env, tmp_path / "artifacts")
 
     with pytest.raises(RuntimeError, match="initial state is already successful"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
 
-    assert env.closed is True
-
-
-def test_libero_default_reset_uses_the_official_ten_step_settle(tmp_path: Path) -> None:
-    env = _Env(succeeds_after=None)
-    backend = _backend(env, tmp_path / "artifacts", settle_steps=None)
-
-    reset = backend.reset(_task())
-
-    assert env.steps == 10
-    assert backend.steps_used == 0
-    assert reset.info["settle_steps_used"] == 10
-    assert reset.info["settle_steps_count_toward_policy_budget"] is False
-
-
-def test_libero_settle_rejects_an_unsuccessful_terminal_step(tmp_path: Path) -> None:
-    class _TerminalEnv(_Env):
-        def step(self, action: list[float]) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
-            observation, reward, _done, info = super().step(action)
-            return observation, reward, True, info
-
-    env = _TerminalEnv(succeeds_after=None)
-    backend = _backend(env, tmp_path / "artifacts", settle_steps=1)
-
-    with pytest.raises(RuntimeError, match="settle step terminated"):
-        backend.reset(_task())
     assert env.closed is True
 
 
@@ -966,7 +1095,7 @@ def test_libero_reset_recording_failure_aborts_recorder(tmp_path: Path) -> None:
     )
 
     with pytest.raises(RuntimeError, match="video sink failed"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
 
     assert backend._recorder is not None
     assert backend._recorder.active is False
@@ -987,7 +1116,7 @@ def test_libero_backend_refuses_a_suite_task_missing_spec_attributes(
     backend = _backend(_Env(), tmp_path / "artifacts", suite=suite)
 
     with pytest.raises(ValueError, match="cannot verify the prepared init_states_file"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
 
 
 def test_libero_failure_paths_report_the_cause_not_the_close_error(tmp_path: Path) -> None:
@@ -1000,7 +1129,7 @@ def test_libero_failure_paths_report_the_cause_not_the_close_error(tmp_path: Pat
     backend = _backend(solved, tmp_path / "artifacts")
 
     with pytest.raises(RuntimeError, match="initial state is already successful"):
-        backend.reset(_task())
+        backend.reset(_task(), _context())
     assert solved.closed is True
 
     class _ExplodingStep(_UncloseableEnv):
@@ -1009,7 +1138,7 @@ def test_libero_failure_paths_report_the_cause_not_the_close_error(tmp_path: Pat
 
     stepping = _ExplodingStep()
     stepping_backend = _backend(stepping, tmp_path / "artifacts")
-    stepping_backend.reset(_task())
+    stepping_backend.reset(_task(), _context())
 
     with pytest.raises(RuntimeError, match="mujoco step exploded"):
         stepping_backend.execute(_action())
@@ -1031,8 +1160,6 @@ def _liberopro_task(**metadata: Any) -> RobotTask:
         "problem_folder": _PRO_SUITE,
         "bddl_file": f"{_TASK_NAME}.bddl",
         "init_states_file": f"{_TASK_NAME}.pruned_init",
-        "initial_state_index": 1,
-        "max_episode_steps": 3,
         "package_distribution": "rpent-liberopro",
         "package_version": _PRO_VERSION,
     }
@@ -1057,7 +1184,7 @@ def test_libero_backend_runs_a_prepared_liberopro_task(tmp_path: Path) -> None:
     suite = _pro_suite()
     backend = _backend(env, tmp_path / "artifacts", suite=suite)
 
-    reset = backend.reset(_liberopro_task())
+    reset = backend.reset(_liberopro_task(), _context())
     backend.execute(_action())
     transition = backend.execute(_action())
 
@@ -1073,7 +1200,7 @@ def test_libero_backend_runs_a_prepared_liberopro_task(tmp_path: Path) -> None:
 
 
 def test_libero_backend_records_no_distribution_for_a_libero_checkout(tmp_path: Path) -> None:
-    reset = _backend(_Env(), tmp_path / "artifacts").reset(_task())
+    reset = _backend(_Env(), tmp_path / "artifacts").reset(_task(), _context())
 
     assert reset.info["environment"]["package_distribution"] is None
     assert reset.info["environment"]["import_root"] == "libero.libero"
@@ -1098,7 +1225,7 @@ def test_libero_backend_keeps_each_benchmark_closed_to_the_other_suites(
     backend = _backend(_Env(), tmp_path / "artifacts")
 
     with pytest.raises(ValueError, match=pattern):
-        backend.reset(task_factory())
+        backend.reset(task_factory(), _context())
 
 
 def test_libero_backend_refuses_an_unknown_benchmark(tmp_path: Path) -> None:
@@ -1112,7 +1239,7 @@ def test_libero_backend_refuses_an_unknown_benchmark(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match="cannot reset benchmark 'robocasa'"):
-        backend.reset(task)
+        backend.reset(task, _context())
 
 
 def test_libero_backend_refuses_a_problem_folder_owned_by_another_package(
@@ -1121,7 +1248,10 @@ def test_libero_backend_refuses_a_problem_folder_owned_by_another_package(
     backend = _backend(_Env(), tmp_path / "artifacts")
 
     with pytest.raises(ValueError, match="which is not one of its suites"):
-        backend.reset(_liberopro_task(problem_folder="libero_spatial"))
+        backend.reset(
+            _liberopro_task(problem_folder="libero_spatial"),
+            _context(),
+        )
 
 
 @pytest.mark.parametrize(
@@ -1151,7 +1281,7 @@ def test_libero_backend_refuses_a_foreign_package_identity(
     backend = _backend(_Env(), tmp_path / "artifacts")
 
     with pytest.raises(ValueError, match=pattern):
-        backend.reset(task_factory())
+        backend.reset(task_factory(), _context())
 
 
 def test_libero_backend_requires_the_liberopro_package_version(tmp_path: Path) -> None:
@@ -1167,7 +1297,7 @@ def test_libero_backend_requires_the_liberopro_package_version(tmp_path: Path) -
     )
 
     with pytest.raises(ValueError, match="require package_version"):
-        backend.reset(task)
+        backend.reset(task, _context())
 
 
 def test_libero_backend_refuses_an_environment_version_that_drops_the_package_version(
@@ -1183,7 +1313,7 @@ def test_libero_backend_refuses_an_environment_version_that_drops_the_package_ve
     )
 
     with pytest.raises(ValueError, match="does not state the prepared package identity"):
-        backend.reset(task)
+        backend.reset(task, _context())
 
 
 # --- Package selection in the default factories ----------------------------
@@ -1305,3 +1435,220 @@ def test_libero_distributions_cover_exactly_the_prepared_suites() -> None:
     assert suites["libero"] == prepare_libero.LIBERO_SUITES
     assert suites["liberopro"] == prepare_liberopro.LIBEROPRO_SUITES
     assert suites["liberopro"] != ()
+
+
+def _stub_official_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    revision: str = libero_backend._OFFICIAL_LIBERO_REVISION,
+    dirty: bool = False,
+    foreign_module: bool = False,
+    wrong_resource: str | None = None,
+) -> Path:
+    checkout = tmp_path / "libero-checkout"
+    (checkout / ".git").mkdir(parents=True)
+    source_root = checkout / "libero" / "libero"
+    for relative in ("benchmark", "envs", "bddl_files", "init_files", "assets"):
+        (source_root / relative).mkdir(parents=True)
+    config_dir = tmp_path / "libero-config"
+    config_dir.mkdir()
+    config_file = config_dir / "config.yaml"
+    config_file.write_text("configured: true\n")
+
+    package = ModuleType("libero.libero")
+    package.__file__ = str(source_root / "__init__.py")
+    package.config_file = str(config_file)  # type: ignore[attr-defined]
+    resources = {
+        "bddl_files": source_root / "bddl_files",
+        "init_states": source_root / "init_files",
+        "assets": source_root / "assets",
+    }
+    if wrong_resource is not None:
+        resources[wrong_resource] = tmp_path / f"foreign-{wrong_resource}"
+        resources[wrong_resource].mkdir()
+    package.get_libero_path = lambda key: str(resources[key])  # type: ignore[attr-defined]
+    benchmark = ModuleType("libero.libero.benchmark")
+    benchmark.__file__ = str(
+        (tmp_path / "foreign-benchmark.py")
+        if foreign_module
+        else (source_root / "benchmark" / "__init__.py")
+    )
+    envs = ModuleType("libero.libero.envs")
+    envs.__file__ = str(source_root / "envs" / "__init__.py")
+
+    def git_output(_checkout: Path, *args: str) -> str:
+        if args == ("rev-parse", "HEAD"):
+            return revision
+        if args == ("status", "--porcelain", "--untracked-files=normal"):
+            return " M libero/libero/__init__.py" if dirty else ""
+        raise AssertionError(args)
+
+    modules = {None: package, "benchmark": benchmark, "envs": envs}
+    monkeypatch.setattr(libero_backend, "_OFFICIAL_LIBERO_CHECKOUT", checkout)
+    monkeypatch.setattr(libero_backend, "_git_output", git_output)
+    monkeypatch.setattr(
+        libero_backend,
+        "_import_distribution",
+        lambda distribution, submodule=None: modules[submodule],
+    )
+    monkeypatch.setenv("LIBERO_CONFIG_PATH", str(config_dir))
+    return checkout
+
+
+def test_official_runtime_preflight_records_pinned_sources_and_resources(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    checkout = _stub_official_runtime(monkeypatch, tmp_path)
+
+    provenance = libero_backend._preflight_official_libero_runtime()
+
+    assert provenance["revision"] == libero_backend._OFFICIAL_LIBERO_REVISION
+    assert provenance["checkout"] == str(checkout.resolve())
+    assert Path(provenance["modules"]["libero.libero.benchmark"]).is_relative_to(checkout.resolve())
+    assert provenance["resources"]["init_states"].endswith("libero/libero/init_files")
+
+
+def test_official_runtime_preflight_rechecks_checkout_after_success(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _stub_official_runtime(monkeypatch, tmp_path)
+    libero_backend._preflight_official_libero_runtime()
+    original_git_output = libero_backend._git_output
+
+    def dirty_git_output(checkout: Path, *args: str) -> str:
+        if args == ("status", "--porcelain", "--untracked-files=normal"):
+            return " M libero/libero/__init__.py"
+        return original_git_output(checkout, *args)
+
+    monkeypatch.setattr(libero_backend, "_git_output", dirty_git_output)
+
+    with pytest.raises(RuntimeError, match="checkout is dirty"):
+        libero_backend._preflight_official_libero_runtime()
+
+
+def test_official_runtime_preflight_rechecks_config_after_success(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _stub_official_runtime(monkeypatch, tmp_path)
+    libero_backend._preflight_official_libero_runtime()
+    monkeypatch.setenv("LIBERO_CONFIG_PATH", str(tmp_path / "missing-config"))
+
+    with pytest.raises(RuntimeError, match="config is missing"):
+        libero_backend._preflight_official_libero_runtime()
+
+
+def test_official_runtime_preflight_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _stub_official_runtime(
+        monkeypatch,
+        tmp_path / "revision",
+        revision="0" * 40,
+    )
+    with pytest.raises(RuntimeError, match="revision mismatch"):
+        libero_backend._preflight_official_libero_runtime()
+
+    _stub_official_runtime(monkeypatch, tmp_path / "dirty", dirty=True)
+    with pytest.raises(RuntimeError, match="checkout is dirty"):
+        libero_backend._preflight_official_libero_runtime()
+
+    _stub_official_runtime(monkeypatch, tmp_path / "foreign", foreign_module=True)
+    with pytest.raises(RuntimeError, match="outside pinned official LIBERO source"):
+        libero_backend._preflight_official_libero_runtime()
+
+    _stub_official_runtime(monkeypatch, tmp_path / "resource", wrong_resource="assets")
+    with pytest.raises(RuntimeError, match="assets root.*does not match"):
+        libero_backend._preflight_official_libero_runtime()
+
+
+def test_official_runtime_preflight_requires_initialized_submodule(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    checkout = tmp_path / "missing-submodule"
+    checkout.mkdir()
+    monkeypatch.setattr(libero_backend, "_OFFICIAL_LIBERO_CHECKOUT", checkout)
+
+    with pytest.raises(RuntimeError, match="submodule is not initialized"):
+        libero_backend._preflight_official_libero_runtime()
+
+
+def test_libero_backend_rejects_mixed_real_and_fake_runtime_injection() -> None:
+    with pytest.raises(ValueError, match="must either both use the official runtime"):
+        LiberoBackend(suite_loader=lambda suite, order: _Suite())
+    with pytest.raises(ValueError, match="must either both use the official runtime"):
+        LiberoBackend(env_factory=lambda folder, bddl, **options: _Env())
+
+
+def test_default_official_runtime_requires_pinned_source_revision_before_loading() -> None:
+    backend = LiberoBackend()
+    task = _task(source_revision="0" * 40)
+
+    with pytest.raises(ValueError, match="official LIBERO tasks require source_revision"):
+        backend.reset(task, _context())
+
+
+def test_libero_task_requires_source_revision_with_rebuild_guidance(tmp_path: Path) -> None:
+    backend = _backend(_Env(), tmp_path / "artifacts")
+    metadata = dict(_task().backend_metadata)
+    del metadata["source_revision"]
+    task = RobotTask(
+        task_id=_task().task_id,
+        benchmark="libero",
+        instruction=_INSTRUCTION,
+        environment_version=_task().environment_version,
+        backend_metadata=metadata,
+    )
+
+    with pytest.raises(ValueError, match="missing source_revision.*rebuild"):
+        backend.reset(task, _context())
+
+
+def test_default_official_runtime_provenance_is_returned_by_reset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env = _Env(succeeds_after=None)
+    suite = _Suite()
+    provenance = {
+        "benchmark": "libero",
+        "revision": libero_backend._OFFICIAL_LIBERO_REVISION,
+    }
+    monkeypatch.setattr(
+        libero_backend,
+        "_preflight_official_libero_runtime",
+        lambda: dict(provenance),
+    )
+    backend = LiberoBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+    backend._suite_loader = lambda name, order: suite
+    backend._env_factory = lambda folder, bddl, **options: env
+    task = RobotTask(
+        task_id=_task().task_id,
+        benchmark="libero",
+        instruction=_INSTRUCTION,
+        environment_version=_task().environment_version,
+        backend_metadata=dict(_task().backend_metadata),
+    )
+
+    reset = backend.reset(task, _context())
+
+    assert reset.info["runtime_provenance"] == provenance
+    assert suite.requested == [3]
+
+
+def test_default_official_runtime_rejects_prepared_runtime_revision_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        libero_backend,
+        "_preflight_official_libero_runtime",
+        lambda: {"benchmark": "libero", "revision": "0" * 40},
+    )
+    backend = LiberoBackend()
+
+    with pytest.raises(RuntimeError, match="does not match the runtime checkout"):
+        backend.reset(_task(), _context())
