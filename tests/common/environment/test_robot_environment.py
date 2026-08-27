@@ -28,7 +28,9 @@ from alphaapollo.common.environment.robotics import (
 )
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.common.execution.robotics import (
+    BackendRobotEpisode,
     EpisodeResetContext,
+    RobotEpisodeStatus,
     RobotResetResult,
     RobotTransition,
     to_public_robot_observation,
@@ -63,15 +65,9 @@ def _context(
         if task_payload is None
         else task_payload
     )
-    benchmark = str(payload.get("benchmark", "")).lower()
     nested = payload.get("backend_metadata")
     nested_has_seed = isinstance(nested, dict) and "simulator_seed" in nested
-    if (
-        simulator_seed is not None
-        and benchmark not in {"robocasa", "robocasa365"}
-        and "simulator_seed" not in payload
-        and not nested_has_seed
-    ):
+    if simulator_seed is not None and "simulator_seed" not in payload and not nested_has_seed:
         payload["simulator_seed"] = simulator_seed
     return EnvironmentContext(
         session_id="s1",
@@ -198,6 +194,15 @@ class FakeRobotBackend:
             steps_used=self.steps_used,
         )
 
+    def status(self) -> RobotEpisodeStatus:
+        return RobotEpisodeStatus(
+            terminated=self.terminated,
+            truncated=self.truncated,
+            success=self.success,
+            termination_reason=self.termination_reason,
+            episode_steps_used=self.steps_used,
+        )
+
     def close(self) -> None:
         self.close_count += 1
         if self.close_error is not None:
@@ -217,6 +222,7 @@ class SingleReadBackend(FakeRobotBackend):
     def __init__(self) -> None:
         super().__init__()
         self.reads: dict[str, int] = {}
+        self._status_calls = 0
         self._terminated = True
         self._success = True
         self._termination_reason = "task_success"
@@ -243,6 +249,18 @@ class SingleReadBackend(FakeRobotBackend):
     def termination_reason(self) -> str | None:
         return self._read("termination_reason", self._termination_reason)
 
+    def status(self) -> RobotEpisodeStatus:
+        self._status_calls += 1
+        if self._status_calls == 1:
+            return RobotEpisodeStatus(
+                terminated=False,
+                truncated=False,
+                success=None,
+                termination_reason=None,
+                episode_steps_used=self.steps_used,
+            )
+        return super().status()
+
 
 class ScriptedBridge:
     """Return pre-built tool results and record each dispatched action."""
@@ -264,6 +282,45 @@ class ScriptedBridge:
         if self.close_error is not None:
             raise self.close_error
         self.closed = True
+
+
+def _environment(
+    *,
+    backend: Any,
+    tool_bridge: Any,
+    instruction: str = "pick the red cube",
+    task_id: str = "t1",
+    benchmark: str = "fake",
+    environment_version: str = "test-v1",
+    backend_metadata: dict[str, Any] | None = None,
+    initial_state_index: int = 0,
+    simulator_seed: int | None = 7,
+    **options: Any,
+) -> RobotEnvironment:
+    seed = 7 if simulator_seed is None else simulator_seed
+    episode = BackendRobotEpisode(
+        backend=backend,
+        task=RobotTask(
+            task_id=task_id,
+            benchmark=benchmark,
+            instruction=instruction,
+            environment_version=environment_version,
+            backend_metadata=backend_metadata or {},
+        ),
+        reset_context=EpisodeResetContext(
+            episode_id="s1",
+            initial_state_index=initial_state_index,
+            simulator_seed=seed,
+        ),
+    )
+    return RobotEnvironment(
+        episode=episode,
+        instruction=instruction,
+        task_id=task_id,
+        benchmark=benchmark,
+        tool_bridge=tool_bridge,
+        **options,
+    )
 
 
 class SelectiveFailingSink:
@@ -320,7 +377,7 @@ def _assert_internal_error_visible(transition: Any, private_message: str) -> Non
 
 
 def test_planner_text_does_not_terminate() -> None:
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
     env.init(_context())
 
     transition = env.step("task completed")
@@ -343,7 +400,7 @@ def test_init_fails_closed_when_image_artifacts_have_no_loader() -> None:
         artifact_refs=(ArtifactRef(id="4" * 64, type="image/png", created_by="test"),),
         backend_metadata={"artifact_roles": {"fixed_camera": "4" * 64}},
     )
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+    env = _environment(backend=backend, tool_bridge=ScriptedBridge([]))
 
     with pytest.raises(RuntimeError, match="no artifact loader"):
         env.init(_context())
@@ -352,7 +409,7 @@ def test_init_fails_closed_when_image_artifacts_have_no_loader() -> None:
 
 
 def test_finish_cannot_fabricate_success() -> None:
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
     env.init(_context())
 
     transition = env.step(_finish("success"))
@@ -368,7 +425,7 @@ def test_finish_cannot_fabricate_success() -> None:
 
 
 def test_custom_finish_tool_uses_the_canonical_finish_schema() -> None:
-    env = RobotEnvironment(
+    env = _environment(
         backend=FakeRobotBackend(),
         tool_bridge=ScriptedBridge([]),
         finish_tool_id="stop_episode",
@@ -398,7 +455,7 @@ def test_finish_tool_id_cannot_shadow_an_executable_tool(
     catalog: ToolCatalog | None,
 ) -> None:
     with pytest.raises(ValueError, match="collides with an executable robotics tool"):
-        RobotEnvironment(
+        _environment(
             backend=FakeRobotBackend(),
             tool_bridge=ScriptedBridge([]),
             finish_tool_id=finish_tool_id,
@@ -415,7 +472,7 @@ def test_the_shipped_robotics_catalog_is_accepted_with_the_default_finish_id() -
     workflow layer builds.
     """
 
-    env = RobotEnvironment(
+    env = _environment(
         backend=FakeRobotBackend(),
         tool_bridge=ScriptedBridge([]),
         catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
@@ -428,7 +485,7 @@ def test_the_shipped_robotics_catalog_is_accepted_with_the_default_finish_id() -
 
 def test_the_shipped_catalog_still_rejects_a_finish_id_naming_an_executable_tool() -> None:
     with pytest.raises(ValueError, match="collides with an executable robotics tool"):
-        RobotEnvironment(
+        _environment(
             backend=FakeRobotBackend(),
             tool_bridge=ScriptedBridge([]),
             catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
@@ -438,7 +495,7 @@ def test_the_shipped_catalog_still_rejects_a_finish_id_naming_an_executable_tool
 
 def test_custom_finish_tool_still_rejects_invalid_arguments() -> None:
     bridge = ScriptedBridge([])
-    env = RobotEnvironment(
+    env = _environment(
         backend=FakeRobotBackend(),
         tool_bridge=bridge,
         finish_tool_id="stop_episode",
@@ -458,7 +515,7 @@ def test_custom_finish_tool_still_rejects_invalid_arguments() -> None:
 
 def test_every_tool_result_exposes_episode_status() -> None:
     bridge = ScriptedBridge([_ok_result()])
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=bridge)
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=bridge)
     env.init(_context())
 
     transition = env.step(_tool_call("vla_act"))
@@ -477,11 +534,11 @@ def test_every_tool_result_exposes_episode_status() -> None:
 
 def test_backend_termination_closes_episode() -> None:
     backend = FakeRobotBackend()
+    env = _environment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
+    env.init(_context())
     backend.terminated = True
     backend.success = True
     backend.termination_reason = "task_completed"
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
-    env.init(_context())
 
     transition = env.step(_tool_call("vla_act"))
 
@@ -505,11 +562,12 @@ def test_backend_terminal_success_preserves_the_canonical_three_valued_state(
     success: bool | None,
 ) -> None:
     backend = FakeRobotBackend()
+    env = _environment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
+    env.init(_context())
     backend.terminated = terminated
     backend.truncated = truncated
     backend.success = success
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
-    env.init(_context())
+    backend.termination_reason = "task_completed"
 
     transition = env.step(_tool_call("vla_act"))
 
@@ -524,7 +582,7 @@ def test_backend_terminal_success_preserves_the_canonical_three_valued_state(
 
 def test_max_turns_budget_exhausted() -> None:
     bridge = ScriptedBridge([_ok_result(call_id="c1"), _ok_result(call_id="c2")])
-    env = RobotEnvironment(
+    env = _environment(
         backend=FakeRobotBackend(),
         tool_bridge=bridge,
         max_turns=1,
@@ -545,7 +603,7 @@ def test_max_turns_budget_exhausted() -> None:
 def test_max_episode_steps_budget_exhausted() -> None:
     backend = FakeRobotBackend()
     bridge = ScriptedBridge([_ok_result()])
-    env = RobotEnvironment(
+    env = _environment(
         backend=backend,
         tool_bridge=bridge,
         max_episode_steps=5,
@@ -565,11 +623,58 @@ def test_max_episode_steps_budget_exhausted() -> None:
     assert payload["episode_steps_used"] == 10
 
 
+def test_remaining_episode_steps_are_passed_as_a_hard_tool_limit() -> None:
+    backend = FakeRobotBackend()
+    bridge = ScriptedBridge([_ok_result()])
+    env = _environment(
+        backend=backend,
+        tool_bridge=bridge,
+        max_episode_steps=5,
+    )
+    env.init(_context())
+    backend.steps_used = 3
+    env.step("refresh the current state")
+
+    env.step(_tool_call("vla_act"))
+
+    assert len(bridge.dispatched) == 1
+    assert bridge.dispatched[0][1].max_steps == 2
+
+
+def test_native_step_overrun_cannot_be_scored_as_backend_success() -> None:
+    backend = FakeRobotBackend()
+
+    class OverrunningBridge(ScriptedBridge):
+        def dispatch(self, action: Any, context: Any) -> ToolBridgeResult:
+            result = super().dispatch(action, context)
+            backend.steps_used = 6
+            backend.terminated = True
+            backend.success = True
+            backend.termination_reason = "task_success"
+            return result
+
+    env = _environment(
+        backend=backend,
+        tool_bridge=OverrunningBridge([_ok_result()]),
+        max_episode_steps=5,
+    )
+    env.init(_context())
+
+    transition = env.step(_tool_call("vla_act"))
+
+    assert transition.done is True
+    assert transition.success is False
+    assert transition.termination_reason == "max_episode_steps_exhausted"
+    payload = _payload(transition)
+    assert payload["episode_steps_used"] == 6
+    assert payload["environment_success"] is False
+
+
 def test_reset_consumed_step_budget_stops_before_any_planner_action() -> None:
     backend = FakeRobotBackend()
     backend.steps_used = 5
     bridge = ScriptedBridge([])
-    env = RobotEnvironment(
+    env = _environment(
         backend=backend,
         tool_bridge=bridge,
         max_episode_steps=5,
@@ -584,7 +689,7 @@ def test_reset_consumed_step_budget_stops_before_any_planner_action() -> None:
 
 
 def test_projection_error_is_nonterminal() -> None:
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
     env.init(_context())
 
     # A tool call without an id is a parse error, not a terminal answer.
@@ -614,7 +719,7 @@ def test_bridge_error_is_nonterminal() -> None:
             tool_id="vla_act",
         ),
     )
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([error]))
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([error]))
     env.init(_context())
 
     transition = env.step(_tool_call("vla_act"))
@@ -633,7 +738,7 @@ def test_bridge_refusal_marks_the_action_unavailable() -> None:
         refusal_code="tool_not_granted",
         refusal_message="tool is not granted",
     )
-    env = RobotEnvironment(
+    env = _environment(
         backend=FakeRobotBackend(),
         tool_bridge=ScriptedBridge([refused]),
     )
@@ -650,7 +755,7 @@ def test_bridge_refusal_marks_the_action_unavailable() -> None:
 
 
 def test_bridge_result_without_an_outcome_is_never_reported_as_advisory() -> None:
-    env = RobotEnvironment(
+    env = _environment(
         backend=FakeRobotBackend(),
         tool_bridge=ScriptedBridge([ToolBridgeResult()]),
     )
@@ -667,7 +772,7 @@ def test_bridge_result_without_an_outcome_is_never_reported_as_advisory() -> Non
 
 
 def test_text_only_bridge_cannot_report_an_unexecuted_call_as_successful() -> None:
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=TextOnlyToolBridge())
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=TextOnlyToolBridge())
     env.init(_context())
 
     transition = env.step(_tool_call("vla_act"))
@@ -679,7 +784,7 @@ def test_text_only_bridge_cannot_report_an_unexecuted_call_as_successful() -> No
 def test_bridge_exception_is_an_episode_local_failure() -> None:
     bridge = ScriptedBridge([])
     bridge.dispatch_error = RuntimeError("executor unavailable")
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=bridge)
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=bridge)
     env.init(_context())
 
     transition = env.step(_tool_call("vla_act"))
@@ -693,7 +798,7 @@ def test_bridge_exception_is_an_episode_local_failure() -> None:
 def test_close_is_idempotent() -> None:
     backend = FakeRobotBackend()
     bridge = ScriptedBridge([])
-    env = RobotEnvironment(backend=backend, tool_bridge=bridge)
+    env = _environment(backend=backend, tool_bridge=bridge)
     env.init(_context())
 
     env.close()
@@ -709,7 +814,7 @@ def test_close_records_all_cleanup_failures() -> None:
     backend.close_error = RuntimeError("backend unavailable")
     bridge = ScriptedBridge([])
     bridge.close_error = RuntimeError("bridge unavailable")
-    env = RobotEnvironment(backend=backend, tool_bridge=bridge)
+    env = _environment(backend=backend, tool_bridge=bridge)
     env.init(_context())
 
     env.close()
@@ -717,14 +822,14 @@ def test_close_records_all_cleanup_failures() -> None:
     assert env.session is not None
     assert env.session.cleanup_errors == [
         "RuntimeError: tool bridge cleanup failed",
-        "RuntimeError: backend cleanup failed",
+        "RuntimeError: episode cleanup failed",
     ]
     assert env.state is EnvironmentState.CLOSED
 
 
 def test_event_sink_failures_are_recorded_and_reported_on_close() -> None:
     sink = SelectiveFailingSink(EnvironmentEventKind.INITIALIZED)
-    env = RobotEnvironment(
+    env = _environment(
         backend=FakeRobotBackend(),
         tool_bridge=ScriptedBridge([]),
         event_sink=sink,
@@ -745,18 +850,18 @@ def test_close_before_init_logs_cleanup_failures(caplog: pytest.LogCaptureFixtur
     backend.close_error = RuntimeError("backend unavailable")
     bridge = ScriptedBridge([])
     bridge.close_error = RuntimeError("bridge unavailable")
-    env = RobotEnvironment(backend=backend, tool_bridge=bridge)
+    env = _environment(backend=backend, tool_bridge=bridge)
 
     with caplog.at_level("ERROR"):
         env.close()
 
     assert "tool bridge cleanup failed before environment close" in caplog.text
-    assert "backend cleanup failed before environment close" in caplog.text
+    assert "episode cleanup failed before environment close" in caplog.text
     assert env.state is EnvironmentState.CLOSED
 
 
 def test_runtime_terminate_closes_the_active_episode() -> None:
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
     env.init(_context())
 
     env.terminate("runtime_cancelled")
@@ -766,50 +871,47 @@ def test_runtime_terminate_closes_the_active_episode() -> None:
     assert env.session.termination_reason == "runtime_cancelled"
 
 
-def test_init_builds_robot_task() -> None:
+def test_environment_uses_bound_public_identity_and_ignores_private_task_payload() -> None:
+    private_canary = "PRIVATE-BDDL-CANARY"
     backend = FakeRobotBackend()
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+    env = _environment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([]),
+        benchmark="libero",
+        environment_version="libero-v1",
+        backend_metadata={"bddl_file": private_canary},
+    )
+
     result = env.init(
         _context(
             task_payload={
-                "benchmark": "libero",
-                "instruction": "pick the red cube",
-                "environment_version": "v1",
-                "initial_state_index": 0,
+                "benchmark": "malicious-shadow",
+                "environment_version": "shadow-v1",
+                "bddl_file": "PRIVATE-UNBOUND-CANARY",
             }
         )
     )
 
-    assert backend.reset_calls == [
-        RobotTask(
-            task_id="t1",
-            benchmark="libero",
-            instruction="pick the red cube",
-            environment_version="v1",
-        )
-    ]
-    assert isinstance(result.observation, str)
-    assert result.observation.startswith("pick the red cube\n\n")
-    assert _initial_payload(result)["observation"] == {"visible_views": []}
+    assert backend.reset_calls[0].benchmark == "libero"
+    assert backend.reset_calls[0].backend_metadata["bddl_file"] == private_canary
+    assert result.metadata["task_id"] == "t1"
+    assert result.metadata["benchmark"] == "libero"
+    assert private_canary not in json.dumps(result.metadata, sort_keys=True)
+    assert "PRIVATE-UNBOUND-CANARY" not in json.dumps(result.metadata, sort_keys=True)
 
 
-def test_init_projects_reset_observation_images_and_info_to_the_first_turn() -> None:
+def test_init_projects_public_images_without_reset_provenance() -> None:
     fixed_id = "1" * 64
     wrist_id = "2" * 64
     backend = FakeRobotBackend()
-    backend.reset_info = {"environment": {"suite": "libero_spatial"}}
+    backend.reset_info = {"environment": {"suite": "PRIVATE-SUITE-CANARY"}}
     backend._observation = RobotObservation(
         state={"proprio": {"eef": [0.0, 0.1, 0.2]}},
         artifact_refs=(
             ArtifactRef(id=fixed_id, type="image/png", created_by="test"),
             ArtifactRef(id=wrist_id, type="image/png", created_by="test"),
         ),
-        backend_metadata={
-            "artifact_roles": {
-                "fixed_camera": fixed_id,
-                "wrist_camera": wrist_id,
-            }
-        },
+        backend_metadata={"artifact_roles": {"fixed_camera": fixed_id, "wrist_camera": wrist_id}},
     )
     loaded: list[str] = []
 
@@ -817,260 +919,24 @@ def test_init_projects_reset_observation_images_and_info_to_the_first_turn() -> 
         loaded.append(ref.id)
         return b"robot-camera-frame"
 
-    env = RobotEnvironment(
+    env = _environment(
         backend=backend,
         tool_bridge=ScriptedBridge([]),
+        instruction="open the top drawer",
         load_artifact=load_artifact,
     )
-
     result = env.init(_context(user_prompt="open the top drawer"))
 
     assert loaded == [fixed_id, wrist_id]
-    assert result.metadata["reset_info"] == {"environment": {"suite": "libero_spatial"}}
+    assert "reset_info" not in result.metadata
     assert isinstance(result.observation, list)
     assert result.observation[0] == {"type": "text", "text": "open the top drawer"}
-    assert result.observation[2] == {"type": "text", "text": "FIXED_CAMERA"}
-    assert result.observation[3]["type"] == "image_url"
-    assert result.observation[4] == {"type": "text", "text": "WRIST_CAMERA"}
-    assert result.observation[5]["type"] == "image_url"
     payload = _initial_payload(result)
     assert payload["observation"] == {"visible_views": ["fixed_camera", "wrist_camera"]}
-    assert payload["turns_used"] == 0
-    assert payload["episode_steps_used"] == 0
     model_visible = json.dumps(result.observation, sort_keys=True)
     assert fixed_id not in model_visible
     assert wrist_id not in model_visible
-    assert "artifact_roles" not in model_visible
-
-
-def test_init_adapts_libero_prepared_env_payload() -> None:
-    backend = FakeRobotBackend()
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
-
-    env.init(
-        _context(
-            user_prompt="open the top drawer",
-            task_payload={
-                "benchmark": "libero",
-                "environment_version": "libero-v1.0.1",
-                "suite": "libero_spatial",
-                "task_order_index": 0,
-                "task_index": 3,
-                "task_name": "open_drawer",
-                "problem_folder": "libero_spatial",
-                "bddl_file": "open_drawer.bddl",
-                "init_states_file": "open_drawer.pruned_init",
-                "demonstration_id": "open_drawer_demo",
-                "demonstration_path": "libero_spatial/open_drawer_demo.hdf5",
-                "initial_state_index": 0,
-            },
-        )
-    )
-
-    assert backend.reset_calls == [
-        RobotTask(
-            task_id="t1",
-            benchmark="libero",
-            instruction="open the top drawer",
-            environment_version="libero-v1.0.1",
-            backend_metadata={
-                "suite": "libero_spatial",
-                "task_order_index": 0,
-                "task_index": 3,
-                "task_name": "open_drawer",
-                "problem_folder": "libero_spatial",
-                "bddl_file": "open_drawer.bddl",
-                "init_states_file": "open_drawer.pruned_init",
-                "demonstration_id": "open_drawer_demo",
-                "demonstration_path": "libero_spatial/open_drawer_demo.hdf5",
-            },
-        )
-    ]
-    assert backend.reset_contexts == [
-        EpisodeResetContext(
-            episode_id="s1",
-            initial_state_index=0,
-            simulator_seed=7,
-        )
-    ]
-
-
-def test_init_adapts_robocasa_prepared_env_payload() -> None:
-    backend = FakeRobotBackend()
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
-
-    env.init(
-        _context(
-            user_prompt="set up the coffee station",
-            task_payload={
-                "benchmark": "robocasa",
-                "environment_version": "robocasa-921c9a5+robosuite-5ce6643",
-                "task_name": "CoffeeSetup",
-                "layout_id": 2,
-                "style_id": 5,
-                "scene_seed": 42,
-            },
-        )
-    )
-
-    assert backend.reset_calls == [
-        RobotTask(
-            task_id="t1",
-            benchmark="robocasa",
-            instruction="set up the coffee station",
-            environment_version="robocasa-921c9a5+robosuite-5ce6643",
-            backend_metadata={
-                "task_name": "CoffeeSetup",
-                "layout_id": 2,
-                "style_id": 5,
-                "scene_seed": 42,
-            },
-        )
-    ]
-
-
-def test_init_keeps_nested_backend_metadata_compatibility() -> None:
-    backend = FakeRobotBackend()
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
-
-    env.init(
-        _context(
-            task_payload={
-                "benchmark": "libero",
-                "environment_version": "libero-v1.0.1",
-                "backend_metadata": {
-                    "suite": "libero_spatial",
-                    "task_index": 3,
-                    "initial_state_index": 0,
-                },
-            }
-        )
-    )
-
-    assert backend.reset_calls[0].backend_metadata == {
-        "suite": "libero_spatial",
-        "task_index": 3,
-    }
-
-
-def test_init_requires_explicit_libero_initial_state_selection() -> None:
-    backend = FakeRobotBackend()
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
-
-    with pytest.raises(ValueError, match="must not fall back to Initial State 0"):
-        env.init(
-            _context(
-                task_payload={
-                    "benchmark": "libero",
-                    "environment_version": "libero-v1.0.1",
-                    "backend_metadata": {"suite": "libero_spatial", "task_index": 3},
-                }
-            )
-        )
-
-    assert backend.reset_calls == []
-
-
-def test_init_requires_an_explicit_simulator_seed() -> None:
-    backend = FakeRobotBackend()
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
-
-    with pytest.raises(ValueError, match="simulator seed is required"):
-        env.init(_context(seed=999, simulator_seed=None))
-
-    assert backend.reset_calls == []
-
-
-def test_init_does_not_reuse_environment_context_seed_as_simulator_seed() -> None:
-    backend = FakeRobotBackend()
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
-
-    env.init(_context(seed=999, simulator_seed=7))
-
-    assert backend.reset_contexts == [
-        EpisodeResetContext(episode_id="s1", initial_state_index=0, simulator_seed=7)
-    ]
-
-
-@pytest.mark.parametrize("value", [True, -1, 1.5, "7"])
-def test_init_rejects_invalid_task_payload_simulator_seed(value: object) -> None:
-    backend = FakeRobotBackend()
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
-
-    with pytest.raises((TypeError, ValueError), match="simulator_seed"):
-        env.init(
-            _context(
-                seed=999,
-                simulator_seed=None,
-                task_payload={
-                    "benchmark": "fake",
-                    "environment_version": "test-v1",
-                    "simulator_seed": value,
-                },
-            )
-        )
-
-    assert backend.reset_calls == []
-
-
-def test_init_rejects_conflicting_payload_and_configured_simulator_seeds() -> None:
-    backend = FakeRobotBackend()
-    env = RobotEnvironment(
-        backend=backend,
-        tool_bridge=ScriptedBridge([]),
-        simulator_seed=8,
-    )
-
-    with pytest.raises(ValueError, match=r"conflicts with environment\.options"):
-        env.init(_context(seed=999, simulator_seed=7))
-
-    assert backend.reset_calls == []
-
-
-def test_init_rejects_robocasa_simulator_seed_that_differs_from_scene_seed() -> None:
-    backend = FakeRobotBackend()
-    env = RobotEnvironment(
-        backend=backend,
-        tool_bridge=ScriptedBridge([]),
-        simulator_seed=7,
-    )
-
-    with pytest.raises(ValueError, match="must match the prepared RoboCasa scene_seed 42"):
-        env.init(
-            _context(
-                seed=999,
-                simulator_seed=None,
-                task_payload={
-                    "benchmark": "robocasa",
-                    "environment_version": "robocasa-v1",
-                    "task_name": "CoffeeSetup",
-                    "layout_id": 2,
-                    "style_id": 5,
-                    "scene_seed": 42,
-                },
-            )
-        )
-
-    assert backend.reset_calls == []
-
-
-def test_init_rejects_duplicate_flat_and_nested_backend_metadata() -> None:
-    backend = FakeRobotBackend()
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
-
-    with pytest.raises(ValueError, match="must not appear both flat"):
-        env.init(
-            _context(
-                task_payload={
-                    "benchmark": "libero",
-                    "environment_version": "libero-v1.0.1",
-                    "suite": "libero_spatial",
-                    "backend_metadata": {"suite": "libero_object"},
-                }
-            )
-        )
-
-    assert backend.reset_calls == []
+    assert "PRIVATE-SUITE-CANARY" not in model_visible
 
 
 def test_environment_reexports_canonical_robot_contracts() -> None:
@@ -1080,7 +946,7 @@ def test_environment_reexports_canonical_robot_contracts() -> None:
 
 def test_canonical_fake_backend_initializes_without_an_adapter() -> None:
     backend = FakeBackend(initial_observation=_observation())
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+    env = _environment(backend=backend, tool_bridge=ScriptedBridge([]))
 
     env.init(_context())
 
@@ -1093,64 +959,8 @@ def test_canonical_fake_backend_initializes_without_an_adapter() -> None:
     env.close()
 
 
-def test_init_rejects_missing_robot_task_identity() -> None:
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
-
-    with pytest.raises(ValueError, match="benchmark"):
-        env.init(_context(task_payload={"environment_version": "test-v1"}))
-
-    other = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
-    with pytest.raises(ValueError, match="environment_version"):
-        other.init(_context(task_payload={"benchmark": "fake"}))
-
-
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("benchmark", 123),
-        ("environment_version", 456),
-        ("instruction", ["private instruction"]),
-        ("backend_metadata", "not-a-mapping"),
-    ],
-)
-def test_init_rejects_malformed_robot_task_payload_fields(
-    field: str,
-    value: Any,
-) -> None:
-    payload: dict[str, Any] = {
-        "benchmark": "fake",
-        "environment_version": "test-v1",
-        "instruction": "pick the red cube",
-        "backend_metadata": {},
-    }
-    payload[field] = value
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
-
-    with pytest.raises(TypeError, match=field):
-        env.init(_context(task_payload=payload))
-
-
-def test_init_rejects_private_instruction_that_differs_from_public_prompt() -> None:
-    backend = FakeRobotBackend()
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
-
-    with pytest.raises(ValueError, match="must match the public user_prompt"):
-        env.init(
-            _context(
-                user_prompt="public instruction",
-                task_payload={
-                    "benchmark": "fake",
-                    "environment_version": "test-v1",
-                    "instruction": "private instruction",
-                },
-            )
-        )
-
-    assert backend.reset_calls == []
-
-
 def test_init_requires_the_public_user_prompt_even_with_a_private_instruction() -> None:
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
 
     with pytest.raises(ValueError, match="user_prompt"):
         env.init(
@@ -1170,7 +980,7 @@ def test_failed_reset_is_not_retried_and_cleanup_remains_observable() -> None:
     backend.reset_error = RuntimeError("simulator reset failed")
     backend.close_error = RuntimeError("simulator cleanup failed")
     sink = SelectiveFailingSink()
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]), event_sink=sink)
+    env = _environment(backend=backend, tool_bridge=ScriptedBridge([]), event_sink=sink)
 
     with pytest.raises(RuntimeError, match="simulator reset failed"):
         env.init(_context())
@@ -1188,13 +998,13 @@ def test_failed_reset_is_not_retried_and_cleanup_remains_observable() -> None:
     env.close()
 
     assert env.session is not None
-    assert env.session.cleanup_errors == ["RuntimeError: backend cleanup failed"]
+    assert env.session.cleanup_errors == ["RuntimeError: episode cleanup failed"]
     assert env.state is EnvironmentState.CLOSED
 
 
 def test_catalog_rejects_invalid_arguments_without_dispatching() -> None:
     bridge = ScriptedBridge([])
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=bridge)
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=bridge)
     env.init(_context())
 
     transition = env.step(_tool_call("vla_act", "{}"))
@@ -1213,7 +1023,7 @@ def test_catalog_rejects_invalid_arguments_without_dispatching() -> None:
 def test_observation_fault_is_an_episode_local_failure(action: Any) -> None:
     backend = FakeRobotBackend()
     bridge = ScriptedBridge([] if isinstance(action, str) else [_ok_result()])
-    env = RobotEnvironment(backend=backend, tool_bridge=bridge)
+    env = _environment(backend=backend, tool_bridge=bridge)
     env.init(_context())
     backend.observe_error = RuntimeError("camera offline")
 
@@ -1228,6 +1038,45 @@ def test_observation_fault_is_an_episode_local_failure(action: Any) -> None:
     assert payload["next_action_required"] is False
 
 
+def test_post_step_observation_failure_preserves_consumed_step_count() -> None:
+    backend = FakeRobotBackend()
+
+    class PostStepFailureBridge(ScriptedBridge):
+        def dispatch(self, action: Any, context: Any) -> ToolBridgeResult:
+            result = super().dispatch(action, context)
+            backend.steps_used = 1
+            backend.observe_error = RuntimeError("post-step LIBERO conformance failure")
+            return result
+
+    failed_result = ToolBridgeResult(
+        request=ToolRequest(call_id="c1", tool_id="vla_act"),
+        response=ToolResponse(
+            call_id="c1",
+            tool_id="vla_act",
+            stderr="RuntimeError: post-step observation failure",
+            exit_code=1,
+        ),
+        record=ToolCallRecord(
+            tool_id="vla_act",
+            args={},
+            stderr="RuntimeError: post-step observation failure",
+            exit_code=1,
+        ),
+    )
+    bridge = PostStepFailureBridge([failed_result])
+    env = _environment(backend=backend, tool_bridge=bridge)
+    env.init(_context())
+
+    transition = env.step(_tool_call("vla_act"))
+
+    assert transition.done is True
+    assert transition.termination_reason == "internal_error"
+    payload = _payload(transition)
+    assert payload["episode_steps_used"] == 1
+    assert transition.metadata["episode_steps_used"] == 1
+    assert transition.metadata["observation"]["episode_steps_used"] == 1
+
+
 @pytest.mark.parametrize(
     ("action", "field"),
     [
@@ -1238,7 +1087,7 @@ def test_observation_fault_is_an_episode_local_failure(action: Any) -> None:
 def test_backend_status_fault_is_an_episode_local_failure(action: Any, field: str) -> None:
     backend = FakeRobotBackend()
     bridge = ScriptedBridge([] if isinstance(action, str) else [_ok_result()])
-    env = RobotEnvironment(backend=backend, tool_bridge=bridge)
+    env = _environment(backend=backend, tool_bridge=bridge)
     env.init(_context())
     if field == "termination_reason_error":
         backend.terminated = True
@@ -1253,7 +1102,7 @@ def test_backend_status_fault_is_an_episode_local_failure(action: Any, field: st
 
 def test_planner_text_uses_the_snapshotted_backend_terminal_state() -> None:
     backend = SingleReadBackend()
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+    env = _environment(backend=backend, tool_bridge=ScriptedBridge([]))
     env.init(_context())
 
     transition = env.step("task appears complete")
@@ -1272,7 +1121,7 @@ def test_planner_text_uses_the_snapshotted_backend_terminal_state() -> None:
 def test_backend_verdict_read_after_the_snapshot_stays_episode_local() -> None:
     backend = SingleReadBackend()
     backend.reads["success"] = 1
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+    env = _environment(backend=backend, tool_bridge=ScriptedBridge([]))
     env.init(_context())
 
     transition = env.step("task appears complete")
@@ -1285,50 +1134,49 @@ def test_backend_verdict_read_after_the_snapshot_stays_episode_local() -> None:
 @pytest.mark.parametrize("success", [1, 0, "yes"])
 def test_non_bool_backend_success_does_not_escape_the_step(success: Any) -> None:
     backend = FakeRobotBackend()
+    env = _environment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
+    env.init(_context())
     backend.terminated = True
     backend.termination_reason = "task_completed"
     backend.success = success
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
-    env.init(_context())
 
     transition = env.step(_tool_call("vla_act"))
 
     assert transition.done is True
-    assert transition.success is bool(success)
-    assert transition.reward == (1.0 if success else 0.0)
-    assert _payload(transition)["environment_success"] is bool(success)
+    assert transition.termination_reason == "internal_error"
+    _assert_internal_error_visible(transition, "$.success must be a bool or None")
 
 
 @pytest.mark.parametrize("reason", ["   ", 7, b"done"])
 def test_unusable_backend_termination_reason_falls_back_to_the_environment(reason: Any) -> None:
     backend = FakeRobotBackend()
+    env = _environment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
+    env.init(_context())
     backend.terminated = True
     backend.termination_reason = reason
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
-    env.init(_context())
 
     transition = env.step(_tool_call("vla_act"))
 
     assert transition.done is True
-    assert transition.termination_reason == "environment_terminated"
+    assert transition.termination_reason == "internal_error"
+    _assert_internal_error_visible(transition, "termination_reason")
 
 
 def test_mid_episode_backend_success_is_reported_as_unknown() -> None:
     backend = FakeRobotBackend()
-    backend.success = False
-    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
+    env = _environment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
     env.init(_context())
+    backend.success = False
 
     transition = env.step(_tool_call("vla_act"))
 
-    assert transition.done is False
-    payload = _payload(transition)
-    assert payload["next_action_required"] is True
-    assert payload["environment_success"] is None
+    assert transition.done is True
+    assert transition.termination_reason == "internal_error"
+    _assert_internal_error_visible(transition, "$.success requires a terminal episode")
 
 
 def test_single_tool_call_continuation_keeps_the_matching_call() -> None:
-    env = RobotEnvironment(
+    env = _environment(
         backend=FakeRobotBackend(),
         tool_bridge=ScriptedBridge([_ok_result()]),
     )
@@ -1350,14 +1198,14 @@ def test_single_tool_call_continuation_keeps_the_matching_call() -> None:
 
 def test_terminal_transition_does_not_emit_continuation_messages() -> None:
     backend = FakeRobotBackend()
-    backend.terminated = True
-    backend.success = True
-    backend.termination_reason = "task_success"
-    env = RobotEnvironment(
+    env = _environment(
         backend=backend,
         tool_bridge=ScriptedBridge([_ok_result()]),
     )
     env.init(_context())
+    backend.terminated = True
+    backend.success = True
+    backend.termination_reason = "task_success"
     transition = env.step(_tool_call("vla_act"))
 
     messages = env.continuation_messages(
@@ -1376,7 +1224,7 @@ def test_artifact_load_fault_is_an_episode_local_failure() -> None:
         del ref
         raise ValueError("artifact content is missing")
 
-    env = RobotEnvironment(
+    env = _environment(
         backend=backend,
         tool_bridge=ScriptedBridge([]),
         load_artifact=missing_artifact,
@@ -1417,7 +1265,7 @@ def test_invalid_image_artifact_is_an_episode_local_failure(
 ) -> None:
     digest = "3" * 64
     backend = FakeRobotBackend()
-    env = RobotEnvironment(
+    env = _environment(
         backend=backend,
         tool_bridge=ScriptedBridge([]),
         load_artifact=lambda ref: loaded,  # type: ignore[return-value]
@@ -1445,7 +1293,7 @@ def test_continuation_uses_images_preloaded_during_the_environment_step() -> Non
         loaded.append(ref)
         return b"frame"
 
-    env = RobotEnvironment(
+    env = _environment(
         backend=backend,
         tool_bridge=ScriptedBridge([]),
         load_artifact=load_artifact,
@@ -1479,7 +1327,7 @@ def test_continuation_uses_images_preloaded_during_the_environment_step() -> Non
 
 
 def test_parallel_tool_call_error_produces_a_valid_continuation() -> None:
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
     env.init(_context())
     action = {
         "tool_calls": [
@@ -1527,7 +1375,7 @@ def test_project_model_action_tool_call() -> None:
 
 def test_project_response_preserves_tool_call_content_and_reasoning() -> None:
     bridge = ScriptedBridge([_ok_result()])
-    env = RobotEnvironment(backend=FakeRobotBackend(), tool_bridge=bridge)
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=bridge)
     env.init(_context())
     response = SimpleNamespace(
         content="move carefully",
@@ -1635,6 +1483,63 @@ def test_agent_tool_result_exposes_only_the_vla_outcome_allowlist() -> None:
         },
     }
     assert canary not in json.dumps(payload, sort_keys=True)
+
+
+def test_agent_tool_counter_projection_uses_explicit_delta_and_cumulative_names() -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    primitive = agent_tool_response_payload(
+        ToolResponse(
+            call_id="primitive-1",
+            tool_id="move_to",
+            stdout=json.dumps(
+                {
+                    "primitive": "move_to",
+                    "reached": True,
+                    "error": 0.0,
+                    "simulator_steps_executed": 4,
+                    "steps_used": "AMBIGUOUS-COUNTER-CANARY",
+                }
+            ),
+        )
+    )
+    state = agent_tool_response_payload(
+        ToolResponse(
+            call_id="state-1",
+            tool_id="view_env_state",
+            stdout=json.dumps(
+                {
+                    "proprio": {},
+                    "episode_steps_used": 12,
+                    "reset_settle_steps": 9,
+                }
+            ),
+        )
+    )
+    grounded = agent_tool_response_payload(
+        ToolResponse(
+            call_id="point-1",
+            tool_id="back_project",
+            stdout=json.dumps(
+                {
+                    "camera": "fixed_camera",
+                    "episode_steps_used": 12,
+                    "steps_used": "AMBIGUOUS-COUNTER-CANARY",
+                }
+            ),
+        )
+    )
+
+    assert primitive["result"]["simulator_steps_executed"] == 4
+    assert state["result"] == {"proprio": {}, "episode_steps_used": 12}
+    assert grounded["result"] == {
+        "camera": "fixed_camera",
+        "episode_steps_used": 12,
+    }
+    assert "AMBIGUOUS-COUNTER-CANARY" not in json.dumps(
+        {"primitive": primitive, "state": state, "grounded": grounded},
+        sort_keys=True,
+    )
 
 
 def test_agent_tool_failures_follow_rpent_debug_contract() -> None:

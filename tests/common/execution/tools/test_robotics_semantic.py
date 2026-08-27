@@ -568,8 +568,27 @@ def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> Non
     from alphaapollo.common.environment.robotics import RobotEnvironment
 
     handlers, _, _, backend = _handlers()
+    # The environment owns this episode's single reset during init, so build
+    # it un-reset instead of via the pre-reset _episode helper.
+    unreset_episode = BackendRobotEpisode(
+        backend=_Backend(),
+        task=RobotTask(
+            task_id="t1",
+            benchmark="fake",
+            instruction="move",
+            environment_version="test-v1",
+        ),
+        reset_context=EpisodeResetContext(
+            episode_id="episode-catalog",
+            initial_state_index=0,
+            simulator_seed=7,
+        ),
+    )
     environment = RobotEnvironment(
-        backend=backend,
+        episode=unreset_episode,
+        instruction="move",
+        task_id="t1",
+        benchmark="fake",
         tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
         catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
         load_artifact=lambda _ref: b"camera-frame",

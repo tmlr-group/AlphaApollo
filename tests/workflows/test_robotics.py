@@ -81,6 +81,20 @@ def _run_mapping(tmp_path: Path) -> dict[str, Any]:
     }
 
 
+def _robot_task(*, tools: tuple[str, ...] = ()) -> SimpleNamespace:
+    return SimpleNamespace(
+        task_id="t1",
+        prompt="pick up the cup",
+        tools=tools,
+        metadata={},
+        task_payload={
+            "benchmark": "fake",
+            "environment_version": "test-v1",
+            "simulator_seed": 7,
+        },
+    )
+
+
 def _robotics_options() -> dict[str, Any]:
     return {
         "backend": {
@@ -287,7 +301,7 @@ def test_robotics_resource_construction_failure_closes_backend(
 
     with pytest.raises(RuntimeError, match="VLA provider construction failed"):
         workflow_resources._robotics_environment(
-            SimpleNamespace(tools=()),
+            _robot_task(),
             _robotics_options(),
         )
 
@@ -316,7 +330,7 @@ def test_libero_resource_composition_wires_artifact_store_loader(
 
     monkeypatch.setattr(workflow_resources, "_libero_robot_backend", build_backend)
     environment = workflow_resources._robotics_environment(
-        SimpleNamespace(tools=()),
+        _robot_task(),
         options,
     )
     try:
@@ -490,7 +504,7 @@ def test_mcp_provider_resources_are_created_and_closed(
     workflow_resources._validate_robotics_environment_options(options)
     monkeypatch.setattr(mcp_adapters, "StreamableHTTPMCPClient", FakeClient)
 
-    environment = workflow_resources._robotics_environment(SimpleNamespace(tools=()), options)
+    environment = workflow_resources._robotics_environment(_robot_task(), options)
     environment.close()
 
     assert [client.endpoint for client in clients] == [
@@ -639,7 +653,7 @@ def test_other_production_backends_compose_with_artifact_store(
         return workflow_resources._fake_robot_backend(_robotics_options()["backend"])
 
     monkeypatch.setattr(workflow_resources, helper_name, build_backend)
-    environment = workflow_resources._robotics_environment(SimpleNamespace(tools=()), options)
+    environment = workflow_resources._robotics_environment(_robot_task(), options)
     try:
         if backend_type == "remote":
             assert callable(environment._load_artifact)
