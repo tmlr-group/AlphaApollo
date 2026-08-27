@@ -3,21 +3,23 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Provider-neutral VLA tool contracts and the ``vla_act`` handler."""
+"""Provider-neutral VLA tool contracts and the ``vla_act`` handler.
+
+``VLAResult`` is owned by :mod:`alphaapollo.common.generation.vla` and remains
+available here as a compatibility re-export.
+"""
 
 from __future__ import annotations
 
 import json
 import math
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
     PublicRobotTransition,
-    RobotAction,
     RobotEpisode,
 )
 from alphaapollo.common.execution.tools.base import (
@@ -33,6 +35,7 @@ from alphaapollo.common.execution.tools.robotics._shared import (
     public_observation_payload,
     runtime_failure,
 )
+from alphaapollo.common.generation.vla.result import VLAResult
 
 VLA_TOOL_SOURCE = "AlphaApollo robotics semantic VLA tool"
 
@@ -117,27 +120,6 @@ class VLARequest:
         }
 
 
-@dataclass(frozen=True, slots=True)
-class VLAResult:
-    actions: tuple[RobotAction, ...]
-    provider: str
-    model: str | None = None
-    metadata: Mapping[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        actions = tuple(self.actions)
-        if not actions:
-            raise ValueError("actions must not be empty")
-        if any(not isinstance(action, RobotAction) for action in actions):
-            raise TypeError("actions must contain only RobotAction values")
-        if not isinstance(self.provider, str) or not self.provider.strip():
-            raise ValueError("provider must be non-empty")
-        if self.model is not None and (not isinstance(self.model, str) or not self.model.strip()):
-            raise ValueError("model must be non-empty when provided")
-        object.__setattr__(self, "actions", actions)
-        object.__setattr__(self, "metadata", json_mapping(self.metadata, path="$.metadata"))
-
-
 @runtime_checkable
 class VLAProvider(Protocol):
     def predict(self, request: VLARequest) -> VLAResult: ...
@@ -170,6 +152,7 @@ class VLAActTool:
         actions_requested = 0
         vla_inference_calls = 0
         action_chunks = 0
+        inference_metadata: list[dict[str, Any]] = []
         confirmed_simulator_steps = 0
         episode_steps_before: int | None = None
         action_in_flight = False
@@ -225,6 +208,15 @@ class VLAActTool:
                         timeout_s=remaining_s,
                     )
                 )
+                # Preserve each returned result before validating or executing
+                # it. RobotEnvironment records the raw response for trajectory
+                # evidence while its Agent projection omits this private field.
+                inference_metadata.append(
+                    json_mapping(
+                        prediction.metadata,
+                        path=f"$.inference_metadata[{len(inference_metadata)}]",
+                    )
+                )
                 if len(prediction.actions) > action_limit - actions_executed:
                     raise ValueError(
                         f"VLA provider returned {len(prediction.actions)} actions; "
@@ -275,6 +267,7 @@ class VLAActTool:
                 # these provider/runtime metrics from model-visible feedback.
                 "vla_inference_calls": vla_inference_calls,
                 "action_chunks": action_chunks,
+                "inference_metadata": inference_metadata,
             }
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
@@ -284,14 +277,16 @@ class VLAActTool:
             # still readable and monotone. A lost response may have moved the
             # robot, so publishing the stale cached delta as zero would invite
             # an unsafe retry; report explicit uncertainty instead.
-            executed: dict[str, Any] | None = None
+            executed: dict[str, Any] = {"inference_metadata": inference_metadata}
             progress_uncertain = action_in_flight
             if episode_steps_before is not None:
-                executed = {
-                    "actions_requested": actions_requested,
-                    "vla_inference_calls": vla_inference_calls,
-                    "action_chunks": action_chunks,
-                }
+                executed.update(
+                    {
+                        "actions_requested": actions_requested,
+                        "vla_inference_calls": vla_inference_calls,
+                        "action_chunks": action_chunks,
+                    }
+                )
                 if not progress_uncertain:
                     try:
                         simulator_steps_executed = (

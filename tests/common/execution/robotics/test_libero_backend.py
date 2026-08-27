@@ -19,9 +19,11 @@ from alphaapollo.common.execution.robotics import (
     RobotBackend,
     RobotEvidenceError,
     RobotGeometryBackend,
+    RobotImageOrientation,
     RobotProtocolError,
     RobotTask,
     run_robot_episode,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.robotics.backends import (
     LiberoBackend,
@@ -976,8 +978,12 @@ def test_libero_backend_preserves_raw_camera_orientation(tmp_path: Path) -> None
         clock=lambda: "2026-08-16T00:00:00Z",
     )
 
-    backend.reset(_task(), _context())
+    reset = backend.reset(_task(), _context())
+    public = to_public_robot_observation(reset.observation)
+
     assert captured and captured[0][0][0][0] == 0
+    assert reset.info["environment"]["image_orientation"] == "raw"
+    assert public.rgb_views[0].orientation is RobotImageOrientation.RAW
 
 
 def test_libero_backend_records_a_dense_episode_trace_and_video(tmp_path: Path) -> None:

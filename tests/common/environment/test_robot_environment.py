@@ -532,6 +532,69 @@ def test_every_tool_result_exposes_episode_status() -> None:
     assert payload["episode_steps_used"] == 0
 
 
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_vla_inference_evidence_is_persisted_but_not_model_visible(exit_code: int) -> None:
+    checkpoint = "PRIVATE-CHECKPOINT-SENTINEL"
+    prompt = "PRIVATE-PROMPT-SENTINEL"
+    raw_payload: dict[str, Any] = {
+        "inference_metadata": [{"checkpoint": checkpoint, "prompt": prompt}],
+        "actions_requested": 2,
+        "vla_inference_calls": 1,
+        "action_chunks": 1,
+    }
+    if exit_code == 0:
+        raw_payload.update({"actions_executed": 2, "simulator_steps_executed": 2})
+    else:
+        raw_payload.update(
+            {
+                "error": "provider failed",
+                "traceback": "provider traceback",
+                "actions_executed": 0,
+                "simulator_steps_executed": 0,
+            }
+        )
+    stdout = json.dumps(raw_payload, sort_keys=True)
+    request = ToolRequest(
+        call_id="c1",
+        tool_id="vla_act",
+        arguments={"instruction": "pick the red cube"},
+    )
+    response = ToolResponse(
+        call_id="c1",
+        tool_id="vla_act",
+        stdout=stdout,
+        exit_code=exit_code,
+    )
+    bridge = ScriptedBridge(
+        [
+            ToolBridgeResult(
+                request=request,
+                response=response,
+                record=ToolCallRecord(
+                    tool_id="vla_act",
+                    args=request.arguments,
+                    stdout=stdout,
+                    exit_code=exit_code,
+                ),
+            )
+        ]
+    )
+    # No event sink or optional recorder is configured: transition metadata is
+    # the unconditional trajectory handoff for the full raw ToolResponse.
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=bridge)
+    env.init(_context())
+
+    transition = env.step(_tool_call("vla_act"))
+
+    captured = json.loads(transition.metadata["tool_response"]["stdout"])
+    assert captured == raw_payload
+    model_payload = _payload(transition)
+    encoded_model_payload = json.dumps(model_payload, sort_keys=True)
+    assert "inference_metadata" not in model_payload["tool"]
+    assert checkpoint not in encoded_model_payload
+    assert prompt not in encoded_model_payload
+
+
 def test_backend_termination_closes_episode() -> None:
     backend = FakeRobotBackend()
     env = _environment(backend=backend, tool_bridge=ScriptedBridge([_ok_result()]))
@@ -1464,6 +1527,9 @@ def test_agent_tool_result_exposes_only_the_vla_outcome_allowlist() -> None:
                 "simulator_steps_executed": 4,
                 "provider": canary,
                 "provider_metadata": {"secret": canary},
+                "inference_metadata": [
+                    {"checkpoint": canary, "prompt": f"private prompt: {canary}"}
+                ],
                 "backend_info": {"oracle": canary},
                 "observation": {"backend_metadata": {"bddl": canary}},
             }
@@ -1703,6 +1769,12 @@ def test_agent_failure_counters_are_validated_and_bounded() -> None:
             "simulator_steps_executed": 6,
             "vla_inference_calls": 2,
             "action_chunks": 1,
+            "inference_metadata": [
+                {
+                    "checkpoint": "PRIVATE-CHECKPOINT-CANARY",
+                    "prompt": "PRIVATE-PROMPT-CANARY",
+                }
+            ],
         }
     )
     assert valid["actions_executed"] == 2
@@ -1710,6 +1782,9 @@ def test_agent_failure_counters_are_validated_and_bounded() -> None:
     # Provider/runtime accounting is trajectory data, not Agent feedback.
     assert "vla_inference_calls" not in valid
     assert "action_chunks" not in valid
+    assert "inference_metadata" not in valid
+    assert "PRIVATE-CHECKPOINT-CANARY" not in json.dumps(valid, sort_keys=True)
+    assert "PRIVATE-PROMPT-CANARY" not in json.dumps(valid, sort_keys=True)
 
     uncertain = _failure(
         {

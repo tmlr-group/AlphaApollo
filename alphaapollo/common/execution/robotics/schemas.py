@@ -173,6 +173,14 @@ class RobotCameraRole(str, Enum):
     AUXILIARY = "auxiliary_camera"
 
 
+class RobotImageOrientation(str, Enum):
+    """Stored RGB orientation needed by downstream model adapters."""
+
+    RAW = "raw"
+    UPRIGHT = "upright"
+    ROTATE_180 = "rotate_180"
+
+
 def _finite_vector(
     value: Sequence[float],
     *,
@@ -203,6 +211,7 @@ class PublicRobotRGBView:
     name: str
     role: RobotCameraRole
     artifact_ref: ArtifactRef
+    orientation: RobotImageOrientation | str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _non_empty(self.name, path="$.name"))
@@ -211,6 +220,13 @@ class PublicRobotRGBView:
         except ValueError as exc:
             raise ValueError(f"$.role is unsupported: {self.role!r}") from exc
         object.__setattr__(self, "role", role)
+        orientation = self.orientation
+        if orientation is not None:
+            try:
+                orientation = RobotImageOrientation(orientation)
+            except ValueError as exc:
+                raise ValueError(f"$.orientation is unsupported: {self.orientation!r}") from exc
+        object.__setattr__(self, "orientation", orientation)
         try:
             ref = (
                 self.artifact_ref.model_copy(deep=True)
@@ -491,6 +507,18 @@ def to_public_robot_observation(
     refs_by_id = {
         ref.id: ref for ref in observation.artifact_refs if (ref.type or "").startswith("image/")
     }
+    orientation: RobotImageOrientation | None = None
+    environment = observation.backend_metadata.get("environment")
+    if isinstance(environment, Mapping):
+        declared_orientation = environment.get("image_orientation")
+        if declared_orientation is not None:
+            try:
+                orientation = RobotImageOrientation(declared_orientation)
+            except ValueError as exc:
+                raise ValueError(
+                    "$.backend_metadata.environment.image_orientation is unsupported: "
+                    f"{declared_orientation!r}"
+                ) from exc
 
     # Build views forward from the role declarations: distinct roles may
     # legitimately reference the same content-addressed artifact (identical
@@ -510,7 +538,14 @@ def to_public_robot_observation(
             role = RobotCameraRole.WRIST
         else:
             role = RobotCameraRole.AUXILIARY
-        views.append(PublicRobotRGBView(name=public_name, role=role, artifact_ref=ref))
+        views.append(
+            PublicRobotRGBView(
+                name=public_name,
+                role=role,
+                artifact_ref=ref,
+                orientation=orientation,
+            )
+        )
 
     state = observation.state
     proprio: Mapping[str, Any] = {}
@@ -714,6 +749,7 @@ __all__ = [
     "RobotCameraRole",
     "RobotEpisodeStatus",
     "RobotGroundedPoint",
+    "RobotImageOrientation",
     "RobotObservation",
     "RobotResetResult",
     "RobotTask",
