@@ -857,10 +857,25 @@ def test_prepared_libero_horizon_is_honored_not_dropped() -> None:
     assert resolve({"benchmark": "liberopro", "max_episode_steps": 220}, {}) == 220
     assert resolve({"benchmark": "libero"}, {"max_episode_steps": 4}) == 4
     assert resolve({"benchmark": "libero", "max_episode_steps": 4}, {"max_episode_steps": 4}) == 4
-    # RoboCasa keeps its in-Backend enforcement path from backend_metadata.
+    # Since #329 no Backend owns a horizon; RoboCasa resolves identically.
     assert (
-        resolve({"benchmark": "robocasa", "max_episode_steps": 220}, {"max_episode_steps": 4}) == 4
+        resolve({"benchmark": "robocasa", "backend_metadata": {"max_episode_steps": 350}}, {})
+        == 350
     )
+    assert (
+        resolve(
+            {"benchmark": "robocasa365", "backend_metadata": {"max_episode_steps": 350}},
+            {"max_episode_steps": 350},
+        )
+        == 350
+    )
+    with pytest.raises(ConfigError, match="conflicts"):
+        resolve(
+            {"benchmark": "robocasa", "backend_metadata": {"max_episode_steps": 350}},
+            {"max_episode_steps": 500},
+        )
+    with pytest.raises(ConfigError, match="conflicts"):
+        resolve({"benchmark": "robocasa", "max_episode_steps": 220}, {"max_episode_steps": 4})
 
     with pytest.raises(ConfigError, match="conflicts"):
         resolve({"benchmark": "libero", "max_episode_steps": 220}, {"max_episode_steps": 4})
@@ -954,5 +969,33 @@ def test_prepared_nested_horizon_reaches_the_environment() -> None:
     environment = workflow_resources._robotics_environment(task, options)
     try:
         assert environment._max_episode_steps == 300
+    finally:
+        environment.close()
+
+
+def test_prepared_robocasa_horizon_reaches_the_environment() -> None:
+    # The canonical RoboCasa preparer pins the official per-task horizon under
+    # backend_metadata; with no Backend-owned enforcement since #329, the value
+    # must reach RobotEnvironment, the sole enforcement owner.
+    options = _robotics_options()
+    del options["max_episode_steps"]
+    del options["simulator_seed"]
+    task = SimpleNamespace(
+        task_id="task-9",
+        prompt="set up the coffee station",
+        tools=(),
+        metadata={"session_id": "episode-9"},
+        task_payload={
+            "benchmark": "fake",
+            "environment_version": "test-v1",
+            "instruction": "set up the coffee station",
+            "backend_metadata": {"max_episode_steps": 350},
+            "simulator_seed": 7,
+        },
+    )
+
+    environment = workflow_resources._robotics_environment(task, options)
+    try:
+        assert environment._max_episode_steps == 350
     finally:
         environment.close()

@@ -2374,11 +2374,11 @@ def _bind_robot_episode(task: object, options: Mapping[str, Any], backend: objec
         task_payload.get("benchmark"), "robotics task_payload.benchmark"
     ).strip()
     benchmark_key = benchmark.lower()
-    if benchmark_key in {"libero", "liberopro"}:
-        # The Backend rejects horizon fields in its task record. The prepared
-        # value is not discarded: _resolve_robot_horizon honors it as the
-        # RobotEnvironment horizon, today's enforcement owner.
-        backend_metadata.pop("max_episode_steps", None)
+    # No Backend owns a horizon on the merged contract (LIBERO rejects the
+    # field outright; RoboCasa ignores it). The prepared value is not
+    # discarded: _resolve_robot_horizon honors it as the RobotEnvironment
+    # horizon, the sole enforcement owner.
+    backend_metadata.pop("max_episode_steps", None)
 
     # Simulator identity is evaluator-owned: it comes only from the prepared
     # payload or explicit environment configuration, never from the runtime's
@@ -2455,19 +2455,15 @@ def _resolve_robot_horizon(
 ) -> int | None:
     """Resolve the episode horizon from the run options and prepared payload.
 
-    A prepared LIBERO payload may pin ``max_episode_steps``. The Backend
-    refuses horizon fields in its task record, and no separate evaluator
-    exists in-repo, so ``RobotEnvironment`` is the horizon's enforcement
-    owner: the prepared value must reach it rather than being silently
-    dropped. A conflicting explicit run configuration fails closed, mirroring
-    ``simulator_seed``. RoboCasa keeps its in-Backend enforcement from
-    ``backend_metadata`` and resolves here like any other benchmark.
+    A prepared payload may pin ``max_episode_steps``. Since the merged #329
+    contract removed every Backend-owned horizon (RoboCasa included),
+    ``RobotEnvironment`` is the sole enforcement owner for every benchmark:
+    the prepared value must reach it rather than being silently dropped, and
+    a conflicting explicit run configuration fails closed, mirroring
+    ``simulator_seed``.
     """
 
     configured = options.get("max_episode_steps")
-    benchmark = str(task_payload.get("benchmark", "")).strip().lower()
-    if benchmark not in {"libero", "liberopro"}:
-        return configured
     # The loader normalizes prepared fields under backend_metadata; direct
     # payloads may carry the horizon flat. Accept either, refuse both.
     flat_value = task_payload.get("max_episode_steps")
