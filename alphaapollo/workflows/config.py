@@ -1061,9 +1061,20 @@ def _parse_memory(value: Any) -> MemoryConfig | None:
     raw = _mapping(value, where)
     _reject_unknown(
         raw,
-        {"adapter", "mode", "profile", "top_k", "persistent_backend", "persistent_config"},
+        {
+            "adapter",
+            "mode",
+            "profile",
+            "top_k",
+            "cross_run",
+            "persistent_backend",
+            "persistent_config",
+        },
         where,
     )
+    cross_run = raw.get("cross_run", False)
+    if not isinstance(cross_run, bool):
+        raise ConfigError(f"{where}.cross_run must be a boolean")
     persistent_config = raw.get("persistent_config")
     if persistent_config is not None:
         persistent_config = _mapping(persistent_config, f"{where}.persistent_config")
@@ -1072,6 +1083,7 @@ def _parse_memory(value: Any) -> MemoryConfig | None:
         mode=_raw_string(raw.get("mode", "working"), f"{where}.mode"),
         top_k=_raw_int(raw.get("top_k", 3), f"{where}.top_k"),
         profile=_raw_string(raw.get("profile", "semantic"), f"{where}.profile"),
+        cross_run=cross_run,
         persistent_backend=_optional_string(
             raw.get("persistent_backend"), f"{where}.persistent_backend"
         ),
