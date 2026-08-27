@@ -12,14 +12,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Provider-neutral VLA generation and the optional OpenPI client.
+"""Provider-neutral VLA generation, adapters, and optional clients."""
 
-The supported import surface is this subpackage. Benchmark-specific input and
-output conversion belongs to the shared adapter owned by #304, not to the model
-transport.
-"""
-
+from alphaapollo.common.generation.vla.adapters import (
+    LIBERO_OPENPI_ADAPTER_IDENTITY,
+    LiberoOpenPIAdapter,
+    LiberoOpenPIAdapterError,
+    LiberoOpenPIAdapterIdentity,
+    LiberoOpenPICompatibilityError,
+    LiberoOpenPIEvidenceError,
+    LiberoOpenPIProtocolError,
+)
 from alphaapollo.common.generation.vla.base import VLAPolicy
 from alphaapollo.common.generation.vla.openpi import OpenPIClientPolicy
 
-__all__ = ["OpenPIClientPolicy", "VLAPolicy"]
+__all__ = [
+    "LIBERO_OPENPI_ADAPTER_IDENTITY",
+    "LiberoOpenPIAdapter",
+    "LiberoOpenPIAdapterError",
+    "LiberoOpenPIAdapterIdentity",
+    "LiberoOpenPICompatibilityError",
+    "LiberoOpenPIEvidenceError",
+    "LiberoOpenPIProtocolError",
+    "OpenPIClientPolicy",
+    "VLAPolicy",
+]
