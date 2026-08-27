@@ -2468,7 +2468,17 @@ def _resolve_robot_horizon(
     benchmark = str(task_payload.get("benchmark", "")).strip().lower()
     if benchmark not in {"libero", "liberopro"}:
         return configured
-    payload_value = task_payload.get("max_episode_steps")
+    # The loader normalizes prepared fields under backend_metadata; direct
+    # payloads may carry the horizon flat. Accept either, refuse both.
+    flat_value = task_payload.get("max_episode_steps")
+    nested = task_payload.get("backend_metadata")
+    nested_value = nested.get("max_episode_steps") if isinstance(nested, Mapping) else None
+    if flat_value is not None and nested_value is not None:
+        raise ConfigError(
+            "robotics task_payload.max_episode_steps must not appear both flat and "
+            "inside backend_metadata"
+        )
+    payload_value = flat_value if flat_value is not None else nested_value
     if payload_value is None:
         return configured
     if isinstance(payload_value, bool) or not isinstance(payload_value, int) or payload_value < 1:
