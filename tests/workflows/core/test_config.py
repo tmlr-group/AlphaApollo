@@ -35,6 +35,20 @@ EXAMPLE_CONFIGS = REPOSITORY_ROOT / "examples" / "aime" / "configs"
 EXAMPLE_YAMLS = sorted(EXAMPLE_CONFIGS.glob("*.yaml"))
 
 
+@pytest.fixture
+def example_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compose-time stand-in for environment the live examples resolve.
+
+    The Mem0 example resolves ``ALPHAAPOLLO_MEM0_EMBED_MODEL`` with no default
+    on purpose — a missing embedder must fail before any model call is paid
+    for — so the enumeration tests supply a harmless placeholder instead of
+    weakening the config, and a dedicated test pins the missing-variable
+    error separately.
+    """
+
+    monkeypatch.setenv("ALPHAAPOLLO_MEM0_EMBED_MODEL", "placeholder-embed-model")
+
+
 def _linear_config() -> dict[str, object]:
     return {
         "version": 1,
@@ -242,7 +256,10 @@ def test_the_example_config_sweep_is_not_silently_empty() -> None:
 
 
 @pytest.mark.parametrize("example", EXAMPLE_YAMLS, ids=lambda path: path.name)
-def test_every_shipped_example_composes_into_a_strict_run_config(example: Path) -> None:
+def test_every_shipped_example_composes_into_a_strict_run_config(
+    example: Path,
+    example_environment: None,
+) -> None:
     """A packaged group could be renamed and only the one named example notice.
 
     Two of the seven examples were reached by a test; the rest were composed by
@@ -299,7 +316,19 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
     assert config.memory is None
 
 
-def test_every_tool_granting_example_tells_its_solver_roles_about_the_tool() -> None:
+def test_mem0_example_requires_the_embed_model_at_composition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The runtime contract stays fail-fast: no embedder variable, no compose."""
+
+    monkeypatch.delenv("ALPHAAPOLLO_MEM0_EMBED_MODEL", raising=False)
+    with pytest.raises(ConfigError, match="ALPHAAPOLLO_MEM0_EMBED_MODEL"):
+        load_run_config(EXAMPLE_CONFIGS / "external_codex_terra_mem0_smoke.yaml")
+
+
+def test_every_tool_granting_example_tells_its_solver_roles_about_the_tool(
+    example_environment: None,
+) -> None:
     """A granted tool no prompt mentions measures the condition without the tool.
 
     Measured before this guard existed: `aime26_cli.yaml` offered `bash` on every
