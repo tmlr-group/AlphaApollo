@@ -32,6 +32,7 @@ from alphaapollo.evolving.memory import (
 from alphaapollo.evolving.memory.scratchpad import SCRATCHPAD_FILE_CAP, bounded_scratchpad
 from alphaapollo.evolving.memory_profile import NAMED_PROFILES, MemoryProfile
 from alphaapollo.workflows._memory_journal import JournalDecodeError, read_journal_records
+from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
 
 _FROZEN = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
@@ -350,6 +351,117 @@ class BioMemorySession:
             os.fsync(handle.fileno())
 
 
+_BIO_OBJECTIVE = (
+    "Improve Recall@Budget while preserving Recall@FDR using only gold-free virtual-cell evidence."
+)
+
+
+class BioMemoryAdapter:
+    """Project coordinator-verified ``EvolutionResult`` values into memory.
+
+    The third domain producer on the ``WorkflowMemoryAdapter`` boundary: it
+    carries exactly the projection rules ``BioMemorySession.observe`` applied,
+    so the entries it emits are byte-identical to the previous implementation
+    (same content, scope, provenance — same canonical ids).
+    """
+
+    def __init__(self, *, namespace_id: str, discovery_budget_count: int) -> None:
+        if not isinstance(namespace_id, str) or not namespace_id.strip():
+            raise ValueError("namespace_id must be non-empty")
+        if (
+            isinstance(discovery_budget_count, bool)
+            or not isinstance(discovery_budget_count, int)
+            or discovery_budget_count < 1
+        ):
+            raise ValueError("discovery_budget_count must be a positive integer")
+        self._namespace_id = namespace_id
+        self._budget = discovery_budget_count
+
+    def scope(self, *, context: WorkflowMemoryContext) -> MemoryScope:
+        return MemoryScope(
+            namespace_id=self._namespace_id,
+            task_id=context.workflow_input.input_id,
+            run_id=context.run_id,
+        )
+
+    def retrieval_query(
+        self,
+        *,
+        context: WorkflowMemoryContext,
+        prompt: str,
+    ) -> str:
+        # Bio recall owns its domain query: it is built from ProposalContext
+        # state (accepted head, revision, budget prefix) that the workflow
+        # context cannot carry, so the caller supplies it fully formed.
+        return prompt
+
+    def project_output(
+        self,
+        output: object,
+        *,
+        context: WorkflowMemoryContext,
+        scope: MemoryScope,
+    ) -> MemoryEntry | None:
+        if not isinstance(output, EvolutionResult):
+            return None
+        candidate = output.candidate
+        evaluation = output.evaluation
+        if candidate is None or evaluation is None:
+            return None
+        budget = self._budget
+        history = output.state.aggregate_history
+        prior = next((item for item in reversed(history[:-1]) if item.accepted), None)
+        prior_prefix = () if prior is None else prior.ranking[:budget]
+        tested_prefix = candidate.ranking[:budget]
+        delta_budget = (
+            0.0 if prior is None else evaluation.recall_at_budget - prior.recall_at_budget
+        )
+        delta_fdr = 0.0 if prior is None else evaluation.recall_at_fdr - prior.recall_at_fdr
+        record = BioReasoningRecord(
+            objective=_BIO_OBJECTIVE,
+            round=candidate.revision,
+            model_hypothesis=candidate.rationale[:2_000],
+            tested_budget_prefix=tested_prefix,
+            moved_into_budget=tuple(item for item in tested_prefix if item not in prior_prefix),
+            moved_out_of_budget=tuple(item for item in prior_prefix if item not in tested_prefix),
+            verified_observation={
+                "recall_at_budget": evaluation.recall_at_budget,
+                "recall_at_fdr": evaluation.recall_at_fdr,
+                "cost": evaluation.cost,
+                "delta_recall_at_budget": delta_budget,
+                "delta_recall_at_fdr": delta_fdr,
+            },
+            decision="accepted" if output.accepted else "rejected",
+            decision_reason=output.reason,
+            implication=_implication(output.accepted, delta_budget, delta_fdr),
+            artifact_refs=tuple(
+                dict.fromkeys(
+                    (
+                        evaluation.ranking_ref,
+                        *evaluation.state_evidence_refs,
+                        *output.event_artifact_refs,
+                    )
+                )
+            ),
+        )
+        return MemoryEntry(
+            kind=MemoryKind.RESULT,
+            content=record.model_dump_json(),
+            scope=scope,
+            provenance=MemoryProvenance(
+                actor_id="bio-evolution-coordinator",
+                source_event_id=(
+                    output.event_artifact_refs[0]
+                    if output.event_artifact_refs
+                    else evaluation.ranking_ref
+                ),
+                artifact_ids=record.artifact_refs,
+            ),
+            # Evaluation aggregates are benchmark-run evidence, not general facts.
+            lifetime=MemoryLifetime.RUN,
+        )
+
+
 def _implication(accepted: bool, delta_budget: float, delta_fdr: float) -> str:
     if accepted:
         return (
@@ -363,4 +475,4 @@ def _implication(accepted: bool, delta_budget: float, delta_fdr: float) -> str:
     return "Do not repeat this prefix; the coordinator rejected it under the fixed policy."
 
 
-__all__ = ["BioMemoryConfig", "BioMemorySession", "BioReasoningRecord"]
+__all__ = ["BioMemoryAdapter", "BioMemoryConfig", "BioMemorySession", "BioReasoningRecord"]

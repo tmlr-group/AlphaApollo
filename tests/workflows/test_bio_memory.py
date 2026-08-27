@@ -383,3 +383,70 @@ def test_bio_recovery_rejects_corruption_before_the_final_record(tmp_path) -> No
 
     with pytest.raises(ValueError, match="line 2"):
         BioMemorySession(config)
+
+
+def test_bio_adapter_projects_byte_identical_entries_to_the_session(tmp_path) -> None:
+    """The adapter must be a pure relocation of the session's projection.
+
+    Same EvolutionResult, same scope coordinates — the adapter's entry must
+    carry the same canonical id as the entry the session journals, so the
+    facade migration cannot silently change what Bio remembers.
+    """
+
+    from alphaapollo.workflows.bio_memory import _BIO_OBJECTIVE, BioMemoryAdapter
+    from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
+    from alphaapollo.workflows.records import WorkflowInput
+
+    config = BioMemoryConfig(
+        task_id="gene-task",
+        run_id="run-1",
+        journal_path=tmp_path / "memory.jsonl",
+        discovery_budget_count=1,
+        mode=MemoryMode.WORKING,
+    )
+    session = BioMemorySession(config)
+    result, _candidate = _accepted_result()
+
+    session.observe(result)
+    intent = next(
+        json.loads(line)
+        for line in config.journal_path.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["kind"] == "write_intent"
+    )
+
+    adapter = BioMemoryAdapter(
+        namespace_id=config.namespace_id,
+        discovery_budget_count=config.discovery_budget_count,
+    )
+    context = WorkflowMemoryContext(
+        workflow_name="bio",
+        run_id=config.run_id,
+        workflow_input=WorkflowInput(input_id=config.task_id, problem=_BIO_OBJECTIVE),
+        branch_index=0,
+        step_id="evolve",
+    )
+    entry = adapter.project_output(result, context=context, scope=adapter.scope(context=context))
+
+    assert entry is not None
+    assert canonical_entry_id(entry) == intent["entry_id"]
+
+
+def test_bio_adapter_fails_closed_on_incomplete_results() -> None:
+    from alphaapollo.workflows.bio_memory import _BIO_OBJECTIVE, BioMemoryAdapter
+    from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
+    from alphaapollo.workflows.records import WorkflowInput
+
+    adapter = BioMemoryAdapter(namespace_id="alphaapollo-bio", discovery_budget_count=1)
+    context = WorkflowMemoryContext(
+        workflow_name="bio",
+        run_id="run-1",
+        workflow_input=WorkflowInput(input_id="gene-task", problem=_BIO_OBJECTIVE),
+        branch_index=0,
+        step_id="evolve",
+    )
+    scope = adapter.scope(context=context)
+
+    assert adapter.project_output("not an EvolutionResult", context=context, scope=scope) is None
+    empty = EvolutionRunState(run_id="run-1", candidates=("G1",))
+    unevaluated = EvolutionResult(state=empty, accepted=False, reason="failed")
+    assert adapter.project_output(unevaluated, context=context, scope=scope) is None

@@ -185,6 +185,62 @@ class WorkflowMemorySession:
             contexts.append(rendered)
         return "\n\n".join(contexts)
 
+    def recall(
+        self,
+        workflow_input: WorkflowInput,
+        *,
+        branch_index: int,
+        step_id: str,
+        prompt: str,
+    ) -> tuple[tuple[MemoryEntry, ...], str | None]:
+        """Non-rendering twin of :meth:`render_context`.
+
+        Same adapter-scoped retrieval and the same journal audit trail, but the
+        caller receives structured entries and the raw branch scratchpad instead
+        of one rendered prompt block — for domains (Bio) that own their prompt
+        format and embed evidence records themselves. The retrieval is journaled
+        even when it finds nothing, so "recalled and found nothing" stays
+        distinguishable from "never recalled".
+        """
+
+        context = self._context(
+            workflow_input,
+            branch_index=branch_index,
+            step_id=step_id,
+        )
+        scope = self._adapter_scope(self._adapter, context)
+        query = self._adapter.retrieval_query(context=context, prompt=prompt)
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("memory adapter retrieval query must be a non-empty string")
+        entries: tuple[MemoryEntry, ...] = ()
+        if self.profile.retrieval_enabled:
+            entries = self._memory.query(query, reader=scope, top_k=self.config.top_k)
+            self._append_journal(
+                {
+                    "kind": "memory_retrieve",
+                    "input_id": workflow_input.input_id,
+                    "branch_index": branch_index,
+                    "step_id": step_id,
+                    "tiers": list(self.profile.tier_names),
+                    "entry_ids": [canonical_entry_id(entry) for entry in entries],
+                }
+            )
+        scratchpad: str | None = None
+        if self.profile.scratchpad:
+            scratchpad, truncated = bounded_scratchpad(
+                self._scratchpads.get((workflow_input.input_id, branch_index), "")
+            )
+            self._append_journal(
+                {
+                    "kind": "scratchpad_retrieve",
+                    "input_id": workflow_input.input_id,
+                    "branch_index": branch_index,
+                    "step_id": step_id,
+                    "truncated": truncated,
+                }
+            )
+        return entries, scratchpad
+
     def scratchpad_content(self, *, input_id: str, branch_index: int) -> str:
         with self._lock:
             return self._scratchpads.get((input_id, branch_index), "")

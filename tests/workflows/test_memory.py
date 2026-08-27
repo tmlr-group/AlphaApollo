@@ -831,3 +831,63 @@ def test_workflow_recovery_rejects_corruption_before_the_final_record(tmp_path) 
             run_id="run-1",
             journal_path=journal,
         )
+
+
+def test_recall_returns_entries_and_scratchpad_without_rendering(tmp_path) -> None:
+    """The non-rendering twin of render_context, for callers that own their
+    prompt format: same retrieval and journal audit, structured results out."""
+
+    journal = tmp_path / "memory.jsonl"
+    session = WorkflowMemorySession(
+        MemoryConfig(profile="full"),
+        workflow_name="workflow",
+        run_id="run-1",
+        journal_path=journal,
+    )
+    workflow_input = WorkflowInput(input_id="aime-one", problem="problem ERR42")
+    session.observe_verification(
+        workflow_input,
+        branch_index=0,
+        step_id="verify",
+        result=VerificationResult(
+            request_id="verify-1",
+            verdict="fail",
+            candidate="candidate ERR42",
+            candidate_ref="candidate-ref",
+            feedback="repair ERR42 exactly",
+        ),
+    )
+    session.sync_scratchpad(
+        input_id="aime-one",
+        branch_index=0,
+        step_id="revise",
+        content="own notes about ERR42",
+    )
+
+    entries, scratchpad = session.recall(
+        workflow_input,
+        branch_index=0,
+        step_id="revise",
+        prompt="fix ERR42",
+    )
+
+    assert len(entries) == 1
+    assert "repair ERR42 exactly" in entries[0].content
+    assert scratchpad == "own notes about ERR42"
+    events = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    retrieve = next(e for e in events if e["kind"] == "memory_retrieve")
+    assert retrieve["entry_ids"] and "rendered_context" not in retrieve
+    assert any(e["kind"] == "scratchpad_retrieve" for e in events)
+
+    # Journaled even when nothing is found: distinguishable from "never recalled".
+    other_input = WorkflowInput(input_id="aime-two", problem="different problem")
+    empty_entries, _ = session.recall(
+        other_input, branch_index=0, step_id="revise", prompt="anything"
+    )
+    assert empty_entries == ()
+    last_retrieve = [
+        json.loads(line)
+        for line in journal.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["kind"] == "memory_retrieve"
+    ][-1]
+    assert last_retrieve["entry_ids"] == []
