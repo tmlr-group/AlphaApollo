@@ -11,8 +11,6 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from alphaapollo.common.environment import EnvironmentContext, TextOnlyToolBridge
-from alphaapollo.common.environment.robotics import RobotEnvironment
 from alphaapollo.common.execution.robotics.backends import LiberoBackend
 from alphaapollo.common.execution.robotics.backends import libero as libero_backend
 from alphaapollo.workflows import data as workflow_data
@@ -78,28 +76,26 @@ def test_libero_demo_payload_passes_real_backend_task_validation(
         "_preflight_official_libero_runtime",
         stop_before_official_runtime,
     )
-    environment = RobotEnvironment(
-        backend=LiberoBackend(),
-        tool_bridge=TextOnlyToolBridge(),
-        simulator_seed=raw_config["environment"]["options"]["simulator_seed"],
+    task = SimpleNamespace(
+        task_id=prepared.input_id,
+        prompt=prepared.problem,
+        tools=(),
+        metadata={"session_id": "libero-demo-validation"},
+        task_payload=dict(prepared.task_payload),
     )
-
+    episode = workflow_resources._bind_robot_episode(
+        task,
+        {"simulator_seed": raw_config["environment"]["options"]["simulator_seed"]},
+        LiberoBackend(),
+    )
     try:
         with pytest.raises(
             ReachedOfficialRuntimePreflight,
             match="validated bundled LIBERO provenance",
         ):
-            environment.init(
-                EnvironmentContext(
-                    session_id="libero-demo-validation",
-                    actor="solver",
-                    task_id=prepared.input_id,
-                    user_prompt=prepared.problem,
-                    task_payload=dict(prepared.task_payload),
-                )
-            )
+            episode.reset()
     finally:
-        environment.close()
+        episode.close()
 
 
 def test_robocasa_demo_example_loads_robot_task_payload() -> None:
