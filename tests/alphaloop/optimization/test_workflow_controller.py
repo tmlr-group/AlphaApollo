@@ -156,7 +156,7 @@ def _controller(optimizer, adapter: _Adapter, *, max_trials: int = 1):  # noqa: 
 def test_different_optimizers_use_the_same_controller_and_gate(tmp_path: Path, optimizer) -> None:
     adapter = _Adapter(
         _config(tmp_path),
-        {"trial-search-0": 0.5, "incumbent": 0.4, "candidate": 0.6},
+        {"trial-000001-search-0": 0.5, "incumbent": 0.4, "candidate": 0.6},
     )
 
     result = _controller(optimizer, adapter).run(adapter.seed)
@@ -174,7 +174,7 @@ def test_iterative_optimizer_uses_metered_trial_before_independent_gate_evidence
 ) -> None:
     adapter = _Adapter(
         _config(tmp_path),
-        {"trial-search-0": 0.55, "incumbent": 0.4, "candidate": 0.6},
+        {"trial-000001-search-0": 0.55, "incumbent": 0.4, "candidate": 0.6},
     )
 
     result = _controller(_IterativeOptimizer(), adapter).run(adapter.seed)
@@ -182,9 +182,59 @@ def test_iterative_optimizer_uses_metered_trial_before_independent_gate_evidence
     assert result.trial_count == 1
     assert result.proposal is not None
     assert result.proposal.search_record == {"trial_score": 0.55}
-    assert adapter.evaluated == ["trial-search-0", "incumbent", "candidate"]
+    assert adapter.evaluated == ["trial-000001-search-0", "incumbent", "candidate"]
     assert result.incumbent is not None and result.incumbent.candidate_id == "incumbent"
     assert result.candidate is not None and result.candidate.candidate_id == "candidate"
+
+
+def test_reused_optimizer_candidate_id_gets_isolated_execution_ids(tmp_path: Path) -> None:
+    class ReusedLabelOptimizer:
+        method_id = "reused-label"
+
+        def optimize(self, incumbent, *, budget, evaluate_trial):  # noqa: ANN001, ANN201
+            assert budget.max_trials == 2
+            candidate = _rename(incumbent, "trial-candidate")
+            first = evaluate_trial.evaluate(candidate, candidate_id="search-0")
+            second = evaluate_trial.evaluate(candidate, candidate_id="search-0")
+            return WorkflowCandidateProposal(
+                self.method_id,
+                config_digest(incumbent),
+                candidate,
+                search_record={
+                    "first_execution_id": first.candidate_id,
+                    "second_execution_id": second.candidate_id,
+                },
+            )
+
+    adapter = _Adapter(
+        _config(tmp_path),
+        {
+            "trial-000001-search-0": 0.5,
+            "trial-000002-search-0": 0.6,
+            "incumbent": 0.4,
+            "candidate": 0.6,
+        },
+    )
+
+    result = _controller(ReusedLabelOptimizer(), adapter, max_trials=2).run(adapter.seed)
+
+    assert result.trial_count == 2
+    assert adapter.materialized == [
+        "trial-000001-search-0",
+        "trial-000002-search-0",
+        "candidate",
+    ]
+    assert adapter.evaluated == [
+        "trial-000001-search-0",
+        "trial-000002-search-0",
+        "incumbent",
+        "candidate",
+    ]
+    assert result.proposal is not None
+    assert result.proposal.search_record == {
+        "first_execution_id": "trial-000001-search-0",
+        "second_execution_id": "trial-000002-search-0",
+    }
 
 
 def test_frozen_run_envelope_change_fails_before_materialization(tmp_path: Path) -> None:
@@ -333,14 +383,14 @@ def test_trial_budget_exhaustion_is_auditable_and_retains_incumbent(tmp_path: Pa
             evaluate_trial.evaluate(candidate, candidate_id="second")
             raise AssertionError("unreachable")
 
-    adapter = _Adapter(_config(tmp_path), {"trial-first": 0.5})
+    adapter = _Adapter(_config(tmp_path), {"trial-000001-first": 0.5})
 
     result = _controller(GreedyOptimizer(), adapter, max_trials=1).run(adapter.seed)
 
     assert result.selected_version == adapter.seed
     assert result.reason == "trial_budget_exhausted"
     assert result.trial_count == 1
-    assert adapter.evaluated == ["trial-first"]
+    assert adapter.evaluated == ["trial-000001-first"]
 
 
 @pytest.mark.parametrize("failure", ["parent", "digest", "artifact"])
@@ -400,7 +450,7 @@ def test_materialization_exception_is_auditable_and_retains_incumbent(tmp_path: 
 
 
 def test_trial_materialization_binding_is_checked_before_execution(tmp_path: Path) -> None:
-    adapter = _Adapter(_config(tmp_path), {"trial-search-0": 0.5})
+    adapter = _Adapter(_config(tmp_path), {"trial-000001-search-0": 0.5})
 
     def wrong_parent(
         parent: ReasoningModuleVersion,

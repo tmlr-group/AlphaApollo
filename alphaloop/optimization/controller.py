@@ -97,13 +97,14 @@ class _MeteredWorkflowTrialEvaluator:
                 f"Workflow trial budget exhausted ({self._budget.max_trials})"
             )
         self._trials_used += 1
+        execution_id = f"trial-{self._trials_used:06d}-{candidate_id}"
         version = _materialize_validated_workflow(
             self._adapter,
             self._incumbent_version,
             candidate,
-            f"trial-{candidate_id}",
+            execution_id,
         )
-        return _evaluate_version(self._adapter, version, f"trial-{candidate_id}")
+        return _evaluate_version(self._adapter, version, execution_id)
 
 
 class WorkflowOptimizationController:
