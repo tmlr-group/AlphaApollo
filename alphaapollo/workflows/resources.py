@@ -1567,6 +1567,7 @@ def _validate_robotics_environment_options(value: object) -> None:
             "artifact_root",
             "max_turns",
             "max_episode_steps",
+            "simulator_seed",
             "tool_timeout_s",
             "feedback_mode",
         },
@@ -1576,6 +1577,13 @@ def _validate_robotics_environment_options(value: object) -> None:
     for name in ("max_turns", "max_episode_steps"):
         if options.get(name) is not None:
             _positive_int(options[name], f"environment.options.{name}")
+    simulator_seed = options.get("simulator_seed")
+    if simulator_seed is not None and (
+        isinstance(simulator_seed, bool)
+        or not isinstance(simulator_seed, int)
+        or simulator_seed < 0
+    ):
+        raise ConfigError("environment.options.simulator_seed must be a non-negative integer")
     timeout = options.get("tool_timeout_s")
     if timeout is not None and (
         isinstance(timeout, bool)
@@ -2160,6 +2168,7 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
             catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
             max_turns=options.get("max_turns"),
             max_episode_steps=options.get("max_episode_steps"),
+            simulator_seed=options.get("simulator_seed"),
             tool_timeout_s=options.get("tool_timeout_s"),
             feedback_mode=options.get("feedback_mode", "differentiated"),
             load_artifact=None if artifact_store is None else artifact_store.get,

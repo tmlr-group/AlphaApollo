@@ -95,6 +95,8 @@ environment:
     # the binding safety budget (at most twelve complete 25-step skill calls).
     max_turns: 60
     max_episode_steps: 300
+    # Evaluator-owned Simulator RNG; independent of runtimes.solver.sampling.seed.
+    simulator_seed: 7
     tool_timeout_s: 60
 
 output:

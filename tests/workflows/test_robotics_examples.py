@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import importlib
+import json
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
 from alphaapollo.workflows import data as workflow_data
+from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows.config import parse_run_config
 from alphaapollo.workflows.resources import validate_composition_config
 from examples.robotics.services.pi05_vla_server import (
@@ -18,6 +23,7 @@ from examples.robotics.services.pi05_vla_server import (
 REPOSITORY_ROOT = Path(__file__).parents[2]
 CONFIG_DIR = REPOSITORY_ROOT / "examples/robotics/configs"
 DEMOS = ("libero_demo", "robocasa_demo")
+workflow_main = importlib.import_module("alphaapollo.workflows.main")
 
 
 def _demo_config(name: str) -> tuple[dict, object]:
@@ -61,6 +67,105 @@ def test_robocasa_demo_example_loads_robot_task_payload() -> None:
     assert inputs[0].task_payload["environment_version"].startswith("robocasa-")
     assert inputs[0].task_payload["backend_metadata"]["task_name"] == "AddIceCubes"
     assert inputs[0].task_payload["backend_metadata"]["scene_seed"] == 856949794
+
+
+@pytest.mark.parametrize(
+    ("name", "expected_simulator_seed"),
+    [("libero_demo", 7), ("robocasa_demo", 856949794)],
+)
+def test_bundled_demo_direct_run_resets_without_a_sampling_seed(
+    name: str,
+    expected_simulator_seed: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_config = yaml.safe_load((CONFIG_DIR / f"{name}.yaml").read_text())
+    runtime_options = raw_config["runtimes"]["solver"]["options"]
+    assert "seed" not in runtime_options["sampling"]
+    runtime_options["backend"] = {
+        "type": "fake",
+        "options": {"text": None, "verdict": "pass", "feedback": "accepted"},
+    }
+    runtime_options["model"] = "offline-model"
+    runtime_options["max_turns"] = 1
+
+    environment_options = raw_config["environment"]["options"]
+    environment_options["backend"] = {
+        "type": "fake",
+        "options": {
+            "initial_observation": {"state": {}},
+            "transitions": [
+                {
+                    "observation": {"state": {}},
+                    "steps_used": 1,
+                    "terminated": True,
+                    "truncated": False,
+                    "success": True,
+                    "termination_reason": "task_success",
+                }
+            ],
+        },
+    }
+    environment_options["providers"] = {
+        "vla": {
+            "type": "fake",
+            "options": {
+                "actions": [
+                    {
+                        "kind": "continuous",
+                        "arguments": {"values": [0.0]},
+                        "provenance": {"provider": "test"},
+                    }
+                ]
+            },
+        },
+        "perception": {"type": "fake", "options": {"items": []}},
+    }
+    environment_options["max_turns"] = 1
+    environment_options["max_episode_steps"] = 1
+    raw_config["output"]["directory"] = str(tmp_path / name)
+    config = parse_run_config(raw_config, base_dir=CONFIG_DIR)
+
+    original_generate = workflow_resources._FakeBackend._generate_one
+    original_robot_backend = workflow_resources._fake_robot_backend
+    robot_backends: list[object] = []
+
+    def vla_call(backend: object, request: object) -> object:
+        response = original_generate(backend, request)  # type: ignore[arg-type]
+        return replace(
+            response,
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=(
+                SimpleNamespace(
+                    id="vla-call-1",
+                    name="vla_act",
+                    arguments=json.dumps({"instruction": "complete the task"}),
+                ),
+            ),
+        )
+
+    def tracked_robot_backend(value: object) -> object:
+        backend = original_robot_backend(value)
+        robot_backends.append(backend)
+        return backend
+
+    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", vla_call)
+    monkeypatch.setattr(workflow_resources, "_fake_robot_backend", tracked_robot_backend)
+
+    results = workflow_main.run_workflow(
+        config,
+        inputs=workflow_data.load_prepared_inputs(config),
+    )
+
+    assert len(results) == 1
+    reset_contexts = [
+        backend.reset_context  # type: ignore[attr-defined]
+        for backend in robot_backends
+        if backend.reset_context is not None  # type: ignore[attr-defined]
+    ]
+    assert len(reset_contexts) == 1
+    assert reset_contexts[0].simulator_seed == expected_simulator_seed
 
 
 def test_demo_configs_keep_the_default_input_template() -> None:

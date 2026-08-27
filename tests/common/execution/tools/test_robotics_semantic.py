@@ -551,7 +551,11 @@ def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> Non
             task_id="t1",
             seed=7,
             user_prompt="move",
-            task_payload={"benchmark": "fake", "environment_version": "test-v1"},
+            task_payload={
+                "benchmark": "fake",
+                "environment_version": "test-v1",
+                "simulator_seed": 7,
+            },
         )
     )
 

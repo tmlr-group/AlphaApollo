@@ -136,19 +136,26 @@ python -m alphaapollo.data_preprocess.robotics.prepare_libero \
 
 The Backend verifies that the prepared `source_revision` equals the actual
 `third_party/libero` Git revision. `environment_version` remains a separate
-runtime-compatibility label and is not a Git revision. Camera dimensions size
-the raw offscreen render; policy-specific orientation, resize, normalization,
-and other model transforms belong to the VLA adapter. Existing Pi0.5 services
-must therefore be relaunched with `--stored-orientation raw`.
+runtime-compatibility label and is not a Git revision. The evaluator-owned
+`environment.options.simulator_seed` selects the LIBERO Simulator RNG and is
+independent of `runtimes.<role>.options.sampling.seed`, which controls model
+generation only. A prepared row may instead carry `simulator_seed`; conflicting
+prepared and configured values are rejected. Camera dimensions size the raw
+offscreen render; policy-specific orientation, resize, normalization, and other
+model transforms belong to the VLA adapter. Existing Pi0.5 services must
+therefore be relaunched with `--stored-orientation raw`.
 
 ## RoboCasa demo
 
 `configs/robocasa_demo.yaml` is the RoboCasa counterpart. The in-process backend
 rebuilds the exact prepared scene from the task's
-`(task_name, layout_id, style_id, scene_seed)` triplet and takes no backend
-options; install RoboCasa (robosuite master + `robocasa` source + downloaded
-kitchen assets) in the workflow environment. The bundled demo row was re-derived
-on `robocasa-921c9a5+robosuite-5ce6643` — prepared instructions are
+`(task_name, layout_id, style_id, scene_seed)` triplet and uses that row's
+`scene_seed` as the Simulator seed. It is not replaced by a global execution or
+model sampling seed, so a multi-task run can reproduce distinct prepared
+scenes. The backend takes no options; install RoboCasa (robosuite master +
+`robocasa` source + downloaded kitchen assets) in the workflow environment. The
+bundled demo row was re-derived on
+`robocasa-921c9a5+robosuite-5ce6643` — prepared instructions are
 version-specific because the environment refuses a scene whose sampled
 instruction differs from the prepared one. The demo ships offline `fake`
 providers (PandaOmron actions are 12-dim); swap in MCP providers once a

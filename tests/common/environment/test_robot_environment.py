@@ -56,12 +56,23 @@ def _context(
     task_payload: dict[str, Any] | None = None,
     user_prompt: str = "pick the red cube",
     seed: int | None = 7,
+    simulator_seed: int | None = 7,
 ) -> EnvironmentContext:
-    payload = (
+    payload = dict(
         {"benchmark": "fake", "environment_version": "test-v1"}
         if task_payload is None
         else task_payload
     )
+    benchmark = str(payload.get("benchmark", "")).lower()
+    nested = payload.get("backend_metadata")
+    nested_has_seed = isinstance(nested, dict) and "simulator_seed" in nested
+    if (
+        simulator_seed is not None
+        and benchmark not in {"robocasa", "robocasa365"}
+        and "simulator_seed" not in payload
+        and not nested_has_seed
+    ):
+        payload["simulator_seed"] = simulator_seed
     return EnvironmentContext(
         session_id="s1",
         actor="solver",
@@ -963,8 +974,81 @@ def test_init_requires_an_explicit_simulator_seed() -> None:
     backend = FakeRobotBackend()
     env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
 
-    with pytest.raises(ValueError, match="Simulator seed"):
-        env.init(_context(seed=None))
+    with pytest.raises(ValueError, match="simulator seed is required"):
+        env.init(_context(seed=999, simulator_seed=None))
+
+    assert backend.reset_calls == []
+
+
+def test_init_does_not_reuse_environment_context_seed_as_simulator_seed() -> None:
+    backend = FakeRobotBackend()
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+
+    env.init(_context(seed=999, simulator_seed=7))
+
+    assert backend.reset_contexts == [
+        EpisodeResetContext(episode_id="s1", initial_state_index=0, simulator_seed=7)
+    ]
+
+
+@pytest.mark.parametrize("value", [True, -1, 1.5, "7"])
+def test_init_rejects_invalid_task_payload_simulator_seed(value: object) -> None:
+    backend = FakeRobotBackend()
+    env = RobotEnvironment(backend=backend, tool_bridge=ScriptedBridge([]))
+
+    with pytest.raises((TypeError, ValueError), match="simulator_seed"):
+        env.init(
+            _context(
+                seed=999,
+                simulator_seed=None,
+                task_payload={
+                    "benchmark": "fake",
+                    "environment_version": "test-v1",
+                    "simulator_seed": value,
+                },
+            )
+        )
+
+    assert backend.reset_calls == []
+
+
+def test_init_rejects_conflicting_payload_and_configured_simulator_seeds() -> None:
+    backend = FakeRobotBackend()
+    env = RobotEnvironment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([]),
+        simulator_seed=8,
+    )
+
+    with pytest.raises(ValueError, match=r"conflicts with environment\.options"):
+        env.init(_context(seed=999, simulator_seed=7))
+
+    assert backend.reset_calls == []
+
+
+def test_init_rejects_robocasa_simulator_seed_that_differs_from_scene_seed() -> None:
+    backend = FakeRobotBackend()
+    env = RobotEnvironment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([]),
+        simulator_seed=7,
+    )
+
+    with pytest.raises(ValueError, match="must match the prepared RoboCasa scene_seed 42"):
+        env.init(
+            _context(
+                seed=999,
+                simulator_seed=None,
+                task_payload={
+                    "benchmark": "robocasa",
+                    "environment_version": "robocasa-v1",
+                    "task_name": "CoffeeSetup",
+                    "layout_id": 2,
+                    "style_id": 5,
+                    "scene_seed": 42,
+                },
+            )
+        )
 
     assert backend.reset_calls == []
 
