@@ -38,6 +38,8 @@ from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
     RobotAction,
     RobotCameraRole,
+    RobotEvidenceError,
+    RobotProtocolError,
 )
 from alphaapollo.common.execution.tools.robotics.vla import VLAResult
 from alphaapollo.common.generation.vla.base import VLAPolicy
@@ -143,11 +145,11 @@ class LiberoOpenPICompatibilityError(LiberoOpenPIAdapterError):
     """The policy identity cannot serve this pinned adapter contract."""
 
 
-class LiberoOpenPIProtocolError(LiberoOpenPIAdapterError):
+class LiberoOpenPIProtocolError(RobotProtocolError, LiberoOpenPIAdapterError):
     """The canonical request or OpenPI response violates the pinned contract."""
 
 
-class LiberoOpenPIEvidenceError(LiberoOpenPIAdapterError):
+class LiberoOpenPIEvidenceError(RobotEvidenceError, LiberoOpenPIAdapterError):
     """A selected content-addressed image cannot be trusted as evidence."""
 
 

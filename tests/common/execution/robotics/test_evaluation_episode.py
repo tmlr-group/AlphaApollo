@@ -22,6 +22,10 @@ from alphaapollo.common.execution.robotics.backends import FakeBackend
 from alphaapollo.common.execution.robotics.evaluation_episode import (
     EpisodeSpec as EvaluationEpisodeSpec,
 )
+from alphaapollo.common.generation.vla import (
+    LiberoOpenPIEvidenceError,
+    LiberoOpenPIProtocolError,
+)
 
 
 def _observation(step: int = 0) -> RobotObservation:
@@ -112,6 +116,14 @@ class _Driver:
     def decide(self, _request: object) -> DriverDecision:
         self.calls += 1
         return self.decision
+
+
+class _RaisingDriver:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def decide(self, _request: object) -> DriverDecision:
+        raise self.error
 
 
 class _CapturingDriver(_Driver):
@@ -366,12 +378,10 @@ def test_consumed_action_and_driver_decision_survive_a_backend_exception() -> No
 
 
 def test_driver_exception_is_system_invalid() -> None:
-    class _RaisingDriver:
-        def decide(self, _request: object) -> DriverDecision:
-            raise ValueError("provider decode failed")
-
     backend = FakeBackend(initial_observation=_observation(), transitions=(_transition(1),))
-    result = run_robot_episode(_spec(), _RaisingDriver(), backend)
+    result = run_robot_episode(
+        _spec(), _RaisingDriver(ValueError("provider decode failed")), backend
+    )
 
     assert result.validity is EpisodeValidity.SYSTEM_INVALID
     assert result.failure_stage is EpisodeFailureStage.DRIVER
@@ -381,6 +391,28 @@ def test_driver_exception_is_system_invalid() -> None:
     assert result.driver_attempts[0].decision is None
     assert result.driver_attempts[0].executed_actions == 0
     assert result.driver_attempts[0].error == "ValueError: provider decode failed"
+
+
+def test_libero_openpi_driver_errors_preserve_episode_classification() -> None:
+    cases = (
+        (
+            LiberoOpenPIEvidenceError("image artifact is missing"),
+            EpisodeValidity.EVIDENCE_INVALID,
+        ),
+        (
+            LiberoOpenPIProtocolError("action chunk is malformed"),
+            EpisodeValidity.PROTOCOL_INVALID,
+        ),
+    )
+
+    for error, expected_validity in cases:
+        backend = FakeBackend(initial_observation=_observation(), transitions=(_transition(1),))
+        result = run_robot_episode(_spec(), _RaisingDriver(error), backend)
+
+        assert result.validity is expected_validity
+        assert result.failure_stage is EpisodeFailureStage.DRIVER
+        assert result.terminal_reason == expected_validity.value.lower()
+        assert result.error == str(error)
 
 
 def test_invalid_driver_return_type_is_preserved_as_protocol_evidence() -> None:
