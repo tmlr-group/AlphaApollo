@@ -89,6 +89,7 @@ class BackendRobotEpisode:
         "_active",
         "_camera_aliases",
         "_closed",
+        "_poisoned",
         "_reset_attempted",
         "_reset_context",
         "_task",
@@ -113,6 +114,7 @@ class BackendRobotEpisode:
         self._reset_attempted = False
         self._active = False
         self._closed = False
+        self._poisoned = False
         self._camera_aliases: dict[str, str] = {}
 
     def reset(self) -> PublicRobotResetResult:
@@ -182,6 +184,22 @@ class BackendRobotEpisode:
         self._require_active("execute")
         before = self._backend.status()
         transition = self._backend.execute(action)
+        # From here the native action has already happened. If the result
+        # cannot be fully validated — status read, step conservation,
+        # lifecycle agreement, or public conversion — the episode enters an
+        # irreversible poisoned state: its true progress is unknown, so no
+        # further call may reach the Backend except cleanup.
+        try:
+            return self._validated_transition(before, transition)
+        except BaseException:
+            self._poisoned = True
+            raise
+
+    def _validated_transition(
+        self,
+        before: RobotEpisodeStatus,
+        transition: Any,
+    ) -> PublicRobotTransition:
         after = self._backend.status()
         delta = after.episode_steps_used - before.episode_steps_used
         # The #302 contract: one RobotAction is exactly one native simulator
@@ -300,6 +318,11 @@ class BackendRobotEpisode:
 
     def _require_active(self, operation: str) -> None:
         self._require_open()
+        if self._poisoned:
+            raise RuntimeError(
+                "this robot episode is poisoned: an action was dispatched but its "
+                "result could not be validated, so only close() is allowed"
+            )
         if not self._active:
             raise RuntimeError(f"reset must be called before {operation}")
 

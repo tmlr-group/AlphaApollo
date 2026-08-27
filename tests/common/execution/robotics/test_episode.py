@@ -249,3 +249,89 @@ def test_unclaimed_image_artifacts_are_not_advertised_as_views() -> None:
     # No role declaration means no reversible Backend camera key: the artifact
     # must not surface as a camera view the Agent could try to round-trip.
     assert public.rgb_views == ()
+
+
+class _DoubleStepBackend:
+    """Backend whose action advances both transition and status by two."""
+
+    def __init__(self) -> None:
+        self.execute_calls = 0
+        self.steps_used = 0
+        self.terminated = False
+        self.truncated = False
+        self.success: bool | None = None
+        self.termination_reason: str | None = None
+        self._observation = RobotObservation(
+            state={"proprio": {"robot0_eef_pos": [0.1, 0.2, 0.3]}},
+        )
+
+    def reset(self, task: RobotTask, context: EpisodeResetContext) -> object:
+        from alphaapollo.common.execution.robotics import RobotResetResult
+
+        return RobotResetResult(observation=self._observation)
+
+    def observe(self) -> RobotObservation:
+        return self._observation
+
+    def execute(self, action: RobotAction, **_kwargs: object) -> RobotTransition:
+        self.execute_calls += 1
+        self.steps_used += 2
+        return RobotTransition(
+            observation=self._observation,
+            steps_used=self.steps_used,
+            terminated=False,
+            truncated=False,
+            success=None,
+        )
+
+    def status(self) -> object:
+        from alphaapollo.common.execution.robotics import RobotEpisodeStatus
+
+        return RobotEpisodeStatus(
+            terminated=self.terminated,
+            truncated=self.truncated,
+            success=self.success,
+            termination_reason=self.termination_reason,
+            episode_steps_used=self.steps_used,
+        )
+
+    def close(self) -> None:
+        return None
+
+
+def test_bound_episode_is_poisoned_after_an_unvalidated_dispatched_action() -> None:
+    # Once an action has been dispatched, a failed post-action validation
+    # means the episode's true progress is unknown: it must enter an
+    # irreversible poisoned state that blocks every further Backend-reaching
+    # call while still allowing cleanup.
+    backend = _DoubleStepBackend()
+    episode = BackendRobotEpisode(
+        backend=backend,
+        task=RobotTask(
+            task_id="task-1",
+            benchmark="fake",
+            instruction="pick the cup",
+            environment_version="test-v1",
+        ),
+        reset_context=EpisodeResetContext(
+            episode_id="episode-1",
+            initial_state_index=0,
+            simulator_seed=7,
+        ),
+    )
+    episode.reset()
+
+    with pytest.raises(RuntimeError, match="exactly one, got delta=2"):
+        episode.execute(RobotAction(kind="continuous"))
+    assert backend.execute_calls == 1
+
+    # A second action must never reach the backend.
+    with pytest.raises(RuntimeError, match="poisoned"):
+        episode.execute(RobotAction(kind="continuous"))
+    assert backend.execute_calls == 1
+    with pytest.raises(RuntimeError, match="poisoned"):
+        episode.observe()
+    with pytest.raises(RuntimeError, match="poisoned"):
+        episode.status()
+
+    episode.close()
