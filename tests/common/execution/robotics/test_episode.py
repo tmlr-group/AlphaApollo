@@ -49,21 +49,53 @@ def _spec(**changes: object) -> EpisodeSpec:
         rollout_index=0,
         initial_state_index=0,
         reset_seed=7,
+        simulator_seed_scope="task_environment",
         settling_action=_action("settle"),
         settling_steps=1,
         prediction_horizon=2,
         replan_steps=1,
         policy_horizon=2,
-        formal_scope=True,
+        formal_scope=False,
         driver_identity="fake-v1",
         task=RobotTask(
             task_id="row-0",
             benchmark="libero",
             instruction="do task",
             environment_version="libero-v1",
+            backend_metadata={"source_revision": "b" * 40},
         ),
     )
     return replace(base, **changes)
+
+
+def _formal_reset_info(spec: EpisodeSpec) -> dict[str, object]:
+    reset_context = {
+        "episode_id": spec.episode_id,
+        "initial_state_index": spec.initial_state_index,
+        "simulator_seed": spec.reset_seed,
+    }
+    seed_lifecycle = {
+        "simulator_seed_applied": spec.rollout_index == 0,
+        "environment_reused": spec.rollout_index > 0,
+        "seed_scope": spec.simulator_seed_scope,
+    }
+    return {
+        "reset_context": reset_context,
+        "initial_success": False,
+        "initial_states_available": 50,
+        "seed_lifecycle": seed_lifecycle,
+        "environment": {
+            "benchmark": spec.task.benchmark,
+            "task_id": spec.task.task_id,
+            "environment_version": spec.task.environment_version,
+            "reset_context": reset_context,
+            "seed_lifecycle": seed_lifecycle,
+        },
+        "runtime_provenance": {
+            "benchmark": spec.task.benchmark,
+            "revision": spec.task.backend_metadata["source_revision"],
+        },
+    }
 
 
 class _Driver:
@@ -76,7 +108,15 @@ class _Driver:
         return self.decision
 
 
-def test_each_native_action_advances_once_and_settling_is_outside_policy_horizon() -> None:
+class _ConsumeThenFailBackend(FakeBackend):
+    def execute(self, action: RobotAction) -> RobotTransition:
+        transition = super().execute(action)
+        if self.steps_used == 2:
+            raise RuntimeError("failure after native step consumption")
+        return transition
+
+
+def test_backend_terminal_failure_is_protocol_invalid() -> None:
     backend = FakeBackend(
         initial_observation=_observation(),
         transitions=(_transition(1), _transition(2), _transition(3, success=False)),
@@ -85,12 +125,13 @@ def test_each_native_action_advances_once_and_settling_is_outside_policy_horizon
 
     result = run_robot_episode(_spec(), driver, backend)
 
-    assert result.validity is EpisodeValidity.VALID
-    assert result.outcome is EpisodeOutcome.FAILURE
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert result.outcome is None
     assert result.failure_stage is EpisodeFailureStage.POLICY
     assert result.policy_steps == 2
     assert backend.steps_used == 3
     assert [item.steps_before for item in result.actions] == [0, 1, 2]
+    assert result.reset is not None
     assert driver.calls == 2
 
 
@@ -109,6 +150,7 @@ def test_success_is_checked_after_every_native_action() -> None:
     assert result.outcome is EpisodeOutcome.SUCCESS
     assert result.correct is True
     assert result.policy_steps == 1
+    assert result.reset is not None
 
 
 def test_typed_stop_is_a_valid_benchmark_failure() -> None:
@@ -123,6 +165,29 @@ def test_typed_stop_is_a_valid_benchmark_failure() -> None:
     assert result.outcome is EpisodeOutcome.FAILURE
     assert result.failure_stage is EpisodeFailureStage.DRIVER
     assert result.correct is False
+    assert result.reset is not None
+
+
+def test_unverified_method_budget_stop_is_evidence_invalid() -> None:
+    backend = FakeBackend(initial_observation=_observation(), transitions=(_transition(1),))
+    result = run_robot_episode(
+        _spec(),
+        _Driver(
+            DriverDecision(
+                stop_reason=DriverStopReason.METHOD_BUDGET_EXHAUSTED,
+                usage={"reasoning_tokens": 10},
+            )
+        ),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.EVIDENCE_INVALID
+    assert result.outcome is None
+    assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert result.correct is None
+    assert result.reset is not None
+    assert len(result.driver_calls) == 1
+    assert "predeclared method budget" in (result.error or "")
 
 
 def test_wrong_action_chunk_is_protocol_invalid() -> None:
@@ -132,6 +197,11 @@ def test_wrong_action_chunk_is_protocol_invalid() -> None:
     assert result.validity is EpisodeValidity.PROTOCOL_INVALID
     assert result.failure_stage is EpisodeFailureStage.DRIVER
     assert result.correct is None
+    assert result.reset is not None
+    assert len(result.driver_calls) == 1
+    assert len(result.driver_attempts) == 1
+    assert result.driver_attempts[0].decision is not None
+    assert "ActionChunk length" in (result.driver_attempts[0].error or "")
 
 
 def test_backend_exception_is_system_invalid() -> None:
@@ -145,6 +215,89 @@ def test_backend_exception_is_system_invalid() -> None:
     assert result.validity is EpisodeValidity.SYSTEM_INVALID
     assert result.failure_stage is EpisodeFailureStage.POLICY
     assert result.correct is None
+    assert result.reset is not None
+    assert len(result.driver_calls) == 1
+    assert result.action_attempts[-1].error is not None
+
+
+def test_consumed_action_and_driver_decision_survive_a_backend_exception() -> None:
+    backend = _ConsumeThenFailBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1), _transition(2)),
+    )
+    result = run_robot_episode(
+        _spec(),
+        _Driver(DriverDecision(actions=(_action("a"), _action("b")))),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.SYSTEM_INVALID
+    assert result.policy_steps == 1
+    assert len(result.driver_calls) == 1
+    assert result.driver_calls[0].executed_actions == 1
+    assert result.action_attempts[-1].phase.value == "policy"
+    assert result.action_attempts[-1].consumed is True
+    assert "failure after native step consumption" in (result.action_attempts[-1].error or "")
+
+
+def test_driver_exception_is_system_invalid() -> None:
+    class _RaisingDriver:
+        def decide(self, _request: object) -> DriverDecision:
+            raise ValueError("provider decode failed")
+
+    backend = FakeBackend(initial_observation=_observation(), transitions=(_transition(1),))
+    result = run_robot_episode(_spec(), _RaisingDriver(), backend)
+
+    assert result.validity is EpisodeValidity.SYSTEM_INVALID
+    assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert result.driver_calls == ()
+    assert len(result.driver_attempts) == 1
+    assert result.driver_attempts[0].request.call_index == 0
+    assert result.driver_attempts[0].decision is None
+    assert result.driver_attempts[0].executed_actions == 0
+    assert result.driver_attempts[0].error == "ValueError: provider decode failed"
+
+
+def test_invalid_driver_return_type_is_preserved_as_protocol_evidence() -> None:
+    class _InvalidDriver:
+        def decide(self, _request: object) -> object:
+            return {"actions": []}
+
+    backend = FakeBackend(initial_observation=_observation(), transitions=(_transition(1),))
+    result = run_robot_episode(_spec(), _InvalidDriver(), backend)  # type: ignore[arg-type]
+
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert result.driver_calls == ()
+    assert len(result.driver_attempts) == 1
+    attempt = result.driver_attempts[0]
+    assert attempt.decision is None
+    assert attempt.executed_actions == 0
+    assert "must return DriverDecision" in (attempt.error or "")
+    assert "builtins.dict" in (attempt.error or "")
+
+
+def test_driver_cannot_execute_the_backend_as_a_side_effect() -> None:
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1), _transition(2)),
+    )
+
+    class _MutatingDriver:
+        def decide(self, _request: object) -> DriverDecision:
+            backend.execute(_action("bypass"))
+            return DriverDecision(stop_reason=DriverStopReason.COMPLETED)
+
+    result = run_robot_episode(_spec(), _MutatingDriver(), backend)
+
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert "cumulative steps" in (result.error or "")
+    assert len(result.driver_attempts) == 1
+    attempt = result.driver_attempts[0]
+    assert attempt.decision is not None
+    assert attempt.executed_actions == 0
+    assert "cumulative steps" in (attempt.error or "")
 
 
 def test_terminal_settling_is_protocol_invalid() -> None:
@@ -159,6 +312,7 @@ def test_terminal_settling_is_protocol_invalid() -> None:
 
     assert result.validity is EpisodeValidity.PROTOCOL_INVALID
     assert result.failure_stage is EpisodeFailureStage.SETTLING
+    assert result.reset is not None
 
 
 def test_policy_horizon_exhaustion_is_a_valid_failure() -> None:
@@ -176,6 +330,124 @@ def test_policy_horizon_exhaustion_is_a_valid_failure() -> None:
     assert result.outcome is EpisodeOutcome.FAILURE
     assert result.failure_stage is EpisodeFailureStage.HORIZON
     assert result.terminal_reason == "policy_horizon_exhausted"
+    assert result.reset is not None
+
+
+def test_complete_formal_reset_evidence_is_preserved() -> None:
+    spec = _spec(formal_scope=True)
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1),),
+        reset_info=_formal_reset_info(spec),
+    )
+
+    result = run_robot_episode(
+        spec,
+        _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED)),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.VALID
+    assert result.reset is not None
+    assert result.reset.info["reset_context"]["episode_id"] == spec.episode_id
+
+
+def test_missing_formal_reset_provenance_is_evidence_invalid() -> None:
+    spec = _spec(formal_scope=True)
+    info = _formal_reset_info(spec)
+    del info["runtime_provenance"]
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1),),
+        reset_info=info,
+    )
+
+    result = run_robot_episode(
+        spec,
+        _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED)),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.EVIDENCE_INVALID
+    assert result.failure_stage is EpisodeFailureStage.RESET
+    assert result.correct is None
+    assert result.reset is not None
+    assert "runtime_provenance" in (result.error or "")
+
+
+def test_mismatched_formal_reset_context_is_evidence_invalid() -> None:
+    spec = _spec(formal_scope=True)
+    info = _formal_reset_info(spec)
+    info["reset_context"] = {
+        "episode_id": "different-episode",
+        "initial_state_index": spec.initial_state_index,
+        "simulator_seed": spec.reset_seed,
+    }
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1),),
+        reset_info=info,
+    )
+
+    result = run_robot_episode(
+        spec,
+        _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED)),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert result.reset is not None
+    assert "reset_context" in (result.error or "")
+
+
+def test_wrong_formal_seed_scope_is_protocol_invalid() -> None:
+    spec = _spec(formal_scope=True)
+    info = _formal_reset_info(spec)
+    lifecycle = dict(info["seed_lifecycle"])  # type: ignore[arg-type]
+    lifecycle["seed_scope"] = "episode"
+    info["seed_lifecycle"] = lifecycle
+    environment = dict(info["environment"])  # type: ignore[arg-type]
+    environment["seed_lifecycle"] = lifecycle
+    info["environment"] = environment
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1),),
+        reset_info=info,
+    )
+
+    result = run_robot_episode(
+        spec,
+        _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED)),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert "seed_scope" in (result.error or "")
+
+
+def test_reseeding_a_later_formal_rollout_is_protocol_invalid() -> None:
+    spec = _spec(formal_scope=True, rollout_index=1, initial_state_index=1)
+    info = _formal_reset_info(spec)
+    lifecycle = dict(info["seed_lifecycle"])  # type: ignore[arg-type]
+    lifecycle.update(simulator_seed_applied=True, environment_reused=False)
+    info["seed_lifecycle"] = lifecycle
+    environment = dict(info["environment"])  # type: ignore[arg-type]
+    environment["seed_lifecycle"] = lifecycle
+    info["environment"] = environment
+    backend = FakeBackend(
+        initial_observation=_observation(),
+        transitions=(_transition(1),),
+        reset_info=info,
+    )
+
+    result = run_robot_episode(
+        spec,
+        _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED)),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    assert "rollout 0" in (result.error or "")
 
 
 def test_malformed_reset_result_is_protocol_invalid() -> None:
@@ -206,3 +478,4 @@ def test_malformed_reset_result_is_protocol_invalid() -> None:
 
     assert result.validity is EpisodeValidity.PROTOCOL_INVALID
     assert result.failure_stage is EpisodeFailureStage.RESET
+    assert result.reset is None

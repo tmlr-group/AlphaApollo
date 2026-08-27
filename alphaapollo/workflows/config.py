@@ -48,6 +48,8 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cache
+from importlib import resources
 from pathlib import Path
 from string import Formatter
 from types import MappingProxyType
@@ -76,6 +78,7 @@ __all__ = [
     "config_digest",
     "evaluation_profile_digest",
     "execution_label",
+    "is_canonical_robot_evaluation_profile",
     "load_run_config",
     "load_workflow_config",
     "parse_robot_evaluation_profile",
@@ -101,6 +104,12 @@ _OUTPUT_FORMATS = frozenset({"json", "jsonl"})
 _MAX_LOOP_ITERATIONS = 100
 _MAX_SEMANTIC_ROUTE_STATES = 100_000
 _MAX_ENSEMBLE_REPLICAS = 64
+_CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES = MappingProxyType(
+    {
+        "openpi_pi05_libero_v1": ("evaluation_profile/robotics/libero/openpi_pi05_v1.yaml"),
+        "libero_lifelong_v1": ("evaluation_profile/robotics/libero/libero_lifelong_v1.yaml"),
+    }
+)
 _TEMPLATE_FIELDS = frozenset(
     {
         "branch_index",
@@ -516,10 +525,14 @@ class RobotEvaluationProfileConfig:
 
     profile_id: str
     authority_revision: str
+    benchmark: str
     benchmark_revision: str
     rollouts_per_task: int
     numpy_seed: int
     simulator_seed: int
+    simulator_seed_scope: str
+    camera_height: int
+    camera_width: int
     settling_action: tuple[float, ...]
     settling_steps: int
     prediction_horizon: int
@@ -532,13 +545,24 @@ class RobotEvaluationProfileConfig:
     def __post_init__(self) -> None:
         _require_identifier(self.profile_id, "evaluation_profile.profile_id")
         _require_non_empty_string(self.authority_revision, "evaluation_profile.authority_revision")
+        _require_identifier(self.benchmark, "evaluation_profile.benchmark")
         _require_non_empty_string(self.benchmark_revision, "evaluation_profile.benchmark_revision")
         _require_positive_int(self.rollouts_per_task, "evaluation_profile.rollouts_per_task")
         for name in ("numpy_seed", "simulator_seed", "invalid_episode_retries"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ConfigError(f"evaluation_profile.{name} must be a non-negative int")
-        for name in ("settling_steps", "prediction_horizon", "replan_steps"):
+        if self.simulator_seed_scope not in {"task_environment", "episode"}:
+            raise ConfigError(
+                "evaluation_profile.simulator_seed_scope must be 'task_environment' or 'episode'"
+            )
+        for name in (
+            "camera_height",
+            "camera_width",
+            "settling_steps",
+            "prediction_horizon",
+            "replan_steps",
+        ):
             _require_positive_int(getattr(self, name), f"evaluation_profile.{name}")
         action = tuple(self.settling_action)
         if len(action) != 7:
@@ -662,6 +686,17 @@ class ExecutionConfig:
             if self.run_id is not None or self.coverage is not None:
                 raise ConfigError("workflow execution does not accept run_id or coverage")
         else:
+            forbidden = []
+            if self.samples != 1:
+                forbidden.append("samples")
+            if self.seed != 0:
+                forbidden.append("seed")
+            if self.limit is not None:
+                forbidden.append("limit")
+            if forbidden:
+                raise ConfigError(
+                    "robotics_evaluation execution rejects Workflow fields: " + ", ".join(forbidden)
+                )
             _require_non_empty_string(self.run_id, "execution.run_id")
             if not isinstance(self.coverage, CoverageConfig):
                 raise ConfigError("robotics_evaluation execution requires coverage")
@@ -730,6 +765,8 @@ class RunConfig:
             self.evaluation_profile, RobotEvaluationProfileConfig
         ):
             raise ConfigError("run.evaluation_profile must be a RobotEvaluationProfileConfig")
+        if self.evaluation_profile is not None:
+            _validate_reserved_robot_evaluation_profile(self.evaluation_profile)
         for name in ("deployment", "driver"):
             value = getattr(self, name)
             if value is not None and not isinstance(value, ResourceConfig):
@@ -763,6 +800,10 @@ class RunConfig:
         else:
             if self.workflow is not None:
                 raise ConfigError("robotics_evaluation execution requires workflow: null")
+            if runtimes or verifiers:
+                raise ConfigError(
+                    "robotics_evaluation execution rejects unused runtimes and verifiers"
+                )
             if self.evaluation_profile is None:
                 raise ConfigError("robotics_evaluation execution requires evaluation_profile")
             if self.driver is None:
@@ -1125,15 +1166,27 @@ def _parse_dataset(value: Any, base_dir: Path) -> DatasetConfig:
 
 
 def parse_robot_evaluation_profile(value: Any) -> RobotEvaluationProfileConfig:
+    """Parse a Profile and enforce the packaged authority of reserved IDs."""
+
+    profile = _parse_robot_evaluation_profile_record(value)
+    _validate_reserved_robot_evaluation_profile(profile)
+    return profile
+
+
+def _parse_robot_evaluation_profile_record(value: Any) -> RobotEvaluationProfileConfig:
     where = "run.evaluation_profile"
     raw = _mapping(value, where)
     allowed = {
         "profile_id",
         "authority_revision",
+        "benchmark",
         "benchmark_revision",
         "rollouts_per_task",
         "numpy_seed",
         "simulator_seed",
+        "simulator_seed_scope",
+        "camera_height",
+        "camera_width",
         "settling_action",
         "settling_steps",
         "prediction_horizon",
@@ -1171,10 +1224,16 @@ def parse_robot_evaluation_profile(value: Any) -> RobotEvaluationProfileConfig:
     return RobotEvaluationProfileConfig(
         profile_id=_raw_string(raw["profile_id"], f"{where}.profile_id"),
         authority_revision=_raw_string(raw["authority_revision"], f"{where}.authority_revision"),
+        benchmark=_raw_string(raw["benchmark"], f"{where}.benchmark"),
         benchmark_revision=_raw_string(raw["benchmark_revision"], f"{where}.benchmark_revision"),
         rollouts_per_task=_raw_int(raw["rollouts_per_task"], f"{where}.rollouts_per_task"),
         numpy_seed=_raw_int(raw["numpy_seed"], f"{where}.numpy_seed"),
         simulator_seed=_raw_int(raw["simulator_seed"], f"{where}.simulator_seed"),
+        simulator_seed_scope=_raw_string(
+            raw["simulator_seed_scope"], f"{where}.simulator_seed_scope"
+        ),
+        camera_height=_raw_int(raw["camera_height"], f"{where}.camera_height"),
+        camera_width=_raw_int(raw["camera_width"], f"{where}.camera_width"),
         settling_action=tuple(action),
         settling_steps=_raw_int(raw["settling_steps"], f"{where}.settling_steps"),
         prediction_horizon=_raw_int(raw["prediction_horizon"], f"{where}.prediction_horizon"),
@@ -1792,6 +1851,58 @@ def coerce_config(value: object, *, base_dir: str | Path | None = None) -> RunCo
     if isinstance(value, Mapping):
         return parse_run_config(value, base_dir=base_dir)
     raise TypeError("config must be a RunConfig or canonical mapping")
+
+
+@cache
+def _canonical_robot_evaluation_profile(profile_id: str) -> RobotEvaluationProfileConfig:
+    relative_path = _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES[profile_id]
+    source = resources.files("alphaapollo.configs").joinpath(relative_path)
+    try:
+        text = source.read_text(encoding="utf-8")
+    except OSError as exc:  # pragma: no cover - broken package installation
+        raise ConfigError(f"could not read packaged evaluation profile {source}: {exc}") from exc
+    try:
+        import yaml
+    except ImportError as exc:  # pragma: no cover - packaging/install failure
+        raise ConfigError("PyYAML is required to load packaged evaluation profiles") from exc
+    try:
+        raw = yaml.safe_load(text)
+    except Exception as exc:  # pragma: no cover - broken package installation
+        raise ConfigError(f"could not parse packaged evaluation profile {source}: {exc}") from exc
+    if not isinstance(raw, Mapping):  # pragma: no cover - broken package installation
+        raise ConfigError(f"packaged evaluation profile {source} must contain a mapping")
+    profile = _parse_robot_evaluation_profile_record(raw)
+    if profile.profile_id != profile_id:  # pragma: no cover - broken package installation
+        raise ConfigError(
+            f"packaged evaluation profile {source} declares profile_id "
+            f"{profile.profile_id!r}, expected {profile_id!r}"
+        )
+    return profile
+
+
+def is_canonical_robot_evaluation_profile(profile: RobotEvaluationProfileConfig) -> bool:
+    """Return whether ``profile`` exactly matches a reserved packaged Profile."""
+
+    if not isinstance(profile, RobotEvaluationProfileConfig):
+        raise TypeError("profile must be a RobotEvaluationProfileConfig")
+    if profile.profile_id not in _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES:
+        return False
+    return profile == _canonical_robot_evaluation_profile(profile.profile_id)
+
+
+def _validate_reserved_robot_evaluation_profile(
+    profile: RobotEvaluationProfileConfig,
+) -> None:
+    if profile.profile_id not in _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES:
+        return
+    canonical = _canonical_robot_evaluation_profile(profile.profile_id)
+    if profile == canonical:
+        return
+    raise ConfigError(
+        f"evaluation_profile.profile_id {profile.profile_id!r} is reserved for the packaged "
+        "Profile, but the composed content differs from that canonical authority; use a "
+        "distinct profile_id for a custom diagnostic profile"
+    )
 
 
 def evaluation_profile_digest(profile: RobotEvaluationProfileConfig) -> str:

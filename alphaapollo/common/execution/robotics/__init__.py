@@ -1,8 +1,10 @@
 """Robot execution contracts shared by tools, environments, and backends."""
 
 from alphaapollo.common.execution.robotics.episode import (
+    ActionAttemptEvidence,
     ActionEvidence,
     ActionPhase,
+    DriverAttemptEvidence,
     DriverCallEvidence,
     DriverDecision,
     DriverRequest,
@@ -15,7 +17,12 @@ from alphaapollo.common.execution.robotics.episode import (
     RobotEvaluationDriver,
     run_robot_episode,
 )
-from alphaapollo.common.execution.robotics.protocol import RobotBackend, RobotGeometryBackend
+from alphaapollo.common.execution.robotics.protocol import (
+    RobotBackend,
+    RobotEvidenceError,
+    RobotGeometryBackend,
+    RobotProtocolError,
+)
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     PublicRobotObservation,
@@ -33,8 +40,10 @@ from alphaapollo.common.execution.robotics.schemas import (
 )
 
 __all__ = [
+    "ActionAttemptEvidence",
     "ActionEvidence",
     "ActionPhase",
+    "DriverAttemptEvidence",
     "DriverCallEvidence",
     "DriverDecision",
     "DriverRequest",
@@ -52,9 +61,11 @@ __all__ = [
     "RobotAction",
     "RobotBackend",
     "RobotCameraRole",
+    "RobotEvidenceError",
     "RobotGeometryBackend",
     "RobotGroundedPoint",
     "RobotObservation",
+    "RobotProtocolError",
     "RobotResetResult",
     "RobotTask",
     "RobotTransition",

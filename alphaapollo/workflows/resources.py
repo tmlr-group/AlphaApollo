@@ -1499,6 +1499,8 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
 
 _PROFILE_OWNED_OPTION_KEYS = frozenset(
     {
+        "camera_height",
+        "camera_width",
         "initial_state_selection",
         "invalid_episode_retries",
         "max_episode_steps",
@@ -1511,6 +1513,7 @@ _PROFILE_OWNED_OPTION_KEYS = frozenset(
         "settling_action",
         "settling_steps",
         "simulator_seed",
+        "simulator_seed_scope",
         "success_metric",
     }
 )
@@ -1548,6 +1551,13 @@ def _validate_evaluation_profile_ownership(config: RunConfig) -> None:
 
 def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     _validate_evaluation_profile_ownership(config)
+    profile = config.evaluation_profile
+    assert profile is not None
+    if (profile.camera_height, profile.camera_width) != (256, 256):
+        raise ConfigError(
+            "fake-only robotics evaluation cannot enact a custom render resolution; "
+            "evaluation_profile.camera_height and camera_width must both be 256"
+        )
     if config.environment.type != "robotics":
         raise ConfigError("robotics_evaluation requires environment.type='robotics'")
     options = _closed_options(
@@ -1564,24 +1574,56 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
         )
     if config.driver.type != "fake":
         raise ConfigError("robotics evaluation driver.type currently must be 'fake'")
-    driver_options = _closed_options(
-        config.driver.options,
-        allowed={"actions", "stop_reason", "usage", "identity"},
-        required={"identity"},
-        where="driver.options",
-    )
-    _non_empty_string(driver_options["identity"], "driver.options.identity")
-    if bool(driver_options.get("actions")) == (driver_options.get("stop_reason") is not None):
-        raise ConfigError("fake driver requires exactly one of actions or stop_reason")
+    _fake_evaluation_driver_spec(config.driver)
     if config.deployment is not None:
         raise ConfigError("fake robotics evaluation does not accept a deployment resource")
 
 
-class _FakeEvaluationDriver:
-    def __init__(self, *, actions: tuple[object, ...], stop_reason: object, usage: object) -> None:
-        from alphaapollo.common.execution.robotics import DriverDecision
+def _fake_evaluation_driver_spec(resource: ResourceConfig) -> tuple[str, object]:
+    """Parse and validate the fake Driver once at the composition boundary."""
 
-        self._decision = DriverDecision(actions=actions, stop_reason=stop_reason, usage=usage or {})
+    from alphaapollo.common.execution.robotics import DriverDecision, RobotAction
+
+    options = _closed_options(
+        _thaw_json(resource.options),
+        allowed={"actions", "stop_reason", "usage", "identity"},
+        required={"identity"},
+        where="driver.options",
+    )
+    identity = _non_empty_string_value(options["identity"], "driver.options.identity")
+    raw_actions = options.get("actions", ())
+    if isinstance(raw_actions, (str, bytes)) or not isinstance(raw_actions, Sequence):
+        raise ConfigError("driver.options.actions must be a sequence")
+    try:
+        actions = tuple(
+            RobotAction(
+                kind=_non_empty_string_value(
+                    item.get("kind"), f"driver.options.actions[{index}].kind"
+                ),
+                arguments=item.get("arguments", {}),
+                provenance=item.get("provenance", {"provider": "fake-driver"}),
+            )
+            for index, item in enumerate(raw_actions)
+            if isinstance(item, Mapping)
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid driver.options.actions: {exc}") from exc
+    if len(actions) != len(raw_actions):
+        raise ConfigError("driver.options.actions entries must be mappings")
+    try:
+        decision = DriverDecision(
+            actions=actions,
+            stop_reason=options.get("stop_reason"),
+            usage=options.get("usage", {}),
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid driver.options: {exc}") from exc
+    return identity, decision
+
+
+class _FakeEvaluationDriver:
+    def __init__(self, decision: object) -> None:
+        self._decision = decision
 
     def decide(self, _request: object) -> object:
         return self._decision
@@ -1633,37 +1675,15 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
     backend = _fake_robot_backend(config.environment.options["backend"])
     try:
         assert config.driver is not None
-        options = _thaw_json(config.driver.options)
-        from alphaapollo.common.execution.robotics import RobotAction
-
-        raw_actions = options.get("actions", ())
-        if isinstance(raw_actions, (str, bytes)) or not isinstance(raw_actions, Sequence):
-            raise ConfigError("driver.options.actions must be a sequence")
-        actions = tuple(
-            RobotAction(
-                kind=_non_empty_string_value(
-                    item.get("kind"), f"driver.options.actions[{index}].kind"
-                ),
-                arguments=item.get("arguments", {}),
-                provenance=item.get("provenance", {"provider": "fake-driver"}),
-            )
-            for index, item in enumerate(raw_actions)
-            if isinstance(item, Mapping)
-        )
-        if len(actions) != len(raw_actions):
-            raise ConfigError("driver.options.actions entries must be mappings")
-        driver = _FakeEvaluationDriver(
-            actions=actions,
-            stop_reason=options.get("stop_reason"),
-            usage=options.get("usage", {}),
-        )
+        driver_identity, decision = _fake_evaluation_driver_spec(config.driver)
+        driver = _FakeEvaluationDriver(decision)
     except BaseException:
         backend.close()
         raise
     return RobotEvaluationResources(
         backend=backend,
         driver=driver,
-        driver_identity=str(options["identity"]),
+        driver_identity=driver_identity,
     )
 
 

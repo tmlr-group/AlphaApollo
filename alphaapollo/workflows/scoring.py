@@ -636,6 +636,7 @@ def robotics_episode_to_run_record(
     suite_task_count: int,
     rollouts_per_task: int,
     formal_suites: Sequence[str],
+    evidence_digest: str,
     trajectory_location: str | Path,
     wall_seconds: float,
 ) -> RunRecord:
@@ -648,8 +649,10 @@ def robotics_episode_to_run_record(
     if not isinstance(result, EpisodeResult):
         raise TypeError("result must be an EpisodeResult")
     usage: dict[str, int] = defaultdict(int)
-    for call in result.driver_calls:
-        for key, value in call.decision.usage.items():
+    for attempt in result.driver_attempts:
+        if attempt.decision is None:
+            continue
+        for key, value in attempt.decision.usage.items():
             usage[key] += value
     invalid_reason = None
     if result.validity is not EpisodeValidity.VALID:
@@ -669,6 +672,7 @@ def robotics_episode_to_run_record(
         suite_task_count=suite_task_count,
         rollouts_per_task=rollouts_per_task,
         formal_suites=tuple(formal_suites),
+        evidence_digest=evidence_digest,
     )
     return RunRecord(
         problem_id=result.spec.episode_id,
@@ -678,12 +682,12 @@ def robotics_episode_to_run_record(
         final_answer=None,
         correct=result.correct,
         verdict=result.outcome.value.lower() if result.outcome is not None else "invalid",
-        rounds=len(result.driver_calls),
-        repeated_steps=max(0, len(result.driver_calls) - 1),
+        rounds=len(result.driver_attempts),
+        repeated_steps=max(0, len(result.driver_attempts) - 1),
         termination_reason=result.terminal_reason,
-        solver_tool_calls=len(result.actions),
+        solver_tool_calls=len(result.action_attempts),
         verifier_tool_calls=0,
-        solver_tool_failures=0,
+        solver_tool_failures=sum(attempt.error is not None for attempt in result.action_attempts),
         verifier_tool_failures=0,
         solver_python_tool_failures=0,
         verifier_python_tool_failures=0,

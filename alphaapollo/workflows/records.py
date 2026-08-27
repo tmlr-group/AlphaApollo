@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "EvaluationEvidence",
+    "ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION",
     "StepResult",
     "RESULT_SCHEMA_VERSION",
     "RunRecord",
@@ -58,6 +59,7 @@ __all__ = [
     "WorkflowInput",
     "WorkflowResult",
     "load_run_record",
+    "write_robot_episode_evidence",
     "write_run_record",
 ]
 
@@ -334,7 +336,12 @@ class ScoredTask:
 # v5: optional robotics evaluation evidence joins Workflow rows in the same
 # ledger. A v4 row cannot prove Profile/method identity or formal completeness,
 # so it must not be resumed into a robotics-aware report.
-RESULT_SCHEMA_VERSION = 5
+#
+# v6: a robotics row references a complete, digested Episode trace and records
+# the evaluator identity that produced it. Older rows cannot prove either, so
+# accepting them for resume would let a new evaluator publish stale evidence.
+RESULT_SCHEMA_VERSION = 6
+ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION = 2
 _PLAN_MODE_FIELDS = ("plan_mode", "n_branches", "vote", "retries_exhausted")
 
 
@@ -380,6 +387,7 @@ class EvaluationEvidence:
     suite_task_count: int
     rollouts_per_task: int
     formal_suites: tuple[str, ...]
+    evidence_digest: str
 
     def __post_init__(self) -> None:
         for name in (
@@ -393,7 +401,12 @@ class EvaluationEvidence:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"evaluation.{name} must be a non-empty string")
-        if self.validity not in {"VALID", "PROTOCOL_INVALID", "SYSTEM_INVALID"}:
+        if self.validity not in {
+            "VALID",
+            "EVIDENCE_INVALID",
+            "PROTOCOL_INVALID",
+            "SYSTEM_INVALID",
+        }:
             raise ValueError(f"unsupported evaluation validity {self.validity!r}")
         if self.validity == "VALID" and self.invalid_reason is not None:
             raise ValueError("valid evaluation evidence cannot declare invalid_reason")
@@ -412,10 +425,16 @@ class EvaluationEvidence:
         if not isinstance(self.formal_scope, bool):
             raise TypeError("evaluation.formal_scope must be a bool")
         suites = tuple(self.formal_suites)
-        if not suites or any(not isinstance(item, str) or not item for item in suites):
+        if any(not isinstance(item, str) or not item for item in suites):
             raise ValueError("evaluation.formal_suites must contain non-empty strings")
         if len(set(suites)) != len(suites):
             raise ValueError("evaluation.formal_suites must be unique")
+        if (
+            not isinstance(self.evidence_digest, str)
+            or len(self.evidence_digest) != 64
+            or any(character not in "0123456789abcdef" for character in self.evidence_digest)
+        ):
+            raise ValueError("evaluation.evidence_digest must be a lowercase SHA-256 digest")
         object.__setattr__(self, "formal_suites", suites)
 
     def to_json(self) -> dict[str, Any]:
@@ -636,6 +655,125 @@ def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def write_robot_episode_evidence(
+    path: Path,
+    result: object,
+    *,
+    evaluator_identity: str,
+) -> str:
+    """Persist one complete robot Episode trace and return its file digest.
+
+    The trace is the evidence referenced by the canonical ``RunRecord``. Keeping
+    this write beside ``result.json`` persistence gives resume one lifecycle to
+    validate instead of a second robotics-only cache.
+    """
+
+    from alphaapollo.common.execution.robotics import EpisodeResult
+
+    if not isinstance(result, EpisodeResult):
+        raise TypeError("result must be an EpisodeResult")
+    if not isinstance(evaluator_identity, str) or not evaluator_identity:
+        raise ValueError("evaluator_identity must be a non-empty string")
+    _write_json(
+        path,
+        _robot_episode_evidence_payload(
+            result,
+            evaluator_identity=evaluator_identity,
+        ),
+    )
+    return _file_sha256(path)
+
+
+def _robot_episode_evidence_payload(
+    result: object,
+    *,
+    evaluator_identity: str,
+) -> dict[str, Any]:
+    from alphaapollo.common.execution.robotics import EpisodeResult
+
+    assert isinstance(result, EpisodeResult)
+    spec = result.spec
+    return {
+        "episode_evidence_schema_version": ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION,
+        "evaluator_identity": evaluator_identity,
+        "episode": spec.to_dict(),
+        "reset": None if result.reset is None else result.reset.to_dict(),
+        "result": {
+            "validity": result.validity.value,
+            "outcome": None if result.outcome is None else result.outcome.value,
+            "correct": result.correct,
+            "failure_stage": (None if result.failure_stage is None else result.failure_stage.value),
+            "terminal_reason": result.terminal_reason,
+            "policy_steps": result.policy_steps,
+            "error": result.error,
+        },
+        "actions": [
+            {
+                "phase": evidence.phase.value,
+                "phase_index": evidence.phase_index,
+                "action": evidence.action.to_dict(),
+                "steps_before": evidence.steps_before,
+                "transition": evidence.transition.to_dict(),
+            }
+            for evidence in result.actions
+        ],
+        "action_attempts": [
+            {
+                "phase": attempt.phase.value,
+                "phase_index": attempt.phase_index,
+                "action": attempt.action.to_dict(),
+                "steps_before": attempt.steps_before,
+                "steps_after": attempt.steps_after,
+                "consumed": attempt.consumed,
+                "transition": (
+                    None if attempt.transition is None else attempt.transition.to_dict()
+                ),
+                "error": attempt.error,
+            }
+            for attempt in result.action_attempts
+        ],
+        "driver_attempts": [
+            {
+                "request": {
+                    "episode_id": attempt.request.episode.episode_id,
+                    "observation": attempt.request.observation.to_dict(),
+                    "prediction_horizon": attempt.request.prediction_horizon,
+                    "remaining_policy_steps": attempt.request.remaining_policy_steps,
+                    "call_index": attempt.request.call_index,
+                },
+                "decision": (
+                    None
+                    if attempt.decision is None
+                    else {
+                        "actions": [action.to_dict() for action in attempt.decision.actions],
+                        "stop_reason": (
+                            None
+                            if attempt.decision.stop_reason is None
+                            else attempt.decision.stop_reason.value
+                        ),
+                        "usage": dict(attempt.decision.usage),
+                    }
+                ),
+                "executed_actions": attempt.executed_actions,
+                "discarded_actions": (
+                    None
+                    if attempt.decision is None
+                    else len(attempt.decision.actions) - attempt.executed_actions
+                ),
+                "error": attempt.error,
+            }
+            for attempt in result.driver_attempts
+        ],
+    }
+
+
+def _file_sha256(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise OSError(f"could not read persisted evidence {path}: {exc}") from exc
+
+
 def _load_record(
     path: Path,
     cell: Cell,
@@ -746,7 +884,234 @@ def _evaluation_evidence_from_json(value: object) -> EvaluationEvidence | None:
         suite_task_count=value["suite_task_count"],
         rollouts_per_task=value["rollouts_per_task"],
         formal_suites=tuple(value["formal_suites"]),
+        evidence_digest=value["evidence_digest"],
     )
+
+
+def _robot_episode_projection_matches(
+    record: RunRecord,
+    stored: Mapping[str, Any],
+    evidence: Mapping[str, Any],
+) -> bool:
+    """Verify that a robotics score row is exactly projected from its trace."""
+
+    evaluation = record.evaluation
+    episode = evidence.get("episode")
+    result = evidence.get("result")
+    action_attempts = evidence.get("action_attempts")
+    driver_attempts = evidence.get("driver_attempts")
+    if (
+        evaluation is None
+        or not isinstance(episode, Mapping)
+        or not isinstance(result, Mapping)
+        or not isinstance(action_attempts, list)
+        or not isinstance(driver_attempts, list)
+    ):
+        return False
+
+    episode_strings = (
+        "episode_id",
+        "profile_id",
+        "profile_digest",
+        "suite",
+        "task_uid",
+        "driver_identity",
+    )
+    episode_indexes = (
+        "task_index",
+        "rollout_index",
+        "initial_state_index",
+        "reset_seed",
+    )
+    if any(not _is_non_empty_string(episode.get(key)) for key in episode_strings):
+        return False
+    if any(not _is_non_negative_int(episode.get(key)) for key in episode_indexes):
+        return False
+    if type(episode.get("formal_scope")) is not bool:
+        return False
+
+    required_result_fields = {
+        "validity",
+        "outcome",
+        "correct",
+        "terminal_reason",
+        "policy_steps",
+        "error",
+    }
+    if not required_result_fields.issubset(result):
+        return False
+    validity = result["validity"]
+    outcome = result["outcome"]
+    terminal_reason = result["terminal_reason"]
+    error = result["error"]
+    if not isinstance(validity, str) or validity not in {
+        "VALID",
+        "EVIDENCE_INVALID",
+        "PROTOCOL_INVALID",
+        "SYSTEM_INVALID",
+    }:
+        return False
+    if not _is_non_empty_string(terminal_reason):
+        return False
+    if error is not None and not _is_non_empty_string(error):
+        return False
+    if validity == "VALID":
+        if (
+            not isinstance(outcome, str)
+            or outcome not in {"SUCCESS", "FAILURE"}
+            or error is not None
+        ):
+            return False
+        correct = outcome == "SUCCESS"
+        invalid_reason = None
+    else:
+        if outcome is not None or result["correct"] is not None:
+            return False
+        correct = None
+        invalid_reason = error or terminal_reason
+    if not _projection_value_matches(result["correct"], correct):
+        return False
+
+    action_metrics = _robot_action_attempt_metrics(action_attempts)
+    if action_metrics is None:
+        return False
+    policy_steps, action_calls, action_failures = action_metrics
+    if not _projection_value_matches(result["policy_steps"], policy_steps):
+        return False
+
+    driver_metrics = _robot_driver_attempt_metrics(driver_attempts, episode["episode_id"])
+    if driver_metrics is None:
+        return False
+    rounds, prompt_tokens, completion_tokens = driver_metrics
+
+    verdict = outcome.lower() if outcome is not None else "invalid"
+    expected_record = {
+        "problem_id": episode["episode_id"],
+        "condition": "robotics_evaluation",
+        "seed": episode["reset_seed"],
+        "final_answer": None,
+        "correct": correct,
+        "verdict": verdict,
+        "certified": False,
+        "rounds": rounds,
+        "unreadable_verifier_outputs": 0,
+        "repeated_steps": max(0, rounds - 1),
+        "termination_reason": terminal_reason,
+        "output_truncated": False,
+        "solver_tool_calls": action_calls,
+        "verifier_tool_calls": 0,
+        "solver_tool_failures": action_failures,
+        "verifier_tool_failures": 0,
+        "solver_python_tool_failures": 0,
+        "verifier_python_tool_failures": 0,
+        "solver_python_tool_repairs": 0,
+        "verifier_python_tool_repairs": 0,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "metrics_evidence_status": METRICS_EVIDENCE_UNAVAILABLE,
+        "metrics_evidence_gaps": (),
+    }
+    if any(
+        not _projection_value_matches(getattr(record, key), expected)
+        for key, expected in expected_record.items()
+    ):
+        return False
+
+    expected_evaluation = {
+        "profile_id": episode["profile_id"],
+        "profile_digest": episode["profile_digest"],
+        "suite": episode["suite"],
+        "task_uid": episode["task_uid"],
+        "task_index": episode["task_index"],
+        "rollout_index": episode["rollout_index"],
+        "initial_state_index": episode["initial_state_index"],
+        "driver_identity": episode["driver_identity"],
+        "validity": validity,
+        "invalid_reason": invalid_reason,
+        "formal_scope": episode["formal_scope"],
+    }
+    if any(
+        not _projection_value_matches(getattr(evaluation, key), expected)
+        for key, expected in expected_evaluation.items()
+    ):
+        return False
+    return _projection_value_matches(stored.get("error"), error)
+
+
+def _robot_action_attempt_metrics(attempts: list[object]) -> tuple[int, int, int] | None:
+    policy_steps = 0
+    failures = 0
+    for attempt in attempts:
+        if not isinstance(attempt, Mapping):
+            return None
+        phase = attempt.get("phase")
+        consumed = attempt.get("consumed")
+        error = attempt.get("error")
+        if (
+            not isinstance(phase, str)
+            or phase not in {"settling", "policy"}
+            or type(consumed) is not bool
+            or (error is not None and not _is_non_empty_string(error))
+        ):
+            return None
+        policy_steps += phase == "policy" and consumed
+        failures += error is not None
+    return policy_steps, len(attempts), failures
+
+
+def _robot_driver_attempt_metrics(
+    attempts: list[object],
+    episode_id: object,
+) -> tuple[int, int, int] | None:
+    prompt_tokens = 0
+    completion_tokens = 0
+    for call_index, attempt in enumerate(attempts):
+        if not isinstance(attempt, Mapping):
+            return None
+        request = attempt.get("request")
+        decision = attempt.get("decision")
+        error = attempt.get("error")
+        executed_actions = attempt.get("executed_actions")
+        if (
+            not isinstance(request, Mapping)
+            or request.get("episode_id") != episode_id
+            or not _projection_value_matches(request.get("call_index"), call_index)
+            or not _is_non_negative_int(executed_actions)
+            or (error is not None and not _is_non_empty_string(error))
+        ):
+            return None
+        if decision is None:
+            if executed_actions != 0 or attempt.get("discarded_actions") is not None:
+                return None
+            continue
+        if not isinstance(decision, Mapping):
+            return None
+        actions = decision.get("actions")
+        usage = decision.get("usage")
+        if not isinstance(actions, list) or not isinstance(usage, Mapping):
+            return None
+        if executed_actions > len(actions) or not _projection_value_matches(
+            attempt.get("discarded_actions"), len(actions) - executed_actions
+        ):
+            return None
+        for key, value in usage.items():
+            if not _is_non_empty_string(key) or not _is_non_negative_int(value):
+                return None
+        prompt_tokens += usage.get("prompt_tokens", 0)
+        completion_tokens += usage.get("completion_tokens", 0)
+    return len(attempts), prompt_tokens, completion_tokens
+
+
+def _is_non_empty_string(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _is_non_negative_int(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _projection_value_matches(actual: object, expected: object) -> bool:
+    return type(actual) is type(expected) and actual == expected
 
 
 def write_run_record(
@@ -755,11 +1120,16 @@ def write_run_record(
     *,
     identity_digest: str,
     fingerprint: str,
+    evaluator_identity: str | None = None,
     error: str | None = None,
 ) -> None:
     """Persist any RunRecord through the canonical result schema."""
 
     payload = _record_payload(record, identity_digest=identity_digest, fingerprint=fingerprint)
+    if evaluator_identity is not None:
+        if not isinstance(evaluator_identity, str) or not evaluator_identity:
+            raise ValueError("evaluator_identity must be a non-empty string")
+        payload["evaluator_identity"] = evaluator_identity
     if error is not None:
         payload["error"] = error
     _write_json(path, payload)
@@ -771,8 +1141,13 @@ def load_run_record(
     problem_id: str,
     identity_digest: str,
     fingerprint: str,
+    evaluator_identity: str | None = None,
+    expected_problem_index: int | None = None,
+    expected_suite_task_count: int | None = None,
+    expected_rollouts_per_task: int | None = None,
+    expected_formal_suites: tuple[str, ...] | None = None,
 ) -> RunRecord | None:
-    """Load one canonical result when all resume identities still match."""
+    """Load one canonical result when all resume identities and projections match."""
 
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -783,9 +1158,68 @@ def load_run_record(
         or data.get("problem_id") != problem_id
         or data.get("config_digest") != identity_digest
         or data.get("problem_fingerprint") != fingerprint
+        or (evaluator_identity is not None and data.get("evaluator_identity") != evaluator_identity)
     ):
         return None
     try:
-        return _run_record_from_data(data, resumed=True)
+        record = _run_record_from_data(data, resumed=True)
     except (KeyError, TypeError, ValueError):
         return None
+    robotics_projection_expected = any(
+        value is not None
+        for value in (
+            expected_problem_index,
+            expected_suite_task_count,
+            expected_rollouts_per_task,
+            expected_formal_suites,
+        )
+    )
+    if robotics_projection_expected and record.evaluation is None:
+        return None
+    if record.evaluation is not None:
+        if (
+            expected_problem_index is None
+            or expected_suite_task_count is None
+            or expected_rollouts_per_task is None
+            or expected_formal_suites is None
+            or not _projection_value_matches(record.problem_index, expected_problem_index)
+            or not _projection_value_matches(
+                record.evaluation.suite_task_count,
+                expected_suite_task_count,
+            )
+            or not _projection_value_matches(
+                record.evaluation.rollouts_per_task,
+                expected_rollouts_per_task,
+            )
+            or not _projection_value_matches(
+                record.evaluation.formal_suites,
+                expected_formal_suites,
+            )
+        ):
+            return None
+        evidence_path = Path(record.trajectory_location)
+        try:
+            evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(evidence, Mapping):
+            return None
+        episode = evidence.get("episode")
+        if not isinstance(episode, Mapping):
+            return None
+        try:
+            digest = _file_sha256(evidence_path)
+        except OSError:
+            return None
+        if (
+            evidence.get("episode_evidence_schema_version") != ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION
+            or (
+                evaluator_identity is not None
+                and evidence.get("evaluator_identity") != evaluator_identity
+            )
+            or episode.get("episode_id") != problem_id
+            or digest != record.evaluation.evidence_digest
+            or not _robot_episode_projection_matches(record, data, evidence)
+        ):
+            return None
+    return record

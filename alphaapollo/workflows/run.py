@@ -20,9 +20,11 @@ import argparse
 import asyncio
 import hashlib
 import json
+import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -65,6 +67,7 @@ from alphaapollo.workflows.records import (
     WorkflowInput,
     WorkflowResult,
     load_run_record,
+    write_robot_episode_evidence,
     write_run_record,
 )
 from alphaapollo.workflows.report import (
@@ -185,12 +188,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     # arrives here, and exiting 0 beside a report of 0.000 hands that back as a
     # measurement. The report is still written: it holds the evidence.
     if report is not None and every_run_failed(report):
-        print(
-            "workflow failed: all runs ended in a typed error and none produced an "
-            "answer, so the report's rates measure nothing; see the per-cell "
-            "result.json error field",
-            file=sys.stderr,
-        )
+        if report.get("type") == "robotics_evaluation":
+            message = (
+                "robotics evaluation failed: every Episode was invalid, so the report "
+                "contains no scoreable measurement; see invalid_episodes and the "
+                "referenced episode evidence"
+            )
+        else:
+            message = (
+                "workflow failed: all runs ended in a typed error and none produced an "
+                "answer, so the report's rates measure nothing; see the per-cell "
+                "result.json error field"
+            )
+        print(message, file=sys.stderr)
         return 1
     return 0
 
@@ -292,6 +302,11 @@ def build_robotics_episode_plan(
     coverage = config.execution.coverage
     assert profile is not None and coverage is not None and config.execution.run_id is not None
     requested_suites = set(coverage.suites)
+    # PR #330 composes one fresh FakeBackend/FakeDriver per Episode. It cannot
+    # prove the Profile's task-environment seed lifecycle, Dataset/Simulator
+    # revisions, deployed method, checkpoint, or adapter identity, so every run
+    # through this vertical slice is diagnostic even with a packaged Profile.
+    formal_execution = False
     unknown = sorted(requested_suites - set(profile.suite_names))
     if unknown:
         raise ConfigError(f"coverage selects Suites absent from the Profile: {unknown}")
@@ -313,6 +328,18 @@ def build_robotics_episode_plan(
         if not isinstance(metadata, Mapping):
             raise InputDataError(
                 f"prepared robotics row {row_index} backend_metadata must be a mapping"
+            )
+        if benchmark != profile.benchmark:
+            raise InputDataError(
+                f"prepared robotics row {row_index} benchmark {benchmark!r} does not match "
+                f"Profile benchmark {profile.benchmark!r}"
+            )
+        source_revision = metadata.get("source_revision")
+        if source_revision != profile.benchmark_revision:
+            raise InputDataError(
+                f"prepared robotics row {row_index} source_revision {source_revision!r} "
+                "does not match Profile benchmark_revision "
+                f"{profile.benchmark_revision!r}"
             )
         suite = metadata.get("suite")
         task_index = metadata.get("task_index")
@@ -390,17 +417,25 @@ def build_robotics_episode_plan(
         )
 
     selected_tasks = None if coverage.tasks == "all" else set(coverage.tasks)
-    known_task_uids = {task.task_uid for task in tasks}
     if selected_tasks is not None:
-        missing = sorted(selected_tasks - known_task_uids)
+        selectable_task_uids = {task.task_uid for task in tasks if task.suite in requested_suites}
+        missing = sorted(selected_tasks - selectable_task_uids)
         if missing:
-            raise ConfigError(f"coverage selects unknown Task UIDs: {missing}")
+            raise ConfigError(
+                "coverage selects Task UIDs that are unknown or outside the requested Suites: "
+                f"{missing}"
+            )
     by_suite: dict[str, list[_PreparedRobotTask]] = defaultdict(list)
     for task in tasks:
         if task.suite in requested_suites and (
             selected_tasks is None or task.task_uid in selected_tasks
         ):
             by_suite[task.suite].append(task)
+    empty_suites = sorted(suite for suite in requested_suites if not by_suite.get(suite))
+    if empty_suites:
+        raise ConfigError(
+            f"robotics evaluation coverage selects Suites with no prepared Tasks: {empty_suites}"
+        )
 
     digest = evaluation_profile_digest(profile)
     settling_action = RobotAction(
@@ -446,12 +481,13 @@ def build_robotics_episode_plan(
                         rollout_index=rollout_index,
                         initial_state_index=state_index,
                         reset_seed=profile.simulator_seed,
+                        simulator_seed_scope=profile.simulator_seed_scope,
                         settling_action=settling_action,
                         settling_steps=profile.settling_steps,
                         prediction_horizon=profile.prediction_horizon,
                         replan_steps=profile.replan_steps,
                         policy_horizon=suite_profile.policy_horizon,
-                        formal_scope=suite_profile.formal_score,
+                        formal_scope=suite_profile.formal_score and formal_execution,
                         driver_identity=driver_identity,
                         task=task.initial_states[state_index],
                     )
@@ -461,17 +497,75 @@ def build_robotics_episode_plan(
     return tuple(episodes)
 
 
-def _robotics_episode_identity(spec: EpisodeSpec) -> str:
-    payload = {
-        "profile_digest": spec.profile_digest,
-        "suite": spec.suite,
-        "task_uid": spec.task_uid,
-        "rollout_index": spec.rollout_index,
-        "initial_state_index": spec.initial_state_index,
-        "driver_identity": spec.driver_identity,
-    }
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+def _robotics_episode_fingerprint(spec: EpisodeSpec) -> str:
+    """Hash every prepared task and Profile value that can affect an Episode."""
+
+    encoded = json.dumps(spec.to_dict(), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _robotics_source_digest() -> str | None:
+    """Digest the installed AlphaApollo source that can implement evaluation."""
+
+    package_root = Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256()
+    try:
+        sources = sorted(
+            path
+            for path in package_root.rglob("*")
+            if path.is_file()
+            and "__pycache__" not in path.parts
+            and path.suffix not in {".pyc", ".pyo"}
+        )
+        for source in sources:
+            relative = source.relative_to(package_root).as_posix().encode("utf-8")
+            content = source.read_bytes()
+            digest.update(len(relative).to_bytes(8, "big"))
+            digest.update(relative)
+            digest.update(len(content).to_bytes(8, "big"))
+            digest.update(content)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def _robotics_evaluator_identity() -> str:
+    """Capture one honest, content-sensitive evaluator identity for resume."""
+
+    source_digest = _robotics_source_digest()
+    if source_digest is None:
+        # Unknown code must never reuse evidence from another invocation.
+        return f"unavailable:{uuid.uuid4().hex}"
+
+    repository = Path(__file__).resolve().parents[2]
+    try:
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repository,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        status = subprocess.run(
+            [
+                "git",
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=all",
+                "--",
+                "alphaapollo",
+            ],
+            cwd=repository,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return f"git:unavailable:source:{source_digest}"
+    if not revision:
+        return f"git:unavailable:source:{source_digest}"
+    state = "dirty" if status else "clean"
+    return f"git:{revision}:{state}:source:{source_digest}"
 
 
 def run_robotics_evaluation(
@@ -497,6 +591,11 @@ def run_robotics_evaluation(
     )
     profile = normalized.evaluation_profile
     assert profile is not None
+    run_identity = config_digest(normalized)
+    evaluator_identity = _robotics_evaluator_identity()
+    formal_suites = (
+        profile.formal_suite_names if any(episode.formal_scope for episode in episodes) else ()
+    )
     root = Path(workdir or normalized.output.directory)
     root.mkdir(parents=True, exist_ok=True)
     should_resume = normalized.execution.resume if resume is None else resume
@@ -509,14 +608,32 @@ def run_robotics_evaluation(
 
     def execute(indexed: tuple[int, EpisodeSpec]) -> RunRecord:
         index, spec = indexed
-        identity = _robotics_episode_identity(spec)
-        result_path = root / "episodes" / identity / "result.json"
+        suite = profile.suite(spec.suite)
+        fingerprint = _robotics_episode_fingerprint(spec)
+        cache_identity = json.dumps(
+            {
+                "config_digest": run_identity,
+                "episode_fingerprint": fingerprint,
+                "evaluator_identity": evaluator_identity,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        cache_key = hashlib.sha256(cache_identity.encode()).hexdigest()
+        episode_root = root / "episodes" / cache_key
+        result_path = episode_root / "result.json"
+        evidence_path = episode_root / "episode.json"
         if should_resume:
             cached = load_run_record(
                 result_path,
                 problem_id=spec.episode_id,
-                identity_digest=identity,
-                fingerprint=identity,
+                identity_digest=run_identity,
+                fingerprint=fingerprint,
+                evaluator_identity=evaluator_identity,
+                expected_problem_index=index,
+                expected_suite_task_count=suite.task_count,
+                expected_rollouts_per_task=profile.rollouts_per_task,
+                expected_formal_suites=tuple(formal_suites),
             )
             if cached is not None:
                 return cached
@@ -532,23 +649,29 @@ def run_robotics_evaluation(
             if result.validity is EpisodeValidity.VALID:
                 break
         assert result is not None
-        suite = profile.suite(spec.suite)
         from alphaapollo.workflows.scoring import robotics_episode_to_run_record
 
+        evidence_digest = write_robot_episode_evidence(
+            evidence_path,
+            result,
+            evaluator_identity=evaluator_identity,
+        )
         record = robotics_episode_to_run_record(
             result,
             problem_index=index,
             suite_task_count=suite.task_count,
             rollouts_per_task=profile.rollouts_per_task,
-            formal_suites=profile.formal_suite_names,
-            trajectory_location=result_path,
+            formal_suites=formal_suites,
+            evidence_digest=evidence_digest,
+            trajectory_location=evidence_path,
             wall_seconds=time.monotonic() - started,
         )
         write_run_record(
             result_path,
             record,
-            identity_digest=identity,
-            fingerprint=identity,
+            identity_digest=run_identity,
+            fingerprint=fingerprint,
+            evaluator_identity=evaluator_identity,
             error=result.error,
         )
         return record
@@ -563,14 +686,25 @@ def run_robotics_evaluation(
     report = build_report(
         records,
         model=driver_identity,
-        config_digest=config_digest(normalized),
+        config_digest=run_identity,
         seed_base=profile.simulator_seed,
         k=profile.rollouts_per_task,
-        code_sha=git_sha(),
+        code_sha=evaluator_identity,
         decoding={
             "prediction_horizon": profile.prediction_horizon,
             "replan_steps": profile.replan_steps,
         },
+        robotics_schedule=tuple(
+            (
+                spec.episode_id,
+                spec.suite,
+                spec.task_uid,
+                spec.task_index,
+                spec.rollout_index,
+                spec.initial_state_index,
+            )
+            for spec in episodes
+        ),
     )
     report_name = normalized.scoring.report_name if normalized.scoring else "report.json"
     (root / report_name).write_text(json.dumps(report, indent=2), encoding="utf-8")
