@@ -65,6 +65,7 @@ def public_observation_payload(observation: PublicRobotObservation) -> dict[str,
             {
                 "name": view.name,
                 "role": view.role.value,
+                "orientation": view.orientation.value if view.orientation is not None else None,
                 "image_handle": {
                     "artifact_id": view.artifact_ref.id,
                     "media_type": view.artifact_ref.type,

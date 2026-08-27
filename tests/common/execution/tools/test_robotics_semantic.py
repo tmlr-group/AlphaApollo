@@ -655,6 +655,7 @@ def test_mcp_vla_adapter_hides_transport_and_normalizes_structured_result() -> N
         {
             "name": "camera_view_1",
             "role": "auxiliary_camera",
+            "orientation": None,
             "image_handle": {"artifact_id": "frame-1", "media_type": "image/png"},
         }
     ]

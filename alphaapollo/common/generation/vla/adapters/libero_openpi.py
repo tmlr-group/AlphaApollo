@@ -24,6 +24,7 @@ lifecycle.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Callable, Mapping
 from copy import deepcopy
@@ -39,6 +40,7 @@ from alphaapollo.common.execution.robotics import (
     RobotAction,
     RobotCameraRole,
     RobotEvidenceError,
+    RobotImageOrientation,
     RobotProtocolError,
 )
 from alphaapollo.common.execution.tools.robotics.vla import VLAResult
@@ -62,7 +64,7 @@ POLICY_IMAGE_SIZE = 224
 NATIVE_ACTION_DIM = 7
 NATIVE_ACTION_CHUNK_SIZE = 10
 
-ADAPTER_REVISION = "alphaapollo-openpi-libero-v2"
+ADAPTER_REVISION = "alphaapollo-openpi-libero-v3"
 IMAGE_TRANSFORM_REVISION = (
     f"openpi@{OPENPI_SOURCE_REVISION}:examples/libero/main.py::"
     "rotate_180+resize_with_pad_224+convert_to_uint8"
@@ -292,10 +294,22 @@ class LiberoOpenPIAdapter:
         actions, output_evidence = self._validated_actions(output)
 
         adapter_identity = LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict()
+        inference_evidence = {
+            "schema_version": 1,
+            "policy": self._policy_provenance,
+            "adapter": adapter_identity,
+            "input": input_evidence,
+            "output": output_evidence,
+        }
         action_provenance = {
             "provider": "openpi",
             "model": OPENPI_MODEL_TYPE,
             "adapter": adapter_identity,
+            # RobotEvaluationDriver and VLAActTool currently retain actions but
+            # not VLAResult.metadata. Keep the complete immutable inference
+            # record on every native action so Direct and Agent trajectories do
+            # not silently lose checkpoint, transform, or input evidence.
+            "inference": inference_evidence,
         }
         robot_actions = tuple(
             RobotAction(
@@ -309,13 +323,7 @@ class LiberoOpenPIAdapter:
             actions=robot_actions,
             provider="openpi",
             model=OPENPI_MODEL_TYPE,
-            metadata={
-                "schema_version": 1,
-                "policy": self._policy_provenance,
-                "adapter": adapter_identity,
-                "input": input_evidence,
-                "output": output_evidence,
-            },
+            metadata=inference_evidence,
         )
 
     def _prepare_inputs(
@@ -331,7 +339,14 @@ class LiberoOpenPIAdapter:
                     "LIBERO OpenPI observation requires exactly one "
                     f"{role.value!r} RGB view, got {len(matching)}"
                 )
-            ref = matching[0].artifact_ref
+            view = matching[0]
+            if view.orientation is not RobotImageOrientation.RAW:
+                actual_orientation = None if view.orientation is None else view.orientation.value
+                raise LiberoOpenPIProtocolError(
+                    f"{role.value} artifact orientation must be 'raw' for the pinned "
+                    f"LIBERO transform, got {actual_orientation!r}"
+                )
+            ref = view.artifact_ref
             if ref.type != "image/png":
                 raise LiberoOpenPIProtocolError(
                     f"{role.value} artifact must be image/png, got {ref.type!r}"
@@ -362,6 +377,9 @@ class LiberoOpenPIAdapter:
         evidence = {
             "selected_camera_artifact_ids": {
                 role.value: selected[role].id for role in _CAMERA_ROLES
+            },
+            "source_image_orientations": {
+                role.value: RobotImageOrientation.RAW.value for role in _CAMERA_ROLES
             },
             "required_source_image_orientation": "libero_simulator_raw",
             "policy_image_orientation": "rotate_180_from_raw",
@@ -403,6 +421,12 @@ class LiberoOpenPIAdapter:
             ) from exc
         if not isinstance(content, bytes):
             raise LiberoOpenPIEvidenceError(f"load_artifact must return bytes for {role.value}")
+        digest = hashlib.sha256(content).hexdigest()
+        if ref.hash != digest or ref.id != digest:
+            raise LiberoOpenPIEvidenceError(
+                f"{role.value} artifact content hash mismatch: expected ref.id and ref.hash "
+                f"to equal {digest!r}, got id={ref.id!r}, hash={ref.hash!r}"
+            )
 
         try:
             with image_decoder.open(BytesIO(content)) as image:

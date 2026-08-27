@@ -16,10 +16,12 @@ from PIL import Image
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.robotics import (
+    DriverDecision,
     PublicRobotObservation,
     PublicRobotProprioception,
     PublicRobotRGBView,
     RobotCameraRole,
+    RobotImageOrientation,
 )
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.common.generation.vla import (
@@ -145,11 +147,13 @@ def _observation(
                 name="fixed_camera",
                 role=RobotCameraRole.FIXED,
                 artifact_ref=_stored_ref(store, _png(fixed)),
+                orientation=RobotImageOrientation.RAW,
             ),
             PublicRobotRGBView(
                 name="wrist_camera",
                 role=RobotCameraRole.WRIST,
                 artifact_ref=_stored_ref(store, _png(wrist)),
+                orientation=RobotImageOrientation.RAW,
             ),
         )
     if proprioception is None:
@@ -214,11 +218,12 @@ def test_adapter_builds_the_pinned_request_and_validates_the_complete_chunk(
     assert result.actions[0].arguments["values"] == tuple(float(value) for value in range(7))
     assert result.actions[0].provenance["chunk_index"] == 0
     assert result.actions[-1].provenance["chunk_index"] == 9
-    assert "checkpoint_sha256" not in result.actions[0].provenance
-    assert result.actions[0].provenance["adapter"] == _plain(
-        LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict()
-    )
+    decision = DriverDecision(actions=result.actions)
+    action_inference = _plain(decision.actions[0].provenance["inference"])
+    assert action_inference["policy"]["expected"]["checkpoint_sha256"] == "a" * 64
+    assert action_inference["adapter"] == LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict()
     metadata = _plain(result.metadata)
+    assert action_inference == metadata
     assert metadata["policy"] == _policy_provenance()
     assert (
         metadata["policy"]["server_reported"]["alphaapollo"]["checkpoint_identity_verified"]
@@ -226,6 +231,10 @@ def test_adapter_builds_the_pinned_request_and_validates_the_complete_chunk(
     )
     assert metadata["input"]["prompt"] == prompt
     assert metadata["adapter"] == LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict()
+    assert metadata["input"]["source_image_orientations"] == {
+        "fixed_camera": "raw",
+        "wrist_camera": "raw",
+    }
     assert metadata["input"]["required_source_image_orientation"] == "libero_simulator_raw"
     assert metadata["input"]["policy_image_orientation"] == "rotate_180_from_raw"
     assert metadata["input"]["state_fields"] == [
@@ -289,6 +298,42 @@ def test_adapter_rejects_an_invalid_prompt_before_loading_artifacts(
 
 
 @pytest.mark.parametrize(
+    "orientation",
+    [None, RobotImageOrientation.UPRIGHT, RobotImageOrientation.ROTATE_180],
+    ids=["missing", "upright", "already-rotated"],
+)
+def test_adapter_requires_explicit_raw_source_orientation_before_loading(
+    tmp_path: Path,
+    orientation: RobotImageOrientation | None,
+) -> None:
+    store = ArtifactStore(tmp_path / "artifacts")
+    base = _observation(store)
+    views = tuple(
+        PublicRobotRGBView(
+            name=view.name,
+            role=view.role,
+            artifact_ref=view.artifact_ref,
+            orientation=orientation,
+        )
+        for view in base.rgb_views
+    )
+    policy = _FakePolicy()
+    loaded: list[ArtifactRef] = []
+
+    with pytest.raises(LiberoOpenPIProtocolError, match="orientation must be 'raw'"):
+        _infer(
+            LiberoOpenPIAdapter(
+                policy=policy,
+                load_artifact=lambda ref: loaded.append(ref) or store.get(ref),
+            ),
+            PublicRobotObservation(rgb_views=views, proprioception=base.proprioception),
+        )
+
+    assert loaded == []
+    assert policy.inputs == []
+
+
+@pytest.mark.parametrize(
     "roles",
     [
         (RobotCameraRole.WRIST,),
@@ -307,7 +352,12 @@ def test_adapter_rejects_missing_or_ambiguous_camera_roles_before_loading(
     fixed, _ = _raw_frames()
     ref = _stored_ref(store, _png(fixed))
     views = tuple(
-        PublicRobotRGBView(name=f"camera_{index}", role=role, artifact_ref=ref)
+        PublicRobotRGBView(
+            name=f"camera_{index}",
+            role=role,
+            artifact_ref=ref,
+            orientation=RobotImageOrientation.RAW,
+        )
         for index, role in enumerate(roles)
     )
     policy = _FakePolicy()
@@ -335,8 +385,18 @@ def test_adapter_allows_fixed_and_wrist_to_share_one_artifact(
     fixed, _ = _raw_frames()
     ref = _stored_ref(store, _png(fixed))
     views = (
-        PublicRobotRGBView(name="fixed_camera", role=RobotCameraRole.FIXED, artifact_ref=ref),
-        PublicRobotRGBView(name="wrist_camera", role=RobotCameraRole.WRIST, artifact_ref=ref),
+        PublicRobotRGBView(
+            name="fixed_camera",
+            role=RobotCameraRole.FIXED,
+            artifact_ref=ref,
+            orientation=RobotImageOrientation.RAW,
+        ),
+        PublicRobotRGBView(
+            name="wrist_camera",
+            role=RobotCameraRole.WRIST,
+            artifact_ref=ref,
+            orientation=RobotImageOrientation.RAW,
+        ),
     )
     loaded: list[str] = []
     policy = _FakePolicy()
@@ -366,10 +426,16 @@ def test_adapter_rejects_non_png_ref_before_loading(
         store,
         views=(
             PublicRobotRGBView(
-                name="fixed_camera", role=RobotCameraRole.FIXED, artifact_ref=jpeg_ref
+                name="fixed_camera",
+                role=RobotCameraRole.FIXED,
+                artifact_ref=jpeg_ref,
+                orientation=RobotImageOrientation.RAW,
             ),
             PublicRobotRGBView(
-                name="wrist_camera", role=RobotCameraRole.WRIST, artifact_ref=wrist_ref
+                name="wrist_camera",
+                role=RobotCameraRole.WRIST,
+                artifact_ref=wrist_ref,
+                orientation=RobotImageOrientation.RAW,
             ),
         ),
     )
@@ -408,10 +474,16 @@ def test_adapter_propagates_missing_artifact_without_inference(
         store,
         views=(
             PublicRobotRGBView(
-                name="fixed_camera", role=RobotCameraRole.FIXED, artifact_ref=missing
+                name="fixed_camera",
+                role=RobotCameraRole.FIXED,
+                artifact_ref=missing,
+                orientation=RobotImageOrientation.RAW,
             ),
             PublicRobotRGBView(
-                name="wrist_camera", role=RobotCameraRole.WRIST, artifact_ref=wrist_ref
+                name="wrist_camera",
+                role=RobotCameraRole.WRIST,
+                artifact_ref=wrist_ref,
+                orientation=RobotImageOrientation.RAW,
             ),
         ),
     )
@@ -436,6 +508,48 @@ def test_adapter_propagates_artifact_digest_mismatch_without_inference(
 
     with pytest.raises(LiberoOpenPIEvidenceError, match="content hash mismatch"):
         _infer(LiberoOpenPIAdapter(policy=policy, load_artifact=store.get), observation)
+
+    assert policy.inputs == []
+    assert image_tools_stub == []
+
+
+def test_adapter_rejects_loader_content_that_does_not_match_the_artifact_ref(
+    tmp_path: Path,
+    image_tools_stub: list[np.ndarray],
+) -> None:
+    store = ArtifactStore(tmp_path / "artifacts")
+    fixed, _ = _raw_frames()
+    content = _png(fixed)
+    valid_ref = _stored_ref(store, content)
+    false_digest = "f" * 64
+    mismatched_ref = valid_ref.model_copy(
+        update={
+            "id": false_digest,
+            "hash": false_digest,
+            "location": f"{false_digest[:2]}/{false_digest}",
+        }
+    )
+    views = (
+        PublicRobotRGBView(
+            name="fixed_camera",
+            role=RobotCameraRole.FIXED,
+            artifact_ref=mismatched_ref,
+            orientation=RobotImageOrientation.RAW,
+        ),
+        PublicRobotRGBView(
+            name="wrist_camera",
+            role=RobotCameraRole.WRIST,
+            artifact_ref=mismatched_ref,
+            orientation=RobotImageOrientation.RAW,
+        ),
+    )
+    policy = _FakePolicy()
+
+    with pytest.raises(LiberoOpenPIEvidenceError, match="content hash mismatch"):
+        _infer(
+            LiberoOpenPIAdapter(policy=policy, load_artifact=lambda _ref: content),
+            _observation(store, views=views),
+        )
 
     assert policy.inputs == []
     assert image_tools_stub == []
@@ -480,7 +594,10 @@ def test_adapter_rejects_invalid_png_payload_before_inference(
     observation = _observation(store)
     invalid_ref = _stored_ref(store, content)
     fixed = PublicRobotRGBView(
-        name="fixed_camera", role=RobotCameraRole.FIXED, artifact_ref=invalid_ref
+        name="fixed_camera",
+        role=RobotCameraRole.FIXED,
+        artifact_ref=invalid_ref,
+        orientation=RobotImageOrientation.RAW,
     )
     observation = PublicRobotObservation(
         rgb_views=(fixed, observation.rgb_views[1]),
