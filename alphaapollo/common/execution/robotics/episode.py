@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Mapping, Sequence
 from inspect import getattr_static
 from types import MappingProxyType
 from typing import Any
@@ -40,11 +41,6 @@ _BACKEND_MEMBERS = (
     "steps_used",
 )
 _MISSING = object()
-
-# The only calibration fields a camera record may carry across the public
-# boundary; anything else (backend camera names, provenance, oracle data)
-# stays private.
-_PUBLIC_CALIBRATION_FIELDS = ("width", "height", "intrinsics", "extrinsics")
 
 
 def _implements_robot_backend(value: object) -> bool:
@@ -79,6 +75,90 @@ def _public_camera_metadata(metadata: Mapping[str, Any]) -> Mapping[str, Any]:
     copied = _thaw_json(cameras)
     require_json_value(copied, path="$.cameras")
     return _freeze_public_json(copied)
+
+
+def _public_camera_matrix(
+    value: object,
+    *,
+    camera: str,
+    field: str,
+    rows: int,
+    columns: int,
+) -> list[list[float]]:
+    message = (
+        f"camera calibration {field} for public camera {camera!r} "
+        f"must be a finite numeric {rows}x{columns} matrix"
+    )
+    if isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Sequence):
+        raise ValueError(message)
+    matrix: list[list[float]] = []
+    for raw_row in value:
+        if isinstance(raw_row, (str, bytes, bytearray)) or not isinstance(raw_row, Sequence):
+            raise ValueError(message)
+        row: list[float] = []
+        for item in raw_row:
+            # Accept only the built-in JSON number types. Numeric subclasses
+            # may overload conversion and expose private Backend exceptions.
+            if type(item) not in (int, float):
+                raise ValueError(message)
+            try:
+                number = float(item)
+            except OverflowError:
+                raise ValueError(message) from None
+            if not math.isfinite(number):
+                raise ValueError(message)
+            row.append(number)
+        if len(row) != columns:
+            raise ValueError(message)
+        matrix.append(row)
+    if len(matrix) != rows:
+        raise ValueError(message)
+    return matrix
+
+
+def _public_camera_calibration(record: object, *, camera: str) -> dict[str, Any]:
+    if not isinstance(record, Mapping):
+        raise ValueError(f"camera calibration for public camera {camera!r} must be a mapping")
+    required = ("width", "height", "intrinsics", "extrinsics")
+    missing = [field for field in required if field not in record]
+    if missing:
+        raise ValueError(
+            f"camera calibration for public camera {camera!r} is missing required fields: {missing}"
+        )
+    dimensions: dict[str, int] = {}
+    for field in ("width", "height"):
+        value = record[field]
+        # Exact type makes the subsequent comparison a trusted built-in
+        # operation rather than a Backend-controlled numeric overload.
+        if type(value) is not int or value < 1:
+            raise ValueError(
+                f"camera calibration {field} for public camera {camera!r} "
+                "must be a positive integer"
+            )
+        dimensions[field] = value
+    return {
+        **dimensions,
+        "intrinsics": _public_camera_matrix(
+            record["intrinsics"],
+            camera=camera,
+            field="intrinsics",
+            rows=3,
+            columns=3,
+        ),
+        "extrinsics": _public_camera_matrix(
+            record["extrinsics"],
+            camera=camera,
+            field="extrinsics",
+            rows=4,
+            columns=4,
+        ),
+    }
+
+
+def _public_camera_failure(operation: str, *, camera: str | None = None) -> RuntimeError:
+    if camera is None:
+        return RuntimeError(f"{operation} failed")
+    return RuntimeError(f"{operation} failed for public camera {camera!r}")
 
 
 class BackendRobotEpisode:
@@ -187,18 +267,17 @@ class BackendRobotEpisode:
 
     def execute(self, action: RobotAction) -> PublicRobotTransition:
         self._require_active("execute")
+        if not isinstance(action, RobotAction):
+            raise TypeError("action must be a RobotAction")
         before = self._backend.status()
+        # Once dispatch begins, a raised exception cannot prove whether the
+        # native action happened. Keep the episode poisoned unless the complete
+        # transition validates and can be projected onto the public contract.
+        self._poisoned = True
         transition = self._backend.execute(action)
-        # From here the native action has already happened. If the result
-        # cannot be fully validated — status read, step conservation,
-        # lifecycle agreement, or public conversion — the episode enters an
-        # irreversible poisoned state: its true progress is unknown, so no
-        # further call may reach the Backend except cleanup.
-        try:
-            return self._validated_transition(before, transition)
-        except BaseException:
-            self._poisoned = True
-            raise
+        public_transition = self._validated_transition(before, transition)
+        self._poisoned = False
+        return public_transition
 
     def _validated_transition(
         self,
@@ -259,21 +338,28 @@ class BackendRobotEpisode:
         """
 
         self._require_active("read camera metadata")
-        observation = self._backend.observe()
-        cameras = _public_camera_metadata(observation.backend_metadata)
+        try:
+            observation = self._backend.observe()
+            cameras = _public_camera_metadata(observation.backend_metadata)
+            registry = self._camera_registry(observation)
+        except Exception:  # noqa: BLE001 - Backend details must stay private
+            failure = _public_camera_failure("camera metadata read")
+        else:
+            failure = None
+        if failure is not None:
+            # Raise after leaving the handler so the private exception is not
+            # retained as __context__ on the public failure.
+            raise failure
         if not cameras:
             return cameras
-        registry = self._camera_registry(observation)
-        # Project each record through the explicit calibration allowlist so
-        # Backend-private fields (raw camera names, provenance, oracle data)
-        # never cross the exported capability, not merely the Agent layer.
+        # Validate every allowed value as calibration data. Merely allowlisting
+        # the field names would still let private strings cross inside them.
         return _freeze_public_json(
             {
-                public_name: {
-                    field: _thaw_json(cameras[backend_key][field])
-                    for field in _PUBLIC_CALIBRATION_FIELDS
-                    if isinstance(cameras[backend_key], Mapping) and field in cameras[backend_key]
-                }
+                public_name: _public_camera_calibration(
+                    cameras[backend_key],
+                    camera=public_name,
+                )
                 for public_name, backend_key in registry.items()
                 if backend_key in cameras
             }
@@ -283,7 +369,15 @@ class BackendRobotEpisode:
         """Return the public camera names valid for inspection and grounding."""
 
         self._require_active("read camera names")
-        return tuple(self._camera_registry(self._backend.observe()))
+        try:
+            names = tuple(self._camera_registry(self._backend.observe()))
+        except Exception:  # noqa: BLE001 - Backend details must stay private
+            failure = _public_camera_failure("camera discovery")
+        else:
+            failure = None
+        if failure is not None:
+            raise failure
+        return names
 
     def back_project(
         self,
@@ -295,7 +389,14 @@ class BackendRobotEpisode:
         self._require_active("back project")
         if not isinstance(self._backend, RobotGeometryBackend):
             raise RuntimeError("this episode does not expose live metric depth")
-        registry = self._camera_registry(self._backend.observe())
+        try:
+            registry = self._camera_registry(self._backend.observe())
+        except Exception:  # noqa: BLE001 - Backend details must stay private
+            failure = _public_camera_failure("back_project", camera=camera)
+        else:
+            failure = None
+        if failure is not None:
+            raise failure
         backend_camera = registry.get(camera)
         if backend_camera is None:
             raise ValueError(f"unknown camera {camera!r}; available: {sorted(registry)}")
@@ -305,24 +406,26 @@ class BackendRobotEpisode:
                 pixel_x=pixel_x,
                 pixel_y=pixel_y,
             )
-        except Exception as exc:
-            # Backend errors may quote the private camera key; rewrite them in
-            # terms of the public alias before they cross the boundary.
-            message = str(exc).replace(backend_camera, camera)
-            raise RuntimeError(f"back_project failed: {message}") from None
+            public_point = RobotGroundedPoint(
+                camera=camera,
+                pixel_x=point.pixel_x,
+                pixel_y=point.pixel_y,
+                image_width=point.image_width,
+                image_height=point.image_height,
+                depth_m=point.depth_m,
+                world_xyz=point.world_xyz,
+                steps_used=point.steps_used,
+                observation_timestamp=point.observation_timestamp,
+            )
+        except Exception:  # noqa: BLE001 - Backend details must stay private
+            failure = _public_camera_failure("back_project", camera=camera)
+        else:
+            failure = None
+        if failure is not None:
+            raise failure
         # Re-label with the public alias so the Backend camera key never
         # leaves the adapter.
-        return RobotGroundedPoint(
-            camera=camera,
-            pixel_x=point.pixel_x,
-            pixel_y=point.pixel_y,
-            image_width=point.image_width,
-            image_height=point.image_height,
-            depth_m=point.depth_m,
-            world_xyz=point.world_xyz,
-            steps_used=point.steps_used,
-            observation_timestamp=point.observation_timestamp,
-        )
+        return public_point
 
     def close(self) -> None:
         if self._closed:

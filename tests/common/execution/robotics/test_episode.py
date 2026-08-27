@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import traceback
+
 import pytest
 
 from alphaapollo.common.execution.robotics import (
     BackendRobotEpisode,
     EpisodeResetContext,
     RobotAction,
+    RobotBackend,
+    RobotGroundedPoint,
     RobotObservation,
     RobotTask,
     RobotTransition,
@@ -56,6 +60,23 @@ def _episode() -> tuple[BackendRobotEpisode, FakeBackend]:
     return episode, backend
 
 
+def _bound_episode(backend: RobotBackend) -> BackendRobotEpisode:
+    return BackendRobotEpisode(
+        backend=backend,
+        task=RobotTask(
+            task_id="task-1",
+            benchmark="fake",
+            instruction="pick the cup",
+            environment_version="test-v1",
+        ),
+        reset_context=EpisodeResetContext(
+            episode_id="episode-1",
+            initial_state_index=0,
+            simulator_seed=7,
+        ),
+    )
+
+
 def test_bound_episode_returns_only_public_dtos_and_atomic_status() -> None:
     episode, backend = _episode()
 
@@ -69,6 +90,7 @@ def test_bound_episode_returns_only_public_dtos_and_atomic_status() -> None:
     assert transition.status.done is True
     assert transition.status.success is True
     assert backend.steps_used == 1
+    assert episode.status() == transition.status
     public_values = repr((reset, transition))
     for canary in (
         "PRIVATE-ORACLE-CANARY",
@@ -337,29 +359,119 @@ def test_bound_episode_is_poisoned_after_an_unvalidated_dispatched_action() -> N
     episode.close()
 
 
+class _LostActionResponseBackend(FakeBackend):
+    """Backend that applies one native action before losing its response."""
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        super().execute(action)
+        raise TimeoutError("PRIVATE-LOST-ACTION-RESPONSE-CANARY")
+
+
+def test_bound_episode_is_poisoned_when_an_action_response_is_lost() -> None:
+    observation = RobotObservation(
+        state={"proprio": {"robot0_eef_pos": [0.1, 0.2, 0.3]}},
+    )
+    backend = _LostActionResponseBackend(
+        initial_observation=observation,
+        transitions=(
+            RobotTransition(
+                observation=observation,
+                steps_used=1,
+                terminated=False,
+                truncated=False,
+                success=None,
+            ),
+        ),
+    )
+    episode = _bound_episode(backend)
+    episode.reset()
+    action = RobotAction(kind="continuous")
+
+    with pytest.raises(TimeoutError, match="PRIVATE-LOST-ACTION-RESPONSE-CANARY"):
+        episode.execute(action)
+    assert backend.actions == (action,)
+    assert backend.steps_used == 1
+
+    blocked_calls = (
+        lambda: episode.execute(action),
+        episode.observe,
+        episode.status,
+        episode.camera_metadata,
+        episode.camera_names,
+        lambda: episode.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0),
+    )
+    for operation in blocked_calls:
+        with pytest.raises(RuntimeError, match="poisoned"):
+            operation()
+
+    assert backend.actions == (action,)
+    assert backend.steps_used == 1
+    episode.close()
+    episode.close()
+
+
+def _valid_camera_calibration() -> dict[str, object]:
+    return {
+        "width": 4,
+        "height": 4,
+        "intrinsics": [[1, 0, 2], [0, 1, 2], [0, 0, 1]],
+        "extrinsics": [
+            [1, 0, 0, 0],
+            [0, 1, 0, 0],
+            [0, 0, 1, 0],
+            [0, 0, 0, 1],
+        ],
+    }
+
+
+class _PrivateComparisonInt(int):
+    def __lt__(self, other: object) -> bool:
+        del other
+        raise RuntimeError("PRIVATE-WIDTH-OP-CANARY")
+
+
+class _PrivateConversionFloat(float):
+    def __float__(self) -> float:
+        raise RuntimeError("PRIVATE-MATRIX-OP-CANARY")
+
+
+def _camera_observation(
+    fixed_calibration: object,
+    *,
+    include_wrist: bool = False,
+) -> RobotObservation:
+    fixed_digest = "f" * 64
+    artifact_roles = {"robot0_agentview_image": fixed_digest}
+    cameras = {"robot0_agentview_image": fixed_calibration}
+    artifact_refs: list[dict[str, str]] = [
+        {"id": fixed_digest, "type": "image/png", "created_by": "test"}
+    ]
+    if include_wrist:
+        wrist_digest = "e" * 64
+        artifact_roles["robot0_eye_in_hand_image"] = wrist_digest
+        cameras["robot0_eye_in_hand_image"] = _valid_camera_calibration()
+        artifact_refs.append({"id": wrist_digest, "type": "image/png", "created_by": "test"})
+    return RobotObservation(
+        state={"proprio": {"robot0_eef_pos": [0.1, 0.2, 0.3]}},
+        artifact_refs=tuple(artifact_refs),
+        backend_metadata={
+            "artifact_roles": artifact_roles,
+            "cameras": cameras,
+        },
+    )
+
+
 def test_camera_metadata_projects_only_public_calibration_fields() -> None:
     # A backend camera record may carry private fields (its raw camera name,
     # provenance, oracle data); the exported capability must project only the
     # explicit calibration allowlist, and back-projection errors must speak
     # the public alias, never the Backend key.
-    digest = "f" * 64
-    observation = RobotObservation(
-        state={"proprio": {"robot0_eef_pos": [0.1, 0.2, 0.3]}},
-        artifact_refs=({"id": digest, "type": "image/png", "created_by": "test"},),
-        backend_metadata={
-            "artifact_roles": {"robot0_agentview_image": digest},
-            "cameras": {
-                "robot0_agentview_image": {
-                    "name": "robot0_agentview",
-                    "private_scene_id": "PRIVATE-CANARY",
-                    "width": 4,
-                    "height": 4,
-                    "intrinsics": [[1, 0, 2], [0, 1, 2], [0, 0, 1]],
-                    "extrinsics": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
-                }
-            },
-        },
-    )
+    calibration = {
+        **_valid_camera_calibration(),
+        "name": "robot0_agentview",
+        "private_scene_id": "PRIVATE-CANARY",
+    }
+    observation = _camera_observation(calibration)
     backend = FakeBackend(initial_observation=observation)
     episode = BackendRobotEpisode(
         backend=backend,
@@ -381,6 +493,150 @@ def test_camera_metadata_projects_only_public_calibration_fields() -> None:
     assert set(cameras) == {"fixed_camera"}
     record = dict(cameras["fixed_camera"])
     assert set(record) == {"width", "height", "intrinsics", "extrinsics"}
+    assert record["width"] == 4
+    assert record["height"] == 4
+    assert record["intrinsics"][0][0] == 1.0
+    assert isinstance(record["intrinsics"][0][0], float)
     assert "PRIVATE-CANARY" not in repr(cameras)
     assert "robot0_agentview" not in repr(cameras)
+    episode.close()
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_value"),
+    (
+        ("width", "PRIVATE-WIDTH-CANARY"),
+        ("width", True),
+        ("width", 4.0),
+        ("width", _PrivateComparisonInt(4)),
+        ("height", 0),
+        ("intrinsics", [["PRIVATE-INTRINSICS-CANARY"]]),
+        ("intrinsics", [[_PrivateConversionFloat(1), 0, 2], [0, 1, 2], [0, 0, 1]]),
+        ("intrinsics", [[1, 0, 2], [0, 1, 2]]),
+        ("extrinsics", [[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
+        ("intrinsics", [[10**1000, 0, 2], [0, 1, 2], [0, 0, 1]]),
+    ),
+    ids=(
+        "private-width",
+        "boolean-width",
+        "float-width",
+        "numeric-subclass-width",
+        "zero-height",
+        "private-intrinsics",
+        "numeric-subclass-intrinsics",
+        "short-intrinsics",
+        "short-extrinsics",
+        "overflowing-intrinsics",
+    ),
+)
+def test_camera_metadata_rejects_malformed_public_calibration(
+    field: str,
+    invalid_value: object,
+) -> None:
+    calibration = _valid_camera_calibration()
+    calibration[field] = invalid_value
+    backend = FakeBackend(initial_observation=_camera_observation(calibration))
+    episode = _bound_episode(backend)
+    episode.reset()
+
+    with pytest.raises(ValueError) as caught:
+        episode.camera_metadata()
+
+    message = str(caught.value)
+    assert field in message
+    assert "fixed_camera" in message
+    assert "PRIVATE-" not in message
+    assert "robot0_agentview" not in message
+    _assert_private_camera_details_are_absent(_formatted_exception(caught.value))
+    episode.close()
+
+
+class _PrivateCameraFailureBackend(FakeBackend):
+    """Backend whose camera failures contain private names and provenance."""
+
+    fail_observe = False
+
+    def observe(self) -> RobotObservation:
+        if self.fail_observe:
+            raise RuntimeError(
+                "capture failed for robot0_agentview_image; "
+                "available=['robot0_eye_in_hand_image']; "
+                "provenance=PRIVATE-OBSERVE-CANARY"
+            )
+        return super().observe()
+
+    def back_project(
+        self,
+        *,
+        camera: str,
+        pixel_x: int,
+        pixel_y: int,
+    ) -> RobotGroundedPoint:
+        del camera, pixel_x, pixel_y
+        raise RuntimeError(
+            "selected=robot0_agentview_image; "
+            "available=['robot0_agentview_image', 'robot0_eye_in_hand_image']; "
+            "provenance=PRIVATE-BACK-PROJECT-CANARY"
+        )
+
+
+def _formatted_exception(exc: BaseException) -> str:
+    return "".join(traceback.TracebackException.from_exception(exc).format())
+
+
+def _assert_private_camera_details_are_absent(text: str) -> None:
+    assert "robot0_agentview_image" not in text
+    assert "robot0_eye_in_hand_image" not in text
+    assert "PRIVATE-" not in text
+
+
+def test_camera_observation_failures_are_opaque(caplog: pytest.LogCaptureFixture) -> None:
+    backend = _PrivateCameraFailureBackend(
+        initial_observation=_camera_observation(
+            _valid_camera_calibration(),
+            include_wrist=True,
+        )
+    )
+    episode = _bound_episode(backend)
+    episode.reset()
+    backend.fail_observe = True
+
+    operations = (
+        (episode.camera_metadata, "camera metadata read failed"),
+        (episode.camera_names, "camera discovery failed"),
+        (
+            lambda: episode.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0),
+            "back_project failed for public camera 'fixed_camera'",
+        ),
+    )
+    for operation, expected_message in operations:
+        with pytest.raises(RuntimeError) as caught:
+            operation()
+        assert str(caught.value) == expected_message
+        assert caught.value.__cause__ is None
+        assert caught.value.__context__ is None
+        _assert_private_camera_details_are_absent(_formatted_exception(caught.value))
+
+    _assert_private_camera_details_are_absent(caplog.text)
+    episode.close()
+
+
+def test_back_project_backend_failures_are_opaque(caplog: pytest.LogCaptureFixture) -> None:
+    backend = _PrivateCameraFailureBackend(
+        initial_observation=_camera_observation(
+            _valid_camera_calibration(),
+            include_wrist=True,
+        )
+    )
+    episode = _bound_episode(backend)
+    episode.reset()
+
+    with pytest.raises(RuntimeError) as caught:
+        episode.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0)
+
+    assert str(caught.value) == "back_project failed for public camera 'fixed_camera'"
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    _assert_private_camera_details_are_absent(_formatted_exception(caught.value))
+    _assert_private_camera_details_are_absent(caplog.text)
     episode.close()
