@@ -591,7 +591,7 @@ class RobotGroundedPoint:
             "depth_m": self.depth_m,
             "world_xyz": list(self.world_xyz),
             "frame": "world",
-            "steps_used": self.steps_used,
+            "episode_steps_used": self.steps_used,
             "observation_timestamp": self.observation_timestamp,
         }
 

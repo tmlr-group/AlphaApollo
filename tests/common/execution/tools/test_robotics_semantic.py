@@ -15,9 +15,11 @@ import pytest
 
 from alphaapollo.common.environment.default import ExecutorToolBridge
 from alphaapollo.common.execution.robotics import (
+    BackendRobotEpisode,
     EpisodeResetContext,
     PublicRobotObservation,
     RobotAction,
+    RobotEpisodeStatus,
     RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
@@ -121,6 +123,15 @@ class _Backend:
     def steps_used(self) -> int:
         return len(self.calls)
 
+    def status(self) -> RobotEpisodeStatus:
+        return RobotEpisodeStatus(
+            terminated=self.terminated,
+            truncated=self.truncated,
+            success=self.success,
+            termination_reason=self.termination_reason,
+            episode_steps_used=self.steps_used,
+        )
+
     def reset(
         self,
         task: RobotTask,
@@ -175,6 +186,25 @@ class _PerceptionProvider:
         self.closes += 1
 
 
+def _episode(backend: Any) -> BackendRobotEpisode:
+    episode = BackendRobotEpisode(
+        backend=backend,
+        task=RobotTask(
+            task_id="task-1",
+            benchmark="fake",
+            instruction="pick the red cube",
+            environment_version="test-v1",
+        ),
+        reset_context=EpisodeResetContext(
+            episode_id="episode-1",
+            initial_state_index=0,
+            simulator_seed=7,
+        ),
+    )
+    episode.reset()
+    return episode
+
+
 def _handlers() -> tuple[
     Mapping[str, ToolExecutor],
     _VLAProvider,
@@ -187,7 +217,7 @@ def _handlers() -> tuple[
     handlers = build_robotics_tool_executors(
         vla_provider=vla,
         perception_provider=perception,
-        backend=backend,
+        episode=_episode(backend),
     )
     return handlers, vla, perception, backend
 
@@ -924,6 +954,15 @@ class _ServoBackend:
     def steps_used(self) -> int:
         return len(self.calls)
 
+    def status(self) -> RobotEpisodeStatus:
+        return RobotEpisodeStatus(
+            terminated=self.terminated,
+            truncated=self.truncated,
+            success=self.success,
+            termination_reason=self.termination_reason,
+            episode_steps_used=self.steps_used,
+        )
+
     def reset(
         self,
         task: RobotTask,
@@ -968,7 +1007,7 @@ class _ServoBackend:
         self.gripper_closed = values[6] > 0
         return RobotTransition(
             observation=self.observe(),
-            steps_used=1,
+            steps_used=len(self.calls),
             terminated=False,
             truncated=False,
             success=None,
@@ -996,7 +1035,7 @@ def _servo_handlers() -> tuple[Mapping[str, ToolExecutor], _ServoBackend]:
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     return handlers, backend
 
@@ -1013,7 +1052,7 @@ def test_view_env_state_reports_proprio_and_episode_accounting() -> None:
     assert response.exit_code == 0
     assert payload["proprio"]["end_effector_position_m"] == [0.0, 0.0, 0.8]
     assert payload["proprio"]["end_effector_frame"] == "world"
-    assert payload["steps_used"] == 0
+    assert payload["episode_steps_used"] == 0
     assert payload["terminated"] is False
 
 
@@ -1080,7 +1119,9 @@ def test_back_project_fails_recoverably_without_geometry_capability() -> None:
         ToolRequest(
             call_id="project-missing",
             tool_id="back_project",
-            arguments={"pixel": {"x": 1, "y": 2}},
+            # Name the advertised view so the request passes camera validation
+            # and reaches the geometry-capability check.
+            arguments={"camera": "camera_view_1", "pixel": {"x": 1, "y": 2}},
         ),
         ExecutionContext(session_id="episode-1", timeout_s=5),
     )
@@ -1129,7 +1170,7 @@ def test_set_gripper_holds_the_command_and_reports_state() -> None:
     payload = json.loads(response.stdout)
 
     assert payload["gripper"] == "closed"
-    assert payload["steps_used"] == 8
+    assert payload["simulator_steps_executed"] == 8
     assert backend.gripper_closed is True
     assert all(values[6] == 1.0 for values in backend.calls)
 
@@ -1151,7 +1192,7 @@ def test_move_to_servos_to_the_target_within_tolerance() -> None:
     assert payload["error"] <= 0.01
     assert abs(backend.pos[0] - 0.12) < 0.01
     assert abs(backend.pos[2] - 0.9) < 0.01
-    assert payload["steps_used"] == len(backend.calls)
+    assert payload["simulator_steps_executed"] == len(backend.calls)
 
 
 def test_move_to_respects_the_step_budget() -> None:
@@ -1168,7 +1209,7 @@ def test_move_to_respects_the_step_budget() -> None:
     payload = json.loads(response.stdout)
 
     assert payload["reached"] is False
-    assert payload["steps_used"] == 3
+    assert payload["simulator_steps_executed"] == 3
 
 
 def test_retreat_lifts_straight_up() -> None:
@@ -1207,8 +1248,8 @@ def test_primitives_fail_recoverably_without_proprioception() -> None:
     )
 
     payload = _failure_payload(response)
-    assert "robot0_eef_pos" in payload["error"]
-    assert "robot0_eef_pos" in payload["traceback"]
+    assert "end-effector position" in payload["error"]
+    assert "end-effector position" in payload["traceback"]
 
 
 def _live_client_threads() -> list[threading.Thread]:
@@ -1373,7 +1414,7 @@ def _robocasa_style_handlers() -> tuple[Mapping[str, ToolExecutor], _RoboCasaSty
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     return handlers, backend
 
@@ -1546,7 +1587,7 @@ def test_vla_act_provider_failure_after_a_chunk_reports_authoritative_counters()
     handlers = build_robotics_tool_executors(
         vla_provider=provider,
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     response = _invoke(
         handlers,
@@ -1578,7 +1619,7 @@ def test_vla_act_provider_failure_before_actions_reports_exact_zero_counters() -
     handlers = build_robotics_tool_executors(
         vla_provider=provider,
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     response = _invoke(
         handlers,
@@ -1604,7 +1645,7 @@ def test_vla_act_lost_backend_response_marks_progress_uncertain() -> None:
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     response = _invoke(
         handlers,
@@ -1633,7 +1674,7 @@ def test_vla_act_stale_backend_snapshot_marks_progress_uncertain() -> None:
     handlers = build_robotics_tool_executors(
         vla_provider=_FlakyVLAProvider(),
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     response = _invoke(
         handlers,
@@ -1646,11 +1687,14 @@ def test_vla_act_stale_backend_snapshot_marks_progress_uncertain() -> None:
     )
 
     payload = _failure_payload(response)
-    assert payload["error"] == "VLA service crashed mid-call"
+    # The episode adapter cross-checks every action against the atomic status
+    # snapshot, so a stalled cumulative counter fails the first in-flight
+    # action; exact counters give way to explicit uncertainty.
+    assert "got delta=0" in payload["error"]
     assert payload["progress_uncertain"] is True
     assert "actions_executed" not in payload
     assert "simulator_steps_executed" not in payload
-    assert len(backend.calls) == 2
+    assert len(backend.calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -1667,7 +1711,7 @@ def test_vla_act_rejects_invalid_per_action_cumulative_progress(
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     response = _invoke(
         handlers,
@@ -1680,7 +1724,8 @@ def test_vla_act_rejects_invalid_per_action_cumulative_progress(
     )
 
     payload = _failure_payload(response)
-    assert payload["error"].endswith(f"expected 1, got {reported}")
+    assert f"got delta={reported}" in payload["error"]
+    assert "exactly one" in payload["error"]
     assert payload["progress_uncertain"] is True
     assert "actions_executed" not in payload
     assert "simulator_steps_executed" not in payload
@@ -1692,7 +1737,7 @@ def test_vla_act_validates_cumulative_progress_from_a_nonzero_baseline() -> None
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     response = _invoke(
         handlers,
