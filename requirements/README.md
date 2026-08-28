@@ -21,9 +21,9 @@ bash requirements/install.sh robotics --env libero
 ```
 
 The explicit `--env` value selects a simulator/runtime compatibility target,
-not a dataset. `robocasa` and `all` are intentionally unsupported until their
-dependency and rendering stacks pass independent clean-install and
-reset/observe/step checks.
+not a dataset. Any other value, `all` included, is unsupported until its dependency and
+rendering stacks pass independent clean-install and reset/observe/step
+checks.
 
 Future domains use the same repository-level interface and add their own
 directory only when they have an implemented, tested environment:

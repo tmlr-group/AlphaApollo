@@ -6,7 +6,7 @@
 """The agent-facing robotic environment for one manipulation episode.
 
 One planner action is one tool call, mirroring the coding environment's turn
-shape. The environment is backend-agnostic: a simulator (LIBERO, RoboCasa, ...)
+shape. The environment is backend-agnostic: a simulator (LIBERO, ...)
 or a physical robot is injected as an episode-bound :class:`RobotEpisode`, and the semantic
 robotics tools (``vla_act``, ``segment``, ``finish``, ...) are executed through
 the shared ``ToolBridge``.

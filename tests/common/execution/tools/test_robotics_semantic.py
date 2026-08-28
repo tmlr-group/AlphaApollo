@@ -1485,8 +1485,8 @@ def test_streamable_http_client_reports_why_a_started_session_ended(
 
 
 @dataclass
-class _RoboCasaStyleBackend(_ServoBackend):
-    """Servo fake publishing RoboCasa-style Backend-owned camera keys."""
+class _AliasedCameraBackend(_ServoBackend):
+    """Servo fake publishing multi-camera Backend-owned keys that need aliasing."""
 
     def observe(self) -> RobotObservation:
         digest_left = "a" * 64
@@ -1506,7 +1506,7 @@ class _RoboCasaStyleBackend(_ServoBackend):
                 {"id": digest_right, "type": "image/png", "created_by": "test"},
             ),
             backend_metadata={
-                "backend": "robocasa",
+                "backend": "aliased-cameras",
                 "artifact_roles": {
                     "robot0_agentview_left_image": digest_left,
                     "robot0_eye_in_hand_image": digest_hand,
@@ -1521,7 +1521,7 @@ class _RoboCasaStyleBackend(_ServoBackend):
         )
 
     def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
-        # The real RoboCasa backend only understands its own camera keys.
+        # A real Backend only understands its own camera keys.
         if camera not in (
             "robot0_agentview_left_image",
             "robot0_eye_in_hand_image",
@@ -1531,8 +1531,8 @@ class _RoboCasaStyleBackend(_ServoBackend):
         return super().back_project(camera=camera, pixel_x=pixel_x, pixel_y=pixel_y)
 
 
-def _robocasa_style_handlers() -> tuple[Mapping[str, ToolExecutor], _RoboCasaStyleBackend]:
-    backend = _RoboCasaStyleBackend()
+def _aliased_camera_handlers() -> tuple[Mapping[str, ToolExecutor], _AliasedCameraBackend]:
+    backend = _AliasedCameraBackend()
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
@@ -1541,8 +1541,8 @@ def _robocasa_style_handlers() -> tuple[Mapping[str, ToolExecutor], _RoboCasaSty
     return handlers, backend
 
 
-def test_robocasa_camera_aliases_round_trip_from_observation_to_back_project() -> None:
-    handlers, backend = _robocasa_style_handlers()
+def test_backend_camera_aliases_round_trip_from_observation_to_back_project() -> None:
+    handlers, backend = _aliased_camera_handlers()
 
     public = to_public_robot_observation(backend.observe())
     assert [(view.name, view.role.value) for view in public.rgb_views] == [
@@ -1595,7 +1595,7 @@ def test_robocasa_camera_aliases_round_trip_from_observation_to_back_project() -
 
 
 def test_segment_grounding_translates_public_camera_names() -> None:
-    handlers, backend = _robocasa_style_handlers()
+    handlers, backend = _aliased_camera_handlers()
     response = _invoke(
         handlers,
         ToolRequest(call_id="seg-rt-1", tool_id="segment", arguments={"query": "black bowl"}),

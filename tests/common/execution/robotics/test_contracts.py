@@ -324,7 +324,7 @@ def test_public_camera_name_map_promotes_and_aliases_backend_keys() -> None:
         state={"proprio": {"robot0_eef_pos": [0.1, 0.2, 0.3]}},
         timestamp="2026-08-16T00:00:00Z",
         backend_metadata={
-            "backend": "robocasa",
+            "backend": "othersim",
             "artifact_roles": {
                 "robot0_agentview_left_image": "a" * 64,
                 "robot0_agentview_right_image": "b" * 64,

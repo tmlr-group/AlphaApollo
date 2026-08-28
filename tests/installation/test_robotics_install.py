@@ -57,7 +57,7 @@ def test_robotics_installer_requires_an_explicit_environment() -> None:
     assert "--env is required" in completed.stderr
 
 
-@pytest.mark.parametrize("environment", ["robocasa", "all", "unknown"])
+@pytest.mark.parametrize("environment", ["all", "unknown"])
 def test_robotics_installer_rejects_unsupported_environments_before_host_checks(
     environment: str,
 ) -> None:

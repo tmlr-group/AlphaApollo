@@ -1465,13 +1465,13 @@ def test_libero_backend_refuses_an_unknown_benchmark(tmp_path: Path) -> None:
     backend = _backend(_Env(), tmp_path / "artifacts")
     task = RobotTask(
         task_id="t",
-        benchmark="robocasa",
+        benchmark="othersim",
         instruction=_INSTRUCTION,
-        environment_version="robocasa@921c9a5",
+        environment_version="othersim@921c9a5",
         backend_metadata=dict(_task().backend_metadata),
     )
 
-    with pytest.raises(ValueError, match="cannot reset benchmark 'robocasa'"):
+    with pytest.raises(ValueError, match="cannot reset benchmark 'othersim'"):
         backend.reset(task, _context())
 
 

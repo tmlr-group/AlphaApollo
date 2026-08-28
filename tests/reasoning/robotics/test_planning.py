@@ -266,7 +266,7 @@ def test_every_requested_suite_must_have_prepared_tasks() -> None:
     ("rows", "match"),
     [
         ((replace(_row(0), problem="different"),), "public problem does not match"),
-        ((replace(_row(0), benchmark="robocasa"),), "does not match Profile benchmark"),
+        ((replace(_row(0), benchmark="othersim"),), "does not match Profile benchmark"),
         (
             (
                 replace(
