@@ -66,12 +66,44 @@ _INSTRUCTIONS = (
 )
 
 
+def _resolve_tool_spec(tool_id: str, *, environment_owned: bool) -> Any:
+    """Resolve one bridged tool id, including tools an Environment owns.
+
+    ``tools/base.py`` holds the fixed workspace catalog. An Environment may own
+    tools that are not in it: ``RobotEnvironment`` builds its own catalog from
+    ``ROBOTICS_EXECUTABLE_SPECS``, which is why the native runtime can call
+    ``vla_act`` while this bridge could not. Without this an Environment-backed
+    external agent can never be granted the tools its Environment exists to
+    serve, and the failure only appears when the agent spawns this process.
+
+    The Environment catalog is consulted only for an Environment-backed run,
+    because nothing else can execute those tools.
+    """
+
+    try:
+        return get_tool_spec(tool_id)
+    except KeyError:
+        if not environment_owned:
+            raise
+
+    from alphaapollo.common.execution.tools.robotics import (
+        FINISH_SPEC,
+        ROBOTICS_EXECUTABLE_SPECS,
+    )
+
+    for spec in (*ROBOTICS_EXECUTABLE_SPECS, FINISH_SPEC):
+        if spec.tool_id == tool_id:
+            return spec
+    raise KeyError(f"unknown tool id: {tool_id}")
+
+
 def build_server(
     bridge: ToolBridge,
     context: ExecutionContext,
     *,
     tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
     name: str = SERVER_NAME,
+    environment_owned: bool = False,
 ) -> Server:
     """Build an MCP server that dispatches ``tool_ids`` through ``bridge``.
 
@@ -83,7 +115,10 @@ def build_server(
 
     if isinstance(tool_ids, (str, bytes)) or not tool_ids:
         raise ValueError("tool_ids must be a non-empty sequence of tool ids")
-    specs = tuple(get_tool_spec(str(tool_id)) for tool_id in tool_ids)
+    specs = tuple(
+        _resolve_tool_spec(str(tool_id), environment_owned=environment_owned)
+        for tool_id in tool_ids
+    )
     for spec in specs:
         if not spec.model_visible:
             raise ValueError(f"tool {spec.tool_id!r} is internal and must not be bridged")
@@ -211,7 +246,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
         bridge = EnvironmentSocketToolBridge(args.environment_socket)
-    server = build_server(bridge, context, tool_ids=tool_ids)
+    server = build_server(
+        bridge,
+        context,
+        tool_ids=tool_ids,
+        environment_owned=args.environment_socket is not None,
+    )
 
     async def serve() -> None:
         async with stdio_server() as (read_stream, write_stream):
