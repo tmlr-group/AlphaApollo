@@ -59,6 +59,16 @@ class RoboticsMemoryAdapter:
     ) -> MemoryEntry | None:
         if not isinstance(output, AgentResult) or not output.turns:
             return None
+        # Environment identity, not terminal shape, is this projector's
+        # authority gate: the default tool environment also ends episodes with
+        # done=True and a boolean success (budget exhaustion returns
+        # success=False), so accept only results whose runtime recorded a
+        # robotics initialization — the validated task payload's benchmark
+        # under metadata['environment_init'].
+        metadata = output.metadata if isinstance(output.metadata, Mapping) else {}
+        initialization = metadata.get("environment_init")
+        if not isinstance(initialization, Mapping) or not initialization.get("benchmark"):
+            return None
         transition = output.turns[-1].environment_transition
         if not transition.done or not isinstance(transition.success, bool):
             return None

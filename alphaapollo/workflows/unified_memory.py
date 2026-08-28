@@ -1,13 +1,8 @@
-"""Single-class memory producer dispatching on the output's own type (#347)."""
+"""Single configured producer composing the domain projectors (#347)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
-from alphaapollo.common.execution.bio.evolution import EvolutionResult
 from alphaapollo.evolving.memory import MemoryEntry, MemoryScope
-from alphaapollo.reasoning.runtime import AgentResult
-from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.bio_memory import BioMemoryAdapter
 from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
 from alphaapollo.workflows.robotics_memory import RoboticsMemoryAdapter
@@ -15,25 +10,23 @@ from alphaapollo.workflows.verification_memory import VerificationMemoryAdapter
 
 
 class UnifiedMemoryAdapter:
-    """One adapter over the three domain projections.
+    """First-match composition of the domain projectors.
 
-    Trust table — an output becomes memory only through its domain authority:
+    This class owns no domain knowledge: it never imports or classifies domain
+    result types. Each projector keeps its own authority gate — verifier
+    verdicts with bound candidates, environment-identified terminal episodes,
+    coordinator-verified evaluations — and the composite offers every output
+    to each projector in turn; the first projected entry wins and anything no
+    projector claims fails closed. A new domain composes in by constructing
+    its projector here, not by adding classification branches.
 
-    - ``VerificationResult``: a verifier verdict with a bound candidate (Math).
-    - ``AgentResult``: an environment-authored terminal transition with an
-      explicit boolean success (Robotics).
-    - ``EvolutionResult``: a coordinator-verified evaluation (Bio), and only
-      when the discovery budget is configured — without it Bio outputs fail
-      closed rather than being projected with a guessed budget.
-    - Anything else: no write.
-
-    Projection rules are delegated to the single-domain adapters, so the
-    entries this class emits are byte-identical to theirs under the same
-    scope. What it unifies is the dispatch (one configured name instead of one
-    adapter per domain) and the scope scheme: ``scope()`` also serves
-    retrieval, where no output exists to dispatch on, so entries live under
-    the workflow-generic ``workflow:<name>`` namespace — Robotics and Bio
-    entries move off their domain namespaces when a run opts in.
+    What the composite does own is the shared scope scheme: ``scope()`` also
+    serves retrieval, where no output exists to consult a projector, so all
+    entries live under the workflow-generic ``workflow:<name>`` namespace —
+    Robotics and Bio entries move off their domain namespaces when a run opts
+    into ``unified``. Bio projection requires the discovery budget at
+    construction; without it Bio outputs fail closed rather than being
+    projected with a guessed budget.
     """
 
     def __init__(
@@ -43,19 +36,19 @@ class UnifiedMemoryAdapter:
         bio_discovery_budget_count: int | None = None,
     ) -> None:
         self._cross_run = bool(cross_run)
-        # Delegates carry the flag so the entries they project switch lifetime
-        # with it (#340); the unified scope below owns the task-id switch.
-        self._verification = VerificationMemoryAdapter(cross_run=cross_run)
-        self._robotics = RoboticsMemoryAdapter(cross_run=cross_run)
-        self._bio = (
-            None
-            if bio_discovery_budget_count is None
-            else BioMemoryAdapter(
-                namespace_id="alphaapollo-bio",
-                discovery_budget_count=bio_discovery_budget_count,
-                cross_run=cross_run,
+        projectors = [
+            VerificationMemoryAdapter(cross_run=cross_run),
+            RoboticsMemoryAdapter(cross_run=cross_run),
+        ]
+        if bio_discovery_budget_count is not None:
+            projectors.append(
+                BioMemoryAdapter(
+                    namespace_id="alphaapollo-bio",
+                    discovery_budget_count=bio_discovery_budget_count,
+                    cross_run=cross_run,
+                )
             )
-        )
+        self._projectors = tuple(projectors)
 
     def scope(self, *, context: WorkflowMemoryContext) -> MemoryScope:
         task_id = (
@@ -86,26 +79,10 @@ class UnifiedMemoryAdapter:
         context: WorkflowMemoryContext,
         scope: MemoryScope,
     ) -> MemoryEntry | None:
-        if isinstance(output, VerificationResult):
-            return self._verification.project_output(output, context=context, scope=scope)
-        if isinstance(output, AgentResult):
-            # Terminal shape alone is not robotics authority. The default
-            # (tool) environment also ends episodes with done=True and a
-            # boolean success — budget exhaustion returns success=False — so a
-            # Math run with tools would otherwise be projected as a robotics
-            # outcome by this branch. Require the environment-authored episode
-            # identity that only robotics initializations carry: the validated
-            # task payload's benchmark, recorded by the runtime under
-            # metadata['environment_init'].
-            metadata = output.metadata if isinstance(output.metadata, Mapping) else {}
-            initialization = metadata.get("environment_init")
-            if not isinstance(initialization, Mapping) or not initialization.get("benchmark"):
-                return None
-            return self._robotics.project_output(output, context=context, scope=scope)
-        if isinstance(output, EvolutionResult):
-            if self._bio is None:
-                return None
-            return self._bio.project_output(output, context=context, scope=scope)
+        for projector in self._projectors:
+            entry = projector.project_output(output, context=context, scope=scope)
+            if entry is not None:
+                return entry
         return None
 
 

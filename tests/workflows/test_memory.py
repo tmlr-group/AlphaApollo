@@ -104,7 +104,11 @@ class TerminalTransitionRecordingRuntime(AgentRuntime):
             AgentResult(
                 task_id=task.task_id,
                 final_text="episode stalled with the drawer still shut",
-                metadata=task.metadata,
+                metadata={
+                    **task.metadata,
+                    # The robotics projector requires environment identity.
+                    "environment_init": {"benchmark": "libero"},
+                },
                 turns=(
                     AgentTurn(
                         index=0,
@@ -293,6 +297,7 @@ def test_robotics_memory_adapter_projects_only_terminal_environment_results(tmp_
     output = AgentResult(
         task_id="episode-one:solve:1",
         final_text="The cup is placed.",
+        metadata={"environment_init": {"benchmark": "libero"}},
         turns=(
             AgentTurn(
                 index=0,
@@ -324,6 +329,7 @@ def test_robotics_memory_adapter_projects_only_terminal_environment_results(tmp_
     nonterminal = AgentResult(
         task_id="episode-one:solve:2",
         final_text="Still working.",
+        metadata={"environment_init": {"benchmark": "libero"}},
         turns=(
             AgentTurn(
                 index=0,
@@ -989,6 +995,7 @@ def test_robotics_cross_run_recall_reaches_the_next_run(tmp_path) -> None:
     terminal = AgentResult(
         task_id="episode-one:solve:1",
         final_text="episode stalled",
+        metadata={"environment_init": {"benchmark": "libero"}},
         turns=(
             AgentTurn(
                 index=0,
@@ -1054,3 +1061,20 @@ def test_run_lifetime_entries_stay_invisible_across_runs(tmp_path) -> None:
     )
 
     assert WORKFLOW_MEMORY_HEADER not in prompt
+
+
+def test_memory_config_without_adapter_name_is_injection_only(tmp_path) -> None:
+    """A configuration must not name an adapter it does not honor (P2a).
+
+    adapter=None is the injection-only form the Bio facade uses; constructing
+    a session from it without an adapter instance fails before any side
+    effect instead of silently selecting a default.
+    """
+
+    with pytest.raises(ValueError, match="injection-only"):
+        WorkflowMemorySession(
+            MemoryConfig(adapter=None),
+            workflow_name="wf",
+            run_id="run-1",
+            journal_path=tmp_path / "memory.jsonl",
+        )
