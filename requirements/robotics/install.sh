@@ -23,7 +23,7 @@ Options:
   -h, --help            Show this help
 
 The installer initializes the pinned LIBERO and OpenPI client sources. It does
-not install the OpenPI JAX/CUDA server, download datasets, fetch simulator
+not install the OpenPI JAX/CUDA server, download datasets, fetch RoboCasa
 assets, or download model checkpoints.
 EOF
 }
