@@ -1,23 +1,6 @@
-"""Robot execution contracts shared by tools, environments, and backends."""
+"""Policy-free robot capabilities, data contracts, and Backend primitives."""
 
 from alphaapollo.common.execution.robotics.episode import BackendRobotEpisode
-from alphaapollo.common.execution.robotics.evaluation_episode import (
-    ActionAttemptEvidence,
-    ActionEvidence,
-    ActionPhase,
-    DriverAttemptEvidence,
-    DriverCallEvidence,
-    DriverDecision,
-    DriverRequest,
-    DriverStopReason,
-    EpisodeFailureStage,
-    EpisodeOutcome,
-    EpisodeResult,
-    EpisodeSpec,
-    EpisodeValidity,
-    RobotEvaluationDriver,
-    run_robot_episode,
-)
 from alphaapollo.common.execution.robotics.protocol import (
     ROBOT_EPISODE_CAPABILITY,
     RobotBackend,
@@ -52,20 +35,6 @@ from alphaapollo.common.execution.robotics.schemas import (
 __all__ = [
     "BackendRobotEpisode",
     "ROBOT_EPISODE_CAPABILITY",
-    "ActionAttemptEvidence",
-    "ActionEvidence",
-    "ActionPhase",
-    "DriverAttemptEvidence",
-    "DriverCallEvidence",
-    "DriverDecision",
-    "DriverRequest",
-    "DriverStopReason",
-    "EpisodeFailureStage",
-    "EpisodeOutcome",
-    "EpisodeResult",
-    "EpisodeSpec",
-    "EpisodeValidity",
-    "RobotEvaluationDriver",
     "EpisodeResetContext",
     "PublicRobotObservation",
     "PublicRobotResetResult",
@@ -90,6 +59,5 @@ __all__ = [
     "is_robot_episode",
     "is_robot_inspection_episode",
     "public_camera_name_map",
-    "run_robot_episode",
     "to_public_robot_observation",
 ]

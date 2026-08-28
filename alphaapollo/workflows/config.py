@@ -56,6 +56,18 @@ from types import MappingProxyType
 from typing import Any
 
 from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
+from alphaapollo.reasoning.robotics.profile import (
+    ProfileError,
+    RobotEvaluationProfile,
+    RobotSuiteProfile,
+    validate_reserved_robot_evaluation_profile,
+)
+from alphaapollo.reasoning.robotics.profile import (
+    evaluation_profile_digest as _reasoning_evaluation_profile_digest,
+)
+from alphaapollo.reasoning.robotics.profile import (
+    is_canonical_robot_evaluation_profile as _is_canonical_robot_evaluation_profile,
+)
 
 __all__ = [
     "CONFIG_VERSION",
@@ -101,6 +113,7 @@ _DATASET_FORMATS = frozenset({"json", "jsonl", "parquet"})
 # guessing a schema from private data.
 _TASK_PAYLOAD_ENVELOPES = frozenset({"direct", "robot_task"})
 _OUTPUT_FORMATS = frozenset({"json", "jsonl"})
+_ROBOTICS_EXECUTION_SCOPES = frozenset({"diagnostic", "formal"})
 _MAX_LOOP_ITERATIONS = 100
 _MAX_SEMANTIC_ROUTE_STATES = 100_000
 _MAX_ENSEMBLE_REPLICAS = 64
@@ -502,109 +515,43 @@ class DatasetConfig:
             )
 
 
-@dataclass(frozen=True, slots=True)
-class RobotSuiteProfileConfig:
-    """One benchmark suite's immutable coverage and policy budget."""
+class RobotSuiteProfileConfig(RobotSuiteProfile):
+    """Workflow boundary name for the Reasoning-owned Suite profile."""
 
-    name: str
-    task_count: int
-    policy_horizon: int
-    formal_score: bool = True
+    __slots__ = ()
 
     def __post_init__(self) -> None:
-        _require_identifier(self.name, "evaluation_profile.suites[].name")
-        _require_positive_int(self.task_count, "evaluation_profile.suites[].task_count")
-        _require_positive_int(self.policy_horizon, "evaluation_profile.suites[].policy_horizon")
-        if not isinstance(self.formal_score, bool):
-            raise ConfigError("evaluation_profile.suites[].formal_score must be a bool")
+        try:
+            super().__post_init__()
+        except ProfileError as exc:
+            raise ConfigError(str(exc)) from exc
 
 
-@dataclass(frozen=True, slots=True)
-class RobotEvaluationProfileConfig:
-    """Canonical benchmark authority composed from a packaged profile YAML."""
+class RobotEvaluationProfileConfig(RobotEvaluationProfile):
+    """Workflow boundary name for the Reasoning-owned evaluation Profile."""
 
-    profile_id: str
-    authority_revision: str
-    benchmark: str
-    benchmark_revision: str
-    rollouts_per_task: int
-    numpy_seed: int
-    simulator_seed: int
-    simulator_seed_scope: str
-    camera_height: int
-    camera_width: int
-    settling_action: tuple[float, ...]
-    settling_steps: int
-    prediction_horizon: int
-    replan_steps: int
-    invalid_episode_retries: int
-    initial_state_selection: str
-    suites: tuple[RobotSuiteProfileConfig, ...]
-    success_metric: str
+    __slots__ = ()
 
     def __post_init__(self) -> None:
-        _require_identifier(self.profile_id, "evaluation_profile.profile_id")
-        _require_non_empty_string(self.authority_revision, "evaluation_profile.authority_revision")
-        _require_identifier(self.benchmark, "evaluation_profile.benchmark")
-        _require_non_empty_string(self.benchmark_revision, "evaluation_profile.benchmark_revision")
-        _require_positive_int(self.rollouts_per_task, "evaluation_profile.rollouts_per_task")
-        for name in ("numpy_seed", "simulator_seed", "invalid_episode_retries"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ConfigError(f"evaluation_profile.{name} must be a non-negative int")
-        if self.simulator_seed_scope not in {"task_environment", "episode"}:
-            raise ConfigError(
-                "evaluation_profile.simulator_seed_scope must be 'task_environment' or 'episode'"
-            )
-        for name in (
-            "camera_height",
-            "camera_width",
-            "settling_steps",
-            "prediction_horizon",
-            "replan_steps",
-        ):
-            _require_positive_int(getattr(self, name), f"evaluation_profile.{name}")
-        action = tuple(self.settling_action)
-        if len(action) != 7:
-            raise ConfigError("evaluation_profile.settling_action must contain seven values")
-        for index, value in enumerate(action):
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ConfigError(f"evaluation_profile.settling_action[{index}] must be numeric")
-            if not math.isfinite(float(value)):
-                raise ConfigError(f"evaluation_profile.settling_action[{index}] must be finite")
-        object.__setattr__(self, "settling_action", tuple(float(value) for value in action))
-        if self.replan_steps > self.prediction_horizon:
-            raise ConfigError("evaluation_profile.replan_steps cannot exceed prediction_horizon")
-        if self.initial_state_selection not in {
-            "rollout_index",
-            "rollout_index_mod_available",
-        }:
-            raise ConfigError("evaluation_profile.initial_state_selection is unsupported")
-        if self.success_metric != "backend_task_success":
-            raise ConfigError("evaluation_profile.success_metric must be 'backend_task_success'")
-        suites = tuple(self.suites)
-        if not suites or any(not isinstance(item, RobotSuiteProfileConfig) for item in suites):
+        try:
+            super().__post_init__()
+        except ProfileError as exc:
+            raise ConfigError(str(exc)) from exc
+        if any(not isinstance(item, RobotSuiteProfileConfig) for item in self.suites):
             raise ConfigError(
                 "evaluation_profile.suites must contain RobotSuiteProfileConfig values"
             )
-        names = [suite.name for suite in suites]
-        if len(set(names)) != len(names):
-            raise ConfigError("evaluation_profile.suites contains duplicate names")
-        object.__setattr__(self, "suites", suites)
-
-    @property
-    def suite_names(self) -> tuple[str, ...]:
-        return tuple(suite.name for suite in self.suites)
-
-    @property
-    def formal_suite_names(self) -> tuple[str, ...]:
-        return tuple(suite.name for suite in self.suites if suite.formal_score)
 
     def suite(self, name: str) -> RobotSuiteProfileConfig:
-        for suite in self.suites:
-            if suite.name == name:
-                return suite
-        raise ConfigError(f"evaluation profile {self.profile_id!r} does not declare suite {name!r}")
+        try:
+            suite = super().suite(name)
+        except ProfileError as exc:
+            raise ConfigError(str(exc)) from exc
+        if not isinstance(suite, RobotSuiteProfileConfig):  # protected by __post_init__
+            raise ConfigError(
+                "evaluation_profile.suites must contain RobotSuiteProfileConfig values"
+            )
+        return suite
 
 
 @dataclass(frozen=True, slots=True)
@@ -643,18 +590,42 @@ class CoverageConfig:
 
     suites: tuple[str, ...]
     tasks: str | tuple[str, ...] = "all"
+    rollouts: str | tuple[int, ...] = "all"
 
     def __post_init__(self) -> None:
         suites = _string_tuple(self.suites, where="execution.coverage.suites")
         if not suites or len(set(suites)) != len(suites):
             raise ConfigError("execution.coverage.suites must be non-empty and unique")
         object.__setattr__(self, "suites", suites)
-        if self.tasks == "all":
+        if self.tasks != "all":
+            tasks = _string_tuple(self.tasks, where="execution.coverage.tasks")
+            if not tasks or len(set(tasks)) != len(tasks):
+                raise ConfigError(
+                    "execution.coverage.tasks must be 'all' or a non-empty unique list"
+                )
+            object.__setattr__(self, "tasks", tasks)
+
+        if self.rollouts == "all":
             return
-        tasks = _string_tuple(self.tasks, where="execution.coverage.tasks")
-        if not tasks or len(set(tasks)) != len(tasks):
-            raise ConfigError("execution.coverage.tasks must be 'all' or a non-empty unique list")
-        object.__setattr__(self, "tasks", tasks)
+        if not isinstance(self.rollouts, (tuple, list)):
+            raise ConfigError(
+                "execution.coverage.rollouts must be 'all' or a non-empty unique list "
+                "of non-negative integers"
+            )
+        rollouts = tuple(self.rollouts)
+        if (
+            not rollouts
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+                for value in rollouts
+            )
+            or len(set(rollouts)) != len(rollouts)
+        ):
+            raise ConfigError(
+                "execution.coverage.rollouts must be 'all' or a non-empty unique list "
+                "of non-negative integers"
+            )
+        object.__setattr__(self, "rollouts", rollouts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -669,6 +640,7 @@ class ExecutionConfig:
     mode: str = "workflow"
     run_id: str | None = None
     coverage: CoverageConfig | None = None
+    scope: str | None = None
 
     def __post_init__(self) -> None:
         if self.mode not in {"workflow", "robotics_evaluation"}:
@@ -683,8 +655,8 @@ class ExecutionConfig:
         if not isinstance(self.resume, bool):
             raise ConfigError("execution.resume must be a bool")
         if self.mode == "workflow":
-            if self.run_id is not None or self.coverage is not None:
-                raise ConfigError("workflow execution does not accept run_id or coverage")
+            if self.scope is not None or self.run_id is not None or self.coverage is not None:
+                raise ConfigError("workflow execution does not accept scope, run_id, or coverage")
         else:
             forbidden = []
             if self.samples != 1:
@@ -698,6 +670,10 @@ class ExecutionConfig:
                     "robotics_evaluation execution rejects Workflow fields: " + ", ".join(forbidden)
                 )
             _require_non_empty_string(self.run_id, "execution.run_id")
+            if self.scope not in _ROBOTICS_EXECUTION_SCOPES:
+                raise ConfigError(
+                    "robotics_evaluation execution requires scope='diagnostic' or 'formal'"
+                )
             if not isinstance(self.coverage, CoverageConfig):
                 raise ConfigError("robotics_evaluation execution requires coverage")
 
@@ -800,10 +776,8 @@ class RunConfig:
         else:
             if self.workflow is not None:
                 raise ConfigError("robotics_evaluation execution requires workflow: null")
-            if runtimes or verifiers:
-                raise ConfigError(
-                    "robotics_evaluation execution rejects unused runtimes and verifiers"
-                )
+            if verifiers:
+                raise ConfigError("robotics_evaluation execution requires verifiers: {}")
             if self.evaluation_profile is None:
                 raise ConfigError("robotics_evaluation execution requires evaluation_profile")
             if self.driver is None:
@@ -812,6 +786,32 @@ class RunConfig:
                 raise ConfigError(
                     "robotics_evaluation execution requires scoring.type='robotics_episode'"
                 )
+            driver_type = self.driver.type
+            if driver_type not in {"fake", "direct", "agent"}:
+                raise ConfigError(
+                    "robotics_evaluation driver.type must be 'fake', 'direct', or 'agent'"
+                )
+            if driver_type in {"fake", "direct"} and runtimes:
+                raise ConfigError(
+                    f"robotics_evaluation {driver_type} driver requires runtimes: {{}}"
+                )
+            if driver_type == "fake":
+                if self.deployment is not None:
+                    raise ConfigError("robotics_evaluation fake driver rejects deployment")
+            else:
+                if self.deployment is None:
+                    raise ConfigError(
+                        f"robotics_evaluation {driver_type} driver requires deployment"
+                    )
+            if driver_type == "agent":
+                runtime = self.driver.options.get("runtime")
+                _require_non_empty_string(runtime, "driver.options.runtime")
+                assert isinstance(runtime, str)
+                if set(runtimes) != {runtime}:
+                    raise ConfigError(
+                        "robotics_evaluation agent driver requires runtimes to contain exactly "
+                        f"driver.options.runtime {runtime!r}"
+                    )
 
 
 # ---- 2. Loading and Hydra composition -------------------------------------
@@ -1181,6 +1181,7 @@ def _parse_robot_evaluation_profile_record(value: Any) -> RobotEvaluationProfile
         "authority_revision",
         "benchmark",
         "benchmark_revision",
+        "task_order_index",
         "rollouts_per_task",
         "numpy_seed",
         "simulator_seed",
@@ -1197,7 +1198,7 @@ def _parse_robot_evaluation_profile_record(value: Any) -> RobotEvaluationProfile
         "success_metric",
     }
     _reject_unknown(raw, allowed, where)
-    _require_keys(raw, allowed, where)
+    _require_keys(raw, allowed - {"task_order_index"}, where)
     suites_raw = _sequence(raw["suites"], f"{where}.suites")
     suites: list[RobotSuiteProfileConfig] = []
     for index, value in enumerate(suites_raw):
@@ -1226,6 +1227,10 @@ def _parse_robot_evaluation_profile_record(value: Any) -> RobotEvaluationProfile
         authority_revision=_raw_string(raw["authority_revision"], f"{where}.authority_revision"),
         benchmark=_raw_string(raw["benchmark"], f"{where}.benchmark"),
         benchmark_revision=_raw_string(raw["benchmark_revision"], f"{where}.benchmark_revision"),
+        task_order_index=_raw_int(
+            raw.get("task_order_index", 0),
+            f"{where}.task_order_index",
+        ),
         rollouts_per_task=_raw_int(raw["rollouts_per_task"], f"{where}.rollouts_per_task"),
         numpy_seed=_raw_int(raw["numpy_seed"], f"{where}.numpy_seed"),
         simulator_seed=_raw_int(raw["simulator_seed"], f"{where}.simulator_seed"),
@@ -1289,7 +1294,17 @@ def _parse_execution(value: Any) -> ExecutionConfig:
     raw = _mapping(value, where)
     _reject_unknown(
         raw,
-        {"mode", "samples", "seed", "limit", "concurrency", "resume", "run_id", "coverage"},
+        {
+            "mode",
+            "scope",
+            "samples",
+            "seed",
+            "limit",
+            "concurrency",
+            "resume",
+            "run_id",
+            "coverage",
+        },
         where,
     )
     mode = _raw_string(raw.get("mode", "workflow"), f"{where}.mode")
@@ -1302,7 +1317,7 @@ def _parse_execution(value: Any) -> ExecutionConfig:
     coverage = None
     if raw.get("coverage") is not None:
         coverage_raw = _mapping(raw["coverage"], f"{where}.coverage")
-        _reject_unknown(coverage_raw, {"suites", "tasks"}, f"{where}.coverage")
+        _reject_unknown(coverage_raw, {"suites", "tasks", "rollouts"}, f"{where}.coverage")
         _require_keys(coverage_raw, {"suites"}, f"{where}.coverage")
         tasks_raw = coverage_raw.get("tasks", "all")
         tasks: str | tuple[str, ...]
@@ -1310,12 +1325,24 @@ def _parse_execution(value: Any) -> ExecutionConfig:
             tasks = "all"
         else:
             tasks = _raw_string_tuple(tasks_raw, f"{where}.coverage.tasks")
+        rollouts_raw = coverage_raw.get("rollouts", "all")
+        rollouts: str | tuple[int, ...]
+        if rollouts_raw == "all":
+            rollouts = "all"
+        else:
+            values = _sequence(rollouts_raw, f"{where}.coverage.rollouts")
+            rollouts = tuple(
+                _raw_int(value, f"{where}.coverage.rollouts[{index}]")
+                for index, value in enumerate(values)
+            )
         coverage = CoverageConfig(
             suites=_raw_string_tuple(coverage_raw["suites"], f"{where}.coverage.suites"),
             tasks=tasks,
+            rollouts=rollouts,
         )
     return ExecutionConfig(
         mode=mode,
+        scope=_optional_string(raw.get("scope"), f"{where}.scope"),
         samples=_raw_int(raw.get("samples", 1), f"{where}.samples"),
         seed=_raw_int(raw.get("seed", 0), f"{where}.seed"),
         limit=(_raw_int(raw["limit"], f"{where}.limit") if raw.get("limit") is not None else None),
@@ -1887,7 +1914,10 @@ def is_canonical_robot_evaluation_profile(profile: RobotEvaluationProfileConfig)
         raise TypeError("profile must be a RobotEvaluationProfileConfig")
     if profile.profile_id not in _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES:
         return False
-    return profile == _canonical_robot_evaluation_profile(profile.profile_id)
+    return _is_canonical_robot_evaluation_profile(
+        profile,
+        _canonical_robot_evaluation_profile(profile.profile_id),
+    )
 
 
 def _validate_reserved_robot_evaluation_profile(
@@ -1896,13 +1926,10 @@ def _validate_reserved_robot_evaluation_profile(
     if profile.profile_id not in _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES:
         return
     canonical = _canonical_robot_evaluation_profile(profile.profile_id)
-    if profile == canonical:
-        return
-    raise ConfigError(
-        f"evaluation_profile.profile_id {profile.profile_id!r} is reserved for the packaged "
-        "Profile, but the composed content differs from that canonical authority; use a "
-        "distinct profile_id for a custom diagnostic profile"
-    )
+    try:
+        validate_reserved_robot_evaluation_profile(profile, canonical)
+    except ProfileError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 def evaluation_profile_digest(profile: RobotEvaluationProfileConfig) -> str:
@@ -1910,10 +1937,7 @@ def evaluation_profile_digest(profile: RobotEvaluationProfileConfig) -> str:
 
     if not isinstance(profile, RobotEvaluationProfileConfig):
         raise TypeError("profile must be a RobotEvaluationProfileConfig")
-    encoded = json.dumps(
-        _jsonable(profile), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    )
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return _reasoning_evaluation_profile_digest(profile)
 
 
 def config_digest(config: RunConfig | object) -> str:
@@ -1936,7 +1960,7 @@ def config_digest(config: RunConfig | object) -> str:
         for key in ("concurrency", "limit", "resume"):
             execution.pop(key, None)
         if execution.get("mode") == "workflow":
-            for key in ("mode", "run_id", "coverage"):
+            for key in ("mode", "scope", "run_id", "coverage"):
                 execution.pop(key, None)
     for resource in payload.get("runtimes", {}).values():
         backend_options = resource.get("options", {}).get("backend", {}).get("options", {})

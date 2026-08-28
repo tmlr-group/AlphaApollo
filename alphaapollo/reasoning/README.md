@@ -1,9 +1,11 @@
 # Reasoning
 
-Two focused packages, plus the private record helpers they share:
+Three focused packages, plus the private record helpers they share:
 
 - `runtime/`: the batch-first Generation-to-Environment loop and complete
   per-task trajectories;
+- `robotics/`: Profile-resolved inference and evaluation, including Episode
+  planning, controllers, Direct/Agentic methods, manifests, and metrics;
 - `verification/`: one shared batch interface for agent-backed and
   deterministic verification.
 
@@ -21,9 +23,21 @@ reasoning/
 ├── runtime/
 │   ├── agent_runtime.py            # AgentTask/AgentTurn/AgentResult and the AgentRuntime ABC
 │   ├── alphaapollo_agent_runtime.py# the batched model-to-Environment loop
+│   ├── evidence.py                 # canonical runtime trajectory projection
 │   ├── trajectory_slot.py          # per-task mutable state that loop drives
 │   ├── external_agent_runtime.py   # third-party agents behind the same contract
 │   └── external/                   # one module per agent vendor; see below
+├── robotics/
+│   ├── profile.py                  # immutable benchmark evaluation authority
+│   ├── planning.py                 # prepared-row validation and Episode scheduling
+│   ├── controller.py               # one Episode's evaluation state machine
+│   ├── interaction.py              # policy horizon, action ledger, Agent Backend view
+│   ├── evaluator.py                # ordered run, retry, cache, and fatal semantics
+│   ├── methods/                    # implementations of the evaluation-method protocol
+│   │   ├── direct.py               # Direct VLA evaluation method
+│   │   └── agentic.py              # Agent runtime bridge and Agentic VLA method
+│   ├── manifests.py                # run manifests and Episode resume validation
+│   └── metrics.py                  # task/Suite/formal score aggregation
 └── verification/
     ├── base.py                     # VerificationRequest/Result and the Verifier ABC
     ├── agent.py                    # agent-backed verification over an AgentRuntime
@@ -31,6 +45,10 @@ reasoning/
     ├── witness.py                  # durable, candidate-bound recomputation evidence
     └── lean4.py                    # the Lean4 kernel checker over that gate
 ```
+
+`robotics` imports Common capabilities but never Workflows. Workflows loads
+YAML and prepared data, selects concrete resources, supplies persistence
+callbacks, and calls the Reasoning evaluator.
 
 `runtime/external/` is the registry the composition root selects a vendor
 through: `cli.py` owns spawning, timeouts, and the process group for all of
