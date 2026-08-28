@@ -866,12 +866,9 @@ def test_live_claude_code_solves_a_task_with_only_bridged_tools(tmp_path: Path) 
 
 
 def _robotics_spec(tool_id: str) -> Any:
-    from alphaapollo.common.execution.tools.robotics import (
-        FINISH_SPEC,
-        ROBOTICS_EXECUTABLE_SPECS,
-    )
+    from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
 
-    for spec in (*ROBOTICS_EXECUTABLE_SPECS, FINISH_SPEC):
+    for spec in ROBOTICS_TOOL_SPECS:
         if spec.tool_id == tool_id:
             return spec
     raise AssertionError(f"no robotics spec named {tool_id!r}")
@@ -937,6 +934,12 @@ def test_an_internal_environment_tool_is_never_bridged() -> None:
 
     A tool the Environment keeps for itself must not become reachable just
     because the run is Environment-backed.
+
+    Read this narrowly. It patches ``_resolve_tool_spec`` because no real
+    robotics spec is internal today, so what it proves is that ``build_server``
+    still applies its ``model_visible`` guard *after* resolution -- not that the
+    fallback itself refuses such a spec. If a robotics spec is ever marked
+    internal, replace the patch with that spec.
     """
 
     from dataclasses import replace as dataclass_replace
@@ -1009,3 +1012,41 @@ def test_a_robotics_tool_call_reaches_the_runtime_owned_environment(tmp_path: Pa
         "instruction": "pick up the bowl",
         "max_actions": 25,
     }
+
+
+def test_the_bridge_and_config_validation_admit_the_same_robotics_tools() -> None:
+    """Both layers must agree on which tools a robotics run may be granted.
+
+    Config validation resolves a robotics run against
+    ``list_tool_specs() + ROBOTICS_TOOL_SPECS`` while the bridge resolves each
+    id through its own fallback. When those two drift, validation accepts a
+    config whose bridge then dies at child spawn -- which is exactly the bug
+    this module's fallback was added to fix, so it is worth pinning rather than
+    re-discovering.
+    """
+
+    from alphaapollo.common.execution.tools import list_tool_specs
+    from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+
+    validation_ids = {
+        spec.tool_id for spec in (*list_tool_specs(include_internal=True), *ROBOTICS_TOOL_SPECS)
+    }
+    bridged_ids = {
+        tool_id for tool_id in validation_ids if _bridge_resolves(tool_id, environment_owned=True)
+    }
+
+    # Every id validation would accept for a robotics run resolves in the
+    # bridge. The internal python tool is the one exception, and it is refused
+    # later by build_server's model_visible guard rather than at resolution.
+    assert validation_ids - bridged_ids == set(), (
+        "config validation accepts tool ids the bridge cannot resolve: "
+        f"{sorted(validation_ids - bridged_ids)}"
+    )
+
+
+def _bridge_resolves(tool_id: str, *, environment_owned: bool) -> bool:
+    try:
+        tool_bridge._resolve_tool_spec(tool_id, environment_owned=environment_owned)
+    except KeyError:
+        return False
+    return True
