@@ -11,6 +11,17 @@ one canonical CLI:
   `vla_act` and `finish`. The Agent attaches to the already-reset Episode and
   cannot reset, close, or step the raw Backend outside the controller ledger.
 
+The Agent's tool grant is `runtimes.<name>.options.tools`. Both shipped leaves
+grant `[vla_act, finish]`; an evaluation Agent may additionally be granted
+`move_to`, `set_gripper`, `retreat`, `rotate_wrist`, and `view_env_state`.
+`vla_act` and `finish` are mandatory — the run measures a policy, and the
+method needs a typed STOP. Note that the primitives execute through the same
+controller ledger as `vla_act`, so their steps count against the Profile's
+`policy_horizon`; `view_env_state` is read-only and consumes no step. The
+perception tools and the depth-based inspection tools are rejected: evaluation
+resolves no perception provider, and the controller's attach-only Backend view
+does not expose the inspection capability.
+
 Configuration has three owners. The packaged evaluation Profile owns benchmark
 semantics (suite sizes, seeds, camera shape, settling, horizons, and retry
 policy). The run leaf owns scope, coverage, dataset selection, method, and

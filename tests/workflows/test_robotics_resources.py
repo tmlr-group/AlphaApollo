@@ -828,3 +828,63 @@ def test_timeout_quarantines_the_run_scoped_adapter_across_episodes() -> None:
             )
         )
     assert underlying.calls == 1
+
+
+def _agent_raw_config(tmp_path: Path, tools: list[str]) -> dict[str, Any]:
+    raw = _raw_config(tmp_path)
+    raw["driver"] = {
+        "type": "agent",
+        "options": {"runtime": "robot_agent", "system_prompt": "Control the robot."},
+    }
+    raw["runtimes"] = {
+        "robot_agent": {
+            "type": "alphaapollo",
+            "options": {
+                "backend": {
+                    "type": "openai_compatible",
+                    "options": {"base_url": "http://127.0.0.1:9/v1"},
+                },
+                "model": "served-model",
+                "tools": tools,
+                "sampling": {"provider_options": {}},
+            },
+        }
+    }
+    return raw
+
+
+def test_agent_driver_accepts_a_widened_robotics_tool_grant(tmp_path: Path) -> None:
+    raw = _agent_raw_config(
+        tmp_path,
+        [
+            "vla_act",
+            "move_to",
+            "set_gripper",
+            "retreat",
+            "rotate_wrist",
+            "view_env_state",
+            "finish",
+        ],
+    )
+
+    resources_module.validate_composition_config(parse_run_config(raw))
+
+
+@pytest.mark.parametrize("unsupported", ["segment", "detect_objects", "back_project"])
+def test_agent_driver_rejects_tools_the_evaluation_path_cannot_serve(
+    tmp_path: Path,
+    unsupported: str,
+) -> None:
+    """Perception has no provider here and depth inspection no Episode capability."""
+
+    raw = _agent_raw_config(tmp_path, ["vla_act", unsupported, "finish"])
+
+    with pytest.raises(ConfigError, match="cannot grant"):
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+
+def test_agent_driver_requires_the_mandatory_tools(tmp_path: Path) -> None:
+    raw = _agent_raw_config(tmp_path, ["vla_act", "move_to"])
+
+    with pytest.raises(ConfigError, match=r"requires the tools \['finish'\]"):
+        resources_module.validate_composition_config(parse_run_config(raw))

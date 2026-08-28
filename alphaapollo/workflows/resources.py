@@ -47,6 +47,7 @@ from typing import Any
 from alphaapollo.common.execution.process_group import signal_process_group
 from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
 from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
+from alphaapollo.reasoning.robotics.methods.agentic import validate_evaluation_tool_ids
 from alphaapollo.reasoning.robotics.profile import (
     PROFILE_OWNED_OPTION_KEYS as _PROFILE_OWNED_OPTION_KEYS,
 )
@@ -1660,10 +1661,10 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     _validate_runtime_resource(runtime_name, runtime)
     runtime_options = _thaw_json(runtime.options)
     tools = _configured_runtime_tools(runtime, where=f"runtime {runtime_name!r}")
-    if tools != ("vla_act", "finish"):
-        raise ConfigError(
-            f"runtime {runtime_name!r}.options.tools must be exactly ['vla_act', 'finish']"
-        )
+    try:
+        validate_evaluation_tool_ids(tools)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"runtime {runtime_name!r}.options.tools is invalid: {exc}") from exc
     sampling = runtime_options.get("sampling", {})
     if isinstance(sampling, Mapping) and sampling.get("provider_options"):
         raise ConfigError(
@@ -2073,7 +2074,6 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
             method: Mapping[str, Any] = {"driver": "direct"}
         else:
             from alphaapollo.common.execution.tools import ToolCatalog
-            from alphaapollo.common.execution.tools.robotics import FINISH_SPEC, VLA_ACT_SPEC
             from alphaapollo.reasoning.robotics import (
                 AgenticEvaluationMethod,
                 RuntimeAgentEpisodeRunner,
@@ -2084,6 +2084,9 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
             runtime_resource = config.runtimes[runtime_name]
             runtime_options = _thaw_json(runtime_resource.options)
             runtime_max_turns = int(runtime_options.get("max_turns", 6))
+            granted_tools = validate_evaluation_tool_ids(
+                _configured_runtime_tools(runtime_resource, where=f"runtime {runtime_name!r}")
+            )
             bridge = RuntimeAgentEpisodeRunner(
                 adapter=fatal_adapter,
                 load_artifact=store.get,
@@ -2098,15 +2101,18 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 ),
                 runtime_max_turns=runtime_max_turns,
                 quarantine=fatal_adapter.quarantine,
+                tool_ids=granted_tools,
             )
-            catalog = ToolCatalog((VLA_ACT_SPEC, FINISH_SPEC))
+            # Same tuple the Environment publishes, so the schema the model is
+            # given is the schema the handler enforces.
+            catalog = ToolCatalog(bridge.tool_specs())
             runtime, owned_generation_backend = _build_runtime(
                 runtime_name,
                 runtime_resource,
                 environment_factory=bridge.environment_factory,
                 verifier_formats={},
                 tools=tuple(spec.to_openai_tool() for spec in catalog.list_specs()),
-                tool_ids=("vla_act", "finish"),
+                tool_ids=granted_tools,
             )
             if owned_generation_backend is not None:
                 owned.append(owned_generation_backend)
@@ -2149,7 +2155,7 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 "system_prompt_digest": hashlib.sha256(
                     options["system_prompt"].encode("utf-8")
                 ).hexdigest(),
-                "tools": ["vla_act", "finish"],
+                "tools": list(granted_tools),
                 "max_turns": runtime_max_turns,
                 "max_vla_actions": int(options.get("max_vla_actions", 25)),
                 "tool_timeout_s": options.get("tool_timeout_s"),

@@ -40,6 +40,7 @@ from alphaapollo.common.execution.tools.robotics import (
     FINISH_SPEC,
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_TOOL_SPECS,
+    VLA_ACT_SPEC,
     InspectionTools,
     MCPPerceptionProvider,
     MCPProviderError,
@@ -53,9 +54,11 @@ from alphaapollo.common.execution.tools.robotics import (
     VLARequest,
     VLAResult,
     build_robotics_tool_executors,
+    vla_act_spec,
 )
 from alphaapollo.common.execution.tools.robotics import mcp as mcp_adapters
 from alphaapollo.common.execution.tools.robotics._shared import runtime_failure
+from alphaapollo.common.execution.tools.robotics.vla import MAX_ACTIONS_LIMIT
 
 
 def _observation(*, frame: str = "frame-1") -> RobotObservation:
@@ -2033,3 +2036,133 @@ def test_environment_step_allowance_clamps_vla_end_to_end() -> None:
     assert len(inner_backend.calls) == 1
     assert transition.done is True
     assert transition.metadata["termination_reason"] == "max_episode_steps_exhausted"
+
+
+def test_vla_act_spec_advertises_a_narrowed_ceiling() -> None:
+    """Nothing validates arguments against the catalog, so the advertised
+    maximum has to match the ceiling the handler enforces."""
+
+    assert vla_act_spec() is VLA_ACT_SPEC
+    assert VLA_ACT_SPEC.parameters["properties"]["max_actions"]["maximum"] == MAX_ACTIONS_LIMIT
+
+    narrowed = vla_act_spec(max_actions_limit=25)
+
+    assert narrowed.tool_id == VLA_ACT_SPEC.tool_id
+    assert narrowed.parameters["properties"]["max_actions"]["maximum"] == 25
+    assert "maximum 25" in narrowed.parameters["properties"]["max_actions"]["description"]
+
+    with pytest.raises(ValueError, match="max_actions_limit must be <="):
+        vla_act_spec(max_actions_limit=MAX_ACTIONS_LIMIT + 1)
+
+
+def test_vla_act_rejects_a_request_above_the_configured_ceiling() -> None:
+    backend = _Backend()
+    tool = VLAActTool(
+        provider=_VLAProvider(),
+        episode=_episode(backend),
+        default_max_actions=25,
+        max_actions_limit=25,
+    )
+    arguments = {"instruction": "pick up the cup", "max_actions": 50}
+
+    response = tool.execute(
+        ToolRequest(call_id="vla-limit-1", tool_id="vla_act", arguments=arguments),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["error"] == "bad arguments for vla_act: max_actions must be <= 25"
+    assert backend.calls == []
+
+
+def test_vla_act_ceiling_must_bound_its_own_default() -> None:
+    with pytest.raises(ValueError, match="default_max_actions must be <= max_actions_limit"):
+        VLAActTool(
+            provider=_VLAProvider(),
+            episode=_episode(_Backend()),
+            default_max_actions=50,
+            max_actions_limit=25,
+        )
+
+
+class _SlowServoBackend(_ServoBackend):
+    """A backend whose every native step outlives a short tool deadline."""
+
+    step_delay_s: float = 0.03
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        time.sleep(self.step_delay_s)
+        return super().execute(action)
+
+
+def _slow_handlers() -> tuple[Mapping[str, ToolExecutor], _SlowServoBackend]:
+    backend = _SlowServoBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        episode=_episode(backend),
+    )
+    return handlers, backend
+
+
+def test_primitive_stops_at_the_tool_deadline_instead_of_spending_its_step_budget() -> None:
+    """`tool_timeout_s` is a hard policy bound; a primitive may not outrun it."""
+
+    handlers, backend = _slow_handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="gripper-timeout",
+            tool_id="set_gripper",
+            arguments={"open": False, "steps": 40},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=0.05),
+    )
+    payload = json.loads(response.stdout)
+
+    # One action is never abandoned mid-flight, so the deadline is observed at
+    # the next boundary: a couple of steps, not the requested forty.
+    assert response.exit_code == 0
+    assert payload["reached"] is False
+    assert 0 < payload["simulator_steps_executed"] < 40
+    assert len(backend.calls) == payload["simulator_steps_executed"]
+
+
+def test_primitive_without_any_progress_reports_the_deadline_as_a_failure() -> None:
+    handlers, backend = _slow_handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="gripper-immediate",
+            tool_id="set_gripper",
+            arguments={"open": False, "steps": 40},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=0.0000001),
+    )
+
+    payload = _failure_payload(response)
+    assert "timeout budget exhausted before any action executed" in payload["error"]
+    assert payload["simulator_steps_executed"] == 0
+    assert backend.calls == []
+
+
+def test_servo_primitive_also_honours_the_tool_deadline() -> None:
+    handlers, backend = _slow_handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="move-timeout",
+            tool_id="move_to",
+            arguments={"x": 0.9, "y": 0.9, "z": 0.9, "max_steps": 60},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=0.05),
+    )
+    payload = json.loads(response.stdout)
+
+    assert response.exit_code == 0
+    assert payload["reached"] is False
+    assert 0 < payload["simulator_steps_executed"] < 60
+    assert len(backend.calls) == payload["simulator_steps_executed"]

@@ -41,6 +41,7 @@ from alphaapollo.reasoning.robotics.manifests import (
     validate_location_free_identity,
 )
 from alphaapollo.reasoning.robotics.methods import (
+    EVALUATION_TOOL_IDS,
     AgentEpisodeRunner,
     AgenticEvaluationMethod,
     AgenticRunFailure,
@@ -48,6 +49,7 @@ from alphaapollo.reasoning.robotics.methods import (
     AgenticVLAProvider,
     DirectEvaluationMethod,
     RuntimeAgentEpisodeRunner,
+    validate_evaluation_tool_ids,
 )
 from alphaapollo.reasoning.robotics.metrics import (
     EpisodeMetricInput,
@@ -74,6 +76,7 @@ from alphaapollo.reasoning.robotics.profile import (
 )
 
 __all__ = [
+    "EVALUATION_TOOL_IDS",
     "ActionAttemptEvidence",
     "ActionEvidence",
     "ActionPhase",
@@ -129,5 +132,6 @@ __all__ = [
     "run_robot_episode",
     "validate_episode_projection",
     "validate_location_free_identity",
+    "validate_evaluation_tool_ids",
     "validate_reserved_robot_evaluation_profile",
 ]
