@@ -270,6 +270,7 @@ def run_gene_discovery(
     thinking: str = DEFAULT_THINKING,
     memory_mode: MemoryMode | str = MemoryMode.OFF,
     memory_profile: str = "semantic",
+    memory_cross_run: bool = False,
     memory_backend: str | None = None,
     memory_backend_config: Mapping[str, Any] | None = None,
     precomputed_state_output: Path | None = None,
@@ -362,6 +363,7 @@ def run_gene_discovery(
             thinking=thinking,
             memory_mode=memory_mode,
             memory_profile=memory_profile,
+            memory_cross_run=memory_cross_run,
             memory_backend=memory_backend,
             memory_backend_config=memory_backend_config,
             grading=grading,
@@ -448,6 +450,7 @@ def _run_prepared_demo(
     thinking: str = DEFAULT_THINKING,
     memory_mode: MemoryMode | str = MemoryMode.OFF,
     memory_profile: str = "semantic",
+    memory_cross_run: bool = False,
     memory_backend: str | None = None,
     memory_backend_config: Mapping[str, Any] | None = None,
     grading: BioGradingConfig = _DEFAULT_GRADING,
@@ -479,6 +482,7 @@ def _run_prepared_demo(
             discovery_budget_count=budget_count,
             mode=mode,
             profile=memory_profile,
+            cross_run=memory_cross_run,
             persistent_backend=(memory_backend or "mem0")
             if mode is MemoryMode.PERSISTENT
             else memory_backend,

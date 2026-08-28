@@ -363,6 +363,7 @@ def run(args: argparse.Namespace) -> Path:
             discovery_budget_count=budget_count,
             mode=mode,
             profile=getattr(args, "memory_profile", "semantic"),
+            cross_run=bool(getattr(args, "memory_cross_run", False)),
             persistent_backend=(backend_name or "mem0")
             if mode is MemoryMode.PERSISTENT
             else backend_name,
@@ -535,6 +536,11 @@ def _parser() -> argparse.ArgumentParser:
         "--memory-profile",
         choices=tuple(name for name in NAMED_PROFILES if name != "off"),
         default="semantic",
+    )
+    parser.add_argument(
+        "--memory-cross-run",
+        action="store_true",
+        help="persist verified outcomes across runs; requires --memory-mode persistent",
     )
     parser.add_argument("--memory-backend")
     parser.add_argument(

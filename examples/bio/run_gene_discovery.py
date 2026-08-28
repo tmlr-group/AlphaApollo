@@ -56,6 +56,11 @@ def main() -> None:
         choices=tuple(name for name in NAMED_PROFILES if name != "off"),
         default="semantic",
     )
+    parser.add_argument(
+        "--memory-cross-run",
+        action="store_true",
+        help="persist verified outcomes across runs; requires --memory-mode persistent",
+    )
     parser.add_argument("--memory-backend")
     parser.add_argument(
         "--memory-backend-config",
@@ -76,6 +81,7 @@ def main() -> None:
         thinking=args.thinking,
         memory_mode=args.memory_mode,
         memory_profile=args.memory_profile,
+        memory_cross_run=args.memory_cross_run,
         memory_backend=args.memory_backend,
         memory_backend_config=(
             json.loads(args.memory_backend_config.read_text(encoding="utf-8"))
