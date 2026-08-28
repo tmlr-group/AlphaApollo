@@ -2083,3 +2083,86 @@ def test_vla_act_ceiling_must_bound_its_own_default() -> None:
             default_max_actions=50,
             max_actions_limit=25,
         )
+
+
+class _SlowServoBackend(_ServoBackend):
+    """A backend whose every native step outlives a short tool deadline."""
+
+    step_delay_s: float = 0.03
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        time.sleep(self.step_delay_s)
+        return super().execute(action)
+
+
+def _slow_handlers() -> tuple[Mapping[str, ToolExecutor], _SlowServoBackend]:
+    backend = _SlowServoBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        episode=_episode(backend),
+    )
+    return handlers, backend
+
+
+def test_primitive_stops_at_the_tool_deadline_instead_of_spending_its_step_budget() -> None:
+    """`tool_timeout_s` is a hard policy bound; a primitive may not outrun it."""
+
+    handlers, backend = _slow_handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="gripper-timeout",
+            tool_id="set_gripper",
+            arguments={"open": False, "steps": 40},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=0.05),
+    )
+    payload = json.loads(response.stdout)
+
+    # One action is never abandoned mid-flight, so the deadline is observed at
+    # the next boundary: a couple of steps, not the requested forty.
+    assert response.exit_code == 0
+    assert payload["reached"] is False
+    assert 0 < payload["simulator_steps_executed"] < 40
+    assert len(backend.calls) == payload["simulator_steps_executed"]
+
+
+def test_primitive_without_any_progress_reports_the_deadline_as_a_failure() -> None:
+    handlers, backend = _slow_handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="gripper-immediate",
+            tool_id="set_gripper",
+            arguments={"open": False, "steps": 40},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=0.0000001),
+    )
+
+    payload = _failure_payload(response)
+    assert "timeout budget exhausted before any action executed" in payload["error"]
+    assert payload["simulator_steps_executed"] == 0
+    assert backend.calls == []
+
+
+def test_servo_primitive_also_honours_the_tool_deadline() -> None:
+    handlers, backend = _slow_handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="move-timeout",
+            tool_id="move_to",
+            arguments={"x": 0.9, "y": 0.9, "z": 0.9, "max_steps": 60},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=0.05),
+    )
+    payload = json.loads(response.stdout)
+
+    assert response.exit_code == 0
+    assert payload["reached"] is False
+    assert 0 < payload["simulator_steps_executed"] < 60
+    assert len(backend.calls) == payload["simulator_steps_executed"]
