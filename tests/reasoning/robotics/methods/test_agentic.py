@@ -26,11 +26,13 @@ from alphaapollo.common.execution.tools.robotics import (
 )
 from alphaapollo.common.generation import GenerationRequest, GenerationResponse, ToolCall
 from alphaapollo.reasoning.robotics import (
+    EVALUATION_TOOL_IDS,
     AgenticEvaluationMethod,
     AgenticRunOutcome,
     AgenticVLAProvider,
     EpisodeInteraction,
     RuntimeAgentEpisodeRunner,
+    validate_evaluation_tool_ids,
 )
 from alphaapollo.reasoning.runtime import (
     AgentResult,
@@ -426,3 +428,79 @@ def test_agentic_outcome_rejects_non_json_evidence() -> None:
             termination_reason="done",
             evidence={"unsafe": object()},
         )
+
+
+def test_evaluation_tool_grant_normalizes_and_requires_the_mandatory_tools() -> None:
+    assert validate_evaluation_tool_ids(["finish", "move_to", "vla_act"]) == (
+        "vla_act",
+        "move_to",
+        "finish",
+    )
+    assert validate_evaluation_tool_ids(EVALUATION_TOOL_IDS) == EVALUATION_TOOL_IDS
+
+    with pytest.raises(ValueError, match=r"requires the tools \['finish'\]"):
+        validate_evaluation_tool_ids(["vla_act"])
+    with pytest.raises(ValueError, match=r"requires the tools \['vla_act'\]"):
+        validate_evaluation_tool_ids(["finish", "move_to"])
+    with pytest.raises(ValueError, match="duplicate"):
+        validate_evaluation_tool_ids(["vla_act", "vla_act", "finish"])
+
+
+def test_evaluation_tool_grant_rejects_tools_the_composition_cannot_serve() -> None:
+    """Perception and depth inspection have no provider or capability here."""
+
+    for unsupported in ("segment", "detect_objects", "view_camera_meta", "back_project"):
+        with pytest.raises(ValueError, match=f"cannot grant \\['{unsupported}'\\]"):
+            validate_evaluation_tool_ids(["vla_act", unsupported, "finish"])
+
+
+def _tool_runner(tool_ids: Sequence[str]) -> RuntimeAgentEpisodeRunner:
+    return RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=lambda _error: None,
+        tool_ids=tool_ids,
+    )
+
+
+def test_environment_factory_registers_only_the_granted_tools() -> None:
+    interaction = _interaction()
+    runner = _tool_runner(EVALUATION_TOOL_IDS)
+    runner._interaction = interaction
+
+    environment = runner.environment_factory(None)
+    robot_environment = environment._environment
+    executable_ids = {spec.tool_id for spec in robot_environment._catalog.list_specs()}
+    finish_ids = {spec.tool_id for spec in robot_environment._finish_catalog.list_specs()}
+
+    # RobotEnvironment holds finish in its own catalog, so the executable half is
+    # exactly what the bridge dispatches.
+    assert executable_ids == set(EVALUATION_TOOL_IDS) - {"finish"}
+    assert finish_ids == {"finish"}
+
+
+def test_environment_factory_defaults_to_the_minimal_grant() -> None:
+    interaction = _interaction()
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=lambda _error: None,
+    )
+    runner._interaction = interaction
+
+    environment = runner.environment_factory(None)
+    executable_ids = {spec.tool_id for spec in environment._environment._catalog.list_specs()}
+
+    assert executable_ids == {"vla_act"}

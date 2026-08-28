@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -31,13 +31,62 @@ if TYPE_CHECKING:
     from alphaapollo.common.execution.tools.robotics.vla import VLARequest, VLAResult
 
 __all__ = [
+    "EVALUATION_TOOL_IDS",
     "AgentEpisodeRunner",
     "AgenticEvaluationMethod",
     "AgenticRunFailure",
     "AgenticRunOutcome",
     "AgenticVLAProvider",
     "RuntimeAgentEpisodeRunner",
+    "validate_evaluation_tool_ids",
 ]
+
+
+_VLA_ACT_TOOL_ID = "vla_act"
+_FINISH_TOOL_ID = "finish"
+_VIEW_ENV_STATE_TOOL_ID = "view_env_state"
+_PRIMITIVE_TOOL_IDS = ("set_gripper", "retreat", "move_to", "rotate_wrist")
+
+# The robotics tools an evaluation Agent may be granted.  ``vla_act`` and
+# ``finish`` are mandatory: the run measures a policy, and the method needs a
+# typed STOP.  The primitives and ``view_env_state`` need nothing beyond the
+# public Episode the controller already hands out.  ``segment`` and
+# ``detect_objects`` are absent because evaluation resolves no perception
+# provider, and ``view_camera_meta``/``back_project`` because they require an
+# inspection capability the controller's attach-only Backend view does not
+# expose.
+EVALUATION_TOOL_IDS = (
+    _VLA_ACT_TOOL_ID,
+    *_PRIMITIVE_TOOL_IDS,
+    _VIEW_ENV_STATE_TOOL_ID,
+    _FINISH_TOOL_ID,
+)
+_REQUIRED_TOOL_IDS = frozenset({_VLA_ACT_TOOL_ID, _FINISH_TOOL_ID})
+# A runner built without an explicit grant keeps the minimal one, so widening
+# the supported set never silently hands an Agent tools nobody asked for.
+_DEFAULT_TOOL_IDS = (_VLA_ACT_TOOL_ID, _FINISH_TOOL_ID)
+
+
+def validate_evaluation_tool_ids(tool_ids: Sequence[str]) -> tuple[str, ...]:
+    """Return the ordered tool grant an evaluation Agent may actually reach."""
+
+    if isinstance(tool_ids, (str, bytes)) or not isinstance(tool_ids, Sequence):
+        raise TypeError("tool_ids must be a sequence of tool ids")
+    selected = tuple(tool_ids)
+    if any(not isinstance(item, str) or not item.strip() for item in selected):
+        raise ValueError("tool_ids must contain non-empty strings")
+    if len(set(selected)) != len(selected):
+        raise ValueError("tool_ids contains duplicate entries")
+    unsupported = sorted(set(selected) - set(EVALUATION_TOOL_IDS))
+    if unsupported:
+        raise ValueError(
+            f"robotics evaluation cannot grant {unsupported}; supported tools are "
+            f"{list(EVALUATION_TOOL_IDS)}"
+        )
+    missing = sorted(_REQUIRED_TOOL_IDS - set(selected))
+    if missing:
+        raise ValueError(f"robotics evaluation requires the tools {missing}")
+    return tuple(id_ for id_ in EVALUATION_TOOL_IDS if id_ in set(selected))
 
 
 @runtime_checkable
@@ -465,7 +514,9 @@ class RuntimeAgentEpisodeRunner:
         tool_timeout_s: float | None,
         runtime_max_turns: int,
         quarantine: Callable[[BaseException], None],
+        tool_ids: Sequence[str] = _DEFAULT_TOOL_IDS,
     ) -> None:
+        self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         if not isinstance(adapter, _PublicVLAAdapter):
             raise TypeError("adapter must expose infer(observation=..., prompt=...)")
         if not callable(load_artifact):
@@ -507,10 +558,12 @@ class RuntimeAgentEpisodeRunner:
     def environment_factory(self, _task: object) -> object:
         from alphaapollo.common.environment.default import ExecutorToolBridge
         from alphaapollo.common.execution.robotics import BackendRobotEpisode
-        from alphaapollo.common.execution.tools import ToolCatalog
+        from alphaapollo.common.execution.tools import ToolCatalog, ToolExecutor
         from alphaapollo.common.execution.tools.robotics import (
-            FINISH_SPEC,
-            VLA_ACT_SPEC,
+            ROBOTICS_TOOL_SPECS,
+            InspectionTools,
+            PrimitiveTools,
+            RoboticsToolExecutor,
             VLAActTool,
         )
 
@@ -535,12 +588,31 @@ class RuntimeAgentEpisodeRunner:
             poison=poison,
         )
         self._provider = provider
-        executor = VLAActTool(
-            provider=provider,
-            episode=episode,
-            default_max_actions=self._max_vla_actions,
+
+        # Only the families this composition can actually supply are registered.
+        # Perception needs a provider the evaluation path does not resolve, and
+        # the camera/depth inspection tools need an Episode capability the
+        # controller's attach-only Backend view does not expose, so neither is
+        # offered here; `_validate_tool_ids` rejects them at configuration time.
+        executors: dict[str, ToolExecutor] = {
+            "vla_act": VLAActTool(
+                provider=provider,
+                episode=episode,
+                default_max_actions=self._max_vla_actions,
+            )
+        }
+        primitive_ids = tuple(id_ for id_ in _PRIMITIVE_TOOL_IDS if id_ in self._tool_ids)
+        if primitive_ids:
+            primitives = PrimitiveTools(episode=episode)
+            executors.update({id_: primitives for id_ in primitive_ids})
+        if _VIEW_ENV_STATE_TOOL_ID in self._tool_ids:
+            executors[_VIEW_ENV_STATE_TOOL_ID] = InspectionTools(episode=episode)
+
+        bridge = ExecutorToolBridge(
+            RoboticsToolExecutor(executors),
+            allowed_tool_ids=tuple(executors),
         )
-        bridge = ExecutorToolBridge(executor, allowed_tool_ids=("vla_act",))
+        specs = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
         return _EvaluationFinishEnvironment(
             RobotEnvironment(
                 episode=episode,
@@ -548,7 +620,7 @@ class RuntimeAgentEpisodeRunner:
                 task_id=interaction.task.task_id,
                 benchmark=interaction.task.benchmark,
                 tool_bridge=bridge,
-                catalog=ToolCatalog((FINISH_SPEC, VLA_ACT_SPEC)),
+                catalog=ToolCatalog(specs),
                 max_turns=self._runtime_max_turns,
                 max_episode_steps=interaction.policy_horizon,
                 tool_timeout_s=self._tool_timeout_s,
@@ -603,7 +675,7 @@ class RuntimeAgentEpisodeRunner:
                     task_id=task.task_id,
                     system=self._system_prompt,
                     prompt=task.instruction,
-                    tools=("vla_act", "finish"),
+                    tools=self._tool_ids,
                     metadata={
                         "session_id": interaction.reset_context.episode_id,
                         "actor": "robotics-agent",
