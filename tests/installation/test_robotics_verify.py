@@ -1,0 +1,143 @@
+"""Unit tests for the dependency-light Robotics verification boundary."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+VERIFY_PATH = Path(__file__).resolve().parents[2] / "requirements" / "robotics" / "verify.py"
+SPEC = importlib.util.spec_from_file_location("alphaapollo_robotics_verify", VERIFY_PATH)
+assert SPEC is not None and SPEC.loader is not None
+verify = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(verify)
+
+
+def test_distribution_versions_accept_the_cpu_torch_local_version() -> None:
+    actual = {"numpy": "1.26.4", "torch": "2.5.1+cpu"}
+    assert (
+        verify.verify_distribution_versions(
+            expected={"numpy": "1.26.4", "torch": "2.5.1"},
+            version_reader=actual.__getitem__,
+        )
+        == actual
+    )
+
+
+def test_distribution_versions_reject_drift() -> None:
+    with pytest.raises(verify.VerificationError, match="must be 1.26.4, found 2.0.0"):
+        verify.verify_distribution_versions(
+            expected={"numpy": "1.26.4"},
+            version_reader=lambda name: "2.0.0",
+        )
+
+
+def test_module_origin_rejects_a_foreign_package(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pinned = tmp_path / "pinned"
+    foreign = tmp_path / "foreign" / "package.py"
+    foreign.parent.mkdir()
+    foreign.write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        verify.importlib,
+        "import_module",
+        lambda name: SimpleNamespace(__file__=str(foreign)),
+    )
+
+    with pytest.raises(verify.VerificationError, match="outside pinned source"):
+        verify.require_module_origin("foreign", pinned)
+
+
+def test_libero_config_is_environment_local(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repository = tmp_path / "repository"
+    venv = tmp_path / "venv"
+    expected = verify.expected_libero_config(repository, venv)
+    for path in expected.values():
+        Path(path).mkdir(parents=True, exist_ok=True)
+    config_root = venv / "libero"
+    config_root.mkdir(parents=True, exist_ok=True)
+    (config_root / "config.yaml").write_text(
+        json.dumps(expected, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("LIBERO_CONFIG_PATH", raising=False)
+
+    assert verify.verify_libero_config(repository, venv) == config_root / "config.yaml"
+
+
+def test_libero_config_rejects_a_home_or_foreign_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LIBERO_CONFIG_PATH", str(tmp_path / "foreign"))
+    with pytest.raises(verify.VerificationError, match="LIBERO_CONFIG_PATH must be"):
+        verify.verify_libero_config(tmp_path / "repository", tmp_path / "venv")
+
+
+def test_libero_source_registration_is_owned_by_the_environment(tmp_path: Path) -> None:
+    repository = tmp_path / "repository"
+    venv = tmp_path / "venv"
+    purelib = venv / "lib" / "python3.11" / "site-packages"
+    purelib.mkdir(parents=True)
+    registration = purelib / "alphaapollo_libero_source.pth"
+    registration.write_text(
+        f"{(repository / 'third_party' / 'libero').resolve()}\n",
+        encoding="utf-8",
+    )
+
+    assert verify.verify_libero_source_registration(repository, venv, purelib) == registration
+
+
+def test_libero_source_registration_rejects_foreign_site_packages(tmp_path: Path) -> None:
+    foreign = tmp_path / "foreign" / "site-packages"
+    foreign.mkdir(parents=True)
+    with pytest.raises(verify.VerificationError, match="site-packages must be inside"):
+        verify.verify_libero_source_registration(
+            tmp_path / "repository",
+            tmp_path / "venv",
+            foreign,
+        )
+
+
+class _Backend:
+    def __init__(self, *, fail_execute: bool = False) -> None:
+        self.calls: list[str] = []
+        self.fail_execute = fail_execute
+        self.observation = SimpleNamespace(artifact_refs=("reset-image",))
+
+    def reset(self, task: Any, context: Any) -> Any:
+        self.calls.append("reset")
+        return SimpleNamespace(observation=self.observation)
+
+    def observe(self) -> Any:
+        self.calls.append("observe")
+        return self.observation
+
+    def execute(self, action: Any) -> Any:
+        self.calls.append("execute")
+        if self.fail_execute:
+            raise RuntimeError("native step failed")
+        observation = SimpleNamespace(artifact_refs=("step-image",))
+        return SimpleNamespace(steps_used=1, observation=observation)
+
+    def close(self) -> None:
+        self.calls.append("close")
+
+
+def test_backend_smoke_orders_reset_observe_step_and_close() -> None:
+    backend = _Backend()
+    verify.exercise_backend(backend, object(), object(), object())
+    assert backend.calls == ["reset", "observe", "execute", "close"]
+
+
+def test_backend_smoke_closes_after_a_step_failure() -> None:
+    backend = _Backend(fail_execute=True)
+    with pytest.raises(RuntimeError, match="native step failed"):
+        verify.exercise_backend(backend, object(), object(), object())
+    assert backend.calls == ["reset", "observe", "execute", "close"]
