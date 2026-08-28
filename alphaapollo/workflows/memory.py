@@ -64,6 +64,10 @@ class WorkflowMemorySession:
         self.run_id = run_id
         self.journal_path = Path(journal_path)
         self.profile = NAMED_PROFILES[config.profile]
+        if adapter is None and config.adapter is None:
+            raise ValueError(
+                "MemoryConfig(adapter=None) is injection-only; pass an adapter instance"
+            )
         self._adapter = adapter or build_workflow_memory_adapter(
             config.adapter, cross_run=config.cross_run
         )

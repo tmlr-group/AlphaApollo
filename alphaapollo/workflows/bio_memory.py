@@ -151,10 +151,10 @@ class BioMemorySession:
         self._input = WorkflowInput(input_id=config.task_id, problem=_BIO_OBJECTIVE)
         self._session = WorkflowMemorySession(
             MemoryConfig(
-                # Names a builtin for config-driven launches only; the injected
-                # BioMemoryAdapter below takes precedence and this value is
-                # never consulted.
-                adapter="verification",
+                # Injection-only: the BioMemoryAdapter below is the projector;
+                # the canonical runtime configuration names no adapter it
+                # would not honor.
+                adapter=None,
                 mode="persistent" if config.mode is MemoryMode.PERSISTENT else "working",
                 top_k=config.top_k,
                 profile=config.profile,
