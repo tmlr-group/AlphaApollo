@@ -529,3 +529,68 @@ def test_environment_factory_advertises_the_configured_vla_budget_as_a_ceiling()
     )
 
     assert spec.parameters["properties"]["max_actions"]["maximum"] == 25
+
+
+def test_generation_request_publishes_the_same_narrowed_schema_as_the_environment() -> None:
+    """The model must be told the bound the handler enforces.
+
+    Nothing validates arguments against the catalog, so a Runtime advertising
+    the package default while the Environment enforces the configured budget
+    would refuse a request the published schema invited.
+    """
+
+    interaction = _interaction()
+    captured: list[GenerationRequest] = []
+
+    class RecordingGenerationBackend:
+        def generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
+            captured.extend(requests)
+            request = requests[0]
+            return [
+                GenerationResponse(
+                    request_id=request.request_id,
+                    group_id=request.group_id,
+                    sample_id=request.sample_id,
+                    content="",
+                    finish_reason="tool_calls",
+                    tool_calls=(
+                        ToolCall(
+                            id="finish-call",
+                            name="finish",
+                            arguments='{"status":"failure","summary":"stopping"}',
+                        ),
+                    ),
+                )
+            ]
+
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=25,
+        tool_timeout_s=None,
+        runtime_max_turns=2,
+        quarantine=lambda _error: None,
+    )
+    # Exactly what the composition root passes to the Runtime.
+    published = tuple(
+        spec.to_openai_tool() for spec in ToolCatalog(runner.tool_specs()).list_specs()
+    )
+    runtime = AlphaApolloAgentRuntime(
+        RecordingGenerationBackend(),
+        model="fake",
+        environment_factory=runner.environment_factory,
+        max_turns=2,
+        tools=published,
+    )
+    runner.bind_runtime(runtime)
+
+    runner(interaction)
+
+    assert captured
+    tools = {tool["function"]["name"]: tool for tool in captured[0].tools}
+    advertised = tools["vla_act"]["function"]["parameters"]["properties"]["max_actions"]["maximum"]
+
+    assert advertised == 25

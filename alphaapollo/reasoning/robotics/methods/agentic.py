@@ -555,17 +555,33 @@ class RuntimeAgentEpisodeRunner:
             raise RuntimeError("Agent episode runner runtime is already bound")
         self._runtime = runtime
 
+    def tool_specs(self) -> tuple[Any, ...]:
+        """Return the exact specs this runner publishes.
+
+        The Generation catalog and the Environment catalog must be the same
+        tuple: nothing validates arguments against the schema, so a model told
+        a bound the handler does not enforce -- or not told the bound it does
+        -- loses a turn to an avoidable argument error.
+        """
+
+        from alphaapollo.common.execution.tools.robotics import (
+            ROBOTICS_TOOL_SPECS,
+            vla_act_spec,
+        )
+
+        granted = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
+        narrowed = vla_act_spec(max_actions_limit=self._max_vla_actions)
+        return tuple(narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted)
+
     def environment_factory(self, _task: object) -> object:
         from alphaapollo.common.environment.default import ExecutorToolBridge
         from alphaapollo.common.execution.robotics import BackendRobotEpisode
         from alphaapollo.common.execution.tools import ToolCatalog, ToolExecutor
         from alphaapollo.common.execution.tools.robotics import (
-            ROBOTICS_TOOL_SPECS,
             InspectionTools,
             PrimitiveTools,
             RoboticsToolExecutor,
             VLAActTool,
-            vla_act_spec,
         )
 
         interaction = self._interaction
@@ -618,9 +634,6 @@ class RuntimeAgentEpisodeRunner:
             RoboticsToolExecutor(executors),
             allowed_tool_ids=tuple(executors),
         )
-        granted = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
-        narrowed = vla_act_spec(max_actions_limit=self._max_vla_actions)
-        specs = tuple(narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted)
         return _EvaluationFinishEnvironment(
             RobotEnvironment(
                 episode=episode,
@@ -628,7 +641,7 @@ class RuntimeAgentEpisodeRunner:
                 task_id=interaction.task.task_id,
                 benchmark=interaction.task.benchmark,
                 tool_bridge=bridge,
-                catalog=ToolCatalog(specs),
+                catalog=ToolCatalog(self.tool_specs()),
                 max_turns=self._runtime_max_turns,
                 max_episode_steps=interaction.policy_horizon,
                 tool_timeout_s=self._tool_timeout_s,

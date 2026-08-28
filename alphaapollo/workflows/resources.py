@@ -2074,7 +2074,6 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
             method: Mapping[str, Any] = {"driver": "direct"}
         else:
             from alphaapollo.common.execution.tools import ToolCatalog
-            from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
             from alphaapollo.reasoning.robotics import (
                 AgenticEvaluationMethod,
                 RuntimeAgentEpisodeRunner,
@@ -2104,9 +2103,9 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 quarantine=fatal_adapter.quarantine,
                 tool_ids=granted_tools,
             )
-            catalog = ToolCatalog(
-                tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in granted_tools)
-            )
+            # Same tuple the Environment publishes, so the schema the model is
+            # given is the schema the handler enforces.
+            catalog = ToolCatalog(bridge.tool_specs())
             runtime, owned_generation_backend = _build_runtime(
                 runtime_name,
                 runtime_resource,
