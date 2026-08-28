@@ -46,6 +46,7 @@ from typing import Any
 
 from alphaapollo.common.execution.process_group import signal_process_group
 from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
+from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
 from alphaapollo.reasoning.robotics.profile import (
     PROFILE_OWNED_OPTION_KEYS as _PROFILE_OWNED_OPTION_KEYS,
 )
@@ -1589,6 +1590,12 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
 
     if backend.type != "libero":
         raise ConfigError(f"robotics evaluation {driver_type} driver requires a LIBERO Backend")
+    if profile.invalid_episode_retries != 0:
+        raise ConfigError(
+            "real LIBERO robotics evaluation requires "
+            "evaluation_profile.invalid_episode_retries=0 because the current Backend "
+            "cannot replay the same seeded task environment for an invalid retry"
+        )
     from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
 
     adapter_identity = LIBERO_OPENPI_ADAPTER_IDENTITY
@@ -1743,6 +1750,10 @@ def _openpi_deployment_spec(resource: ResourceConfig) -> _OpenPIDeploymentSpec:
     )
     for key in ("openpi_source_revision", "policy_config", "checkpoint_identity"):
         _non_empty_string(expected[key], f"deployment.options.expected.{key}")
+    try:
+        validate_location_free_identity(expected, path="deployment.options.expected")
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
 
     from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
 
@@ -1754,10 +1765,6 @@ def _openpi_deployment_spec(resource: ResourceConfig) -> _OpenPIDeploymentSpec:
     }
     for key, required in required_identity.items():
         if key in expected and expected[key] != required:
-            raise ConfigError(
-                f"deployment.options.expected.{key} must match the adapter identity {required!r}"
-            )
-        if key != "model_type" and expected[key] != required:
             raise ConfigError(
                 f"deployment.options.expected.{key} must match the adapter identity {required!r}"
             )
@@ -2093,7 +2100,7 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 quarantine=fatal_adapter.quarantine,
             )
             catalog = ToolCatalog((VLA_ACT_SPEC, FINISH_SPEC))
-            runtime, generation_backend = _build_runtime(
+            runtime, owned_generation_backend = _build_runtime(
                 runtime_name,
                 runtime_resource,
                 environment_factory=bridge.environment_factory,
@@ -2101,15 +2108,15 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 tools=tuple(spec.to_openai_tool() for spec in catalog.list_specs()),
                 tool_ids=("vla_act", "finish"),
             )
-            if generation_backend is not None:
-                owned.append(generation_backend)
+            if owned_generation_backend is not None:
+                owned.append(owned_generation_backend)
             owned.append(runtime)
             bridge.bind_runtime(runtime)
             evaluation_method = AgenticEvaluationMethod(bridge)
             sampling = dict(runtime_options.get("sampling", {}))
-            generation_backend = runtime_options["backend"]
-            generation_options = generation_backend.get("options", {})
-            if generation_backend["type"] == "openai_compatible":
+            generation_backend_config = runtime_options["backend"]
+            generation_options = generation_backend_config.get("options", {})
+            if generation_backend_config["type"] == "openai_compatible":
                 generation_identity = {
                     "type": "openai_compatible",
                     "model": runtime_options["model"],

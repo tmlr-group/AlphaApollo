@@ -38,6 +38,7 @@ from alphaapollo.reasoning.robotics.manifests import (
     project_episode_result,
     robot_episode_fingerprint,
     validate_episode_projection,
+    validate_location_free_identity,
 )
 from alphaapollo.reasoning.robotics.methods import (
     AgentEpisodeRunner,
@@ -127,5 +128,6 @@ __all__ = [
     "robot_episode_fingerprint",
     "run_robot_episode",
     "validate_episode_projection",
+    "validate_location_free_identity",
     "validate_reserved_robot_evaluation_profile",
 ]

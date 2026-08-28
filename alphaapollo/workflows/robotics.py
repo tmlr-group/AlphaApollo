@@ -129,7 +129,8 @@ def build_robotics_episode_plan(
 
 def _robotics_episode_fingerprint(spec: EpisodeSpec) -> str:
     fingerprint = robot_episode_fingerprint(spec.to_dict())
-    assert fingerprint is not None
+    if fingerprint is None:
+        raise RuntimeError("EpisodeSpec did not produce a stable JSON fingerprint")
     return fingerprint
 
 
@@ -491,7 +492,7 @@ def run_robotics_evaluation(
             return suite, fingerprint, episode_root / "result.json", episode_root / "episode.json"
 
         def load_cached(index: int, spec: EpisodeSpec) -> RunRecord | None:
-            suite, fingerprint, result_path, _evidence_path = episode_cache_context(index, spec)
+            suite, fingerprint, result_path, evidence_path = episode_cache_context(index, spec)
             if not should_resume:
                 return None
             return load_run_record(
@@ -500,6 +501,7 @@ def run_robotics_evaluation(
                 identity_digest=run_identity,
                 fingerprint=fingerprint,
                 evaluator_identity=evaluator_identity,
+                expected_trajectory_location=evidence_path,
                 expected_problem_index=index,
                 expected_suite_task_count=suite.task_count,
                 expected_rollouts_per_task=profile.rollouts_per_task,

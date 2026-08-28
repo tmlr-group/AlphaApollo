@@ -278,6 +278,9 @@ def test_real_diagnostic_run_configs_compose_and_pass_static_preflight(
         runtime = config.runtimes["robot_agent"]
         assert runtime.options["tools"] == ("vla_act", "finish")
         assert runtime.options["sampling"]["provider_options"] == {}
+        # One vla_act may perform several OpenPI re-predictions. Keep the
+        # call-level timeout unset and rely on the finite per-inference timeout.
+        assert "tool_timeout_s" not in config.driver.options
 
 
 @pytest.mark.parametrize(

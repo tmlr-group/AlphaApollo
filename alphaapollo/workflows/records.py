@@ -909,6 +909,7 @@ def load_run_record(
     identity_digest: str,
     fingerprint: str,
     evaluator_identity: str | None = None,
+    expected_trajectory_location: str | Path | None = None,
     expected_problem_index: int | None = None,
     expected_suite_task_count: int | None = None,
     expected_rollouts_per_task: int | None = None,
@@ -965,6 +966,15 @@ def load_run_record(
         ):
             return None
         evidence_path = Path(record.trajectory_location)
+        if expected_trajectory_location is not None:
+            expected_path = Path(expected_trajectory_location).resolve()
+            try:
+                stored_path = evidence_path.resolve()
+            except (OSError, RuntimeError):
+                return None
+            if stored_path != expected_path:
+                return None
+            evidence_path = expected_path
         try:
             evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):

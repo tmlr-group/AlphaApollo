@@ -25,6 +25,79 @@ checkpoint identity in that deployment selection. The external recipe contains
 no launcher, checkpoint locator, or shutdown option, so AlphaApollo never owns
 or signals that service.
 
+From the repository root, use a dedicated AlphaApollo evaluation environment
+with the pinned LIBERO checkout, its simulator dependencies, and no unrelated
+regular `libero` package that could override the checkout's namespace package.
+Parquet preparation and loading require the `data` extra:
+
+```bash
+git submodule update --init --depth 1 third_party/libero
+python -m pip install -e ".[data]"
+export ALPHAAPOLLO_REPO_ROOT="$(pwd -P)"
+export PYTHONPATH="$ALPHAAPOLLO_REPO_ROOT/third_party/libero${PYTHONPATH:+:$PYTHONPATH}"
+export LIBERO_CONFIG_PATH=/absolute/path/to/libero-config
+
+python - <<'PY'
+import json
+import os
+from pathlib import Path
+
+repo = Path(os.environ["ALPHAAPOLLO_REPO_ROOT"])
+config_root = Path(os.environ["LIBERO_CONFIG_PATH"]).expanduser()
+if not config_root.is_absolute():
+    raise SystemExit("LIBERO_CONFIG_PATH must be absolute")
+package_root = repo / "third_party/libero/libero/libero"
+if not package_root.is_dir():
+    raise SystemExit(f"pinned LIBERO source is missing: {package_root}")
+datasets_root = config_root / "datasets"
+datasets_root.mkdir(parents=True, exist_ok=True)
+config = {
+    "benchmark_root": str(package_root),
+    "bddl_files": str(package_root / "bddl_files"),
+    "init_states": str(package_root / "init_files"),
+    "datasets": str(datasets_root),
+    "assets": str(package_root / "assets"),
+}
+config_path = config_root / "config.yaml"
+content = json.dumps(config) + "\n"
+if config_path.exists() and config_path.read_text(encoding="utf-8") != content:
+    raise SystemExit(f"refusing to overwrite a different LIBERO config: {config_path}")
+config_path.write_text(content, encoding="utf-8")
+PY
+```
+
+The external `datasets` directory may remain empty because evaluation does not
+read demonstrations. The other paths are pinned runtime inputs. The evaluation
+preflight resolves every imported module and resource path and rejects a copied
+or site-packages LIBERO runtime. Verify the import before a long run:
+
+```bash
+python - <<'PY'
+import os
+from pathlib import Path
+
+import libero.libero
+
+repo = Path(os.environ["ALPHAAPOLLO_REPO_ROOT"])
+expected = (repo / "third_party/libero/libero/libero").resolve()
+actual = Path(libero.libero.__file__).resolve().parent
+if actual != expected:
+    raise SystemExit(f"foreign LIBERO import: {actual} != {expected}")
+print(actual)
+PY
+```
+
+PyTorch 2.6 changed `torch.load` to use its restricted weights-only loader by
+default, while the pinned trusted LIBERO Initial State files contain NumPy
+arrays. Until the runtime loader carries a scoped NumPy allowlist, run the
+dedicated evaluation process with the compatibility override below. It disables
+the safer loader process-wide, so do not use it for untrusted checkpoints or
+state files:
+
+```bash
+export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
+```
+
 Prepare one integrity-checked suite build first:
 
 ```bash

@@ -42,6 +42,7 @@ __all__ = [
     "project_episode_result",
     "robot_episode_fingerprint",
     "validate_episode_projection",
+    "validate_location_free_identity",
 ]
 
 
@@ -126,7 +127,9 @@ def _is_sha256(value: object) -> bool:
     )
 
 
-def _reject_manifest_locations_and_secrets(value: object, *, path: str) -> None:
+def validate_location_free_identity(value: object, *, path: str) -> None:
+    """Reject fields and values that cannot enter a persisted run identity."""
+
     if isinstance(value, Mapping):
         for key, item in value.items():
             normalized_key = key.strip().lower().replace("-", "_")
@@ -136,10 +139,10 @@ def _reject_manifest_locations_and_secrets(value: object, *, path: str) -> None:
                 raise ValueError(
                     f"RunManifest must not persist location or credential field {path}.{key}"
                 )
-            _reject_manifest_locations_and_secrets(item, path=f"{path}.{key}")
+            validate_location_free_identity(item, path=f"{path}.{key}")
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
-            _reject_manifest_locations_and_secrets(item, path=f"{path}[{index}]")
+            validate_location_free_identity(item, path=f"{path}[{index}]")
     elif isinstance(value, str) and (
         value.startswith(("/", "~/", "file://"))
         or "://" in value
@@ -170,7 +173,7 @@ class RoboticsRunManifest:
             if not isinstance(value, Mapping):
                 raise TypeError(f"RunManifest {name} must be a mapping")
             frozen = _freeze_json_mapping(value, where=f"RunManifest.{name}")
-            _reject_manifest_locations_and_secrets(frozen, path=f"$.{name}")
+            validate_location_free_identity(frozen, path=f"$.{name}")
             object.__setattr__(self, name, frozen)
 
     @property

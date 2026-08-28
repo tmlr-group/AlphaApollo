@@ -829,6 +829,23 @@ def test_resume_refuses_a_result_whose_episode_evidence_was_modified(tmp_path: P
     assert restored["episode_evidence_schema_version"] == 5
 
 
+def test_resume_reads_only_the_cache_key_derived_episode_evidence(tmp_path: Path) -> None:
+    config = parse_run_config(_raw_config(tmp_path))
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    result_path = next((tmp_path / "output" / "episodes").glob("*/result.json"))
+    evidence_path = result_path.with_name("episode.json")
+    redirected_evidence = tmp_path / "redirected-episode.json"
+    redirected_evidence.write_bytes(evidence_path.read_bytes())
+    tampered = json.loads(result_path.read_text(encoding="utf-8"))
+    tampered["trajectory_location"] = str(redirected_evidence.resolve())
+    result_path.write_text(json.dumps(tampered), encoding="utf-8")
+
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+
+    restored = json.loads(result_path.read_text(encoding="utf-8"))
+    assert restored["trajectory_location"] == str(evidence_path.resolve())
+
+
 def test_resume_refuses_orientation_only_v4_episode_evidence(tmp_path: Path) -> None:
     config = parse_run_config(_raw_config(tmp_path))
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])

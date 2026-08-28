@@ -238,6 +238,80 @@ def test_static_preflight_fails_before_any_resource_constructor(
     assert constructions == []
 
 
+@pytest.mark.parametrize("lifecycle", ["managed", "external"])
+@pytest.mark.parametrize(
+    "checkpoint_identity",
+    [
+        "gs://private-bucket/checkpoint",
+        "file:///private/checkpoint",
+        "/private/checkpoint",
+        "C:/private/checkpoint",
+    ],
+)
+def test_checkpoint_identity_location_fails_before_resource_construction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lifecycle: str,
+    checkpoint_identity: str,
+) -> None:
+    raw = _raw_config(tmp_path, lifecycle=lifecycle)
+    raw["deployment"]["options"]["expected"]["checkpoint_identity"] = checkpoint_identity
+    constructions: list[str] = []
+    monkeypatch.setattr(
+        resources_module,
+        "_start_managed_openpi",
+        lambda _deployment: constructions.append("process"),
+    )
+    monkeypatch.setattr(
+        vla_module,
+        "OpenPIClientPolicy",
+        lambda **_kwargs: constructions.append("policy"),
+    )
+
+    with pytest.raises(
+        ConfigError,
+        match=r"deployment\.options\.expected\.checkpoint_identity",
+    ):
+        compose_robotics_evaluation_resources(parse_run_config(raw))
+
+    assert constructions == []
+
+
+def test_hierarchical_public_checkpoint_identity_is_location_free(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _raw_config(tmp_path, lifecycle="external")
+    raw["deployment"]["options"]["expected"]["checkpoint_identity"] = "openpi-assets/pi05_libero"
+    policies = _install_healthy_policy(monkeypatch)
+
+    with compose_robotics_evaluation_resources(parse_run_config(raw)) as resources:
+        assert resources.deployment_identity["expected"]["checkpoint_identity"] == (
+            "openpi-assets/pi05_libero"
+        )
+
+    assert len(policies) == 1
+
+
+def test_real_libero_invalid_retry_fails_before_resource_construction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _raw_config(tmp_path, lifecycle="managed")
+    raw["evaluation_profile"]["invalid_episode_retries"] = 1
+    constructions: list[str] = []
+    monkeypatch.setattr(
+        resources_module,
+        "_start_managed_openpi",
+        lambda _deployment: constructions.append("process"),
+    )
+
+    with pytest.raises(ConfigError, match="invalid_episode_retries=0"):
+        compose_robotics_evaluation_resources(parse_run_config(raw))
+
+    assert constructions == []
+
+
 def test_formal_profile_without_a_formal_suite_fails_before_resource_construction(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
