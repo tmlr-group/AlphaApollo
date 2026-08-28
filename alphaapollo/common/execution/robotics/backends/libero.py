@@ -717,6 +717,19 @@ def _task_spec(task: RobotTask) -> tuple[LiberoDistribution, dict[str, Any]]:
     return distribution, spec
 
 
+def validate_libero_task(task: RobotTask) -> None:
+    """Validate a prepared LIBERO task without acquiring simulator resources.
+
+    Episode planners use this boundary before starting a managed policy service
+    or constructing a Backend.  ``_task_spec`` remains the single schema and
+    package-identity authority used again by :meth:`LiberoBackend.reset`.
+    """
+
+    if not isinstance(task, RobotTask):
+        raise TypeError("task must be a RobotTask")
+    _task_spec(task)
+
+
 def _task_environment_key(
     task: RobotTask,
     distribution: LiberoDistribution,
@@ -1586,4 +1599,5 @@ __all__ = [
     "LiberoBackend",
     "LiberoConformanceError",
     "LiberoDistribution",
+    "validate_libero_task",
 ]

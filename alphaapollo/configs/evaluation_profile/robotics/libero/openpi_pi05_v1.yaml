@@ -5,6 +5,7 @@ profile_id: openpi_pi05_libero_v1
 authority_revision: 15a9616a00943ada6c20a0f158e3adb39df2ccac
 benchmark: libero
 benchmark_revision: 8f1084e3132a39270c3a13ebe37270a43ece2a01
+task_order_index: 0
 rollouts_per_task: 50
 numpy_seed: 7
 simulator_seed: 7
