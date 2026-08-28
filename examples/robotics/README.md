@@ -217,17 +217,41 @@ private network.
 
 ## MCP perception tier: SAM3
 
-`services/sam3_server.py` is a dependency-free protocol fixture: it answers the
-perception wire contract but never detects anything, so it is only useful for
-exercising the transport. `services/sam3_hf_server.py` serves the same contract
-from a real `facebook/sam3` checkout through `transformers`. Neither is started
-by a launcher script: each takes required flags and loads weights, so launch
-them by hand.
+Two services answer the same perception wire contract. They differ in what they
+need and in what they can tell you, so they are documented separately. Neither
+is started by a launcher script; launch the one you want by hand.
+
+```bash
+python -m pip install -e ".[mcp]"
+```
+
+### `sam3_server.py` — protocol fixture
+
+A dependency-free fixture: it reads no pixels and always answers with an empty
+`items` list, so it exercises the transport and the response shape and nothing
+else. It loads no weights and takes no required arguments; `--host` and
+`--port` are optional and default to `127.0.0.1:8003`.
+
+```bash
+python examples/robotics/services/sam3_server.py
+```
+
+Because it never looks at a frame it needs no artifact store, and passing
+`--model-path` or `--artifact-root` is an error. Only `--port` has to mirror
+the config:
+
+| Flag | Config key it must match | Symptom of a mismatch |
+| --- | --- | --- |
+| `--port` | `environment.options.providers.perception.options.endpoint` | the provider cannot connect |
+
+### `sam3_hf_server.py` — real `facebook/sam3` service
+
+Serves the same contract from a real checkout through `transformers`, so it
+requires the heavier extra, a model path, and access to the run's artifact
+store.
 
 ```bash
 python -m pip install -e ".[mcp,robotics-services]"
-
-python examples/robotics/services/sam3_server.py --host 127.0.0.1 --port 8003
 
 python examples/robotics/services/sam3_hf_server.py \
   --host 127.0.0.1 --port 8003 \
@@ -243,12 +267,12 @@ Two flags must mirror the config that selects the provider:
 | `--port` | `environment.options.providers.perception.options.endpoint` | the provider cannot connect |
 | `--artifact-root` | `environment.options.artifact_root` | `artifact <id> not found under <root>` |
 
-The service runs on the same host as the workflow and reads frames straight out
-of the shared artifact store (`root/<digest[:2]>/<digest>`), so `--artifact-root`
-and `artifact_root` must resolve to the same directory; run both sides from the
-repository root or pass absolute paths on both sides. The service does not
-authenticate its callers: keep `--host` on the loopback interface. Requested
-artifact ids are accepted only in the store's own form, a lowercase
+This service runs on the same host as the workflow and reads frames straight
+out of the shared artifact store (`root/<digest[:2]>/<digest>`), so
+`--artifact-root` and `artifact_root` must resolve to the same directory; run
+both sides from the repository root or pass absolute paths on both sides. It
+does not authenticate its callers: keep `--host` on the loopback interface.
+Requested artifact ids are accepted only in the store's own form, a lowercase
 64-character sha256 digest, so a request body cannot address a file outside the
 root.
 
@@ -292,5 +316,10 @@ master + `robocasa` source + downloaded kitchen assets) in the workflow
 environment. Prepared instructions are revision specific because the
 environment refuses a scene whose sampled instruction differs from the prepared
 one, so rebuild prepared rows when the RoboCasa or robosuite revision moves.
+
 PandaOmron actions are 12-dim, which no shipped policy service produces today,
-and there is no RoboCasa evaluation leaf yet.
+so RoboCasa has no run leaf here yet and no shipped way to run end to end. The
+removed demo did not provide one either: it drove the Backend the superseded
+way, through `environment.options.providers`, and could only be configured with
+offline `fake` providers, so it exercised composition rather than the Backend
+under a policy. Writing that leaf on the shared evaluator is tracked in #361.

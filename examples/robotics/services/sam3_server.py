@@ -1,14 +1,16 @@
-"""Protocol-only MCP perception fixture used by the LIBERO demo.
+"""Protocol-only MCP perception fixture for the perception wire contract.
 
 Both tools answer with an empty ``items`` list: a well-formed "nothing found".
 The fixture reads no pixels, so any detection it invented would confirm
-whatever the planner asked about and turn the demo's verification channel into
-an echo of the query. An empty result keeps the planner's verification honest
-while still exercising the transport and the response shape.
+whatever the caller asked about and turn a planner's verification channel into
+an echo of its own query. An empty result keeps that verification honest while
+still exercising the transport and the response shape.
 
-``min_score`` is accepted because the perception tool always sends it; with no
-candidates to filter it has nothing to do here. Use ``sam3_hf_server.py`` for a
-service that actually looks at the frame.
+It therefore loads no weights and needs no artifact store: ``--host`` and
+``--port`` are the only arguments, both optional. ``min_score`` is accepted
+because the perception tool always sends it; with no candidates to filter it
+has nothing to do here. Use ``sam3_hf_server.py`` for a service that actually
+looks at the frame.
 """
 
 from __future__ import annotations
