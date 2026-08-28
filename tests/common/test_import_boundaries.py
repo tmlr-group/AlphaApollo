@@ -222,10 +222,7 @@ def test_global_schema_package_is_removed() -> None:
 def test_product_lines_do_not_import_sibling_policy_or_workflows() -> None:
     for product in _PRODUCTS:
         forbidden = {prefix for prefix in _PRODUCT_PREFIXES if prefix != f"alphaapollo.{product}"}
-        # Evaluation is an application package and may compose top-level
-        # Workflows; Runtime/Verification remain the lower Reasoning layers.
-        if product != "reasoning":
-            forbidden.add("alphaapollo.workflows")
+        forbidden.add("alphaapollo.workflows")
         assert _find_violations(_PACKAGE_ROOT / product, forbidden) == []
 
 

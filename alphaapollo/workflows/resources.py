@@ -31,15 +31,35 @@ Read it by section:
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import math
-from collections.abc import Mapping, Sequence
+import os
+import signal
+import socket
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.execution.process_group import signal_process_group
+from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
+from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
+from alphaapollo.reasoning.robotics.profile import (
+    PROFILE_OWNED_OPTION_KEYS as _PROFILE_OWNED_OPTION_KEYS,
+)
 from alphaapollo.reasoning.runtime import AlphaApolloAgentRuntime
+from alphaapollo.reasoning.runtime.evidence import (
+    generation_provenance_record as _generation_provenance_record,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    json_value as _json_value,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    wire_generation_tool_call as _wire_generation_tool_call,
+)
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
     AgentVerifierConfig,
@@ -55,20 +75,19 @@ from alphaapollo.workflows.config import (
     WorkflowConfig,
     _thaw_json,
 )
-from alphaapollo.workflows.data import (
-    _generation_provenance_record,
-    _json_value,
-    _wire_generation_tool_call,
-)
 from alphaapollo.workflows.records import Workflow
 
 __all__ = [
     "ExecutionResources",
+    "PROFILE_OWNED_OPTION_KEYS",
     "RobotEvaluationResources",
     "compose_resources",
     "compose_robotics_evaluation_resources",
     "validate_composition_config",
 ]
+
+# Compatibility export; semantic ownership remains in Reasoning.
+PROFILE_OWNED_OPTION_KEYS = _PROFILE_OWNED_OPTION_KEYS
 
 
 # ---- 1. Owned adapters and the offline fake backend -----------------------
@@ -1497,47 +1516,34 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
 # ---- Robotics evaluation resource composition -------------------------------
 
 
-_PROFILE_OWNED_OPTION_KEYS = frozenset(
-    {
-        "camera_height",
-        "camera_width",
-        "initial_state_selection",
-        "invalid_episode_retries",
-        "max_episode_steps",
-        "numpy_seed",
-        "policy_horizon",
-        "prediction_horizon",
-        "replan_steps",
-        "rollouts_per_task",
-        "seed",
-        "settling_action",
-        "settling_steps",
-        "simulator_seed",
-        "simulator_seed_scope",
-        "success_metric",
-    }
-)
-
-
 def _validate_evaluation_profile_ownership(config: RunConfig) -> None:
     """Reject Profile-owned values outside the Profile before any constructor runs."""
 
     conflicts: list[str] = []
 
-    def visit(value: object, path: str) -> None:
+    def visit(value: object, path: str, *, runtime_options: bool = False) -> None:
         if isinstance(value, Mapping):
             for key, item in value.items():
                 child = f"{path}.{key}"
-                if key in _PROFILE_OWNED_OPTION_KEYS:
+                # Agent sampling seed is model randomness, not the Profile's
+                # NumPy/Simulator seed. Keep the semantic path distinction
+                # instead of banning every mapping key spelled ``seed``.
+                if key in _PROFILE_OWNED_OPTION_KEYS and not (
+                    runtime_options and path.endswith(".sampling") and key == "seed"
+                ):
                     conflicts.append(child)
-                visit(item, child)
+                visit(item, child, runtime_options=runtime_options)
         elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
             for index, item in enumerate(value):
-                visit(item, f"{path}[{index}]")
+                visit(item, f"{path}[{index}]", runtime_options=runtime_options)
 
     visit(_thaw_json(config.environment.options), "environment.options")
     for name, resource in config.runtimes.items():
-        visit(_thaw_json(resource.options), f"runtimes.{name}.options")
+        visit(
+            _thaw_json(resource.options),
+            f"runtimes.{name}.options",
+            runtime_options=True,
+        )
     for name in ("deployment", "driver"):
         resource = getattr(config, name)
         if resource is not None:
@@ -1553,9 +1559,13 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     _validate_evaluation_profile_ownership(config)
     profile = config.evaluation_profile
     assert profile is not None
+    if config.execution.scope == "formal" and not profile.formal_suite_names:
+        raise ConfigError(
+            "formal robotics evaluation requires at least one Profile Suite with formal_score=true"
+        )
     if (profile.camera_height, profile.camera_width) != (256, 256):
         raise ConfigError(
-            "fake-only robotics evaluation cannot enact a custom render resolution; "
+            "robotics evaluation cannot enact a custom render resolution; "
             "evaluation_profile.camera_height and camera_width must both be 256"
         )
     if config.environment.type != "robotics":
@@ -1568,21 +1578,249 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     )
     _validate_robotics_backend(options["backend"], artifact_root=options.get("artifact_root"))
     assert config.driver is not None
-    if config.driver.type in {"direct", "agent"}:
+    driver_type = config.driver.type
+    backend = _nested_resource(options["backend"], where="environment.options.backend")
+    if driver_type == "fake":
+        _fake_evaluation_method_spec(config.driver)
+        if backend.type != "fake":
+            raise ConfigError("fake robotics evaluation requires a fake Backend")
+        if config.execution.scope != "diagnostic":
+            raise ConfigError("fake robotics evaluation can only request diagnostic scope")
+        return
+
+    if backend.type != "libero":
+        raise ConfigError(f"robotics evaluation {driver_type} driver requires a LIBERO Backend")
+    if profile.invalid_episode_retries != 0:
         raise ConfigError(
-            f"robotics evaluation driver type {config.driver.type!r} is not implemented in PR #330"
+            "real LIBERO robotics evaluation requires "
+            "evaluation_profile.invalid_episode_retries=0 because the current Backend "
+            "cannot replay the same seeded task environment for an invalid retry"
         )
-    if config.driver.type != "fake":
-        raise ConfigError("robotics evaluation driver.type currently must be 'fake'")
-    _fake_evaluation_driver_spec(config.driver)
-    if config.deployment is not None:
-        raise ConfigError("fake robotics evaluation does not accept a deployment resource")
+    from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
+
+    adapter_identity = LIBERO_OPENPI_ADAPTER_IDENTITY
+    if profile.prediction_horizon != adapter_identity.native_action_chunk_size:
+        raise ConfigError(
+            "evaluation_profile.prediction_horizon must match the OpenPI adapter native "
+            f"chunk size {adapter_identity.native_action_chunk_size}"
+        )
+    if options.get("artifact_root") is None:
+        raise ConfigError("real robotics evaluation requires environment.options.artifact_root")
+    if config.execution.concurrency != 1:
+        raise ConfigError("real robotics evaluation requires execution.concurrency=1")
+    if config.execution.resume:
+        raise ConfigError("real robotics evaluation requires execution.resume=false")
+    coverage = config.execution.coverage
+    assert coverage is not None
+    if config.execution.scope == "formal" and (
+        coverage.suites != profile.formal_suite_names
+        or coverage.tasks != "all"
+        or coverage.rollouts != "all"
+    ):
+        raise ConfigError(
+            "formal robotics evaluation requires the complete formal Profile Suite, Task, and "
+            "rollout coverage"
+        )
+    if config.deployment is None:
+        raise ConfigError(f"robotics evaluation {driver_type} driver requires deployment")
+    _openpi_deployment_spec(config.deployment)
+
+    if driver_type == "direct":
+        _closed_options(
+            config.driver.options,
+            allowed=set(),
+            required=set(),
+            where="driver.options",
+        )
+        return
+
+    if driver_type != "agent":  # RunConfig normally rejects this first.
+        raise ConfigError("robotics evaluation driver.type must be fake, direct, or agent")
+    driver_options = _closed_options(
+        config.driver.options,
+        allowed={"runtime", "system_prompt", "max_vla_actions", "tool_timeout_s"},
+        required={"runtime", "system_prompt"},
+        where="driver.options",
+    )
+    runtime_name = _non_empty_string_value(driver_options["runtime"], "driver.options.runtime")
+    _non_empty_string(driver_options["system_prompt"], "driver.options.system_prompt")
+    max_vla_actions = driver_options.get("max_vla_actions", 25)
+    _positive_int(max_vla_actions, "driver.options.max_vla_actions")
+    if max_vla_actions > 100:
+        raise ConfigError("driver.options.max_vla_actions must be <= 100")
+    tool_timeout = driver_options.get("tool_timeout_s")
+    if tool_timeout is not None:
+        _positive_finite_number(tool_timeout, "driver.options.tool_timeout_s")
+
+    runtime = config.runtimes[runtime_name]
+    if runtime.type != "alphaapollo":
+        raise ConfigError(
+            "the first Agentic robotics vertical slice requires runtime.type='alphaapollo'"
+        )
+    _validate_runtime_resource(runtime_name, runtime)
+    runtime_options = _thaw_json(runtime.options)
+    tools = _configured_runtime_tools(runtime, where=f"runtime {runtime_name!r}")
+    if tools != ("vla_act", "finish"):
+        raise ConfigError(
+            f"runtime {runtime_name!r}.options.tools must be exactly ['vla_act', 'finish']"
+        )
+    sampling = runtime_options.get("sampling", {})
+    if isinstance(sampling, Mapping) and sampling.get("provider_options"):
+        raise ConfigError(
+            "robotics Agent runtime sampling.provider_options must be empty so the resolved "
+            "method identity cannot omit provider-specific result-affecting fields"
+        )
 
 
-def _fake_evaluation_driver_spec(resource: ResourceConfig) -> tuple[str, object]:
-    """Parse and validate the fake Driver once at the composition boundary."""
+def _positive_finite_number(value: object, where: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ConfigError(f"{where} must be finite and positive")
+    return float(value)
 
-    from alphaapollo.common.execution.robotics import DriverDecision, RobotAction
+
+@dataclass(frozen=True, slots=True)
+class _OpenPIDeploymentSpec:
+    lifecycle: str
+    host: str
+    port: int
+    startup_timeout_s: float
+    infer_timeout_s: float
+    expected: Mapping[str, Any]
+    checkpoint: str | None = None
+    shutdown_timeout_s: float | None = None
+    api_key_env: str | None = None
+
+
+def _openpi_deployment_spec(resource: ResourceConfig) -> _OpenPIDeploymentSpec:
+    if resource.type != "openpi":
+        raise ConfigError("deployment.type must be 'openpi'")
+    raw = _closed_options(
+        resource.options,
+        allowed={
+            "lifecycle",
+            "host",
+            "port",
+            "checkpoint",
+            "startup_timeout_s",
+            "infer_timeout_s",
+            "shutdown_timeout_s",
+            "api_key_env",
+            "expected",
+        },
+        required={
+            "lifecycle",
+            "host",
+            "port",
+            "startup_timeout_s",
+            "infer_timeout_s",
+            "expected",
+        },
+        where="deployment.options",
+    )
+    lifecycle = raw["lifecycle"]
+    if lifecycle not in {"managed", "external"}:
+        raise ConfigError("deployment.options.lifecycle must be 'managed' or 'external'")
+    host = _non_empty_string_value(raw["host"], "deployment.options.host")
+    if any(character.isspace() for character in host):
+        raise ConfigError("deployment.options.host cannot contain whitespace")
+    port = raw["port"]
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ConfigError("deployment.options.port must be an integer from 1 to 65535")
+    startup = _positive_finite_number(
+        raw["startup_timeout_s"], "deployment.options.startup_timeout_s"
+    )
+    inference = _positive_finite_number(
+        raw["infer_timeout_s"], "deployment.options.infer_timeout_s"
+    )
+    expected = _closed_options(
+        raw["expected"],
+        allowed={
+            "openpi_source_revision",
+            "policy_config",
+            "checkpoint_identity",
+            "model_type",
+        },
+        required={"openpi_source_revision", "policy_config", "checkpoint_identity"},
+        where="deployment.options.expected",
+    )
+    for key in ("openpi_source_revision", "policy_config", "checkpoint_identity"):
+        _non_empty_string(expected[key], f"deployment.options.expected.{key}")
+    try:
+        validate_location_free_identity(expected, path="deployment.options.expected")
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+
+    from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
+
+    adapter = LIBERO_OPENPI_ADAPTER_IDENTITY
+    required_identity = {
+        "openpi_source_revision": adapter.openpi_source_revision,
+        "policy_config": adapter.policy_config,
+        "model_type": adapter.model_type,
+    }
+    for key, required in required_identity.items():
+        if key in expected and expected[key] != required:
+            raise ConfigError(
+                f"deployment.options.expected.{key} must match the adapter identity {required!r}"
+            )
+
+    api_key_env = raw.get("api_key_env")
+    if api_key_env is not None:
+        api_key_env = _non_empty_string_value(api_key_env, "deployment.options.api_key_env")
+        if "=" in api_key_env or not api_key_env.replace("_", "a").isalnum():
+            raise ConfigError("deployment.options.api_key_env must name an environment variable")
+
+    checkpoint = raw.get("checkpoint")
+    shutdown: float | None = None
+    if lifecycle == "managed":
+        checkpoint = _non_empty_string_value(checkpoint, "deployment.options.checkpoint")
+        shutdown = _positive_finite_number(
+            raw.get("shutdown_timeout_s"), "deployment.options.shutdown_timeout_s"
+        )
+        _validate_checkpoint_locator(checkpoint)
+    else:
+        forbidden = [key for key in ("checkpoint", "shutdown_timeout_s") if key in raw]
+        if forbidden:
+            raise ConfigError(
+                f"external OpenPI deployment rejects managed-only fields: {forbidden}"
+            )
+    return _OpenPIDeploymentSpec(
+        lifecycle=lifecycle,
+        host=host,
+        port=port,
+        startup_timeout_s=startup,
+        infer_timeout_s=inference,
+        expected=expected,
+        checkpoint=checkpoint,
+        shutdown_timeout_s=shutdown,
+        api_key_env=api_key_env,
+    )
+
+
+def _validate_checkpoint_locator(value: str) -> None:
+    if "://" in value:
+        authority_and_path = value.split("://", 1)[1]
+        authority = authority_and_path.split("/", 1)[0]
+        if "@" in authority or "?" in value or "#" in value:
+            raise ConfigError(
+                "deployment.options.checkpoint remote URI must use ambient credentials "
+                "and omit userinfo, query, and fragment"
+            )
+        return
+    if not Path(value).expanduser().is_dir():
+        raise ConfigError("deployment.options.checkpoint local path must be an existing directory")
+
+
+def _fake_evaluation_method_spec(resource: ResourceConfig) -> tuple[str, object]:
+    """Parse and validate the fake method once at the composition boundary."""
+
+    from alphaapollo.common.execution.robotics import RobotAction
+    from alphaapollo.reasoning.robotics import DriverDecision
 
     options = _closed_options(
         _thaw_json(resource.options),
@@ -1621,7 +1859,7 @@ def _fake_evaluation_driver_spec(resource: ResourceConfig) -> tuple[str, object]
     return identity, decision
 
 
-class _FakeEvaluationDriver:
+class _FakeEvaluationMethod:
     def __init__(self, decision: object) -> None:
         self._decision = decision
 
@@ -1632,20 +1870,86 @@ class _FakeEvaluationDriver:
         return None
 
 
-@dataclass(slots=True)
-class RobotEvaluationResources:
-    """Lifecycle-owned Backend and Driver for robotics evaluation."""
+_OPENPI_SERVICE_ROOT = Path(__file__).resolve().parents[2] / "examples/robotics/services"
+_MANAGED_OPENPI_LAUNCHER = _OPENPI_SERVICE_ROOT / "serve_openpi_server.sh"
+_MANAGED_OPENPI_RUNTIME = _OPENPI_SERVICE_ROOT / "_openpi_runtime.sh"
+_MANAGED_OPENPI_SERVER = _OPENPI_SERVICE_ROOT / "openpi_policy_server.py"
 
-    backend: object
-    driver: object
-    driver_identity: str
+
+@dataclass(slots=True)
+class _ManagedOpenPIProcess:
+    process: subprocess.Popen[Any]
+    shutdown_timeout_s: float
+    code_identity: Mapping[str, str]
     _closed: bool = False
+
+    def raise_if_exited(self) -> None:
+        returncode = self.process.poll()
+        if returncode is not None:
+            raise RuntimeError(
+                f"managed OpenPI process exited before readiness (exit code {returncode})"
+            )
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        error = _shutdown_resources((self.driver, self.backend))
+        if self.process.poll() is not None:
+            return
+        signal_process_group(self.process, signal.SIGTERM)
+        try:
+            self.process.wait(timeout=self.shutdown_timeout_s)
+        except subprocess.TimeoutExpired:
+            signal_process_group(self.process, signal.SIGKILL)
+            try:
+                self.process.wait(timeout=self.shutdown_timeout_s)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError("owned OpenPI process group did not stop after SIGKILL") from exc
+
+
+@dataclass(slots=True)
+class RobotEvaluationResources:
+    """Lifecycle-owned Backend and method for robotics evaluation."""
+
+    driver: object
+    method: Mapping[str, Any]
+    adapter_identity: Mapping[str, Any]
+    deployment_identity: Mapping[str, Any]
+    backend_identity: Mapping[str, Any]
+    checkpoint_identity_verified: bool
+    _backend_factory: Callable[[], object]
+    _owned: list[object]
+    _fatal_adapter: RunScopedVLAAdapter | None = None
+    _backend: object | None = None
+    _closed: bool = False
+
+    @property
+    def backend(self) -> object:
+        return self.activate_backend()
+
+    @property
+    def evaluation_method(self) -> object:
+        """Return the Reasoning method under its canonical vocabulary."""
+
+        return self.driver
+
+    @property
+    def fatal_error(self) -> BaseException | None:
+        return None if self._fatal_adapter is None else self._fatal_adapter.fatal_error
+
+    def activate_backend(self) -> object:
+        if self._closed:
+            raise RuntimeError("robotics evaluation resources are closed")
+        if self._backend is None:
+            self._backend = self._backend_factory()
+            self._owned.append(self._backend)
+        return self._backend
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        error = _shutdown_resources(self._owned)
         if error is not None:
             raise error
 
@@ -1662,29 +1966,326 @@ class RobotEvaluationResources:
 
 
 def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationResources:
-    """Construct the PR #330 FakeBackend/FakeDriver vertical slice."""
+    """Acquire one run-scoped robotics method without resetting the simulator."""
 
     _validate_robotics_evaluation_config(config)
     backend_resource = _nested_resource(
         config.environment.options["backend"], where="environment.options.backend"
     )
-    if backend_resource.type != "fake":
-        raise ConfigError(
-            "PR #330 composes only FakeBackend; concrete LIBERO resources remain later work"
+    assert config.driver is not None
+    if config.driver.type == "fake":
+        fixture_identity, decision = _fake_evaluation_method_spec(config.driver)
+        evaluation_method = _FakeEvaluationMethod(decision)
+        decision_identity = {
+            "actions": [action.to_dict() for action in decision.actions],
+            "stop_reason": (None if decision.stop_reason is None else decision.stop_reason.value),
+            "usage": dict(decision.usage),
+        }
+        backend_options = _thaw_json(backend_resource.options)
+        return RobotEvaluationResources(
+            driver=evaluation_method,
+            method={
+                "driver": "fake",
+                "fixture": fixture_identity,
+                "decision_sha256": hashlib.sha256(
+                    json.dumps(
+                        decision_identity,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest(),
+            },
+            adapter_identity={"type": "fake"},
+            deployment_identity={"type": "none"},
+            backend_identity={
+                "type": "fake",
+                "config_sha256": hashlib.sha256(
+                    json.dumps(
+                        backend_options,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest(),
+            },
+            checkpoint_identity_verified=False,
+            _backend_factory=lambda: _fake_robot_backend(config.environment.options["backend"]),
+            _owned=[evaluation_method],
         )
-    backend = _fake_robot_backend(config.environment.options["backend"])
+
+    assert config.deployment is not None and config.evaluation_profile is not None
+    deployment = _openpi_deployment_spec(config.deployment)
+    owned: list[object] = []
     try:
-        assert config.driver is not None
-        driver_identity, decision = _fake_evaluation_driver_spec(config.driver)
-        driver = _FakeEvaluationDriver(decision)
+        api_key = _deployment_api_key(deployment)
+        managed = _start_managed_openpi(deployment)
+        if managed is not None:
+            owned.append(managed)
+        from alphaapollo.common.execution.workspace import ArtifactStore
+        from alphaapollo.common.generation.vla import (
+            LIBERO_OPENPI_ADAPTER_IDENTITY,
+            LiberoOpenPIAdapter,
+            OpenPIClientPolicy,
+        )
+
+        policy_options: dict[str, Any] = {
+            "host": deployment.host,
+            "port": deployment.port,
+            "api_key": api_key,
+            "expected": deployment.expected,
+            "startup_timeout_s": deployment.startup_timeout_s,
+            "infer_timeout_s": deployment.infer_timeout_s,
+        }
+        if managed is not None:
+            policy_options["startup_probe"] = managed.raise_if_exited
+        policy = OpenPIClientPolicy(
+            **policy_options,
+        )
+        owned.append(policy)
+        store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
+        adapter = LiberoOpenPIAdapter(policy=policy, load_artifact=store.get)
+        fatal_adapter = RunScopedVLAAdapter(adapter, close_policy=policy.close)
+        profile = config.evaluation_profile
+        deployment_identity, verified = _resolved_openpi_identity(policy, deployment, managed)
+        if config.execution.scope == "formal" and not verified:
+            raise ConfigError(
+                "formal robotics evaluation requires a content-verified OpenPI checkpoint; "
+                "the current handshake reports checkpoint_identity_verified=false"
+            )
+        backend_identity = {
+            "type": "libero",
+            "benchmark_revision": profile.benchmark_revision,
+            "camera_height": profile.camera_height,
+            "camera_width": profile.camera_width,
+            "environment_version": backend_resource.options.get("environment_version"),
+            "enable_depth": backend_resource.options.get("enable_depth", False),
+        }
+        backend_factory = lambda: _libero_robot_backend(  # noqa: E731
+            config.environment.options["backend"],
+            artifact_store=store,
+            camera_height=profile.camera_height,
+            camera_width=profile.camera_width,
+        )
+
+        if config.driver.type == "direct":
+            from alphaapollo.reasoning.robotics import DirectEvaluationMethod
+
+            evaluation_method = DirectEvaluationMethod(fatal_adapter)
+            method: Mapping[str, Any] = {"driver": "direct"}
+        else:
+            from alphaapollo.common.execution.tools import ToolCatalog
+            from alphaapollo.common.execution.tools.robotics import FINISH_SPEC, VLA_ACT_SPEC
+            from alphaapollo.reasoning.robotics import (
+                AgenticEvaluationMethod,
+                RuntimeAgentEpisodeRunner,
+            )
+
+            options = _thaw_json(config.driver.options)
+            runtime_name = options["runtime"]
+            runtime_resource = config.runtimes[runtime_name]
+            runtime_options = _thaw_json(runtime_resource.options)
+            runtime_max_turns = int(runtime_options.get("max_turns", 6))
+            bridge = RuntimeAgentEpisodeRunner(
+                adapter=fatal_adapter,
+                load_artifact=store.get,
+                system_prompt=options["system_prompt"],
+                prediction_horizon=profile.prediction_horizon,
+                replan_steps=profile.replan_steps,
+                max_vla_actions=int(options.get("max_vla_actions", 25)),
+                tool_timeout_s=(
+                    None
+                    if options.get("tool_timeout_s") is None
+                    else float(options["tool_timeout_s"])
+                ),
+                runtime_max_turns=runtime_max_turns,
+                quarantine=fatal_adapter.quarantine,
+            )
+            catalog = ToolCatalog((VLA_ACT_SPEC, FINISH_SPEC))
+            runtime, owned_generation_backend = _build_runtime(
+                runtime_name,
+                runtime_resource,
+                environment_factory=bridge.environment_factory,
+                verifier_formats={},
+                tools=tuple(spec.to_openai_tool() for spec in catalog.list_specs()),
+                tool_ids=("vla_act", "finish"),
+            )
+            if owned_generation_backend is not None:
+                owned.append(owned_generation_backend)
+            owned.append(runtime)
+            bridge.bind_runtime(runtime)
+            evaluation_method = AgenticEvaluationMethod(bridge)
+            sampling = dict(runtime_options.get("sampling", {}))
+            generation_backend_config = runtime_options["backend"]
+            generation_options = generation_backend_config.get("options", {})
+            if generation_backend_config["type"] == "openai_compatible":
+                generation_identity = {
+                    "type": "openai_compatible",
+                    "model": runtime_options["model"],
+                    "identity_verified": False,
+                    "config": {
+                        "max_retries": generation_options.get("max_retries", 3),
+                        "timeout": generation_options.get("timeout", 300),
+                        "return_token_ids": generation_options.get("return_token_ids", False),
+                    },
+                }
+            else:
+                generation_identity = {
+                    "type": "fake",
+                    "model": runtime_options["model"],
+                    "identity_verified": True,
+                    "config": {
+                        "fixture_sha256": hashlib.sha256(
+                            json.dumps(
+                                generation_options,
+                                sort_keys=True,
+                                separators=(",", ":"),
+                            ).encode("utf-8")
+                        ).hexdigest(),
+                    },
+                }
+            method = {
+                "driver": "agent",
+                "runtime_type": runtime_resource.type,
+                "model": runtime_options["model"],
+                "system_prompt_digest": hashlib.sha256(
+                    options["system_prompt"].encode("utf-8")
+                ).hexdigest(),
+                "tools": ["vla_act", "finish"],
+                "max_turns": runtime_max_turns,
+                "max_vla_actions": int(options.get("max_vla_actions", 25)),
+                "tool_timeout_s": options.get("tool_timeout_s"),
+                "image_history_messages": runtime_options.get("image_history_messages"),
+                "sampling": {
+                    "temperature": sampling.get("temperature", 0.6),
+                    "max_tokens": sampling.get("max_tokens", 4096),
+                    "top_p": sampling.get("top_p", 1.0),
+                    "seed": sampling.get("seed"),
+                    "tool_choice": sampling.get("tool_choice"),
+                },
+                "generation_backend": generation_identity,
+            }
+        owned.append(evaluation_method)
+        return RobotEvaluationResources(
+            driver=evaluation_method,
+            method=method,
+            adapter_identity=LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict(),
+            deployment_identity=deployment_identity,
+            backend_identity=backend_identity,
+            checkpoint_identity_verified=verified,
+            _backend_factory=backend_factory,
+            _owned=owned,
+            _fatal_adapter=fatal_adapter,
+        )
     except BaseException:
-        backend.close()
+        _shutdown_resources(owned)
         raise
-    return RobotEvaluationResources(
-        backend=backend,
-        driver=driver,
-        driver_identity=driver_identity,
+
+
+def _deployment_api_key(deployment: _OpenPIDeploymentSpec) -> str | None:
+    if deployment.api_key_env is None:
+        return None
+    value = os.environ.get(deployment.api_key_env)
+    if value is None or not value:
+        raise ConfigError(
+            f"deployment.options.api_key_env references unset environment variable "
+            f"{deployment.api_key_env!r}"
+        )
+    return value
+
+
+def _start_managed_openpi(
+    deployment: _OpenPIDeploymentSpec,
+) -> _ManagedOpenPIProcess | None:
+    if deployment.lifecycle == "external":
+        return None
+    code_identity = _managed_openpi_code_identity()
+    _require_port_available(deployment.host, deployment.port)
+    assert deployment.checkpoint is not None and deployment.shutdown_timeout_s is not None
+    process = subprocess.Popen(  # noqa: S603 - fixed repository launcher and argv
+        [
+            str(_MANAGED_OPENPI_LAUNCHER),
+            "--checkpoint",
+            deployment.checkpoint,
+            "--checkpoint-identity",
+            str(deployment.expected["checkpoint_identity"]),
+            "--host",
+            deployment.host,
+            "--port",
+            str(deployment.port),
+        ],
+        start_new_session=True,
     )
+    return _ManagedOpenPIProcess(
+        process=process,
+        shutdown_timeout_s=deployment.shutdown_timeout_s,
+        code_identity=code_identity,
+    )
+
+
+def _managed_openpi_code_identity() -> dict[str, str]:
+    identity: dict[str, str] = {}
+    for label, path in (
+        ("launcher_content_sha256", _MANAGED_OPENPI_LAUNCHER),
+        ("runtime_content_sha256", _MANAGED_OPENPI_RUNTIME),
+        ("server_content_sha256", _MANAGED_OPENPI_SERVER),
+    ):
+        if not path.is_file():
+            raise ConfigError(f"fixed OpenPI service file is missing: {path}")
+        try:
+            content = path.read_bytes()
+        except OSError as exc:
+            raise ConfigError(f"could not read fixed OpenPI service file {path}: {exc}") from exc
+        identity[label] = hashlib.sha256(content).hexdigest()
+    return identity
+
+
+def _require_port_available(host: str, port: int) -> None:
+    try:
+        addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ConfigError(f"cannot resolve managed OpenPI host {host!r}: {exc}") from exc
+    last_error: OSError | None = None
+    for family, socket_type, protocol, _canonical, address in addresses:
+        probe = socket.socket(family, socket_type, protocol)
+        try:
+            probe.bind(address)
+            return
+        except OSError as exc:
+            last_error = exc
+        finally:
+            probe.close()
+    raise ConfigError(
+        f"managed OpenPI endpoint {host}:{port} is unavailable or already in use: {last_error}"
+    )
+
+
+def _resolved_openpi_identity(
+    policy: object,
+    deployment: _OpenPIDeploymentSpec,
+    managed: _ManagedOpenPIProcess | None,
+) -> tuple[dict[str, Any], bool]:
+    provenance = getattr(policy, "provenance", None)
+    if not isinstance(provenance, Mapping):
+        raise RuntimeError("OpenPI policy did not expose handshake provenance")
+    server_reported = provenance.get("server_reported")
+    if not isinstance(server_reported, Mapping):
+        raise RuntimeError("OpenPI policy provenance omitted server_reported metadata")
+    observed = server_reported.get("alphaapollo")
+    if not isinstance(observed, Mapping):
+        raise RuntimeError("OpenPI server metadata omitted the alphaapollo identity")
+    verified = observed.get("checkpoint_identity_verified") is True
+    identity = {
+        "type": "openpi",
+        "lifecycle": deployment.lifecycle,
+        "infer_timeout_s": deployment.infer_timeout_s,
+        "expected": dict(deployment.expected),
+        "observed": dict(observed),
+        "client": provenance.get("client"),
+    }
+    if deployment.lifecycle == "managed":
+        if managed is None:
+            raise RuntimeError("managed OpenPI deployment did not retain its owned process")
+        identity["managed_service_code"] = dict(managed.code_identity)
+    return identity, verified
 
 
 def _non_empty_string_value(value: object, where: str) -> str:
@@ -2044,6 +2645,8 @@ def _libero_robot_backend(
     value: object,
     *,
     artifact_store: object,
+    camera_height: int | None = None,
+    camera_width: int | None = None,
 ) -> object:
     """Build the in-process LIBERO simulator backend at the composition boundary."""
 
@@ -2059,8 +2662,10 @@ def _libero_robot_backend(
     options = dict(resource.options)
     return LiberoBackend(
         artifact_store=artifact_store,
-        camera_height=options.get("camera_height", 256),
-        camera_width=options.get("camera_width", 256),
+        camera_height=(
+            options.get("camera_height", 256) if camera_height is None else camera_height
+        ),
+        camera_width=(options.get("camera_width", 256) if camera_width is None else camera_width),
         environment_version=options.get("environment_version"),
         record_dir=options.get("record_dir"),
         record_fps=options.get("record_fps", 20),

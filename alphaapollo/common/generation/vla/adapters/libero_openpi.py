@@ -312,7 +312,7 @@ class LiberoOpenPIAdapter:
             "provider": "openpi",
             "model": OPENPI_MODEL_TYPE,
             "adapter": adapter_identity,
-            # RobotEvaluationDriver and VLAActTool currently retain actions but
+            # RoboticsEvaluationMethod and VLAActTool currently retain actions but
             # not VLAResult.metadata. Keep the complete immutable inference
             # record on every native action so Direct and Agent trajectories do
             # not silently lose checkpoint, transform, or input evidence.

@@ -16,7 +16,6 @@ from PIL import Image
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.robotics import (
-    DriverDecision,
     PublicRobotObservation,
     PublicRobotProprioception,
     PublicRobotRGBView,
@@ -34,6 +33,7 @@ from alphaapollo.common.generation.vla import (
 from alphaapollo.common.generation.vla.adapters.libero_openpi import (
     QUATERNION_NORM_TOLERANCE,
 )
+from alphaapollo.reasoning.robotics import DriverDecision
 
 _OPENPI_REVISION = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
 

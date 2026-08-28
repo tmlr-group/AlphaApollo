@@ -48,12 +48,12 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/output.py` owns backend-neutral bounded output capture and rendering.
   Podman runners and shell tools depend on this lower-level primitive instead
   of sandbox backends importing tool builtins.
-- `execution/robotics/evaluation_episode.py` owns the profile-resolved evaluator
-  loop over a private `RobotBackend`. Its public names remain available from the
-  `execution.robotics` package facade. The distinct `execution/robotics/episode.py`
-  path is reserved by Issue #292 for the public `RobotEpisode` capability, so the
-  evaluator must not reclaim that filename or expose its private task through a
-  Driver request.
+- `execution/robotics/` owns only policy-free robot contracts and Backend
+  capabilities. `episode.py` adapts a private `RobotBackend` to the public
+  `RobotEpisode` interface; `protocol.py`, `schemas.py`, `geometry.py`, and
+  `backends/` define the remaining shared primitives. Evaluation controllers,
+  interactions, evaluation methods, Profiles, manifests, and metrics live under
+  `alphaapollo.reasoning.robotics` and are not re-exported from Common.
 - `execution/sandbox/local.py` bounds wall clock, CPU time and open files, and
   bounds address space where the platform enforces `RLIMIT_AS` (macOS does not,
   and says so). It does **not** bound process count at any setting: `RLIMIT_NPROC`
