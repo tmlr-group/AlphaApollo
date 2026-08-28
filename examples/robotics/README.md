@@ -281,18 +281,16 @@ prepared and configured values are rejected. Camera dimensions size the raw
 offscreen render; policy-specific orientation, resize, normalization, and other
 model transforms belong to the VLA adapter.
 
-## RoboCasa demo
+## RoboCasa backend
 
-`configs/robocasa_demo.yaml` is the RoboCasa counterpart. The in-process backend
-rebuilds the exact prepared scene from the task's
-`(task_name, layout_id, style_id, scene_seed)` triplet and uses that row's
-`scene_seed` as the Simulator seed. It is not replaced by a global execution or
-model sampling seed, so a multi-task run can reproduce distinct prepared
-scenes. The backend takes no options; install RoboCasa (robosuite master +
-`robocasa` source + downloaded kitchen assets) in the workflow environment. The
-bundled demo row was re-derived on
-`robocasa-921c9a5+robosuite-5ce6643` — prepared instructions are
-version-specific because the environment refuses a scene whose sampled
-instruction differs from the prepared one. The demo ships offline `fake`
-providers (PandaOmron actions are 12-dim); swap in MCP providers once a
-RoboCasa-capable policy service exists.
+The in-process RoboCasa backend rebuilds the exact prepared scene from the
+task's `(task_name, layout_id, style_id, scene_seed)` triplet and uses that
+row's `scene_seed` as the Simulator seed. It is not replaced by a global
+execution or model sampling seed, so a multi-task run can reproduce distinct
+prepared scenes. The backend takes no options; install RoboCasa (robosuite
+master + `robocasa` source + downloaded kitchen assets) in the workflow
+environment. Prepared instructions are revision specific because the
+environment refuses a scene whose sampled instruction differs from the prepared
+one, so rebuild prepared rows when the RoboCasa or robosuite revision moves.
+PandaOmron actions are 12-dim, which no shipped policy service produces today,
+and there is no RoboCasa evaluation leaf yet.
