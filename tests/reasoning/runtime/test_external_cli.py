@@ -44,6 +44,18 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalRunOutc
 #: Far longer than the test needs, so a pass proves the cancel did the stopping.
 _UNREACHABLE_TIMEOUT_S = 120.0
 
+#: Some cases below need a child that has exited but has *not* been reaped:
+#: either to stage that state before the pump observes it, or to assert the
+#: pump preserved it. Only ``waitid(..., WNOWAIT)`` can produce it, and CPython
+#: does not build it on Apple platforms, so those cases cannot run there. The
+#: behaviour they guard degrades by design where ``waitid`` is missing --
+#: ``_observe_process_exit`` reaps and authorizes the kill anyway -- so skipping
+#: states that plainly instead of erroring inside a helper.
+_requires_waitid = pytest.mark.skipif(
+    not hasattr(os, "waitid"),
+    reason="requires waitid(WNOWAIT) to observe an exited child without reaping it",
+)
+
 
 def _sleeper(seconds: int) -> list[str]:
     return [sys.executable, "-c", f"import time; time.sleep({seconds})"]
@@ -76,7 +88,12 @@ def _kill_recorded_process(pid_file: Path) -> None:
 
 
 def _wait_for_exit_without_reaping(process: Any, timeout_s: float = 5.0) -> bool:
-    """Wait until a test child exits while keeping its PID/PGID reserved."""
+    """Wait until a test child exits while keeping its PID/PGID reserved.
+
+    Callers must carry ``_requires_waitid``: there is no portable way to see an
+    exited child without reaping it, and reaping here would change the state
+    the production code is being tested against.
+    """
 
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -93,7 +110,55 @@ def _wait_for_exit_without_reaping(process: Any, timeout_s: float = 5.0) -> bool
     return False
 
 
+def _exited_within(process: Any, timeout_s: float) -> bool:
+    """Whether a process has stopped running, reaping it once it has."""
+
+    deadline = time.monotonic() + timeout_s
+    while process.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return process.poll() is not None
+
+
 class TestCancellationStopsTheProcess:
+    def test_a_cancelled_run_kills_the_agent_without_waitid(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The fallback for a platform without waitid must still kill the group.
+
+        Every other cancellation test here is satisfied by a run that reports
+        cancelled=True and stops waiting. A fallback that reported the leader as
+        unsignallable passed all of them while leaving the agent tree running to
+        its own wall clock -- the exact outcome cancellation exists to prevent,
+        and one leaked process tree per cancelled run across a batch. So assert
+        the process, not the report.
+        """
+
+        monkeypatch.setattr(cli, "_HAS_WAITID", False)
+        spawned: list[Any] = []
+        real_popen = cli.subprocess.Popen
+
+        def recording_popen(*args: Any, **kwargs: Any) -> Any:
+            process = real_popen(*args, **kwargs)
+            spawned.append(process)
+            return process
+
+        monkeypatch.setattr(cli.subprocess, "Popen", recording_popen)
+        cancel = threading.Event()
+        timer = threading.Timer(0.3, cancel.set)
+        timer.start()
+        settings = CliSettings(cli=sys.executable, timeout_s=_UNREACHABLE_TIMEOUT_S)
+
+        try:
+            run = run_cli(
+                _sleeper(120), prompt="", workspace=tmp_path, settings=settings, cancel=cancel
+            )
+        finally:
+            timer.cancel()
+
+        assert run.cancelled is True
+        assert len(spawned) == 1
+        assert _exited_within(spawned[0], 5.0)
+
     def test_armed_cancel_ends_the_run_well_before_its_timeout(self, tmp_path: Path) -> None:
         cancel = threading.Event()
         threading.Timer(0.3, cancel.set).start()
@@ -229,6 +294,7 @@ class TestCancellationBoundaries:
         assert run.cancelled is True
         assert time.monotonic() - started < 30.0
 
+    @_requires_waitid
     def test_a_prearmed_signal_outranks_an_already_exited_child(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -526,6 +592,7 @@ class TestInjectedRunnerCompatibility:
 
 
 class TestCancelledRunReclaimsResources:
+    @_requires_waitid
     def test_cancel_during_descendant_drain_stops_the_group_immediately(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -599,6 +666,7 @@ class TestCancelledRunReclaimsResources:
         assert run.stdout == "done\n"
         assert elapsed < 1.0
 
+    @_requires_waitid
     def test_wall_timeout_remains_active_during_descendant_drain(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -688,6 +756,7 @@ class TestCancelledRunReclaimsResources:
         assert run.cancelled is False
         assert run.stdout == "started\n"
 
+    @_requires_waitid
     def test_final_group_kill_keeps_late_complete_output_and_an_unreaped_leader(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
