@@ -414,6 +414,11 @@ class BackendRobotEpisode:
                 pixel_x=pixel_x,
                 pixel_y=pixel_y,
             )
+            # ``episode_steps_used`` is an atomic Backend status field. Do not
+            # let a stale or malformed geometry result create a conflicting
+            # counter in the public inspection payload.
+            if point.steps_used != self._backend.status().episode_steps_used:
+                raise ValueError("grounded point step count disagrees with episode status")
             public_point = RobotGroundedPoint(
                 camera=camera,
                 pixel_x=point.pixel_x,

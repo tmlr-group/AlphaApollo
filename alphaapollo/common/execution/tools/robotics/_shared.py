@@ -25,7 +25,11 @@ from alphaapollo.common.execution.robotics import (
 )
 from alphaapollo.common.execution.tools.base import ToolRequest, ToolResponse
 
-_EXECUTION_COUNTER_KEYS = ("actions_executed", "simulator_steps_executed")
+_EXECUTION_COUNTER_KEYS = (
+    "actions_executed",
+    "simulator_steps_executed",
+    "episode_steps_used",
+)
 
 __all__ = [
     "ToolArgumentError",

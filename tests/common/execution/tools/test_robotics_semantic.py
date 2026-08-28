@@ -1121,6 +1121,13 @@ class _ServoBackend:
         return None
 
 
+@dataclass
+class _MismatchedGroundedPointBackend(_ServoBackend):
+    def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
+        point = super().back_project(camera=camera, pixel_x=pixel_x, pixel_y=pixel_y)
+        return replace(point, steps_used=point.steps_used + 1)
+
+
 def _servo_handlers() -> tuple[Mapping[str, ToolExecutor], _ServoBackend]:
     backend = _ServoBackend()
     handlers = build_robotics_tool_executors(
@@ -1203,6 +1210,28 @@ def test_back_project_returns_auditable_world_coordinates() -> None:
     assert payload["world_xyz"] == [-1.0, 0.0, 0.5]
     assert payload["depth_m"] == 0.5
     assert payload["frame"] == "world"
+
+
+def test_back_project_rejects_counter_mismatch_with_episode_status() -> None:
+    backend = _MismatchedGroundedPointBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        episode=_episode(backend),
+    )
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="project-mismatch",
+            tool_id="back_project",
+            arguments={"camera": "fixed_camera", "pixel": {"x": 1, "y": 2}},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["error"] == "back_project failed for public camera 'fixed_camera'"
+    assert "steps_used" not in payload["traceback"]
 
 
 def test_back_project_fails_recoverably_without_geometry_capability() -> None:
@@ -1663,6 +1692,7 @@ def test_runtime_failure_uncertain_progress_omits_exact_counters() -> None:
         executed={
             "actions_executed": 1,
             "simulator_steps_executed": 3,
+            "episode_steps_used": 7,
             "actions_requested": 2,
         },
         progress_uncertain=True,
@@ -1672,6 +1702,7 @@ def test_runtime_failure_uncertain_progress_omits_exact_counters() -> None:
     assert payload["progress_uncertain"] is True
     assert "actions_executed" not in payload
     assert "simulator_steps_executed" not in payload
+    assert "episode_steps_used" not in payload
     assert payload["actions_requested"] == 2
 
 
@@ -1768,6 +1799,31 @@ def test_vla_act_lost_backend_response_marks_progress_uncertain() -> None:
     assert payload["inference_metadata"] == [
         {"checkpoint": "artifact://vla/fake-v1", "inference_index": 1}
     ]
+
+
+def test_primitive_lost_backend_response_marks_progress_uncertain() -> None:
+    backend = _LostResponseBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        episode=_episode(backend),
+    )
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="primitive-partial-1",
+            tool_id="set_gripper",
+            arguments={"open": False, "steps": 8},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["error"] == "robot controller response lost after execution"
+    assert payload["progress_uncertain"] is True
+    assert "simulator_steps_executed" not in payload
+    assert backend.unconfirmed_actions == 1
+    assert len(backend.calls) == 1
 
 
 def test_vla_act_retains_result_metadata_before_action_budget_validation() -> None:

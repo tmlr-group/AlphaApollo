@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from alphaapollo.common.execution.robotics import (
@@ -173,6 +173,8 @@ def _yaw_from_quat(quat: Sequence[float]) -> float:
 @dataclass
 class PrimitiveTools:
     episode: RobotEpisode
+    _episode_steps_before: int | None = field(default=None, init=False, repr=False)
+    _action_in_flight: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not is_robot_episode(self.episode):
@@ -209,7 +211,35 @@ class PrimitiveTools:
             arguments={"values": [float(v) for v in values]},
             provenance={"provider": "primitive", "primitive": tool_id},
         )
-        return self.episode.execute(action)
+        # Keep this flag set when execute() raises: the action may already have
+        # reached the robot even though no transition came back to us.  The
+        # outer failure envelope must report progress as uncertain rather than
+        # inviting a retry with a fabricated zero-step result.
+        self._action_in_flight = True
+        try:
+            transition = self.episode.execute(action)
+        except Exception:
+            raise
+        else:
+            self._action_in_flight = False
+            return transition
+
+    def _failure_progress(self) -> tuple[dict[str, int], bool]:
+        """Return counters only when the episode snapshot remains trustworthy."""
+
+        if self._action_in_flight or self._episode_steps_before is None:
+            return {}, self._action_in_flight
+        try:
+            after = self.episode.status().episode_steps_used
+        except Exception:
+            return {}, True
+        delta = after - self._episode_steps_before
+        if delta < 0:
+            return {}, True
+        return {
+            "simulator_steps_executed": delta,
+            "episode_steps_used": after,
+        }, False
 
     @staticmethod
     def _consume_steps(
@@ -360,8 +390,12 @@ class PrimitiveTools:
 
     # -- dispatch -------------------------------------------------------------
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
+        self._episode_steps_before = None
+        self._action_in_flight = False
         try:
-            if self.episode.status().done:
+            initial_status = self.episode.status()
+            self._episode_steps_before = initial_status.episode_steps_used
+            if initial_status.done:
                 raise PrimitiveFault("the episode is already terminal")
             if request.tool_id == SET_GRIPPER_SPEC.tool_id:
                 return self._set_gripper(request, context)
@@ -400,7 +434,16 @@ class PrimitiveTools:
             if request.tool_id == ROTATE_WRIST_SPEC.tool_id:
                 return self._rotate_wrist(request, context)
         except Exception as exc:  # noqa: BLE001 - primitive faults are episode data
-            return runtime_failure(request, exc)
+            executed, progress_uncertain = self._failure_progress()
+            return runtime_failure(
+                request,
+                exc,
+                executed=executed,
+                progress_uncertain=progress_uncertain,
+            )
+        finally:
+            self._episode_steps_before = None
+            self._action_in_flight = False
         raise ValueError(f"PrimitiveTools cannot execute {request.tool_id!r}")
 
     def close(self) -> None:
