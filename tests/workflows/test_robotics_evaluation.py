@@ -481,7 +481,7 @@ def test_initial_states_must_agree_on_task_metadata(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("field", "value", "match"),
     [
-        ("benchmark", "robocasa", "does not match Profile benchmark"),
+        ("benchmark", "othersim", "does not match Profile benchmark"),
         ("source_revision", "other-revision", "does not match Profile benchmark_revision"),
     ],
 )

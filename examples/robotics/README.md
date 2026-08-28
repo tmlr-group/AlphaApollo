@@ -304,22 +304,3 @@ generation only. A prepared row may instead carry `simulator_seed`; conflicting
 prepared and configured values are rejected. Camera dimensions size the raw
 offscreen render; policy-specific orientation, resize, normalization, and other
 model transforms belong to the VLA adapter.
-
-## RoboCasa backend
-
-The in-process RoboCasa backend rebuilds the exact prepared scene from the
-task's `(task_name, layout_id, style_id, scene_seed)` triplet and uses that
-row's `scene_seed` as the Simulator seed. It is not replaced by a global
-execution or model sampling seed, so a multi-task run can reproduce distinct
-prepared scenes. The backend takes no options; install RoboCasa (robosuite
-master + `robocasa` source + downloaded kitchen assets) in the workflow
-environment. Prepared instructions are revision specific because the
-environment refuses a scene whose sampled instruction differs from the prepared
-one, so rebuild prepared rows when the RoboCasa or robosuite revision moves.
-
-PandaOmron actions are 12-dim, which no shipped policy service produces today,
-so RoboCasa has no run leaf here yet and no shipped way to run end to end. The
-removed demo did not provide one either: it drove the Backend the superseded
-way, through `environment.options.providers`, and could only be configured with
-offline `fake` providers, so it exercised composition rather than the Backend
-under a policy. Writing that leaf on the shared evaluator is tracked in #361.
