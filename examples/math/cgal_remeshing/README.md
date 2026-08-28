@@ -46,6 +46,19 @@ podman build --tag alphaapollo-cgal-remesh:6.1.1 \
 python -m examples.math.main cgal-remeshing --no-publish
 ```
 
+Run the deterministic, network-free real-CGAL boundary smoke without Codex or
+the Stanford download:
+
+```bash
+python -m examples.math.cgal_remeshing.smoke
+```
+
+The smoke generates a closed 432-triangle creased cube, simplifies it to an
+exact 300-face baseline, applies one bounded rebalance through the same
+`CgalToolSession` and `CgalToolRunner`, and enforces the production invariant
+contract. Normal unit tests pin the fixture generation without requiring CGAL;
+an optional provisioned CI job can run the command above against the built image.
+
 A live run requires an authenticated `codex` CLI and Podman. Generated fixture,
 mesh, trajectory, strategy-version, and verification artifacts remain under the
 gitignored run directory. A failed CGAL process, invalid candidate, wrong face

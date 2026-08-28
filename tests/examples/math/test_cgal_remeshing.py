@@ -27,6 +27,7 @@ from examples.math.cgal_remeshing.problem import (
     parse_strategy,
 )
 from examples.math.cgal_remeshing.runner import CgalProcessError, CgalToolRunner
+from examples.math.cgal_remeshing.smoke import write_small_fixture
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 SUITE_PATH = REPOSITORY_ROOT / "examples" / "math" / "cgal_remeshing" / "instances" / "suite.json"
@@ -123,6 +124,18 @@ def test_metric_rank_and_invariants_prefer_legal_lower_error() -> None:
     assert invariant_errors(drifted, baseline, face_budget=50_000) == [
         "approximate sharp-feature drift is 0.011, exceeding baseline limit 0.0105"
     ]
+
+
+def test_small_real_tool_fixture_is_deterministic_and_closed(tmp_path: Path) -> None:
+    first = tmp_path / "first.off"
+    second = tmp_path / "second.off"
+    write_small_fixture(first)
+    write_small_fixture(second)
+
+    assert first.read_bytes() == second.read_bytes()
+    lines = first.read_text(encoding="utf-8").splitlines()
+    assert lines[:2] == ["OFF", "218 432 0"]
+    assert len(lines) == 2 + 218 + 432
 
 
 def _initialize(session: CgalToolSession, call_id: str = "call-1") -> None:
