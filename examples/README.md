@@ -38,23 +38,22 @@ from `data/aime2024_smoke1/` as their fixture, which is why they live here.
 
 ## `robotics/`
 
-The robotics Workflow path: a planner model driving the in-process LIBERO or
-RoboCasa simulator through the robotics tools, with the VLA and perception
-policies served over MCP. Configuration, prepared demo rows, the MCP services,
-and the runner stay together under the example.
+The robotics evaluation path: the shared evaluator driving the in-process
+LIBERO simulator against the pinned official OpenPI policy server, either
+calling the policy directly or through an AlphaApollo Agent limited to
+`vla_act` and `finish`. The two run leaves live under
+`examples/robotics/configs/runs/`.
 
 ```bash
-python -m pip install -e ".[mcp]"
-./examples/robotics/services/serve_local.sh
-python examples/robotics/run_libero_demo.py
-./examples/robotics/services/stop_local.sh
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/libero_openpi_pi05_direct.yaml
 ```
 
-The bundled `serve_local.sh` services are protocol fixtures: they answer the
-wire contracts but never move the arm and never detect anything, so no episode
-can succeed with them. `examples/robotics/README.md` documents that boundary
-and the exact launch commands for the real Pi0.5 and SAM3 services, including
-which of their flags must mirror which config keys.
+The superseded demo recipes that drove the simulator through
+`environment.options.providers` have been removed. The robotics tools, provider
+adapters, and both Backends are unchanged; `examples/robotics/README.md`
+documents the run leaves, the OpenPI policy server, the SAM3 perception
+services, and what each Backend requires of prepared data.
 
 ## Environment tasks
 

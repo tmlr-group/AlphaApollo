@@ -118,75 +118,6 @@ after the OpenPI handshake and before constructing the LIBERO Backend. Real
 runs are sequential (`concurrency: 1`), non-resumable, and abort after the first
 uncertain OpenPI inference failure.
 
-Two runnable Workflow recipes for the robotics environment, kept together with
-the data and services they need:
-
-- `configs/libero_demo.yaml` — validated VLA-only LIBERO recipe; it declares
-  Streamable HTTP MCP providers for VLA and perception because the robotics
-  environment requires both provider slots, but grants only `vla_act` and
-  `finish` to the planner;
-- `configs/robocasa_demo.yaml` — in-process RoboCasa simulator with offline
-  `fake` providers;
-- `data/` — one prepared row per demo (`*_public.jsonl` holds the instruction,
-  `*_env.jsonl` the `env_payload` JSON string the environment rebuilds the
-  scene from);
-- `services/` — fixture and real-model MCP adapters plus the pinned official
-  OpenPI WebSocket server setup and launcher.
-
-All commands below are written to run from the repository root. That matters,
-because the two path families anchor differently: `dataset.path` and
-`output.directory` resolve against the config file (so the demos write to the
-repository-root `runs/` directory via `../../../runs/<demo>`, as the other
-examples do), while `environment.options.artifact_root` is a resource option
-and resolves against the working directory. From the repository root both land
-under `runs/<demo>/`; started elsewhere the outputs stay put and only the
-artifacts follow the working directory.
-
-## Fixture tier: a dependency-free protocol demo
-
-`services/vla_server.py` and `services/sam3_server.py` need only the `mcp`
-extra and no GPU. `serve_local.sh` starts both, waits until each process is
-alive and its `/mcp` endpoint answers, and fails loudly with the log tail if
-either does not come up.
-
-```bash
-python -m pip install -e ".[mcp]"
-./examples/robotics/services/serve_local.sh
-python examples/robotics/run_libero_demo.py
-./examples/robotics/services/stop_local.sh
-```
-
-`serve_local.sh` records each PID and the script it belongs to under
-`.alphaapollo-robotics/` (override with `ALPHAAPOLLO_ROBOTICS_STATE_DIR`);
-`stop_local.sh` signals a recorded PID only while it is still running that
-script, so it never kills an unrelated process that inherited the number.
-Ports come from `ALPHAAPOLLO_VLA_PORT` (8002) and
-`ALPHAAPOLLO_PERCEPTION_PORT` (8003) and must match the `endpoint` values in
-the config.
-
-What this tier does and does not exercise:
-
-- **Does**: the MCP transport and `vla_act` request/response contract, the
-  environment's turn and step accounting, the artifact and trajectory
-  plumbing, and the planner's tool-calling loop. The perception fixture is
-  started to satisfy the environment's required provider slot, but the
-  VLA-only recipe does not grant its tools to the planner.
-- **Does not**: any perception or control. The VLA returns `max_actions` zero
-  actions and the perception service returns an empty `items` list, so the arm
-  never moves, nothing is ever detected, and no episode can reach
-  `task_success`. The fixtures are deliberately incapable of confirming a
-  planner's guess; use the real-model tier below to measure anything.
-
-Run the LIBERO demo through the Workflow CLI directly, or through
-`run_libero_demo.py`, which only resolves the config path so the demo can be
-started from anywhere and forwards every other flag (`--set`, `--workdir`,
-`--no-resume`, `--quiet`, `--shard`, `--reverse`) unchanged:
-
-```bash
-python examples/robotics/run_libero_demo.py --config examples/robotics/configs/robocasa_demo.yaml --quiet
-python -m alphaapollo.workflows.main --config examples/robotics/configs/libero_demo.yaml
-```
-
 ## Official OpenPI policy server
 
 The Direct VLA policy layer is designed to use Physical Intelligence's official
@@ -284,51 +215,42 @@ authentication or TLS. A client on another host requires an explicit bind such
 as `--host 0.0.0.0`; expose that port only behind a firewall or on a trusted
 private network.
 
-## MCP adapter tier: RLInf Pi0.5 and optional SAM3
+## MCP perception tier: SAM3
 
-`services/pi05_vla_server.py` and `services/sam3_hf_server.py` serve the existing
-MCP wire contracts from real checkpoints. `pi05_vla_server.py` is an RLInf
-adapter that reads AlphaApollo artifact ids and returns MCP `vla_act` actions;
-it is not the official OpenPI WebSocket server above. They are not started by
-`serve_local.sh`: each takes required flags and loads weights, so launch them by
-hand. The shipped LIBERO MCP recipe is VLA-only and needs Pi0.5; SAM3 is
-available for custom hybrid recipes, but that path is not the validated
-default.
+`services/sam3_server.py` is a dependency-free protocol fixture: it answers the
+perception wire contract but never detects anything, so it is only useful for
+exercising the transport. `services/sam3_hf_server.py` serves the same contract
+from a real `facebook/sam3` checkout through `transformers`. Neither is started
+by a launcher script: each takes required flags and loads weights, so launch
+them by hand.
 
 ```bash
 python -m pip install -e ".[mcp,robotics-services]"
-# RLinf is not on PyPI; add a local checkout to PYTHONPATH for the Pi0.5 service:
-#   git clone https://github.com/RLinf/RLinf && export PYTHONPATH="$PWD/RLinf:$PYTHONPATH"
 
-python examples/robotics/services/pi05_vla_server.py \
-  --host 127.0.0.1 --port 8002 \
-  --model-path /path/to/RLinf-Pi05-LIBERO-130-fullshot-SFT \
-  --artifact-root runs/libero_demo/artifacts \
-  --stored-orientation raw
+python examples/robotics/services/sam3_server.py --host 127.0.0.1 --port 8003
 
 python examples/robotics/services/sam3_hf_server.py \
   --host 127.0.0.1 --port 8003 \
   --model-path /path/to/facebook/sam3 \
-  --artifact-root runs/libero_demo/artifacts \
+  --artifact-root /path/to/run/artifacts \
   --device cuda
 ```
 
-Three flags must mirror `configs/libero_demo.yaml`, and only one of the three
-fails loudly when it does not:
+Two flags must mirror the config that selects the provider:
 
 | Flag | Config key it must match | Symptom of a mismatch |
 | --- | --- | --- |
-| `--port` | `environment.options.providers.<vla\|perception>.options.endpoint` | the provider cannot connect |
+| `--port` | `environment.options.providers.perception.options.endpoint` | the provider cannot connect |
 | `--artifact-root` | `environment.options.artifact_root` | `artifact <id> not found under <root>` |
-| `--stored-orientation` (Pi0.5 only) | the Backend raw-image contract; use `raw` for new runs | none — frames reach the policy mirrored and it silently underperforms |
 
-Both services run on the same host as the workflow and read frames straight out
+The service runs on the same host as the workflow and reads frames straight out
 of the shared artifact store (`root/<digest[:2]>/<digest>`), so `--artifact-root`
 and `artifact_root` must resolve to the same directory; run both sides from the
-repository root or pass absolute paths on both sides. Neither service
-authenticates its callers: keep `--host` on the loopback interface. Requested
-artifact ids are accepted only in the store's own form, a lowercase 64-character
-sha256 digest, so a request body cannot address a file outside the root.
+repository root or pass absolute paths on both sides. The service does not
+authenticate its callers: keep `--host` on the loopback interface. Requested
+artifact ids are accepted only in the store's own form, a lowercase
+64-character sha256 digest, so a request body cannot address a file outside the
+root.
 
 ## LIBERO backend
 
@@ -357,8 +279,7 @@ independent of `runtimes.<role>.options.sampling.seed`, which controls model
 generation only. A prepared row may instead carry `simulator_seed`; conflicting
 prepared and configured values are rejected. Camera dimensions size the raw
 offscreen render; policy-specific orientation, resize, normalization, and other
-model transforms belong to the VLA adapter. Existing Pi0.5 services must
-therefore be relaunched with `--stored-orientation raw`.
+model transforms belong to the VLA adapter.
 
 ## RoboCasa demo
 
