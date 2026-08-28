@@ -25,8 +25,9 @@ bash requirements/install.sh robotics --env libero
 ```
 
 `--env` selects a simulator/runtime compatibility target. It does not select or
-download a dataset. `robocasa` and `all` fail explicitly until their Python,
-robosuite, MuJoCo, and rendering stacks have independent compatibility evidence.
+download a dataset. Any other value, `all` included, fails explicitly until its Python,
+robosuite, MuJoCo, and rendering stacks have independent compatibility
+evidence.
 
 ## System prerequisites
 
@@ -159,7 +160,6 @@ Environment installation does not download or prepare any of the following:
 
 ```text
 LIBERO demonstration datasets
-RoboCasa assets
 OpenPI checkpoints
 model or dataset caches
 ```
