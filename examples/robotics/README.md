@@ -57,7 +57,7 @@ CPU-only Torch 2.5.1, and the lightweight OpenPI client. It does not download
 demonstrations or checkpoints. No `PYTHONPATH`, home-directory LIBERO config,
 or separate OpenPI client install is needed.
 
-Prepare one integrity-checked suite build first:
+Prepare one integrity-checked suite build first. The default Parquet build is:
 
 ```bash
 python -m alphaapollo.data_preprocess.robotics.prepare_libero \
@@ -66,17 +66,19 @@ python -m alphaapollo.data_preprocess.robotics.prepare_libero \
   --output-root /absolute/path/to/prepared-data
 ```
 
-Builds are Parquet by default and both shipped leaves read `test.parquet`. An
-evaluator environment without `pyarrow` must prepare with `--format jsonl` and
-say so on the run, since the leaf names the file as well as the format:
+The locked Robotics evaluator includes `pyarrow`. For a custom evaluator
+environment without it, choose a JSONL build instead:
 
 ```bash
-python -m alphaapollo.workflows.main \
-  --config examples/robotics/configs/runs/libero_openpi_pi05_direct.yaml \
-  --set "dataset.format=jsonl" \
-  --set "dataset.path=$ALPHAAPOLLO_LIBERO_DATASET/public/test.jsonl" \
-  --set "dataset.task_payload_path=$ALPHAAPOLLO_LIBERO_DATASET/private/test.jsonl"
+python -m alphaapollo.data_preprocess.robotics.prepare_libero \
+  --suite libero_spatial \
+  --environment-version libero-runtime-v1 \
+  --format jsonl \
+  --output-root /absolute/path/to/prepared-data
 ```
+
+Choose one preparation command, not both. They produce the same build-directory
+shape; only the public/private file suffix and manifest format differ.
 
 Then provide operator-owned locations and the public checkpoint label. The
 dataset variable names the concrete build directory containing
@@ -100,6 +102,18 @@ coverage task identifier, formed as `<suite>:<task_index>:<task_name>` from the
 private task metadata. It is not the hashed public-row `task_uid`. The second
 flag records every simulator step under a separate, initially empty directory.
 
+If you chose the JSONL build, use this Direct invocation instead. All three
+dataset overrides are required because the shipped leaf names both the Parquet
+format and its two files:
+
+```bash
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/libero_openpi_pi05_direct.yaml \
+  --set "dataset.format=jsonl" \
+  --set "dataset.path=${ALPHAAPOLLO_LIBERO_DATASET}/public/test.jsonl" \
+  --set "dataset.task_payload_path=${ALPHAAPOLLO_LIBERO_DATASET}/private/test.jsonl"
+```
+
 For Agentic evaluation, also point the reasoning Runtime at an
 OpenAI-compatible model and use a fresh run directory:
 
@@ -113,6 +127,16 @@ python -m alphaapollo.workflows.main \
   --config examples/robotics/configs/runs/libero_openpi_pi05_agentic.yaml \
   --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
   --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/agentic'
+```
+
+For a JSONL build, use the same three dataset overrides on the Agentic leaf:
+
+```bash
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/libero_openpi_pi05_agentic.yaml \
+  --set "dataset.format=jsonl" \
+  --set "dataset.path=${ALPHAAPOLLO_LIBERO_DATASET}/public/test.jsonl" \
+  --set "dataset.task_payload_path=${ALPHAAPOLLO_LIBERO_DATASET}/private/test.jsonl"
 ```
 
 Use fresh, different run and record directories for Direct and Agentic. Both

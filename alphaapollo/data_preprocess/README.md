@@ -100,6 +100,22 @@ Reach for `robotics.prepare_liberopro` for the packaged LIBERO-Pro perturbation
 suites; it deliberately excludes base LIBERO, historical experiment suites,
 and dynamic `*_temp` registries.
 
+## Removed RoboCasa preparation
+
+The RoboCasa Backend never gained a shipped policy-driven evaluation path, so
+its preparer, snapshot generator, and bundled 370-task snapshot were removed
+together with the Backend. The public module and CLI
+`alphaapollo.data_preprocess.robotics.prepare_robocasa` therefore have no
+replacement in the current tree. Existing prepared outputs are not deleted,
+but the current tree ships no RoboCasa-specific Backend, Profile, or run leaf
+that evaluates them as a supported path.
+
+For historical reproduction, the last tree containing the Backend, preparer,
+generator, snapshot, and their tests is preserved on `archive/robocasa` at
+commit `4a4bbdad`. Treat that revision as an archive, not as a supported current
+runtime. Reintroducing RoboCasa requires a new policy-backed evaluation leaf and
+fresh compatibility evidence for its simulator and rendering stack.
+
 ## Prepare LIBERO task metadata
 
 AlphaApollo pins the official LIBERO repository at `third_party/libero`. Initialize

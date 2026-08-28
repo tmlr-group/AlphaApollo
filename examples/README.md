@@ -50,10 +50,12 @@ python -m alphaapollo.workflows.main \
 ```
 
 The superseded demo recipes that drove the simulator through
-`environment.options.providers` have been removed. The robotics tools, provider
-adapters, and both Backends are unchanged; `examples/robotics/README.md`
-documents the run leaves, the OpenPI policy server, the SAM3 perception
-services, and what each Backend requires of prepared data.
+`environment.options.providers` have been removed. The unsupported RoboCasa
+Backend, data preparer, and bundled task snapshot have been retired with them;
+their last repository state is archived at `archive/robocasa` (`4a4bbdad`). The
+robotics tools, provider adapters, and the LIBERO, remote, and fake Backends
+remain. `examples/robotics/README.md` documents the current run leaves, OpenPI
+policy server, and SAM3 perception services.
 
 ## Environment tasks
 
