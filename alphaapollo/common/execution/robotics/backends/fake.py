@@ -13,6 +13,7 @@ from typing import Any
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
+    RobotEpisodeStatus,
     RobotObservation,
     RobotResetResult,
     RobotTask,
@@ -98,6 +99,17 @@ class FakeBackend:
     @property
     def steps_used(self) -> int:
         return self._steps_used
+
+    def status(self) -> RobotEpisodeStatus:
+        """Return one atomic public snapshot of the episode lifecycle."""
+
+        return RobotEpisodeStatus(
+            terminated=self._terminated,
+            truncated=self._truncated,
+            success=self._success,
+            termination_reason=self._termination_reason,
+            episode_steps_used=self._steps_used,
+        )
 
     def reset(
         self,

@@ -309,7 +309,12 @@ class EnvironmentSession:
         # second set of rules for session, branch, actor, and workspace values.
         self.execution_context()
 
-    def execution_context(self, *, timeout_s: float | None = None) -> ExecutionContext:
+    def execution_context(
+        self,
+        *,
+        timeout_s: float | None = None,
+        max_steps: int | None = None,
+    ) -> ExecutionContext:
         return ExecutionContext(
             session_id=self.session_id,
             branch_id=self.branch_id,
@@ -317,6 +322,7 @@ class EnvironmentSession:
             actor=self.actor,
             mode=self.execution_mode,
             timeout_s=timeout_s,
+            max_steps=max_steps,
         )
 
     def activate(self) -> None:

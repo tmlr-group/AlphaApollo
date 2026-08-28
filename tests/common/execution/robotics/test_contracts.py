@@ -183,7 +183,7 @@ def test_grounded_point_is_validated_and_json_auditable() -> None:
         "depth_m": 0.75,
         "world_xyz": [0.1, -0.2, 0.75],
         "frame": "world",
-        "steps_used": 3,
+        "episode_steps_used": 3,
         "observation_timestamp": "2026-08-18T00:00:00Z",
     }
     with pytest.raises(ValueError, match="inside"):

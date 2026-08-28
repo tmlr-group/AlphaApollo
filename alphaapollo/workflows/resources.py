@@ -2320,6 +2320,174 @@ def _robotics_perception_provider(value: object) -> object:
     raise ConfigError(f"unsupported perception provider type {resource.type!r}")
 
 
+_ROBOT_TASK_ENVELOPE_FIELDS = frozenset(
+    {"instruction", "benchmark", "environment_version", "backend_metadata"}
+)
+
+
+def _robotics_nonnegative_int(value: object, *, where: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(f"{where} must be a non-negative int")
+    return value
+
+
+def _bind_robot_episode(task: object, options: Mapping[str, Any], backend: object) -> object:
+    """Consume private prepared-task data and return one public episode handle."""
+
+    from alphaapollo.common.execution.robotics import (
+        BackendRobotEpisode,
+        EpisodeResetContext,
+        RobotTask,
+    )
+
+    task_payload = getattr(task, "task_payload", None)
+    if not isinstance(task_payload, Mapping):
+        raise ConfigError("robotics task_payload must be a mapping")
+    nested = task_payload.get("backend_metadata", {})
+    if nested is None:
+        nested = {}
+    if not isinstance(nested, Mapping):
+        raise ConfigError("robotics task_payload.backend_metadata must be a mapping")
+    flat = {
+        key: value for key, value in task_payload.items() if key not in _ROBOT_TASK_ENVELOPE_FIELDS
+    }
+    duplicate_fields = sorted(set(nested).intersection(flat), key=repr)
+    if duplicate_fields:
+        raise ConfigError(
+            "robotics task payload metadata fields must not appear both flat and inside "
+            f"backend_metadata: {duplicate_fields}"
+        )
+    backend_metadata = {**dict(nested), **flat}
+    initial_state_index = backend_metadata.pop("initial_state_index", None)
+    payload_simulator_seed = backend_metadata.pop("simulator_seed", None)
+
+    instruction = _non_empty_string(getattr(task, "prompt", None), "robotics task.prompt")
+    payload_instruction = task_payload.get("instruction")
+    if (
+        payload_instruction is not None
+        and _non_empty_string(payload_instruction, "robotics task_payload.instruction")
+        != instruction
+    ):
+        raise ConfigError("robotics task_payload.instruction must match task.prompt")
+    benchmark = _non_empty_string(
+        task_payload.get("benchmark"), "robotics task_payload.benchmark"
+    ).strip()
+    benchmark_key = benchmark.lower()
+    # No Backend owns a horizon on the merged contract (LIBERO rejects the
+    # field outright; RoboCasa ignores it). The prepared value is not
+    # discarded: _resolve_robot_horizon honors it as the RobotEnvironment
+    # horizon, the sole enforcement owner.
+    backend_metadata.pop("max_episode_steps", None)
+
+    # Simulator identity is evaluator-owned: it comes only from the prepared
+    # payload or explicit environment configuration, never from the runtime's
+    # model-sampling seed (#83d650c). RoboCasa pins it to the prepared
+    # scene_seed and refuses a divergent explicit value.
+    payload_seed = _robotics_nonnegative_int(
+        payload_simulator_seed,
+        where="robotics task_payload.simulator_seed",
+    )
+    configured_seed = _robotics_nonnegative_int(
+        options.get("simulator_seed"),
+        where="environment.options.simulator_seed",
+    )
+    if payload_seed is not None and configured_seed is not None and payload_seed != configured_seed:
+        raise ConfigError(
+            "robotics task_payload.simulator_seed conflicts with environment.options.simulator_seed"
+        )
+    simulator_seed = payload_seed if payload_seed is not None else configured_seed
+    if benchmark_key in {"robocasa", "robocasa365"}:
+        scene_seed = _robotics_nonnegative_int(
+            backend_metadata.get("scene_seed"),
+            where="robotics task_payload.scene_seed",
+        )
+        if scene_seed is None:
+            raise ConfigError("RoboCasa robotics task_payload.scene_seed is required")
+        if simulator_seed is not None and simulator_seed != scene_seed:
+            raise ConfigError(
+                f"robotics simulator_seed must match the prepared RoboCasa scene_seed {scene_seed}"
+            )
+        simulator_seed = scene_seed
+    if simulator_seed is None:
+        raise ConfigError(
+            "robotics simulator seed is required in task_payload or environment options"
+        )
+
+    if initial_state_index is None:
+        if benchmark_key in {"libero", "liberopro"}:
+            raise ConfigError("LIBERO task_payload.initial_state_index is required")
+        initial_state_index = 0
+    initial_state_index = _robotics_nonnegative_int(
+        initial_state_index,
+        where="robotics task_payload.initial_state_index",
+    )
+    assert initial_state_index is not None
+    task_id = _non_empty_string(getattr(task, "task_id", None), "robotics task.task_id")
+    environment_version = _non_empty_string(
+        task_payload.get("environment_version"),
+        "robotics task_payload.environment_version",
+    ).strip()
+    public_metadata = getattr(task, "metadata", {})
+    if not isinstance(public_metadata, Mapping):
+        raise ConfigError("robotics task.metadata must be a mapping")
+    episode_id = str(public_metadata.get("session_id", task_id))
+    return BackendRobotEpisode(
+        backend=backend,
+        task=RobotTask(
+            task_id=task_id,
+            benchmark=benchmark,
+            instruction=instruction,
+            environment_version=environment_version,
+            backend_metadata=backend_metadata,
+        ),
+        reset_context=EpisodeResetContext(
+            episode_id=episode_id,
+            initial_state_index=initial_state_index,
+            simulator_seed=simulator_seed,
+        ),
+    )
+
+
+def _resolve_robot_horizon(
+    task_payload: Mapping[str, Any],
+    options: Mapping[str, Any],
+) -> int | None:
+    """Resolve the episode horizon from the run options and prepared payload.
+
+    A prepared payload may pin ``max_episode_steps``. Since the merged #329
+    contract removed every Backend-owned horizon (RoboCasa included),
+    ``RobotEnvironment`` is the sole enforcement owner for every benchmark:
+    the prepared value must reach it rather than being silently dropped, and
+    a conflicting explicit run configuration fails closed, mirroring
+    ``simulator_seed``.
+    """
+
+    configured = options.get("max_episode_steps")
+    # The loader normalizes prepared fields under backend_metadata; direct
+    # payloads may carry the horizon flat. Accept either, refuse both.
+    flat_value = task_payload.get("max_episode_steps")
+    nested = task_payload.get("backend_metadata")
+    nested_value = nested.get("max_episode_steps") if isinstance(nested, Mapping) else None
+    if flat_value is not None and nested_value is not None:
+        raise ConfigError(
+            "robotics task_payload.max_episode_steps must not appear both flat and "
+            "inside backend_metadata"
+        )
+    payload_value = flat_value if flat_value is not None else nested_value
+    if payload_value is None:
+        return configured
+    if isinstance(payload_value, bool) or not isinstance(payload_value, int) or payload_value < 1:
+        raise ConfigError("robotics task_payload.max_episode_steps must be a positive integer")
+    if configured is not None and configured != payload_value:
+        raise ConfigError(
+            "robotics task_payload.max_episode_steps conflicts with "
+            "environment.options.max_episode_steps"
+        )
+    return payload_value
+
+
 def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     from alphaapollo.common.environment.default import ExecutorToolBridge
     from alphaapollo.common.environment.robotics import RobotEnvironment
@@ -2359,6 +2527,8 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         )
     resources: list[object] = [backend]
     try:
+        episode = _bind_robot_episode(task, options, backend)
+        resources = [episode]
         providers = dict(options["providers"])
         vla_provider = _robotics_vla_provider(providers["vla"])
         resources.append(vla_provider)
@@ -2368,25 +2538,31 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
             build_robotics_tool_executors(
                 vla_provider=vla_provider,
                 perception_provider=perception_provider,
-                backend=backend,
+                episode=episode,
             )
         )
-        resources = [backend, executor]
+        resources = [episode, executor]
         allowed_tools = tuple(getattr(task, "tools", ()) or ())
         bridge = ExecutorToolBridge(
             executor,
             allowed_tool_ids=allowed_tools,
         )
+        task_payload = getattr(task, "task_payload", {})
+        assert isinstance(task_payload, Mapping)
         return RobotEnvironment(
-            backend=backend,
+            episode=episode,
+            instruction=_non_empty_string(getattr(task, "prompt", None), "robotics task.prompt"),
+            task_id=_non_empty_string(getattr(task, "task_id", None), "robotics task.task_id"),
+            benchmark=_non_empty_string(
+                task_payload.get("benchmark"), "robotics task_payload.benchmark"
+            ),
             tool_bridge=bridge,
             # Argument validation stays a precondition of execution; the
             # environment resolves requests through the catalog before
             # dispatch, keeping the shared bridge robotics-free.
             catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
             max_turns=options.get("max_turns"),
-            max_episode_steps=options.get("max_episode_steps"),
-            simulator_seed=options.get("simulator_seed"),
+            max_episode_steps=_resolve_robot_horizon(task_payload, options),
             tool_timeout_s=options.get("tool_timeout_s"),
             feedback_mode=options.get("feedback_mode", "differentiated"),
             load_artifact=None if artifact_store is None else artifact_store.get,

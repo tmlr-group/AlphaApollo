@@ -15,9 +15,11 @@ import pytest
 
 from alphaapollo.common.environment.default import ExecutorToolBridge
 from alphaapollo.common.execution.robotics import (
+    BackendRobotEpisode,
     EpisodeResetContext,
     PublicRobotObservation,
     RobotAction,
+    RobotEpisodeStatus,
     RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
@@ -38,12 +40,16 @@ from alphaapollo.common.execution.tools.robotics import (
     FINISH_SPEC,
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_TOOL_SPECS,
+    InspectionTools,
     MCPPerceptionProvider,
     MCPProviderError,
     MCPVLAProvider,
     PerceptionRequest,
     PerceptionResult,
+    PerceptionTools,
+    PrimitiveTools,
     RoboticsToolExecutor,
+    VLAActTool,
     VLARequest,
     VLAResult,
     build_robotics_tool_executors,
@@ -57,7 +63,7 @@ def _observation(*, frame: str = "frame-1") -> RobotObservation:
         state={"camera": {"artifact_id": f"sha256:{frame}", "media_type": "image/png"}},
         artifact_refs=({"id": frame, "location": f"artifact://{frame}", "type": "image/png"},),
         timestamp="2026-08-16T00:00:00Z",
-        backend_metadata={"backend": "fake"},
+        backend_metadata={"backend": "fake", "artifact_roles": {"sideview_image": frame}},
     )
 
 
@@ -72,19 +78,22 @@ class _VLAProvider:
 
     def predict(self, request: VLARequest) -> VLAResult:
         self.requests.append(request)
-        return VLAResult(
-            actions=(
-                RobotAction(
-                    kind="joint_delta",
-                    arguments={"values": [0.1, 0.0]},
-                    provenance={"provider": "fake-vla"},
-                ),
-                RobotAction(
-                    kind="set_gripper",
-                    arguments={"state": "close"},
-                    provenance={"provider": "fake-vla"},
-                ),
+        chunk = (
+            RobotAction(
+                kind="joint_delta",
+                arguments={"values": [0.1, 0.0]},
+                provenance={"provider": "fake-vla"},
             ),
+            RobotAction(
+                kind="set_gripper",
+                arguments={"state": "close"},
+                provenance={"provider": "fake-vla"},
+            ),
+        )
+        # Real providers bound the chunk they return by the requested
+        # max_actions (the tool contract); the fake honors it the same way.
+        return VLAResult(
+            actions=chunk[: request.max_actions],
             provider="fake-vla",
             model="fake-v1",
             metadata={
@@ -95,6 +104,21 @@ class _VLAProvider:
 
     def close(self) -> None:
         self.closes += 1
+
+
+@dataclass
+class _OverBudgetVLAProvider(_VLAProvider):
+    """Violates the provider contract by ignoring the requested max_actions."""
+
+    def predict(self, request: VLARequest) -> VLAResult:
+        return super().predict(
+            VLARequest(
+                instruction=request.instruction,
+                observation=request.observation,
+                max_actions=2,
+                timeout_s=request.timeout_s,
+            )
+        )
 
 
 @dataclass
@@ -123,6 +147,15 @@ class _Backend:
     @property
     def steps_used(self) -> int:
         return len(self.calls)
+
+    def status(self) -> RobotEpisodeStatus:
+        return RobotEpisodeStatus(
+            terminated=self.terminated,
+            truncated=self.truncated,
+            success=self.success,
+            termination_reason=self.termination_reason,
+            episode_steps_used=self.steps_used,
+        )
 
     def reset(
         self,
@@ -178,6 +211,25 @@ class _PerceptionProvider:
         self.closes += 1
 
 
+def _episode(backend: Any) -> BackendRobotEpisode:
+    episode = BackendRobotEpisode(
+        backend=backend,
+        task=RobotTask(
+            task_id="task-1",
+            benchmark="fake",
+            instruction="pick the red cube",
+            environment_version="test-v1",
+        ),
+        reset_context=EpisodeResetContext(
+            episode_id="episode-1",
+            initial_state_index=0,
+            simulator_seed=7,
+        ),
+    )
+    episode.reset()
+    return episode
+
+
 def _handlers() -> tuple[
     Mapping[str, ToolExecutor],
     _VLAProvider,
@@ -190,9 +242,40 @@ def _handlers() -> tuple[
     handlers = build_robotics_tool_executors(
         vla_provider=vla,
         perception_provider=perception,
-        backend=backend,
+        episode=_episode(backend),
     )
     return handlers, vla, perception, backend
+
+
+@pytest.mark.parametrize(
+    "consumer",
+    ("vla", "perception", "inspection", "primitive", "factory"),
+)
+def test_robotics_consumers_reject_raw_backend_before_dispatch(consumer: str) -> None:
+    backend = _Backend()
+    vla = _VLAProvider()
+    perception = _PerceptionProvider()
+    constructors = {
+        "vla": lambda: VLAActTool(provider=vla, episode=backend),
+        "perception": lambda: PerceptionTools(provider=perception, episode=backend),
+        "inspection": lambda: InspectionTools(episode=backend),
+        "primitive": lambda: PrimitiveTools(episode=backend),
+        "factory": lambda: build_robotics_tool_executors(
+            vla_provider=vla,
+            perception_provider=perception,
+            episode=backend,
+        ),
+    }
+
+    with pytest.raises(TypeError, match="episode must implement RobotEpisode"):
+        constructors[consumer]()
+
+    assert backend.calls == []
+    assert backend.closes == 0
+    assert vla.requests == []
+    assert vla.closes == 0
+    assert perception.requests == []
+    assert perception.closes == 0
 
 
 def _invoke(
@@ -555,8 +638,27 @@ def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> Non
     from alphaapollo.common.environment.robotics import RobotEnvironment
 
     handlers, _, _, backend = _handlers()
+    # The environment owns this episode's single reset during init, so build
+    # it un-reset instead of via the pre-reset _episode helper.
+    unreset_episode = BackendRobotEpisode(
+        backend=_Backend(),
+        task=RobotTask(
+            task_id="t1",
+            benchmark="fake",
+            instruction="move",
+            environment_version="test-v1",
+        ),
+        reset_context=EpisodeResetContext(
+            episode_id="episode-catalog",
+            initial_state_index=0,
+            simulator_seed=7,
+        ),
+    )
     environment = RobotEnvironment(
-        backend=backend,
+        episode=unreset_episode,
+        instruction="move",
+        task_id="t1",
+        benchmark="fake",
         tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
         catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
         load_artifact=lambda _ref: b"camera-frame",
@@ -943,6 +1045,15 @@ class _ServoBackend:
     def steps_used(self) -> int:
         return len(self.calls)
 
+    def status(self) -> RobotEpisodeStatus:
+        return RobotEpisodeStatus(
+            terminated=self.terminated,
+            truncated=self.truncated,
+            success=self.success,
+            termination_reason=self.termination_reason,
+            episode_steps_used=self.steps_used,
+        )
+
     def reset(
         self,
         task: RobotTask,
@@ -987,7 +1098,7 @@ class _ServoBackend:
         self.gripper_closed = values[6] > 0
         return RobotTransition(
             observation=self.observe(),
-            steps_used=1,
+            steps_used=len(self.calls),
             terminated=False,
             truncated=False,
             success=None,
@@ -1010,12 +1121,19 @@ class _ServoBackend:
         return None
 
 
+@dataclass
+class _MismatchedGroundedPointBackend(_ServoBackend):
+    def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
+        point = super().back_project(camera=camera, pixel_x=pixel_x, pixel_y=pixel_y)
+        return replace(point, steps_used=point.steps_used + 1)
+
+
 def _servo_handlers() -> tuple[Mapping[str, ToolExecutor], _ServoBackend]:
     backend = _ServoBackend()
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     return handlers, backend
 
@@ -1032,7 +1150,7 @@ def test_view_env_state_reports_proprio_and_episode_accounting() -> None:
     assert response.exit_code == 0
     assert payload["proprio"]["end_effector_position_m"] == [0.0, 0.0, 0.8]
     assert payload["proprio"]["end_effector_frame"] == "world"
-    assert payload["steps_used"] == 0
+    assert payload["episode_steps_used"] == 0
     assert payload["terminated"] is False
 
 
@@ -1046,7 +1164,9 @@ def test_view_camera_meta_selects_and_rejects_cameras() -> None:
         ExecutionContext(session_id="episode-1", timeout_s=5),
     )
     payload = json.loads(ok.stdout)
-    assert payload["cameras"]["fixed_camera"]["name"] == "agentview"
+    # Backend camera names are private; only calibration fields cross.
+    assert "name" not in payload["cameras"]["fixed_camera"]
+    assert payload["cameras"]["fixed_camera"]["width"] == 4
 
     unknown = _invoke(
         handlers,
@@ -1092,6 +1212,28 @@ def test_back_project_returns_auditable_world_coordinates() -> None:
     assert payload["frame"] == "world"
 
 
+def test_back_project_rejects_counter_mismatch_with_episode_status() -> None:
+    backend = _MismatchedGroundedPointBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        episode=_episode(backend),
+    )
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="project-mismatch",
+            tool_id="back_project",
+            arguments={"camera": "fixed_camera", "pixel": {"x": 1, "y": 2}},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=5),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["error"] == "back_project failed for public camera 'fixed_camera'"
+    assert "steps_used" not in payload["traceback"]
+
+
 def test_back_project_fails_recoverably_without_geometry_capability() -> None:
     handlers, _, _, _ = _handlers()
     response = _invoke(
@@ -1099,7 +1241,9 @@ def test_back_project_fails_recoverably_without_geometry_capability() -> None:
         ToolRequest(
             call_id="project-missing",
             tool_id="back_project",
-            arguments={"pixel": {"x": 1, "y": 2}},
+            # Name the advertised view so the request passes camera validation
+            # and reaches the geometry-capability check.
+            arguments={"camera": "camera_view_1", "pixel": {"x": 1, "y": 2}},
         ),
         ExecutionContext(session_id="episode-1", timeout_s=5),
     )
@@ -1148,7 +1292,7 @@ def test_set_gripper_holds_the_command_and_reports_state() -> None:
     payload = json.loads(response.stdout)
 
     assert payload["gripper"] == "closed"
-    assert payload["steps_used"] == 8
+    assert payload["simulator_steps_executed"] == 8
     assert backend.gripper_closed is True
     assert all(values[6] == 1.0 for values in backend.calls)
 
@@ -1170,7 +1314,7 @@ def test_move_to_servos_to_the_target_within_tolerance() -> None:
     assert payload["error"] <= 0.01
     assert abs(backend.pos[0] - 0.12) < 0.01
     assert abs(backend.pos[2] - 0.9) < 0.01
-    assert payload["steps_used"] == len(backend.calls)
+    assert payload["simulator_steps_executed"] == len(backend.calls)
 
 
 def test_move_to_respects_the_step_budget() -> None:
@@ -1187,7 +1331,7 @@ def test_move_to_respects_the_step_budget() -> None:
     payload = json.loads(response.stdout)
 
     assert payload["reached"] is False
-    assert payload["steps_used"] == 3
+    assert payload["simulator_steps_executed"] == 3
 
 
 def test_retreat_lifts_straight_up() -> None:
@@ -1226,8 +1370,8 @@ def test_primitives_fail_recoverably_without_proprioception() -> None:
     )
 
     payload = _failure_payload(response)
-    assert "robot0_eef_pos" in payload["error"]
-    assert "robot0_eef_pos" in payload["traceback"]
+    assert "end-effector position" in payload["error"]
+    assert "end-effector position" in payload["traceback"]
 
 
 def _live_client_threads() -> list[threading.Thread]:
@@ -1392,7 +1536,7 @@ def _robocasa_style_handlers() -> tuple[Mapping[str, ToolExecutor], _RoboCasaSty
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     return handlers, backend
 
@@ -1416,8 +1560,9 @@ def test_robocasa_camera_aliases_round_trip_from_observation_to_back_project() -
     )
     cameras = json.loads(meta.stdout)["cameras"]
     assert sorted(cameras) == ["camera_view_1", "fixed_camera", "wrist_camera"]
-    assert cameras["fixed_camera"]["name"] == "agentview_left"
-    assert cameras["wrist_camera"]["name"] == "eye_in_hand"
+    assert "name" not in cameras["fixed_camera"]
+    assert "name" not in cameras["wrist_camera"]
+    assert cameras["fixed_camera"]["width"] == 4
 
     # Every name the observation advertised must be a valid back_project input.
     for public_name in ("fixed_camera", "wrist_camera", "camera_view_1"):
@@ -1547,6 +1692,7 @@ def test_runtime_failure_uncertain_progress_omits_exact_counters() -> None:
         executed={
             "actions_executed": 1,
             "simulator_steps_executed": 3,
+            "episode_steps_used": 7,
             "actions_requested": 2,
         },
         progress_uncertain=True,
@@ -1556,6 +1702,7 @@ def test_runtime_failure_uncertain_progress_omits_exact_counters() -> None:
     assert payload["progress_uncertain"] is True
     assert "actions_executed" not in payload
     assert "simulator_steps_executed" not in payload
+    assert "episode_steps_used" not in payload
     assert payload["actions_requested"] == 2
 
 
@@ -1565,7 +1712,7 @@ def test_vla_act_provider_failure_after_a_chunk_reports_authoritative_counters()
     handlers = build_robotics_tool_executors(
         vla_provider=provider,
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     response = _invoke(
         handlers,
@@ -1600,7 +1747,7 @@ def test_vla_act_provider_failure_before_actions_reports_exact_zero_counters() -
     handlers = build_robotics_tool_executors(
         vla_provider=provider,
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     response = _invoke(
         handlers,
@@ -1627,7 +1774,7 @@ def test_vla_act_lost_backend_response_marks_progress_uncertain() -> None:
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     response = _invoke(
         handlers,
@@ -1654,8 +1801,38 @@ def test_vla_act_lost_backend_response_marks_progress_uncertain() -> None:
     ]
 
 
+def test_primitive_lost_backend_response_marks_progress_uncertain() -> None:
+    backend = _LostResponseBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        episode=_episode(backend),
+    )
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="primitive-partial-1",
+            tool_id="set_gripper",
+            arguments={"open": False, "steps": 8},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["error"] == "robot controller response lost after execution"
+    assert payload["progress_uncertain"] is True
+    assert "simulator_steps_executed" not in payload
+    assert backend.unconfirmed_actions == 1
+    assert len(backend.calls) == 1
+
+
 def test_vla_act_retains_result_metadata_before_action_budget_validation() -> None:
-    handlers, _, _, backend = _handlers()
+    backend = _Backend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_OverBudgetVLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        episode=_episode(backend),
+    )
 
     response = _invoke(
         handlers,
@@ -1680,7 +1857,7 @@ def test_vla_act_stale_backend_snapshot_marks_progress_uncertain() -> None:
     handlers = build_robotics_tool_executors(
         vla_provider=_FlakyVLAProvider(),
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     response = _invoke(
         handlers,
@@ -1693,11 +1870,14 @@ def test_vla_act_stale_backend_snapshot_marks_progress_uncertain() -> None:
     )
 
     payload = _failure_payload(response)
-    assert payload["error"] == "VLA service crashed mid-call"
+    # The episode adapter cross-checks every action against the atomic status
+    # snapshot, so a stalled cumulative counter fails the first in-flight
+    # action; exact counters give way to explicit uncertainty.
+    assert "got delta=0" in payload["error"]
     assert payload["progress_uncertain"] is True
     assert "actions_executed" not in payload
     assert "simulator_steps_executed" not in payload
-    assert len(backend.calls) == 2
+    assert len(backend.calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -1714,7 +1894,7 @@ def test_vla_act_rejects_invalid_per_action_cumulative_progress(
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     response = _invoke(
         handlers,
@@ -1727,7 +1907,8 @@ def test_vla_act_rejects_invalid_per_action_cumulative_progress(
     )
 
     payload = _failure_payload(response)
-    assert payload["error"].endswith(f"expected 1, got {reported}")
+    assert f"got delta={reported}" in payload["error"]
+    assert "exactly one" in payload["error"]
     assert payload["progress_uncertain"] is True
     assert "actions_executed" not in payload
     assert "simulator_steps_executed" not in payload
@@ -1739,7 +1920,7 @@ def test_vla_act_validates_cumulative_progress_from_a_nonzero_baseline() -> None
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
-        backend=backend,
+        episode=_episode(backend),
     )
     response = _invoke(
         handlers,
@@ -1756,3 +1937,99 @@ def test_vla_act_validates_cumulative_progress_from_a_nonzero_baseline() -> None
     assert payload["actions_executed"] == 2
     assert payload["simulator_steps_executed"] == 2
     assert backend.steps_used == 9
+
+
+def test_vla_act_honors_the_environment_owned_step_allowance() -> None:
+    # With one episode step remaining, a multi-action chunk must execute
+    # exactly one action: the environment's allowance clamps the
+    # model-controlled max_actions before anything reaches the backend.
+    backend = _Backend()
+    provider = _VLAProvider()
+    handlers = build_robotics_tool_executors(
+        vla_provider=provider,
+        perception_provider=_PerceptionProvider(),
+        episode=_episode(backend),
+    )
+    response = handlers["vla_act"].execute(
+        ToolRequest(
+            call_id="vla-allowance",
+            tool_id="vla_act",
+            arguments={"instruction": "pick up the cup", "max_actions": 3},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=12, max_steps=1),
+    )
+    payload = json.loads(response.stdout)
+
+    assert response.exit_code == 0
+    assert len(backend.calls) == 1
+    assert payload["actions_executed"] == 1
+    assert payload["simulator_steps_executed"] == 1
+    # The provider was asked for at most the clamped budget, not the raw
+    # model-requested chunk.
+    assert provider.requests[0].max_actions == 1
+
+
+def test_environment_step_allowance_clamps_vla_end_to_end() -> None:
+    # Environment -> bridge -> vla tool -> episode -> backend: with a one-step
+    # episode budget, a three-action request must execute exactly one action
+    # and the environment must then report the exhausted budget.
+    from alphaapollo.common.environment.base import EnvironmentContext
+    from alphaapollo.common.environment.robotics import RobotEnvironment
+
+    unreset = BackendRobotEpisode(
+        backend=(inner_backend := _Backend()),
+        task=RobotTask(
+            task_id="t-allow",
+            benchmark="fake",
+            instruction="move",
+            environment_version="test-v1",
+        ),
+        reset_context=EpisodeResetContext(
+            episode_id="episode-allow",
+            initial_state_index=0,
+            simulator_seed=7,
+        ),
+    )
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        episode=unreset,
+    )
+    environment = RobotEnvironment(
+        episode=unreset,
+        instruction="move",
+        task_id="t-allow",
+        benchmark="fake",
+        tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
+        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        max_episode_steps=1,
+        load_artifact=lambda _ref: b"camera-frame",
+    )
+    environment.init(
+        EnvironmentContext(
+            session_id="episode-allow",
+            actor="solver",
+            task_id="t-allow",
+            user_prompt="move",
+            task_payload={
+                "benchmark": "fake",
+                "environment_version": "test-v1",
+                "simulator_seed": 7,
+            },
+        )
+    )
+    transition = environment.step(
+        {
+            "id": "call-1",
+            "type": "function",
+            "function": {
+                "name": "vla_act",
+                "arguments": json.dumps({"instruction": "move", "max_actions": 3}),
+            },
+        }
+    )
+    environment.close()
+
+    assert len(inner_backend.calls) == 1
+    assert transition.done is True
+    assert transition.metadata["termination_reason"] == "max_episode_steps_exhausted"

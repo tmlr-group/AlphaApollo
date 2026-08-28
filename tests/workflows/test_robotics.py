@@ -81,6 +81,20 @@ def _run_mapping(tmp_path: Path) -> dict[str, Any]:
     }
 
 
+def _robot_task(*, tools: tuple[str, ...] = ()) -> SimpleNamespace:
+    return SimpleNamespace(
+        task_id="t1",
+        prompt="pick up the cup",
+        tools=tools,
+        metadata={},
+        task_payload={
+            "benchmark": "fake",
+            "environment_version": "test-v1",
+            "simulator_seed": 7,
+        },
+    )
+
+
 def _robotics_options() -> dict[str, Any]:
     return {
         "backend": {
@@ -287,7 +301,7 @@ def test_robotics_resource_construction_failure_closes_backend(
 
     with pytest.raises(RuntimeError, match="VLA provider construction failed"):
         workflow_resources._robotics_environment(
-            SimpleNamespace(tools=()),
+            _robot_task(),
             _robotics_options(),
         )
 
@@ -316,7 +330,7 @@ def test_libero_resource_composition_wires_artifact_store_loader(
 
     monkeypatch.setattr(workflow_resources, "_libero_robot_backend", build_backend)
     environment = workflow_resources._robotics_environment(
-        SimpleNamespace(tools=()),
+        _robot_task(),
         options,
     )
     try:
@@ -490,7 +504,7 @@ def test_mcp_provider_resources_are_created_and_closed(
     workflow_resources._validate_robotics_environment_options(options)
     monkeypatch.setattr(mcp_adapters, "StreamableHTTPMCPClient", FakeClient)
 
-    environment = workflow_resources._robotics_environment(SimpleNamespace(tools=()), options)
+    environment = workflow_resources._robotics_environment(_robot_task(), options)
     environment.close()
 
     assert [client.endpoint for client in clients] == [
@@ -639,7 +653,7 @@ def test_other_production_backends_compose_with_artifact_store(
         return workflow_resources._fake_robot_backend(_robotics_options()["backend"])
 
     monkeypatch.setattr(workflow_resources, helper_name, build_backend)
-    environment = workflow_resources._robotics_environment(SimpleNamespace(tools=()), options)
+    environment = workflow_resources._robotics_environment(_robot_task(), options)
     try:
         if backend_type == "remote":
             assert callable(environment._load_artifact)
@@ -830,3 +844,158 @@ def test_a_prepared_robot_task_dataset_drives_the_environment_end_to_end(
     assert backend_task.backend_metadata["bddl_file"] == private_bddl
     assert backend_task.backend_metadata["init_states_file"] == private_initial_state
     assert backend_task.backend_metadata["oracle_state"] == private_oracle
+
+
+def test_prepared_libero_horizon_is_honored_not_dropped() -> None:
+    # The Backend refuses horizon fields in its task record and no separate
+    # evaluator exists in-repo, so the prepared max_episode_steps must reach
+    # the RobotEnvironment (today's enforcement owner) instead of being
+    # silently discarded. Conflicts with explicit run options fail closed.
+    resolve = workflow_resources._resolve_robot_horizon
+
+    assert resolve({"benchmark": "libero", "max_episode_steps": 220}, {}) == 220
+    assert resolve({"benchmark": "liberopro", "max_episode_steps": 220}, {}) == 220
+    assert resolve({"benchmark": "libero"}, {"max_episode_steps": 4}) == 4
+    assert resolve({"benchmark": "libero", "max_episode_steps": 4}, {"max_episode_steps": 4}) == 4
+    # Since #329 no Backend owns a horizon; RoboCasa resolves identically.
+    assert (
+        resolve({"benchmark": "robocasa", "backend_metadata": {"max_episode_steps": 350}}, {})
+        == 350
+    )
+    assert (
+        resolve(
+            {"benchmark": "robocasa365", "backend_metadata": {"max_episode_steps": 350}},
+            {"max_episode_steps": 350},
+        )
+        == 350
+    )
+    with pytest.raises(ConfigError, match="conflicts"):
+        resolve(
+            {"benchmark": "robocasa", "backend_metadata": {"max_episode_steps": 350}},
+            {"max_episode_steps": 500},
+        )
+    with pytest.raises(ConfigError, match="conflicts"):
+        resolve({"benchmark": "robocasa", "max_episode_steps": 220}, {"max_episode_steps": 4})
+
+    with pytest.raises(ConfigError, match="conflicts"):
+        resolve({"benchmark": "libero", "max_episode_steps": 220}, {"max_episode_steps": 4})
+    with pytest.raises(ConfigError, match="positive integer"):
+        resolve({"benchmark": "libero", "max_episode_steps": 0}, {})
+    with pytest.raises(ConfigError, match="positive integer"):
+        resolve({"benchmark": "libero", "max_episode_steps": True}, {})
+
+
+def test_prepared_libero_horizon_reaches_the_environment() -> None:
+    options = _robotics_options()
+    del options["max_episode_steps"]
+    task = SimpleNamespace(
+        task_id="task-7",
+        prompt="pick up the cup",
+        tools=(),
+        metadata={"session_id": "episode-7"},
+        task_payload={
+            "benchmark": "libero",
+            "environment_version": "libero-v1",
+            "instruction": "pick up the cup",
+            "suite": "libero_spatial",
+            "task_index": 3,
+            "initial_state_index": 2,
+            "simulator_seed": 7,
+            "max_episode_steps": 220,
+        },
+    )
+
+    environment = workflow_resources._robotics_environment(task, options)
+    try:
+        assert environment._max_episode_steps == 220
+    finally:
+        environment.close()
+
+
+def test_prepared_horizon_reads_the_canonical_nested_shape() -> None:
+    # The loader stores prepared fields under task_payload["backend_metadata"];
+    # the resolver must read that canonical shape with the same conflict
+    # discipline as the flat form.
+    resolve = workflow_resources._resolve_robot_horizon
+
+    assert (
+        resolve({"benchmark": "libero", "backend_metadata": {"max_episode_steps": 300}}, {}) == 300
+    )
+    assert (
+        resolve(
+            {"benchmark": "liberopro", "backend_metadata": {"max_episode_steps": 300}},
+            {"max_episode_steps": 300},
+        )
+        == 300
+    )
+    with pytest.raises(ConfigError, match="conflicts"):
+        resolve(
+            {"benchmark": "libero", "backend_metadata": {"max_episode_steps": 300}},
+            {"max_episode_steps": 500},
+        )
+    with pytest.raises(ConfigError, match="both flat and"):
+        resolve(
+            {
+                "benchmark": "libero",
+                "max_episode_steps": 300,
+                "backend_metadata": {"max_episode_steps": 300},
+            },
+            {},
+        )
+
+
+def test_prepared_nested_horizon_reaches_the_environment() -> None:
+    options = _robotics_options()
+    del options["max_episode_steps"]
+    task = SimpleNamespace(
+        task_id="task-8",
+        prompt="pick up the cup",
+        tools=(),
+        metadata={"session_id": "episode-8"},
+        task_payload={
+            "benchmark": "libero",
+            "environment_version": "libero-v1",
+            "instruction": "pick up the cup",
+            "backend_metadata": {
+                "suite": "libero_spatial",
+                "task_index": 3,
+                "max_episode_steps": 300,
+            },
+            "initial_state_index": 2,
+            "simulator_seed": 7,
+        },
+    )
+
+    environment = workflow_resources._robotics_environment(task, options)
+    try:
+        assert environment._max_episode_steps == 300
+    finally:
+        environment.close()
+
+
+def test_prepared_robocasa_horizon_reaches_the_environment() -> None:
+    # The canonical RoboCasa preparer pins the official per-task horizon under
+    # backend_metadata; with no Backend-owned enforcement since #329, the value
+    # must reach RobotEnvironment, the sole enforcement owner.
+    options = _robotics_options()
+    del options["max_episode_steps"]
+    del options["simulator_seed"]
+    task = SimpleNamespace(
+        task_id="task-9",
+        prompt="set up the coffee station",
+        tools=(),
+        metadata={"session_id": "episode-9"},
+        task_payload={
+            "benchmark": "fake",
+            "environment_version": "test-v1",
+            "instruction": "set up the coffee station",
+            "backend_metadata": {"max_episode_steps": 350},
+            "simulator_seed": 7,
+        },
+    )
+
+    environment = workflow_resources._robotics_environment(task, options)
+    try:
+        assert environment._max_episode_steps == 350
+    finally:
+        environment.close()

@@ -53,6 +53,7 @@ from alphaapollo.common.execution.robotics.protocol import (
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
+    RobotEpisodeStatus,
     RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
@@ -832,6 +833,18 @@ class LiberoBackend:
     @property
     def steps_used(self) -> int:
         return self._steps_used
+
+    def status(self) -> RobotEpisodeStatus:
+        """Return one atomic public snapshot of the episode lifecycle."""
+
+        self._require_open()
+        return RobotEpisodeStatus(
+            terminated=self._terminated,
+            truncated=self._truncated,
+            success=self._success,
+            termination_reason=self._termination_reason,
+            episode_steps_used=self._steps_used,
+        )
 
     def reset(
         self,

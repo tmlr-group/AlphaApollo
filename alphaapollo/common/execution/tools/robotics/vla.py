@@ -19,9 +19,9 @@ from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
-    RobotBackend,
-    RobotTransition,
-    to_public_robot_observation,
+    PublicRobotTransition,
+    RobotEpisode,
+    is_robot_episode,
 )
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -129,14 +129,14 @@ class VLAProvider(Protocol):
 @dataclass(slots=True)
 class VLAActTool:
     provider: VLAProvider
-    backend: RobotBackend
+    episode: RobotEpisode
     default_max_actions: int = 25
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider, VLAProvider):
             raise TypeError("provider must implement VLAProvider")
-        if not isinstance(self.backend, RobotBackend):
-            raise TypeError("backend must implement RobotBackend")
+        if not is_robot_episode(self.episode):
+            raise TypeError("episode must implement RobotEpisode")
         self.default_max_actions = _positive_int(
             self.default_max_actions,
             name="default_max_actions",
@@ -167,7 +167,15 @@ class VLAActTool:
                 raise ToolArgumentError(str(exc)) from exc
             if max_actions > MAX_ACTIONS_LIMIT:
                 raise ToolArgumentError(f"max_actions must be <= {MAX_ACTIONS_LIMIT}")
-            if self.backend.terminated or self.backend.truncated:
+            # The environment owns the remaining episode allowance; the
+            # model-controlled max_actions can only narrow it. One RobotAction
+            # is exactly one native step, so the clamped action budget IS the
+            # step budget for this call.
+            action_limit = context.effective_max_steps(max_actions)
+            if action_limit is None or action_limit < 1:
+                raise RuntimeError("vla_act could not resolve a positive action limit")
+            initial_status = self.episode.status()
+            if initial_status.done:
                 raise RuntimeError("the episode is already terminal")
             # Re-predict between chunks until the action budget is spent or the
             # episode ends: one call completes a whole closed-loop skill
@@ -180,8 +188,8 @@ class VLAActTool:
             deadline = None if total_timeout is None else _monotonic() + total_timeout
             transition = None
             prediction = None
-            episode_steps_before = self.backend.steps_used
-            while actions_executed < max_actions:
+            episode_steps_before = initial_status.episode_steps_used
+            while actions_executed < action_limit:
                 remaining_s: float | None = None
                 if deadline is not None:
                     remaining_s = deadline - _monotonic()
@@ -191,13 +199,13 @@ class VLAActTool:
                                 "vla_act timeout budget exhausted before any action executed"
                             )
                         break
-                observation = to_public_robot_observation(self.backend.observe())
+                observation = self.episode.observe()
                 vla_inference_calls += 1
                 prediction = self.provider.predict(
                     VLARequest(
                         instruction=instruction,
                         observation=observation,
-                        max_actions=max_actions - actions_executed,
+                        max_actions=action_limit - actions_executed,
                         timeout_s=remaining_s,
                     )
                 )
@@ -210,10 +218,10 @@ class VLAActTool:
                         path=f"$.inference_metadata[{len(inference_metadata)}]",
                     )
                 )
-                if len(prediction.actions) > max_actions - actions_executed:
+                if len(prediction.actions) > action_limit - actions_executed:
                     raise ValueError(
                         f"VLA provider returned {len(prediction.actions)} actions; "
-                        f"limit is {max_actions - actions_executed}"
+                        f"limit is {action_limit - actions_executed}"
                     )
                 if not prediction.actions:
                     # A duck-typed provider can return an empty sequence on any
@@ -223,17 +231,17 @@ class VLAActTool:
                 actions_requested += len(prediction.actions)
                 for action in prediction.actions:
                     action_in_flight = True
-                    transition = self.backend.execute(action)
-                    if not isinstance(transition, RobotTransition):
-                        raise TypeError("backend.execute() must return RobotTransition")
+                    transition = self.episode.execute(action)
+                    if not isinstance(transition, PublicRobotTransition):
+                        raise TypeError("episode.execute() must return PublicRobotTransition")
                     next_actions_executed = actions_executed + 1
                     expected_cumulative_steps = episode_steps_before + next_actions_executed
-                    if transition.steps_used != expected_cumulative_steps:
+                    if transition.status.episode_steps_used != expected_cumulative_steps:
                         raise RuntimeError(
                             "one RobotAction must advance cumulative backend steps_used "
                             "by exactly one: "
                             f"expected {expected_cumulative_steps}, "
-                            f"got {transition.steps_used}"
+                            f"got {transition.status.episode_steps_used}"
                         )
                     actions_executed = next_actions_executed
                     confirmed_simulator_steps = actions_executed
@@ -244,7 +252,7 @@ class VLAActTool:
                 if transition.done:
                     break
             assert transition is not None and prediction is not None
-            final_cumulative_steps = self.backend.steps_used
+            final_cumulative_steps = self.episode.status().episode_steps_used
             expected_final_steps = episode_steps_before + confirmed_simulator_steps
             if final_cumulative_steps != expected_final_steps:
                 raise RuntimeError(
@@ -282,7 +290,9 @@ class VLAActTool:
                 )
                 if not progress_uncertain:
                     try:
-                        simulator_steps_executed = self.backend.steps_used - episode_steps_before
+                        simulator_steps_executed = (
+                            self.episode.status().episode_steps_used - episode_steps_before
+                        )
                     except Exception:  # noqa: BLE001 - snapshot loss must not mask exc
                         progress_uncertain = True
                     else:

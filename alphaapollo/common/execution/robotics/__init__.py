@@ -1,5 +1,6 @@
 """Robot execution contracts shared by tools, environments, and backends."""
 
+from alphaapollo.common.execution.robotics.episode import BackendRobotEpisode
 from alphaapollo.common.execution.robotics.evaluation_episode import (
     ActionAttemptEvidence,
     ActionEvidence,
@@ -18,18 +19,26 @@ from alphaapollo.common.execution.robotics.evaluation_episode import (
     run_robot_episode,
 )
 from alphaapollo.common.execution.robotics.protocol import (
+    ROBOT_EPISODE_CAPABILITY,
     RobotBackend,
+    RobotEpisode,
     RobotEvidenceError,
     RobotGeometryBackend,
+    RobotInspectionEpisode,
     RobotProtocolError,
+    is_robot_episode,
+    is_robot_inspection_episode,
 )
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     PublicRobotObservation,
     PublicRobotProprioception,
+    PublicRobotResetResult,
     PublicRobotRGBView,
+    PublicRobotTransition,
     RobotAction,
     RobotCameraRole,
+    RobotEpisodeStatus,
     RobotGroundedPoint,
     RobotImageOrientation,
     RobotObservation,
@@ -41,6 +50,8 @@ from alphaapollo.common.execution.robotics.schemas import (
 )
 
 __all__ = [
+    "BackendRobotEpisode",
+    "ROBOT_EPISODE_CAPABILITY",
     "ActionAttemptEvidence",
     "ActionEvidence",
     "ActionPhase",
@@ -57,11 +68,16 @@ __all__ = [
     "RobotEvaluationDriver",
     "EpisodeResetContext",
     "PublicRobotObservation",
+    "PublicRobotResetResult",
     "PublicRobotProprioception",
     "PublicRobotRGBView",
+    "PublicRobotTransition",
     "RobotAction",
     "RobotBackend",
+    "RobotEpisode",
+    "RobotInspectionEpisode",
     "RobotCameraRole",
+    "RobotEpisodeStatus",
     "RobotEvidenceError",
     "RobotGeometryBackend",
     "RobotGroundedPoint",
@@ -71,6 +87,8 @@ __all__ = [
     "RobotResetResult",
     "RobotTask",
     "RobotTransition",
+    "is_robot_episode",
+    "is_robot_inspection_episode",
     "public_camera_name_map",
     "run_robot_episode",
     "to_public_robot_observation",

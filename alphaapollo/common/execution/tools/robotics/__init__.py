@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from types import MappingProxyType
 
-from alphaapollo.common.execution.robotics import RobotBackend
+from alphaapollo.common.execution.robotics import RobotEpisode
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolExecutor,
@@ -149,14 +149,14 @@ def build_robotics_tool_executors(
     *,
     vla_provider: VLAProvider,
     perception_provider: PerceptionProvider,
-    backend: RobotBackend,
+    episode: RobotEpisode,
 ) -> Mapping[str, ToolExecutor]:
     """Build handlers for registration with the shared execution session."""
 
-    vla_tool = VLAActTool(provider=vla_provider, backend=backend)
-    perception_tools = PerceptionTools(provider=perception_provider, backend=backend)
-    inspection_tools = InspectionTools(backend=backend)
-    primitive_tools = PrimitiveTools(backend=backend)
+    vla_tool = VLAActTool(provider=vla_provider, episode=episode)
+    perception_tools = PerceptionTools(provider=perception_provider, episode=episode)
+    inspection_tools = InspectionTools(episode=episode)
+    primitive_tools = PrimitiveTools(episode=episode)
     return MappingProxyType(
         {
             VLA_ACT_SPEC.tool_id: vla_tool,
