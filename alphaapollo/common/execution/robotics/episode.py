@@ -239,14 +239,11 @@ class BackendRobotEpisode:
         )
 
     def _camera_registry(self, observation: Any) -> dict[str, str]:
-        """Extend-only public-to-Backend camera alias registry.
+        """Return current cameras using aliases reserved for the whole episode.
 
-        Aliases have episode lifetime and are never reassigned: a Backend
-        camera key keeps its first alias forever, a key that vanishes
-        mid-episode keeps its alias reserved rather than freed, and a key
-        that appears mid-episode receives a fresh alias. A previously
-        advertised name can therefore never silently begin referring to a
-        different physical camera.
+        A Backend camera key keeps its first alias forever. Vanished keys keep
+        their aliases reserved so a different physical camera can never reuse
+        them, but only keys present in this observation are returned as active.
         """
 
         fresh = public_camera_name_map(observation)
@@ -271,7 +268,12 @@ class BackendRobotEpisode:
                 alias = f"camera_view_{next_index}"
             self._camera_aliases[alias] = backend_key
             known_keys.add(backend_key)
-        return dict(self._camera_aliases)
+        active_backend_keys = set(fresh.values())
+        return {
+            public_name: backend_key
+            for public_name, backend_key in self._camera_aliases.items()
+            if backend_key in active_backend_keys
+        }
 
     def execute(self, action: RobotAction) -> PublicRobotTransition:
         self._require_active("execute")
@@ -282,7 +284,19 @@ class BackendRobotEpisode:
         # native action happened. Keep the episode poisoned unless the complete
         # transition validates and can be projected onto the public contract.
         self._poisoned = True
-        transition = self._backend.execute(action)
+        try:
+            transition = self._backend.execute(action)
+        except Exception:
+            # A synchronous Backend may reject before native dispatch. Its
+            # complete atomic status proves that case recoverable; an advanced
+            # or unreadable status remains fail-closed as possibly dispatched.
+            try:
+                unchanged = self._backend.status() == before
+            except Exception:
+                unchanged = False
+            if unchanged:
+                self._poisoned = False
+            raise
         public_transition = self._validated_transition(before, transition)
         self._poisoned = False
         return public_transition
@@ -333,7 +347,9 @@ class BackendRobotEpisode:
         )
 
     def status(self) -> RobotEpisodeStatus:
-        self._require_active("read status")
+        # Status is the read-only audit channel used to recover authoritative
+        # progress after an action result is lost or fails validation.
+        self._require_initialized("read status")
         return self._backend.status()
 
     def camera_metadata(self) -> Mapping[str, Any]:
@@ -450,15 +466,18 @@ class BackendRobotEpisode:
         if self._closed:
             raise RuntimeError("robot episode is closed")
 
-    def _require_active(self, operation: str) -> None:
+    def _require_initialized(self, operation: str) -> None:
         self._require_open()
+        if not self._active:
+            raise RuntimeError(f"reset must be called before {operation}")
+
+    def _require_active(self, operation: str) -> None:
+        self._require_initialized(operation)
         if self._poisoned:
             raise RuntimeError(
                 "this robot episode is poisoned: an action was dispatched but its "
-                "result could not be validated, so only close() is allowed"
+                "result could not be validated, so only status() and close() are allowed"
             )
-        if not self._active:
-            raise RuntimeError(f"reset must be called before {operation}")
 
 
 __all__ = ["BackendRobotEpisode"]

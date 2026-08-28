@@ -227,6 +227,7 @@ class _ShiftingCameraBackend:
 
     def __init__(self) -> None:
         self.camera_sets: list[dict[str, str]] = []
+        self.back_project_calls: list[str] = []
         self.steps_used = 0
         self.terminated = False
         self.truncated = False
@@ -266,6 +267,25 @@ class _ShiftingCameraBackend:
             episode_steps_used=self.steps_used,
         )
 
+    def back_project(
+        self,
+        *,
+        camera: str,
+        pixel_x: int,
+        pixel_y: int,
+    ) -> RobotGroundedPoint:
+        self.back_project_calls.append(camera)
+        return RobotGroundedPoint(
+            camera=camera,
+            pixel_x=pixel_x,
+            pixel_y=pixel_y,
+            image_width=4,
+            image_height=4,
+            depth_m=0.5,
+            world_xyz=(0.1, 0.2, 0.3),
+            steps_used=self.steps_used,
+        )
+
     def close(self) -> None:
         return None
 
@@ -300,12 +320,15 @@ def test_bound_episode_camera_aliases_are_never_reassigned() -> None:
     ]
     assert episode.camera_names() == ("camera_view_1", "camera_view_2")
 
-    # cam_a disappears: camera_view_2 must keep meaning cam_z, and the
-    # vanished cam_a keeps camera_view_1 reserved instead of freeing it.
+    # cam_a disappears: camera_view_2 must keep meaning cam_z, while the
+    # vanished alias is reserved but no longer advertised or accepted.
     backend.camera_sets = [{"cam_z_image": "b" * 64}]
     observation = episode.observe()
     assert [view.name for view in observation.rgb_views] == ["camera_view_2"]
-    assert episode.camera_names() == ("camera_view_1", "camera_view_2")
+    assert episode.camera_names() == ("camera_view_2",)
+    with pytest.raises(ValueError, match="unknown camera 'camera_view_1'"):
+        episode.back_project(camera="camera_view_1", pixel_x=0, pixel_y=0)
+    assert backend.back_project_calls == []
 
     # A new camera appearing mid-episode gets a fresh alias, never a reused one.
     backend.camera_sets = [{"cam_b_image": "c" * 64, "cam_z_image": "b" * 64}]
@@ -314,7 +337,22 @@ def test_bound_episode_camera_aliases_are_never_reassigned() -> None:
         "camera_view_2",
         "camera_view_3",
     ]
-    assert set(episode.camera_names()) == {"camera_view_1", "camera_view_2", "camera_view_3"}
+    assert set(episode.camera_names()) == {"camera_view_2", "camera_view_3"}
+
+    # If the original Backend key returns, its reserved alias becomes active again.
+    backend.camera_sets = [
+        {
+            "cam_a_image": "a" * 64,
+            "cam_b_image": "c" * 64,
+            "cam_z_image": "b" * 64,
+        }
+    ]
+    observation = episode.observe()
+    assert {view.name for view in observation.rgb_views} == {
+        "camera_view_1",
+        "camera_view_2",
+        "camera_view_3",
+    }
 
 
 def test_unclaimed_image_artifacts_are_not_advertised_as_views() -> None:
@@ -413,10 +451,53 @@ def test_bound_episode_is_poisoned_after_an_unvalidated_dispatched_action() -> N
     assert backend.execute_calls == 1
     with pytest.raises(RuntimeError, match="poisoned"):
         episode.observe()
-    with pytest.raises(RuntimeError, match="poisoned"):
-        episode.status()
+    assert episode.status().episode_steps_used == 2
 
     episode.close()
+
+
+class _RejectOnceBackend(FakeBackend):
+    """Backend that rejects its first action before native dispatch."""
+
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self.rejections = 0
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        if self.rejections == 0:
+            self.rejections += 1
+            raise ValueError("action rejected before dispatch")
+        return super().execute(action)
+
+
+def test_bound_episode_recovers_from_a_proven_pre_dispatch_rejection() -> None:
+    observation = RobotObservation(
+        state={"proprio": {"robot0_eef_pos": [0.1, 0.2, 0.3]}},
+    )
+    backend = _RejectOnceBackend(
+        initial_observation=observation,
+        transitions=(
+            RobotTransition(
+                observation=observation,
+                steps_used=1,
+                terminated=False,
+                truncated=False,
+                success=None,
+            ),
+        ),
+    )
+    episode = _bound_episode(backend)
+    episode.reset()
+    action = RobotAction(kind="continuous")
+
+    with pytest.raises(ValueError, match="rejected before dispatch"):
+        episode.execute(action)
+
+    assert episode.status().episode_steps_used == 0
+    assert episode.observe().proprioception is not None
+    transition = episode.execute(action)
+    assert transition.status.episode_steps_used == 1
+    assert backend.actions == (action,)
 
 
 class _LostActionResponseBackend(FakeBackend):
@@ -452,10 +533,10 @@ def test_bound_episode_is_poisoned_when_an_action_response_is_lost() -> None:
     assert backend.actions == (action,)
     assert backend.steps_used == 1
 
+    assert episode.status().episode_steps_used == 1
     blocked_calls = (
         lambda: episode.execute(action),
         episode.observe,
-        episode.status,
         episode.camera_metadata,
         episode.camera_names,
         lambda: episode.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0),
