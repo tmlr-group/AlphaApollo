@@ -27,39 +27,6 @@ SciPy is needed by the mesh example. NumPy and the AlphaApollo Workflow runtime
 come from the base package. A live run also requires an authenticated `codex`
 CLI on `PATH`.
 
-## Add a Math task
-
-The unified entry point discovers repository-owned tasks by convention. Add one
-direct package under `examples/math/` with these files; no central task or
-Verifier list needs editing:
-
-```text
-examples/math/my_task/
-├── task.json               # opt-in name and default replay bundle
-├── config.yaml             # exactly one input and one custom Verifier
-├── workflow.yaml
-├── problem.py              # write_demo_javascript(payload, path)
-├── verifier.py             # create_verifier(config)
-└── instances/tasks.jsonl
-```
-
-`task.json` is deliberately small and strict:
-
-```json
-{
-  "version": 1,
-  "name": "my-task",
-  "replay_bundle": "my-task"
-}
-```
-
-Discovery derives the input id and Verifier resource from the validated
-RunConfig. It imports only the fixed `examples.math.my_task.verifier` and
-`examples.math.my_task.problem` modules after the task is selected. Arbitrary
-module paths in JSON/YAML, recursive plugin scanning, and external tool-provider
-discovery are intentionally unsupported; external engines remain behind their
-repository-owned Verifier until a separate trusted-provider contract exists.
-
 Live runs execute Agent-produced candidate programs as bounded local Python
 subprocesses. Their environment excludes credential variables, but this is not
 a container security boundary; run live evolution only on a machine where
