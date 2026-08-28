@@ -96,19 +96,22 @@ ROBOTICS_TOOL_SPECS = (FINISH_SPEC, *ROBOTICS_EXECUTABLE_SPECS)
 
 
 class RoboticsToolExecutor:
-    """Dispatch semantic tool requests to one episode's provider-bound handlers."""
+    """Dispatch semantic tool requests to one episode's provider-bound handlers.
+
+    A caller may register any subset of the executable specs.  A composition
+    that cannot supply a provider for a tool family simply leaves it out, and
+    the tool grant is what decides which of the registered ids a model may
+    reach; dispatching an unregistered id is still an error.
+    """
 
     def __init__(self, executors: Mapping[str, ToolExecutor]) -> None:
         if not isinstance(executors, Mapping):
             raise TypeError("executors must be a mapping")
         materialized = dict(executors)
         expected = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS}
-        if set(materialized) != expected:
-            raise ValueError(
-                "robotics executors must match executable specs: "
-                f"missing={sorted(expected - set(materialized))}, "
-                f"unexpected={sorted(set(materialized) - expected)}"
-            )
+        unexpected = sorted(set(materialized) - expected)
+        if unexpected:
+            raise ValueError(f"robotics executors contain unknown tool ids: {unexpected}")
         if any(not isinstance(executor, ToolExecutor) for executor in materialized.values()):
             raise TypeError("robotics executor values must implement ToolExecutor")
         self._executors = MappingProxyType(materialized)
