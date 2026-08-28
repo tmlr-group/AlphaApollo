@@ -3,11 +3,13 @@
 // Simplification, which CGAL distributes under GPL-3.0-or-later.
 
 #include <CGAL/AABB_face_graph_triangle_primitive.h>
+#include <CGAL/AABB_halfedge_graph_segment_primitive.h>
 #include <CGAL/AABB_traits_3.h>
 #include <CGAL/AABB_tree.h>
 #include <CGAL/Exact_predicates_inexact_constructions_kernel.h>
 #include <CGAL/Polygon_mesh_processing/IO/polygon_mesh_io.h>
 #include <CGAL/Polygon_mesh_processing/connected_components.h>
+#include <CGAL/Polygon_mesh_processing/curvature.h>
 #include <CGAL/Polygon_mesh_processing/detect_features.h>
 #include <CGAL/Polygon_mesh_processing/remesh.h>
 #include <CGAL/Polygon_mesh_processing/self_intersections.h>
@@ -45,6 +47,9 @@ using Halfedge = boost::graph_traits<Mesh>::halfedge_descriptor;
 using Primitive = CGAL::AABB_face_graph_triangle_primitive<Mesh>;
 using Traits = CGAL::AABB_traits_3<Kernel, Primitive>;
 using Tree = CGAL::AABB_tree<Traits>;
+using FeaturePrimitive = CGAL::AABB_halfedge_graph_segment_primitive<Mesh>;
+using FeatureTraits = CGAL::AABB_traits_3<Kernel, FeaturePrimitive>;
+using FeatureTree = CGAL::AABB_tree<FeatureTraits>;
 using Json = nlohmann::json;
 
 namespace {
@@ -280,6 +285,78 @@ double approximate_symmetric_error(const Mesh& reference, const Mesh& candidate)
   return std::sqrt(squared_max);
 }
 
+std::vector<Edge> detected_feature_edges(Mesh& mesh) {
+  auto detected = feature_map(mesh);
+  std::vector<Edge> result;
+  for (Edge edge : edges(mesh)) {
+    if (get(detected, edge)) result.push_back(edge);
+  }
+  return result;
+}
+
+void accumulate_feature_drift(const Mesh& source_mesh,
+                              const std::vector<Edge>& source_features,
+                              const FeatureTree& target_tree,
+                              double& squared_max) {
+  for (Edge edge : source_features) {
+    const Halfedge half = halfedge(edge, source_mesh);
+    const Point& start = source_mesh.point(source(half, source_mesh));
+    const Point& end = source_mesh.point(target(half, source_mesh));
+    const Point midpoint((start.x() + end.x()) / 2.0,
+                         (start.y() + end.y()) / 2.0,
+                         (start.z() + end.z()) / 2.0);
+    for (const Point& sample : {start, midpoint, end}) {
+      squared_max = std::max(
+          squared_max, CGAL::to_double(target_tree.squared_distance(sample)));
+    }
+  }
+}
+
+Json feature_diagnostics(Mesh& reference, Mesh& candidate) {
+  const std::vector<Edge> reference_features = detected_feature_edges(reference);
+  const std::vector<Edge> candidate_features = detected_feature_edges(candidate);
+  if (reference_features.empty() || candidate_features.empty()) {
+    throw std::runtime_error("sharp-feature detection produced an empty edge set");
+  }
+  FeatureTree reference_tree(reference_features.begin(), reference_features.end(), reference);
+  FeatureTree candidate_tree(candidate_features.begin(), candidate_features.end(), candidate);
+  reference_tree.accelerate_distance_queries();
+  candidate_tree.accelerate_distance_queries();
+  double squared_max = 0.0;
+  accumulate_feature_drift(candidate, candidate_features, reference_tree, squared_max);
+  accumulate_feature_drift(reference, reference_features, candidate_tree, squared_max);
+  return Json{{"reference_sharp_edges", reference_features.size()},
+              {"candidate_sharp_edges", candidate_features.size()},
+              {"approx_symmetric_drift", std::sqrt(squared_max)}};
+}
+
+Json curvature_diagnostics(const Mesh& mesh) {
+  std::vector<double> absolute_values;
+  absolute_values.reserve(mesh.number_of_vertices());
+  std::size_t non_finite = 0;
+  for (auto vertex : vertices(mesh)) {
+    const double value = std::abs(
+        CGAL::to_double(PMP::discrete_mean_curvature(vertex, mesh)));
+    if (std::isfinite(value)) {
+      absolute_values.push_back(value);
+    } else {
+      ++non_finite;
+    }
+  }
+  if (absolute_values.empty()) {
+    throw std::runtime_error("curvature audit produced no finite values");
+  }
+  std::sort(absolute_values.begin(), absolute_values.end());
+  const double total = std::accumulate(absolute_values.begin(), absolute_values.end(), 0.0);
+  const std::size_t p95_index =
+      std::min(absolute_values.size() - 1,
+               static_cast<std::size_t>(std::ceil(0.95 * absolute_values.size())) - 1);
+  return Json{{"mean_abs", total / static_cast<double>(absolute_values.size())},
+              {"p95_abs", absolute_values[p95_index]},
+              {"max_abs", absolute_values.back()},
+              {"non_finite_vertices", non_finite}};
+}
+
 std::size_t boundary_cycles(const Mesh& mesh) {
   std::unordered_set<std::size_t> visited;
   std::size_t cycles = 0;
@@ -295,7 +372,7 @@ std::size_t boundary_cycles(const Mesh& mesh) {
   return cycles;
 }
 
-Json audit(const Mesh& reference, Mesh& mesh) {
+Json audit(Mesh& reference, Mesh& mesh) {
   double minimum_angle = 180.0;
   std::size_t bad_triangles = 0;
   std::size_t degenerate = 0;
@@ -321,7 +398,9 @@ Json audit(const Mesh& reference, Mesh& mesh) {
               {"bad_triangles", bad_triangles},
               {"degenerate_triangles", degenerate},
               {"self_intersects", self_intersects},
-              {"approx_symmetric_error", approximate_symmetric_error(reference, mesh)}};
+              {"approx_symmetric_error", approximate_symmetric_error(reference, mesh)},
+              {"features", feature_diagnostics(reference, mesh)},
+              {"curvature", curvature_diagnostics(mesh)}};
 }
 
 Json feedback(const Json& metrics) {

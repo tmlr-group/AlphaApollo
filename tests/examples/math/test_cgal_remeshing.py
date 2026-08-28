@@ -91,6 +91,17 @@ def test_metric_rank_and_invariants_prefer_legal_lower_error() -> None:
         "approx_symmetric_error": 0.2,
         "bad_triangles": 100,
         "minimum_angle_deg": 2.0,
+        "features": {
+            "reference_sharp_edges": 120,
+            "candidate_sharp_edges": 100,
+            "approx_symmetric_drift": 0.01,
+        },
+        "curvature": {
+            "mean_abs": 0.1,
+            "p95_abs": 0.2,
+            "max_abs": 0.3,
+            "non_finite_vertices": 0,
+        },
     }
     improved = dict(baseline, approx_symmetric_error=0.19, bad_triangles=120)
 
@@ -103,6 +114,14 @@ def test_metric_rank_and_invariants_prefer_legal_lower_error() -> None:
     ) == [
         "face count is 49998, expected 50000",
         "candidate is self-intersecting or missing the self-intersection audit",
+    ]
+
+    drifted = dict(
+        improved,
+        features={**improved["features"], "approx_symmetric_drift": 0.011},
+    )
+    assert invariant_errors(drifted, baseline, face_budget=50_000) == [
+        "approximate sharp-feature drift is 0.011, exceeding baseline limit 0.0105"
     ]
 
 

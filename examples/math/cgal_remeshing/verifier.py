@@ -359,11 +359,15 @@ class CgalFeedbackVerifier(Verifier):
             )
         candidate = round_.candidate_metrics or {}
         retained = round_.retained_metrics
+        candidate_features = candidate.get("features", {})
+        candidate_curvature = candidate.get("curvature", {})
         return (
             f"CGAL round {round_.iteration} status {round_.status}. Candidate: "
             f"approx error {candidate.get('approx_symmetric_error')}, bad triangles "
             f"{candidate.get('bad_triangles')}, minimum angle "
-            f"{candidate.get('minimum_angle_deg')}, faces {candidate.get('faces')}. "
+            f"{candidate.get('minimum_angle_deg')}, feature drift "
+            f"{candidate_features.get('approx_symmetric_drift')}, curvature p95 "
+            f"{candidate_curvature.get('p95_abs')}, faces {candidate.get('faces')}. "
             f"Retained best: approx error {retained.get('approx_symmetric_error')}, "
             f"bad triangles {retained.get('bad_triangles')}. Use the complete trusted "
             "history for one new strategy; do not repeat an earlier control tuple."

@@ -22,6 +22,14 @@ The sampled symmetric-distance value is an approximation rather than a Hausdorff
 bound. The illustrative `4.8 -> 2.1 mm` sequence in the planning note is neither
 hard-coded nor promised.
 
+Every CGAL result reports topology and legality, triangle-quality statistics,
+sampled symmetric surface error, detected sharp-feature counts and approximate
+symmetric feature-line drift, plus mean/p95/maximum absolute discrete mean
+curvature. A candidate cannot replace the incumbent if its protected feature
+drift exceeds the initialized baseline by more than five percent (with a small
+absolute numerical tolerance). Curvature is diagnostic rather than an objective;
+non-finite curvature values make a candidate invalid.
+
 ## Validate and run
 
 Validate Workflow composition without downloading the fixture or starting CGAL:

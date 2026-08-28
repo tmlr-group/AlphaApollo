@@ -158,6 +158,24 @@ def invariant_errors(
         errors.append("candidate contains degenerate triangles")
     if metrics.get("self_intersects") is not False:
         errors.append("candidate is self-intersecting or missing the self-intersection audit")
+    features = _metric_group(metrics, "features")
+    baseline_features = _metric_group(baseline, "features")
+    if features.get("reference_sharp_edges") != baseline_features.get("reference_sharp_edges"):
+        errors.append("reference sharp-feature identity changed from the initialized baseline")
+    if _number(features, "candidate_sharp_edges") <= 0:
+        errors.append("candidate contains no detected sharp feature edges")
+    drift = _number(features, "approx_symmetric_drift")
+    baseline_drift = _number(baseline_features, "approx_symmetric_drift")
+    drift_limit = baseline_drift + max(1e-9, baseline_drift * 0.05)
+    if drift > drift_limit:
+        errors.append(
+            f"approximate sharp-feature drift is {drift}, exceeding baseline limit {drift_limit}"
+        )
+    curvature = _metric_group(metrics, "curvature")
+    for name in ("mean_abs", "p95_abs", "max_abs"):
+        _number(curvature, name)
+    if curvature.get("non_finite_vertices") != 0:
+        errors.append("candidate curvature audit contains non-finite vertices")
     return errors
 
 
@@ -222,6 +240,13 @@ def _number(metrics: dict[str, Any], name: str) -> float:
     value = float(value)
     if not math.isfinite(value):
         raise RemeshingDataError(f"CGAL metrics field {name!r} must be finite")
+    return value
+
+
+def _metric_group(metrics: dict[str, Any], name: str) -> dict[str, Any]:
+    value = metrics.get(name)
+    if not isinstance(value, dict):
+        raise RemeshingDataError(f"CGAL metrics field {name!r} must be an object")
     return value
 
 
