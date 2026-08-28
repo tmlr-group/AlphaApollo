@@ -547,7 +547,7 @@ class ExecutionConfig:
 class MemoryConfig:
     """Opt-in adapter-driven memory for one Workflow execution."""
 
-    adapter: str = "verification"
+    adapter: str | None = "verification"
     mode: str = "working"
     top_k: int = 3
     profile: str = "semantic"
@@ -556,12 +556,18 @@ class MemoryConfig:
     persistent_config: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
-        _require_non_empty_string(self.adapter, "memory.adapter")
-        if self.adapter not in {"verification", "robotics", "unified"}:
-            raise ConfigError(
-                "memory.adapter must be one of the built-in adapters: "
-                "'verification', 'robotics', or 'unified'"
-            )
+        # adapter=None is the injection-only configuration: the session then
+        # requires an adapter instance instead of a built-in name. Domain
+        # facades (Bio) use it so the canonical runtime configuration never
+        # names an adapter it does not honor. The YAML parser never produces
+        # None; named selection stays validated below.
+        if self.adapter is not None:
+            _require_non_empty_string(self.adapter, "memory.adapter")
+            if self.adapter not in {"verification", "robotics", "unified"}:
+                raise ConfigError(
+                    "memory.adapter must be one of the built-in adapters: "
+                    "'verification', 'robotics', or 'unified'"
+                )
         if not isinstance(self.cross_run, bool):
             raise ConfigError("memory.cross_run must be a boolean")
         if self.cross_run and self.mode != "persistent":
@@ -1627,8 +1633,15 @@ def config_digest(config: RunConfig | object) -> str:
     payload.pop("output", None)
     # Adding an opt-in capability must not invalidate every existing memory-off
     # resume key. Before this field existed, its absent representation was no key.
-    if payload.get("memory") is None:
+    memory = payload.get("memory")
+    if memory is None:
         payload.pop("memory", None)
+    elif isinstance(memory, dict) and memory.get("cross_run") is False:
+        # Same contract for memory-on identities: the switch's default (off)
+        # representation predates the field and must keep the historical
+        # digest, or every existing memory-enabled resume key breaks. Enabled
+        # cross-run is a genuinely different memory identity and keys freshly.
+        memory.pop("cross_run", None)
     payload.get("dataset", {}).pop("path", None)
     payload.get("dataset", {}).pop("task_payload_path", None)
     scoring = payload.get("scoring")

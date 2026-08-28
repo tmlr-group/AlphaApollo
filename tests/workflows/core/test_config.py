@@ -21,6 +21,7 @@ from alphaapollo.workflows.config import (
     RunConfig,
     _thaw_json,
     compose_config_mapping,
+    config_digest,
     load_run_config,
     load_workflow_config,
     parse_run_config,
@@ -316,6 +317,35 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
     assert config.runtimes["solver"].options["model"] == "qwen3.5-27b"
     assert config.memory is None
     assert config.grading is None
+
+
+def test_config_digest_is_stable_across_the_cross_run_default(
+    example_environment: None,
+) -> None:
+    """An opt-in field's default must not re-key existing memory identities.
+
+    56e79dfa733c975d was measured for this example on the 78cb4ffd base
+    (pre-cross_run) on A800; the relation a future editor would break is:
+    adding a defaulted memory field re-keys every stored
+    workflow-memory-run.json and silently orphans resumable memory.
+    Enabled cross-run is a different memory identity and must key freshly.
+    """
+
+    config = load_run_config(EXAMPLE_CONFIGS / "external_codex_terra_memory_smoke.yaml")
+    assert config.memory is not None and config.memory.cross_run is False
+    assert config_digest(config) == "56e79dfa733c975d"
+
+    enabled = dataclasses.replace(
+        config,
+        memory=dataclasses.replace(
+            config.memory,
+            mode="persistent",
+            cross_run=True,
+            persistent_backend="mem0",
+            persistent_config={"version": "v1.1"},
+        ),
+    )
+    assert config_digest(enabled) != "56e79dfa733c975d"
 
 
 def test_mem0_example_requires_the_embed_model_at_composition(
