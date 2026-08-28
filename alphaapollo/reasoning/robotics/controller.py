@@ -19,7 +19,6 @@ from types import MappingProxyType
 from typing import Protocol, runtime_checkable
 
 from alphaapollo.common.artifacts.schemas import require_json_value
-from alphaapollo.common.execution.robotics.interaction import EpisodeInteraction
 from alphaapollo.common.execution.robotics.protocol import (
     RobotBackend,
     RobotEvidenceError,
@@ -35,6 +34,7 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotTransition,
     to_public_robot_observation,
 )
+from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 
 
 class EpisodeValidity(str, Enum):
@@ -358,13 +358,13 @@ class EpisodeResult:
 
 
 @runtime_checkable
-class RobotEvaluationDriver(Protocol):
+class RoboticsEvaluationMethod(Protocol):
     def decide(self, request: DriverRequest) -> DriverDecision: ...
 
 
 @runtime_checkable
-class InteractiveRobotEvaluationDriver(Protocol):
-    """Driver that runs one Agent episode through controller-owned interaction."""
+class InteractiveRoboticsEvaluationMethod(Protocol):
+    """Method that runs one Agent episode through controller-owned interaction."""
 
     def run_episode(self, interaction: EpisodeInteraction) -> object: ...
 
@@ -418,7 +418,7 @@ def _public_driver_request(
 
 def run_robot_episode(
     spec: EpisodeSpec,
-    driver: RobotEvaluationDriver | InteractiveRobotEvaluationDriver,
+    method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
     backend: RobotBackend,
 ) -> EpisodeResult:
     """Run one Episode and turn all non-benchmark failures into invalid evidence."""
@@ -488,7 +488,7 @@ def run_robot_episode(
             policy_horizon=spec.policy_horizon,
         )
 
-        if isinstance(driver, InteractiveRobotEvaluationDriver):
+        if isinstance(method, InteractiveRoboticsEvaluationMethod):
             stage = EpisodeFailureStage.DRIVER
             request = _public_driver_request(
                 spec,
@@ -501,7 +501,7 @@ def run_robot_episode(
             episode_attempt_start = len(action_attempts)
             decision: DriverDecision | None = None
             try:
-                outcome = driver.run_episode(interaction)
+                outcome = method.run_episode(interaction)
                 _validate_interaction_matches_backend(interaction, backend)
                 termination_reason, usage, outcome_evidence = _interactive_outcome(outcome)
                 _append_interaction_evidence(
@@ -648,7 +648,7 @@ def run_robot_episode(
             interaction_attempt_start = len(interaction.action_attempts)
             cursor_before = interaction.policy_steps
             try:
-                candidate_decision = driver.decide(request)
+                candidate_decision = method.decide(request)
                 if isinstance(candidate_decision, DriverDecision):
                     decision = candidate_decision
                 _validate_driver_did_not_mutate_backend(
@@ -1335,6 +1335,7 @@ __all__ = [
     "EpisodeResult",
     "EpisodeSpec",
     "EpisodeValidity",
-    "RobotEvaluationDriver",
+    "InteractiveRoboticsEvaluationMethod",
+    "RoboticsEvaluationMethod",
     "run_robot_episode",
 ]

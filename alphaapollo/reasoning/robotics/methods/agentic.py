@@ -3,12 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Runtime-neutral Agentic evaluation adapters.
-
-This module has no dependency on ``alphaapollo.reasoning``.  Workflows injects
-an episode runner and a public VLA adapter; Common owns only validation,
-replanning, deadlines, and the JSON-safe outcome passed back to the evaluator.
-"""
+"""Runtime-neutral Agentic robotics evaluation method adapters."""
 
 from __future__ import annotations
 
@@ -21,18 +16,19 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from alphaapollo.common.artifacts.schemas import require_json_value
-from alphaapollo.common.execution.robotics.interaction import EpisodeInteraction
 from alphaapollo.common.execution.robotics.schemas import PublicRobotObservation
+from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 
 if TYPE_CHECKING:
     from alphaapollo.common.execution.tools.robotics.vla import VLARequest, VLAResult
 
 __all__ = [
     "AgentEpisodeRunner",
-    "AgenticEvaluationDriver",
+    "AgenticEvaluationMethod",
     "AgenticRunFailure",
     "AgenticRunOutcome",
     "AgenticVLAProvider",
+    "RuntimeAgentEpisodeRunner",
 ]
 
 
@@ -48,7 +44,7 @@ class _PublicVLAAdapter(Protocol):
 
 @runtime_checkable
 class AgentEpisodeRunner(Protocol):
-    """Workflows-owned bridge from one interaction to one Agent trajectory."""
+    """Bridge from one interaction to one Agent trajectory."""
 
     def __call__(self, interaction: EpisodeInteraction) -> AgenticRunOutcome: ...
 
@@ -110,7 +106,7 @@ class AgenticRunOutcome:
         object.__setattr__(self, "evidence", MappingProxyType(evidence))
 
 
-class AgenticEvaluationDriver:
+class AgenticEvaluationMethod:
     """Run one injected Agent trajectory against a controller interaction."""
 
     def __init__(self, runner: AgentEpisodeRunner) -> None:
@@ -361,3 +357,216 @@ class AgenticVLAProvider:
                 daemon=True,
                 name="agentic-vla-fatal-close",
             ).start()
+
+
+class RuntimeAgentEpisodeRunner:
+    """Run an AlphaApollo Agent against one evaluator-owned interaction.
+
+    Workflows injects the concrete runtime, policy adapter, and artifact loader;
+    this Reasoning adapter owns the Agent task projection, public Episode seam,
+    VLA replanning policy, usage accounting, and trajectory evidence.
+    """
+
+    def __init__(
+        self,
+        *,
+        adapter: _PublicVLAAdapter,
+        load_artifact: Callable[[Any], bytes],
+        system_prompt: str,
+        prediction_horizon: int,
+        replan_steps: int,
+        max_vla_actions: int,
+        tool_timeout_s: float | None,
+        runtime_max_turns: int,
+        quarantine: Callable[[BaseException], None],
+    ) -> None:
+        if not isinstance(adapter, _PublicVLAAdapter):
+            raise TypeError("adapter must expose infer(observation=..., prompt=...)")
+        if not callable(load_artifact):
+            raise TypeError("load_artifact must be callable")
+        if not isinstance(system_prompt, str) or not system_prompt.strip():
+            raise ValueError("system_prompt must be non-empty")
+        self._adapter = adapter
+        self._load_artifact = load_artifact
+        self._system_prompt = system_prompt.strip()
+        self._prediction_horizon = _positive_int(
+            prediction_horizon,
+            name="prediction_horizon",
+        )
+        self._replan_steps = _positive_int(replan_steps, name="replan_steps")
+        if self._replan_steps > self._prediction_horizon:
+            raise ValueError("replan_steps cannot exceed prediction_horizon")
+        self._max_vla_actions = _positive_int(max_vla_actions, name="max_vla_actions")
+        self._tool_timeout_s = tool_timeout_s
+        self._runtime_max_turns = _positive_int(
+            runtime_max_turns,
+            name="runtime_max_turns",
+        )
+        if not callable(quarantine):
+            raise TypeError("quarantine must be callable")
+        self._quarantine = quarantine
+        self._runtime: object | None = None
+        self._interaction: EpisodeInteraction | None = None
+        self._provider: AgenticVLAProvider | None = None
+
+    def bind_runtime(self, runtime: object) -> None:
+        from alphaapollo.reasoning.runtime import AgentRuntime
+
+        if not isinstance(runtime, AgentRuntime):
+            raise TypeError("runtime must be an AgentRuntime")
+        if self._runtime is not None:
+            raise RuntimeError("Agent episode runner runtime is already bound")
+        self._runtime = runtime
+
+    def environment_factory(self, _task: object) -> object:
+        from alphaapollo.common.environment.default import ExecutorToolBridge
+        from alphaapollo.common.environment.robotics import RobotEnvironment
+        from alphaapollo.common.execution.robotics import BackendRobotEpisode
+        from alphaapollo.common.execution.tools import ToolCatalog
+        from alphaapollo.common.execution.tools.robotics import (
+            FINISH_SPEC,
+            VLA_ACT_SPEC,
+            VLAActTool,
+        )
+
+        interaction = self._interaction
+        if interaction is None:
+            raise RuntimeError("Agent Environment requested outside a bound Episode")
+        episode = BackendRobotEpisode(
+            backend=interaction.attach_backend(),
+            task=interaction.task,
+            reset_context=interaction.reset_context,
+        )
+
+        def poison(error: BaseException) -> None:
+            interaction.latch_fatal(error)
+            self._quarantine(error)
+
+        provider = AgenticVLAProvider(
+            adapter=self._adapter,
+            prediction_horizon=self._prediction_horizon,
+            replan_steps=self._replan_steps,
+            remaining_policy_steps=lambda: interaction.remaining_policy_steps,
+            poison=poison,
+        )
+        self._provider = provider
+        executor = VLAActTool(
+            provider=provider,
+            episode=episode,
+            default_max_actions=self._max_vla_actions,
+        )
+        bridge = ExecutorToolBridge(executor, allowed_tool_ids=("vla_act",))
+        return RobotEnvironment(
+            episode=episode,
+            instruction=interaction.task.instruction,
+            task_id=interaction.task.task_id,
+            benchmark=interaction.task.benchmark,
+            tool_bridge=bridge,
+            catalog=ToolCatalog((FINISH_SPEC, VLA_ACT_SPEC)),
+            max_turns=self._runtime_max_turns,
+            max_episode_steps=interaction.policy_horizon,
+            tool_timeout_s=self._tool_timeout_s,
+            load_artifact=self._load_artifact,
+        )
+
+    def __call__(self, interaction: EpisodeInteraction) -> AgenticRunOutcome:
+        from alphaapollo.reasoning.runtime import AgentRuntime, AgentTask
+        from alphaapollo.reasoning.runtime.evidence import agent_trajectory_record
+
+        if not isinstance(interaction, EpisodeInteraction):
+            raise TypeError("interaction must be an EpisodeInteraction")
+        if not isinstance(self._runtime, AgentRuntime):
+            raise RuntimeError("Agent episode runner has no bound runtime")
+        if self._interaction is not None:
+            raise RuntimeError("Agent episode runner is single-consumer")
+        self._interaction = interaction
+        self._provider = None
+        task = interaction.task
+        metadata = dict(task.backend_metadata)
+        metadata.pop("initial_state_index", None)
+        payload = {
+            "instruction": task.instruction,
+            "benchmark": task.benchmark,
+            "environment_version": task.environment_version,
+            "backend_metadata": metadata,
+            "initial_state_index": interaction.reset_context.initial_state_index,
+            "simulator_seed": interaction.reset_context.simulator_seed,
+        }
+        result: object | None = None
+
+        def completed_evidence() -> dict[str, Any]:
+            evidence: dict[str, Any] = {
+                "vla_inferences": (
+                    list(self._provider.evidence) if self._provider is not None else []
+                )
+            }
+            if result is not None:
+                try:
+                    evidence["trajectory"] = agent_trajectory_record(result)
+                except Exception as exc:
+                    evidence["trajectory_unavailable"] = {
+                        "type": type(exc).__name__,
+                        "message": str(exc),
+                    }
+            return evidence
+
+        try:
+            result = self._runtime.run(
+                AgentTask(
+                    task_id=task.task_id,
+                    system=self._system_prompt,
+                    prompt=task.instruction,
+                    tools=("vla_act", "finish"),
+                    metadata={
+                        "session_id": interaction.reset_context.episode_id,
+                        "actor": "robotics-agent",
+                    },
+                    task_payload=payload,
+                )
+            )
+            if self._provider is None:
+                raise RuntimeError("Agent runtime did not construct its Episode VLA provider")
+            turns = getattr(result, "turns", None)
+            if not isinstance(turns, tuple):
+                raise RuntimeError("Agent runtime returned an invalid trajectory result")
+            usage: dict[str, int] = {"agent_turns": len(turns)}
+            for turn in turns:
+                raw_usage = getattr(turn.generation_response, "usage", {})
+                if not isinstance(raw_usage, Mapping):
+                    continue
+                for key, value in raw_usage.items():
+                    if (
+                        isinstance(key, str)
+                        and isinstance(value, int)
+                        and not isinstance(value, bool)
+                    ):
+                        usage[key] = usage.get(key, 0) + max(0, value)
+            evidence = completed_evidence()
+            fatal = interaction.fatal_error
+            if fatal is not None:
+                raise AgenticRunFailure(
+                    f"{type(fatal).__name__}: {fatal}",
+                    evidence=evidence,
+                ) from fatal
+            termination_reason = getattr(result, "termination_reason", None)
+            if termination_reason == "max_turns":
+                evidence["method_budget"] = {
+                    "kind": "agent_turns",
+                    "limit": self._runtime_max_turns,
+                    "used": len(turns),
+                    "exhausted": len(turns) == self._runtime_max_turns,
+                }
+            return AgenticRunOutcome(
+                termination_reason=termination_reason,
+                usage=usage,
+                evidence=evidence,
+            )
+        except AgenticRunFailure:
+            raise
+        except Exception as exc:
+            raise AgenticRunFailure(
+                f"{type(exc).__name__}: {exc}",
+                evidence=completed_evidence(),
+            ) from exc
+        finally:
+            self._interaction = None

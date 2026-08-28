@@ -3,22 +3,22 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Decision-only Direct driver for a public LIBERO OpenPI adapter."""
+"""Decision-only Direct evaluation method for a public LIBERO OpenPI adapter."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from alphaapollo.common.execution.robotics.evaluation_episode import (
+from alphaapollo.common.execution.robotics.schemas import PublicRobotObservation
+from alphaapollo.reasoning.robotics.controller import (
     DriverDecision,
     DriverRequest,
 )
-from alphaapollo.common.execution.robotics.schemas import PublicRobotObservation
 
 if TYPE_CHECKING:
     from alphaapollo.common.execution.tools.robotics.vla import VLAResult
 
-__all__ = ["DirectEvaluationDriver"]
+__all__ = ["DirectEvaluationMethod"]
 
 
 @runtime_checkable
@@ -31,10 +31,10 @@ class _PublicVLAAdapter(Protocol):
     ) -> VLAResult: ...
 
 
-class DirectEvaluationDriver:
+class DirectEvaluationMethod:
     """Map one evaluator request to one complete native action chunk.
 
-    The driver never receives or executes a Backend.  Replanning and action
+    The method never receives or executes a Backend.  Replanning and action
     slicing remain evaluator-owned: the injected adapter returns its complete
     native chunk and the resulting :class:`DriverDecision` preserves it.
     """

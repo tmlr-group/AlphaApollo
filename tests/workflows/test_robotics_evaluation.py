@@ -12,9 +12,9 @@ import yaml
 
 import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows.resources as resources_module
-import alphaapollo.workflows.run as run_module
-from alphaapollo.common.execution.robotics import DriverDecision, DriverStopReason
+import alphaapollo.workflows.robotics as run_module
 from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
+from alphaapollo.reasoning.robotics import DriverDecision, DriverStopReason
 from alphaapollo.workflows.config import (
     ConfigError,
     evaluation_profile_digest,
@@ -24,7 +24,7 @@ from alphaapollo.workflows.data import InputDataError
 from alphaapollo.workflows.main import main as run_cli
 from alphaapollo.workflows.records import WorkflowInput
 from alphaapollo.workflows.resources import validate_composition_config
-from alphaapollo.workflows.run import build_robotics_episode_plan, run_robotics_evaluation
+from alphaapollo.workflows.robotics import build_robotics_episode_plan, run_robotics_evaluation
 
 
 def _profile() -> dict[str, object]:
@@ -702,7 +702,7 @@ def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
     def fail_decision(_driver: object, _request: object) -> object:
         raise ValueError("provider decode failed")
 
-    monkeypatch.setattr(resources_module._FakeEvaluationDriver, "decide", fail_decision)
+    monkeypatch.setattr(resources_module._FakeEvaluationMethod, "decide", fail_decision)
     config = parse_run_config(_raw_config(tmp_path))
 
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
@@ -711,7 +711,7 @@ def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
         raise RuntimeError("resume unexpectedly executed the Driver")
 
     monkeypatch.setattr(
-        resources_module._FakeEvaluationDriver,
+        resources_module._FakeEvaluationMethod,
         "decide",
         fail_if_not_resumed,
     )
@@ -749,7 +749,7 @@ def test_unrecoverable_driver_stop_remains_eligible_for_invalid_episode_retry(
         return DriverDecision(stop_reason=reason)
 
     monkeypatch.setattr(
-        resources_module._FakeEvaluationDriver,
+        resources_module._FakeEvaluationMethod,
         "decide",
         alternate_unrecoverable_and_completed,
     )
@@ -940,7 +940,7 @@ def test_resume_rejects_a_driver_stop_that_contradicts_its_result(
         calls += 1
         return DriverDecision(stop_reason=stop_reason)
 
-    monkeypatch.setattr(resources_module._FakeEvaluationDriver, "decide", stop_driver)
+    monkeypatch.setattr(resources_module._FakeEvaluationMethod, "decide", stop_driver)
     config = parse_run_config(_raw_config(tmp_path))
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
     evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
@@ -967,7 +967,7 @@ def test_resume_rejects_a_stop_inserted_into_driver_exception_evidence(
         calls += 1
         raise ValueError("provider decode failed")
 
-    monkeypatch.setattr(resources_module._FakeEvaluationDriver, "decide", fail_driver)
+    monkeypatch.setattr(resources_module._FakeEvaluationMethod, "decide", fail_driver)
     config = parse_run_config(_raw_config(tmp_path))
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
     evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))

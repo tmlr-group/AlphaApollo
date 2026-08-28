@@ -3,13 +3,12 @@ from __future__ import annotations
 import pytest
 
 from alphaapollo.common.execution.robotics import (
-    DirectEvaluationDriver,
-    DriverRequest,
     PublicRobotObservation,
     PublicRobotProprioception,
     RobotAction,
 )
 from alphaapollo.common.execution.tools.robotics import VLAResult
+from alphaapollo.reasoning.robotics import DirectEvaluationMethod, DriverRequest
 
 
 def _observation() -> PublicRobotObservation:
@@ -56,11 +55,11 @@ class _Adapter:
         )
 
 
-def test_direct_driver_returns_the_complete_native_chunk_and_evidence() -> None:
+def test_direct_method_returns_the_complete_native_chunk_and_evidence() -> None:
     adapter = _Adapter((_action(0), _action(1)))
-    driver = DirectEvaluationDriver(adapter)
+    method = DirectEvaluationMethod(adapter)
 
-    decision = driver.decide(_request())
+    decision = method.decide(_request())
 
     assert decision.actions == (_action(0), _action(1))
     assert decision.usage == {"vla_inference_calls": 1}
@@ -73,8 +72,8 @@ def test_direct_driver_returns_the_complete_native_chunk_and_evidence() -> None:
     assert adapter.calls == [(_observation(), "pick up the cup")]
 
 
-def test_direct_driver_rejects_a_non_native_chunk_without_slicing_it() -> None:
-    driver = DirectEvaluationDriver(_Adapter((_action(0),)))
+def test_direct_method_rejects_a_non_native_chunk_without_slicing_it() -> None:
+    method = DirectEvaluationMethod(_Adapter((_action(0),)))
 
     with pytest.raises(ValueError, match="prediction_horizon"):
-        driver.decide(_request(prediction_horizon=2))
+        method.decide(_request(prediction_horizon=2))

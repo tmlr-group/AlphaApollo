@@ -2,14 +2,12 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Sequence
 
 import pytest
 
+from alphaapollo.common.environment import EnvironmentContext
 from alphaapollo.common.execution.robotics import (
-    AgenticEvaluationDriver,
-    AgenticRunOutcome,
-    AgenticVLAProvider,
-    EpisodeInteraction,
     EpisodeResetContext,
     PublicRobotObservation,
     PublicRobotProprioception,
@@ -20,6 +18,14 @@ from alphaapollo.common.execution.robotics import (
 )
 from alphaapollo.common.execution.robotics.backends import FakeBackend
 from alphaapollo.common.execution.tools.robotics import VLARequest, VLAResult
+from alphaapollo.reasoning.robotics import (
+    AgenticEvaluationMethod,
+    AgenticRunOutcome,
+    AgenticVLAProvider,
+    EpisodeInteraction,
+    RuntimeAgentEpisodeRunner,
+)
+from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
 
 
 def _public_observation(position: float = 0.0) -> PublicRobotObservation:
@@ -249,7 +255,7 @@ def test_agentic_provider_timeout_does_not_wait_for_blocked_cleanup() -> None:
         release_close.set()
 
 
-def test_agentic_driver_returns_runtime_neutral_outcome() -> None:
+def test_agentic_method_returns_runtime_neutral_outcome() -> None:
     interaction = _interaction()
     calls: list[EpisodeInteraction] = []
 
@@ -261,7 +267,7 @@ def test_agentic_driver_returns_runtime_neutral_outcome() -> None:
             evidence={"trajectory_digest": "abc123", "turns": 2},
         )
 
-    outcome = AgenticEvaluationDriver(runner).run_episode(interaction)
+    outcome = AgenticEvaluationMethod(runner).run_episode(interaction)
 
     assert calls == [interaction]
     assert outcome.termination_reason == "policy_horizon_exhausted"
@@ -270,12 +276,66 @@ def test_agentic_driver_returns_runtime_neutral_outcome() -> None:
     assert interaction.fatal_error is None
 
 
-def test_agentic_driver_latches_an_invalid_runner_result() -> None:
+def test_runtime_agent_runner_composes_the_controller_owned_episode() -> None:
     interaction = _interaction()
-    driver = AgenticEvaluationDriver(lambda _interaction: {"status": "done"})
+    runner_ref: dict[str, RuntimeAgentEpisodeRunner] = {}
+
+    class InitializingRuntime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            task = tasks[0]
+            environment = runner_ref["runner"].environment_factory(task)
+            try:
+                initialized = environment.init(
+                    EnvironmentContext(
+                        session_id=str(task.metadata["session_id"]),
+                        actor=str(task.metadata["actor"]),
+                        task_id=task.task_id,
+                        seed=task.sampling_seed,
+                        system_prompt=task.system,
+                        user_prompt=task.prompt,
+                        task_payload=dict(task.task_payload),
+                    )
+                )
+                assert initialized.metadata["task_id"] == task.task_id
+            finally:
+                environment.close()
+            return [
+                AgentResult(
+                    task_id=task.task_id,
+                    final_text="done",
+                    termination_reason="completed",
+                )
+            ]
+
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=lambda _error: None,
+    )
+    runner_ref["runner"] = runner
+    runner.bind_runtime(InitializingRuntime())
+
+    outcome = runner(interaction)
+
+    assert outcome.termination_reason == "completed"
+    assert outcome.usage == {"agent_turns": 0}
+    assert outcome.evidence["vla_inferences"] == []
+    assert outcome.evidence["trajectory"]["task_id"] == interaction.task.task_id
+    assert interaction.fatal_error is None
+
+
+def test_agentic_method_latches_an_invalid_runner_result() -> None:
+    interaction = _interaction()
+    method = AgenticEvaluationMethod(lambda _interaction: {"status": "done"})
 
     with pytest.raises(TypeError, match="AgenticRunOutcome"):
-        driver.run_episode(interaction)
+        method.run_episode(interaction)
 
     assert isinstance(interaction.fatal_error, TypeError)
 

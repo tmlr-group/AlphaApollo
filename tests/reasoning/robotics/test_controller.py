@@ -3,6 +3,19 @@ from __future__ import annotations
 from dataclasses import replace
 
 from alphaapollo.common.execution.robotics import (
+    PublicRobotObservation,
+    PublicRobotProprioception,
+    RobotAction,
+    RobotObservation,
+    RobotTask,
+    RobotTransition,
+)
+from alphaapollo.common.execution.robotics.backends import FakeBackend
+from alphaapollo.common.generation.vla import (
+    LiberoOpenPIEvidenceError,
+    LiberoOpenPIProtocolError,
+)
+from alphaapollo.reasoning.robotics import (
     AgenticRunFailure,
     AgenticRunOutcome,
     DriverDecision,
@@ -13,21 +26,10 @@ from alphaapollo.common.execution.robotics import (
     EpisodeOutcome,
     EpisodeSpec,
     EpisodeValidity,
-    PublicRobotObservation,
-    PublicRobotProprioception,
-    RobotAction,
-    RobotObservation,
-    RobotTask,
-    RobotTransition,
     run_robot_episode,
 )
-from alphaapollo.common.execution.robotics.backends import FakeBackend
-from alphaapollo.common.execution.robotics.evaluation_episode import (
-    EpisodeSpec as EvaluationEpisodeSpec,
-)
-from alphaapollo.common.generation.vla import (
-    LiberoOpenPIEvidenceError,
-    LiberoOpenPIProtocolError,
+from alphaapollo.reasoning.robotics.controller import (
+    EpisodeSpec as ControllerEpisodeSpec,
 )
 
 
@@ -174,7 +176,7 @@ class _InteractiveDriver:
 
 
 def test_package_facade_exports_the_non_reserved_evaluation_module() -> None:
-    assert EpisodeSpec is EvaluationEpisodeSpec
+    assert EpisodeSpec is ControllerEpisodeSpec
 
 
 def test_driver_receives_only_public_episode_context_and_observation() -> None:

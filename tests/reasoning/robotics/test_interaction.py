@@ -5,15 +5,18 @@ from dataclasses import replace
 import pytest
 
 from alphaapollo.common.execution.robotics import (
-    EpisodeInteraction,
+    BackendRobotEpisode,
     EpisodeResetContext,
     RobotAction,
+    RobotEpisode,
     RobotObservation,
     RobotProtocolError,
     RobotTask,
     RobotTransition,
+    is_robot_episode,
 )
 from alphaapollo.common.execution.robotics.backends import FakeBackend
+from alphaapollo.reasoning.robotics import EpisodeInteraction
 
 
 def _observation(step: int) -> RobotObservation:
@@ -147,6 +150,34 @@ def test_proxy_reports_policy_relative_steps_and_synthetic_horizon() -> None:
     assert interaction.action_attempts[0].consumed is True
     with pytest.raises(RuntimeError, match="terminal"):
         proxy.execute(_action("too-late"))
+
+
+def test_public_episode_composes_without_a_second_reset_or_backend_close() -> None:
+    interaction, backend = _started_interaction(policy_horizon=1)
+    episode: RobotEpisode = BackendRobotEpisode(
+        backend=interaction.attach_backend(),
+        task=_task(),
+        reset_context=_context(),
+    )
+
+    reset = episode.reset()
+    transition = episode.execute(_action("policy"))
+
+    assert is_robot_episode(episode)
+    assert backend.reset_calls == 1
+    assert reset.status.episode_steps_used == 0
+    assert reset.status.reset_settle_steps == 1
+    assert transition.simulator_steps_executed == 1
+    assert transition.status.episode_steps_used == 1
+    assert transition.status.reset_settle_steps == 1
+    assert transition.truncated is True
+    assert transition.termination_reason == "policy_horizon_exhausted"
+    assert len(backend.actions) == 2
+    assert len(interaction.actions) == 1
+
+    episode.close()
+
+    assert backend.close_calls == 0
 
 
 class _MismatchedObservationBackend(_CountingBackend):

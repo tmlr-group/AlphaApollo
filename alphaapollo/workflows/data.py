@@ -30,7 +30,6 @@ row they narrow.  Read it by section:
 from __future__ import annotations
 
 import json
-import math
 import os
 import uuid
 from collections.abc import Mapping, Sequence
@@ -46,7 +45,22 @@ from alphaapollo.common.trajectory.schemas import (
     TrajectoryEventType,
 )
 from alphaapollo.data_preprocess import read_prepared
-from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
+from alphaapollo.reasoning.runtime import AgentResult
+from alphaapollo.reasoning.runtime.evidence import (
+    agent_trajectory_record as _runtime_agent_trajectory_record,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    environment_transition_record as _runtime_environment_transition_record,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    generation_response_record as _runtime_generation_response_record,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    json_mapping as _json_mapping,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    json_value as _json_value,
+)
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import ConfigError, RunConfig
 from alphaapollo.workflows.records import (
@@ -69,7 +83,6 @@ __all__ = [
 ]
 
 _WORKFLOW_RESULT_SCHEMA_VERSION = 1
-_AGENT_TRAJECTORY_SCHEMA_VERSION = 1
 
 
 class InputDataError(ValueError):
@@ -471,158 +484,21 @@ def agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
 
 
 def _agent_trajectory_record(result: AgentResult) -> dict[str, Any]:
-    """Project the complete Agent trajectory without reflecting runtime objects.
+    """Compatibility hook delegating to the Reasoning-owned projection."""
 
-    ``output_truncated`` is projected beside ``termination_reason`` for the same
-    reason that one is: this record is the complete mirror of one
-    ``AgentResult``, and the two are its two independent answers to "why did this
-    stop". The per-turn ``finish_reason`` it derives from is written verbatim by
-    ``_generation_response_record`` below, so a reader can always check the
-    derived value against its source in the same row.
-
-    Additive, so ``_AGENT_TRAJECTORY_SCHEMA_VERSION`` does not move: this file is
-    written and never read back by this repository, and nothing resumes a run
-    from it. ``RESULT_SCHEMA_VERSION`` is the constant that had to move, because
-    ``result.json`` *is* resumed.
-    """
-
-    return {
-        "agent_trajectory_schema_version": _AGENT_TRAJECTORY_SCHEMA_VERSION,
-        "task_id": result.task_id,
-        "final_text": result.final_text,
-        "termination_reason": result.termination_reason,
-        "output_truncated": result.output_truncated,
-        "metadata": _json_mapping(result.metadata, where="AgentResult.metadata"),
-        "turns": [_agent_turn_record(turn) for turn in result.turns],
-    }
-
-
-def _agent_turn_record(turn: AgentTurn) -> dict[str, Any]:
-    return {
-        "index": turn.index,
-        "generation_request": _generation_request_record(turn.generation_request),
-        "generation_response": _generation_response_record(turn.generation_response),
-        "environment_transition": _environment_transition_record(turn.environment_transition),
-    }
-
-
-def _generation_request_record(request: object) -> dict[str, Any]:
-    sampling = getattr(request, "sampling", None)
-    if sampling is None:
-        raise TypeError("generation request has no sampling record")
-    return {
-        "request_id": _required_string_attribute(request, "request_id"),
-        "model": _required_string_attribute(request, "model"),
-        "messages": _json_value(getattr(request, "messages", ())),
-        "sampling": {
-            "temperature": _json_value(sampling.temperature),
-            "max_tokens": _json_value(sampling.max_tokens),
-            "top_p": _json_value(getattr(sampling, "top_p", 1.0)),
-        },
-        "group_id": _json_value(getattr(request, "group_id", "")),
-        "sample_id": _json_value(getattr(request, "sample_id", 0)),
-        "tools": _json_value(getattr(request, "tools", ())),
-        "tool_choice": _json_value(getattr(request, "tool_choice", None)),
-        "provider_options": _json_mapping(
-            getattr(request, "provider_options", {}),
-            where="GenerationRequest.provider_options",
-        ),
-        "routing_key": _json_value(getattr(request, "routing_key", "")),
-    }
+    return _runtime_agent_trajectory_record(result)
 
 
 def _generation_response_record(response: object) -> dict[str, Any]:
-    return {
-        "request_id": _required_string_attribute(response, "request_id"),
-        "group_id": _json_value(getattr(response, "group_id", "")),
-        "sample_id": _json_value(getattr(response, "sample_id", 0)),
-        "content": _json_value(response.content),
-        "reasoning_content": _json_value(getattr(response, "reasoning_content", None)),
-        "finish_reason": _json_value(getattr(response, "finish_reason", None)),
-        "tool_calls": [
-            _wire_generation_tool_call(call) for call in (getattr(response, "tool_calls", ()) or ())
-        ],
-        "usage": _json_mapping(getattr(response, "usage", {}), where="GenerationResponse.usage"),
-        "backend_metadata": _json_mapping(
-            getattr(response, "backend_metadata", {}),
-            where="GenerationResponse.backend_metadata",
-        ),
-        "prompt_token_ids": _json_value(getattr(response, "prompt_token_ids", None)),
-        "response_token_ids": _json_value(getattr(response, "response_token_ids", None)),
-        "response_logprobs": _json_value(getattr(response, "response_logprobs", None)),
-        "provenance": _generation_provenance_record(getattr(response, "provenance", None)),
-    }
+    """Compatibility hook for the Reasoning-owned response projection."""
 
-
-def _wire_generation_tool_call(call: object) -> dict[str, Any]:
-    """Render one Generation tool call in its OpenAI wire shape.
-
-    Two consumers need the same rendering and must not drift: this module writes
-    it into the durable ``trajectories.jsonl`` turn, and ``resources`` puts it in
-    the assistant message replayed back to the provider. A trajectory that
-    disagrees with what was actually sent is worse than either alone, so this is
-    the one owner and ``resources`` imports it.
-    """
-
-    renderer = getattr(call, "to_openai_tool_call", None)
-    if callable(renderer):
-        rendered = renderer()
-        if not isinstance(rendered, Mapping):
-            raise TypeError("tool call renderer must return a mapping")
-        return dict(rendered)
-    if isinstance(call, Mapping):
-        return dict(call)
-    call_id = getattr(call, "id", None)
-    name = getattr(call, "name", None)
-    arguments = getattr(call, "arguments", None)
-    call_type = getattr(call, "type", "function")
-    if not all(isinstance(value, str) for value in (call_id, name, arguments, call_type)):
-        raise TypeError("Generation response tool call is malformed")
-    return {
-        "id": call_id,
-        "type": call_type,
-        "function": {"name": name, "arguments": arguments},
-    }
-
-
-def _generation_provenance_record(provenance: object | None) -> dict[str, Any] | None:
-    if provenance is None:
-        return None
-    return {
-        "policy_model": _required_string_attribute(provenance, "policy_model"),
-        "tokenizer_id": _required_string_attribute(provenance, "tokenizer_id"),
-        "weights_version": _json_value(getattr(provenance, "weights_version", "")),
-        "tokenizer_fingerprint": _json_value(getattr(provenance, "tokenizer_fingerprint", "")),
-        "chat_template_fingerprint": _json_value(
-            getattr(provenance, "chat_template_fingerprint", "")
-        ),
-        "actor": _json_value(getattr(provenance, "actor", "")),
-    }
+    return _runtime_generation_response_record(response)
 
 
 def _environment_transition_record(transition: object) -> dict[str, Any]:
-    return {
-        "observation": _environment_observation_record(transition.observation),
-        "reward": _json_value(transition.reward),
-        "done": _json_value(transition.done),
-        "success": _json_value(getattr(transition, "success", None)),
-        "response_format_valid": _json_value(getattr(transition, "response_format_valid", True)),
-        "env_action_valid": _json_value(getattr(transition, "env_action_valid", True)),
-        "termination_reason": _json_value(transition.termination_reason),
-        "metadata": _json_mapping(transition.metadata, where="EnvironmentTransition.metadata"),
-    }
+    """Compatibility hook for the Reasoning-owned transition projection."""
 
-
-def _environment_observation_record(observation: object) -> Any:
-    """Project #195's explicit observation record without reflecting objects."""
-
-    to_dict = getattr(observation, "to_dict", None)
-    if callable(to_dict):
-        projected = to_dict()
-        if not isinstance(projected, Mapping):
-            raise TypeError("Environment observation to_dict() must return a mapping")
-        return _json_mapping(projected, where="EnvironmentObservation.to_dict()")
-    return _json_value(observation)
+    return _runtime_environment_transition_record(transition)
 
 
 def _witness_record(witness: object | None) -> Any:
@@ -651,19 +527,6 @@ def _witness_record(witness: object | None) -> Any:
     }
 
 
-def _required_string_attribute(value: object, name: str) -> str:
-    result = getattr(value, name, None)
-    if not isinstance(result, str):
-        raise TypeError(f"{type(value).__name__}.{name} must be a string")
-    return result
-
-
-def _json_mapping(value: object, *, where: str) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        raise TypeError(f"{where} must be a mapping")
-    return {str(key): _json_value(item) for key, item in value.items()}
-
-
 def _encode_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
 
@@ -673,27 +536,6 @@ def _encode_jsonl(values: Sequence[object]) -> str:
         json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False) for value in values
     ]
     return "\n".join(lines) + ("\n" if lines else "")
-
-
-def _json_value(value: object) -> Any:
-    """Normalize already-structured JSON values without object reflection."""
-
-    if value is None or isinstance(value, (str, int, bool)):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("cannot persist non-finite float")
-        return value
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, Mapping):
-        return {str(key): _json_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_value(item) for item in value]
-    if isinstance(value, (set, frozenset)):
-        converted = [_json_value(item) for item in value]
-        return sorted(converted, key=lambda item: json.dumps(item, sort_keys=True))
-    raise TypeError(f"cannot encode non-JSON value of type {type(value).__name__}")
 
 
 # ---- 3. Cells and private-gold binding ------------------------------------

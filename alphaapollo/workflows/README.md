@@ -11,6 +11,7 @@ alphaapollo/workflows/
 ├── __init__.py       # Small public API: config, records, executor, and run_workflow.
 ├── main.py           # Canonical CLI shim; delegates parsing and execution to run.py.
 ├── run.py            # Application runner: one run or repeated/resumable scored cells.
+├── robotics.py       # Robotics config/data/resource composition and persistence adapters.
 ├── config.py         # Immutable config models, Hydra composition, and static graph checks.
 ├── resources.py      # Cross-resource validation plus Runtime/Verifier/Environment lifecycle.
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
@@ -55,16 +56,17 @@ The main dependency paths are:
   → `persist_results()`.
 - Repeated or scored execution: `run()` → `run_batch()` → `scoring.run_cell()`
   → `run_workflow()` → post-execution grading → `report.build_report()`.
-- Robotics evaluation: `run_robotics_evaluation()` performs static Profile,
-  dataset, and schedule preflight; composes one run-scoped policy and verifies
-  its handshake; atomically writes `run_manifest.json`; then activates one
-  Backend and executes the ordered Episodes through `EpisodeInteraction`.
+- Robotics evaluation: `robotics.run_robotics_evaluation()` reads the Profile
+  and prepared rows, composes the run-scoped Backend/policy/runtime, and owns
+  manifest/cache/report I/O. It calls `reasoning.robotics.RoboticsEvaluator`,
+  which owns ordered Episode execution, retries, fatal quarantine, evidence
+  semantics, and metric aggregation.
 
 Robotics uses the same `python -m alphaapollo.workflows.main --config ...`
 entry point. Its configuration is intentionally split across the packaged
 evaluation Profile, a run leaf, and an OpenPI deployment resource. The resolved
 manifest derives method identity from the Profile, prepared dataset, adapter,
-deployment handshake, Backend, and driver/runtime settings; user labels,
+deployment handshake, Backend, and method/runtime settings; user labels,
 credentials, endpoints, and local paths are not treated as evidence. The
 current OpenPI handshake cannot content-attest a checkpoint, so real example
 runs are diagnostic and a formal request fails before reset.

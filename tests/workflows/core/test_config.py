@@ -1239,6 +1239,16 @@ def test_custom_robot_profile_remains_available_for_diagnostic_runs() -> None:
     assert not workflow_config.is_canonical_robot_evaluation_profile(profile)
 
 
+def test_workflow_profile_suite_lookup_preserves_the_config_boundary() -> None:
+    profile = workflow_config.parse_robot_evaluation_profile(_robot_profile_mapping())
+
+    assert isinstance(
+        profile.suite(profile.suite_names[0]), workflow_config.RobotSuiteProfileConfig
+    )
+    with pytest.raises(ConfigError, match="does not declare suite"):
+        profile.suite("missing-suite")
+
+
 @pytest.mark.parametrize(
     ("mutation", "match"),
     [

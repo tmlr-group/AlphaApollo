@@ -3,13 +3,14 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Controller-owned access to one already-reset robot evaluation Episode.
+"""Controller-owned access to one already-reset robotics evaluation Episode.
 
 The evaluator constructs :class:`EpisodeInteraction` only after reset and
 settling.  From that point on the interaction is the sole owner of the raw
-Backend reference.  Decision Drivers ask the controller to execute actions;
-Agent Environments receive a one-shot :class:`ControllerBackendProxy` that can
-attach to, but never reset or close, the raw Backend.
+Backend reference. Decision Drivers ask the controller to execute actions;
+Agent composition wraps a one-shot :class:`ControllerBackendProxy` in Common's
+``BackendRobotEpisode`` public projection. The proxy can attach to, but never
+reset or close, the raw Backend.
 
 This module deliberately does not import ``EpisodeSpec`` or evaluator evidence
 records.  The evaluator is allowed to import and project this policy ledger;
@@ -28,6 +29,7 @@ from alphaapollo.common.execution.robotics.protocol import (
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
+    RobotEpisodeStatus,
     RobotObservation,
     RobotResetResult,
     RobotTask,
@@ -46,6 +48,7 @@ _ROBOT_BACKEND_MEMBERS = (
     "reset",
     "observe",
     "execute",
+    "status",
     "close",
     "terminated",
     "truncated",
@@ -474,6 +477,52 @@ class ControllerBackendProxy:
         self._require_initialized()
         transition = self._interaction.execute_policy(action)
         return self._interaction._proxy_transition(transition)
+
+    def status(self) -> RobotEpisodeStatus:
+        """Return the atomic policy-relative state for ``BackendRobotEpisode``.
+
+        Controller settling happened before this attached view began. Preserve
+        those native steps as reset-settling audit evidence while exposing only
+        policy actions through the public Episode action budget.
+        """
+
+        self._require_initialized()
+        raw_status = self._interaction._backend.status()
+        if not isinstance(raw_status, RobotEpisodeStatus):
+            error = RobotProtocolError("backend.status() must return RobotEpisodeStatus")
+            self._interaction.latch_fatal(error)
+            raise error
+        expected_raw_steps = self._interaction.raw_step_origin + self._interaction.policy_steps
+        if raw_status.episode_steps_used != expected_raw_steps:
+            error = RobotProtocolError(
+                "raw Backend steps changed outside EpisodeInteraction: "
+                f"expected {expected_raw_steps}, got {raw_status.episode_steps_used}"
+            )
+            self._interaction.latch_fatal(error)
+            raise error
+        if raw_status.done:
+            terminated = raw_status.terminated
+            truncated = raw_status.truncated
+            success = raw_status.success
+            reason = raw_status.termination_reason
+        elif self._interaction.horizon_exhausted:
+            terminated = False
+            truncated = True
+            success = False
+            reason = _HORIZON_REASON
+        else:
+            terminated = False
+            truncated = False
+            success = None
+            reason = None
+        return RobotEpisodeStatus(
+            terminated=terminated,
+            truncated=truncated,
+            success=success,
+            termination_reason=reason,
+            episode_steps_used=self._interaction.policy_steps,
+            reset_settle_steps=(raw_status.reset_settle_steps + self._interaction.raw_step_origin),
+        )
 
     @property
     def terminated(self) -> bool:

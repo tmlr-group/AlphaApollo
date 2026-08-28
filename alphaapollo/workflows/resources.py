@@ -39,14 +39,26 @@ import os
 import signal
 import socket
 import subprocess
-import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.execution.process_group import signal_process_group
+from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
+from alphaapollo.reasoning.robotics.profile import (
+    PROFILE_OWNED_OPTION_KEYS as _PROFILE_OWNED_OPTION_KEYS,
+)
 from alphaapollo.reasoning.runtime import AlphaApolloAgentRuntime
+from alphaapollo.reasoning.runtime.evidence import (
+    generation_provenance_record as _generation_provenance_record,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    json_value as _json_value,
+)
+from alphaapollo.reasoning.runtime.evidence import (
+    wire_generation_tool_call as _wire_generation_tool_call,
+)
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
     AgentVerifierConfig,
@@ -62,11 +74,6 @@ from alphaapollo.workflows.config import (
     WorkflowConfig,
     _thaw_json,
 )
-from alphaapollo.workflows.data import (
-    _generation_provenance_record,
-    _json_value,
-    _wire_generation_tool_call,
-)
 from alphaapollo.workflows.records import Workflow
 
 __all__ = [
@@ -77,6 +84,9 @@ __all__ = [
     "compose_robotics_evaluation_resources",
     "validate_composition_config",
 ]
+
+# Compatibility export; semantic ownership remains in Reasoning.
+PROFILE_OWNED_OPTION_KEYS = _PROFILE_OWNED_OPTION_KEYS
 
 
 # ---- 1. Owned adapters and the offline fake backend -----------------------
@@ -1505,28 +1515,6 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
 # ---- Robotics evaluation resource composition -------------------------------
 
 
-PROFILE_OWNED_OPTION_KEYS = frozenset(
-    {
-        "camera_height",
-        "camera_width",
-        "initial_state_selection",
-        "invalid_episode_retries",
-        "max_episode_steps",
-        "numpy_seed",
-        "policy_horizon",
-        "prediction_horizon",
-        "replan_steps",
-        "rollouts_per_task",
-        "seed",
-        "settling_action",
-        "settling_steps",
-        "simulator_seed",
-        "simulator_seed_scope",
-        "success_metric",
-    }
-)
-
-
 def _validate_evaluation_profile_ownership(config: RunConfig) -> None:
     """Reject Profile-owned values outside the Profile before any constructor runs."""
 
@@ -1539,7 +1527,7 @@ def _validate_evaluation_profile_ownership(config: RunConfig) -> None:
                 # Agent sampling seed is model randomness, not the Profile's
                 # NumPy/Simulator seed. Keep the semantic path distinction
                 # instead of banning every mapping key spelled ``seed``.
-                if key in PROFILE_OWNED_OPTION_KEYS and not (
+                if key in _PROFILE_OWNED_OPTION_KEYS and not (
                     runtime_options and path.endswith(".sampling") and key == "seed"
                 ):
                     conflicts.append(child)
@@ -1592,7 +1580,7 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     driver_type = config.driver.type
     backend = _nested_resource(options["backend"], where="environment.options.backend")
     if driver_type == "fake":
-        _fake_evaluation_driver_spec(config.driver)
+        _fake_evaluation_method_spec(config.driver)
         if backend.type != "fake":
             raise ConfigError("fake robotics evaluation requires a fake Backend")
         if config.execution.scope != "diagnostic":
@@ -1821,10 +1809,11 @@ def _validate_checkpoint_locator(value: str) -> None:
         raise ConfigError("deployment.options.checkpoint local path must be an existing directory")
 
 
-def _fake_evaluation_driver_spec(resource: ResourceConfig) -> tuple[str, object]:
-    """Parse and validate the fake Driver once at the composition boundary."""
+def _fake_evaluation_method_spec(resource: ResourceConfig) -> tuple[str, object]:
+    """Parse and validate the fake method once at the composition boundary."""
 
-    from alphaapollo.common.execution.robotics import DriverDecision, RobotAction
+    from alphaapollo.common.execution.robotics import RobotAction
+    from alphaapollo.reasoning.robotics import DriverDecision
 
     options = _closed_options(
         _thaw_json(resource.options),
@@ -1863,7 +1852,7 @@ def _fake_evaluation_driver_spec(resource: ResourceConfig) -> tuple[str, object]
     return identity, decision
 
 
-class _FakeEvaluationDriver:
+class _FakeEvaluationMethod:
     def __init__(self, decision: object) -> None:
         self._decision = decision
 
@@ -1911,248 +1900,9 @@ class _ManagedOpenPIProcess:
                 raise RuntimeError("owned OpenPI process group did not stop after SIGKILL") from exc
 
 
-class _FatalVLAAdapter:
-    """Quarantine the run-scoped policy after any uncertain inference failure."""
-
-    def __init__(self, adapter: object, *, close_policy: Callable[[], None]) -> None:
-        self._adapter = adapter
-        self._close_policy = close_policy
-        self._fatal_error: BaseException | None = None
-        self._fatal_lock = threading.Lock()
-        self._close_started = False
-
-    @property
-    def fatal_error(self) -> BaseException | None:
-        return self._fatal_error
-
-    def infer(self, *, observation: object, prompt: str) -> object:
-        if self._fatal_error is not None:
-            raise RuntimeError("the run-scoped OpenPI policy is permanently unavailable") from (
-                self._fatal_error
-            )
-        try:
-            return self._adapter.infer(observation=observation, prompt=prompt)  # type: ignore[attr-defined]
-        except Exception as exc:
-            self.quarantine(exc)
-            raise
-
-    def quarantine(self, error: BaseException) -> None:
-        """Latch one run-wide fatal error and begin non-blocking transport cleanup."""
-
-        if not isinstance(error, BaseException):
-            raise TypeError("fatal error must derive from BaseException")
-        with self._fatal_lock:
-            if self._fatal_error is None:
-                self._fatal_error = error
-            if self._close_started:
-                return
-            self._close_started = True
-
-        def close_policy() -> None:
-            try:
-                self._close_policy()
-            except BaseException:
-                pass
-
-        threading.Thread(
-            target=close_policy,
-            daemon=True,
-            name="openpi-fatal-close",
-        ).start()
-
-
-class _AgentEpisodeBridge:
-    """Bind a run-scoped Agent runtime to one controller interaction at a time."""
-
-    def __init__(
-        self,
-        *,
-        adapter: object,
-        artifact_store: object,
-        system_prompt: str,
-        prediction_horizon: int,
-        replan_steps: int,
-        max_vla_actions: int,
-        tool_timeout_s: float | None,
-        runtime_max_turns: int,
-        quarantine: Callable[[BaseException], None],
-    ) -> None:
-        self._adapter = adapter
-        self._artifact_store = artifact_store
-        self._system_prompt = system_prompt
-        self._prediction_horizon = prediction_horizon
-        self._replan_steps = replan_steps
-        self._max_vla_actions = max_vla_actions
-        self._tool_timeout_s = tool_timeout_s
-        self._runtime_max_turns = runtime_max_turns
-        self._quarantine = quarantine
-        self._runtime: object | None = None
-        self._interaction: object | None = None
-        self._provider: object | None = None
-
-    def bind_runtime(self, runtime: object) -> None:
-        if self._runtime is not None:
-            raise RuntimeError("Agent episode bridge runtime is already bound")
-        self._runtime = runtime
-
-    def environment_factory(self, _task: object) -> object:
-        from alphaapollo.common.environment.default import ExecutorToolBridge
-        from alphaapollo.common.environment.robotics import RobotEnvironment
-        from alphaapollo.common.execution.robotics import AgenticVLAProvider, EpisodeInteraction
-        from alphaapollo.common.execution.tools import ToolCatalog
-        from alphaapollo.common.execution.tools.robotics import (
-            FINISH_SPEC,
-            VLA_ACT_SPEC,
-            VLAActTool,
-        )
-
-        interaction = self._interaction
-        if not isinstance(interaction, EpisodeInteraction):
-            raise RuntimeError("Agent Environment requested outside a bound Episode")
-        proxy = interaction.attach_backend()
-
-        def poison(error: BaseException) -> None:
-            interaction.latch_fatal(error)
-            self._quarantine(error)
-
-        provider = AgenticVLAProvider(
-            adapter=self._adapter,  # type: ignore[arg-type]
-            prediction_horizon=self._prediction_horizon,
-            replan_steps=self._replan_steps,
-            remaining_policy_steps=lambda: interaction.remaining_policy_steps,
-            poison=poison,
-        )
-        self._provider = provider
-        executor = VLAActTool(
-            provider=provider,
-            backend=proxy,
-            default_max_actions=self._max_vla_actions,
-        )
-        bridge = ExecutorToolBridge(executor, allowed_tool_ids=("vla_act",))
-        return RobotEnvironment(
-            backend=proxy,
-            tool_bridge=bridge,
-            catalog=ToolCatalog((FINISH_SPEC, VLA_ACT_SPEC)),
-            simulator_seed=interaction.reset_context.simulator_seed,
-            tool_timeout_s=self._tool_timeout_s,
-            load_artifact=self._artifact_store.get,  # type: ignore[attr-defined]
-        )
-
-    def __call__(self, interaction: object) -> object:
-        from alphaapollo.common.execution.robotics import (
-            AgenticRunFailure,
-            AgenticRunOutcome,
-            AgenticVLAProvider,
-            EpisodeInteraction,
-        )
-        from alphaapollo.reasoning.runtime import AgentRuntime, AgentTask
-        from alphaapollo.workflows.data import agent_trajectory_record
-
-        if not isinstance(interaction, EpisodeInteraction):
-            raise TypeError("interaction must be an EpisodeInteraction")
-        if not isinstance(self._runtime, AgentRuntime):
-            raise RuntimeError("Agent episode bridge has no bound runtime")
-        if self._interaction is not None:
-            raise RuntimeError("Agent episode bridge is single-consumer")
-        self._interaction = interaction
-        self._provider = None
-        task = interaction.task
-        metadata = dict(task.backend_metadata)
-        metadata.pop("initial_state_index", None)
-        payload = {
-            "instruction": task.instruction,
-            "benchmark": task.benchmark,
-            "environment_version": task.environment_version,
-            "backend_metadata": metadata,
-            "initial_state_index": interaction.reset_context.initial_state_index,
-            "simulator_seed": interaction.reset_context.simulator_seed,
-        }
-        result: object | None = None
-
-        def completed_evidence() -> dict[str, Any]:
-            evidence: dict[str, Any] = {
-                "vla_inferences": (
-                    list(self._provider.evidence)
-                    if isinstance(self._provider, AgenticVLAProvider)
-                    else []
-                )
-            }
-            if result is not None:
-                try:
-                    evidence["trajectory"] = agent_trajectory_record(result)  # type: ignore[arg-type]
-                except Exception as exc:
-                    evidence["trajectory_unavailable"] = {
-                        "type": type(exc).__name__,
-                        "message": str(exc),
-                    }
-            return evidence
-
-        try:
-            result = self._runtime.run(
-                AgentTask(
-                    task_id=task.task_id,
-                    system=self._system_prompt,
-                    prompt=task.instruction,
-                    tools=("vla_act", "finish"),
-                    metadata={
-                        "session_id": interaction.reset_context.episode_id,
-                        "actor": "robotics-agent",
-                    },
-                    task_payload=payload,
-                )
-            )
-            provider = self._provider
-            if not isinstance(provider, AgenticVLAProvider):
-                raise RuntimeError("Agent runtime did not construct its Episode VLA provider")
-            turns = getattr(result, "turns", None)
-            if not isinstance(turns, tuple):
-                raise RuntimeError("Agent runtime returned an invalid trajectory result")
-            usage: dict[str, int] = {"agent_turns": len(turns)}
-            for turn in turns:
-                raw_usage = getattr(turn.generation_response, "usage", {})
-                if not isinstance(raw_usage, Mapping):
-                    continue
-                for key, value in raw_usage.items():
-                    if (
-                        isinstance(key, str)
-                        and isinstance(value, int)
-                        and not isinstance(value, bool)
-                    ):
-                        usage[key] = usage.get(key, 0) + max(0, value)
-            evidence = completed_evidence()
-            fatal = interaction.fatal_error
-            if fatal is not None:
-                raise AgenticRunFailure(
-                    f"{type(fatal).__name__}: {fatal}",
-                    evidence=evidence,
-                ) from fatal
-            termination_reason = getattr(result, "termination_reason", None)
-            if termination_reason == "max_turns":
-                evidence["method_budget"] = {
-                    "kind": "agent_turns",
-                    "limit": self._runtime_max_turns,
-                    "used": len(turns),
-                    "exhausted": len(turns) == self._runtime_max_turns,
-                }
-            return AgenticRunOutcome(
-                termination_reason=termination_reason,
-                usage=usage,
-                evidence=evidence,
-            )
-        except AgenticRunFailure:
-            raise
-        except Exception as exc:
-            raise AgenticRunFailure(
-                f"{type(exc).__name__}: {exc}",
-                evidence=completed_evidence(),
-            ) from exc
-        finally:
-            self._interaction = None
-
-
 @dataclass(slots=True)
 class RobotEvaluationResources:
-    """Lifecycle-owned Backend and Driver for robotics evaluation."""
+    """Lifecycle-owned Backend and method for robotics evaluation."""
 
     driver: object
     method: Mapping[str, Any]
@@ -2162,13 +1912,19 @@ class RobotEvaluationResources:
     checkpoint_identity_verified: bool
     _backend_factory: Callable[[], object]
     _owned: list[object]
-    _fatal_adapter: _FatalVLAAdapter | None = None
+    _fatal_adapter: RunScopedVLAAdapter | None = None
     _backend: object | None = None
     _closed: bool = False
 
     @property
     def backend(self) -> object:
         return self.activate_backend()
+
+    @property
+    def evaluation_method(self) -> object:
+        """Return the Reasoning method under its canonical vocabulary."""
+
+        return self.driver
 
     @property
     def fatal_error(self) -> BaseException | None:
@@ -2211,8 +1967,8 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
     )
     assert config.driver is not None
     if config.driver.type == "fake":
-        fixture_identity, decision = _fake_evaluation_driver_spec(config.driver)
-        driver = _FakeEvaluationDriver(decision)
+        fixture_identity, decision = _fake_evaluation_method_spec(config.driver)
+        evaluation_method = _FakeEvaluationMethod(decision)
         decision_identity = {
             "actions": [action.to_dict() for action in decision.actions],
             "stop_reason": (None if decision.stop_reason is None else decision.stop_reason.value),
@@ -2220,7 +1976,7 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
         }
         backend_options = _thaw_json(backend_resource.options)
         return RobotEvaluationResources(
-            driver=driver,
+            driver=evaluation_method,
             method={
                 "driver": "fake",
                 "fixture": fixture_identity,
@@ -2246,7 +2002,7 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
             },
             checkpoint_identity_verified=False,
             _backend_factory=lambda: _fake_robot_backend(config.environment.options["backend"]),
-            _owned=[driver],
+            _owned=[evaluation_method],
         )
 
     assert config.deployment is not None and config.evaluation_profile is not None
@@ -2280,7 +2036,7 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
         owned.append(policy)
         store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
         adapter = LiberoOpenPIAdapter(policy=policy, load_artifact=store.get)
-        fatal_adapter = _FatalVLAAdapter(adapter, close_policy=policy.close)
+        fatal_adapter = RunScopedVLAAdapter(adapter, close_policy=policy.close)
         profile = config.evaluation_profile
         deployment_identity, verified = _resolved_openpi_identity(policy, deployment, managed)
         if config.execution.scope == "formal" and not verified:
@@ -2304,23 +2060,26 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
         )
 
         if config.driver.type == "direct":
-            from alphaapollo.common.execution.robotics import DirectEvaluationDriver
+            from alphaapollo.reasoning.robotics import DirectEvaluationMethod
 
-            driver = DirectEvaluationDriver(fatal_adapter)
+            evaluation_method = DirectEvaluationMethod(fatal_adapter)
             method: Mapping[str, Any] = {"driver": "direct"}
         else:
-            from alphaapollo.common.execution.robotics import AgenticEvaluationDriver
             from alphaapollo.common.execution.tools import ToolCatalog
             from alphaapollo.common.execution.tools.robotics import FINISH_SPEC, VLA_ACT_SPEC
+            from alphaapollo.reasoning.robotics import (
+                AgenticEvaluationMethod,
+                RuntimeAgentEpisodeRunner,
+            )
 
             options = _thaw_json(config.driver.options)
             runtime_name = options["runtime"]
             runtime_resource = config.runtimes[runtime_name]
             runtime_options = _thaw_json(runtime_resource.options)
             runtime_max_turns = int(runtime_options.get("max_turns", 6))
-            bridge = _AgentEpisodeBridge(
+            bridge = RuntimeAgentEpisodeRunner(
                 adapter=fatal_adapter,
-                artifact_store=store,
+                load_artifact=store.get,
                 system_prompt=options["system_prompt"],
                 prediction_horizon=profile.prediction_horizon,
                 replan_steps=profile.replan_steps,
@@ -2346,7 +2105,7 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 owned.append(generation_backend)
             owned.append(runtime)
             bridge.bind_runtime(runtime)
-            driver = AgenticEvaluationDriver(bridge)
+            evaluation_method = AgenticEvaluationMethod(bridge)
             sampling = dict(runtime_options.get("sampling", {}))
             generation_backend = runtime_options["backend"]
             generation_options = generation_backend.get("options", {})
@@ -2397,9 +2156,9 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 },
                 "generation_backend": generation_identity,
             }
-        owned.append(driver)
+        owned.append(evaluation_method)
         return RobotEvaluationResources(
-            driver=driver,
+            driver=evaluation_method,
             method=method,
             adapter_identity=LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict(),
             deployment_identity=deployment_identity,

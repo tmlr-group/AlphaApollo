@@ -1,0 +1,302 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""Immutable semantic authority for robot evaluation profiles.
+
+This module deliberately does not read YAML or packaged resources.  Workflows
+load configuration and construct these records; Reasoning owns their semantic
+validation, stable digest, and comparison with an explicitly supplied
+canonical authority.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from dataclasses import dataclass
+
+__all__ = [
+    "PROFILE_OWNED_OPTION_KEYS",
+    "ProfileError",
+    "RobotEvaluationProfile",
+    "RobotSuiteProfile",
+    "evaluation_profile_digest",
+    "is_canonical_robot_evaluation_profile",
+    "validate_reserved_robot_evaluation_profile",
+]
+
+
+PROFILE_OWNED_OPTION_KEYS = frozenset(
+    {
+        "camera_height",
+        "camera_width",
+        "initial_state_selection",
+        "invalid_episode_retries",
+        "max_episode_steps",
+        "numpy_seed",
+        "policy_horizon",
+        "prediction_horizon",
+        "replan_steps",
+        "rollouts_per_task",
+        "seed",
+        "settling_action",
+        "settling_steps",
+        "simulator_seed",
+        "simulator_seed_scope",
+        "success_metric",
+    }
+)
+
+
+class ProfileError(ValueError):
+    """A robot evaluation Profile is malformed or contradicts its authority."""
+
+
+def _require_non_empty_string(value: object, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ProfileError(f"{where} must be a non-empty string")
+    return value
+
+
+def _require_identifier(value: object, where: str) -> str:
+    value = _require_non_empty_string(value, where)
+    if not value.replace("_", "").replace("-", "").isalnum():
+        raise ProfileError(f"{where} must contain only letters, numbers, '_' or '-', got {value!r}")
+    return value
+
+
+def _require_positive_int(value: object, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ProfileError(f"{where} must be a positive int")
+    return value
+
+
+def _require_non_negative_int(value: object, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ProfileError(f"{where} must be a non-negative int")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class RobotSuiteProfile:
+    """One benchmark Suite's immutable coverage and policy budget."""
+
+    name: str
+    task_count: int
+    policy_horizon: int
+    formal_score: bool = True
+
+    def __post_init__(self) -> None:
+        _require_identifier(self.name, "evaluation_profile.suites[].name")
+        _require_positive_int(self.task_count, "evaluation_profile.suites[].task_count")
+        _require_positive_int(
+            self.policy_horizon,
+            "evaluation_profile.suites[].policy_horizon",
+        )
+        if not isinstance(self.formal_score, bool):
+            raise ProfileError("evaluation_profile.suites[].formal_score must be a bool")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "task_count": self.task_count,
+            "policy_horizon": self.policy_horizon,
+            "formal_score": self.formal_score,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RobotEvaluationProfile:
+    """Complete benchmark semantics consumed by robot evaluation."""
+
+    profile_id: str
+    authority_revision: str
+    benchmark: str
+    benchmark_revision: str
+    rollouts_per_task: int
+    numpy_seed: int
+    simulator_seed: int
+    simulator_seed_scope: str
+    camera_height: int
+    camera_width: int
+    settling_action: tuple[float, ...]
+    settling_steps: int
+    prediction_horizon: int
+    replan_steps: int
+    invalid_episode_retries: int
+    initial_state_selection: str
+    suites: tuple[RobotSuiteProfile, ...]
+    success_metric: str
+
+    def __post_init__(self) -> None:
+        _require_identifier(self.profile_id, "evaluation_profile.profile_id")
+        _require_non_empty_string(
+            self.authority_revision,
+            "evaluation_profile.authority_revision",
+        )
+        _require_identifier(self.benchmark, "evaluation_profile.benchmark")
+        _require_non_empty_string(
+            self.benchmark_revision,
+            "evaluation_profile.benchmark_revision",
+        )
+        _require_positive_int(
+            self.rollouts_per_task,
+            "evaluation_profile.rollouts_per_task",
+        )
+        for name in ("numpy_seed", "simulator_seed", "invalid_episode_retries"):
+            _require_non_negative_int(getattr(self, name), f"evaluation_profile.{name}")
+        if self.simulator_seed_scope not in {"task_environment", "episode"}:
+            raise ProfileError(
+                "evaluation_profile.simulator_seed_scope must be 'task_environment' or 'episode'"
+            )
+        for name in (
+            "camera_height",
+            "camera_width",
+            "settling_steps",
+            "prediction_horizon",
+            "replan_steps",
+        ):
+            _require_positive_int(getattr(self, name), f"evaluation_profile.{name}")
+
+        try:
+            action = tuple(self.settling_action)
+        except TypeError as exc:
+            raise ProfileError(
+                "evaluation_profile.settling_action must contain seven values"
+            ) from exc
+        if len(action) != 7:
+            raise ProfileError("evaluation_profile.settling_action must contain seven values")
+        normalized_action: list[float] = []
+        for index, value in enumerate(action):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ProfileError(f"evaluation_profile.settling_action[{index}] must be numeric")
+            number = float(value)
+            if not math.isfinite(number):
+                raise ProfileError(f"evaluation_profile.settling_action[{index}] must be finite")
+            normalized_action.append(number)
+        object.__setattr__(self, "settling_action", tuple(normalized_action))
+
+        if self.replan_steps > self.prediction_horizon:
+            raise ProfileError("evaluation_profile.replan_steps cannot exceed prediction_horizon")
+        if self.initial_state_selection not in {
+            "rollout_index",
+            "rollout_index_mod_available",
+        }:
+            raise ProfileError("evaluation_profile.initial_state_selection is unsupported")
+        if self.success_metric != "backend_task_success":
+            raise ProfileError("evaluation_profile.success_metric must be 'backend_task_success'")
+
+        try:
+            suites = tuple(self.suites)
+        except TypeError as exc:
+            raise ProfileError(
+                "evaluation_profile.suites must contain RobotSuiteProfile values"
+            ) from exc
+        if not suites or any(not isinstance(item, RobotSuiteProfile) for item in suites):
+            raise ProfileError("evaluation_profile.suites must contain RobotSuiteProfile values")
+        names = [suite.name for suite in suites]
+        if len(set(names)) != len(names):
+            raise ProfileError("evaluation_profile.suites contains duplicate names")
+        object.__setattr__(self, "suites", suites)
+
+    @property
+    def suite_names(self) -> tuple[str, ...]:
+        return tuple(suite.name for suite in self.suites)
+
+    @property
+    def formal_suite_names(self) -> tuple[str, ...]:
+        return tuple(suite.name for suite in self.suites if suite.formal_score)
+
+    def suite(self, name: str) -> RobotSuiteProfile:
+        for suite in self.suites:
+            if suite.name == name:
+                return suite
+        raise ProfileError(
+            f"evaluation profile {self.profile_id!r} does not declare suite {name!r}"
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        """Return every result-affecting Profile field as plain JSON data."""
+
+        return {
+            "profile_id": self.profile_id,
+            "authority_revision": self.authority_revision,
+            "benchmark": self.benchmark,
+            "benchmark_revision": self.benchmark_revision,
+            "rollouts_per_task": self.rollouts_per_task,
+            "numpy_seed": self.numpy_seed,
+            "simulator_seed": self.simulator_seed,
+            "simulator_seed_scope": self.simulator_seed_scope,
+            "camera_height": self.camera_height,
+            "camera_width": self.camera_width,
+            "settling_action": list(self.settling_action),
+            "settling_steps": self.settling_steps,
+            "prediction_horizon": self.prediction_horizon,
+            "replan_steps": self.replan_steps,
+            "invalid_episode_retries": self.invalid_episode_retries,
+            "initial_state_selection": self.initial_state_selection,
+            "suites": [suite.to_dict() for suite in self.suites],
+            "success_metric": self.success_metric,
+        }
+
+
+def evaluation_profile_digest(profile: RobotEvaluationProfile) -> str:
+    """Return the full stable SHA-256 identity of benchmark semantics."""
+
+    if not isinstance(profile, RobotEvaluationProfile):
+        raise TypeError("profile must be a RobotEvaluationProfile")
+    encoded = json.dumps(
+        profile.to_dict(),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def is_canonical_robot_evaluation_profile(
+    profile: RobotEvaluationProfile,
+    canonical: RobotEvaluationProfile | None,
+) -> bool:
+    """Return whether ``profile`` exactly matches the supplied authority.
+
+    ``canonical=None`` means the Profile ID is not reserved.  The caller owns
+    loading the authority; this function owns only the semantic comparison.
+    """
+
+    if not isinstance(profile, RobotEvaluationProfile):
+        raise TypeError("profile must be a RobotEvaluationProfile")
+    if canonical is None:
+        return False
+    if not isinstance(canonical, RobotEvaluationProfile):
+        raise TypeError("canonical must be a RobotEvaluationProfile or None")
+    return profile == canonical
+
+
+def validate_reserved_robot_evaluation_profile(
+    profile: RobotEvaluationProfile,
+    canonical: RobotEvaluationProfile | None,
+) -> None:
+    """Refuse changed content for an explicitly supplied reserved authority."""
+
+    if not isinstance(profile, RobotEvaluationProfile):
+        raise TypeError("profile must be a RobotEvaluationProfile")
+    if canonical is None:
+        return
+    if not isinstance(canonical, RobotEvaluationProfile):
+        raise TypeError("canonical must be a RobotEvaluationProfile or None")
+    if profile.profile_id != canonical.profile_id:
+        raise ProfileError(
+            f"canonical profile_id {canonical.profile_id!r} does not match "
+            f"evaluation_profile.profile_id {profile.profile_id!r}"
+        )
+    if profile == canonical:
+        return
+    raise ProfileError(
+        f"evaluation_profile.profile_id {profile.profile_id!r} is reserved for the packaged "
+        "Profile, but the composed content differs from that canonical authority; use a "
+        "distinct profile_id for a custom diagnostic profile"
+    )

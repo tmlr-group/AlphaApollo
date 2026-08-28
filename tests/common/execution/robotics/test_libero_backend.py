@@ -10,11 +10,7 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.execution.robotics import (
-    DriverDecision,
-    EpisodeFailureStage,
     EpisodeResetContext,
-    EpisodeSpec,
-    EpisodeValidity,
     RobotAction,
     RobotBackend,
     RobotEvidenceError,
@@ -22,7 +18,6 @@ from alphaapollo.common.execution.robotics import (
     RobotImageOrientation,
     RobotProtocolError,
     RobotTask,
-    run_robot_episode,
     to_public_robot_observation,
 )
 from alphaapollo.common.execution.robotics.backends import (
@@ -32,6 +27,13 @@ from alphaapollo.common.execution.robotics.backends import (
 from alphaapollo.common.execution.robotics.backends import libero as libero_backend
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.data_preprocess.robotics import prepare_libero, prepare_liberopro
+from alphaapollo.reasoning.robotics import (
+    DriverDecision,
+    EpisodeFailureStage,
+    EpisodeSpec,
+    EpisodeValidity,
+    run_robot_episode,
+)
 
 _INSTRUCTION = "pick up the black bowl and place it on the plate"
 _TASK_NAME = "pick_up_the_black_bowl_and_place_it_on_the_plate"

@@ -56,6 +56,18 @@ from types import MappingProxyType
 from typing import Any
 
 from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
+from alphaapollo.reasoning.robotics.profile import (
+    ProfileError,
+    RobotEvaluationProfile,
+    RobotSuiteProfile,
+    validate_reserved_robot_evaluation_profile,
+)
+from alphaapollo.reasoning.robotics.profile import (
+    evaluation_profile_digest as _reasoning_evaluation_profile_digest,
+)
+from alphaapollo.reasoning.robotics.profile import (
+    is_canonical_robot_evaluation_profile as _is_canonical_robot_evaluation_profile,
+)
 
 __all__ = [
     "CONFIG_VERSION",
@@ -503,109 +515,43 @@ class DatasetConfig:
             )
 
 
-@dataclass(frozen=True, slots=True)
-class RobotSuiteProfileConfig:
-    """One benchmark suite's immutable coverage and policy budget."""
+class RobotSuiteProfileConfig(RobotSuiteProfile):
+    """Workflow boundary name for the Reasoning-owned Suite profile."""
 
-    name: str
-    task_count: int
-    policy_horizon: int
-    formal_score: bool = True
+    __slots__ = ()
 
     def __post_init__(self) -> None:
-        _require_identifier(self.name, "evaluation_profile.suites[].name")
-        _require_positive_int(self.task_count, "evaluation_profile.suites[].task_count")
-        _require_positive_int(self.policy_horizon, "evaluation_profile.suites[].policy_horizon")
-        if not isinstance(self.formal_score, bool):
-            raise ConfigError("evaluation_profile.suites[].formal_score must be a bool")
+        try:
+            super().__post_init__()
+        except ProfileError as exc:
+            raise ConfigError(str(exc)) from exc
 
 
-@dataclass(frozen=True, slots=True)
-class RobotEvaluationProfileConfig:
-    """Canonical benchmark authority composed from a packaged profile YAML."""
+class RobotEvaluationProfileConfig(RobotEvaluationProfile):
+    """Workflow boundary name for the Reasoning-owned evaluation Profile."""
 
-    profile_id: str
-    authority_revision: str
-    benchmark: str
-    benchmark_revision: str
-    rollouts_per_task: int
-    numpy_seed: int
-    simulator_seed: int
-    simulator_seed_scope: str
-    camera_height: int
-    camera_width: int
-    settling_action: tuple[float, ...]
-    settling_steps: int
-    prediction_horizon: int
-    replan_steps: int
-    invalid_episode_retries: int
-    initial_state_selection: str
-    suites: tuple[RobotSuiteProfileConfig, ...]
-    success_metric: str
+    __slots__ = ()
 
     def __post_init__(self) -> None:
-        _require_identifier(self.profile_id, "evaluation_profile.profile_id")
-        _require_non_empty_string(self.authority_revision, "evaluation_profile.authority_revision")
-        _require_identifier(self.benchmark, "evaluation_profile.benchmark")
-        _require_non_empty_string(self.benchmark_revision, "evaluation_profile.benchmark_revision")
-        _require_positive_int(self.rollouts_per_task, "evaluation_profile.rollouts_per_task")
-        for name in ("numpy_seed", "simulator_seed", "invalid_episode_retries"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ConfigError(f"evaluation_profile.{name} must be a non-negative int")
-        if self.simulator_seed_scope not in {"task_environment", "episode"}:
-            raise ConfigError(
-                "evaluation_profile.simulator_seed_scope must be 'task_environment' or 'episode'"
-            )
-        for name in (
-            "camera_height",
-            "camera_width",
-            "settling_steps",
-            "prediction_horizon",
-            "replan_steps",
-        ):
-            _require_positive_int(getattr(self, name), f"evaluation_profile.{name}")
-        action = tuple(self.settling_action)
-        if len(action) != 7:
-            raise ConfigError("evaluation_profile.settling_action must contain seven values")
-        for index, value in enumerate(action):
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ConfigError(f"evaluation_profile.settling_action[{index}] must be numeric")
-            if not math.isfinite(float(value)):
-                raise ConfigError(f"evaluation_profile.settling_action[{index}] must be finite")
-        object.__setattr__(self, "settling_action", tuple(float(value) for value in action))
-        if self.replan_steps > self.prediction_horizon:
-            raise ConfigError("evaluation_profile.replan_steps cannot exceed prediction_horizon")
-        if self.initial_state_selection not in {
-            "rollout_index",
-            "rollout_index_mod_available",
-        }:
-            raise ConfigError("evaluation_profile.initial_state_selection is unsupported")
-        if self.success_metric != "backend_task_success":
-            raise ConfigError("evaluation_profile.success_metric must be 'backend_task_success'")
-        suites = tuple(self.suites)
-        if not suites or any(not isinstance(item, RobotSuiteProfileConfig) for item in suites):
+        try:
+            super().__post_init__()
+        except ProfileError as exc:
+            raise ConfigError(str(exc)) from exc
+        if any(not isinstance(item, RobotSuiteProfileConfig) for item in self.suites):
             raise ConfigError(
                 "evaluation_profile.suites must contain RobotSuiteProfileConfig values"
             )
-        names = [suite.name for suite in suites]
-        if len(set(names)) != len(names):
-            raise ConfigError("evaluation_profile.suites contains duplicate names")
-        object.__setattr__(self, "suites", suites)
-
-    @property
-    def suite_names(self) -> tuple[str, ...]:
-        return tuple(suite.name for suite in self.suites)
-
-    @property
-    def formal_suite_names(self) -> tuple[str, ...]:
-        return tuple(suite.name for suite in self.suites if suite.formal_score)
 
     def suite(self, name: str) -> RobotSuiteProfileConfig:
-        for suite in self.suites:
-            if suite.name == name:
-                return suite
-        raise ConfigError(f"evaluation profile {self.profile_id!r} does not declare suite {name!r}")
+        try:
+            suite = super().suite(name)
+        except ProfileError as exc:
+            raise ConfigError(str(exc)) from exc
+        if not isinstance(suite, RobotSuiteProfileConfig):  # protected by __post_init__
+            raise ConfigError(
+                "evaluation_profile.suites must contain RobotSuiteProfileConfig values"
+            )
+        return suite
 
 
 @dataclass(frozen=True, slots=True)
@@ -1963,7 +1909,10 @@ def is_canonical_robot_evaluation_profile(profile: RobotEvaluationProfileConfig)
         raise TypeError("profile must be a RobotEvaluationProfileConfig")
     if profile.profile_id not in _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES:
         return False
-    return profile == _canonical_robot_evaluation_profile(profile.profile_id)
+    return _is_canonical_robot_evaluation_profile(
+        profile,
+        _canonical_robot_evaluation_profile(profile.profile_id),
+    )
 
 
 def _validate_reserved_robot_evaluation_profile(
@@ -1972,13 +1921,10 @@ def _validate_reserved_robot_evaluation_profile(
     if profile.profile_id not in _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES:
         return
     canonical = _canonical_robot_evaluation_profile(profile.profile_id)
-    if profile == canonical:
-        return
-    raise ConfigError(
-        f"evaluation_profile.profile_id {profile.profile_id!r} is reserved for the packaged "
-        "Profile, but the composed content differs from that canonical authority; use a "
-        "distinct profile_id for a custom diagnostic profile"
-    )
+    try:
+        validate_reserved_robot_evaluation_profile(profile, canonical)
+    except ProfileError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 def evaluation_profile_digest(profile: RobotEvaluationProfileConfig) -> str:
@@ -1986,10 +1932,7 @@ def evaluation_profile_digest(profile: RobotEvaluationProfileConfig) -> str:
 
     if not isinstance(profile, RobotEvaluationProfileConfig):
         raise TypeError("profile must be a RobotEvaluationProfileConfig")
-    encoded = json.dumps(
-        _jsonable(profile), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    )
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return _reasoning_evaluation_profile_digest(profile)
 
 
 def config_digest(config: RunConfig | object) -> str:

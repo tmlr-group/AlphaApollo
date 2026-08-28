@@ -1,15 +1,13 @@
 from __future__ import annotations
 
 from alphaapollo.common.execution.robotics import (
-    DriverDecision,
-    EpisodeSpec,
     RobotAction,
     RobotObservation,
     RobotTask,
     RobotTransition,
-    run_robot_episode,
 )
 from alphaapollo.common.execution.robotics.backends import FakeBackend
+from alphaapollo.reasoning.robotics import DriverDecision, EpisodeSpec, run_robot_episode
 from alphaapollo.workflows.scoring import robotics_episode_to_run_record
 
 

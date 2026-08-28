@@ -12,12 +12,21 @@ import pytest
 
 import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows.resources as resources_module
-from alphaapollo.common.execution.robotics import AgenticVLAProvider, PublicRobotObservation
+from alphaapollo.common.execution.robotics import PublicRobotObservation
 from alphaapollo.common.execution.tools.robotics import VLARequest, VLAResult
 from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
+from alphaapollo.reasoning.robotics import (
+    PROFILE_OWNED_OPTION_KEYS,
+    AgenticVLAProvider,
+    RunScopedVLAAdapter,
+)
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.records import RoboticsRunManifest
 from alphaapollo.workflows.resources import compose_robotics_evaluation_resources
+
+
+def test_profile_owned_option_keys_keep_reasoning_as_the_single_authority() -> None:
+    assert resources_module.PROFILE_OWNED_OPTION_KEYS is PROFILE_OWNED_OPTION_KEYS
 
 
 def _profile() -> dict[str, object]:
@@ -582,6 +591,7 @@ def test_method_identity_is_derived_and_omits_endpoint_and_secret(
     policies = _install_healthy_policy(monkeypatch)
 
     with compose_robotics_evaluation_resources(parse_run_config(raw)) as resources:
+        assert resources.evaluation_method is resources.driver
         persisted_identity = json.dumps(
             {
                 "method": resources.method,
@@ -657,7 +667,7 @@ def test_timeout_quarantines_the_run_scoped_adapter_across_episodes() -> None:
             )
 
     underlying = _BlockingAdapter()
-    adapter = resources_module._FatalVLAAdapter(
+    adapter = RunScopedVLAAdapter(
         underlying,
         close_policy=release.set,
     )
