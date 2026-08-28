@@ -301,7 +301,7 @@ def _pump(
     cancelled = False
     timed_out = False
     direct_exited = False
-    leader_reserved = True
+    group_signallable = True
     group_killed = False
     drain_deadline: float | None = None
     post_kill_deadline: float | None = None
@@ -333,14 +333,14 @@ def _pump(
                     timed_out = True
 
             if not direct_exited:
-                direct_exited, leader_reserved = _observe_process_exit(process)
+                direct_exited, group_signallable = _observe_process_exit(process)
             if direct_exited and not (cancelled or timed_out):
                 if drain_deadline is None and post_kill_deadline is None:
                     drain_deadline = now + _DRAIN_TIMEOUT_S
                 _unregister_and_close(selector, process.stdin)
 
             if (cancelled or timed_out) and not group_killed:
-                if leader_reserved:
+                if group_signallable:
                     _kill_process_group(process)
                 group_killed = True
                 drain_deadline = None
@@ -362,7 +362,7 @@ def _pump(
             elif direct_exited and not has_readers:
                 break
             if drain_deadline is not None and now >= drain_deadline:
-                if has_readers and not group_killed and leader_reserved:
+                if has_readers and not group_killed and group_signallable:
                     # A normal CLI exit can leave same-group background work
                     # holding its pipes open. The bounded drain is that work's
                     # opportunity to finish; after it expires, reclaim the
@@ -400,7 +400,7 @@ def _pump(
                     continue
                 _read_some(selector, stream, buffers)
     except BaseException:
-        if leader_reserved and not group_killed:
+        if group_signallable and not group_killed:
             with contextlib.suppress(Exception):
                 _kill_process_group(process)
         with contextlib.suppress(Exception):
@@ -435,7 +435,7 @@ def _pump(
 
 
 def _observe_process_exit(process: subprocess.Popen[str]) -> tuple[bool, bool]:
-    """Observe direct-child exit without freeing its PID for reuse.
+    """Observe direct-child exit, preferably without freeing its PID for reuse.
 
     ``Popen.poll()`` reaps an exited child. That is normally desirable, but not
     while descendants may still be using the child's numeric PID as their
@@ -444,12 +444,16 @@ def _observe_process_exit(process: subprocess.Popen[str]) -> tuple[bool, bool]:
     leaving the child waitable, which reserves the identity until all possible
     group signalling is finished.
 
-    The second result says whether the PID is still reserved. A concurrent
-    waiter is outside this helper's ownership contract, but treating that case
-    conservatively prevents a recycled ID from ever being signalled.
+    The second result is whether the caller may still signal the process group
+    by the spawned PID. It is the caller's authorization to kill, not a claim
+    that the kernel has reserved the identity: the two coincide wherever
+    ``waitid`` exists, and the fallback below explains where they do not.
     """
 
     if process.returncode is not None:
+        # Something outside this helper already reaped the leader, so its PID
+        # may name an unrelated group by now and this run never observed the
+        # exit itself. Refusing to signal is the only safe answer.
         return True, False
     if not _HAS_WAITID:
         # CPython does not build waitid on Apple platforms, and this helper is
@@ -457,13 +461,16 @@ def _observe_process_exit(process: subprocess.Popen[str]) -> tuple[bool, bool]:
         # run rather than degrade. Checking the constants is not enough: macOS
         # defines os.P_PID and os.WNOWAIT while omitting the call itself.
         #
-        # poll() reaps the child, so the PID is released and could be reused
-        # before the group kill lands. start_new_session=True makes the group id
-        # equal to the leader PID and it is captured when the process is
-        # spawned, so the kill still names the group this run created; the
-        # residual risk is only the window between exit and that kill, which is
-        # accepted here in exchange for the path working at all.
-        return process.poll() is not None, False
+        # Authorize the kill in both states. While the process runs it holds its
+        # own PID, so the group id cannot be recycled at all. Once poll() reaps
+        # it the identity is released, but start_new_session=True made the group
+        # id equal to the leader PID captured at spawn, so the kill still names
+        # the group this run created; the residual risk is only the window
+        # between exit and that kill. Withholding authorization instead would
+        # not be conservative -- it would skip every group kill on this platform
+        # and leave the agent tree running, which is the outcome cancellation
+        # exists to prevent.
+        return process.poll() is not None, True
     while True:
         try:
             result = os.waitid(
