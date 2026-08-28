@@ -263,3 +263,34 @@ def test_proxy_reset_projects_nested_controller_reset_evidence() -> None:
 
     assert attached.info == _nested_reset_info()
 
+
+def test_proxy_execute_projects_nested_backend_transition_info() -> None:
+    """The same projection must hold for a Backend that nests transition info."""
+
+    native = {"official": {"success": False, "reward": 0.0}}
+    backend = _CountingBackend(
+        initial_observation=_observation(0),
+        transitions=(
+            _transition(1),
+            replace(_transition(2), info=native),
+            _transition(3),
+        ),
+        reset_info={"source": "controller-reset"},
+    )
+    reset = backend.reset(_task(), _context())
+    settling = backend.execute(_action("settle"))
+    interaction = EpisodeInteraction(
+        backend=backend,
+        task=_task(),
+        reset_context=_context(),
+        reset=reset,
+        observation=settling.observation,
+        policy_horizon=2,
+    )
+    proxy = interaction.attach_backend()
+    proxy.reset(_task(), _context())
+
+    transition = proxy.execute(_action("policy"))
+
+    assert transition.info["official"] == {"success": False, "reward": 0.0}
+    assert transition.info["episode_interaction"]["policy_steps_used"] == 1

@@ -401,7 +401,7 @@ class EpisodeInteraction:
             truncated = transition.truncated
             success = transition.success
             reason = transition.termination_reason
-        info = dict(transition.info)
+        info = _thaw_json(transition.info)
         info["episode_interaction"] = {
             "raw_steps_used": transition.steps_used,
             "policy_steps_used": self._policy_steps,
