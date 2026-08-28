@@ -648,9 +648,9 @@ class ExternalAgentRuntime(AgentRuntime):
         if (
             isinstance(post_termination_grace_s, bool)
             or not isinstance(post_termination_grace_s, (int, float))
-            or not math.isfinite(post_termination_grace_s)
             or post_termination_grace_s < 0
             or post_termination_grace_s > threading.TIMEOUT_MAX
+            or not math.isfinite(post_termination_grace_s)
         ):
             # An infinite or huge grace is worse than no grace: threading.Timer
             # raises OverflowError on its own background thread, so the stop

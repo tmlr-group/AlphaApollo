@@ -22,6 +22,7 @@ that makes it bind on a process AlphaApollo does not otherwise control.
 from __future__ import annotations
 
 import os
+import signal
 import sys
 import threading
 import time
@@ -46,6 +47,50 @@ _UNREACHABLE_TIMEOUT_S = 120.0
 
 def _sleeper(seconds: int) -> list[str]:
     return [sys.executable, "-c", f"import time; time.sleep({seconds})"]
+
+
+def _recorded_pid(pid_file: Path) -> int | None:
+    try:
+        record = pid_file.read_text()
+    except (FileNotFoundError, ValueError):
+        return None
+    if not record.endswith("\n"):
+        return None
+    try:
+        pid = int(record)
+    except ValueError:
+        return None
+    return pid if pid > 0 else None
+
+
+def _kill_recorded_process(pid_file: Path) -> None:
+    """Best-effort cleanup for a deliberately detached test descendant."""
+
+    pid = _recorded_pid(pid_file)
+    if pid is None:
+        return
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _wait_for_exit_without_reaping(process: Any, timeout_s: float = 5.0) -> bool:
+    """Wait until a test child exits while keeping its PID/PGID reserved."""
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if (
+            os.waitid(
+                os.P_PID,
+                process.pid,
+                os.WEXITED | os.WNOHANG | os.WNOWAIT,
+            )
+            is not None
+        ):
+            return True
+        time.sleep(0.01)
+    return False
 
 
 class TestCancellationStopsTheProcess:
@@ -184,6 +229,36 @@ class TestCancellationBoundaries:
         assert run.cancelled is True
         assert time.monotonic() - started < 30.0
 
+    def test_a_prearmed_signal_outranks_an_already_exited_child(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Fast exit cannot hide a cancellation armed before the pump starts."""
+
+        real_popen = cli.subprocess.Popen
+
+        def return_only_after_child_exit(*args: Any, **kwargs: Any) -> Any:
+            process = real_popen(*args, **kwargs)
+            assert _wait_for_exit_without_reaping(process)
+            return process
+
+        monkeypatch.setattr(cli.subprocess, "Popen", return_only_after_child_exit)
+        cancel = threading.Event()
+        cancel.set()
+        settings = CliSettings(cli=sys.executable, timeout_s=_UNREACHABLE_TIMEOUT_S)
+
+        run = run_cli(
+            [sys.executable, "-c", "print('done', flush=True)"],
+            prompt="",
+            workspace=tmp_path,
+            settings=settings,
+            cancel=cancel,
+        )
+
+        assert run.cancelled is True
+        assert run.timed_out is False
+        assert run.returncode == -1
+        assert run.stdout == "done\n"
+
     def test_cancellation_outranks_the_nonzero_exit_its_own_kill_causes(self) -> None:
         """Killing the process is what makes the exit code non-zero.
 
@@ -244,6 +319,105 @@ class TestCancellationBoundaries:
         assert run.cancelled is False
         assert run.returncode == 0
         assert run.stdout.strip() == "fast"
+
+    def test_closed_standard_streams_do_not_disable_cancellation(self, tmp_path: Path) -> None:
+        """Pipe EOF is not evidence that the direct process has exited."""
+
+        cancel = threading.Event()
+        timer = threading.Timer(0.2, cancel.set)
+        timer.start()
+        settings = CliSettings(cli=sys.executable, timeout_s=_UNREACHABLE_TIMEOUT_S)
+
+        started = time.monotonic()
+        try:
+            run = run_cli(
+                [
+                    sys.executable,
+                    "-c",
+                    "import os,time; [os.close(fd) for fd in (0,1,2)]; time.sleep(120)",
+                ],
+                prompt="",
+                workspace=tmp_path,
+                settings=settings,
+                cancel=cancel,
+            )
+        finally:
+            timer.cancel()
+            timer.join()
+
+        assert run.cancelled is True
+        assert run.timed_out is False
+        assert time.monotonic() - started < 5.0
+
+    def test_closed_standard_streams_do_not_disable_timeout(self, tmp_path: Path) -> None:
+        """An armed but unset cancellation signal still leaves the wall bound active."""
+
+        settings = CliSettings(cli=sys.executable, timeout_s=0.2)
+
+        started = time.monotonic()
+        run = run_cli(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import os,time; print('complete',flush=True); "
+                    "[os.close(fd) for fd in (0,1,2)]; time.sleep(120)"
+                ),
+            ],
+            prompt="",
+            workspace=tmp_path,
+            settings=settings,
+            cancel=threading.Event(),
+        )
+
+        assert run.timed_out is True
+        assert run.cancelled is False
+        assert run.stdout == "complete\n"
+        assert time.monotonic() - started < 5.0
+
+    def test_cancel_drains_a_complete_record_already_in_the_pipe(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Observing stop first must not discard bytes the child already flushed."""
+
+        ready = tmp_path / "output-ready"
+        real_popen = cli.subprocess.Popen
+
+        def spawn_after_output_is_ready(*args: Any, **kwargs: Any) -> Any:
+            process = real_popen(*args, **kwargs)
+            deadline = time.monotonic() + 5.0
+            while not ready.exists():
+                if process.poll() is not None or time.monotonic() >= deadline:
+                    process.kill()
+                    process.wait()
+                    raise AssertionError("child did not flush its record before the test deadline")
+                time.sleep(0.01)
+            return process
+
+        monkeypatch.setattr(cli.subprocess, "Popen", spawn_after_output_is_ready)
+        cancel = threading.Event()
+        cancel.set()
+        settings = CliSettings(cli=sys.executable, timeout_s=_UNREACHABLE_TIMEOUT_S)
+
+        run = run_cli(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import pathlib,sys,time; "
+                    'print(\'{"type":"complete"}\', flush=True); '
+                    "pathlib.Path(sys.argv[1]).touch(); time.sleep(120)"
+                ),
+                str(ready),
+            ],
+            prompt="",
+            workspace=tmp_path,
+            settings=settings,
+            cancel=cancel,
+        )
+
+        assert run.cancelled is True
+        assert run.stdout == '{"type":"complete"}\n'
 
     def test_a_failing_process_keeps_its_exit_code_while_a_signal_is_armed(
         self, tmp_path: Path
@@ -352,6 +526,339 @@ class TestInjectedRunnerCompatibility:
 
 
 class TestCancelledRunReclaimsResources:
+    def test_cancel_during_descendant_drain_stops_the_group_immediately(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A leader exit does not give its same-group work a new grace period."""
+
+        monkeypatch.setattr(cli, "_DRAIN_TIMEOUT_S", 2.0)
+        cancel = threading.Event()
+        pid_file = tmp_path / "cancel-drain.pid"
+        heartbeat = tmp_path / "cancel-drain-heartbeat"
+        settings = CliSettings(cli=sys.executable, timeout_s=_UNREACHABLE_TIMEOUT_S)
+        holder_code = (
+            "import pathlib,sys,time\n"
+            "path = pathlib.Path(sys.argv[1])\n"
+            "while True:\n"
+            "    path.write_text(str(time.monotonic_ns()))\n"
+            "    time.sleep(0.01)\n"
+        )
+        agent_code = (
+            "import pathlib,subprocess,sys,time\n"
+            "heartbeat = pathlib.Path(sys.argv[2])\n"
+            f"child = subprocess.Popen([sys.executable, '-c', {holder_code!r}, str(heartbeat)])\n"
+            "while not heartbeat.exists():\n"
+            "    time.sleep(0.01)\n"
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid) + '\\n')\n"
+            "print('done', flush=True)\n"
+        )
+        real_popen = cli.subprocess.Popen
+        stopper: threading.Thread | None = None
+        exit_wait_failed = False
+
+        def arm_cancel_after_direct_exit(*args: Any, **kwargs: Any) -> Any:
+            nonlocal stopper, exit_wait_failed
+            process = real_popen(*args, **kwargs)
+
+            def stop_after_exit() -> None:
+                nonlocal exit_wait_failed
+                if not _wait_for_exit_without_reaping(process):
+                    exit_wait_failed = True
+                cancel.set()
+
+            stopper = threading.Thread(target=stop_after_exit)
+            stopper.start()
+            return process
+
+        monkeypatch.setattr(cli.subprocess, "Popen", arm_cancel_after_direct_exit)
+
+        started = time.monotonic()
+        try:
+            run = run_cli(
+                [sys.executable, "-c", agent_code, str(pid_file), str(heartbeat)],
+                prompt="",
+                workspace=tmp_path,
+                settings=settings,
+                cancel=cancel,
+            )
+            assert stopper is not None
+            stopper.join()
+            elapsed = time.monotonic() - started
+            time.sleep(0.1)
+            stopped_value = heartbeat.read_text()
+            time.sleep(0.1)
+            assert heartbeat.read_text() == stopped_value
+        finally:
+            if stopper is not None:
+                stopper.join()
+            _kill_recorded_process(pid_file)
+
+        assert exit_wait_failed is False
+        assert run.cancelled is True
+        assert run.timed_out is False
+        assert run.stdout == "done\n"
+        assert elapsed < 1.0
+
+    def test_wall_timeout_remains_active_during_descendant_drain(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A direct exit does not replace the invocation deadline with the drain bound."""
+
+        monkeypatch.setattr(cli, "_DRAIN_TIMEOUT_S", 2.0)
+        pid_file = tmp_path / "timeout-drain.pid"
+        settings = CliSettings(cli=sys.executable, timeout_s=0.2)
+        agent_code = (
+            "import pathlib,subprocess,sys; "
+            "child=subprocess.Popen([sys.executable,'-c',"
+            "'import time; time.sleep(120)']); "
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid) + '\\n'); "
+            "print('done',flush=True)"
+        )
+        real_popen = cli.subprocess.Popen
+
+        def return_only_after_direct_exit(*args: Any, **kwargs: Any) -> Any:
+            process = real_popen(*args, **kwargs)
+            assert _wait_for_exit_without_reaping(process)
+            return process
+
+        monkeypatch.setattr(cli.subprocess, "Popen", return_only_after_direct_exit)
+
+        started = time.monotonic()
+        try:
+            run = run_cli(
+                [sys.executable, "-c", agent_code, str(pid_file)],
+                prompt="",
+                workspace=tmp_path,
+                settings=settings,
+                cancel=threading.Event(),
+            )
+        finally:
+            _kill_recorded_process(pid_file)
+
+        assert run.cancelled is False
+        assert run.timed_out is True
+        assert run.stdout == "done\n"
+        assert time.monotonic() - started < 1.0
+
+    def test_timeout_reason_is_stable_when_cancel_arrives_during_final_drain(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The first observed stop reason cannot change while pipes are closing."""
+
+        monkeypatch.setattr(cli, "_POST_KILL_DRAIN_TIMEOUT_S", 0.4)
+        pid_file = tmp_path / "timeout-first-detached.pid"
+        settings = CliSettings(cli=sys.executable, timeout_s=0.1)
+        agent_code = (
+            "import pathlib,subprocess,sys,time; "
+            "child=subprocess.Popen([sys.executable,'-c',"
+            "'import time; time.sleep(120)'],start_new_session=True); "
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid) + '\\n'); "
+            "print('started',flush=True); time.sleep(120)"
+        )
+        real_popen = cli.subprocess.Popen
+
+        def return_after_detached_pid_is_recorded(*args: Any, **kwargs: Any) -> Any:
+            process = real_popen(*args, **kwargs)
+            deadline = time.monotonic() + 5.0
+            while _recorded_pid(pid_file) is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert _recorded_pid(pid_file) is not None
+            return process
+
+        monkeypatch.setattr(cli.subprocess, "Popen", return_after_detached_pid_is_recorded)
+        cancel = threading.Event()
+        timer = threading.Timer(0.2, cancel.set)
+        timer.start()
+
+        try:
+            run = run_cli(
+                [sys.executable, "-c", agent_code, str(pid_file)],
+                prompt="",
+                workspace=tmp_path,
+                settings=settings,
+                cancel=cancel,
+            )
+        finally:
+            timer.cancel()
+            timer.join()
+            _kill_recorded_process(pid_file)
+
+        assert cancel.is_set() is True
+        assert run.timed_out is True
+        assert run.cancelled is False
+        assert run.stdout == "started\n"
+
+    def test_final_group_kill_keeps_late_complete_output_and_an_unreaped_leader(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The bounded drain must stay safe and preserve bytes flushed before kill."""
+
+        monkeypatch.setattr(cli, "_DRAIN_TIMEOUT_S", 0.2)
+        pid_file = tmp_path / "late-writer.pid"
+        ready = tmp_path / "late-writer-ready"
+        write_now = tmp_path / "write-now"
+        written = tmp_path / "late-record-written"
+        settings = CliSettings(cli=sys.executable, timeout_s=_UNREACHABLE_TIMEOUT_S)
+        holder_code = (
+            "import pathlib,sys,time\n"
+            "ready = pathlib.Path(sys.argv[1])\n"
+            "write_now = pathlib.Path(sys.argv[2])\n"
+            "written = pathlib.Path(sys.argv[3])\n"
+            "print('early-complete-record', flush=True)\n"
+            "ready.touch()\n"
+            "while not write_now.exists():\n"
+            "    time.sleep(0.01)\n"
+            "print('late-complete-record', flush=True)\n"
+            "written.touch()\n"
+            "time.sleep(120)\n"
+        )
+        agent_code = (
+            "import pathlib,subprocess,sys,time\n"
+            f"child = subprocess.Popen([sys.executable, '-c', {holder_code!r}, "
+            "sys.argv[2], sys.argv[3], sys.argv[4]])\n"
+            "while not pathlib.Path(sys.argv[2]).exists():\n"
+            "    time.sleep(0.01)\n"
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid) + '\\n')\n"
+            "print('agent-complete-record', flush=True)\n"
+        )
+        real_kill_process_group = cli._kill_process_group
+        final_kill_seen = False
+
+        def release_late_record_then_kill(process: Any) -> None:
+            nonlocal final_kill_seen
+            if not final_kill_seen:
+                final_kill_seen = True
+                # The leader must still be waitable here. Reaping it earlier
+                # would let its PID/PGID be recycled before this group signal.
+                assert process.returncode is None
+                assert (
+                    os.waitid(
+                        os.P_PID,
+                        process.pid,
+                        os.WEXITED | os.WNOHANG | os.WNOWAIT,
+                    )
+                    is not None
+                )
+                write_now.touch()
+                deadline = time.monotonic() + 5.0
+                while not written.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert written.exists(), "pipe holder did not flush its late record"
+            real_kill_process_group(process)
+
+        monkeypatch.setattr(cli, "_kill_process_group", release_late_record_then_kill)
+
+        try:
+            run = run_cli(
+                [
+                    sys.executable,
+                    "-c",
+                    agent_code,
+                    str(pid_file),
+                    str(ready),
+                    str(write_now),
+                    str(written),
+                ],
+                prompt="",
+                workspace=tmp_path,
+                settings=settings,
+                cancel=threading.Event(),
+            )
+        finally:
+            _kill_recorded_process(pid_file)
+
+        assert final_kill_seen is True
+        assert run.returncode == 0
+        assert run.timed_out is False
+        assert run.cancelled is False
+        assert run.stdout.splitlines() == [
+            "early-complete-record",
+            "agent-complete-record",
+            "late-complete-record",
+        ]
+
+    def test_a_finished_process_reclaims_same_group_pipe_holders(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A direct exit must not orphan background work AlphaApollo can still address."""
+
+        monkeypatch.setattr(cli, "_DRAIN_TIMEOUT_S", 0.2)
+        pid_file = tmp_path / "same-group.pid"
+        heartbeat = tmp_path / "same-group-heartbeat"
+        settings = CliSettings(cli=sys.executable, timeout_s=_UNREACHABLE_TIMEOUT_S)
+        holder_code = (
+            "import pathlib,sys,time\n"
+            "path = pathlib.Path(sys.argv[1])\n"
+            "while True:\n"
+            "    path.write_text(str(time.monotonic_ns()))\n"
+            "    time.sleep(0.01)\n"
+        )
+        agent_code = (
+            "import pathlib,subprocess,sys,time\n"
+            "heartbeat = pathlib.Path(sys.argv[2])\n"
+            f"child = subprocess.Popen([sys.executable, '-c', {holder_code!r}, str(heartbeat)])\n"
+            "while not heartbeat.exists():\n"
+            "    time.sleep(0.01)\n"
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid) + '\\n')\n"
+            "print('done', flush=True)\n"
+        )
+
+        try:
+            run = run_cli(
+                [sys.executable, "-c", agent_code, str(pid_file), str(heartbeat)],
+                prompt="",
+                workspace=tmp_path,
+                settings=settings,
+                cancel=threading.Event(),
+            )
+            pid = _recorded_pid(pid_file)
+            assert pid is not None
+            time.sleep(0.1)
+            stopped_value = heartbeat.read_text()
+            time.sleep(0.1)
+            assert heartbeat.read_text() == stopped_value
+        finally:
+            _kill_recorded_process(pid_file)
+
+        assert run.returncode == 0
+        assert run.timed_out is False
+        assert run.cancelled is False
+        assert run.stdout.strip() == "done"
+
+    def test_a_failed_process_bounds_lingering_pipes_and_keeps_its_exit_code(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A detached descendant cannot hide the direct process's real failure code."""
+
+        monkeypatch.setattr(cli, "_DRAIN_TIMEOUT_S", 0.2)
+        pid_file = tmp_path / "detached-failure.pid"
+        settings = CliSettings(cli=sys.executable, timeout_s=_UNREACHABLE_TIMEOUT_S)
+        agent_code = (
+            "import pathlib,subprocess,sys; "
+            "child=subprocess.Popen([sys.executable,'-c',"
+            "'import time; time.sleep(120)'],start_new_session=True); "
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid) + '\\n'); "
+            "print('done',flush=True); sys.exit(3)"
+        )
+
+        started = time.monotonic()
+        try:
+            run = run_cli(
+                [sys.executable, "-c", agent_code, str(pid_file)],
+                prompt="",
+                workspace=tmp_path,
+                settings=settings,
+                cancel=threading.Event(),
+            )
+        finally:
+            _kill_recorded_process(pid_file)
+
+        assert run.returncode == 3
+        assert run.timed_out is False
+        assert run.cancelled is False
+        assert run.stdout.strip() == "done"
+        assert time.monotonic() - started < 5.0
+
     def test_a_detached_descendant_cannot_strand_the_run(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -362,34 +869,73 @@ class TestCancelledRunReclaimsResources:
         file descriptors per cancelled run is what exhausts the process.
         """
 
-        monkeypatch.setattr(cli, "_DRAIN_TIMEOUT_S", 1.0)
-        settings = CliSettings(cli="/bin/sh", timeout_s=_UNREACHABLE_TIMEOUT_S)
-        before_fds = len(os.listdir("/proc/self/fd"))
-        before_threads = len(threading.enumerate())
+        monkeypatch.setattr(cli, "_DRAIN_TIMEOUT_S", 0.2)
+        settings = CliSettings(cli=sys.executable, timeout_s=_UNREACHABLE_TIMEOUT_S)
+        pid_files = [tmp_path / f"detached-{index}.pid" for index in range(3)]
+        spawned: list[Any] = []
+        real_popen = cli.subprocess.Popen
 
-        for _ in range(3):
-            cancel = threading.Event()
-            threading.Timer(0.3, cancel.set).start()
-            started = time.monotonic()
-            # setsid puts the descendant in its own session, so the group kill
-            # that ends the agent cannot reach it and it keeps stdout open. A
-            # same-group background job would simply be killed alongside the
-            # agent and would prove nothing.
-            run = run_cli(
-                ["/bin/sh", "-c", "echo started; setsid sleep 120 & sleep 120"],
-                prompt="",
-                workspace=tmp_path,
-                settings=settings,
-                cancel=cancel,
-            )
-            elapsed = time.monotonic() - started
+        def recording_popen(*args: Any, **kwargs: Any) -> Any:
+            process = real_popen(*args, **kwargs)
+            spawned.append(process)
+            return process
 
-            assert run.cancelled is True
-            # Must not wait for an EOF the orphan will never send.
-            assert elapsed < 30.0
-            # What the agent managed to say before the stop is still the record.
-            assert "started" in run.stdout
+        monkeypatch.setattr(cli.subprocess, "Popen", recording_popen)
+        readiness_errors: list[Path] = []
+        agent_code = (
+            "import pathlib,subprocess,sys,time; "
+            "child=subprocess.Popen([sys.executable,'-c',"
+            "'import time; time.sleep(120)'],start_new_session=True); "
+            "print('started',flush=True); "
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid) + '\\n'); time.sleep(120)"
+        )
 
-        # Three cancelled runs must not accumulate readers or descriptors.
-        assert len(threading.enumerate()) <= before_threads + 1
-        assert len(os.listdir("/proc/self/fd")) <= before_fds + 2
+        try:
+            for pid_file in pid_files:
+                cancel = threading.Event()
+
+                def cancel_after_pid_is_recorded(event: threading.Event, path: Path) -> None:
+                    deadline = time.monotonic() + 5.0
+                    while _recorded_pid(path) is None and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    if _recorded_pid(path) is None:
+                        readiness_errors.append(path)
+                    event.set()
+
+                stopper = threading.Thread(
+                    target=cancel_after_pid_is_recorded, args=(cancel, pid_file)
+                )
+                stopper.start()
+                started = time.monotonic()
+                try:
+                    # start_new_session puts the descendant outside the agent's
+                    # process group while it keeps the inherited output pipes.
+                    run = run_cli(
+                        [sys.executable, "-c", agent_code, str(pid_file)],
+                        prompt="",
+                        workspace=tmp_path,
+                        settings=settings,
+                        cancel=cancel,
+                    )
+                finally:
+                    stopper.join()
+                elapsed = time.monotonic() - started
+
+                assert pid_file not in readiness_errors
+                assert run.cancelled is True
+                # Must not wait for an EOF the orphan will never send.
+                assert elapsed < 5.0
+                # What the agent managed to say before the stop is still the record.
+                assert "started" in run.stdout
+        finally:
+            for pid_file in pid_files:
+                _kill_recorded_process(pid_file)
+
+        # The direct children were reaped and every local end of their pipes was
+        # closed; the deliberately detached grandchildren were cleaned above.
+        assert all(process.poll() is not None for process in spawned)
+        assert all(
+            stream is None or stream.closed
+            for process in spawned
+            for stream in (process.stdin, process.stdout, process.stderr)
+        )

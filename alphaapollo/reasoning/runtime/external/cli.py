@@ -49,11 +49,14 @@ __all__ = [
 #: Enough stderr to diagnose a failure without pasting a whole log into a record.
 _STDERR_LIMIT = 2000
 
-#: How long to wait for the pipes after killing the group, before giving up.
+#: How long a normally exited leader may leave its descendants holding pipes.
 _DRAIN_TIMEOUT_S = 10.0
 
 #: How often the wait loop re-checks the cancellation signal and the deadline.
 _POLL_INTERVAL_S = 0.1
+
+#: Let bytes flushed immediately before a final group kill reach the reader.
+_POST_KILL_DRAIN_TIMEOUT_S = 0.1
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,6 +222,10 @@ def _spawn(
     env: Mapping[str, str] | None,
     cancel: threading.Event | None = None,
 ) -> CliRun:
+    # The cancellable path writes bytes directly to non-blocking stdin. Encode
+    # before spawning so a malformed prompt cannot leave a child waiting for an
+    # input writer that failed during setup.
+    encoded_prompt = prompt.encode() if cancel is not None else None
     # start_new_session puts the agent and everything it spawns into one process
     # group, so a timeout takes the whole tree down. Killing only the agent would
     # orphan the shell commands and MCP servers it was in the middle of running,
@@ -247,19 +254,14 @@ def _spawn(
     # descriptors on every cancelled run -- closing the pipes from outside does
     # not reliably wake a blocked read. Pumping the pipes here instead keeps the
     # stop signal observable and leaves nothing behind to reclaim.
-    stdout, stderr, cancelled, timed_out = _pump(process, prompt, timeout_s, cancel)
-    if not (cancelled or timed_out):
-        process.wait()
-        return CliRun(stdout, stderr, process.returncode, timed_out=False)
-    _kill_process_group(process)
-    try:
-        process.wait(timeout=_DRAIN_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        stderr = stderr or "partial stream unreadable: the process tree outlived its kill"
+    assert encoded_prompt is not None
+    stdout, stderr, returncode, cancelled, timed_out = _pump(
+        process, encoded_prompt, timeout_s, cancel
+    )
     return CliRun(
         stdout,
         stderr,
-        returncode=-1,
+        returncode=returncode,
         timed_out=timed_out,
         cancelled=cancelled,
     )
@@ -267,54 +269,206 @@ def _spawn(
 
 def _pump(
     process: subprocess.Popen[str],
-    prompt: str,
+    prompt: bytes,
     timeout_s: float,
     cancel: threading.Event,
-) -> tuple[str, str, bool, bool]:
-    """Feed stdin and drain both pipes until EOF, the deadline, or the stop.
+) -> tuple[str, str, int, bool, bool]:
+    """Feed stdin and own the direct process and pipe lifecycles to completion.
 
-    Returns whatever was read either way: a stopped agent's partial stream is
-    the only record of what it did before it was stopped.
+    A direct process can close all three standard streams and keep running, or
+    exit while a detached descendant keeps its output pipes open. Neither pipe
+    state answers whether the direct process is alive. The direct process stays
+    subject to cancellation and its wall deadline; once it exits (or is killed),
+    its remaining pipe data gets a separate bounded drain.
     """
 
     deadline = time.monotonic() + timeout_s
     buffers: dict[int, bytearray] = {}
+    stream_fds: dict[str, int] = {}
     selector = selectors.DefaultSelector()
-    pending = prompt.encode()
+    pending = prompt
     cancelled = False
     timed_out = False
+    direct_exited = False
+    leader_reserved = True
+    group_killed = False
+    drain_deadline: float | None = None
+    post_kill_deadline: float | None = None
+    drain_incomplete = False
+    streams = [
+        stream for stream in (process.stdin, process.stdout, process.stderr) if stream is not None
+    ]
     try:
-        for stream in (process.stdout, process.stderr):
+        for name, stream in (("stdout", process.stdout), ("stderr", process.stderr)):
             if stream is not None:
                 os.set_blocking(stream.fileno(), False)
                 buffers[stream.fileno()] = bytearray()
+                stream_fds[name] = stream.fileno()
                 selector.register(stream, selectors.EVENT_READ)
         if process.stdin is not None:
             os.set_blocking(process.stdin.fileno(), False)
             selector.register(process.stdin, selectors.EVENT_WRITE)
-        while selector.get_map():
-            if cancel.is_set():
-                cancelled = True
+
+        while True:
+            now = time.monotonic()
+            # A pre-armed cancellation wins even when the direct child exits
+            # before this loop first observes it. Keep sampling while draining,
+            # too: same-group work is still part of the run and must not gain a
+            # fresh grace period beyond either external stop condition.
+            if not (cancelled or timed_out):
+                if cancel.is_set():
+                    cancelled = True
+                elif now >= deadline:
+                    timed_out = True
+
+            if not direct_exited:
+                direct_exited, leader_reserved = _observe_process_exit(process)
+            if direct_exited and not (cancelled or timed_out):
+                if drain_deadline is None and post_kill_deadline is None:
+                    drain_deadline = now + _DRAIN_TIMEOUT_S
+                _unregister_and_close(selector, process.stdin)
+
+            if (cancelled or timed_out) and not group_killed:
+                if leader_reserved:
+                    _kill_process_group(process)
+                group_killed = True
+                drain_deadline = None
+                post_kill_deadline = time.monotonic() + _POST_KILL_DRAIN_TIMEOUT_S
+                _unregister_and_close(selector, process.stdin)
+
+            # Killing does not discard bytes already buffered in a pipe. Keep
+            # the selector alive for a short final drain so those bytes remain
+            # part of the stopped run's record.
+            now = time.monotonic()
+
+            has_readers = _has_registered_readers(selector)
+            if (cancelled or timed_out) and not has_readers:
                 break
-            if time.monotonic() >= deadline:
-                timed_out = True
+            if post_kill_deadline is not None:
+                if now >= post_kill_deadline:
+                    drain_incomplete = not direct_exited or has_readers
+                    break
+            elif direct_exited and not has_readers:
                 break
-            for key, _ in selector.select(timeout=_POLL_INTERVAL_S):
+            if drain_deadline is not None and now >= drain_deadline:
+                if has_readers and not group_killed and leader_reserved:
+                    # A normal CLI exit can leave same-group background work
+                    # holding its pipes open. The bounded drain is that work's
+                    # opportunity to finish; after it expires, reclaim the
+                    # process group just as a timeout would. Keep the leader a
+                    # zombie until this point: its unrecycled PID is the safe
+                    # identity of that group even on systems where getpgid()
+                    # cannot inspect a zombie session leader.
+                    _kill_process_group(process)
+                    group_killed = True
+                    drain_deadline = None
+                    post_kill_deadline = time.monotonic() + _POST_KILL_DRAIN_TIMEOUT_S
+                    continue
+                drain_incomplete = not direct_exited or has_readers
+                break
+
+            wait_deadline = (
+                post_kill_deadline
+                if post_kill_deadline is not None
+                else drain_deadline
+                if drain_deadline is not None
+                else deadline
+            )
+            wait_s = min(_POLL_INTERVAL_S, max(0.0, wait_deadline - now))
+            if not selector.get_map():
+                if drain_deadline is None:
+                    cancel.wait(wait_s)
+                else:
+                    time.sleep(wait_s)
+                continue
+
+            for key, _ in selector.select(timeout=wait_s):
                 stream = key.fileobj
                 if key.events & selectors.EVENT_WRITE:
                     pending = _write_some(selector, stream, pending)
                     continue
-                if not _read_some(selector, stream, buffers):
-                    continue
+                _read_some(selector, stream, buffers)
+    except BaseException:
+        if leader_reserved and not group_killed:
+            with contextlib.suppress(Exception):
+                _kill_process_group(process)
+        with contextlib.suppress(Exception):
+            process.wait(timeout=_DRAIN_TIMEOUT_S)
+        raise
     finally:
         selector.close()
+        for stream in streams:
+            with contextlib.suppress(Exception):
+                stream.close()
 
-    def _decode(stream: Any) -> str:
-        if stream is None:
-            return ""
-        return buffers.get(stream.fileno(), bytearray()).decode("utf-8", errors="replace")
+    if not direct_exited:
+        direct_exited, _ = _observe_process_exit(process)
+    if direct_exited:
+        returncode: int | None = process.wait()
+    else:
+        try:
+            returncode = process.wait(timeout=_POLL_INTERVAL_S)
+        except subprocess.TimeoutExpired:
+            returncode = None
 
-    return _decode(process.stdout), _decode(process.stderr), cancelled, timed_out
+    stdout = buffers.get(stream_fds.get("stdout", -1), bytearray()).decode(
+        "utf-8", errors="replace"
+    )
+    stderr = buffers.get(stream_fds.get("stderr", -1), bytearray()).decode(
+        "utf-8", errors="replace"
+    )
+    if drain_incomplete and not stderr:
+        stderr = "partial stream unreadable: the process tree outlived its bounded drain"
+    reported_returncode = -1 if cancelled or timed_out or returncode is None else returncode
+    return stdout, stderr, reported_returncode, cancelled, timed_out
+
+
+def _observe_process_exit(process: subprocess.Popen[str]) -> tuple[bool, bool]:
+    """Observe direct-child exit without freeing its PID for reuse.
+
+    ``Popen.poll()`` reaps an exited child. That is normally desirable, but not
+    while descendants may still be using the child's numeric PID as their
+    process-group ID: a later group kill could then target an unrelated process
+    that reused the number. ``waitid(..., WNOWAIT)`` reports the exit while
+    leaving the child waitable, which reserves the identity until all possible
+    group signalling is finished.
+
+    The second result says whether the PID is still reserved. A concurrent
+    waiter is outside this helper's ownership contract, but treating that case
+    conservatively prevents a recycled ID from ever being signalled.
+    """
+
+    if process.returncode is not None:
+        return True, False
+    while True:
+        try:
+            result = os.waitid(
+                os.P_PID,
+                process.pid,
+                os.WEXITED | os.WNOHANG | os.WNOWAIT,
+            )
+        except InterruptedError:
+            continue
+        except ChildProcessError:
+            return True, False
+        return result is not None, True
+
+
+def _has_registered_readers(selector: selectors.BaseSelector) -> bool:
+    """Whether an output pipe is still registered, independent of process state."""
+
+    return any(key.events & selectors.EVENT_READ for key in selector.get_map().values())
+
+
+def _unregister_and_close(selector: selectors.BaseSelector, stream: Any) -> None:
+    """Stop watching one process stream and release its local descriptor."""
+
+    if stream is None:
+        return
+    with contextlib.suppress(Exception):
+        selector.unregister(stream)
+    with contextlib.suppress(Exception):
+        stream.close()
 
 
 def _write_some(selector: selectors.BaseSelector, stream: Any, pending: bytes) -> bytes:
@@ -325,14 +479,10 @@ def _write_some(selector: selectors.BaseSelector, stream: Any, pending: bytes) -
             written = os.write(stream.fileno(), pending)
             pending = pending[written:]
         if not pending:
-            selector.unregister(stream)
-            stream.close()
+            _unregister_and_close(selector, stream)
     except (BrokenPipeError, OSError):
         # The agent closed stdin, or died. Neither is our failure to report.
-        with contextlib.suppress(Exception):
-            selector.unregister(stream)
-        with contextlib.suppress(Exception):
-            stream.close()
+        _unregister_and_close(selector, stream)
         return b""
     return pending
 
@@ -369,8 +519,14 @@ def _kill_and_drain(process: subprocess.Popen[str]) -> tuple[str, str]:
 
 
 def _kill_process_group(process: subprocess.Popen[str]) -> None:
+    """Kill the session created by :func:`_spawn`, even after its leader exits."""
+
     try:
-        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+        # start_new_session=True makes the direct child's PID its process-group
+        # ID. Use that stable identity instead of asking the leader for it: a
+        # prior poll() may already have reaped the leader while same-group
+        # descendants are still alive.
+        os.killpg(process.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         # The agent is already gone, or the group is not ours to signal; killing
         # the process we do own is the most that can still be done.

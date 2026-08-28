@@ -355,6 +355,31 @@ class TestCancelledStreamKeepsItsAnswer:
 
         assert parse_stream_json(stream + "\n").final_text == "second attempt"
 
+    def test_all_text_blocks_from_the_most_recent_assistant_message_are_joined(self) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {"content": [{"type": "text", "text": "earlier answer"}]},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "content": [
+                                {"type": "text", "text": "the bowl is "},
+                                {"type": "text", "text": "on the plate"},
+                            ]
+                        },
+                    }
+                ),
+            ]
+        )
+
+        assert parse_stream_json(stream + "\n").final_text == "the bowl is on the plate"
+
     def test_a_result_record_still_wins_over_earlier_messages(self) -> None:
         """The fallback must not override the authoritative answer."""
 

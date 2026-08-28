@@ -669,9 +669,9 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
     if (
         isinstance(grace, bool)
         or not isinstance(grace, (int, float))
-        or not math.isfinite(grace)
         or grace < 0
         or grace > threading.TIMEOUT_MAX
+        or not math.isfinite(grace)
     ):
         raise ConfigError(
             f"{where}.options.post_termination_grace_s must be a finite number between 0 "

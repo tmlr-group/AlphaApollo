@@ -142,6 +142,15 @@ class TestRuntimeResourceValidation:
                 parse_run_config(mapping, base_dir=tmp_path)
             )
 
+    def test_an_arbitrarily_large_grace_is_a_config_error(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"]["post_termination_grace_s"] = 10**1000
+
+        with pytest.raises(ConfigError, match="post_termination_grace_s"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
+
 
 class TestEnvironmentRequirement:
     def test_none_is_rejected_when_a_runtime_needs_an_environment(self, tmp_path: Path) -> None:

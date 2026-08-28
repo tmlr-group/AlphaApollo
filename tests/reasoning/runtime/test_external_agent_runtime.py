@@ -1256,8 +1256,8 @@ class TestTerminationReasonContract:
 
 
 class TestGracePeriodValidation:
-    @pytest.mark.parametrize("grace", [float("inf"), float("nan"), 1e18])
-    def test_a_grace_a_timer_cannot_honour_is_refused(self, grace: float) -> None:
+    @pytest.mark.parametrize("grace", [float("inf"), float("nan"), 1e18, 10**1000])
+    def test_a_grace_a_timer_cannot_honour_is_refused(self, grace: int | float) -> None:
         """threading.Timer raises OverflowError on its own thread for these.
 
         The stop Event would then never be set, so the bound silently does not

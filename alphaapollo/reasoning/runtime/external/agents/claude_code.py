@@ -196,6 +196,7 @@ def parse_stream_json(stdout: str) -> ExternalRunOutcome:
     usage: dict[str, Any] = {}
     termination_reason = "external_error"
     saw_result = False
+    last_assistant_text = ""
 
     for number, line in enumerate(stdout.splitlines(), start=1):
         stripped = line.strip()
@@ -219,7 +220,11 @@ def parse_stream_json(stdout: str) -> ExternalRunOutcome:
                     available_tools=list(record.get("tools") or ()),
                 )
         elif record_type == "assistant":
-            events.extend(_assistant_events(record, unhandled))
+            assistant_events = _assistant_events(record, unhandled)
+            events.extend(assistant_events)
+            last_assistant_text = "".join(
+                event.content for event in assistant_events if event.kind == "message"
+            )
         elif record_type == "user":
             events.extend(_user_events(record, unhandled))
         elif record_type == "result":
@@ -247,9 +252,9 @@ def parse_stream_json(stdout: str) -> ExternalRunOutcome:
         # Claude Code only names its answer in the final ``result`` record. A
         # stream cut short before that -- a timeout, or the Runtime stopping the
         # agent once its Environment terminated -- still carries the completed
-        # assistant message in ``events``. Recovering it is the difference
-        # between reporting what the agent said and reporting nothing.
-        final_text = _last_message_text(events)
+        # assistant record. Recovering all of that record's text blocks is the
+        # difference between reporting what the agent said and reporting nothing.
+        final_text = last_assistant_text
     if unhandled:
         metadata["unhandled_event_types"] = sorted(set(unhandled))
     return ExternalRunOutcome(
@@ -280,15 +285,6 @@ def _content_blocks(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     if not isinstance(content, Sequence):
         return []
     return [block for block in content if isinstance(block, Mapping)]
-
-
-def _last_message_text(events: Sequence[ExternalEvent]) -> str:
-    """The most recent completed assistant message, or empty when there is none."""
-
-    for event in reversed(events):
-        if event.kind == "message" and event.content:
-            return event.content
-    return ""
 
 
 def _assistant_events(record: Mapping[str, Any], unhandled: list[str]) -> list[ExternalEvent]:
