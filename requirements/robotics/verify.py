@@ -32,7 +32,7 @@ EXACT_DISTRIBUTIONS = {
     "openpi-client": "0.1.0",
     "opencv-python": "4.6.0.66",
     "robosuite": "1.4.0",
-    "torch": "2.5.1",
+    "torch": "2.5.1+cpu",
 }
 
 
@@ -64,7 +64,7 @@ def verify_distribution_versions(
     resolved: dict[str, str] = {}
     for name, required in expected.items():
         actual = version_reader(name)
-        if actual != required and not (name == "torch" and actual.startswith(f"{required}+")):
+        if actual != required:
             raise VerificationError(f"distribution {name!r} must be {required}, found {actual}")
         resolved[name] = actual
     return resolved
@@ -206,6 +206,21 @@ def verify_robosuite_private_macros(venv: Path, purelib: Path | None = None) -> 
     return private_macros
 
 
+def verify_cpu_torch_runtime(torch_module: Any) -> None:
+    """Reject accelerator runtimes even if distribution metadata was forged or drifted."""
+
+    cuda_version = getattr(torch_module.version, "cuda", None)
+    hip_version = getattr(torch_module.version, "hip", None)
+    if cuda_version is not None:
+        raise VerificationError(
+            f"the evaluator must use CPU-only Torch, found CUDA build {cuda_version}"
+        )
+    if hip_version is not None:
+        raise VerificationError(
+            f"the evaluator must use CPU-only Torch, found ROCm build {hip_version}"
+        )
+
+
 def _smoke_task() -> tuple[Any, Any, Any]:
     from alphaapollo.common.execution.robotics import EpisodeResetContext, RobotAction, RobotTask
 
@@ -322,10 +337,7 @@ def verify_environment() -> dict[str, Any]:
     import pyarrow
     import torch
 
-    if torch.version.cuda is not None:
-        raise VerificationError(
-            f"the evaluator must use CPU-only Torch, found CUDA build {torch.version.cuda}"
-        )
+    verify_cpu_torch_runtime(torch)
     ffmpeg = Path(imageio_ffmpeg.get_ffmpeg_exe())
     if not ffmpeg.is_file():
         raise VerificationError(f"imageio-ffmpeg executable is missing: {ffmpeg}")

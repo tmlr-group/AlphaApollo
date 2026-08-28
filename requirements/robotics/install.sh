@@ -36,7 +36,20 @@ die() {
 require_value() {
   local option="$1"
   local value="${2:-}"
-  [[ -n "$value" ]] || die "${option} requires a value"
+  [[ -n "$value" && "$value" != -* ]] || die "${option} requires a value"
+}
+
+reject_unsafe_environment_path() {
+  local candidate="$1"
+  case "$candidate" in
+    / | "$REPOSITORY_ROOT" | "$ROBOTICS_ROOT" | "${REPOSITORY_ROOT}/requirements")
+      die "refusing unsafe environment path '${candidate}'"
+      ;;
+    "${REPOSITORY_ROOT}/third_party/libero" | "${REPOSITORY_ROOT}/third_party/libero/"* | \
+      "${REPOSITORY_ROOT}/third_party/openpi" | "${REPOSITORY_ROOT}/third_party/openpi/"*)
+      die "refusing environment path inside a pinned Robotics source checkout: '${candidate}'"
+      ;;
+  esac
 }
 
 environment=""
@@ -85,11 +98,7 @@ case "$venv_path" in
   *) venv_path="${REPOSITORY_ROOT}/${venv_path}" ;;
 esac
 
-case "$venv_path" in
-  / | "$REPOSITORY_ROOT" | "$ROBOTICS_ROOT" | "${REPOSITORY_ROOT}/requirements")
-    die "refusing unsafe environment path '${venv_path}'"
-    ;;
-esac
+reject_unsafe_environment_path "$venv_path"
 
 marker_path="${venv_path}/${ENVIRONMENT_MARKER}"
 if [[ -e "$venv_path" && ! -f "$marker_path" ]]; then
@@ -107,6 +116,19 @@ command -v "$python_executable" >/dev/null 2>&1 || \
 python_version="$("$python_executable" --version 2>&1)"
 [[ "$python_version" == Python\ 3.11.* ]] || \
   die "Python 3.11 is required, got '${python_version}'"
+
+venv_path="$("$python_executable" -I - "$venv_path" <<'PY'
+import pathlib
+import sys
+
+print(pathlib.Path(sys.argv[1]).resolve(strict=False))
+PY
+)"
+reject_unsafe_environment_path "$venv_path"
+marker_path="${venv_path}/${ENVIRONMENT_MARKER}"
+if [[ -e "$venv_path" && ! -f "$marker_path" ]]; then
+  die "${venv_path} already exists and is not an AlphaApollo Robotics environment; refusing to overwrite it"
+fi
 
 if [[ -f "$marker_path" ]]; then
   existing_python="${venv_path}/bin/python"
@@ -194,7 +216,8 @@ fi
 venv_python="${venv_path}/bin/python"
 [[ -x "$venv_python" ]] || die "uv completed without creating ${venv_python}"
 
-"$venv_python" -I - "$REPOSITORY_ROOT" "$venv_path" "$environment" "$marker_path" <<'PY'
+write_environment_metadata() {
+  "$venv_python" -I - "$REPOSITORY_ROOT" "$venv_path" "$environment" "$marker_path" <<'PY'
 import json
 import pathlib
 import sys
@@ -226,6 +249,12 @@ marker = {
 }
 marker_path.write_text(json.dumps(marker, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
+}
+
+# Claim the newly created environment before synchronization so a failed retry
+# cannot overwrite an unrelated directory. uv may replace the whole venv when
+# its interpreter changes, so this provisional metadata is rewritten below.
+write_environment_metadata
 
 echo "Synchronizing the locked Robotics environment at ${venv_path}"
 UV_PROJECT_ENVIRONMENT="$venv_path" uv sync \
@@ -233,6 +262,14 @@ UV_PROJECT_ENVIRONMENT="$venv_path" uv sync \
   --python "$python_executable" \
   --frozen \
   --no-dev
+
+venv_python="${venv_path}/bin/python"
+[[ -x "$venv_python" ]] || die "uv sync completed without creating ${venv_python}"
+
+# uv sync can replace the virtual environment. Recreate the ownership marker
+# and environment-local LIBERO config with the final interpreter before any
+# verification is run or readiness is reported.
+write_environment_metadata
 
 "$venv_python" -I - "$REPOSITORY_ROOT" "$venv_path" <<'PY'
 import pathlib

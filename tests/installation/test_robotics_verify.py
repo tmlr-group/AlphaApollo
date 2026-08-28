@@ -21,11 +21,41 @@ def test_distribution_versions_accept_the_cpu_torch_local_version() -> None:
     actual = {"numpy": "1.26.4", "torch": "2.5.1+cpu"}
     assert (
         verify.verify_distribution_versions(
-            expected={"numpy": "1.26.4", "torch": "2.5.1"},
+            expected={"numpy": "1.26.4", "torch": "2.5.1+cpu"},
             version_reader=actual.__getitem__,
         )
         == actual
     )
+
+
+def test_distribution_versions_reject_a_rocm_torch_local_version() -> None:
+    with pytest.raises(
+        verify.VerificationError,
+        match=r"must be 2\.5\.1\+cpu, found 2\.5\.1\+rocm6\.2",
+    ):
+        verify.verify_distribution_versions(
+            expected={"torch": "2.5.1+cpu"},
+            version_reader=lambda name: "2.5.1+rocm6.2",
+        )
+
+
+@pytest.mark.parametrize(
+    ("cuda", "hip", "runtime"),
+    [("12.4", None, "CUDA"), (None, "6.2", "ROCm")],
+)
+def test_cpu_torch_runtime_rejects_accelerator_builds(
+    cuda: str | None,
+    hip: str | None,
+    runtime: str,
+) -> None:
+    torch_module = SimpleNamespace(version=SimpleNamespace(cuda=cuda, hip=hip))
+    with pytest.raises(verify.VerificationError, match=runtime):
+        verify.verify_cpu_torch_runtime(torch_module)
+
+
+def test_cpu_torch_runtime_accepts_no_accelerator_runtime() -> None:
+    torch_module = SimpleNamespace(version=SimpleNamespace(cuda=None, hip=None))
+    verify.verify_cpu_torch_runtime(torch_module)
 
 
 def test_distribution_versions_reject_drift() -> None:
