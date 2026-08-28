@@ -86,10 +86,15 @@ write .venv-robotics/libero/config.yaml
         │
 register the pinned LIBERO source in the venv's site-packages
         │
+create Robosuite's venv-local private macros before its first import
+        │
 run uv dependency checks
         │
 verify package origins and one LIBERO reset/observe/step
 ```
+
+The private macros match Robosuite's own setup mechanism and prevent its first
+import from contending for the shared `/tmp/robosuite.log` on multi-user hosts.
 
 The two Python environments stay separate:
 

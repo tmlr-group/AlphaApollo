@@ -176,6 +176,36 @@ def verify_libero_source_registration(
     return registration
 
 
+def verify_robosuite_private_macros(venv: Path, purelib: Path | None = None) -> Path:
+    """Require the venv-local Robosuite macros that avoid its global /tmp logger."""
+
+    site_packages = Path(sysconfig.get_path("purelib") if purelib is None else purelib).resolve()
+    if not _inside(site_packages, venv):
+        raise VerificationError(
+            f"Robotics site-packages must be inside {venv.resolve()}, found {site_packages}"
+        )
+    robosuite_root = site_packages / "robosuite"
+    public_macros = robosuite_root / "macros.py"
+    private_macros = robosuite_root / "macros_private.py"
+    if robosuite_root.is_symlink() or not robosuite_root.is_dir():
+        raise VerificationError(
+            f"installed Robosuite package must be a regular directory: {robosuite_root}"
+        )
+    for macros in (public_macros, private_macros):
+        if macros.is_symlink() or not macros.is_file():
+            raise VerificationError(f"Robosuite macros must be a regular file: {macros}")
+    try:
+        public_contents = public_macros.read_bytes()
+        private_contents = private_macros.read_bytes()
+    except OSError as exc:
+        raise VerificationError(f"cannot read venv-local Robosuite macros: {exc}") from exc
+    if private_contents != public_contents:
+        raise VerificationError(
+            f"private Robosuite macros must match the locked installation: {private_macros}"
+        )
+    return private_macros
+
+
 def _smoke_task() -> tuple[Any, Any, Any]:
     from alphaapollo.common.execution.robotics import EpisodeResetContext, RobotAction, RobotTask
 
@@ -263,6 +293,7 @@ def verify_environment() -> dict[str, Any]:
     verify_source_checkout(REPOSITORY_ROOT / "third_party" / "openpi", OPENPI_REVISION)
     config_file = verify_libero_config(REPOSITORY_ROOT, venv)
     source_registration = verify_libero_source_registration(REPOSITORY_ROOT, venv)
+    robosuite_macros = verify_robosuite_private_macros(venv)
 
     origins = {
         "alphaapollo": require_module_origin("alphaapollo", REPOSITORY_ROOT / "alphaapollo"),
@@ -280,7 +311,12 @@ def verify_environment() -> dict[str, Any]:
             / "src"
             / "openpi_client",
         ),
+        "robosuite": require_module_origin("robosuite", robosuite_macros.parent),
     }
+    if "robosuite.utils.log_utils" in sys.modules:
+        raise VerificationError(
+            "Robosuite imported its global /tmp logger instead of the venv-local private macros"
+        )
 
     import imageio_ffmpeg
     import pyarrow
@@ -301,6 +337,7 @@ def verify_environment() -> dict[str, Any]:
         "graphics": os.environ["MUJOCO_GL"],
         "origins": {name: str(path) for name, path in origins.items()},
         "pyarrow": pyarrow.__version__,
+        "robosuite_macros": str(robosuite_macros),
         "source_registration": str(source_registration),
         "versions": versions,
     }

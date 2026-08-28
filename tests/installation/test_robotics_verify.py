@@ -105,6 +105,55 @@ def test_libero_source_registration_rejects_foreign_site_packages(tmp_path: Path
         )
 
 
+def test_robosuite_private_macros_match_the_locked_installation(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    purelib = venv / "lib" / "python3.11" / "site-packages"
+    robosuite = purelib / "robosuite"
+    robosuite.mkdir(parents=True)
+    contents = b'FILE_LOGGING_LEVEL = "DEBUG"\n'
+    (robosuite / "macros.py").write_bytes(contents)
+    private = robosuite / "macros_private.py"
+    private.write_bytes(contents)
+
+    assert verify.verify_robosuite_private_macros(venv, purelib) == private
+
+
+def test_robosuite_private_macros_reject_missing_or_drifted_copy(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    purelib = venv / "lib" / "python3.11" / "site-packages"
+    robosuite = purelib / "robosuite"
+    robosuite.mkdir(parents=True)
+    (robosuite / "macros.py").write_text("locked\n", encoding="utf-8")
+    private = robosuite / "macros_private.py"
+
+    with pytest.raises(verify.VerificationError, match="must be a regular file"):
+        verify.verify_robosuite_private_macros(venv, purelib)
+
+    private.write_text("drifted\n", encoding="utf-8")
+    with pytest.raises(verify.VerificationError, match="must match the locked installation"):
+        verify.verify_robosuite_private_macros(venv, purelib)
+
+
+def test_robosuite_private_macros_reject_foreign_site_packages(tmp_path: Path) -> None:
+    foreign = tmp_path / "foreign" / "site-packages"
+    foreign.mkdir(parents=True)
+    with pytest.raises(verify.VerificationError, match="site-packages must be inside"):
+        verify.verify_robosuite_private_macros(tmp_path / "venv", foreign)
+
+
+def test_robosuite_private_macros_reject_a_symlink(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    purelib = venv / "lib" / "python3.11" / "site-packages"
+    robosuite = purelib / "robosuite"
+    robosuite.mkdir(parents=True)
+    public = robosuite / "macros.py"
+    public.write_text("locked\n", encoding="utf-8")
+    (robosuite / "macros_private.py").symlink_to(public)
+
+    with pytest.raises(verify.VerificationError, match="must be a regular file"):
+        verify.verify_robosuite_private_macros(venv, purelib)
+
+
 class _Backend:
     def __init__(self, *, fail_execute: bool = False) -> None:
         self.calls: list[str] = []

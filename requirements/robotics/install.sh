@@ -236,8 +236,10 @@ UV_PROJECT_ENVIRONMENT="$venv_path" uv sync \
 
 "$venv_python" -I - "$REPOSITORY_ROOT" "$venv_path" <<'PY'
 import pathlib
+import os
 import sys
 import sysconfig
+import tempfile
 
 repository = pathlib.Path(sys.argv[1]).resolve()
 venv = pathlib.Path(sys.argv[2]).resolve()
@@ -253,6 +255,37 @@ if not (source / "libero" / "libero" / "__init__.py").is_file():
     f"{source}\n",
     encoding="utf-8",
 )
+
+# Robosuite 1.4.0 imports its global /tmp logger when macros_private.py is
+# absent. Create the same private file as its setup_macros.py without importing
+# robosuite first, so shared hosts cannot fail on another user's log file.
+robosuite_root = purelib / "robosuite"
+public_macros = robosuite_root / "macros.py"
+private_macros = robosuite_root / "macros_private.py"
+if robosuite_root.is_symlink() or not robosuite_root.is_dir():
+    raise SystemExit(f"installed Robosuite package is not a regular directory: {robosuite_root}")
+if public_macros.is_symlink() or not public_macros.is_file():
+    raise SystemExit(f"installed Robosuite macros are not a regular file: {public_macros}")
+try:
+    macros = public_macros.read_bytes()
+except OSError as exc:
+    raise SystemExit(f"cannot read installed Robosuite macros {public_macros}: {exc}") from exc
+temporary_path = None
+try:
+    with tempfile.NamedTemporaryFile(
+        dir=robosuite_root,
+        prefix=".macros_private.",
+        delete=False,
+    ) as temporary:
+        temporary.write(macros)
+        temporary_path = pathlib.Path(temporary.name)
+    os.chmod(temporary_path, public_macros.stat().st_mode & 0o777)
+    os.replace(temporary_path, private_macros)
+except OSError as exc:
+    raise SystemExit(f"cannot write private Robosuite macros {private_macros}: {exc}") from exc
+finally:
+    if temporary_path is not None:
+        temporary_path.unlink(missing_ok=True)
 PY
 
 if [[ "$skip_verify" == false ]]; then
