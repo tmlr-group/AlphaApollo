@@ -319,3 +319,74 @@ def test_live_claude_code_solves_a_tool_using_task(tmp_path: Path) -> None:
     assert any(turn.generation_response.tool_calls for turn in result.turns)
     assert result.turns[-1].environment_transition.done is True
     assert all(turn.generation_response.is_trainable is False for turn in result.turns)
+
+
+class TestCancelledStreamKeepsItsAnswer:
+    """Claude Code names its answer only in the final `result` record."""
+
+    def test_a_stream_cut_before_its_result_keeps_the_assistant_message(self) -> None:
+        """A stopped or timed-out run still said something; do not discard it.
+
+        The Runtime now stops an agent once its Environment terminates, which
+        lands squarely between the last assistant message and the `result`
+        record. Reporting empty text there loses the only account of what the
+        agent concluded.
+        """
+
+        stream = json.dumps(
+            {
+                "type": "assistant",
+                "message": {"content": [{"type": "text", "text": "the bowl is on the plate"}]},
+            }
+        )
+
+        outcome = parse_stream_json(stream + "\n")
+
+        assert outcome.final_text == "the bowl is on the plate"
+        assert outcome.provider_metadata["missing_result_event"] is True
+
+    def test_the_most_recent_assistant_message_wins(self) -> None:
+        stream = "\n".join(
+            json.dumps(
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+            )
+            for text in ("first attempt", "second attempt")
+        )
+
+        assert parse_stream_json(stream + "\n").final_text == "second attempt"
+
+    def test_a_result_record_still_wins_over_earlier_messages(self) -> None:
+        """The fallback must not override the authoritative answer."""
+
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {"content": [{"type": "text", "text": "thinking out loud"}]},
+                    }
+                ),
+                json.dumps({"type": "result", "subtype": "success", "result": "final answer"}),
+            ]
+        )
+
+        outcome = parse_stream_json(stream + "\n")
+
+        assert outcome.final_text == "final answer"
+        assert "missing_result_event" not in outcome.provider_metadata
+
+    def test_a_stream_with_no_assistant_text_stays_empty(self) -> None:
+        """Absence of an answer must not be papered over with tool output."""
+
+        stream = json.dumps(
+            {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {"type": "tool_use", "id": "t1", "name": "bash", "input": {"command": "ls"}}
+                    ]
+                },
+            }
+        )
+
+        assert parse_stream_json(stream + "\n").final_text == ""

@@ -23,7 +23,10 @@ fourth agent adds those two things and nothing else.
 
 from __future__ import annotations
 
+import contextlib
+import inspect
 import os
+import selectors
 import signal
 import subprocess
 import threading
@@ -163,12 +166,14 @@ def _invoke_spawn(
 ) -> CliRun:
     """Call a spawn function that may predate the ``cancel`` parameter.
 
-    ``CliSettings.runner`` is a public injection point, so an existing test
-    double takes the original five arguments.  Passing ``cancel`` only when it
-    is actually armed keeps every such double working unchanged.
+    ``CliSettings.runner`` is a public injection point, so an existing double
+    takes the original five arguments.  Checking for an armed signal is not
+    enough: an Environment-backed session is always handed a stop Event, armed
+    or not, so every such double would be called with an unexpected keyword and
+    fail before the agent ever started.  Ask the callable what it accepts.
     """
 
-    if cancel is None:
+    if cancel is None or not _accepts_cancel(spawn):
         return spawn(argv, prompt=prompt, workspace=workspace, timeout_s=timeout_s, env=env)
     return spawn(
         argv,
@@ -178,6 +183,22 @@ def _invoke_spawn(
         env=env,
         cancel=cancel,
     )
+
+
+def _accepts_cancel(spawn: Callable[..., CliRun]) -> bool:
+    """Whether ``spawn`` takes a ``cancel`` keyword, or absorbs one via ``**kwargs``."""
+
+    try:
+        parameters = inspect.signature(spawn).parameters
+    except (TypeError, ValueError):
+        # A builtin or C-implemented callable exposes no signature. Assume the
+        # older contract: a wrong guess here only loses early cancellation,
+        # while the opposite guess breaks the run outright.
+        return False
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        return True
+    parameter = parameters.get("cancel")
+    return parameter is not None and parameter.kind is not inspect.Parameter.POSITIONAL_ONLY
 
 
 def _complete_records(stdout: str) -> tuple[str, bool]:
@@ -220,72 +241,131 @@ def _spawn(
             return CliRun(stdout, stderr, returncode=-1, timed_out=True)
         return CliRun(stdout, stderr, process.returncode, timed_out=False)
 
-    # communicate() is the only safe way to feed stdin and read both pipes
-    # without deadlocking, and it blocks. Waiting on it from a helper thread is
-    # what lets the cancellation signal be observed while it runs.
-    finished = threading.Event()
-    transfer: dict[str, Any] = {}
-
-    def _communicate() -> None:
-        try:
-            transfer["streams"] = process.communicate(prompt)
-        except BaseException as exc:  # noqa: BLE001 - re-raised on the calling thread
-            transfer["error"] = exc
-        finally:
-            finished.set()
-
-    worker = threading.Thread(target=_communicate, name="alphaapollo-cli-io", daemon=True)
-    worker.start()
-    deadline = time.monotonic() + timeout_s
-    cancelled = False
-    while not finished.wait(_POLL_INTERVAL_S):
-        if cancel.is_set():
-            cancelled = True
-            break
-        if time.monotonic() >= deadline:
-            break
-    if finished.is_set():
-        error = transfer.get("error")
-        if error is not None:
-            raise error
-        stdout, stderr = transfer["streams"]
+    # communicate() blocks until EOF on both pipes, and a descendant that
+    # escaped the process group keeps them open after the agent is dead. Waiting
+    # on it from a helper thread therefore strands that thread and its file
+    # descriptors on every cancelled run -- closing the pipes from outside does
+    # not reliably wake a blocked read. Pumping the pipes here instead keeps the
+    # stop signal observable and leaves nothing behind to reclaim.
+    stdout, stderr, cancelled, timed_out = _pump(process, prompt, timeout_s, cancel)
+    if not (cancelled or timed_out):
+        process.wait()
         return CliRun(stdout, stderr, process.returncode, timed_out=False)
-    stdout, stderr = _kill_and_drain(process, worker=worker, finished=finished, transfer=transfer)
+    _kill_process_group(process)
+    try:
+        process.wait(timeout=_DRAIN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        stderr = stderr or "partial stream unreadable: the process tree outlived its kill"
     return CliRun(
         stdout,
         stderr,
         returncode=-1,
-        timed_out=not cancelled,
+        timed_out=timed_out,
         cancelled=cancelled,
     )
 
 
-def _kill_and_drain(
+def _pump(
     process: subprocess.Popen[str],
-    *,
-    worker: threading.Thread | None = None,
-    finished: threading.Event | None = None,
-    transfer: Mapping[str, Any] | None = None,
-) -> tuple[str, str]:
+    prompt: str,
+    timeout_s: float,
+    cancel: threading.Event,
+) -> tuple[str, str, bool, bool]:
+    """Feed stdin and drain both pipes until EOF, the deadline, or the stop.
+
+    Returns whatever was read either way: a stopped agent's partial stream is
+    the only record of what it did before it was stopped.
+    """
+
+    deadline = time.monotonic() + timeout_s
+    buffers: dict[int, bytearray] = {}
+    selector = selectors.DefaultSelector()
+    pending = prompt.encode()
+    cancelled = False
+    timed_out = False
+    try:
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                os.set_blocking(stream.fileno(), False)
+                buffers[stream.fileno()] = bytearray()
+                selector.register(stream, selectors.EVENT_READ)
+        if process.stdin is not None:
+            os.set_blocking(process.stdin.fileno(), False)
+            selector.register(process.stdin, selectors.EVENT_WRITE)
+        while selector.get_map():
+            if cancel.is_set():
+                cancelled = True
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            for key, _ in selector.select(timeout=_POLL_INTERVAL_S):
+                stream = key.fileobj
+                if key.events & selectors.EVENT_WRITE:
+                    pending = _write_some(selector, stream, pending)
+                    continue
+                if not _read_some(selector, stream, buffers):
+                    continue
+    finally:
+        selector.close()
+
+    def _decode(stream: Any) -> str:
+        if stream is None:
+            return ""
+        return buffers.get(stream.fileno(), bytearray()).decode("utf-8", errors="replace")
+
+    return _decode(process.stdout), _decode(process.stderr), cancelled, timed_out
+
+
+def _write_some(selector: selectors.BaseSelector, stream: Any, pending: bytes) -> bytes:
+    """Push what fits into stdin; close it once the prompt is delivered."""
+
+    try:
+        if pending:
+            written = os.write(stream.fileno(), pending)
+            pending = pending[written:]
+        if not pending:
+            selector.unregister(stream)
+            stream.close()
+    except (BrokenPipeError, OSError):
+        # The agent closed stdin, or died. Neither is our failure to report.
+        with contextlib.suppress(Exception):
+            selector.unregister(stream)
+        with contextlib.suppress(Exception):
+            stream.close()
+        return b""
+    return pending
+
+
+def _read_some(
+    selector: selectors.BaseSelector, stream: Any, buffers: dict[int, bytearray]
+) -> bool:
+    """Append one readable chunk; unregister the stream at EOF."""
+
+    try:
+        chunk = os.read(stream.fileno(), 65536)
+    except (BlockingIOError, InterruptedError):
+        return False
+    except OSError:
+        selector.unregister(stream)
+        return False
+    if not chunk:
+        selector.unregister(stream)
+        return False
+    buffers[stream.fileno()].extend(chunk)
+    return True
+
+
+def _kill_and_drain(process: subprocess.Popen[str]) -> tuple[str, str]:
     """Take the process group down and recover whatever it had already written."""
 
     _kill_process_group(process)
-    if worker is None:
-        try:
-            # Bounded, because anything still holding the pipe after a group
-            # kill would otherwise hang the batch rather than merely slow it.
-            return process.communicate(timeout=_DRAIN_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            return "", "partial stream unreadable: the process tree outlived its kill"
-    # The helper thread already owns both pipes; a second communicate() here
-    # would race it. Let the kill end its read and collect what it captured.
-    assert finished is not None and transfer is not None
-    if not finished.wait(_DRAIN_TIMEOUT_S):
+    try:
+        # Bounded, because anything still holding the pipe after a group kill
+        # would otherwise hang the batch rather than merely slow it.
+        return process.communicate(timeout=_DRAIN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
         return "", "partial stream unreadable: the process tree outlived its kill"
-    streams = transfer.get("streams")
-    if streams is None:
-        return "", "partial stream unreadable: the agent process ended without readable pipes"
-    return streams
 
 
 def _kill_process_group(process: subprocess.Popen[str]) -> None:

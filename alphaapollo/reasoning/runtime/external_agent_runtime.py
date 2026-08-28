@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import shutil
 import tempfile
 import threading
@@ -86,6 +87,10 @@ EVENT_KINDS = frozenset({"message", "reasoning", "tool_call", "tool_result", "er
 TERMINATION_REASONS = frozenset({"final", "truncated", "external_error", "cancelled", "timeout"})
 
 _GENERATION_KINDS = frozenset({"message", "reasoning", "tool_call"})
+
+#: Outcomes that let the Environment's terminal reason stand as the episode
+#: verdict. Everything else is a process-level failure that outranks it.
+_ENVIRONMENT_REASON_DEFERS = frozenset({"final", "cancelled"})
 
 
 def _plain_json_mapping(value: Any, *, name: str) -> dict[str, Any]:
@@ -502,7 +507,15 @@ def project_outcome(
     termination_reason = outcome.termination_reason
     final_text = outcome.final_text
     if bound_transitions and bound_transitions[-1].done:
-        if outcome.termination_reason == "final" or discarded_turns:
+        # A process-level failure (timeout, external_error) outranks the
+        # Environment's reason because the run itself is not trustworthy. A
+        # clean finish defers to the Environment, and so does a cancellation:
+        # the Runtime stops the agent precisely *because* the Environment has
+        # already decided the episode, so the episode's own reason is the
+        # honest one. Without "cancelled" here a real task_success is reported
+        # as cancelled, which contradicts the AgentResult contract. The stop
+        # itself stays visible as ``external.cancelled_by_runtime``.
+        if outcome.termination_reason in _ENVIRONMENT_REASON_DEFERS or discarded_turns:
             termination_reason = bound_transitions[-1].termination_reason or termination_reason
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": task.system},
@@ -635,9 +648,17 @@ class ExternalAgentRuntime(AgentRuntime):
         if (
             isinstance(post_termination_grace_s, bool)
             or not isinstance(post_termination_grace_s, (int, float))
+            or not math.isfinite(post_termination_grace_s)
             or post_termination_grace_s < 0
+            or post_termination_grace_s > threading.TIMEOUT_MAX
         ):
-            raise ValueError("post_termination_grace_s must be a non-negative number")
+            # An infinite or huge grace is worse than no grace: threading.Timer
+            # raises OverflowError on its own background thread, so the stop
+            # Event is never set and the agent runs to its wall clock instead.
+            raise ValueError(
+                "post_termination_grace_s must be a finite number between 0 and "
+                f"{threading.TIMEOUT_MAX}"
+            )
         self._session_factory = session_factory
         self._agent = agent
         self._model = model

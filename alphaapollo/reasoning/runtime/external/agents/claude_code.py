@@ -244,6 +244,12 @@ def parse_stream_json(stdout: str) -> ExternalRunOutcome:
 
     if not saw_result:
         metadata["missing_result_event"] = True
+        # Claude Code only names its answer in the final ``result`` record. A
+        # stream cut short before that -- a timeout, or the Runtime stopping the
+        # agent once its Environment terminated -- still carries the completed
+        # assistant message in ``events``. Recovering it is the difference
+        # between reporting what the agent said and reporting nothing.
+        final_text = _last_message_text(events)
     if unhandled:
         metadata["unhandled_event_types"] = sorted(set(unhandled))
     return ExternalRunOutcome(
@@ -274,6 +280,15 @@ def _content_blocks(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     if not isinstance(content, Sequence):
         return []
     return [block for block in content if isinstance(block, Mapping)]
+
+
+def _last_message_text(events: Sequence[ExternalEvent]) -> str:
+    """The most recent completed assistant message, or empty when there is none."""
+
+    for event in reversed(events):
+        if event.kind == "message" and event.content:
+            return event.content
+    return ""
 
 
 def _assistant_events(record: Mapping[str, Any], unhandled: list[str]) -> list[ExternalEvent]:

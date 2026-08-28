@@ -21,6 +21,7 @@ that makes it bind on a process AlphaApollo does not otherwise control.
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -29,6 +30,7 @@ from typing import Any
 
 import pytest
 
+from alphaapollo.reasoning.runtime.external import cli
 from alphaapollo.reasoning.runtime.external.cli import (
     CancellableSession,
     CliRun,
@@ -278,3 +280,116 @@ class TestCancellationBoundaries:
                 settings=settings,
                 cancel=cancel,
             )
+
+
+class TestInjectedRunnerCompatibility:
+    """`CliSettings.runner` is public; an Environment-backed run must not break it."""
+
+    def test_a_legacy_runner_survives_an_unset_signal(self, tmp_path: Path) -> None:
+        """The real Environment-backed path, which the earlier test missed.
+
+        Every Environment-backed session is handed a stop Event whether or not
+        it is armed, so a check for "is the signal set" is not enough: the
+        keyword still reaches a five-argument double and kills the run before
+        the agent starts.
+        """
+
+        def legacy_runner(
+            argv: list[str],
+            *,
+            prompt: str,
+            workspace: Path,
+            timeout_s: float,
+            env: Any,
+        ) -> CliRun:
+            del argv, prompt, workspace, timeout_s, env
+            return CliRun("ok\n", "", 0, timed_out=False)
+
+        settings = CliSettings(cli="agent", runner=legacy_runner)
+
+        run = run_cli(
+            ["agent"],
+            prompt="",
+            workspace=tmp_path,
+            settings=settings,
+            cancel=threading.Event(),  # present, unset - exactly the real path
+        )
+
+        assert run.stdout == "ok\n"
+        assert run.cancelled is False
+
+    def test_a_legacy_runner_survives_an_armed_signal(self, tmp_path: Path) -> None:
+        """It cannot honour the stop, but it must still run rather than raise."""
+
+        def legacy_runner(
+            argv: list[str], *, prompt: str, workspace: Path, timeout_s: float, env: Any
+        ) -> CliRun:
+            del argv, prompt, workspace, timeout_s, env
+            return CliRun("ok\n", "", 0, timed_out=False)
+
+        cancel = threading.Event()
+        cancel.set()
+        settings = CliSettings(cli="agent", runner=legacy_runner)
+
+        run = run_cli(["agent"], prompt="", workspace=tmp_path, settings=settings, cancel=cancel)
+
+        assert run.stdout == "ok\n"
+
+    def test_a_runner_taking_kwargs_still_receives_the_signal(self, tmp_path: Path) -> None:
+        seen: dict[str, Any] = {}
+
+        def kwargs_runner(argv: list[str], **kwargs: Any) -> CliRun:
+            del argv
+            seen.update(kwargs)
+            return CliRun("ok\n", "", 0, timed_out=False)
+
+        cancel = threading.Event()
+        settings = CliSettings(cli="agent", runner=kwargs_runner)
+
+        run_cli(["agent"], prompt="", workspace=tmp_path, settings=settings, cancel=cancel)
+
+        assert seen["cancel"] is cancel
+
+
+class TestCancelledRunReclaimsResources:
+    def test_a_detached_descendant_cannot_strand_the_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An agent's orphan can hold the pipe open after the agent is killed.
+
+        Nothing may then block waiting for an EOF that will never arrive, and
+        nothing may be left behind: across a batch, one stranded reader and its
+        file descriptors per cancelled run is what exhausts the process.
+        """
+
+        monkeypatch.setattr(cli, "_DRAIN_TIMEOUT_S", 1.0)
+        settings = CliSettings(cli="/bin/sh", timeout_s=_UNREACHABLE_TIMEOUT_S)
+        before_fds = len(os.listdir("/proc/self/fd"))
+        before_threads = len(threading.enumerate())
+
+        for _ in range(3):
+            cancel = threading.Event()
+            threading.Timer(0.3, cancel.set).start()
+            started = time.monotonic()
+            # setsid puts the descendant in its own session, so the group kill
+            # that ends the agent cannot reach it and it keeps stdout open. A
+            # same-group background job would simply be killed alongside the
+            # agent and would prove nothing.
+            run = run_cli(
+                ["/bin/sh", "-c", "echo started; setsid sleep 120 & sleep 120"],
+                prompt="",
+                workspace=tmp_path,
+                settings=settings,
+                cancel=cancel,
+            )
+            elapsed = time.monotonic() - started
+
+            assert run.cancelled is True
+            # Must not wait for an EOF the orphan will never send.
+            assert elapsed < 30.0
+            # What the agent managed to say before the stop is still the record.
+            assert "started" in run.stdout
+
+        # Three cancelled runs must not accumulate readers or descriptors.
+        assert len(threading.enumerate()) <= before_threads + 1
+        assert len(os.listdir("/proc/self/fd")) <= before_fds + 2

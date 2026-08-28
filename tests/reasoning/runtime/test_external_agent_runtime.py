@@ -1163,3 +1163,120 @@ class TestPostTerminationStop:
                 model="m",
                 post_termination_grace_s=-1.0,
             )
+
+
+class TestTerminationReasonContract:
+    """`AgentResult.termination_reason` reports the episode, not the process."""
+
+    def test_a_stopped_agent_still_reports_the_environment_success(self) -> None:
+        """The Runtime stops the agent *because* the episode is already decided.
+
+        Reporting `cancelled` here would tell a reader the run was abandoned
+        when in fact the task succeeded, and the success would be invisible to
+        every consumer of the AgentResult contract.
+        """
+
+        events = (
+            ExternalEvent(kind="tool_call", tool_call=_tool_call()),
+            ExternalEvent(kind="tool_result", content="1", call_id="call-0"),
+        )
+        outcome = ExternalRunOutcome(
+            final_text="done",
+            events=events,
+            termination_reason="cancelled",
+            provider_metadata={"cancelled_by_runtime": True},
+        )
+
+        result = project_outcome(
+            _task(),
+            outcome,
+            agent="fake",
+            model="model-x",
+            sampling=SAMPLING,
+            environment_transitions=[
+                _real_transition(tool_id="bash", done=True, reason="task_success")
+            ],
+        )
+
+        assert result.termination_reason == "task_success"
+        # The stop itself must stay visible, just not as the episode verdict.
+        assert result.metadata["external"]["cancelled_by_runtime"] is True
+
+    def test_a_stopped_agent_reports_an_exhausted_budget_as_the_budget(self) -> None:
+        outcome = ExternalRunOutcome(
+            final_text="",
+            events=(
+                ExternalEvent(kind="tool_call", tool_call=_tool_call()),
+                ExternalEvent(kind="tool_result", content="1", call_id="call-0"),
+            ),
+            termination_reason="cancelled",
+        )
+
+        result = project_outcome(
+            _task(),
+            outcome,
+            agent="fake",
+            model="model-x",
+            sampling=SAMPLING,
+            environment_transitions=[
+                _real_transition(tool_id="bash", done=True, reason="max_turns_exhausted")
+            ],
+        )
+
+        assert result.termination_reason == "max_turns_exhausted"
+
+    @pytest.mark.parametrize("process_failure", ["timeout", "external_error"])
+    def test_a_process_failure_still_outranks_the_environment(self, process_failure: str) -> None:
+        """A run that failed as a process is not trustworthy as an episode.
+
+        This is the pre-existing behaviour the cancellation case must not break.
+        """
+
+        outcome = ExternalRunOutcome(
+            final_text="",
+            events=(
+                ExternalEvent(kind="tool_call", tool_call=_tool_call()),
+                ExternalEvent(kind="tool_result", content="1", call_id="call-0"),
+            ),
+            termination_reason=process_failure,
+        )
+
+        result = project_outcome(
+            _task(),
+            outcome,
+            agent="fake",
+            model="model-x",
+            sampling=SAMPLING,
+            environment_transitions=[
+                _real_transition(tool_id="bash", done=True, reason="task_success")
+            ],
+        )
+
+        assert result.termination_reason == process_failure
+
+
+class TestGracePeriodValidation:
+    @pytest.mark.parametrize("grace", [float("inf"), float("nan"), 1e18])
+    def test_a_grace_a_timer_cannot_honour_is_refused(self, grace: float) -> None:
+        """threading.Timer raises OverflowError on its own thread for these.
+
+        The stop Event would then never be set, so the bound silently does not
+        exist -- the exact failure the grace period is there to prevent.
+        """
+
+        with pytest.raises(ValueError, match="post_termination_grace_s"):
+            ExternalAgentRuntime(
+                session_factory("fake"),
+                agent="fake",
+                model="m",
+                post_termination_grace_s=grace,
+            )
+
+    def test_the_largest_honourable_grace_is_accepted(self) -> None:
+        runtime = ExternalAgentRuntime(
+            session_factory("fake"),
+            agent="fake",
+            model="m",
+            post_termination_grace_s=threading.TIMEOUT_MAX,
+        )
+        runtime.close()

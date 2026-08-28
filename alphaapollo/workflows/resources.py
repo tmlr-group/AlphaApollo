@@ -34,6 +34,7 @@ from __future__ import annotations
 import inspect
 import json
 import math
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -665,8 +666,17 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
     if not isinstance(options.get("keep_workspaces", False), bool):
         raise ConfigError(f"{where}.options.keep_workspaces must be a bool")
     grace = options.get("post_termination_grace_s", 30.0)
-    if isinstance(grace, bool) or not isinstance(grace, (int, float)) or grace < 0:
-        raise ConfigError(f"{where}.options.post_termination_grace_s must be a non-negative number")
+    if (
+        isinstance(grace, bool)
+        or not isinstance(grace, (int, float))
+        or not math.isfinite(grace)
+        or grace < 0
+        or grace > threading.TIMEOUT_MAX
+    ):
+        raise ConfigError(
+            f"{where}.options.post_termination_grace_s must be a finite number between 0 "
+            f"and {threading.TIMEOUT_MAX}"
+        )
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
     _configured_runtime_tools(resource, where=where)
