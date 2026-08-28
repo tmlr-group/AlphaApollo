@@ -51,6 +51,7 @@ from alphaapollo.common.execution.tools.robotics.vla import (
     VLAProvider,
     VLARequest,
     VLAResult,
+    vla_act_spec,
 )
 
 FINISH_TOOL_SOURCE = "AlphaApollo robotics environment control tool"
@@ -207,6 +208,7 @@ __all__ = [
     "VIEW_CAMERA_META_SPEC",
     "VIEW_ENV_STATE_SPEC",
     "VLAActTool",
+    "vla_act_spec",
     "VLAProvider",
     "VLARequest",
     "VLAResult",

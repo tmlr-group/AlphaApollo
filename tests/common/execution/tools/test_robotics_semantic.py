@@ -40,6 +40,7 @@ from alphaapollo.common.execution.tools.robotics import (
     FINISH_SPEC,
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_TOOL_SPECS,
+    VLA_ACT_SPEC,
     InspectionTools,
     MCPPerceptionProvider,
     MCPProviderError,
@@ -53,9 +54,11 @@ from alphaapollo.common.execution.tools.robotics import (
     VLARequest,
     VLAResult,
     build_robotics_tool_executors,
+    vla_act_spec,
 )
 from alphaapollo.common.execution.tools.robotics import mcp as mcp_adapters
 from alphaapollo.common.execution.tools.robotics._shared import runtime_failure
+from alphaapollo.common.execution.tools.robotics.vla import MAX_ACTIONS_LIMIT
 
 
 def _observation(*, frame: str = "frame-1") -> RobotObservation:
@@ -2033,3 +2036,50 @@ def test_environment_step_allowance_clamps_vla_end_to_end() -> None:
     assert len(inner_backend.calls) == 1
     assert transition.done is True
     assert transition.metadata["termination_reason"] == "max_episode_steps_exhausted"
+
+
+def test_vla_act_spec_advertises_a_narrowed_ceiling() -> None:
+    """Nothing validates arguments against the catalog, so the advertised
+    maximum has to match the ceiling the handler enforces."""
+
+    assert vla_act_spec() is VLA_ACT_SPEC
+    assert VLA_ACT_SPEC.parameters["properties"]["max_actions"]["maximum"] == MAX_ACTIONS_LIMIT
+
+    narrowed = vla_act_spec(max_actions_limit=25)
+
+    assert narrowed.tool_id == VLA_ACT_SPEC.tool_id
+    assert narrowed.parameters["properties"]["max_actions"]["maximum"] == 25
+    assert "maximum 25" in narrowed.parameters["properties"]["max_actions"]["description"]
+
+    with pytest.raises(ValueError, match="max_actions_limit must be <="):
+        vla_act_spec(max_actions_limit=MAX_ACTIONS_LIMIT + 1)
+
+
+def test_vla_act_rejects_a_request_above_the_configured_ceiling() -> None:
+    backend = _Backend()
+    tool = VLAActTool(
+        provider=_VLAProvider(),
+        episode=_episode(backend),
+        default_max_actions=25,
+        max_actions_limit=25,
+    )
+    arguments = {"instruction": "pick up the cup", "max_actions": 50}
+
+    response = tool.execute(
+        ToolRequest(call_id="vla-limit-1", tool_id="vla_act", arguments=arguments),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["error"] == "bad arguments for vla_act: max_actions must be <= 25"
+    assert backend.calls == []
+
+
+def test_vla_act_ceiling_must_bound_its_own_default() -> None:
+    with pytest.raises(ValueError, match="default_max_actions must be <= max_actions_limit"):
+        VLAActTool(
+            provider=_VLAProvider(),
+            episode=_episode(_Backend()),
+            default_max_actions=50,
+            max_actions_limit=25,
+        )

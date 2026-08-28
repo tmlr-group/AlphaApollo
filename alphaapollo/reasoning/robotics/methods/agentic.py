@@ -565,6 +565,7 @@ class RuntimeAgentEpisodeRunner:
             PrimitiveTools,
             RoboticsToolExecutor,
             VLAActTool,
+            vla_act_spec,
         )
 
         interaction = self._interaction
@@ -594,11 +595,16 @@ class RuntimeAgentEpisodeRunner:
         # the camera/depth inspection tools need an Episode capability the
         # controller's attach-only Backend view does not expose, so neither is
         # offered here; `_validate_tool_ids` rejects them at configuration time.
+        # The configured budget is the ceiling, not just the default, and the
+        # advertised schema is narrowed to match: nothing validates arguments
+        # against the catalog, so a model told "maximum 200" would otherwise
+        # ask for it and be refused.
         executors: dict[str, ToolExecutor] = {
             "vla_act": VLAActTool(
                 provider=provider,
                 episode=episode,
                 default_max_actions=self._max_vla_actions,
+                max_actions_limit=self._max_vla_actions,
             )
         }
         primitive_ids = tuple(id_ for id_ in _PRIMITIVE_TOOL_IDS if id_ in self._tool_ids)
@@ -612,7 +618,9 @@ class RuntimeAgentEpisodeRunner:
             RoboticsToolExecutor(executors),
             allowed_tool_ids=tuple(executors),
         )
-        specs = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
+        granted = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
+        narrowed = vla_act_spec(max_actions_limit=self._max_vla_actions)
+        specs = tuple(narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted)
         return _EvaluationFinishEnvironment(
             RobotEnvironment(
                 episode=episode,

@@ -504,3 +504,28 @@ def test_environment_factory_defaults_to_the_minimal_grant() -> None:
     executable_ids = {spec.tool_id for spec in environment._environment._catalog.list_specs()}
 
     assert executable_ids == {"vla_act"}
+
+
+def test_environment_factory_advertises_the_configured_vla_budget_as_a_ceiling() -> None:
+    """`max_vla_actions` is the bound, not just the default the model may raise."""
+
+    interaction = _interaction()
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=25,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=lambda _error: None,
+    )
+    runner._interaction = interaction
+
+    environment = runner.environment_factory(None)
+    spec = next(
+        item for item in environment._environment._catalog.list_specs() if item.tool_id == "vla_act"
+    )
+
+    assert spec.parameters["properties"]["max_actions"]["maximum"] == 25
