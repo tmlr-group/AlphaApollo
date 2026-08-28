@@ -270,6 +270,26 @@ def test_formal_profile_without_a_formal_suite_fails_before_resource_constructio
     assert constructions == []
 
 
+def test_formal_coverage_excludes_non_scoring_profile_suites(tmp_path: Path) -> None:
+    raw = _raw_config(tmp_path)
+    raw["execution"]["scope"] = "formal"
+    raw["evaluation_profile"]["suites"].append(
+        {
+            "name": "suite_diagnostic",
+            "task_count": 90,
+            "policy_horizon": 400,
+            "formal_score": False,
+        }
+    )
+    config = parse_run_config(raw)
+
+    resources_module.validate_composition_config(config)
+
+    raw["execution"]["coverage"]["suites"] = ["suite_a", "suite_diagnostic"]
+    with pytest.raises(ConfigError, match="complete formal Profile Suite"):
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+
 def test_external_deployment_never_starts_or_signals_a_service(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -608,6 +628,38 @@ def test_method_identity_is_derived_and_omits_endpoint_and_secret(
         assert "54321" not in persisted_identity
         assert secret not in persisted_identity
         assert policies[0].api_key == secret
+
+
+def test_inference_timeout_is_bound_into_the_manifest_method_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_healthy_policy(monkeypatch)
+
+    manifests: list[RoboticsRunManifest] = []
+    for timeout in (1, 120):
+        raw = _raw_config(tmp_path, lifecycle="external")
+        raw["deployment"]["options"]["infer_timeout_s"] = timeout
+        with compose_robotics_evaluation_resources(parse_run_config(raw)) as resources:
+            normalized_timeout = resources.deployment_identity["infer_timeout_s"]
+            assert type(normalized_timeout) is float
+            assert normalized_timeout == float(timeout)
+            manifests.append(
+                RoboticsRunManifest(
+                    requested_scope="diagnostic",
+                    profile={"digest": "a" * 64},
+                    dataset={"digest": "b" * 64},
+                    evaluator={"revision": "evaluator-1"},
+                    schedule={"digest": "c" * 64, "episode_count": 1},
+                    adapter=resources.adapter_identity,
+                    deployment=resources.deployment_identity,
+                    backend=resources.backend_identity,
+                    method=resources.method,
+                )
+            )
+
+    assert manifests[0].method_identity != manifests[1].method_identity
+    assert manifests[0].digest != manifests[1].digest
 
 
 def test_backend_is_constructed_only_after_manifest_identity_is_resolved(

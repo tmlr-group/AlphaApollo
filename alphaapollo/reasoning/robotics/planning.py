@@ -289,6 +289,17 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
                 "does not match Profile benchmark_revision "
                 f"{profile.benchmark_revision!r}"
             )
+        task_order_index = metadata.get("task_order_index")
+        if request.requested_scope == "formal" and (
+            isinstance(task_order_index, bool)
+            or not isinstance(task_order_index, int)
+            or task_order_index != profile.task_order_index
+        ):
+            raise PreparedRobotRowError(
+                f"prepared robotics row {row_index} task_order_index "
+                f"{task_order_index!r} does not match Profile task_order_index "
+                f"{profile.task_order_index}"
+            )
         suite = metadata.get("suite")
         task_index = metadata.get("task_index")
         task_name = metadata.get("task_name")
@@ -318,7 +329,13 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
         key = (suite, task_index, task_name)
         semantic_metadata = dict(metadata)
         semantic_metadata.pop("initial_state_index", None)
-        profile_owned = sorted(PROFILE_OWNED_OPTION_KEYS.intersection(semantic_metadata))
+        # Formal planning validates task_order_index against the Profile, while
+        # the LIBERO Backend still needs the prepared copy to resolve its Task.
+        profile_owned = sorted(
+            PROFILE_OWNED_OPTION_KEYS.difference({"task_order_index"}).intersection(
+                semantic_metadata
+            )
+        )
         if profile_owned:
             raise PreparedRobotRowError(
                 f"prepared robotics row {row_index} backend_metadata contains "
@@ -411,7 +428,7 @@ def _select_tasks(
         )
 
     if request.requested_scope == "formal":
-        for suite_name in profile.suite_names:
+        for suite_name in profile.formal_suite_names:
             expected = list(range(profile.suite(suite_name).task_count))
             actual = sorted(task.task_index for task in by_suite.get(suite_name, ()))
             if actual != expected:
@@ -427,6 +444,15 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
 
     if not isinstance(request, EvaluationPlanRequest):
         raise TypeError("request must be an EvaluationPlanRequest")
+    if (
+        request.requested_scope == "formal"
+        and request.coverage.suites != request.profile.formal_suite_names
+    ):
+        raise PlanConfigurationError(
+            "formal robotics evaluation requires exactly the Profile's formal Suites in "
+            f"canonical order; expected {request.profile.formal_suite_names}, "
+            f"got {request.coverage.suites}"
+        )
     unknown_suites = sorted(set(request.coverage.suites) - set(request.profile.suite_names))
     if unknown_suites:
         raise PlanConfigurationError(

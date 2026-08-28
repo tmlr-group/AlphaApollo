@@ -535,8 +535,8 @@ def run_robot_episode(
                     )
                 )
 
-                # Real Backend state is the only success oracle. Agent finish is
-                # advisory and the policy horizon belongs to the controller.
+                # Real Backend state is the only success oracle. Agent finish
+                # stops the method, but cannot manufacture benchmark success.
                 if backend.success is True:
                     return EpisodeResult(
                         spec=spec,

@@ -1180,6 +1180,7 @@ def test_packaged_robot_evaluation_profile_composes_from_nested_group(tmp_path: 
     assert config.evaluation_profile is not None
     assert config.evaluation_profile.profile_id == "openpi_pi05_libero_v1"
     assert config.evaluation_profile.benchmark == "libero"
+    assert config.evaluation_profile.task_order_index == 0
     assert config.evaluation_profile.camera_height == 256
     assert config.evaluation_profile.camera_width == 256
     assert workflow_config.is_canonical_robot_evaluation_profile(config.evaluation_profile)
@@ -1235,6 +1236,7 @@ def test_custom_robot_profile_remains_available_for_diagnostic_runs() -> None:
     profile = workflow_config.parse_robot_evaluation_profile(raw)
 
     assert profile.benchmark == "test_benchmark"
+    assert profile.task_order_index == 0
     assert profile.formal_suite_names == ()
     assert not workflow_config.is_canonical_robot_evaluation_profile(profile)
 

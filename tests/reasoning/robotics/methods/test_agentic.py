@@ -17,7 +17,14 @@ from alphaapollo.common.execution.robotics import (
     RobotTransition,
 )
 from alphaapollo.common.execution.robotics.backends import FakeBackend
-from alphaapollo.common.execution.tools.robotics import VLARequest, VLAResult
+from alphaapollo.common.execution.tools import ToolCatalog
+from alphaapollo.common.execution.tools.robotics import (
+    FINISH_SPEC,
+    VLA_ACT_SPEC,
+    VLARequest,
+    VLAResult,
+)
+from alphaapollo.common.generation import GenerationRequest, GenerationResponse, ToolCall
 from alphaapollo.reasoning.robotics import (
     AgenticEvaluationMethod,
     AgenticRunOutcome,
@@ -25,7 +32,12 @@ from alphaapollo.reasoning.robotics import (
     EpisodeInteraction,
     RuntimeAgentEpisodeRunner,
 )
-from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
+from alphaapollo.reasoning.runtime import (
+    AgentResult,
+    AgentRuntime,
+    AgentTask,
+    AlphaApolloAgentRuntime,
+)
 
 
 def _public_observation(position: float = 0.0) -> PublicRobotObservation:
@@ -328,6 +340,74 @@ def test_runtime_agent_runner_composes_the_controller_owned_episode() -> None:
     assert outcome.evidence["vla_inferences"] == []
     assert outcome.evidence["trajectory"]["task_id"] == interaction.task.task_id
     assert interaction.fatal_error is None
+
+
+def test_runtime_agent_finish_stops_the_canonical_runtime_before_further_work() -> None:
+    interaction = _interaction()
+    adapter = _Adapter()
+
+    class FinishGenerationBackend:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
+            self.calls += 1
+            if self.calls != 1:
+                raise AssertionError("finish must stop before another generation")
+            request = requests[0]
+            return [
+                GenerationResponse(
+                    request_id=request.request_id,
+                    group_id=request.group_id,
+                    sample_id=request.sample_id,
+                    content="",
+                    finish_reason="tool_calls",
+                    tool_calls=(
+                        ToolCall(
+                            id="finish-call",
+                            name="finish",
+                            arguments=('{"status":"success","summary":"task appears complete"}'),
+                        ),
+                    ),
+                )
+            ]
+
+    generation = FinishGenerationBackend()
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=adapter,
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=3,
+        quarantine=lambda _error: None,
+    )
+    catalog = ToolCatalog((VLA_ACT_SPEC, FINISH_SPEC))
+    runtime = AlphaApolloAgentRuntime(
+        generation,
+        model="fake",
+        environment_factory=runner.environment_factory,
+        max_turns=3,
+        tools=tuple(spec.to_openai_tool() for spec in catalog.list_specs()),
+    )
+    runner.bind_runtime(runtime)
+
+    outcome = runner(interaction)
+
+    assert generation.calls == 1
+    assert adapter.calls == []
+    assert interaction.policy_steps == 0
+    assert outcome.termination_reason == "finish"
+    assert outcome.usage == {"agent_turns": 1}
+    trajectory = outcome.evidence["trajectory"]
+    assert trajectory["termination_reason"] == "finish"
+    assert len(trajectory["turns"]) == 1
+    transition = trajectory["turns"][0]["environment_transition"]
+    assert transition["done"] is True
+    assert transition["success"] is False
+    assert transition["termination_reason"] == "finish"
 
 
 def test_agentic_method_latches_an_invalid_runner_result() -> None:

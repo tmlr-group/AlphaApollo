@@ -1606,12 +1606,12 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     coverage = config.execution.coverage
     assert coverage is not None
     if config.execution.scope == "formal" and (
-        coverage.suites != profile.suite_names
+        coverage.suites != profile.formal_suite_names
         or coverage.tasks != "all"
         or coverage.rollouts != "all"
     ):
         raise ConfigError(
-            "formal robotics evaluation requires the complete Profile Suite, Task, and "
+            "formal robotics evaluation requires the complete formal Profile Suite, Task, and "
             "rollout coverage"
         )
     if config.deployment is None:
@@ -2269,6 +2269,7 @@ def _resolved_openpi_identity(
     identity = {
         "type": "openpi",
         "lifecycle": deployment.lifecycle,
+        "infer_timeout_s": deployment.infer_timeout_s,
         "expected": dict(deployment.expected),
         "observed": dict(observed),
         "client": provenance.get("client"),

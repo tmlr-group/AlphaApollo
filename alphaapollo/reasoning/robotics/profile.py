@@ -47,6 +47,7 @@ PROFILE_OWNED_OPTION_KEYS = frozenset(
         "simulator_seed",
         "simulator_seed_scope",
         "success_metric",
+        "task_order_index",
     }
 )
 
@@ -130,6 +131,7 @@ class RobotEvaluationProfile:
     initial_state_selection: str
     suites: tuple[RobotSuiteProfile, ...]
     success_metric: str
+    task_order_index: int = 0
 
     def __post_init__(self) -> None:
         _require_identifier(self.profile_id, "evaluation_profile.profile_id")
@@ -141,6 +143,10 @@ class RobotEvaluationProfile:
         _require_non_empty_string(
             self.benchmark_revision,
             "evaluation_profile.benchmark_revision",
+        )
+        _require_non_negative_int(
+            self.task_order_index,
+            "evaluation_profile.task_order_index",
         )
         _require_positive_int(
             self.rollouts_per_task,
@@ -226,6 +232,7 @@ class RobotEvaluationProfile:
             "authority_revision": self.authority_revision,
             "benchmark": self.benchmark,
             "benchmark_revision": self.benchmark_revision,
+            "task_order_index": self.task_order_index,
             "rollouts_per_task": self.rollouts_per_task,
             "numpy_seed": self.numpy_seed,
             "simulator_seed": self.simulator_seed,

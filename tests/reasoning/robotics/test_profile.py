@@ -53,6 +53,7 @@ def test_profile_normalizes_semantics_and_exposes_suite_lookups() -> None:
     )
 
     assert profile.settling_action == (0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+    assert profile.task_order_index == 0
     assert profile.suite_names == ("suite_a", "suite_b")
     assert profile.formal_suite_names == ("suite_a",)
     assert profile.suite("suite_b") is diagnostic
@@ -70,12 +71,15 @@ def test_profile_normalizes_semantics_and_exposes_suite_lookups() -> None:
             "formal_score": False,
         },
     ]
+    assert profile.to_dict()["task_order_index"] == 0
 
 
 @pytest.mark.parametrize(
     ("changes", "match"),
     [
         ({"profile_id": "invalid id"}, "letters, numbers"),
+        ({"task_order_index": True}, "non-negative int"),
+        ({"task_order_index": -1}, "non-negative int"),
         ({"rollouts_per_task": 0}, "positive int"),
         ({"simulator_seed": True}, "non-negative int"),
         ({"simulator_seed_scope": "run"}, "task_environment.*episode"),
@@ -109,12 +113,14 @@ def test_profile_digest_matches_the_existing_canonical_json_identity() -> None:
     profile = _profile()
     same = _profile()
     changed = replace(profile, replan_steps=2)
+    reordered = replace(profile, task_order_index=1)
 
     assert evaluation_profile_digest(profile) == (
-        "7ff17b8e8b19909e7c67baafcc961ec6b4090fcbc9649d0a909c977e2141abbc"
+        "09e5065a4a2497dc3ddb780af37031a5281208a27bd5638b86f40824646b5084"
     )
     assert evaluation_profile_digest(profile) == evaluation_profile_digest(same)
     assert evaluation_profile_digest(profile) != evaluation_profile_digest(changed)
+    assert evaluation_profile_digest(profile) != evaluation_profile_digest(reordered)
     with pytest.raises(TypeError, match="RobotEvaluationProfile"):
         evaluation_profile_digest(object())  # type: ignore[arg-type]
 
@@ -150,4 +156,5 @@ def test_profile_owned_fields_cover_planning_and_execution_policy() -> None:
         "rollouts_per_task",
         "settling_action",
         "success_metric",
+        "task_order_index",
     } <= PROFILE_OWNED_OPTION_KEYS

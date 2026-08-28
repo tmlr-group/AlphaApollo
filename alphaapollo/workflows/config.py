@@ -1181,6 +1181,7 @@ def _parse_robot_evaluation_profile_record(value: Any) -> RobotEvaluationProfile
         "authority_revision",
         "benchmark",
         "benchmark_revision",
+        "task_order_index",
         "rollouts_per_task",
         "numpy_seed",
         "simulator_seed",
@@ -1197,7 +1198,7 @@ def _parse_robot_evaluation_profile_record(value: Any) -> RobotEvaluationProfile
         "success_metric",
     }
     _reject_unknown(raw, allowed, where)
-    _require_keys(raw, allowed, where)
+    _require_keys(raw, allowed - {"task_order_index"}, where)
     suites_raw = _sequence(raw["suites"], f"{where}.suites")
     suites: list[RobotSuiteProfileConfig] = []
     for index, value in enumerate(suites_raw):
@@ -1226,6 +1227,10 @@ def _parse_robot_evaluation_profile_record(value: Any) -> RobotEvaluationProfile
         authority_revision=_raw_string(raw["authority_revision"], f"{where}.authority_revision"),
         benchmark=_raw_string(raw["benchmark"], f"{where}.benchmark"),
         benchmark_revision=_raw_string(raw["benchmark_revision"], f"{where}.benchmark_revision"),
+        task_order_index=_raw_int(
+            raw.get("task_order_index", 0),
+            f"{where}.task_order_index",
+        ),
         rollouts_per_task=_raw_int(raw["rollouts_per_task"], f"{where}.rollouts_per_task"),
         numpy_seed=_raw_int(raw["numpy_seed"], f"{where}.numpy_seed"),
         simulator_seed=_raw_int(raw["simulator_seed"], f"{where}.simulator_seed"),

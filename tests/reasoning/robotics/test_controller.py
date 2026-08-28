@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
     PublicRobotProprioception,
@@ -341,12 +343,18 @@ def test_interactive_driver_runs_once_and_backend_oracle_declares_success() -> N
     assert attempt.decision.evidence["execution_mode"] == "interactive"
 
 
-def test_agent_completed_without_backend_success_is_a_valid_failure() -> None:
+@pytest.mark.parametrize("termination_reason", ["completed", "finish"])
+def test_agent_stop_without_backend_success_is_a_valid_failure(
+    termination_reason: str,
+) -> None:
     backend = FakeBackend(
         initial_observation=_observation(),
         transitions=(_transition(1), _transition(2)),
     )
-    driver = _InteractiveDriver(_action("agent-action"))
+    driver = _InteractiveDriver(
+        _action("agent-action"),
+        termination_reason=termination_reason,
+    )
 
     result = run_robot_episode(_spec(policy_horizon=3), driver, backend)
 

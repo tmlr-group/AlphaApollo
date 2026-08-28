@@ -16,6 +16,14 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from alphaapollo.common.artifacts.schemas import require_json_value
+from alphaapollo.common.environment import (
+    BaseEnvironment,
+    EnvironmentContext,
+    EnvironmentInitResult,
+    EnvironmentTransition,
+)
+from alphaapollo.common.environment.robotics import RobotEnvironment
+from alphaapollo.common.environment.robotics.projection import format_observation
 from alphaapollo.common.execution.robotics.schemas import PublicRobotObservation
 from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 
@@ -359,6 +367,84 @@ class AgenticVLAProvider:
             ).start()
 
 
+class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
+    """Give robotics evaluation an explicit STOP boundary.
+
+    Common's :class:`RobotEnvironment` deliberately treats ``finish`` as an
+    advisory claim so it cannot fabricate task success.  Evaluation has the
+    stricter method contract that an accepted ``finish`` call stops reasoning
+    immediately.  This adapter preserves the Backend-derived success oracle
+    while projecting that accepted claim as a terminal failed transition.
+    """
+
+    def __init__(self, environment: RobotEnvironment) -> None:
+        if not isinstance(environment, RobotEnvironment):
+            raise TypeError("environment must be a RobotEnvironment")
+        self._environment = environment
+
+    def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
+        return self._environment.init(context)
+
+    def step(self, action: Any) -> EnvironmentTransition:
+        transition = self._environment.step(action)
+        if transition.done or not _is_advisory_finish(transition):
+            return transition
+
+        self._environment.terminate("finish")
+        payload = deepcopy(transition.metadata["observation"])
+        payload.update(
+            environment_terminated=True,
+            environment_success=False,
+            next_action_required=False,
+        )
+        metadata = deepcopy(transition.metadata)
+        metadata["observation"] = payload
+        metadata["termination_reason"] = "finish"
+        session = self._environment.session
+        if session is not None:
+            metadata["session"] = session.snapshot()
+        return EnvironmentTransition(
+            observation=format_observation(payload),
+            reward=transition.reward,
+            done=True,
+            success=False,
+            response_format_valid=transition.response_format_valid,
+            env_action_valid=transition.env_action_valid,
+            termination_reason="finish",
+            metadata=metadata,
+        )
+
+    def project_response(self, response: object) -> Any:
+        return self._environment.project_response(response)
+
+    def continuation_messages(
+        self,
+        response: object,
+        transition: object,
+    ) -> tuple[Mapping[str, Any], ...]:
+        return self._environment.continuation_messages(response, transition)
+
+    def terminate(self, reason: str) -> None:
+        self._environment.terminate(reason)
+
+    def close(self) -> None:
+        self._environment.close()
+
+
+def _is_advisory_finish(transition: EnvironmentTransition) -> bool:
+    """Recognize only a finish call that Common already parsed and validated."""
+
+    payload = transition.metadata.get("observation")
+    if not isinstance(payload, Mapping):
+        return False
+    tool = payload.get("tool")
+    return (
+        isinstance(tool, Mapping)
+        and tool.get("tool_id") == "finish"
+        and tool.get("advisory") is True
+    )
+
+
 class RuntimeAgentEpisodeRunner:
     """Run an AlphaApollo Agent against one evaluator-owned interaction.
 
@@ -420,7 +506,6 @@ class RuntimeAgentEpisodeRunner:
 
     def environment_factory(self, _task: object) -> object:
         from alphaapollo.common.environment.default import ExecutorToolBridge
-        from alphaapollo.common.environment.robotics import RobotEnvironment
         from alphaapollo.common.execution.robotics import BackendRobotEpisode
         from alphaapollo.common.execution.tools import ToolCatalog
         from alphaapollo.common.execution.tools.robotics import (
@@ -456,17 +541,19 @@ class RuntimeAgentEpisodeRunner:
             default_max_actions=self._max_vla_actions,
         )
         bridge = ExecutorToolBridge(executor, allowed_tool_ids=("vla_act",))
-        return RobotEnvironment(
-            episode=episode,
-            instruction=interaction.task.instruction,
-            task_id=interaction.task.task_id,
-            benchmark=interaction.task.benchmark,
-            tool_bridge=bridge,
-            catalog=ToolCatalog((FINISH_SPEC, VLA_ACT_SPEC)),
-            max_turns=self._runtime_max_turns,
-            max_episode_steps=interaction.policy_horizon,
-            tool_timeout_s=self._tool_timeout_s,
-            load_artifact=self._load_artifact,
+        return _EvaluationFinishEnvironment(
+            RobotEnvironment(
+                episode=episode,
+                instruction=interaction.task.instruction,
+                task_id=interaction.task.task_id,
+                benchmark=interaction.task.benchmark,
+                tool_bridge=bridge,
+                catalog=ToolCatalog((FINISH_SPEC, VLA_ACT_SPEC)),
+                max_turns=self._runtime_max_turns,
+                max_episode_steps=interaction.policy_horizon,
+                tool_timeout_s=self._tool_timeout_s,
+                load_artifact=self._load_artifact,
+            )
         )
 
     def __call__(self, interaction: EpisodeInteraction) -> AgenticRunOutcome:

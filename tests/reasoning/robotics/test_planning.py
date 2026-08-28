@@ -56,6 +56,7 @@ def _row(
 ) -> PreparedRobotRow:
     metadata: dict[str, object] = {
         "suite": suite,
+        "task_order_index": 0,
         "task_index": task_index,
         "task_name": task_name or f"task_{task_index}",
         "initial_state_index": state_index,
@@ -137,7 +138,7 @@ def test_coverage_selects_tasks_and_rollouts_without_reordering_profile_schedule
     assert [episode.initial_state_index for episode in plan] == [0, 0]
 
 
-def test_formal_plan_requires_every_profile_task_and_marks_eligible_suites() -> None:
+def test_formal_plan_schedules_only_the_profiles_formal_suites() -> None:
     profile = _profile(
         suites=(
             RobotSuiteProfile("suite_a", task_count=1, policy_horizon=20),
@@ -152,20 +153,69 @@ def test_formal_plan_requires_every_profile_task_and_marks_eligible_suites() -> 
     complete = _request(
         (_row(0), _row(0, suite="suite_b")),
         profile=profile,
-        coverage=EvaluationCoverage(suites=("suite_a", "suite_b")),
+        coverage=EvaluationCoverage(suites=("suite_a",)),
         requested_scope="formal",
         formal_execution=True,
     )
 
     plan = build_episode_plan(complete)
 
-    assert [episode.formal_scope for episode in plan] == [True, True, False, False]
-    with pytest.raises(PlanConfigurationError, match="every Profile Task in suite_b"):
+    assert [episode.suite for episode in plan] == ["suite_a", "suite_a"]
+    assert [episode.formal_scope for episode in plan] == [True, True]
+    with pytest.raises(PlanConfigurationError, match="exactly.*formal Suites.*canonical order"):
+        build_episode_plan(
+            _request(
+                (_row(0), _row(0, suite="suite_b")),
+                profile=profile,
+                coverage=EvaluationCoverage(suites=("suite_a", "suite_b")),
+                requested_scope="formal",
+                formal_execution=True,
+            )
+        )
+
+
+def test_formal_plan_requires_formal_suites_in_canonical_profile_order() -> None:
+    profile = _profile(
+        suites=(
+            RobotSuiteProfile("suite_a", task_count=1, policy_horizon=20),
+            RobotSuiteProfile("suite_b", task_count=1, policy_horizon=10),
+        )
+    )
+
+    with pytest.raises(PlanConfigurationError, match="canonical order"):
+        build_episode_plan(
+            _request(
+                (_row(0), _row(0, suite="suite_b")),
+                profile=profile,
+                coverage=EvaluationCoverage(suites=("suite_b", "suite_a")),
+                requested_scope="formal",
+                formal_execution=True,
+            )
+        )
+
+
+def test_formal_plan_requires_every_task_in_each_formal_suite() -> None:
+    profile = _profile(suites=(RobotSuiteProfile("suite_a", task_count=2, policy_horizon=20),))
+
+    with pytest.raises(PlanConfigurationError, match="every Profile Task in suite_a"):
         build_episode_plan(
             _request(
                 (_row(0),),
                 profile=profile,
-                coverage=EvaluationCoverage(suites=("suite_a",)),
+                requested_scope="formal",
+                formal_execution=True,
+            )
+        )
+
+
+def test_formal_plan_rejects_a_prepared_task_order_outside_the_profile() -> None:
+    with pytest.raises(
+        PreparedRobotRowError,
+        match=r"task_order_index 7 does not match Profile task_order_index 0",
+    ):
+        build_episode_plan(
+            _request(
+                (_row(0, task_order_index=7),),
                 requested_scope="formal",
                 formal_execution=True,
             )
