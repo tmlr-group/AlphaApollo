@@ -122,6 +122,11 @@ jobs:
         run: |
           export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
           .venv-robotics/bin/python -I requirements/robotics/verify.py
+      - name: Run the canonical Direct and Agentic fixtures from the installed environment
+        run: |
+          export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
+          .venv-robotics/bin/python -m pytest -q \
+            tests/examples/robotics/test_robotics_evaluation_runs.py
       - name: Confirm installation boundaries
         run: |
           test ! -d third_party/openpi/.venv

@@ -4,8 +4,9 @@ AlphaApollo installs each domain through `requirements/install.sh`, while the
 domain directory owns its manifest, lockfile, and verification. Robotics is the
 first implementation of that contract.
 
-This document covers environment installation and validation only. Running the
-canonical Direct and Agentic evaluation flows is a separate integration step.
+This document covers the complete diagnostic path: install the evaluator,
+prepare LIBERO data, validate the isolated OpenPI server, run one Direct and one
+Agentic Episode, and inspect their evidence.
 
 ## Supported target
 
@@ -53,9 +54,20 @@ EGL can set `MUJOCO_GL=egl` and `PYOPENGL_PLATFORM=egl` for verification.
 
 ## Clean installation
 
-From the AlphaApollo repository root:
+Set the rendering backend before installation because verification opens a real
+simulator. From the AlphaApollo repository root, an OSMesa host can run:
 
 ```bash
+bash requirements/install.sh robotics --env libero
+```
+
+On an NVIDIA EGL host, run the same installer with the GPU selection exported:
+
+```bash
+export MUJOCO_GL=egl
+export PYOPENGL_PLATFORM=egl
+export MUJOCO_EGL_DEVICE_ID=0
+export MPLBACKEND=Agg
 bash requirements/install.sh robotics --env libero
 ```
 
@@ -77,6 +89,16 @@ register the pinned LIBERO source in the venv's site-packages
 run uv dependency checks
         │
 verify package origins and one LIBERO reset/observe/step
+```
+
+The two Python environments stay separate:
+
+```text
+.venv-robotics
+└── AlphaApollo + LIBERO evaluator + CPU Torch 2.5.1 + OpenPI client
+
+third_party/openpi/.venv
+└── pinned OpenPI model server + JAX + CUDA
 ```
 
 The OpenPI submodule is initialized only because its lightweight client is a
@@ -126,7 +148,7 @@ The verification refuses:
 - a simulator that cannot reset, publish an observation, execute one action,
   and close cleanly.
 
-## Separate data and server setup
+## Prepare LIBERO data
 
 Environment installation does not download or prepare any of the following:
 
@@ -137,6 +159,27 @@ OpenPI checkpoints
 model or dataset caches
 ```
 
+Create the integrity-checked evaluator inputs in the Robotics environment:
+
+```bash
+source .venv-robotics/bin/activate
+export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
+export MUJOCO_GL=egl
+export PYOPENGL_PLATFORM=egl
+export MUJOCO_EGL_DEVICE_ID=0
+export MPLBACKEND=Agg
+
+python -m alphaapollo.data_preprocess.robotics.prepare_libero \
+  --suite libero_spatial \
+  --environment-version libero-runtime-v1 \
+  --output-root /absolute/path/to/prepared-data
+```
+
+Use OSMesa instead of EGL on a CPU host. The resulting dataset root for the
+commands below is `/absolute/path/to/prepared-data/libero_spatial/v1`.
+
+## Validate the OpenPI server on NVIDIA
+
 The real OpenPI server continues to use its independent upstream environment:
 
 ```bash
@@ -146,3 +189,169 @@ The real OpenPI server continues to use its independent upstream environment:
 That command resolves `third_party/openpi/uv.lock` into
 `third_party/openpi/.venv`. JAX, CUDA, checkpoint loading, and real policy
 inference do not enter `.venv-robotics` or `requirements/robotics/uv.lock`.
+
+For the manual GPU smoke, start the server in one terminal:
+
+```bash
+export OPENPI_DATA_HOME=/absolute/writable/openpi-cache
+./examples/robotics/services/serve_openpi_server.sh \
+  --checkpoint gs://openpi-assets/checkpoints/pi05_libero \
+  --checkpoint-identity openpi-assets/pi05_libero \
+  --host 127.0.0.1 \
+  --port 8000
+```
+
+After `/healthz` is ready, run one real inference from another terminal:
+
+```bash
+source .venv-robotics/bin/activate
+python examples/robotics/services/smoke_openpi_server.py \
+  --host 127.0.0.1 \
+  --port 8000 \
+  --expected-checkpoint-identity openpi-assets/pi05_libero \
+  --ready-timeout-s 1800 \
+  --infer-timeout-s 600
+```
+
+Stop this manual server with Ctrl-C before starting a canonical run. The
+shipped run leaves select the managed `local` deployment and therefore launch
+and stop OpenPI themselves. See
+[`examples/robotics/README.md`](../../examples/robotics/README.md#official-openpi-policy-server)
+for server security, provenance, and remote-deployment details.
+
+## Run one Direct Episode
+
+Set the common inputs once. The dataset path is the concrete build containing
+`manifest.json`, not its parent output directory:
+
+```bash
+source .venv-robotics/bin/activate
+export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
+export MUJOCO_GL=egl
+export PYOPENGL_PLATFORM=egl
+export MUJOCO_EGL_DEVICE_ID=0
+export MPLBACKEND=Agg
+
+export ALPHAAPOLLO_LIBERO_DATASET=/absolute/path/to/prepared-data/libero_spatial/v1
+export ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT=/absolute/path/to/run/artifacts
+export ALPHAAPOLLO_OPENPI_CHECKPOINT=gs://openpi-assets/checkpoints/pi05_libero
+export ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY=openpi-assets/pi05_libero
+export OPENPI_DATA_HOME=/absolute/writable/openpi-cache
+
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/direct
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/libero_openpi_pi05_direct.yaml \
+  --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
+  --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/direct'
+```
+
+Coverage uses `<suite>:<task_index>:<task_name>` from the private task metadata,
+not the hashed `task_uid` in the public dataset. The command above selects the
+same official task used by the installation smoke. Omit the `record_dir`
+override only when dense step traces and video are not required.
+
+## Run one Agentic Episode
+
+Agentic evaluation additionally requires an OpenAI-compatible reasoning
+endpoint. Use new run and record directories:
+
+```bash
+export ALPHAAPOLLO_AGENT_BASE_URL=http://127.0.0.1:8001/v1
+export ALPHAAPOLLO_AGENT_API_KEY=EMPTY
+export ALPHAAPOLLO_AGENT_MODEL=served-model
+
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/agentic
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/libero_openpi_pi05_agentic.yaml \
+  --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
+  --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/agentic'
+```
+
+## Acceptance evidence
+
+For each valid, completed one-Episode diagnostic, the fresh run directory
+contains:
+
+```text
+<run-dir>/run_manifest.json
+<run-dir>/report.json
+<run-dir>/episodes/*/result.json
+<run-dir>/episodes/*/episode.json
+```
+
+When recording is enabled, its initially empty directory contains:
+
+```text
+<record-dir>/episode-*/episode.json
+<record-dir>/episode-*/trace.jsonl
+<record-dir>/episode-*/episode.mp4
+```
+
+Validate each pair of directories rather than relying only on a zero process
+exit code. Recorder flush errors are recorded in metadata and do not replace an
+otherwise authoritative simulator transition:
+
+```bash
+export ALPHAAPOLLO_ACCEPTANCE_RUN_DIR=/absolute/path/to/run/direct
+export ALPHAAPOLLO_ACCEPTANCE_RECORD_DIR=/absolute/path/to/record/direct
+
+python - <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+
+run_dir = Path(os.environ["ALPHAAPOLLO_ACCEPTANCE_RUN_DIR"]).resolve()
+record_dir = Path(os.environ["ALPHAAPOLLO_ACCEPTANCE_RECORD_DIR"]).resolve()
+
+def load(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+def exactly_one(root: Path, pattern: str) -> Path:
+    paths = sorted(root.glob(pattern))
+    if len(paths) != 1:
+        raise SystemExit(f"expected one {pattern} under {root}, found {len(paths)}")
+    return paths[0]
+
+load(run_dir / "run_manifest.json")
+report = load(run_dir / "report.json")
+if report.get("status") != "DIAGNOSTIC_COMPLETE":
+    raise SystemExit(f"run is not complete: {report.get('status')!r}")
+
+result_path = exactly_one(run_dir, "episodes/*/result.json")
+evidence_path = exactly_one(run_dir, "episodes/*/episode.json")
+result = load(result_path)
+load(evidence_path)
+evaluation = result.get("evaluation", {})
+if evaluation.get("validity") != "VALID":
+    raise SystemExit(f"Episode is not valid: {evaluation.get('validity')!r}")
+if Path(result["trajectory_location"]).resolve() != evidence_path.resolve():
+    raise SystemExit("result trajectory_location does not identify Episode evidence")
+digest = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+if evaluation.get("evidence_digest") != digest:
+    raise SystemExit("Episode evidence digest does not match result.json")
+
+record_episode = exactly_one(record_dir, "episode-*")
+metadata = load(record_episode / "episode.json")
+summary = metadata.get("summary", {})
+if summary.get("video_error"):
+    raise SystemExit(f"video flush failed: {summary['video_error']}")
+if int(summary.get("frames_recorded", 0)) < 1:
+    raise SystemExit("recorder wrote no frames")
+for name in ("trace.jsonl", "episode.mp4"):
+    path = record_episode / name
+    if not path.is_file() or path.stat().st_size < 1:
+        raise SystemExit(f"recording output is missing or empty: {path}")
+print("diagnostic Episode evidence is complete")
+PY
+```
+
+Repeat the validator with the Agentic directories. Direct and Agentic must not
+share run or record directories. The Workflow rejects stale evidence in its
+run directory before acquiring simulator or model resources; the recorder does
+not reject stale files, so the operator must provide an absent or empty record
+directory. These recipes are diagnostic only: the OpenPI handshake reports the
+public checkpoint label with `checkpoint_identity_verified: false`, so a
+`formal` scope is rejected rather than silently treated as verified. A valid
+diagnostic Episode may still have `task_success: false`; installation acceptance
+checks execution integrity, not model quality.

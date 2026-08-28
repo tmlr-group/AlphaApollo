@@ -25,78 +25,37 @@ checkpoint identity in that deployment selection. The external recipe contains
 no launcher, checkpoint locator, or shutdown option, so AlphaApollo never owns
 or signals that service.
 
-From the repository root, use a dedicated AlphaApollo evaluation environment
-with the pinned LIBERO checkout, its simulator dependencies, and no unrelated
-regular `libero` package that could override the checkout's namespace package.
-Parquet preparation and loading require the `data` extra:
+From the repository root, select the rendering backend before installation;
+the installer finishes with a real LIBERO simulator smoke. For OSMesa:
 
 ```bash
-git submodule update --init --depth 1 third_party/libero
-python -m pip install -e ".[data]"
-export ALPHAAPOLLO_REPO_ROOT="$(pwd -P)"
-export PYTHONPATH="$ALPHAAPOLLO_REPO_ROOT/third_party/libero${PYTHONPATH:+:$PYTHONPATH}"
-export LIBERO_CONFIG_PATH=/absolute/path/to/libero-config
-
-python - <<'PY'
-import json
-import os
-from pathlib import Path
-
-repo = Path(os.environ["ALPHAAPOLLO_REPO_ROOT"])
-config_root = Path(os.environ["LIBERO_CONFIG_PATH"]).expanduser()
-if not config_root.is_absolute():
-    raise SystemExit("LIBERO_CONFIG_PATH must be absolute")
-package_root = repo / "third_party/libero/libero/libero"
-if not package_root.is_dir():
-    raise SystemExit(f"pinned LIBERO source is missing: {package_root}")
-datasets_root = config_root / "datasets"
-datasets_root.mkdir(parents=True, exist_ok=True)
-config = {
-    "benchmark_root": str(package_root),
-    "bddl_files": str(package_root / "bddl_files"),
-    "init_states": str(package_root / "init_files"),
-    "datasets": str(datasets_root),
-    "assets": str(package_root / "assets"),
-}
-config_path = config_root / "config.yaml"
-content = json.dumps(config) + "\n"
-if config_path.exists() and config_path.read_text(encoding="utf-8") != content:
-    raise SystemExit(f"refusing to overwrite a different LIBERO config: {config_path}")
-config_path.write_text(content, encoding="utf-8")
-PY
+export MUJOCO_GL=osmesa
+export PYOPENGL_PLATFORM=osmesa
+export MPLBACKEND=Agg
 ```
 
-The external `datasets` directory may remain empty because evaluation does not
-read demonstrations. The other paths are pinned runtime inputs. The evaluation
-preflight resolves every imported module and resource path and rejects a copied
-or site-packages LIBERO runtime. Verify the import before a long run:
+For EGL on a headless NVIDIA host instead:
 
 ```bash
-python - <<'PY'
-import os
-from pathlib import Path
-
-import libero.libero
-
-repo = Path(os.environ["ALPHAAPOLLO_REPO_ROOT"])
-expected = (repo / "third_party/libero/libero/libero").resolve()
-actual = Path(libero.libero.__file__).resolve().parent
-if actual != expected:
-    raise SystemExit(f"foreign LIBERO import: {actual} != {expected}")
-print(actual)
-PY
+export MUJOCO_GL=egl
+export PYOPENGL_PLATFORM=egl
+export MUJOCO_EGL_DEVICE_ID=0
+export MPLBACKEND=Agg
 ```
 
-PyTorch 2.6 changed `torch.load` to use its restricted weights-only loader by
-default, while the pinned trusted LIBERO Initial State files contain NumPy
-arrays. Until the runtime loader carries a scoped NumPy allowlist, run the
-dedicated evaluation process with the compatibility override below. It disables
-the safer loader process-wide, so do not use it for untrusted checkpoints or
-state files:
+Then install and activate the locked evaluator environment:
 
 ```bash
-export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
+bash requirements/install.sh robotics --env libero
+source .venv-robotics/bin/activate
+export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
 ```
+
+The installer initializes the pinned LIBERO and OpenPI client sources, writes
+the venv-local LIBERO configuration, and installs the AlphaApollo data stack,
+CPU-only Torch 2.5.1, and the lightweight OpenPI client. It does not download
+demonstrations or checkpoints. No `PYTHONPATH`, home-directory LIBERO config,
+or separate OpenPI client install is needed.
 
 Prepare one integrity-checked suite build first:
 
@@ -119,8 +78,15 @@ export ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY=openpi-assets/pi05_libero
 export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/direct
 
 python -m alphaapollo.workflows.main \
-  --config examples/robotics/configs/runs/libero_openpi_pi05_direct.yaml
+  --config examples/robotics/configs/runs/libero_openpi_pi05_direct.yaml \
+  --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
+  --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/direct'
 ```
+
+The two `--set` flags are optional. The first restricts the diagnostic to one
+coverage task identifier, formed as `<suite>:<task_index>:<task_name>` from the
+private task metadata. It is not the hashed public-row `task_uid`. The second
+flag records every simulator step under a separate, initially empty directory.
 
 For Agentic evaluation, also point the reasoning Runtime at an
 OpenAI-compatible model and use a fresh run directory:
@@ -132,8 +98,16 @@ export ALPHAAPOLLO_AGENT_MODEL=served-model
 export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/agentic
 
 python -m alphaapollo.workflows.main \
-  --config examples/robotics/configs/runs/libero_openpi_pi05_agentic.yaml
+  --config examples/robotics/configs/runs/libero_openpi_pi05_agentic.yaml \
+  --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
+  --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/agentic'
 ```
+
+Use fresh, different run and record directories for Direct and Agentic. Both
+shipped configurations select the managed `local` deployment, so each Workflow
+launches and stops its own OpenPI process. Do not run
+`serve_openpi_server.sh` at the same time; that manual launcher is for the GPU
+smoke test or a copied configuration that selects `remote` deployment.
 
 Both shipped leaves are deliberately `diagnostic`. The current OpenPI server
 reports the operator-provided checkpoint label but explicitly reports
@@ -242,13 +216,12 @@ JAX or loading a checkpoint. A custom virtual environment must therefore be
 created by this checkout's setup command; an environment containing another
 OpenPI installation is rejected.
 
-Install only the lightweight protocol client in the AlphaApollo evaluation
-environment. At this OpenPI pin, `openpi-client` requires NumPy `<2`, so use
-Python 3.10–3.12 (Python 3.11 is recommended); it is not installable in
-AlphaApollo's Python 3.13 profile:
+The Robotics installer above already pins the lightweight protocol client and
+NumPy `<2` in the Python 3.11 evaluator environment. Activate that environment
+for the smoke client and evaluator; do not install the JAX/CUDA server into it:
 
 ```bash
-python -m pip install -e third_party/openpi/packages/openpi-client
+source .venv-robotics/bin/activate
 ```
 
 Start the model server in a separate terminal. The foreground process refuses
@@ -363,12 +336,8 @@ The LIBERO backend opens the pinned official simulator directly from the
 prepared task payload (`benchmark`, `environment_version`, `source_revision`,
 and the suite/BDDL task spec produced by
 `alphaapollo.data_preprocess.robotics.prepare_libero`); no environment service
-or RPC transport is involved. Initialize the required checkout from the
-repository root before preparing data or running the Backend:
-
-```bash
-git submodule update --init --depth 1 third_party/libero
-```
+or RPC transport is involved. The Robotics installer initializes and validates
+this checkout before preparing data or running the Backend.
 
 Formal runs do not fall back to a separately pip-installed LIBERO. If a prepared
 row predates the `source_revision` field, rebuild it from the pinned checkout:
