@@ -35,6 +35,7 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotTask,
     RobotTransition,
 )
+from alphaapollo.reasoning._immutable import _thaw_json
 
 __all__ = [
     "ControllerBackendProxy",
@@ -463,9 +464,12 @@ class ControllerBackendProxy:
             )
         self._interaction.raise_if_fatal()
         self._initialized = True
+        # The controller's reset evidence is already deeply frozen, so a shallow
+        # dict() would hand nested mappingproxy values back to a DTO that deep
+        # copies what it is given. Thaw the whole tree at this boundary.
         return RobotResetResult(
             observation=self._interaction.observation,
-            info=dict(self._interaction.reset.info),
+            info=_thaw_json(self._interaction.reset.info),
         )
 
     def observe(self) -> RobotObservation:

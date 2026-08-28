@@ -217,3 +217,49 @@ def test_raw_backend_mutation_outside_interaction_is_fatal() -> None:
     assert interaction.policy_steps == 0
     assert len(interaction.action_attempts) == 1
     assert interaction.action_attempts[0].consumed is False
+
+
+def _nested_reset_info() -> dict[str, object]:
+    """Reset evidence shaped like the real LIBERO Backend's, which nests mappings."""
+
+    return {
+        "reset_context": {"episode_id": "run:suite:000:000", "initial_state_index": 0},
+        "seed_lifecycle": {
+            "simulator_seed_applied": True,
+            "environment_reused": False,
+            "seed_scope": "task_environment",
+        },
+    }
+
+
+def _interaction_with_reset_info(info: dict[str, object]) -> EpisodeInteraction:
+    backend = _CountingBackend(
+        initial_observation=_observation(0),
+        transitions=(_transition(1), _transition(2), _transition(3)),
+        reset_info=info,
+    )
+    reset = backend.reset(_task(), _context())
+    settling = backend.execute(_action("settle"))
+    return EpisodeInteraction(
+        backend=backend,
+        task=_task(),
+        reset_context=_context(),
+        reset=reset,
+        observation=settling.observation,
+        policy_horizon=2,
+    )
+
+
+def test_proxy_reset_projects_nested_controller_reset_evidence() -> None:
+    """Nested reset evidence must survive the attached public projection.
+
+    The controller's evidence is already deeply frozen, so a shallow copy leaves
+    nested mappingproxy values inside a DTO that deep copies its input.
+    """
+
+    interaction = _interaction_with_reset_info(_nested_reset_info())
+
+    attached = interaction.attach_backend().reset(_task(), _context())
+
+    assert attached.info == _nested_reset_info()
+
