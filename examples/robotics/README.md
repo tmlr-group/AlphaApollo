@@ -66,6 +66,18 @@ python -m alphaapollo.data_preprocess.robotics.prepare_libero \
   --output-root /absolute/path/to/prepared-data
 ```
 
+Builds are Parquet by default and both shipped leaves read `test.parquet`. An
+evaluator environment without `pyarrow` must prepare with `--format jsonl` and
+say so on the run, since the leaf names the file as well as the format:
+
+```bash
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/libero_openpi_pi05_direct.yaml \
+  --set "dataset.format=jsonl" \
+  --set "dataset.path=$ALPHAAPOLLO_LIBERO_DATASET/public/test.jsonl" \
+  --set "dataset.task_payload_path=$ALPHAAPOLLO_LIBERO_DATASET/private/test.jsonl"
+```
+
 Then provide operator-owned locations and the public checkpoint label. The
 dataset variable names the concrete build directory containing
 `manifest.json`, not the parent output root:
@@ -108,6 +120,46 @@ shipped configurations select the managed `local` deployment, so each Workflow
 launches and stops its own OpenPI process. Do not run
 `serve_openpi_server.sh` at the same time; that manual launcher is for the GPU
 smoke test or a copied configuration that selects `remote` deployment.
+
+### Against an OpenPI server you already run
+
+The managed deployment launches the server from *this* checkout and refuses a
+virtual environment whose `openpi` resolves anywhere else, so a venv built by
+another checkout's `setup_openpi_server.sh` cannot be reused: the launched
+server exits on its source-provenance check before readiness. When a suitable
+server is already running — or when its environment belongs to a different
+checkout — copy the leaf and select the external lifecycle instead. Only the
+deployment changes; the evaluator, driver, and Agent paths are identical.
+
+```bash
+sed 's|@deployment: local|@deployment: remote|' \
+  examples/robotics/configs/runs/libero_openpi_pi05_agentic.yaml \
+  > examples/robotics/configs/runs/local_agentic.yaml
+
+cat >> examples/robotics/configs/runs/local_agentic.yaml <<'YAML'
+
+deployment:
+  options:
+    host: 127.0.0.1
+    port: 8000
+    expected:
+      checkpoint_identity: <the label that server publishes>
+YAML
+
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/local_agentic.yaml
+```
+
+`checkpoint_identity` must equal the `--checkpoint-identity` the running server
+was started with. The client compares the two exactly and refuses the handshake
+on any difference, which is the intended failure: it is the only thing standing
+between a run and a silently different checkpoint.
+
+A finished diagnostic writes `report.md`, `report.json`, `run_manifest.json`,
+and one directory per episode under the run directory. A successful episode
+reads `DIAGNOSTIC_COMPLETE` with `termination_reason: task_success`, and its
+`episode.json` accounts for every action by phase — the Profile's settling
+steps plus the policy steps the controller executed.
 
 Both shipped leaves are deliberately `diagnostic`. The current OpenPI server
 reports the operator-provided checkpoint label but explicitly reports
