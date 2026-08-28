@@ -1040,3 +1040,78 @@ def test_concurrent_post_termination_calls_notify_once_and_count_each(tmp_path: 
     assert notified == ["max_episode_steps_exhausted"]
     assert errors == ["environment_terminated"] * 6
     assert owner.rejected_post_termination_calls == 6
+
+
+def test_the_stop_is_armed_only_after_the_reply_is_written(tmp_path: Path) -> None:
+    """The agent must receive the transition that ended its episode.
+
+    The stop used to be armed while that reply was still being written, so with
+    a zero grace the process group could die before the agent learned why the
+    episode ended. Observed from outside, both orderings look identical because
+    dispatch blocks until the reply arrives, so this watches the socket's own
+    send instead.
+    """
+
+    class _Environment:
+        def step(self, action: object) -> EnvironmentTransition:
+            del action
+            return EnvironmentTransition(
+                observation='<tool_response>\n{"ok": true, "content": "done"}\n</tool_response>',
+                reward=1.0,
+                done=True,
+                success=True,
+                termination_reason="task_success",
+            )
+
+    order: list[str] = []
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(
+        _Environment(), endpoint, on_terminal=lambda reason: order.append("stop")
+    )
+    original_send = owner._send_response
+
+    def recording_send(*args: Any, **kwargs: Any) -> Any:
+        result = original_send(*args, **kwargs)
+        order.append("reply-sent")
+        return result
+
+    owner._send_response = recording_send  # type: ignore[method-assign]
+    try:
+        result = EnvironmentSocketToolBridge(endpoint).dispatch(
+            {"id": "one", "function": {"name": "bash", "arguments": {}}},
+            None,
+        )
+    finally:
+        owner.close()
+
+    assert result.observation_payload()["ok"] is True
+    assert order == ["reply-sent", "stop"], f"the stop must follow the reply, got {order}"
+
+
+def test_a_terminal_notification_still_fires_exactly_once(tmp_path: Path) -> None:
+    """Deferring the notification must not turn it into two notifications."""
+
+    class _Environment:
+        def step(self, action: object) -> EnvironmentTransition:
+            del action
+            return EnvironmentTransition(
+                observation='<tool_response>\n{"ok": true, "content": "done"}\n</tool_response>',
+                reward=1.0,
+                done=True,
+                success=True,
+                termination_reason="max_turns_exhausted",
+            )
+
+    seen: list[str] = []
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(_Environment(), endpoint, on_terminal=seen.append)
+    bridge = EnvironmentSocketToolBridge(endpoint)
+    try:
+        bridge.dispatch({"id": "one", "function": {"name": "bash", "arguments": {}}}, None)
+        bridge.dispatch({"id": "two", "function": {"name": "bash", "arguments": {}}}, None)
+        bridge.dispatch({"id": "three", "function": {"name": "bash", "arguments": {}}}, None)
+    finally:
+        owner.close()
+
+    assert seen == ["max_turns_exhausted"]
+    assert owner.rejected_post_termination_calls == 2

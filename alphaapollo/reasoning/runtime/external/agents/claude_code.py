@@ -222,9 +222,14 @@ def parse_stream_json(stdout: str) -> ExternalRunOutcome:
         elif record_type == "assistant":
             assistant_events = _assistant_events(record, unhandled)
             events.extend(assistant_events)
-            last_assistant_text = "".join(
+            # Keep the last *non-empty* text. A cut-off stream can end with a
+            # tool-call-only assistant record, and overwriting with its empty
+            # text would discard the answer the agent had already given.
+            recovered = "".join(
                 event.content for event in assistant_events if event.kind == "message"
             )
+            if recovered:
+                last_assistant_text = recovered
         elif record_type == "user":
             events.extend(_user_events(record, unhandled))
         elif record_type == "result":

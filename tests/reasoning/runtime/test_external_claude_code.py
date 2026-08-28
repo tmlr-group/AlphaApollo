@@ -415,3 +415,41 @@ class TestCancelledStreamKeepsItsAnswer:
         )
 
         assert parse_stream_json(stream + "\n").final_text == ""
+
+    def test_a_trailing_tool_call_record_does_not_erase_the_answer(self) -> None:
+        """A cut-off stream can end with a tool-call-only assistant record.
+
+        Overwriting the recovered text with that record's empty text throws away
+        the answer the agent had already given, which is the whole point of the
+        fallback.
+        """
+
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {"content": [{"type": "text", "text": "the bowl is placed"}]},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "t1",
+                                    "name": "bash",
+                                    "input": {"command": "ls"},
+                                }
+                            ]
+                        },
+                    }
+                ),
+            ]
+        )
+
+        outcome = parse_stream_json(stream + "\n")
+
+        assert outcome.final_text == "the bowl is placed"

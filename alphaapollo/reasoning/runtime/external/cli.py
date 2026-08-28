@@ -52,6 +52,10 @@ _STDERR_LIMIT = 2000
 #: How long a normally exited leader may leave its descendants holding pipes.
 _DRAIN_TIMEOUT_S = 10.0
 
+#: Whether this platform can observe a child's exit without reaping it. macOS
+#: exposes P_PID and WNOWAIT but not waitid itself, so the call must be probed.
+_HAS_WAITID = hasattr(os, "waitid")
+
 #: How often the wait loop re-checks the cancellation signal and the deadline.
 _POLL_INTERVAL_S = 0.1
 
@@ -236,6 +240,13 @@ def _spawn(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        # The blocking path decodes through this wrapper while the cancellable
+        # path reads the raw descriptors, so the encoding is pinned here rather
+        # than left to the locale. Without it the same agent bytes decode one
+        # way on a UTF-8 host and another under LC_ALL=C, differing only by
+        # whether a stop signal happened to be armed.
+        encoding="utf-8",
+        errors="replace",
         cwd=str(workspace),
         env=None if env is None else dict(env),
         start_new_session=True,
@@ -440,6 +451,19 @@ def _observe_process_exit(process: subprocess.Popen[str]) -> tuple[bool, bool]:
 
     if process.returncode is not None:
         return True, False
+    if not _HAS_WAITID:
+        # CPython does not build waitid on Apple platforms, and this helper is
+        # reached on every cancellable run, so raising here would fail the whole
+        # run rather than degrade. Checking the constants is not enough: macOS
+        # defines os.P_PID and os.WNOWAIT while omitting the call itself.
+        #
+        # poll() reaps the child, so the PID is released and could be reused
+        # before the group kill lands. start_new_session=True makes the group id
+        # equal to the leader PID and it is captured when the process is
+        # spawned, so the kill still names the group this run created; the
+        # residual risk is only the window between exit and that kill, which is
+        # accepted here in exchange for the path working at all.
+        return process.poll() is not None, False
     while True:
         try:
             result = os.waitid(
@@ -480,7 +504,7 @@ def _write_some(selector: selectors.BaseSelector, stream: Any, pending: bytes) -
             pending = pending[written:]
         if not pending:
             _unregister_and_close(selector, stream)
-    except (BrokenPipeError, OSError):
+    except OSError:  # BrokenPipeError is an OSError
         # The agent closed stdin, or died. Neither is our failure to report.
         _unregister_and_close(selector, stream)
         return b""
@@ -590,8 +614,6 @@ class CancellableSession:
 
     Sessions that never receive one behave exactly as before.
     """
-
-    __slots__ = ()
 
     _cancel: threading.Event | None = None
 

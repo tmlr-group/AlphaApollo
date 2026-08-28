@@ -79,6 +79,7 @@ class RuntimeEnvironmentSocket:
         self._close_lock = threading.Lock()
         self._closed = threading.Event()
         self._terminal_reason: str | None = None
+        self._pending_notification: str | None = None
         self._rejected_post_termination_calls = 0
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -223,6 +224,8 @@ class RuntimeEnvironmentSocket:
                 "Runtime-owned Environment failed to step the tool call",
             )
         self._send_response(connection, response, after_action=action_attempted)
+        # Only now that the agent has its reply may the Runtime stop it.
+        self._notify_terminal()
 
     def _send_response(
         self,
@@ -278,17 +281,33 @@ class RuntimeEnvironmentSocket:
     def _latch_terminal(self, reason: str) -> None:
         """Record the first terminal reason and notify the owner exactly once.
 
-        The notification is what lets the Runtime stop an agent that would
-        otherwise keep taking billable turns against an episode that is already
-        decided. It runs outside the state lock: the callback stops a process
-        tree, and holding the lock across that would block the very tool call
-        whose response is still being written.
+        Latching and notifying are separated on purpose. The reason has to be
+        recorded straight away so the next call is refused, but the notification
+        stops a process tree, and firing it here would race the reply still
+        being written for *this* call: with a zero grace the agent could be
+        killed before it ever received the transition that ended its episode.
+        So the notification is deferred to :meth:`_notify_terminal`, which the
+        serving path calls once the response is on the wire.
         """
 
         with self._state_lock:
             if self._terminal_reason is not None:
                 return
             self._terminal_reason = reason
+            self._pending_notification = reason
+
+    def _notify_terminal(self) -> None:
+        """Deliver a pending terminal notification, at most once.
+
+        Runs outside the state lock: the callback stops a process tree, and
+        holding the lock across it would block the serving thread.
+        """
+
+        with self._state_lock:
+            reason = self._pending_notification
+            if reason is None:
+                return
+            self._pending_notification = None
             notify = self._on_terminal
         if notify is None:
             return
