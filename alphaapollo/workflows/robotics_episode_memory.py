@@ -14,7 +14,12 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from alphaapollo.workflows.config import ConfigError, MemoryConfig, RunConfig
+from alphaapollo.workflows.config import (
+    ConfigError,
+    MemoryConfig,
+    RunConfig,
+    evaluation_profile_digest,
+)
 from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.records import WorkflowInput
 
@@ -101,12 +106,22 @@ class RoboticsEpisodeMemory:
             logger.exception("robotics episode memory write failed; episode result preserved")
 
 
-def build_robotics_episode_memory(config: RunConfig) -> RoboticsEpisodeMemory | None:
+def build_robotics_episode_memory(
+    config: RunConfig,
+    *,
+    root: Path | None = None,
+) -> RoboticsEpisodeMemory | None:
     """Build the episode memory a robotics evaluation run was configured for.
 
     Returns ``None`` when the run declares no ``memory`` block, which keeps the
     default route byte-identical. A declared block is honored or refused, never
     silently ignored.
+
+    ``root`` is the run root the caller actually resolved. ``run_robotics_evaluation``
+    accepts a ``workdir`` that overrides ``output.directory``, and the journal
+    has to follow the manifests, Episodes, and report it belongs to: reading it
+    from a different directory would let a stale journal carrying the same
+    ``run_id`` be recovered into a fresh run.
     """
 
     memory = config.memory
@@ -126,7 +141,7 @@ def build_robotics_episode_memory(config: RunConfig) -> RoboticsEpisodeMemory | 
     profile = config.evaluation_profile
     if profile is None:
         raise ConfigError("robotics_evaluation memory requires an evaluation_profile")
-    directory = config.output.directory
+    directory = root if root is not None else config.output.directory
     if not isinstance(directory, Path):
         raise ConfigError("robotics_evaluation memory requires output.directory")
     run_id = config.execution.run_id
@@ -136,7 +151,12 @@ def build_robotics_episode_memory(config: RunConfig) -> RoboticsEpisodeMemory | 
         memory,
         # The profile is the memory generation: a new benchmark authority means
         # earlier outcomes describe a different task, and they retire with it.
-        workflow_name=f"evaluation:{profile.profile_id}",
+        # The id alone does not carry that authority -- two custom profiles may
+        # share one id while differing in benchmark revision, task ordering,
+        # horizons, or seeds, and under cross_run they would retrieve each
+        # other's persistent outcomes. The digest is the full benchmark
+        # semantics, so it is what separates them.
+        workflow_name=f"evaluation:{profile.profile_id}:{evaluation_profile_digest(profile)}",
         run_id=run_id,
         journal_path=directory / "workflow-memory.jsonl",
     )
