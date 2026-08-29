@@ -1468,3 +1468,51 @@ class TestEnvironmentThreadConfinement:
             "owning thread is gone and nothing wakes the caller"
         )
         assert outcome and outcome[0][0] == "RuntimeError", outcome
+
+    def test_the_runtime_builds_and_steps_the_environment_on_one_thread(self) -> None:
+        """The Runtime must actually route the Environment through the proxy.
+
+        Confining ``_ConfinedEnvironment`` in isolation proves nothing about the
+        run: the corruption in #384 came from ``ExternalAgentRuntime`` building
+        the Environment on the executing thread while the socket bridge stepped
+        it from its own. Deleting the wiring reintroduces exactly that bug, so
+        the wiring itself needs a test, not just the proxy.
+        """
+
+        threads: dict[str, list[str]] = {"build": [], "init": [], "step": [], "close": []}
+
+        class _ThreadRecordingEnvironment(_RecordingEnvironment):
+            def __init__(self) -> None:
+                super().__init__()
+                threads["build"].append(threading.current_thread().name)
+
+            def init(self, context: object) -> EnvironmentInitResult:
+                threads["init"].append(threading.current_thread().name)
+                return super().init(context)
+
+            def step(self, action: object) -> EnvironmentTransition:
+                threads["step"].append(threading.current_thread().name)
+                return super().step(action)
+
+            def close(self) -> None:
+                threads["close"].append(threading.current_thread().name)
+                super().close()
+
+        runtime = ExternalAgentRuntime(
+            _EnvironmentCallingSession,
+            agent="fake",
+            model="m",
+            environment_factory=lambda _task: _ThreadRecordingEnvironment(),
+        )
+        runtime.run(_task(tools=("bash",)))
+
+        observed = {name for names in threads.values() for name in names}
+        assert threads["step"], "the bridge never stepped the Environment"
+        assert threads["close"], "the Environment was never closed"
+        assert len(observed) == 1, (
+            "the Environment was touched from more than one thread -- MuJoCo binds "
+            f"its render context to the builder, so this corrupts frames: {threads}"
+        )
+        owner = observed.pop()
+        assert owner != threading.current_thread().name
+        assert "socket" not in owner
