@@ -668,6 +668,12 @@ class _ConfinedEnvironment:
     def submit(self, call: Callable[[Any], Any]) -> Any:
         """Run ``call`` against the Environment on its owning thread."""
 
+        # A call already running on the owning thread holds it. Queueing from
+        # there would wait for a worker that cannot come back round to serve
+        # the request, so re-entrant calls run inline -- they are already
+        # confined, which is the only property this proxy has to preserve.
+        if threading.current_thread() is self._thread:
+            return call(self._environment)
         if not self._thread.is_alive():
             raise RuntimeError("the Environment thread is no longer running")
         box: dict[str, Any] = {}
@@ -681,8 +687,12 @@ class _ConfinedEnvironment:
     def shutdown(self) -> None:
         """Stop the owning thread once the Environment itself is closed."""
 
-        if self._thread.is_alive():
-            self._requests.put(None)
+        if not self._thread.is_alive():
+            return
+        self._requests.put(None)
+        # A thread cannot join itself; shutdown() reached from a call running on
+        # the owning thread only has to post the sentinel.
+        if threading.current_thread() is not self._thread:
             self._thread.join(timeout=_ENVIRONMENT_THREAD_JOIN_S)
 
     def __getattr__(self, name: str) -> Any:

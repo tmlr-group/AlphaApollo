@@ -1388,3 +1388,45 @@ class TestEnvironmentThreadConfinement:
 
         with pytest.raises(RuntimeError, match="could not be built"):
             _ConfinedEnvironment(explode)
+
+    def test_a_re_entrant_call_does_not_deadlock(self) -> None:
+        """An Environment that reaches back through the proxy is already confined.
+
+        The owning thread is single. A call running on it that queues another
+        request waits for a worker that is busy running the caller, so without a
+        same-thread guard the process hangs with no timeout to break it. The
+        LIBERO backend guards the same way in ``LiberoBackend._on_gl_thread``.
+        """
+
+        from alphaapollo.reasoning.runtime.external_agent_runtime import _ConfinedEnvironment
+
+        holder: dict[str, object] = {}
+
+        class _Env:
+            def outer(self) -> object:
+                proxy = holder["proxy"]
+                return proxy.inner()  # type: ignore[attr-defined]
+
+            def inner(self) -> str:
+                return threading.current_thread().name
+
+        confined = _ConfinedEnvironment(_Env)
+        holder["proxy"] = confined
+        try:
+            finished = []
+
+            def call() -> None:
+                finished.append(confined.outer())
+
+            worker = threading.Thread(target=call, name="socket-like", daemon=True)
+            worker.start()
+            worker.join(timeout=10.0)
+
+            assert not worker.is_alive(), (
+                "a re-entrant Environment call deadlocked: the owning thread was "
+                "waiting on itself and submit() has no timeout to break it"
+            )
+            # The inner call still ran confined, on the owning thread.
+            assert finished == ["alphaapollo-environment"]
+        finally:
+            confined.shutdown()
