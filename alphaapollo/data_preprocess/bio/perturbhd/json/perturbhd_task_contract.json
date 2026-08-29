@@ -43,14 +43,6 @@
       "title": "Dataset Id",
       "type": "string"
     },
-    "display_methods": {
-      "items": {
-        "pattern": "^\\S(?:.*\\S)?$",
-        "type": "string"
-      },
-      "title": "Display Methods",
-      "type": "array"
-    },
     "evaluator_contract_digest": {
       "pattern": "^sha256:[0-9a-f]{64}$",
       "title": "Evaluator Contract Digest",
@@ -61,14 +53,6 @@
       "default": 0.2,
       "title": "Fdr Target",
       "type": "number"
-    },
-    "index_defining_streams": {
-      "items": {
-        "pattern": "^\\S(?:.*\\S)?$",
-        "type": "string"
-      },
-      "title": "Index Defining Streams",
-      "type": "array"
     },
     "perturbation_id_normalization": {
       "const": "gene-symbol-exact",
@@ -164,8 +148,6 @@
     "split_manifest_digest",
     "candidate_index_digest",
     "candidate_index_rows",
-    "index_defining_streams",
-    "display_methods",
     "evaluator_contract_digest",
     "task_package_digest",
     "public_field_allowlist",

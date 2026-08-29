@@ -8,7 +8,7 @@ import yaml
 
 from alphaapollo.data_preprocess.bio.perturbhd import (
     DISPLAY_METHODS,
-    INDEX_DEFINING_STREAMS,
+    OFFICIAL_EVALUATED_STREAMS,
     PROTECTED_FIELDS,
     PUBLIC_FIELDS,
     CandidateIndexRow,
@@ -81,8 +81,6 @@ def _contract(index: PerturbHDCandidateIndex, split: PerturbHDSplitManifest):
         split_manifest_digest=split.digest,
         candidate_index_digest=index.digest,
         candidate_index_rows=len(index.rows),
-        index_defining_streams=INDEX_DEFINING_STREAMS,
-        display_methods=DISPLAY_METHODS,
         evaluator_contract_digest=SHA_C,
         task_package_digest=f"sha256:{package.digest}",
         public_field_allowlist=PUBLIC_FIELDS,
@@ -110,9 +108,9 @@ def test_public_contract_is_model_independent_and_round_trips_to_task_package() 
 
 
 def test_frozen_streams_and_display_methods_are_distinct_contracts() -> None:
-    assert len(INDEX_DEFINING_STREAMS) == 12
+    assert len(OFFICIAL_EVALUATED_STREAMS) == 12
     assert len(DISPLAY_METHODS) == 7
-    assert "gears-RidgeCV" in INDEX_DEFINING_STREAMS
+    assert "gears-RidgeCV" in OFFICIAL_EVALUATED_STREAMS
     assert "GEARS" in DISPLAY_METHODS
 
 

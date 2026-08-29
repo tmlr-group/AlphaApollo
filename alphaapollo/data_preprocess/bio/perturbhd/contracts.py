@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -37,7 +38,7 @@ DISPLAY_METHODS = (
     "Replicate",
     "Replicate Direct",
 )
-INDEX_DEFINING_STREAMS = (
+OFFICIAL_EVALUATED_STREAMS = (
     "train_mean-tabpfn_100pcs",
     "gears-tabpfn_100pcs",
     "genept_linear-tabpfn_100pcs",
@@ -187,8 +188,6 @@ class PerturbHDTaskContract(BaseModel):
     candidate_index_rows: int = Field(gt=0)
     candidate_order: Literal["position"] = "position"
     perturbation_id_normalization: Literal["gene-symbol-exact"] = "gene-symbol-exact"
-    index_defining_streams: tuple[NonEmpty, ...]
-    display_methods: tuple[NonEmpty, ...]
     evaluator_contract_digest: Digest
     budget_fraction: Literal[0.05] = 0.05
     fdr_target: Literal[0.2] = 0.2
@@ -206,10 +205,6 @@ class PerturbHDTaskContract(BaseModel):
         expected_mode = "biological" if self.cell_line == "K562" else "technical"
         if self.replicate_mode != expected_mode:
             raise ValueError("task replicate_mode does not match the cell line")
-        if self.index_defining_streams != INDEX_DEFINING_STREAMS:
-            raise ValueError("task index_defining_streams do not match the frozen set")
-        if self.display_methods != DISPLAY_METHODS:
-            raise ValueError("task display_methods do not match the frozen set")
         if self.public_field_allowlist != PUBLIC_FIELDS:
             raise ValueError("task public_field_allowlist does not match the frozen fields")
         if self.protected_field_list != PROTECTED_FIELDS:
@@ -280,6 +275,139 @@ class PerturbHDEvaluatorBinding(BaseModel):
         return self
 
 
+class PerturbHDConformanceCell(BaseModel):
+    model_config = StrictModel
+
+    metric: Literal["recall_at_budget", "recall_at_fdr"]
+    dataset_id: Literal[
+        "replogle_k562_essential_full",
+        "replogle_rpe1_essential_full",
+        "nadig_hepg2_essential_full",
+        "nadig_jurkat_essential_full",
+    ]
+    method: Literal[
+        "Mean",
+        "GEARS",
+        "Linear",
+        "PRESAGE",
+        "Claude",
+        "Replicate",
+        "Replicate Direct",
+    ]
+    actual: float = Field(ge=0, le=1)
+    official: float = Field(ge=0, le=1)
+    absolute_error: float = Field(ge=0)
+    tolerance: float = Field(gt=0)
+    tie_path: bool
+    monte_carlo_standard_error: float | None = Field(default=None, ge=0)
+    displayed_match: bool
+    passed: bool
+
+    @model_validator(mode="after")
+    def evidence_is_derived_from_values(self) -> PerturbHDConformanceCell:
+        error = abs(self.actual - self.official)
+        expected_tolerance = 1e-6
+        if self.metric == "recall_at_fdr" and self.tie_path:
+            expected_tolerance = 1e-3
+        if not math.isclose(self.absolute_error, error, rel_tol=0, abs_tol=1e-15):
+            raise ValueError("conformance absolute_error does not match actual and official")
+        if self.tolerance != expected_tolerance:
+            raise ValueError("conformance tolerance does not match metric and tie path")
+        displayed_match = round(self.actual, 3) == round(self.official, 3)
+        if self.displayed_match != displayed_match:
+            raise ValueError("conformance displayed_match is inconsistent")
+        expected_pass = error <= expected_tolerance or (
+            self.metric == "recall_at_budget" and displayed_match
+        )
+        if self.passed != expected_pass:
+            raise ValueError("conformance passed flag is inconsistent")
+        if self.metric == "recall_at_fdr" and self.tie_path:
+            if self.monte_carlo_standard_error is None:
+                raise ValueError("tie-path FDR cells require Monte Carlo standard error")
+        elif self.monte_carlo_standard_error is not None:
+            raise ValueError("only tie-path FDR cells carry Monte Carlo standard error")
+        return self
+
+
+class PerturbHDConformanceUnit(BaseModel):
+    model_config = StrictModel
+
+    unit_id: NonEmpty
+    official_aligned_rows: int = Field(gt=0)
+    perturbations: int = Field(gt=0)
+    phenotypes: int = Field(gt=0)
+    official_evaluated_streams: tuple[NonEmpty, ...]
+
+    @model_validator(mode="after")
+    def stream_set_is_frozen(self) -> PerturbHDConformanceUnit:
+        if self.official_evaluated_streams != OFFICIAL_EVALUATED_STREAMS:
+            raise ValueError("conformance unit does not contain the official stream set")
+        return self
+
+
+class PerturbHDConformanceEnvironment(BaseModel):
+    model_config = StrictModel
+
+    python: Literal["3.12.12"]
+    numpy: Literal["2.5.1"]
+    pandas: Literal["3.0.5"]
+    pyarrow: Literal["25.0.1"]
+    monte_carlo_error_repeats: Literal["10"]
+
+
+class PerturbHDConformanceReport(BaseModel):
+    model_config = StrictModel
+
+    schema_version: Literal[1] = SCHEMA_VERSION
+    status: Literal["passed", "failed"]
+    upstream_revision: Literal["36620ca45f18fb088dd894cea5336744524dff0a"]
+    analysis_archive_digest: Literal[
+        "sha256:0942c05115461f21d1bf2ced4eafa977c5ad43f8ac371c0345cdbfab7d882954"
+    ]
+    adapter_revision: Literal["alphaapollo-perturbhd-conformance-v1"]
+    metric_implementation_digest: Digest
+    strategy: Literal["tabpfn_100pcs"] = "tabpfn_100pcs"
+    environment: PerturbHDConformanceEnvironment
+    units: tuple[PerturbHDConformanceUnit, ...] = Field(min_length=12, max_length=12)
+    cells: tuple[PerturbHDConformanceCell, ...] = Field(min_length=56, max_length=56)
+    errors: tuple[NonEmpty, ...] = ()
+
+    @model_validator(mode="after")
+    def status_matches_evidence(self) -> PerturbHDConformanceReport:
+        expected_units = {unit_id(dataset, seed) for dataset in DATASET_IDS for seed in range(1, 4)}
+        observed_unit_ids = tuple(unit.unit_id for unit in self.units)
+        observed_units = set(observed_unit_ids)
+        expected_cells = {
+            (dataset, method, metric)
+            for dataset in DATASET_IDS
+            for method in DISPLAY_METHODS
+            for metric in ("recall_at_budget", "recall_at_fdr")
+        }
+        observed_cell_keys = tuple(
+            (cell.dataset_id, cell.method, cell.metric) for cell in self.cells
+        )
+        if len(observed_unit_ids) != len(observed_units):
+            raise ValueError("conformance report contains duplicate units")
+        if len(observed_cell_keys) != len(set(observed_cell_keys)):
+            raise ValueError("conformance report contains duplicate cells")
+        successful = (
+            observed_units == expected_units
+            and len(observed_unit_ids) == len(observed_units) == 12
+            and len(self.cells) == 56
+            and set(observed_cell_keys) == expected_cells
+            and len(observed_cell_keys) == len(set(observed_cell_keys))
+            and all(cell.passed for cell in self.cells)
+            and not self.errors
+        )
+        if (self.status == "passed") != successful:
+            raise ValueError("conformance status does not match units, cells, and errors")
+        return self
+
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
+
+
 def load_contract(path: Path, model: type[ContractModel]) -> ContractModel:
     payload = _read_regular_bytes(path)
     try:
@@ -287,6 +415,10 @@ def load_contract(path: Path, model: type[ContractModel]) -> ContractModel:
         return model.model_validate_json(payload)
     except ValueError as exc:
         raise ValueError(f"cannot read contract {path.name}: {exc}") from exc
+
+
+def load_conformance_report(path: Path) -> PerturbHDConformanceReport:
+    return load_contract(path, PerturbHDConformanceReport)
 
 
 def resolve_task(binding: PerturbHDTaskBinding) -> TaskPackage:
@@ -314,14 +446,23 @@ def resolve_task(binding: PerturbHDTaskBinding) -> TaskPackage:
 
 
 def _read_regular_bytes(path: Path) -> bytes:
+    try:
+        before = os.lstat(path)
+    except OSError as exc:
+        raise FileNotFoundError(f"contract input is missing: {path.name}") from exc
+    if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
+        raise FileNotFoundError(f"contract input is missing or a symlink: {path.name}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(path, flags)
     except OSError as exc:
         raise FileNotFoundError(f"contract input is missing or a symlink: {path.name}") from exc
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode):
             raise FileNotFoundError(f"contract input is not a regular file: {path.name}")
+        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise RuntimeError(f"contract input changed while opening: {path.name}")
         with os.fdopen(descriptor, "rb", closefd=False) as handle:
             return handle.read()
     finally:
@@ -368,6 +509,7 @@ def _reject_duplicate_pairs(pairs: list[tuple[str, object]]) -> dict[str, object
 
 SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "perturbhd_candidate_index": PerturbHDCandidateIndex,
+    "perturbhd_conformance_report": PerturbHDConformanceReport,
     "perturbhd_evaluator_binding": PerturbHDEvaluatorBinding,
     "perturbhd_split_manifest": PerturbHDSplitManifest,
     "perturbhd_task_binding": PerturbHDTaskBinding,
@@ -378,12 +520,16 @@ __all__ = [
     "CELL_LINES",
     "DATASET_IDS",
     "DISPLAY_METHODS",
-    "INDEX_DEFINING_STREAMS",
+    "OFFICIAL_EVALUATED_STREAMS",
     "PROTECTED_FIELDS",
     "PUBLIC_FIELDS",
     "SCHEMA_MODELS",
     "CandidateIndexRow",
     "PerturbHDCandidateIndex",
+    "PerturbHDConformanceCell",
+    "PerturbHDConformanceEnvironment",
+    "PerturbHDConformanceReport",
+    "PerturbHDConformanceUnit",
     "PerturbHDEvaluatorBinding",
     "PerturbHDSplitManifest",
     "PerturbHDTaskBinding",
@@ -392,6 +538,7 @@ __all__ = [
     "canonical_digest",
     "file_digest",
     "load_contract",
+    "load_conformance_report",
     "resolve_task",
     "unit_id",
 ]
