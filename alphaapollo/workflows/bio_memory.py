@@ -52,6 +52,7 @@ class BioMemoryConfig(BaseModel):
     discovery_budget_count: int = Field(ge=1)
     mode: MemoryMode = MemoryMode.OFF
     profile: str = "semantic"
+    cross_run: bool = False
     persistent_backend: str | None = None
     persistent_config: Mapping[str, Any] | None = None
 
@@ -60,6 +61,8 @@ class BioMemoryConfig(BaseModel):
         configured = self.persistent_backend is not None or self.persistent_config is not None
         if self.mode is not MemoryMode.PERSISTENT and configured:
             raise ValueError("persistent backend configuration requires mode='persistent'")
+        if self.cross_run and self.mode is not MemoryMode.PERSISTENT:
+            raise ValueError("cross_run requires mode='persistent'")
         if self.mode is MemoryMode.PERSISTENT:
             if not self.persistent_backend or not self.persistent_backend.strip():
                 raise ValueError("mode='persistent' requires persistent_backend")
@@ -148,13 +151,14 @@ class BioMemorySession:
         self._input = WorkflowInput(input_id=config.task_id, problem=_BIO_OBJECTIVE)
         self._session = WorkflowMemorySession(
             MemoryConfig(
-                # Names a builtin for config-driven launches only; the injected
-                # BioMemoryAdapter below takes precedence and this value is
-                # never consulted.
-                adapter="verification",
+                # Injection-only: the BioMemoryAdapter below is the projector;
+                # the canonical runtime configuration names no adapter it
+                # would not honor.
+                adapter=None,
                 mode="persistent" if config.mode is MemoryMode.PERSISTENT else "working",
                 top_k=config.top_k,
                 profile=config.profile,
+                cross_run=config.cross_run,
                 persistent_backend=config.persistent_backend,
                 persistent_config=config.persistent_config,
             ),
@@ -166,6 +170,7 @@ class BioMemorySession:
             adapter=BioMemoryAdapter(
                 namespace_id=config.namespace_id,
                 discovery_budget_count=config.discovery_budget_count,
+                cross_run=config.cross_run,
             ),
         )
 
@@ -256,7 +261,13 @@ class BioMemoryAdapter:
     (same content, scope, provenance — same canonical ids).
     """
 
-    def __init__(self, *, namespace_id: str, discovery_budget_count: int) -> None:
+    def __init__(
+        self,
+        *,
+        namespace_id: str,
+        discovery_budget_count: int,
+        cross_run: bool = False,
+    ) -> None:
         if not isinstance(namespace_id, str) or not namespace_id.strip():
             raise ValueError("namespace_id must be non-empty")
         if (
@@ -267,6 +278,9 @@ class BioMemoryAdapter:
             raise ValueError("discovery_budget_count must be a positive integer")
         self._namespace_id = namespace_id
         self._budget = discovery_budget_count
+        # Bio's task_id is already run-stable, so cross_run only switches the
+        # lifetime (#340); the scope is unchanged either way.
+        self._cross_run = bool(cross_run)
 
     def scope(self, *, context: WorkflowMemoryContext) -> MemoryScope:
         return MemoryScope(
@@ -348,8 +362,9 @@ class BioMemoryAdapter:
                 ),
                 artifact_ids=record.artifact_refs,
             ),
-            # Evaluation aggregates are benchmark-run evidence, not general facts.
-            lifetime=MemoryLifetime.RUN,
+            # Run evidence by default; explicit per-run cross-run evidence when
+            # the deployment opts in (#340).
+            lifetime=MemoryLifetime.PERSISTENT if self._cross_run else MemoryLifetime.RUN,
         )
 
 

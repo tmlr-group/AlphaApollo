@@ -64,7 +64,13 @@ class WorkflowMemorySession:
         self.run_id = run_id
         self.journal_path = Path(journal_path)
         self.profile = NAMED_PROFILES[config.profile]
-        self._adapter = adapter or build_workflow_memory_adapter(config.adapter)
+        if adapter is None and config.adapter is None:
+            raise ValueError(
+                "MemoryConfig(adapter=None) is injection-only; pass an adapter instance"
+            )
+        self._adapter = adapter or build_workflow_memory_adapter(
+            config.adapter, cross_run=config.cross_run
+        )
         if not isinstance(self._adapter, WorkflowMemoryAdapter):
             raise TypeError("adapter must implement WorkflowMemoryAdapter")
         if config.mode == "persistent":
@@ -370,7 +376,10 @@ class WorkflowMemorySession:
             branch_index=branch_index,
             step_id=step_id,
             output=result,
-            adapter=build_workflow_memory_adapter("verification"),
+            # The wrapper forces the verification adapter but must still honor
+            # the session's cross_run switch, or this path silently writes
+            # run-scoped entries in a cross-run configuration.
+            adapter=build_workflow_memory_adapter("verification", cross_run=self.config.cross_run),
         )
 
     def _context(

@@ -61,7 +61,7 @@ class WorkflowMemoryAdapter(Protocol):
     ) -> MemoryEntry | None: ...
 
 
-def build_workflow_memory_adapter(name: str) -> WorkflowMemoryAdapter:
+def build_workflow_memory_adapter(name: str, *, cross_run: bool = False) -> WorkflowMemoryAdapter:
     """Build a configured built-in adapter without importing domain modules eagerly."""
 
     if not isinstance(name, str) or not name.strip():
@@ -70,13 +70,21 @@ def build_workflow_memory_adapter(name: str) -> WorkflowMemoryAdapter:
     if normalized == "verification":
         from alphaapollo.workflows.verification_memory import VerificationMemoryAdapter
 
-        return VerificationMemoryAdapter()
+        return VerificationMemoryAdapter(cross_run=cross_run)
     if normalized == "robotics":
         from alphaapollo.workflows.robotics_memory import RoboticsMemoryAdapter
 
-        return RoboticsMemoryAdapter()
+        return RoboticsMemoryAdapter(cross_run=cross_run)
+    if normalized == "unified":
+        from alphaapollo.workflows.unified_memory import UnifiedMemoryAdapter
+
+        # Config-driven workflows never route Bio outputs, so the factory build
+        # carries no discovery budget; Bio callers construct the class directly
+        # with `bio_discovery_budget_count` when they want the third branch.
+        return UnifiedMemoryAdapter(cross_run=cross_run)
     raise ValueError(
-        f"unknown workflow memory adapter {name!r}; expected 'verification' or 'robotics'"
+        f"unknown workflow memory adapter {name!r}; "
+        "expected 'verification', 'robotics', or 'unified'"
     )
 
 

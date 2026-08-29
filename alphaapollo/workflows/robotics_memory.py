@@ -17,12 +17,26 @@ from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
 
 
 class RoboticsMemoryAdapter:
-    """Store only explicit terminal results from a Robotics environment episode."""
+    """Store only explicit terminal results from a Robotics environment episode.
+
+    With ``cross_run`` (#340) the terminal outcomes become explicit per-run
+    evidence that outlives the run: lifetime turns ``PERSISTENT`` and the task
+    id drops its branch suffix so every run of the same task shares one scope.
+    The default keeps today's scope, lifetime, and isolation byte-identically.
+    """
+
+    def __init__(self, *, cross_run: bool = False) -> None:
+        self._cross_run = bool(cross_run)
 
     def scope(self, *, context: WorkflowMemoryContext) -> MemoryScope:
+        task_id = (
+            context.workflow_input.input_id
+            if self._cross_run
+            else f"{context.workflow_input.input_id}:branch-{context.branch_index}"
+        )
         return MemoryScope(
             namespace_id=f"robotics:{context.workflow_name}",
-            task_id=f"{context.workflow_input.input_id}:branch-{context.branch_index}",
+            task_id=task_id,
             run_id=context.run_id,
         )
 
@@ -44,6 +58,16 @@ class RoboticsMemoryAdapter:
         scope: MemoryScope,
     ) -> MemoryEntry | None:
         if not isinstance(output, AgentResult) or not output.turns:
+            return None
+        # Environment identity, not terminal shape, is this projector's
+        # authority gate: the default tool environment also ends episodes with
+        # done=True and a boolean success (budget exhaustion returns
+        # success=False), so accept only results whose runtime recorded a
+        # robotics initialization — the validated task payload's benchmark
+        # under metadata['environment_init'].
+        metadata = output.metadata if isinstance(output.metadata, Mapping) else {}
+        initialization = metadata.get("environment_init")
+        if not isinstance(initialization, Mapping) or not initialization.get("benchmark"):
             return None
         transition = output.turns[-1].environment_transition
         if not transition.done or not isinstance(transition.success, bool):
@@ -75,7 +99,7 @@ class RoboticsMemoryAdapter:
                 source_event_id=event_id,
                 artifact_ids=(output.task_id,),
             ),
-            lifetime=MemoryLifetime.RUN,
+            lifetime=MemoryLifetime.PERSISTENT if self._cross_run else MemoryLifetime.RUN,
         )
 
 
