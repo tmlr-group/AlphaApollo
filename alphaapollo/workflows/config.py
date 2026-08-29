@@ -866,6 +866,23 @@ class RunConfig:
                         "robotics_evaluation agent driver requires runtimes to contain exactly "
                         f"driver.options.runtime {runtime!r}"
                     )
+            if self.memory is not None:
+                # Memory reaches the episode loop through the agent driver's
+                # runner. Under any other driver there is no agent prompt to
+                # recall into, and accepting the block would read as honored
+                # while doing nothing.
+                if driver_type != "agent":
+                    raise ConfigError(
+                        "robotics_evaluation memory requires driver.type='agent'; "
+                        f"got {driver_type!r}"
+                    )
+                # Recall shares one task's outcomes across its rollouts, which
+                # a formal score samples as independent repetitions.
+                if self.execution.scope == "formal":
+                    raise ConfigError(
+                        "robotics_evaluation memory requires execution.scope='diagnostic'; "
+                        "recall shares evidence across the rollouts a formal score samples"
+                    )
 
 
 # ---- 2. Loading and Hydra composition -------------------------------------

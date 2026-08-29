@@ -57,6 +57,30 @@ class AgentEpisodeRunner(Protocol):
     def __call__(self, interaction: EpisodeInteraction) -> AgenticRunOutcome: ...
 
 
+@runtime_checkable
+class EpisodeMemory(Protocol):
+    """Carry evidence between episodes of one task.
+
+    Implemented in the Workflows layer, which owns the memory session; this
+    layer only states what it needs and stays free of Workflow imports.
+    ``recall`` returns the agent-facing context block for the episode about to
+    run, empty when there is nothing to inject, and ``observe`` offers the
+    finished Agent trajectory for projection. Neither may raise: a memory
+    fault must not discard an evaluated episode.
+    """
+
+    def recall(self, *, task_id: str, instruction: str, episode_id: str) -> str: ...
+
+    def observe(
+        self,
+        *,
+        task_id: str,
+        instruction: str,
+        episode_id: str,
+        result: object,
+    ) -> None: ...
+
+
 class AgenticRunFailure(RuntimeError):
     """Agent episode failure carrying the JSON evidence completed before it failed."""
 
@@ -465,9 +489,12 @@ class RuntimeAgentEpisodeRunner:
         tool_timeout_s: float | None,
         runtime_max_turns: int,
         quarantine: Callable[[BaseException], None],
+        memory: EpisodeMemory | None = None,
     ) -> None:
         if not isinstance(adapter, _PublicVLAAdapter):
             raise TypeError("adapter must expose infer(observation=..., prompt=...)")
+        if memory is not None and not isinstance(memory, EpisodeMemory):
+            raise TypeError("memory must implement recall() and observe()")
         if not callable(load_artifact):
             raise TypeError("load_artifact must be callable")
         if not isinstance(system_prompt, str) or not system_prompt.strip():
@@ -491,6 +518,7 @@ class RuntimeAgentEpisodeRunner:
         if not callable(quarantine):
             raise TypeError("quarantine must be callable")
         self._quarantine = quarantine
+        self._memory = memory
         self._runtime: object | None = None
         self._interaction: EpisodeInteraction | None = None
         self._provider: AgenticVLAProvider | None = None
@@ -597,6 +625,24 @@ class RuntimeAgentEpisodeRunner:
                     }
             return evidence
 
+        episode_id = interaction.reset_context.episode_id
+        task_metadata: dict[str, Any] = {
+            "session_id": episode_id,
+            "actor": "robotics-agent",
+        }
+        if self._memory is not None:
+            # The Environment authors the first model message from the public
+            # instruction, so recall travels beside it rather than inside the
+            # prompt: the runtime appends this block after the environment
+            # content and the Environment never sees it.
+            recalled = self._memory.recall(
+                task_id=task.task_id,
+                instruction=task.instruction,
+                episode_id=episode_id,
+            )
+            if recalled:
+                task_metadata["agent_memory_context"] = recalled
+
         try:
             result = self._runtime.run(
                 AgentTask(
@@ -604,13 +650,17 @@ class RuntimeAgentEpisodeRunner:
                     system=self._system_prompt,
                     prompt=task.instruction,
                     tools=("vla_act", "finish"),
-                    metadata={
-                        "session_id": interaction.reset_context.episode_id,
-                        "actor": "robotics-agent",
-                    },
+                    metadata=task_metadata,
                     task_payload=payload,
                 )
             )
+            if self._memory is not None:
+                self._memory.observe(
+                    task_id=task.task_id,
+                    instruction=task.instruction,
+                    episode_id=episode_id,
+                    result=result,
+                )
             if self._provider is None:
                 raise RuntimeError("Agent runtime did not construct its Episode VLA provider")
             turns = getattr(result, "turns", None)

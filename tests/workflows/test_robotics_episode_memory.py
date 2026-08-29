@@ -1,0 +1,187 @@
+"""Memory for the robotics evaluation route: gating, recall, and projection."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from alphaapollo.common.environment.base import EnvironmentTransition
+from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
+from alphaapollo.workflows.config import ConfigError, MemoryConfig, parse_run_config
+from alphaapollo.workflows.memory import WORKFLOW_MEMORY_HEADER, WorkflowMemorySession
+from alphaapollo.workflows.robotics_episode_memory import (
+    RoboticsEpisodeMemory,
+    build_robotics_episode_memory,
+)
+from tests.workflows.test_robotics_evaluation import _raw_config
+
+
+def _agent_config(tmp_path: Path, **memory: object) -> dict[str, object]:
+    raw = _raw_config(tmp_path)
+    raw["runtimes"] = {"robot_agent": {"type": "fake"}}
+    raw["deployment"] = {"type": "fake", "options": {}}
+    raw["driver"] = {
+        "type": "agent",
+        "options": {"runtime": "robot_agent", "system_prompt": "drive the robot"},
+    }
+    if memory:
+        raw["memory"] = dict(memory)
+    return raw
+
+
+def _terminal_result(task_id: str = "row-0-0") -> AgentResult:
+    return AgentResult(
+        task_id=f"{task_id}:episode",
+        final_text="the bowl stayed on the table",
+        metadata={"environment_init": {"benchmark": "libero"}},
+        turns=(
+            AgentTurn(
+                index=0,
+                generation_request=object(),
+                generation_response=object(),
+                environment_transition=EnvironmentTransition(
+                    observation={"environment_success": False},
+                    reward=0.0,
+                    done=True,
+                    success=False,
+                    termination_reason="policy_horizon_exhausted",
+                    metadata={"event_id": "row-0-0:episode", "turns_used": 4},
+                ),
+            ),
+        ),
+    )
+
+
+def test_evaluation_without_memory_builds_no_session(tmp_path: Path) -> None:
+    """The default route is untouched: no block, no session, no journal."""
+
+    config = parse_run_config(_agent_config(tmp_path), base_dir=tmp_path)
+
+    assert config.memory is None
+    assert build_robotics_episode_memory(config) is None
+
+
+def test_memory_requires_the_agent_driver(tmp_path: Path) -> None:
+    """Under a driver with no agent prompt the block would do nothing."""
+
+    raw = _raw_config(tmp_path)
+    raw["memory"] = {"adapter": "robotics", "profile": "full"}
+
+    with pytest.raises(ConfigError, match="driver.type='agent'"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+def test_memory_is_refused_under_formal_scope(tmp_path: Path) -> None:
+    """Formal scores sample rollouts as independent repetitions."""
+
+    raw = _agent_config(tmp_path, adapter="robotics", profile="full")
+    execution = raw["execution"]
+    assert isinstance(execution, dict)
+    execution["scope"] = "formal"
+
+    with pytest.raises(ConfigError, match="scope='diagnostic'"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+def test_configured_memory_builds_a_session_scoped_to_the_profile(tmp_path: Path) -> None:
+    config = parse_run_config(
+        _agent_config(tmp_path, adapter="robotics", profile="full"),
+        base_dir=tmp_path,
+    )
+
+    memory = build_robotics_episode_memory(config)
+
+    assert isinstance(memory, RoboticsEpisodeMemory)
+    assert config.evaluation_profile is not None
+    assert memory._session.workflow_name == f"evaluation:{config.evaluation_profile.profile_id}"
+    assert memory._session.run_id == "test-run"
+    assert memory._session.journal_path == config.output.directory / "workflow-memory.jsonl"
+
+
+def test_episode_outcome_is_recalled_by_the_next_episode(tmp_path: Path) -> None:
+    """The evidence one attempt leaves is what the next attempt receives."""
+
+    session = WorkflowMemorySession(
+        MemoryConfig(adapter="robotics", profile="full"),
+        workflow_name="evaluation:profile-v1",
+        run_id="run-1",
+        journal_path=tmp_path / "workflow-memory.jsonl",
+    )
+    memory = RoboticsEpisodeMemory(session)
+
+    # The full profile always renders the branch scratchpad block, so a
+    # first episode gets context without any recalled evidence in it.
+    first = memory.recall(task_id="row-0-0", instruction="place the bowl", episode_id="e-0")
+    assert WORKFLOW_MEMORY_HEADER not in first
+
+    memory.observe(
+        task_id="row-0-0",
+        instruction="place the bowl",
+        episode_id="e-0",
+        result=_terminal_result(),
+    )
+    recalled = memory.recall(task_id="row-0-0", instruction="place the bowl", episode_id="e-1")
+
+    assert WORKFLOW_MEMORY_HEADER in recalled
+    assert '"success":false' in recalled
+    assert '"termination_reason":"policy_horizon_exhausted"' in recalled
+    assert '"agent_summary_trust":"untrusted"' in recalled
+    events = [
+        json.loads(line)
+        for line in (tmp_path / "workflow-memory.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    committed = [event["entry_id"] for event in events if event["kind"] == "write_committed"]
+    retrieved = [event for event in events if event["kind"] == "memory_retrieve"]
+    assert committed and retrieved
+    assert retrieved[-1]["entry_ids"] == committed
+
+
+def test_a_different_task_recalls_nothing(tmp_path: Path) -> None:
+    session = WorkflowMemorySession(
+        MemoryConfig(adapter="robotics", profile="full"),
+        workflow_name="evaluation:profile-v1",
+        run_id="run-1",
+        journal_path=tmp_path / "workflow-memory.jsonl",
+    )
+    memory = RoboticsEpisodeMemory(session)
+    memory.observe(
+        task_id="row-0-0",
+        instruction="place the bowl",
+        episode_id="e-0",
+        result=_terminal_result(),
+    )
+
+    other = memory.recall(task_id="row-1-0", instruction="open the drawer", episode_id="e-0")
+
+    assert WORKFLOW_MEMORY_HEADER not in other
+
+
+def test_memory_faults_never_fail_the_episode(tmp_path: Path) -> None:
+    """An evaluated episode is the evaluator's to score; memory is best effort."""
+
+    class ExplodingSession(WorkflowMemorySession):
+        def render_context(self, *args: object, **kwargs: object) -> str:
+            raise RuntimeError("backend down")
+
+        def observe_output(self, *args: object, **kwargs: object) -> str | None:
+            raise RuntimeError("backend down")
+
+    memory = RoboticsEpisodeMemory(
+        ExplodingSession(
+            MemoryConfig(adapter="robotics", profile="full"),
+            workflow_name="evaluation:profile-v1",
+            run_id="run-1",
+            journal_path=tmp_path / "workflow-memory.jsonl",
+        )
+    )
+
+    # A failing session yields no context at all rather than propagating.
+    assert memory.recall(task_id="row-0-0", instruction="place the bowl", episode_id="e-0") == ""
+    memory.observe(
+        task_id="row-0-0",
+        instruction="place the bowl",
+        episode_id="e-0",
+        result=_terminal_result(),
+    )

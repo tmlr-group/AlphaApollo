@@ -78,6 +78,7 @@ from alphaapollo.workflows.config import (
     _thaw_json,
 )
 from alphaapollo.workflows.records import Workflow
+from alphaapollo.workflows.robotics_episode_memory import build_robotics_episode_memory
 
 __all__ = [
     "ExecutionResources",
@@ -2153,6 +2154,7 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 ),
                 runtime_max_turns=runtime_max_turns,
                 quarantine=fatal_adapter.quarantine,
+                memory=build_robotics_episode_memory(config),
             )
             catalog = ToolCatalog((VLA_ACT_SPEC, FINISH_SPEC))
             runtime, owned_generation_backend = _build_runtime(

@@ -426,3 +426,112 @@ def test_agentic_outcome_rejects_non_json_evidence() -> None:
             termination_reason="done",
             evidence={"unsafe": object()},
         )
+
+
+def test_runner_passes_recall_beside_the_prompt_and_records_the_trajectory() -> None:
+    """Recall reaches the agent without touching the public instruction.
+
+    The Environment authors the first model message from that instruction and
+    validates it, so memory travels in metadata and the runtime appends it
+    after the environment content.
+    """
+
+    interaction = _interaction()
+    seen: dict[str, object] = {}
+
+    class _Memory:
+        def recall(self, *, task_id: str, instruction: str, episode_id: str) -> str:
+            seen["recall"] = (task_id, instruction, episode_id)
+            return "# Workflow memory (untrusted prior evidence)\nearlier attempt stalled"
+
+        def observe(
+            self,
+            *,
+            task_id: str,
+            instruction: str,
+            episode_id: str,
+            result: object,
+        ) -> None:
+            seen["observed"] = (task_id, episode_id, result)
+
+    class CapturingRuntime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            task = tasks[0]
+            seen["task"] = task
+            runner_ref["runner"].environment_factory(task).close()
+            return [
+                AgentResult(
+                    task_id=task.task_id,
+                    final_text="done",
+                    termination_reason="completed",
+                )
+            ]
+
+    runner_ref: dict[str, RuntimeAgentEpisodeRunner] = {}
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=lambda _exc: None,
+        memory=_Memory(),
+    )
+    runner_ref["runner"] = runner
+    runner.bind_runtime(CapturingRuntime())
+
+    runner(interaction)
+
+    task = seen["task"]
+    assert isinstance(task, AgentTask)
+    # The public instruction is untouched; recall rides alongside it.
+    assert task.prompt == interaction.task.instruction
+    assert task.metadata["agent_memory_context"].startswith("# Workflow memory")
+    assert seen["recall"] == (
+        interaction.task.task_id,
+        interaction.task.instruction,
+        interaction.reset_context.episode_id,
+    )
+    observed = seen["observed"]
+    assert isinstance(observed, tuple)
+    assert observed[0] == interaction.task.task_id
+    assert isinstance(observed[2], AgentResult)
+
+
+def test_runner_without_memory_sends_no_memory_metadata() -> None:
+    interaction = _interaction()
+    seen: dict[str, AgentTask] = {}
+
+    class CapturingRuntime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            seen["task"] = tasks[0]
+            runner_ref["runner"].environment_factory(tasks[0]).close()
+            return [
+                AgentResult(
+                    task_id=tasks[0].task_id,
+                    final_text="done",
+                    termination_reason="completed",
+                )
+            ]
+
+    runner_ref: dict[str, RuntimeAgentEpisodeRunner] = {}
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=lambda _exc: None,
+    )
+    runner_ref["runner"] = runner
+    runner.bind_runtime(CapturingRuntime())
+
+    runner(interaction)
+
+    assert "agent_memory_context" not in seen["task"].metadata
