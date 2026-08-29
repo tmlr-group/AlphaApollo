@@ -32,6 +32,13 @@ from alphaapollo.reasoning.verification.lean4 import (
     build_lean4_command,
     extract_lean4_proof,
 )
+from alphaapollo.reasoning.verification.registry import (
+    CustomVerifierFactory,
+    available_custom_verifiers,
+    create_custom_verifier,
+    get_custom_verifier_factory,
+    register_custom_verifier,
+)
 from alphaapollo.reasoning.verification.witness import (
     WITNESS_KIND,
     WITNESS_MEDIA_TYPE,
@@ -45,6 +52,7 @@ from alphaapollo.reasoning.verification.witness import (
 __all__ = [
     "AgentVerifier",
     "AgentVerifierConfig",
+    "CustomVerifierFactory",
     "DeterministicCheck",
     "DeterministicVerificationError",
     "DeterministicVerifier",
@@ -71,7 +79,11 @@ __all__ = [
     "WITNESS_SCHEMA_VERSION",
     "WitnessRecorder",
     "assert_safe_lean4_proof",
+    "available_custom_verifiers",
     "build_lean4_command",
+    "create_custom_verifier",
     "extract_lean4_proof",
+    "get_custom_verifier_factory",
+    "register_custom_verifier",
     "request_fingerprint",
 ]

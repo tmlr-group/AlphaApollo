@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+import gzip
+import json
+from functools import partial
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
+from demo.adapters.math_view import build_math_view
 from demo.adapters.vla_view import build_vla_view, resolve_vla_video
+from demo.serve import bundled_math_runs
+from demo.ui import app as demo_app
 from demo.ui.app import render
 
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLES = ROOT / "demo" / "bundles"
 BIO = BUNDLES / "bio"
+BIO_GENE_RUN = BIO / "apollo-bio-gene-demo-gpt56-issue252-aligned"
+BIO_DRUG_RUN = BIO / "apollo-bio-drug-state-gpu4-20260822"
+BIO_DRUG_EVOLUTION_RUN = BIO / "apollo-bio-drug-gpt56-high-15r-20260822"
 VLA = BUNDLES / "vla" / "exp002"
 MATH = BUNDLES / "math" / "steiner-scale" / "run-data.js"
+MATH_RUNS = bundled_math_runs()
 
 
 def test_bundled_domains_render_the_shared_three_block_interface() -> None:
@@ -24,6 +37,17 @@ def test_bundled_domains_render_the_shared_three_block_interface() -> None:
         assert "Proposals and statistics" in page
         assert f"data-run-domain={domain}" in page
         assert sum(f"data-run-domain={other}" in page for other in ("bio", "vla", "math")) == 1
+
+
+def test_navigation_and_domain_indices_follow_math_bio_vla_order() -> None:
+    expected = {"math": "01 · MATH", "bio": "02 · BIO", "vla": "03 · VLA"}
+    for domain, domain_index in expected.items():
+        page = render(BIO, f"view={domain}", math_data=MATH, vla_bundle=VLA)
+        navigation = page.split("<nav class=unified-nav", 1)[1].split("</nav>", 1)[0]
+
+        assert navigation.index("01 MATH") < navigation.index("02 BIO")
+        assert navigation.index("02 BIO") < navigation.index("03 VLA")
+        assert domain_index in page
 
 
 def test_vla_sidebar_and_media_are_owned_by_the_vla_bundle() -> None:
@@ -42,15 +66,78 @@ def test_vla_sidebar_and_media_are_owned_by_the_vla_bundle() -> None:
 
 
 def test_bio_replay_matches_the_shared_live_console_contract() -> None:
-    page = render(BIO, "view=bio", math_data=MATH, vla_bundle=VLA)
+    page = render(
+        BIO,
+        f"view=bio&run={BIO_GENE_RUN}",
+        math_data=MATH,
+        vla_bundle=VLA,
+    )
 
     assert "data-bio-replay" in page
     assert "data-bio-curve" in page
     assert "data-bio-slider" in page
+    assert "EVOLUTION SCRUBBER" in page
     assert "LIVE VIRTUAL CELL RESPONSE" in page
+    assert "01 · PERTURB" in page
+    assert "LABEL-EFFICIENT GENE RANKING" in page
+    assert "Candidate gene + basal K562 cell state" in page
+    assert "LLM RE-RANK" in page
+    assert "APPLICATION VALUE" in page
+    assert "data-bio-locus-effect" in page
+    assert "data-bio-locus-exons" in page
+    assert "data-bio-field=locusCoordinate" in page
+    assert "data-bio-response-matrix" in page
+    assert "data-bio-field=cellActivity" in page
+    assert "RAW VC RESPONSE MATRIX" in page
+    assert "data-bio-pathway-response" in page
+    assert "Animated pathway activity" in page
     assert "LLM OUTPUT TRAJECTORY" in page
     assert "Recall @ FDR" in page
     assert "STATE TOOL CALL" in page
+
+    script = (ROOT / "demo" / "ui" / "static" / "bio_replay.js").read_text()
+    assert "ensureLocusExonSlots" in script
+    assert "locusExons.innerHTML" not in script
+    assert "void stage.offsetWidth" in script
+    overview = page.split("data-workbench-block=01", 1)[1].split("data-workbench-block=02", 1)[0]
+    replay = page.split("data-workbench-block=02", 1)[1].split("data-workbench-block=03", 1)[0]
+    assert "LABEL-EFFICIENT GENE RANKING" in overview
+    assert "LABEL-EFFICIENT GENE RANKING" not in replay
+
+
+def test_bundled_gene_run_beats_its_matched_vc_baseline() -> None:
+    page = render(BIO, f"view=bio&run={BIO_GENE_RUN}", math_data=MATH, vla_bundle=VLA)
+
+    assert "15× EVOLUTION LOOP" in page
+    assert "MATCHED CONTROL" in page
+    assert "VC-Ridge · vc-ridge-b1f94b18f109" in page
+    assert "1.000" in page
+    assert "0.667" in page
+    assert "+0.333" in page
+
+
+def test_gene_and_drug_runs_share_one_bio_interface() -> None:
+    pages = [
+        render(BIO, f"view=bio&run={run}", math_data=MATH, vla_bundle=VLA)
+        for run in (BIO_GENE_RUN, BIO_DRUG_EVOLUTION_RUN)
+    ]
+
+    for page in pages:
+        assert page.count("data-workbench-block=") == 3
+        assert "Task, workflow, and loop summary" in page
+        assert "Media and LLM trajectory" in page
+        assert "Proposals and statistics" in page
+        assert "data-bio-replay-shell" in page
+        assert "LIVE VIRTUAL CELL RESPONSE" in page
+        assert "bio-live-grid" in page
+        assert "bio-replay-media" in page
+        assert "bio-live-stats" in page
+        assert "vc-only baseline" in page.lower()
+        assert "LLM OUTPUT TRAJECTORY" in page
+
+    gene, drug = pages
+    assert "CURRENT TOP-RANKED GENE" in gene
+    assert "RDKIT 2D STRUCTURE" in drug
 
 
 def test_bundle_excludes_private_and_machine_specific_artifacts() -> None:
@@ -64,3 +151,333 @@ def test_bundle_excludes_private_and_machine_specific_artifacts() -> None:
         assert "/home/" not in text
         assert "/data0/" not in text
         assert "BEGIN PRIVATE KEY" not in text
+
+
+def test_bio_compares_accepted_head_with_strictly_matched_vc_baseline(
+    tmp_path: Path,
+) -> None:
+    agent_dir = tmp_path / "agent"
+    baseline_dir = tmp_path / "baseline"
+    agent_dir.mkdir()
+    baseline_dir.mkdir()
+    agent = json.loads((BIO_GENE_RUN / "demo_run.json").read_text())
+    agent["rounds"][-1]["metrics"] = {"recall_at_budget": 0.123, "recall_at_fdr": 0.123}
+    (agent_dir / "demo_run.json").write_text(json.dumps(agent))
+    baseline = {
+        "schema_version": 1,
+        "kind": "state_gene_discovery_vc_baseline",
+        "run_id": "vc-ridge-fixture",
+        "task": {
+            "dataset": agent["task"]["dataset"],
+            "phenotype": agent["task"]["phenotype"],
+            "split": agent["task"]["split"],
+            "candidate_count": agent["task"]["candidate_count"],
+        },
+        "method": {"name": "VC-Ridge", "revision": "fixture-v1"},
+        "provenance": {
+            "state_checkpoint_sha256": agent["provenance"]["state_checkpoint_sha256"],
+            "perturbhd_revision": agent["provenance"]["perturbhd_revision"],
+        },
+        "metrics": {"recall_at_budget": 0.1, "recall_at_fdr": 0.2},
+    }
+    (baseline_dir / "vc_baseline_run.json").write_text(json.dumps(baseline))
+
+    page = render(tmp_path, "view=bio")
+    comparison = page.split("data-section=baseline", 1)[1].split("</section>", 1)[0]
+
+    assert "AlphaApollo vs VC-only baseline" in page
+    assert "ALPHAAPOLLO ACCEPTED HEAD" in page
+    assert "data-bio-field=baselineDelta" in page
+    assert '"baseline_recall_at_budget":0.1' in page
+    assert "MATCHED CONTROL" in page
+    assert "VC-Ridge · vc-ridge-fixture" in page
+    assert "+0.900" in page
+    assert "+0.467" in page
+    assert "1.000" in comparison
+    assert "0.123" not in comparison
+
+
+def test_bio_does_not_compare_a_baseline_from_another_checkpoint(tmp_path: Path) -> None:
+    agent_dir = tmp_path / "agent"
+    baseline_dir = tmp_path / "baseline"
+    agent_dir.mkdir()
+    baseline_dir.mkdir()
+    agent = json.loads((BIO_GENE_RUN / "demo_run.json").read_text())
+    (agent_dir / "demo_run.json").write_text(json.dumps(agent))
+    (baseline_dir / "vc_baseline_run.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "kind": "state_gene_discovery_vc_baseline",
+                "run_id": "wrong-checkpoint",
+                "task": {
+                    "dataset": agent["task"]["dataset"],
+                    "phenotype": agent["task"]["phenotype"],
+                    "split": agent["task"]["split"],
+                    "candidate_count": agent["task"]["candidate_count"],
+                },
+                "method": {"name": "VC-Ridge", "revision": "fixture-v1"},
+                "provenance": {
+                    "state_checkpoint_sha256": "different",
+                    "perturbhd_revision": agent["provenance"]["perturbhd_revision"],
+                },
+                "metrics": {"recall_at_budget": 0.1, "recall_at_fdr": 0.2},
+            }
+        )
+    )
+
+    page = render(tmp_path, "view=bio")
+
+    assert "BASELINE NOT ATTACHED" in page
+    assert "wrong-checkpoint" not in page
+
+
+def test_real_gpu4_drug_bundle_renders_response_and_receipts() -> None:
+    page = render(BIO, f"view=bio&run={BIO_DRUG_RUN}", math_data=MATH, vla_bundle=VLA)
+
+    assert "data-bio-drug-replay" in page
+    assert "01 · PERTURB" in page
+    assert "02 · VIRTUAL CELL" in page
+    assert "03 · RESPONSE QUALITY" in page
+    assert "LIVE VIRTUAL CELL RESPONSE" in page
+    assert "CONDITION SCRUBBER" in page
+    assert "VC FEATURE-RESPONSE PROFILE" in page
+    assert "data-drug-profile-line" in page
+    assert "data-drug-profile-point" in page
+    assert "data-drug-matrix" not in page
+    assert "VC-ONLY BASELINE" in page
+    assert "LLM OUTPUT TRAJECTORY" in page
+    assert "NVIDIA A800-SXM4-80GB" in page
+    assert "REAL TAHOE TASK" in page
+    assert "Bortezomib" in page
+    assert "STATE-SIGNAL BASELINE" in page
+    assert "0.273" in page
+    assert "3/11 failures recovered" in page
+    assert "top 5% · 37 conditions" in page
+    assert "Which predictions should we verify first?" in page
+    assert "NOT DRUG HIT DISCOVERY" in page
+    assert "TARGET ALPHAAPOLLO LOOP" in page
+    assert "CURRENT GPU4 ACCEPTANCE PATH" in page
+    assert "No optimized ranking or measured lift is available" in page
+    assert "Why AlphaApollo can improve over the VC-only baseline" in page
+    assert "Rank once by STATE effect RMS" in page
+    assert "Combine evidence, score, retain, and revise" in page
+    assert "OBJECTIVE-ALIGNED" in page
+    assert "MULTI-EVIDENCE" in page
+    assert "ADAPTIVE & AUDITABLE" in page
+    assert "superiority becomes factual" in page
+    assert "MEASURED LIFT PENDING" in page
+    assert "STATE VERIFIED" not in page
+    assert "GPU-934b" not in page
+    assert "/data2/" not in (BIO_DRUG_RUN / "demo_run.json").read_text()
+
+
+def test_real_drug_evolution_renders_strict_lift_and_rdkit_structure() -> None:
+    page = render(
+        BIO,
+        f"view=bio&run={BIO_DRUG_EVOLUTION_RUN}",
+        math_data=MATH,
+        vla_bundle=VLA,
+    )
+
+    assert "RDKIT 2D STRUCTURE · CANONICAL SMILES" in page
+    assert "data-drug-field=formula" in page
+    assert "GPT-5.6 SOL · HIGH · 15 ROUNDS" in page
+    assert "MEASURED LIFT" in page
+    assert "Δ +0.273" in page
+    assert "6/11 failures recovered" in page
+    assert "best 0.545" in page
+    assert "drug-proposal-line" in page
+    assert "drug-head-line" in page
+    assert "--score:" not in page
+    assert "NOT RUN" not in page
+    assert "<img class=drug-molecule" in page
+    script = (ROOT / "demo" / "ui" / "static" / "bio_drug_replay.js").read_text()
+    assert ".innerHTML" not in script
+    assert "data:image/svg+xml" in script
+
+
+def test_drug_adapter_rejects_evolution_without_strict_lift(tmp_path: Path) -> None:
+    from demo.adapters.bio_drug import build_drug_view
+
+    payload = json.loads((BIO_DRUG_EVOLUTION_RUN / "demo_run.json").read_text())
+    payload["evolution"]["recall_at_5pct"] = payload["baseline"]["recall_at_5pct"]
+    (tmp_path / "demo_run.json").write_text(json.dumps(payload))
+
+    import pytest
+
+    with pytest.raises(ValueError, match="strict lift"):
+        build_drug_view(tmp_path)
+
+
+def test_drug_adapter_rejects_baseline_that_disagrees_with_seed(tmp_path: Path) -> None:
+    from demo.adapters.bio_drug import build_drug_view
+
+    payload = json.loads((BIO_DRUG_EVOLUTION_RUN / "demo_run.json").read_text())
+    payload["baseline"].update(hits_at_budget=0, recall_at_5pct=0.0)
+    payload["evolution"].update(
+        baseline_recall_at_5pct=0.0,
+        delta=payload["evolution"]["recall_at_5pct"],
+    )
+    (tmp_path / "demo_run.json").write_text(json.dumps(payload))
+
+    import pytest
+
+    with pytest.raises(ValueError, match="strict lift"):
+        build_drug_view(tmp_path)
+
+
+def test_drug_adapter_rejects_active_svg_markup(tmp_path: Path) -> None:
+    from demo.adapters.bio_drug import build_drug_view
+
+    payload = json.loads((BIO_DRUG_EVOLUTION_RUN / "demo_run.json").read_text())
+    payload["candidates"][0]["chemistry"]["structure_svg"] = (
+        "<?xml version='1.0'?><svg onload='alert(1)'></svg>"
+    )
+    (tmp_path / "demo_run.json").write_text(json.dumps(payload))
+
+    import pytest
+
+    with pytest.raises(ValueError, match="unsafe RDKit SVG"):
+        build_drug_view(tmp_path)
+
+
+def test_drug_adapter_rejects_a_malformed_response_matrix(tmp_path: Path) -> None:
+    from demo.adapters.bio_drug import build_drug_view
+
+    payload = json.loads((BIO_DRUG_RUN / "demo_run.json").read_text())
+    payload["candidates"][0]["gpu_forward"]["response_matrix"]["values"] = [[0.0]]
+    (tmp_path / "demo_run.json").write_text(json.dumps(payload))
+
+    import pytest
+
+    with pytest.raises(ValueError, match="8 rows"):
+        build_drug_view(tmp_path)
+
+
+def test_math_registry_exposes_all_four_task_owned_replays() -> None:
+    views = [build_math_view(path) for path in MATH_RUNS]
+
+    assert [view["task_slug"] for view in views] == [
+        "steiner-scale",
+        "warehouse-mapf",
+        "non-obtuse-mesh",
+        "jobshop",
+    ]
+    assert [view["task_type"] for view in views] == ["steiner", "mapf", "mesh", "jobshop"]
+    assert [len(view["steps"]) for view in views] == [10, 10, 12, 10]
+    assert all(view["replay_cases"] for view in views)
+
+
+def test_math_baselines_are_derived_from_the_recorded_verifier_scores() -> None:
+    views = {view["task_slug"]: view for view in map(build_math_view, MATH_RUNS)}
+
+    steiner = views["steiner-scale"]["replay_cases"][-1]["benchmark"]
+    assert steiner["baseline_name"] == "Terminal-only MST"
+    assert steiner["baseline_score"] == 1.0
+    assert steiner["best_score"] < steiner["baseline_score"]
+    assert steiner["state"] == "improved"
+
+    mapf = [case["benchmark"] for case in views["warehouse-mapf"]["replay_cases"]]
+    assert all(benchmark["baseline_iteration"] == 1 for benchmark in mapf)
+    assert mapf[0]["status"] == "ALL CASES FEASIBLE"
+    assert [benchmark["state"] for benchmark in mapf] == [
+        "complete",
+        "incomplete",
+        "incomplete",
+    ]
+    assert mapf[-1]["best_score"] == 1454.0
+
+    mesh = [case["benchmark"] for case in views["non-obtuse-mesh"]["replay_cases"]]
+    assert all(benchmark["baseline_score"] > 0 for benchmark in mesh)
+    assert all(benchmark["best_score"] == 0 for benchmark in mesh)
+    assert all(benchmark["state"] == "complete" for benchmark in mesh)
+
+    jobshop = views["jobshop"]["replay_cases"][-1]["benchmark"]
+    assert jobshop["baseline_name"] == "Sequential first-fit"
+    assert jobshop["baseline_score"] == 2296.0
+    assert jobshop["best_score"] == 580.0
+    assert jobshop["improvement_percent"] > 74.0
+
+
+def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
+    expected = {
+        "steiner-scale": (
+            "steiner",
+            "Connect every point with less wire",
+            "Plan a lower-cost fiber backbone",
+            "Terminal-only MST",
+        ),
+        "warehouse-mapf": (
+            "mapf",
+            "Move every robot without crashing",
+            "Route a dense robot fleet through shared aisles",
+            "Independent shortest paths",
+        ),
+        "non-obtuse-mesh": (
+            "mesh",
+            "Repair the mesh with fewer points",
+            "Repair a mesh before running physical analysis",
+            "No repair points",
+        ),
+        "jobshop": (
+            "jobshop",
+            "Finish every job sooner",
+            "Schedule a flexible production line",
+            "Sequential first-fit",
+        ),
+    }
+
+    for slug, (task_type, title, mission, baseline) in expected.items():
+        page = render(
+            BIO,
+            f"view=math&task={slug}",
+            math_runs=MATH_RUNS,
+            vla_bundle=VLA,
+        )
+
+        assert page.count("data-workbench-block=") == 3
+        assert "Recorded optimization tasks · 4" in page
+        assert f"data-math-task={task_type}" in page
+        assert title in page
+        assert mission in page
+        assert baseline in page
+        assert "WHY ITERATION MATTERS" in page
+        assert "BASELINE COMPARISON" in page
+        assert "ALPHAAPOLLO BEST" in page
+        assert "data-math-field=baselineScore" in page
+        assert f"task={slug}" in page
+
+
+def test_http_server_compresses_the_large_math_replay() -> None:
+    handler = partial(
+        demo_app._Handler,
+        runs_dir=BIO,
+        math_data=None,
+        math_runs=MATH_RUNS,
+        vla_bundle=VLA,
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    connection = HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+    try:
+        connection.request(
+            "GET",
+            "/?view=math&task=warehouse-mapf",
+            headers={"Accept-Encoding": "gzip"},
+        )
+        response = connection.getresponse()
+        encoded = response.read()
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    decoded = gzip.decompress(encoded)
+    assert response.status == 200
+    assert response.getheader("Content-Encoding") == "gzip"
+    assert response.getheader("Vary") == "Accept-Encoding"
+    assert b"Route a dense robot fleet through shared aisles" in decoded
+    assert len(encoded) < len(decoded) // 5

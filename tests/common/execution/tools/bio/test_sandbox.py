@@ -1,0 +1,172 @@
+"""Podman-free contract tests for the canonical Apollo-Bio sandbox."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+from pydantic import BaseModel, ConfigDict
+
+from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
+from alphaapollo.common.execution.sandbox.base import BIO_TOOL_SANDBOX_PROFILE
+from alphaapollo.common.execution.tools.bio.sandbox import (
+    BioSandboxToolBinding,
+    BioToolSandbox,
+    StagedInput,
+)
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
+
+_DIGEST = "a" * 64
+_IMAGE = f"localhost/alphaapollo-bio-vc@sha256:{_DIGEST}"
+
+
+class EchoResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    value: str
+
+
+class FakeBackend:
+    def __init__(self, *, result_call_id: str | None = None) -> None:
+        self.files: dict[str, bytes] = {}
+        self.released = False
+        self.result_call_id = result_call_id
+
+    @property
+    def image_digest(self) -> str:
+        return f"sha256:{_DIGEST}"
+
+    def copy_in(self, host_src: str, container_path: str) -> None:
+        self.files[container_path] = Path(host_src).read_bytes()
+
+    def copy_out(self, container_path: str, host_dest: str) -> None:
+        Path(host_dest).write_bytes(self.files[container_path])
+
+    def exec_argv(self, argv) -> ToolCallRecord:
+        if argv[:2] == ["mkdir", "-p"]:
+            return ToolCallRecord(tool_id="test", exit_code=0)
+        if argv[0] == "sha256sum":
+            digest = hashlib.sha256(self.files[argv[1]]).hexdigest()
+            return ToolCallRecord(tool_id="test", stdout=f"{digest}  {argv[1]}\n", exit_code=0)
+        request = json.loads(self.files["/workspace/request.json"])
+        payload = {
+            "schema_version": 1,
+            "tool_id": request["tool_id"],
+            "call_id": self.result_call_id or request["call_id"],
+            "status": "ok",
+            "outputs": [],
+            "data": {"value": request["arguments"]["value"]},
+        }
+        self.files["/workspace/result.json"] = json.dumps(payload).encode()
+        return ToolCallRecord(tool_id="test", exit_code=0)
+
+    def release(self) -> None:
+        self.released = True
+
+
+class FakeManager:
+    def __init__(self, backend: FakeBackend) -> None:
+        self.backend = backend
+        self.profile = None
+
+    def acquire(self, *, kind: str, profile):
+        assert kind == "podman"
+        self.profile = profile
+        return self.backend
+
+
+def _sandbox(
+    tmp_path: Path, *, backend: FakeBackend | None = None
+) -> tuple[BioToolSandbox, ArtifactStore, FakeBackend, FakeManager]:
+    store = ArtifactStore(tmp_path / "artifacts")
+    backend = backend or FakeBackend()
+    manager = FakeManager(backend)
+    binding = BioSandboxToolBinding(
+        tool_id="echo",
+        image=_IMAGE,
+        entrypoint=(
+            "python",
+            "/opt/alphaapollo-bio/container_entrypoint.py",
+            "{request}",
+            "{result}",
+        ),
+        inputs={"payload": StagedInput("payload", "inputs/payload.json", "application/json", 1024)},
+        outputs={},
+        profile=BIO_TOOL_SANDBOX_PROFILE,
+        result_model=EchoResult,
+    )
+    return BioToolSandbox(binding, artifact_store=store, manager=manager), store, backend, manager
+
+
+def test_execute_stages_a_digest_bearing_request_and_returns_receipt(tmp_path: Path) -> None:
+    sandbox, store, backend, manager = _sandbox(tmp_path)
+    ref = store.ref(store.put(b"{}", type_="application/json", created_by="test"))
+
+    response = sandbox.execute(
+        request=ToolRequest(call_id="call-1", tool_id="echo", arguments={"value": "ok"}),
+        context=ExecutionContext(session_id="session-1"),
+        input_artifacts={"payload": ref},
+    )
+
+    assert response.exit_code == 0, response.stderr
+    body = json.loads(response.stdout)
+    assert body["result"] == {"value": "ok"}
+    assert body["sandbox_receipt"]["image_digest"] == f"sha256:{_DIGEST}"
+    staged = json.loads(backend.files["/workspace/request.json"])
+    assert staged["inputs"] == [
+        {
+            "logical_name": "payload",
+            "relative_path": "inputs/payload.json",
+            "sha256": ref.hash,
+            "media_type": "application/json",
+        }
+    ]
+    assert manager.profile.read_only_root is True
+    assert backend.released is True
+    assert response.artifacts[0].id == body["evidence_artifact_id"]
+
+
+def test_execute_rejects_a_result_for_another_call(tmp_path: Path) -> None:
+    sandbox, store, backend, _ = _sandbox(
+        tmp_path, backend=FakeBackend(result_call_id="another-call")
+    )
+    ref = store.ref(store.put(b"{}", type_="application/json", created_by="test"))
+
+    response = sandbox.execute(
+        request=ToolRequest(call_id="call-1", tool_id="echo", arguments={"value": "ok"}),
+        context=ExecutionContext(session_id="session-1"),
+        input_artifacts={"payload": ref},
+    )
+
+    assert json.loads(response.stderr) == {"error": {"code": "invalid_tool_output"}}
+    assert response.exit_code != 0
+    assert backend.released is True
+
+
+def test_binding_rejects_mutable_images_and_absolute_staging_paths() -> None:
+    with pytest.raises(ValueError, match="digest"):
+        BioSandboxToolBinding(
+            tool_id="echo",
+            image="localhost/alphaapollo-bio-vc:v1",
+            entrypoint=("echo",),
+            inputs={},
+            outputs={},
+            profile=BIO_TOOL_SANDBOX_PROFILE,
+            result_model=EchoResult,
+        )
+    with pytest.raises(ValueError, match="relative"):
+        BioSandboxToolBinding(
+            tool_id="echo",
+            image=_IMAGE,
+            entrypoint=("echo",),
+            inputs={
+                "payload": StagedInput(
+                    "payload", "/workspace/inputs/payload.json", "application/json", 1024
+                )
+            },
+            outputs={},
+            profile=BIO_TOOL_SANDBOX_PROFILE,
+            result_model=EchoResult,
+        )

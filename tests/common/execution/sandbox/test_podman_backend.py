@@ -18,6 +18,7 @@ import dataclasses
 import pytest
 
 from alphaapollo.common.execution.sandbox.base import (
+    BIO_TOOL_SANDBOX_PROFILE,
     LEAN_DEFAULT,
     PODMAN_DEFAULT,
     PYTHON_DEFAULT,
@@ -48,6 +49,8 @@ class _ScriptedRunner:
             return PodmanResult(stdout="containerid", stderr="", exit_code=self._run_exit)
         if sub == "exec":
             return self._exec_result
+        if sub == "container":
+            return PodmanResult(stdout=f"sha256:{'a' * 64}\n", stderr="", exit_code=0)
         if sub == "rm":
             return PodmanResult(stdout="", stderr="", exit_code=0)
         return PodmanResult(stdout="", stderr="", exit_code=0)
@@ -95,12 +98,29 @@ def test_backend_starts_container_from_profile_image_no_network_no_mount() -> No
     # security: PODMAN_DEFAULT.network is False → --network none, and never -v
     assert "--network" in run_argv and run_argv[run_argv.index("--network") + 1] == "none"
     assert "-v" not in run_argv and "--volume" not in run_argv
+    assert backend.image_digest == f"sha256:{'a' * 64}"
 
 
-def test_backend_raises_when_container_start_fails() -> None:
+def test_bio_profile_emits_the_complete_container_hardening_set() -> None:
+    runner = _ScriptedRunner()
+    PodmanBackend(profile=BIO_TOOL_SANDBOX_PROFILE, instance_id="bio", runner=runner)
+
+    argv = runner.argvs_for("run")[0]
+    assert "--read-only" in argv
+    assert argv[argv.index("--user") + 1] == "65532:65532"
+    assert argv[argv.index("--cap-drop") + 1] == "all"
+    assert argv[argv.index("--security-opt") + 1] == "no-new-privileges"
+    tmpfs = [argv[index + 1] for index, value in enumerate(argv) if value == "--tmpfs"]
+    assert any(value.startswith("/workspace:rw,size=") for value in tmpfs)
+    assert any(value.startswith("/tmp:rw,size=") for value in tmpfs)
+
+
+def test_backend_removes_partial_container_when_start_fails() -> None:
     r = _ScriptedRunner(run_exit=125)
     with pytest.raises(PodmanBackendError, match="failed to start"):
-        PodmanBackend(profile=PODMAN_DEFAULT, runner=r)
+        PodmanBackend(profile=PODMAN_DEFAULT, instance_id="failed", runner=r)
+
+    assert r.argvs_for("rm") == [["podman", "rm", "-f", "apollo_pod_failed"]]
 
 
 # --- exec mapping -------------------------------------------------------------
@@ -271,9 +291,9 @@ if __name__ == "__main__":
 
 def test_backend_forwards_profile_cpu_and_nofile_caps_to_run() -> None:
     r = _ScriptedRunner()
-    prof = dataclasses.replace(PODMAN_DEFAULT, cpu_seconds=5, max_open_files=128, cpus=0.5)
+    prof = dataclasses.replace(PODMAN_DEFAULT, cpu_seconds=5, max_open_files=5000, cpus=0.5)
     PodmanBackend(profile=prof, instance_id="caps", runner=r)
     run_argv = r.argvs_for("run")[0]
     assert "cpu=5" in run_argv  # RLIMIT_CPU wired (Yiming P1)
-    assert "nofile=128" in run_argv  # RLIMIT_NOFILE wired (Yiming P1)
+    assert "nofile=5000" in run_argv  # RLIMIT_NOFILE wired (Yiming P1)
     assert "--cpus" in run_argv and "0.5" in run_argv  # rate cap wired (Yiming P2)

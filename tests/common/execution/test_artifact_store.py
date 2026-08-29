@@ -117,3 +117,16 @@ def test_put_file_streams_content_into_the_content_addressed_store(tmp_path: Pat
     ref = store.ref(artifact)
 
     assert store.get(ref) == content
+    assert store.verify(ref) is None
+
+
+def test_verify_streams_and_detects_tampering_without_returning_content(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path / "artifacts")
+    artifact = store.put(b"predicted cells", type_="matrix", created_by="state")
+    ref = store.ref(artifact)
+
+    assert store.verify(ref) is None
+
+    (store.root / (artifact.content_ref or "")).write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        store.verify(ref)

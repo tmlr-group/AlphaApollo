@@ -20,9 +20,17 @@ execution:
   concurrency: 1
   resume: true
 
+# Omit or leave null for byte-for-byte memory-off behavior. Runnable recipes
+# opt in with `memory: {mode: working, top_k: 3}`.
+memory: null
+
 # Gold is optional and remains outside the model-facing WorkflowInput. Runnable
 # benchmark configs may select a private prepared-data build for post-run grading.
 scoring: null
+
+# Structured, aggregate-only benchmark grading is distinct from per-row answer
+# scoring. Bio recipes opt in through `grader@grading: bio_perturb_hd`.
+grading: null
 
 # Every runnable leaf must select its own output directory.
 output:

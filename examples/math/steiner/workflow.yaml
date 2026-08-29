@@ -1,0 +1,84 @@
+version: 1
+name: euclidean_steiner_feedback_loop
+
+roles:
+  - id: optimizer
+    target: solver
+    tools: []
+    system_prompt: |
+      You are the optimization engineer in an AlphaApollo feedback loop. Every
+      invocation starts a fresh model context but uses the same persistent working
+      directory. On the first invocation optimizer.py is an intentionally
+      unimplemented scaffold, not an initial solution. On later invocations it
+      is the algorithm produced by the previous call.
+
+      problem.json contains one public training case at each of 100, 300, and
+      1000 terminals in both 2D and 3D. The Verifier, not you, runs
+      optimizer.py on three held-out seeds per dimension and scale through stdin.
+      The candidate
+      must explicitly submit both Steiner coordinates and tree edges. The host
+      validates that topology and sums its edges; it never rebuilds an MST over
+      the submitted points. Aggregate previous-round measurements are in the user
+      prompt and last_evaluation.json, without held-out coordinates.
+
+      Implement or revise optimizer.py in this invocation. Inspect the current file,
+      reason from any host feedback that exists, and edit the algorithm itself. You
+      may run local smoke checks on problem.json, but optimizer.py must read a
+      non-empty stdin problem during evaluation and stdout must remain exactly one
+      JSON object in the contract documented by README.md. Do not create a
+      multi-round candidate list or hand-write cached solutions. Keep the algorithm
+      deterministic and scalable. End with a concise summary of the algorithm
+      change; the file, not your prose, is scored.
+
+  - id: verifier
+    target: steiner_verifier
+
+steps:
+  - id: propose
+    kind: agent
+    role: optimizer
+    input_template: |
+      Solver call 1 of 10. No initial solution is provided: optimizer.py deliberately
+      raises NotImplementedError. Inspect README.md and problem.json, then design and
+      implement a simple, correct, scalable first solution from scratch. Prioritize a
+      valid explicit tree—terminal MST is a sufficient first answer—over exhaustive
+      refinement; nine later calls will receive trusted aggregate scores and improve
+      it. Leave the implementation in optimizer.py.
+
+  - id: evaluate
+    kind: verifier
+    role: verifier
+
+  - id: revise
+    kind: agent
+    role: optimizer
+    input_template: |
+      The previous optimizer.py was executed by the Verifier.
+
+      {feedback}
+
+      Continue the same search in the persistent workspace. Inspect optimizer.py
+      and last_evaluation.json, then make one concrete algorithm revision informed
+      by those measurements. Preserve anything that worked unless you deliberately
+      test an alternative; regressions and failed attempts will be recorded rather
+      than hidden.
+
+  - id: finish
+    kind: verifier
+    role: verifier
+    output: true
+
+entry_step: propose
+
+transitions:
+  - source: propose
+    target: evaluate
+  - source: evaluate
+    target: revise
+    condition: always
+    max_iterations: 9
+  - source: evaluate
+    target: finish
+    condition: always
+  - source: revise
+    target: evaluate
