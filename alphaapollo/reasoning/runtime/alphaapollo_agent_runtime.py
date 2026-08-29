@@ -341,7 +341,13 @@ class _PerSlotEnvironmentBatch:
     def terminate(self, active_mask: Sequence[bool], reason: str) -> None:
         if len(active_mask) != len(self._environments):
             raise RuntimeError("Environment batch terminate cardinality mismatch")
-        futures: list[concurrent.futures.Future[Any]] = []
+        # Teardown runs one slot at a time, in slot order. Each slot has its own
+        # worker now, so submitting them all at once would let two Environments
+        # tear down concurrently and in an arbitrary order -- an observable
+        # change for anything that records teardown, and no faster in any way
+        # that matters. One slot's failure must still not skip the next, so
+        # errors are collected and the first is raised once every slot is done.
+        first_error: BaseException | None = None
         for index, (initialized, environment, active) in enumerate(
             zip(self._initialized, self._environments, active_mask, strict=True)
         ):
@@ -349,15 +355,19 @@ class _PerSlotEnvironmentBatch:
                 continue
             terminate = getattr(environment, "terminate", None)
             if callable(terminate):
-                futures.append(self._executors[index].submit(terminate, reason))
-        for future in futures:
-            future.result()
+                try:
+                    self._executors[index].submit(terminate, reason).result()
+                except BaseException as exc:
+                    first_error = first_error or exc
+        if first_error is not None:
+            raise first_error
 
     def close(self) -> None:
-        futures: list[concurrent.futures.Future[Any]] = []
         closed: set[int] = set()
+        first_error: BaseException | None = None
         # `self._environments` is a prefix of `self._executors` while a rejected
         # construction unwinds, so pair them by index rather than by strict zip.
+        # One slot at a time and in slot order, for the reason terminate is.
         for index, environment in enumerate(self._environments):
             identity = id(environment)
             if identity in closed:
@@ -366,13 +376,10 @@ class _PerSlotEnvironmentBatch:
             close = getattr(environment, "close", None)
             if not callable(close):
                 continue
-            # Released on the thread that created it, for the same reason it is
-            # stepped there.
-            futures.append(self._executors[index].submit(close))
-        first_error: BaseException | None = None
-        for future in futures:
             try:
-                future.result()
+                # Released on the thread that created it, for the same reason it
+                # is stepped there.
+                self._executors[index].submit(close).result()
             except BaseException as exc:
                 first_error = first_error or exc
         for executor in self._executors:
