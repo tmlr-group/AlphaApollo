@@ -1958,6 +1958,81 @@ class TestModelVisibleImageOrientation:
         assert numpy.array_equal(corrected, flipped)
         assert not numpy.array_equal(corrected, turned)
 
+    @pytest.mark.parametrize(
+        ("stored", "corner"),
+        [
+            # raw differs from the scene by row order alone, so the mark that
+            # starts top-left lands bottom-left.
+            ("raw", (0, 1)),
+            # rotate_180 is the raw buffer already turned, which cancels the
+            # flip and leaves the scene mirrored: undoing it is a left-right
+            # flip, and the mark lands top-right. Turning it again would only
+            # put it back to raw, still upside down.
+            ("rotate_180", (1, 0)),
+            ("upright", (0, 0)),
+        ],
+    )
+    def test_every_declared_orientation_lands_the_scene_upright(self, stored, corner) -> None:
+        blocks = self._blocks(stored)
+
+        image = self._decode(blocks[1])
+
+        assert image.getpixel(corner) == (255, 0, 0)
+
+    def test_the_corrected_copy_is_announced_as_png(self) -> None:
+        """Re-encoding changes the format, so the data URL has to change too.
+
+        The view contract admits any ``image/*``. Re-saving in the source format
+        would put a lossy codec in the middle of a model-visible frame, so the
+        corrected copy is always PNG -- and a data URL that still claimed the
+        stored type would be describing bytes that are no longer that type.
+        """
+
+        raw_block = self._blocks("raw")[1]
+        untouched_block = self._blocks("upright")[1]
+
+        assert raw_block["image_url"]["url"].startswith("data:image/png;base64,")
+        # An untouched frame keeps whatever the artifact declared.
+        assert untouched_block["image_url"]["url"].startswith("data:image/png;base64,")
+
+    def test_a_frame_too_large_to_decode_is_refused(self) -> None:
+        """Decoding is the one step whose cost the file's contents set.
+
+        A solid 8000x8000 PNG is under 200 KB encoded and over 350 MB once
+        decoded and transposed, so the bound is checked before materializing it.
+        """
+
+        import io
+
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (8192, 8192), (0, 0, 255)).save(buffer, format="PNG")
+        oversized = buffer.getvalue()
+
+        from alphaapollo.common.environment.robotics.projection import (
+            load_observation_image_blocks,
+        )
+        from alphaapollo.common.execution.robotics.schemas import (
+            ArtifactRef,
+            PublicRobotObservation,
+            PublicRobotRGBView,
+            RobotCameraRole,
+        )
+
+        view = PublicRobotRGBView(
+            name="fixed_camera",
+            role=RobotCameraRole.FIXED,
+            artifact_ref=ArtifactRef(id="1" * 64, type="image/png", created_by="test"),
+            orientation="raw",
+        )
+
+        with pytest.raises(ValueError, match="over the"):
+            load_observation_image_blocks(
+                PublicRobotObservation(rgb_views=(view,)),
+                lambda ref: oversized,
+            )
+
     def test_upright_frames_are_passed_through_untouched(self) -> None:
         blocks = self._blocks("upright")
 
