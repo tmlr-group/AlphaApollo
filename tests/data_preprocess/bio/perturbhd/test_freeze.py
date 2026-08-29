@@ -90,8 +90,6 @@ def test_ready_path_publishes_exact_twelve_unit_handoff(tmp_path: Path) -> None:
     representative = next(
         unit for unit in units if unit.unit_id == "nadig_hepg2_essential_full-seed1"
     )
-    split_source_digest = _digest("split-source")
-    gate_b_source_digest = _digest("gate-b-source")
     scale_digest = _digest("scale")
     scale_source = PerturbHDSourceVerificationReport(
         scope="gate-b",
@@ -100,6 +98,17 @@ def test_ready_path_publishes_exact_twelve_unit_handoff(tmp_path: Path) -> None:
         entries=tuple(_source_evidence(registry, source_id) for source_id in GATE_B_SOURCE_IDS),
     )
     scale_source_digest = scale_source.digest
+    split_source_digest = scale_source_digest
+    gate_b_source = PerturbHDSourceVerificationReport(
+        scope="representative",
+        status="passed",
+        source_registry_digest=registry.digest,
+        entries=tuple(
+            _source_evidence(registry, source_id)
+            for source_id in ("perturb-hd-repository", "nadig-hepg2", "msigdb-h-all-2026-1-hs")
+        ),
+    )
+    gate_b_source_digest = gate_b_source.digest
     scale_units = [
         PerturbHDScaleUnit(
             unit_id=unit.unit_id,
@@ -156,9 +165,9 @@ def test_ready_path_publishes_exact_twelve_unit_handoff(tmp_path: Path) -> None:
         if name == "scale_source_verification":
             return scale_source
         if name == "split_source_verification":
-            return SimpleNamespace(status="passed", digest=split_source_digest)
+            return scale_source
         if name == "gate_b_source_verification":
-            return SimpleNamespace(status="passed", digest=gate_b_source_digest)
+            return gate_b_source
         raise AssertionError(name)
 
     with (

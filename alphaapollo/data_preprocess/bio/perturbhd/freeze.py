@@ -131,6 +131,11 @@ def freeze_perturbhd(
         if split_source is not None and (
             split_report.source_verification_report_digest != split_source.digest
             or (split_report.status == "passed" and split_source.status != "passed")
+            or split_source.source_registry_digest != registry.digest
+            or (
+                split_report.status == "passed"
+                and gate_b_verification_failure(registry, split_source) is not None
+            )
         ):
             failures.add("split_source_lineage_mismatch")
     if gate_b is not None:
@@ -144,6 +149,7 @@ def freeze_perturbhd(
         if gate_b_source is not None and (
             gate_b.source_verification_report_digest != gate_b_source.digest
             or (gate_b.status == "passed" and gate_b_source.status != "passed")
+            or gate_b_source.source_registry_digest != registry.digest
         ):
             failures.add("gate_b_source_lineage_mismatch")
     freeze_sources = tuple(
