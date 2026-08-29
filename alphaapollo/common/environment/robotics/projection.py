@@ -30,14 +30,12 @@ from alphaapollo.common.environment.default.projection import (
 )
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
 from alphaapollo.common.execution.robotics import PublicRobotObservation
+from alphaapollo.common.execution.robotics.schemas import RobotImageOrientation
 
 __all__ = [
     "agent_observation_payload",
     "agent_tool_response_payload",
     "format_observation",
-    "STORED_ORIENTATIONS",
-    "STORED_ORIENTATION_RAW",
-    "STORED_ORIENTATION_UPRIGHT",
     "load_observation_image_blocks",
     "observation_payload",
     "observation_to_payload",
@@ -51,15 +49,6 @@ _VLA_TOOL_ID = "vla_act"
 _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 _PRIMITIVE_TOOL_IDS = frozenset({"set_gripper", "retreat", "move_to", "rotate_wrist"})
 
-#: How a Backend stores its RGB frames, so the projection knows whether the
-#: model-visible copy needs turning the right way up.
-#:
-#: ``raw`` is the MuJoCo render buffer, which is upside down; LIBERO and
-#: RoboCasa both store this. ``upright`` is already the right way up and is
-#: passed through untouched.
-STORED_ORIENTATION_RAW = "raw"
-STORED_ORIENTATION_UPRIGHT = "upright"
-STORED_ORIENTATIONS = (STORED_ORIENTATION_RAW, STORED_ORIENTATION_UPRIGHT)
 _PUBLIC_PROPRIO_FIELDS = frozenset(
     {
         "joint_positions_rad",
@@ -231,8 +220,6 @@ def format_observation(payload: Mapping[str, Any]) -> str:
 def load_observation_image_blocks(
     observation: PublicRobotObservation,
     load_artifact: Callable[[Any], bytes],
-    *,
-    stored_orientation: str = STORED_ORIENTATION_RAW,
 ) -> tuple[Mapping[str, Any], ...]:
     """Resolve image artifacts while the environment can isolate failures.
 
@@ -245,9 +232,7 @@ def load_observation_image_blocks(
         raise TypeError("observation must be a PublicRobotObservation")
     if not callable(load_artifact):
         raise TypeError("load_artifact must be callable")
-    if stored_orientation not in STORED_ORIENTATIONS:
-        raise ValueError(f"stored_orientation must be one of {list(STORED_ORIENTATIONS)}")
-    return tuple(_image_blocks(observation, load_artifact, stored_orientation=stored_orientation))
+    return tuple(_image_blocks(observation, load_artifact))
 
 
 def robot_continuation_messages(
@@ -272,17 +257,38 @@ def robot_continuation_messages(
     return tuple(messages)
 
 
-def _rotated_180(data: bytes) -> bytes:
+def _upright_png(data: bytes, orientation: RobotImageOrientation | str | None) -> bytes:
     """Turn a stored frame the right way up for a model that reads images.
 
-    A MuJoCo backend stores the raw render buffer, which is upside down. The
-    VLA adapter already turns it back before the policy sees it. The planner
-    reads the same stored bytes and had no such step, so it was shown an
-    upside-down scene while being asked spatial questions about it -- which
-    object is *between* two others, which is *on* the cabinet. Nothing failed;
-    the answers were just worse than they should have been.
+    A MuJoCo backend stores the raw render buffer and says so, and the planner
+    read those bytes unchanged: it was shown an upside-down scene while being
+    asked spatial questions about it -- which object is *between* two others,
+    which is *on* the cabinet. Nothing failed; the answers were just worse than
+    they should have been.
+
+    ``raw`` is corrected by flipping top to bottom, and only that. The buffer is
+    OpenGL's, whose rows run bottom-up while columns are untouched, so a flip is
+    the whole difference; robosuite converts the same buffer for human display
+    with a single-axis ``img[::-1]`` (``IMAGE_CONVENTION_MAPPING``). Turning it
+    180 degrees instead would land the scene right way up and mirrored, which is
+    worse than leaving it alone: the picture then looks correct while every
+    left-right relation in it is reversed, and left-right relations are what
+    these questions are about.
+
+    This is deliberately not the transform the VLA adapter applies. That one is
+    pinned to ``rotate_180`` because it reproduces how the OpenPI policy was
+    trained; the policy is self-consistent on mirrored-looking frames and breaks
+    if that changes. A model that reads a picture has no such training pin, so
+    the two consumers correct differently on purpose.
     """
 
+    # A Backend that declares nothing has not claimed its frames are raw, and
+    # correcting on a guess is the failure this function exists to remove. The
+    # shipped MuJoCo Backends all declare ``raw``; the fake one produces
+    # synthetic frames with no true orientation, and they are left alone.
+    if orientation is None or RobotImageOrientation(orientation) is RobotImageOrientation.UPRIGHT:
+        return data
+    resolved = RobotImageOrientation(orientation)
     try:
         import io
 
@@ -290,17 +296,18 @@ def _rotated_180(data: bytes) -> bytes:
     except ImportError as exc:  # pragma: no cover - Pillow ships with the image path
         raise RuntimeError("model-visible image orientation requires Pillow") from exc
     with Image.open(io.BytesIO(data)) as image:
-        rotated = image.rotate(180)
+        if resolved is RobotImageOrientation.RAW:
+            corrected = image.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        else:  # ROTATE_180: stored already turned, so turn it back.
+            corrected = image.rotate(180)
         buffer = io.BytesIO()
-        rotated.save(buffer, format=image.format or "PNG")
+        corrected.save(buffer, format=image.format or "PNG")
     return buffer.getvalue()
 
 
 def _image_blocks(
     observation: PublicRobotObservation,
     load_artifact: Callable[[Any], bytes],
-    *,
-    stored_orientation: str = STORED_ORIENTATION_RAW,
 ) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     for view in observation.rgb_views:
@@ -312,8 +319,7 @@ def _image_blocks(
             raise TypeError(f"image artifact {ref.id!r} loader must return bytes")
         if not data:
             raise ValueError(f"image artifact {ref.id!r} is empty")
-        if stored_orientation == STORED_ORIENTATION_RAW:
-            data = _rotated_180(data)
+        data = _upright_png(data, view.orientation)
         blocks.append({"type": "text", "text": role.upper()})
         encoded = base64.b64encode(data).decode("ascii")
         blocks.append(

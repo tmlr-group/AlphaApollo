@@ -1890,6 +1890,13 @@ class TestModelVisibleImageOrientation:
         data = base64.b64decode(url.split(",", 1)[1])
         return Image.open(io.BytesIO(data)).convert("RGB")
 
+    def _decode_bytes(self, data):
+        import io
+
+        from PIL import Image
+
+        return Image.open(io.BytesIO(data)).convert("RGB")
+
     def _blocks(self, stored_orientation):
         from alphaapollo.common.environment.robotics.projection import (
             load_observation_image_blocks,
@@ -1901,26 +1908,55 @@ class TestModelVisibleImageOrientation:
             RobotCameraRole,
         )
 
+        # The orientation is read from the view the Backend published, not
+        # supplied by the caller: the Backend is the only party that knows how
+        # it stored the frame.
         view = PublicRobotRGBView(
             name="fixed_camera",
             role=RobotCameraRole.FIXED,
             artifact_ref=ArtifactRef(id="1" * 64, type="image/png", created_by="test"),
+            orientation=stored_orientation,
         )
         observation = PublicRobotObservation(rgb_views=(view,))
-        return load_observation_image_blocks(
-            observation,
-            lambda ref: _png_bytes(),
-            stored_orientation=stored_orientation,
-        )
+        return load_observation_image_blocks(observation, lambda ref: _png_bytes())
 
     def test_raw_frames_are_turned_the_right_way_up(self) -> None:
         blocks = self._blocks("raw")
 
         image = self._decode(blocks[1])
 
-        # _png_bytes marks the top-left corner; a 180 turn moves it to bottom-right.
-        assert image.getpixel((1, 1)) == (255, 0, 0)
+        # _png_bytes marks the top-left corner. The raw buffer differs from the
+        # scene by its row order alone, so the mark lands bottom-LEFT. Landing
+        # bottom-right would mean the frame was turned 180 degrees, which also
+        # mirrors it -- see the dedicated test below.
+        assert image.getpixel((0, 1)) == (255, 0, 0)
         assert image.getpixel((0, 0)) == (0, 0, 255)
+
+    def test_correcting_a_raw_frame_never_mirrors_it(self) -> None:
+        """Guard the axis, not just the result.
+
+        A top-to-bottom flip and a 180-degree turn both put an upside-down scene
+        the right way up, and only the turn also swaps left for right. That is
+        the worse failure: the picture then looks correct while every left-right
+        relation in it is reversed, and the planner is asked exactly those
+        questions -- which object is between two others, which is on the left.
+        """
+
+        import numpy
+        from PIL import Image
+
+        blocks = self._blocks("raw")
+        corrected = numpy.array(self._decode(blocks[1]))
+        source = self._decode_bytes(_png_bytes())
+
+        flipped = numpy.array(source.transpose(Image.Transpose.FLIP_TOP_BOTTOM))
+        turned = numpy.array(source.rotate(180))
+        # The two differ only in whether left and right survive, and the marked
+        # corner alone cannot tell them apart on a symmetric image.
+        assert not numpy.array_equal(flipped, turned)
+
+        assert numpy.array_equal(corrected, flipped)
+        assert not numpy.array_equal(corrected, turned)
 
     def test_upright_frames_are_passed_through_untouched(self) -> None:
         blocks = self._blocks("upright")
@@ -1929,6 +1965,20 @@ class TestModelVisibleImageOrientation:
 
         assert image.getpixel((0, 0)) == (255, 0, 0)
 
+    def test_an_undeclared_orientation_is_left_alone(self) -> None:
+        """Correcting on a guess is the failure this whole path removes.
+
+        A Backend that declares nothing has not claimed its frames are raw. The
+        shipped MuJoCo Backends all declare it; the fake one renders synthetic
+        frames with no true orientation.
+        """
+
+        blocks = self._blocks(None)
+
+        image = self._decode(blocks[1])
+
+        assert image.getpixel((0, 0)) == (255, 0, 0)
+
     def test_an_unknown_orientation_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="stored_orientation must be one of"):
+        with pytest.raises(ValueError, match="orientation is unsupported"):
             self._blocks("sideways")
