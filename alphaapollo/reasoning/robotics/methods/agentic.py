@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "EVALUATION_TOOL_IDS",
+    "PERCEPTION_TOOL_IDS",
     "AgentEpisodeRunner",
     "AgenticEvaluationMethod",
     "AgenticRunFailure",
@@ -46,19 +47,25 @@ _VLA_ACT_TOOL_ID = "vla_act"
 _FINISH_TOOL_ID = "finish"
 _VIEW_ENV_STATE_TOOL_ID = "view_env_state"
 _PRIMITIVE_TOOL_IDS = ("set_gripper", "retreat", "move_to", "rotate_wrist")
+_PERCEPTION_TOOL_IDS = ("segment", "detect_objects")
+#: Exported so configuration can cross-check a grant against its provider.
+PERCEPTION_TOOL_IDS = _PERCEPTION_TOOL_IDS
 
 # The robotics tools an evaluation Agent may be granted.  ``vla_act`` and
 # ``finish`` are mandatory: the run measures a policy, and the method needs a
 # typed STOP.  The primitives and ``view_env_state`` need nothing beyond the
-# public Episode the controller already hands out.  ``segment`` and
-# ``detect_objects`` are absent because evaluation resolves no perception
-# provider, and ``view_camera_meta``/``back_project`` because they require an
+# public Episode the controller already hands out.  The perception tools need a
+# provider, which is a method capability rather than a shared evaluation
+# service -- Direct has no perception at all -- so it is configured on the
+# Agent driver and granting these without it is a configuration error.
+# ``view_camera_meta``/``back_project`` remain absent because they require an
 # inspection capability the controller's attach-only Backend view does not
 # expose.
 EVALUATION_TOOL_IDS = (
     _VLA_ACT_TOOL_ID,
     *_PRIMITIVE_TOOL_IDS,
     _VIEW_ENV_STATE_TOOL_ID,
+    *_PERCEPTION_TOOL_IDS,
     _FINISH_TOOL_ID,
 )
 _REQUIRED_TOOL_IDS = frozenset({_VLA_ACT_TOOL_ID, _FINISH_TOOL_ID})
@@ -578,8 +585,25 @@ class RuntimeAgentEpisodeRunner:
         quarantine: Callable[[BaseException], None],
         memory: EpisodeMemory | None = None,
         tool_ids: Sequence[str] = _DEFAULT_TOOL_IDS,
+        perception_provider: Any | None = None,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
+        granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
+        # Both directions are configuration errors rather than silent no-ops: a
+        # grant without a provider would fail at the first call, mid-episode,
+        # and a provider without a grant means an operator asked for perception
+        # and the Agent will never see it.
+        if granted_perception and perception_provider is None:
+            raise ValueError(
+                f"granting {list(granted_perception)} requires a perception provider"
+            )
+        if perception_provider is not None and not granted_perception:
+            raise ValueError(
+                "a perception provider was supplied but no perception tool is granted; "
+                f"grant one of {list(_PERCEPTION_TOOL_IDS)} or remove the provider"
+            )
+        self._perception_provider = perception_provider
+        self._perception_tool_ids = granted_perception
         if not isinstance(adapter, _PublicVLAAdapter):
             raise TypeError("adapter must expose infer(observation=..., prompt=...)")
         if memory is not None and not isinstance(memory, EpisodeMemory):
@@ -657,6 +681,7 @@ class RuntimeAgentEpisodeRunner:
         from alphaapollo.common.execution.tools import ToolCatalog, ToolExecutor
         from alphaapollo.common.execution.tools.robotics import (
             InspectionTools,
+            PerceptionTools,
             PrimitiveTools,
             RoboticsToolExecutor,
             VLAActTool,
@@ -685,10 +710,11 @@ class RuntimeAgentEpisodeRunner:
         self._provider = provider
 
         # Only the families this composition can actually supply are registered.
-        # Perception needs a provider the evaluation path does not resolve, and
-        # the camera/depth inspection tools need an Episode capability the
-        # controller's attach-only Backend view does not expose, so neither is
-        # offered here; `_validate_tool_ids` rejects them at configuration time.
+        # Perception is registered only when a provider was configured, which
+        # __init__ already requires; the camera/depth inspection tools need an
+        # Episode capability the controller's attach-only Backend view does not
+        # expose, so they are never offered here and
+        # `validate_evaluation_tool_ids` rejects them at configuration time.
         # The configured budget is the ceiling, not just the default, and the
         # advertised schema is narrowed to match: nothing validates arguments
         # against the catalog, so a model told "maximum 200" would otherwise
@@ -707,6 +733,12 @@ class RuntimeAgentEpisodeRunner:
             executors.update({id_: primitives for id_ in primitive_ids})
         if _VIEW_ENV_STATE_TOOL_ID in self._tool_ids:
             executors[_VIEW_ENV_STATE_TOOL_ID] = InspectionTools(episode=episode)
+        if self._perception_tool_ids:
+            perception = PerceptionTools(
+                provider=self._perception_provider,
+                episode=episode,
+            )
+            executors.update({id_: perception for id_ in self._perception_tool_ids})
 
         bridge = ExecutorToolBridge(
             RoboticsToolExecutor(executors),

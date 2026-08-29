@@ -47,7 +47,10 @@ from typing import Any
 from alphaapollo.common.execution.process_group import signal_process_group
 from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
 from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
-from alphaapollo.reasoning.robotics.methods.agentic import validate_evaluation_tool_ids
+from alphaapollo.reasoning.robotics.methods.agentic import (
+    PERCEPTION_TOOL_IDS,
+    validate_evaluation_tool_ids,
+)
 from alphaapollo.reasoning.robotics.profile import (
     PROFILE_OWNED_OPTION_KEYS as _PROFILE_OWNED_OPTION_KEYS,
 )
@@ -1697,7 +1700,7 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
         raise ConfigError("robotics evaluation driver.type must be fake, direct, or agent")
     driver_options = _closed_options(
         config.driver.options,
-        allowed={"runtime", "system_prompt", "max_vla_actions", "tool_timeout_s"},
+        allowed={"runtime", "system_prompt", "max_vla_actions", "tool_timeout_s", "perception"},
         required={"runtime", "system_prompt"},
         where="driver.options",
     )
@@ -1720,9 +1723,28 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     runtime_options = _thaw_json(runtime.options)
     tools = _configured_runtime_tools(runtime, where=f"runtime {runtime_name!r}")
     try:
-        validate_evaluation_tool_ids(tools)
+        granted = validate_evaluation_tool_ids(tools)
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"runtime {runtime_name!r}.options.tools is invalid: {exc}") from exc
+    # Perception is an Agent-method capability, not a shared evaluation
+    # service, so it is configured on the driver. Cross-check both directions
+    # here rather than at construction: a grant with no provider would
+    # otherwise fail at the first call, mid-episode.
+    perception = driver_options.get("perception")
+    granted_perception = sorted(set(granted) & frozenset(PERCEPTION_TOOL_IDS))
+    if granted_perception and perception is None:
+        raise ConfigError(
+            f"runtime {runtime_name!r}.options.tools grants {granted_perception}, which "
+            "requires driver.options.perception"
+        )
+    if perception is not None:
+        if not granted_perception:
+            raise ConfigError(
+                "driver.options.perception is configured but no perception tool is granted; "
+                f"add one of {sorted(frozenset(PERCEPTION_TOOL_IDS))} to runtime "
+                f"{runtime_name!r}.options.tools or remove the provider"
+            )
+        _validate_robotics_provider(perception, kind="perception")
     sampling = runtime_options.get("sampling", {})
     if isinstance(sampling, Mapping) and sampling.get("provider_options"):
         raise ConfigError(
@@ -2154,6 +2176,12 @@ def compose_robotics_evaluation_resources(
             granted_tools = validate_evaluation_tool_ids(
                 _configured_runtime_tools(runtime_resource, where=f"runtime {runtime_name!r}")
             )
+            # The provider owns a transport, so it is built before the runner
+            # and registered for shutdown with the rest of the run's resources.
+            perception_provider = None
+            if options.get("perception") is not None:
+                perception_provider = _robotics_perception_provider(options["perception"])
+                owned.append(perception_provider)
             bridge = RuntimeAgentEpisodeRunner(
                 adapter=fatal_adapter,
                 load_artifact=store.get,
@@ -2170,6 +2198,7 @@ def compose_robotics_evaluation_resources(
                 quarantine=fatal_adapter.quarantine,
                 memory=build_robotics_episode_memory(config, root=root),
                 tool_ids=granted_tools,
+                perception_provider=perception_provider,
             )
             # Same tuple the Environment publishes, so the schema the model is
             # given is the schema the handler enforces.

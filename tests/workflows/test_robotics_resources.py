@@ -830,12 +830,26 @@ def test_timeout_quarantines_the_run_scoped_adapter_across_episodes() -> None:
     assert underlying.calls == 1
 
 
-def _agent_raw_config(tmp_path: Path, tools: list[str]) -> dict[str, Any]:
+_PERCEPTION_RESOURCE = {
+    "type": "mcp",
+    "options": {"endpoint": "http://127.0.0.1:8003/mcp", "provider": "sam3"},
+}
+
+
+def _agent_raw_config(
+    tmp_path: Path,
+    tools: list[str],
+    *,
+    perception: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     raw = _raw_config(tmp_path)
-    raw["driver"] = {
-        "type": "agent",
-        "options": {"runtime": "robot_agent", "system_prompt": "Control the robot."},
+    driver_options: dict[str, Any] = {
+        "runtime": "robot_agent",
+        "system_prompt": "Control the robot.",
     }
+    if perception is not None:
+        driver_options["perception"] = perception
+    raw["driver"] = {"type": "agent", "options": driver_options}
     raw["runtimes"] = {
         "robot_agent": {
             "type": "alphaapollo",
@@ -870,17 +884,51 @@ def test_agent_driver_accepts_a_widened_robotics_tool_grant(tmp_path: Path) -> N
     resources_module.validate_composition_config(parse_run_config(raw))
 
 
-@pytest.mark.parametrize("unsupported", ["segment", "detect_objects", "back_project"])
+@pytest.mark.parametrize("unsupported", ["view_camera_meta", "back_project"])
 def test_agent_driver_rejects_tools_the_evaluation_path_cannot_serve(
     tmp_path: Path,
     unsupported: str,
 ) -> None:
-    """Perception has no provider here and depth inspection no Episode capability."""
+    """Depth inspection needs an Episode capability the attach-only view lacks."""
 
     raw = _agent_raw_config(tmp_path, ["vla_act", unsupported, "finish"])
 
     with pytest.raises(ConfigError, match="cannot grant"):
         resources_module.validate_composition_config(parse_run_config(raw))
+
+
+@pytest.mark.parametrize("perception_tool", ["segment", "detect_objects"])
+def test_agent_perception_grant_requires_a_configured_provider(
+    tmp_path: Path,
+    perception_tool: str,
+) -> None:
+    """A grant with no provider would otherwise fail at the first call, mid-Episode."""
+
+    raw = _agent_raw_config(tmp_path, ["vla_act", perception_tool, "finish"])
+
+    with pytest.raises(ConfigError, match="requires driver.options.perception"):
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+
+def test_agent_perception_provider_requires_a_granted_tool(tmp_path: Path) -> None:
+    """A provider nobody can reach means the operator asked for perception in vain."""
+
+    raw = _agent_raw_config(
+        tmp_path, ["vla_act", "finish"], perception=dict(_PERCEPTION_RESOURCE)
+    )
+
+    with pytest.raises(ConfigError, match="no perception tool is granted"):
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+
+def test_agent_perception_composes_when_granted_with_a_provider(tmp_path: Path) -> None:
+    raw = _agent_raw_config(
+        tmp_path,
+        ["vla_act", "segment", "detect_objects", "finish"],
+        perception=dict(_PERCEPTION_RESOURCE),
+    )
+
+    resources_module.validate_composition_config(parse_run_config(raw))
 
 
 def test_agent_driver_requires_the_mandatory_tools(tmp_path: Path) -> None:

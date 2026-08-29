@@ -447,15 +447,33 @@ def test_evaluation_tool_grant_normalizes_and_requires_the_mandatory_tools() -> 
 
 
 def test_evaluation_tool_grant_rejects_tools_the_composition_cannot_serve() -> None:
-    """Perception and depth inspection have no provider or capability here."""
+    """Depth inspection needs a capability the attach-only Backend view lacks."""
 
-    for unsupported in ("segment", "detect_objects", "view_camera_meta", "back_project"):
+    for unsupported in ("view_camera_meta", "back_project"):
         with pytest.raises(ValueError, match=f"cannot grant \\['{unsupported}'\\]"):
             validate_evaluation_tool_ids(["vla_act", unsupported, "finish"])
 
 
+def test_perception_tools_are_grantable_and_ordered() -> None:
+    """Perception is supported now that a provider can be configured."""
+
+    assert validate_evaluation_tool_ids(["finish", "detect_objects", "segment", "vla_act"]) == (
+        "vla_act",
+        "segment",
+        "detect_objects",
+        "finish",
+    )
+
+
+class _PerceptionProvider:
+    def inspect(self, request: object) -> object:  # pragma: no cover - never called here
+        raise AssertionError("perception is not exercised by tool-registration tests")
+
+
 def _tool_runner(tool_ids: Sequence[str]) -> RuntimeAgentEpisodeRunner:
+    needs_perception = bool({"segment", "detect_objects"} & set(tool_ids))
     return RuntimeAgentEpisodeRunner(
+        perception_provider=_PerceptionProvider() if needs_perception else None,
         adapter=_Adapter(),
         load_artifact=lambda _ref: b"",
         system_prompt="Control the robot.",

@@ -13,14 +13,24 @@ one canonical CLI:
 
 The Agent's tool grant is `runtimes.<name>.options.tools`. Both shipped leaves
 grant `[vla_act, finish]`; an evaluation Agent may additionally be granted
-`move_to`, `set_gripper`, `retreat`, `rotate_wrist`, and `view_env_state`.
-`vla_act` and `finish` are mandatory — the run measures a policy, and the
-method needs a typed STOP. Note that the primitives execute through the same
-controller ledger as `vla_act`, so their steps count against the Profile's
-`policy_horizon`; `view_env_state` is read-only and consumes no step. The
-perception tools and the depth-based inspection tools are rejected: evaluation
-resolves no perception provider, and the controller's attach-only Backend view
-does not expose the inspection capability.
+`move_to`, `set_gripper`, `retreat`, `rotate_wrist`, `view_env_state`,
+`segment`, and `detect_objects`. `vla_act` and `finish` are mandatory — the run
+measures a policy, and the method needs a typed STOP. Note that the primitives
+execute through the same controller ledger as `vla_act`, so their steps count
+against the Profile's `policy_horizon`; `view_env_state` is read-only and
+consumes no step.
+
+`segment` and `detect_objects` additionally need a perception provider, which
+is configured as `driver.options.perception` because perception is a capability
+of the Agent method rather than a shared evaluation service — Direct has none.
+Granting either without a provider, or configuring a provider without granting
+either, is a preflight error rather than a mid-Episode failure or a service
+nobody can reach. Because it widens the method difference beyond the prompt, a
+matched Direct-vs-Agent comparison should leave perception out of the grant.
+
+The depth-based inspection tools (`view_camera_meta`, `back_project`) remain
+rejected: the controller's attach-only Backend view does not expose the
+inspection capability they need.
 
 Configuration has three owners. The packaged evaluation Profile owns benchmark
 semantics (suite sizes, seeds, camera shape, settling, horizons, and retry
@@ -180,6 +190,23 @@ controller still owns the Episode.
 removes it when the run ends. `--dataset-format jsonl` adds the three dataset
 overrides shown above. The API key is read from `ALPHAAPOLLO_AGENT_API_KEY`
 rather than an option, so its value never reaches `argv` on a shared host.
+
+`--tools` selects what the Agent may reach. `vla_act` and `finish` are
+mandatory and are added when omitted; the primitives and `view_env_state` need
+nothing further, while `segment` and `detect_objects` need a perception
+service:
+
+```bash
+# Start SAM3 first; see the perception tier below
+./examples/robotics/run_libero.sh \
+  --tools view_env_state,segment,detect_objects \
+  --perception-endpoint http://127.0.0.1:8003/mcp
+```
+
+Perception is a capability of the Agent method, not a shared evaluation
+service — Direct has none — so it is configured on the driver and is off by
+default. A matched Direct-vs-Agent comparison should leave it off, since it
+widens the method difference beyond the prompt.
 
 ### Against an OpenPI server you already run
 
