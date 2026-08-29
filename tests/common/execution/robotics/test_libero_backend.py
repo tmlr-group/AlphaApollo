@@ -1931,3 +1931,48 @@ def test_default_official_runtime_rejects_prepared_runtime_revision_mismatch(
 
     with pytest.raises(RobotProtocolError, match="does not match the runtime checkout"):
         backend.reset(_task(), _context())
+
+
+def test_libero_backend_touches_its_environment_from_one_thread(tmp_path: Path) -> None:
+    """Pin the GL thread affinity the native environment needs.
+
+    MuJoCo binds an offscreen context to the thread that created it and, under
+    OSMesa, rendering from another thread returns a partially written buffer
+    rather than raising. One episode is driven from more than one thread: the
+    evaluation controller resets and settles it, and the Agent runtime steps it
+    from a slot worker. The Backend therefore owns the affinity so that neither
+    caller has to, and the environment sees exactly one thread.
+    """
+
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    seen: list[str] = []
+
+    class _ThreadRecordingEnv(_Env):
+        def reset(self) -> dict[str, Any]:
+            seen.append(threading.current_thread().name)
+            return super().reset()
+
+        def step(self, action: Any) -> tuple[Any, float, bool, dict[str, Any]]:
+            seen.append(threading.current_thread().name)
+            return super().step(action)
+
+        def close(self) -> None:
+            seen.append(threading.current_thread().name)
+            super().close()
+
+    env = _ThreadRecordingEnv()
+    backend = _backend(env, tmp_path / "artifacts")
+
+    # Reset on the caller's thread, then step from two unrelated workers, the
+    # way the controller hands one episode to the runtime.
+    backend.reset(_task(), _context())
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="caller") as pool:
+        for future in [pool.submit(backend.execute, _action()) for _ in range(2)]:
+            future.result()
+    backend.close()
+
+    assert len(seen) >= 4, seen
+    assert len(set(seen)) == 1, seen
+    assert seen[0].startswith("libero-gl"), seen
