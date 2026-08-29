@@ -74,10 +74,11 @@ class EnvironmentContext:
 
 @dataclass(frozen=True, slots=True)
 class EnvironmentInitResult:
-    """Initial observation and public metadata for one episode."""
+    """Model-facing prompt, raw task observation, and public episode metadata."""
 
     observation: Any
     metadata: dict[str, Any] = field(default_factory=dict)
+    raw_observation: Any | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.metadata, dict):
@@ -103,6 +104,9 @@ class EnvironmentTransition(Mapping[str, Any]):
     env_action_valid: bool = True
     termination_reason: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    previous_observation: Any | None = None
+    raw_observation: Any | None = None
+    executed_action: Any | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.done, bool):
@@ -145,6 +149,9 @@ class EnvironmentTransition(Mapping[str, Any]):
             env_action_valid=self.env_action_valid,
             action_valid=self.action_valid,
             termination_reason=self.termination_reason,
+            previous_observation=copy.deepcopy(self.previous_observation),
+            raw_observation=copy.deepcopy(self.raw_observation),
+            executed_action=copy.deepcopy(self.executed_action),
         )
         return {
             "observations": self.observation,
@@ -309,7 +316,12 @@ class EnvironmentSession:
         # second set of rules for session, branch, actor, and workspace values.
         self.execution_context()
 
-    def execution_context(self, *, timeout_s: float | None = None) -> ExecutionContext:
+    def execution_context(
+        self,
+        *,
+        timeout_s: float | None = None,
+        max_steps: int | None = None,
+    ) -> ExecutionContext:
         return ExecutionContext(
             session_id=self.session_id,
             branch_id=self.branch_id,
@@ -317,6 +329,7 @@ class EnvironmentSession:
             actor=self.actor,
             mode=self.execution_mode,
             timeout_s=timeout_s,
+            max_steps=max_steps,
         )
 
     def activate(self) -> None:

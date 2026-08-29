@@ -153,19 +153,23 @@ class SokobanVectorEnv:
         self._active_size = self.batch_size
         self._closed = False
 
-    def _group_seeds(self, active_size: int) -> list[int]:
+    def next_group_seeds(self, active_size: int) -> list[int]:
+        """Return one reproducible seed per group and advance the reset stream."""
+
         offset = 0 if self.is_train else 2**16
         rng = np.random.RandomState(self.seed + self._reset_count)
         high = 2**16 if self.is_train else 2**32 - 1
         logical_count = (active_size + self.group_n - 1) // self.group_n
         logical = rng.randint(offset, high, size=logical_count, dtype=np.uint32)
-        return np.repeat(logical, self.group_n).astype(np.uint64).tolist()[:active_size]
+        seeds = np.repeat(logical, self.group_n).astype(np.uint64).tolist()[:active_size]
+        self._reset_count += 1
+        return seeds
 
     def reset(self, kwargs: Sequence[Mapping[str, Any]] | None = None):
         if kwargs is not None and len(kwargs) > self.batch_size:
             raise ValueError(f"Expected at most {self.batch_size} reset kwargs, got {len(kwargs)}")
         self._active_size = len(kwargs) if kwargs is not None else self.batch_size
-        seeds = self._group_seeds(self._active_size)
+        seeds = self.next_group_seeds(self._active_size)
         results = self._ray.get(
             [self.workers[index].reset.remote(seeds[index]) for index in range(self._active_size)]
         )
@@ -173,7 +177,6 @@ class SokobanVectorEnv:
         self._done[:] = False
         self._last_obs[: self._active_size] = observations
         self._last_infos[: self._active_size] = infos
-        self._reset_count += 1
         return observations, infos
 
     def step(self, actions: Sequence[int]):
@@ -243,8 +246,9 @@ def build_sokoban_envs(
 class SokobanEnvironment(BaseEnvironment[Any, str]):
     """Adapt one Sokoban worker to the common environment contract."""
 
-    def __init__(self, worker: Any) -> None:
+    def __init__(self, worker: Any, *, require_think: bool = True) -> None:
         self._worker = worker
+        self._require_think = require_think
         self._active = False
         self._closed = False
 
@@ -259,7 +263,9 @@ class SokobanEnvironment(BaseEnvironment[Any, str]):
         if not self._active or self._closed:
             raise RuntimeError("Sokoban environment must be active before step")
         projected, _, format_valid, env_valid = sokoban_projection(
-            [action], return_validity_details=True
+            [action],
+            require_think=self._require_think,
+            return_validity_details=True,
         )
         observation, reward, done, info = self._worker.step(projected[0])
         metadata = dict(info or {})
@@ -273,9 +279,10 @@ class SokobanEnvironment(BaseEnvironment[Any, str]):
             done=bool(done),
             success=success,
             response_format_valid=bool(format_valid[0]),
-            env_action_valid=bool(env_valid[0]),
+            env_action_valid=bool(env_valid[0]) and bool(metadata.get("action_is_effective", True)),
             termination_reason=str(reason) if done else None,
             metadata=metadata,
+            executed_action=projected[0],
         )
 
     def terminate(self, reason: str = "runtime_requested") -> None:

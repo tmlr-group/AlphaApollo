@@ -40,6 +40,7 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalRunOutcome,
     encode_arguments,
     project_outcome,
+    workflow_workspace_path,
 )
 
 SAMPLING = SamplingOptions(temperature=1.0, max_tokens=1024)
@@ -513,10 +514,39 @@ class TestRunBatchContract:
     ) -> None:
         backends: list[FakeRobotBackend] = []
 
-        def environment_factory(_task: AgentTask) -> RobotEnvironment:
+        def environment_factory(task: AgentTask) -> RobotEnvironment:
+            from alphaapollo.common.execution.robotics import (
+                BackendRobotEpisode,
+                EpisodeResetContext,
+                RobotTask,
+            )
+
             backend = FakeRobotBackend(initial_observation=RobotObservation(state={}))
             backends.append(backend)
-            return RobotEnvironment(backend=backend, tool_bridge=TextOnlyToolBridge())
+            payload = dict(task.task_payload or {})
+            episode = BackendRobotEpisode(
+                backend=backend,
+                task=RobotTask(
+                    task_id=task.task_id,
+                    benchmark=str(payload["benchmark"]),
+                    instruction=task.prompt,
+                    environment_version=str(payload["environment_version"]),
+                ),
+                # Episode identity comes from the prepared payload, never from
+                # the runtime's model-sampling seed.
+                reset_context=EpisodeResetContext(
+                    episode_id=task.task_id,
+                    initial_state_index=0,
+                    simulator_seed=int(payload["simulator_seed"]),
+                ),
+            )
+            return RobotEnvironment(
+                episode=episode,
+                instruction=task.prompt,
+                task_id=task.task_id,
+                benchmark=str(payload["benchmark"]),
+                tool_bridge=TextOnlyToolBridge(),
+            )
 
         runtime = ExternalAgentRuntime(
             session_factory("fake"),
@@ -673,6 +703,31 @@ class TestRunBatchContract:
 
         with pytest.raises(RuntimeError, match="did not match"):
             runtime.run(_task(tools=("bash",)))
+
+    def test_workspace_hooks_wrap_a_successful_external_session(self) -> None:
+        observed: list[str] = []
+
+        def prepare(task: AgentTask, workspace: Path) -> None:
+            assert task.task_id == "hooked"
+            (workspace / "scratchpad.md").write_text("before", encoding="utf-8")
+
+        def observe(task: AgentTask, workspace: Path) -> None:
+            assert task.task_id == "hooked"
+            observed.append((workspace / "scratchpad.md").read_text(encoding="utf-8"))
+
+        runtime = ExternalAgentRuntime(
+            session_factory("fake"),
+            agent="fake",
+            model="m",
+            workspace_prepare=prepare,
+            workspace_observe=observe,
+        )
+
+        result = runtime.run(_task("hooked"))
+
+        assert result.termination_reason == "final"
+        assert result.metadata["runtime_seconds"] >= 0.0
+        assert observed == ["before"]
 
     def test_environment_budget_stops_later_calls_without_losing_the_answer(self) -> None:
         environments: list[_RecordingEnvironment] = []
@@ -902,6 +957,238 @@ class TestWorkspaces:
         runtime.run_batch([_task("input/../../escape:branch-0")])
         assert sessions[0].workspaces[0].parent == root
 
+    def test_default_mode_never_reuses_a_kept_workspace_across_calls(self, tmp_path: Path) -> None:
+        sessions: list[FakeExternalSession] = []
+
+        def factory() -> FakeExternalSession:
+            session = FakeExternalSession()
+            sessions.append(session)
+            return session
+
+        runtime = ExternalAgentRuntime(
+            factory,
+            agent="fake",
+            model="m",
+            workspace_root=tmp_path,
+            keep_workspaces=True,
+        )
+
+        runtime.run_batch([_task("same-task")])
+        first = sessions[-1].workspaces[0]
+        (first / "marker").write_text("first", encoding="utf-8")
+        runtime.run_batch([_task("same-task")])
+        second = sessions[-1].workspaces[0]
+
+        assert first != second
+        assert not (second / "marker").exists()
+
+    def test_reuse_workspace_uses_the_same_directory_across_rounds(self, tmp_path: Path) -> None:
+        sessions: list[FakeExternalSession] = []
+
+        def factory() -> FakeExternalSession:
+            session = FakeExternalSession()
+            sessions.append(session)
+            return session
+
+        root = tmp_path / "workspaces"
+        runtime = ExternalAgentRuntime(
+            factory,
+            agent="fake",
+            model="m",
+            workspace_root=root,
+            reuse_workspace=True,
+        )
+        metadata = {
+            "workflow_name": "iterative-search",
+            "workflow_input_id": "problem-1",
+            "branch_index": 0,
+        }
+
+        runtime.run_batch([_task("round-1", metadata=metadata)])
+        first = sessions[-1].workspaces[0]
+        marker = first / "algorithm.py"
+        marker.write_text("round one", encoding="utf-8")
+        runtime.run_batch([_task("round-2", metadata=metadata)])
+        second = sessions[-1].workspaces[0]
+
+        assert first == second
+        assert second == workflow_workspace_path(
+            root,
+            workflow_name="iterative-search",
+            input_id="problem-1",
+            branch_index=0,
+        )
+        assert marker.read_text(encoding="utf-8") == "round one"
+        assert second.is_dir()
+
+        runtime.close()
+        assert not second.exists()
+        assert root.is_dir()
+
+    def test_reuse_workspace_isolates_inputs_and_branches(self, tmp_path: Path) -> None:
+        sessions: list[FakeExternalSession] = []
+
+        def factory() -> FakeExternalSession:
+            session = FakeExternalSession()
+            sessions.append(session)
+            return session
+
+        runtime = ExternalAgentRuntime(
+            factory,
+            agent="fake",
+            model="m",
+            workspace_root=tmp_path,
+            reuse_workspace=True,
+            keep_workspaces=True,
+        )
+        tasks = [
+            _task(
+                f"task-{index}",
+                metadata={
+                    "workflow_name": "workflow",
+                    "workflow_input_id": input_id,
+                    "branch_index": branch,
+                },
+            )
+            for index, (input_id, branch) in enumerate((("a", 0), ("a", 1), ("b", 0)))
+        ]
+
+        runtime.run_batch(tasks)
+        used = [session.workspaces[0] for session in sessions]
+        runtime.close()
+
+        assert len(set(used)) == 3
+        assert all(workspace.is_dir() for workspace in used)
+
+    def test_reuse_workspace_requires_workflow_identity(self, tmp_path: Path) -> None:
+        runtime = ExternalAgentRuntime(
+            lambda: FakeExternalSession(),
+            agent="fake",
+            model="m",
+            workspace_root=tmp_path,
+            reuse_workspace=True,
+        )
+
+        with pytest.raises(ValueError, match="metadata.workflow_name"):
+            runtime.run_batch([_task("round-1")])
+
+    def test_reuse_workspace_refuses_duplicate_branch_identity(self, tmp_path: Path) -> None:
+        runtime = ExternalAgentRuntime(
+            lambda: FakeExternalSession(),
+            agent="fake",
+            model="m",
+            workspace_root=tmp_path,
+            reuse_workspace=True,
+        )
+        metadata = {
+            "workflow_name": "workflow",
+            "workflow_input_id": "same",
+            "branch_index": 0,
+        }
+
+        with pytest.raises(ValueError, match="unique workflow_input_id"):
+            runtime.run_batch(
+                [_task("first", metadata=metadata), _task("second", metadata=metadata)]
+            )
+
+    def test_reuse_workspace_refuses_concurrent_use_of_the_same_branch(
+        self, tmp_path: Path
+    ) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        thread_errors: list[BaseException] = []
+
+        class BlockingSession:
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del task, workspace
+                entered.set()
+                if not release.wait(timeout=5):
+                    raise TimeoutError("test did not release blocking session")
+                return ExternalRunOutcome(final_text="done")
+
+            def close(self) -> None:
+                pass
+
+        runtime = ExternalAgentRuntime(
+            BlockingSession,
+            agent="fake",
+            model="m",
+            workspace_root=tmp_path,
+            reuse_workspace=True,
+        )
+        metadata = {
+            "workflow_name": "workflow",
+            "workflow_input_id": "same",
+            "branch_index": 0,
+        }
+
+        def run_first() -> None:
+            try:
+                runtime.run_batch([_task("first", metadata=metadata)])
+            except BaseException as exc:  # noqa: BLE001 - asserted below
+                thread_errors.append(exc)
+
+        thread = threading.Thread(target=run_first)
+        thread.start()
+        assert entered.wait(timeout=5)
+        try:
+            with pytest.raises(RuntimeError, match="cannot run.*concurrently"):
+                runtime.run_batch([_task("second", metadata=metadata)])
+            with pytest.raises(RuntimeError, match="while a batch is active"):
+                runtime.close()
+        finally:
+            release.set()
+            thread.join(timeout=5)
+
+        assert not thread.is_alive()
+        assert not thread_errors
+        runtime.close()
+
+    def test_reused_workspace_is_cleaned_after_a_failed_batch_and_close(
+        self, tmp_path: Path
+    ) -> None:
+        used: list[Path] = []
+
+        class FailingSession:
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del task
+                used.append(workspace)
+                (workspace / "partial.py").write_text("partial", encoding="utf-8")
+                raise RuntimeError("agent failed")
+
+            def close(self) -> None:
+                pass
+
+        runtime = ExternalAgentRuntime(
+            FailingSession,
+            agent="fake",
+            model="m",
+            workspace_root=tmp_path / "workspaces",
+            reuse_workspace=True,
+        )
+        metadata = {
+            "workflow_name": "workflow",
+            "workflow_input_id": "input",
+            "branch_index": 0,
+        }
+
+        with pytest.raises(RuntimeError, match="agent failed"):
+            runtime.run_batch([_task("failed", metadata=metadata)])
+        assert used[0].is_dir()
+
+        runtime.close()
+        assert not used[0].exists()
+
+    def test_reused_workspace_path_cannot_escape_its_root(self, tmp_path: Path) -> None:
+        path = workflow_workspace_path(
+            tmp_path,
+            workflow_name="../../workflow",
+            input_id="../../input",
+            branch_index=0,
+        )
+
+        assert path.parent == tmp_path
+
 
 class TestConstruction:
     def test_rejects_a_non_callable_factory(self) -> None:
@@ -911,6 +1198,15 @@ class TestConstruction:
     def test_rejects_non_positive_concurrency(self) -> None:
         with pytest.raises(ValueError, match="concurrency must be at least one"):
             ExternalAgentRuntime(session_factory("fake"), agent="fake", model="m", concurrency=0)
+
+    def test_rejects_non_boolean_reuse_workspace(self) -> None:
+        with pytest.raises(TypeError, match="reuse_workspace must be a bool"):
+            ExternalAgentRuntime(
+                session_factory("fake"),
+                agent="fake",
+                model="m",
+                reuse_workspace="yes",  # type: ignore[arg-type]
+            )
 
     def test_registry_rejects_an_unknown_agent(self) -> None:
         with pytest.raises(ValueError, match="unknown external agent"):

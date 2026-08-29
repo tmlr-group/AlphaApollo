@@ -11,15 +11,17 @@ alphaapollo/workflows/
 ├── __init__.py       # Small public API: config, records, executor, and run_workflow.
 ├── main.py           # Canonical CLI shim; delegates parsing and execution to run.py.
 ├── run.py            # Application runner: one run or repeated/resumable scored cells.
+├── robotics.py       # Robotics config/data/resource composition and persistence adapters.
 ├── config.py         # Immutable config models, Hydra composition, and static graph checks.
 ├── resources.py      # Cross-resource validation plus Runtime/Verifier/Environment lifecycle.
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
 ├── records.py        # Workflow input/result records and repeated-run scoring records.
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
+├── _memory_journal.py # Crash-tolerant JSONL parsing shared by Workflow and Bio memory.
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
 ├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
-└── visualize.py      # Renders run directories as a self-contained HTML trajectory viewer.
+├── visualize.py      # Renders run directories as a self-contained HTML trajectory viewer.
 ```
 
 Reusable topology presets live in `alphaapollo/configs/preset/` beside the
@@ -55,6 +57,20 @@ The main dependency paths are:
   → `persist_results()`.
 - Repeated or scored execution: `run()` → `run_batch()` → `scoring.run_cell()`
   → `run_workflow()` → post-execution grading → `report.build_report()`.
+- Robotics evaluation: `robotics.run_robotics_evaluation()` reads the Profile
+  and prepared rows, composes the run-scoped Backend/policy/runtime, and owns
+  manifest/cache/report I/O. It calls `reasoning.robotics.RoboticsEvaluator`,
+  which owns ordered Episode execution, retries, fatal quarantine, evidence
+  semantics, and metric aggregation.
+
+Robotics uses the same `python -m alphaapollo.workflows.main --config ...`
+entry point. Its configuration is intentionally split across the packaged
+evaluation Profile, a run leaf, and an OpenPI deployment resource. The resolved
+manifest derives method identity from the Profile, prepared dataset, adapter,
+deployment handshake, Backend, and method/runtime settings; user labels,
+credentials, endpoints, and local paths are not treated as evidence. The
+current OpenPI handshake cannot content-attest a checkpoint, so real example
+runs are diagnostic and a formal request fails before reset.
 
 Render one or more completed or in-flight run directories as a self-contained
 HTML trajectory viewer with the workflow-owned module entry point:
@@ -139,6 +155,50 @@ samples, concurrency, limits, and resume policy, while optional `scoring` joins
 private gold only after execution. Repeated runs write isolated per-cell
 trajectories/results plus aggregate JSON and Markdown reports.
 
+Optional `memory: {adapter: verification, mode: working, profile: full,
+top_k: 3}` stores entries projected by a Workflow memory adapter and injects
+same-input, same-branch recalls into later agent steps. `verification` is the
+default and stores normalized verifier judgments. Robotics workflows can use
+`adapter: robotics`; that adapter accepts only a terminal
+`EnvironmentTransition` with an explicit boolean `success`, while any
+model-authored summary is retained as untrusted context. `adapter: unified`
+selects one class that dispatches on the output's own type and delegates to
+the single-domain projections (verifier verdicts, terminal environment
+results, and — when constructed directly with a discovery budget —
+coordinator-verified Bio evaluations); its entries live under the
+workflow-generic `workflow:<name>` namespace, and everything unrecognized
+fails closed. `cross_run: true` (valid only with `mode: persistent`) turns the
+built-in projections into explicit per-run evidence that outlives the run:
+entries become `PERSISTENT`, the task id drops its branch suffix so every run
+of the same input shares one scope, and a later run recalls earlier runs'
+outcomes through the persistent channel — each run's outcome remains a
+distinct attributed record, bounded at recall by `top_k`. Applications with a
+domain-specific adapter can pass it directly to
+`run_workflow(..., memory_adapter=adapter)`, keeping memory independent from
+the verifier interface. Memory is agent-facing only: the runtime preserves the
+unaugmented public instruction for Environment initialization, so Robotics'
+task-payload consistency check remains intact. Profiles independently enable semantic recall, lexical
+grep recall, and the per-branch scratchpad; `semantic` preserves the original
+thin-memory path. Omitting the block preserves the existing execution and
+config digest. The contract, journal, Bio modes, and live AIME recipe are
+documented in `docs/design/reasoning-memory.md`.
+
+`execution.mode: robotics_evaluation` runs an episode loop rather than a step
+loop, so it reaches memory through `robotics_episode_memory.py` instead of the
+Workflow executor: one session per run, scoped to the benchmark task
+(`suite:task_index:task_name`) under an `evaluation:<profile_id>` namespace, so
+a new benchmark authority retires outcomes that described a different task. The
+agent driver's runner recalls before each episode and offers the finished
+trajectory after it; recall travels in `agent_memory_context` metadata so the
+Environment still authors and validates the first model message from the public
+instruction. A declared block is honored or refused, never ignored: `memory`
+under a non-agent driver and under `execution.scope: formal` are both rejected
+at configuration time. Without `cross_run` the evidence carried is between the
+rollouts of one invocation; with it, between invocations — this route cannot
+use journal recovery for that, because a real evaluation refuses to resume and
+refuses a non-empty output directory, so every invocation starts from a fresh
+journal and only the persistent channel crosses.
+
 Role prompts are referenced by stable IDs such as `roles.proposer` and resolved
 from `alphaapollo.common.prompts`. Inline `system_prompt` and `input_template`
 remain supported for compatibility, but a role cannot combine them with
@@ -146,3 +206,54 @@ remain supported for compatibility, but a role cannot combine them with
 `roles.model_default` to send no system message; it does not guarantee that the
 provider supplies a semantic default instruction. Native tool descriptions
 remain separate structured schemas under `alphaapollo.common.execution.tools`.
+
+## Persistent external-agent workspaces
+
+External runtimes create a separate workspace for each invocation by default.
+Set `reuse_workspace: true` when later Workflow steps must revise files created
+by an earlier step:
+
+```yaml
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex
+      model: Codex CLI default
+      workspace_root: runs/workspaces
+      reuse_workspace: true
+      keep_workspaces: false
+```
+
+Reuse is scoped to one Workflow name, input ID, and ensemble branch. Different
+inputs and branches never share a directory, and concurrent use of the same
+branch is rejected. `reuse_workspace` controls reuse during the run;
+`keep_workspaces` independently controls whether those directories remain after
+the Runtime closes. Both options default to `false`.
+
+## Application-registered Verifiers
+
+`type: custom` lets an application select a Verifier factory it registered in
+Python before composing resources:
+
+```python
+from alphaapollo.reasoning.verification import register_custom_verifier
+
+register_custom_verifier("my.project.score", create_project_verifier)
+```
+
+```yaml
+verifiers:
+  project_verifier:
+    type: custom
+    options:
+      name: my.project.score
+      config:
+        threshold: 0.95
+```
+
+The `config` mapping is passed to the factory, which must return a fresh
+`Verifier`. Names must already be registered: YAML cannot import a module or
+execute a Python path. This keeps executable-code selection at the application
+boundary while allowing a complete `RunConfig` to configure the registered
+implementation.

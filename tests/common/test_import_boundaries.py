@@ -10,10 +10,12 @@ from pathlib import Path
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_ROOT = _PROJECT_ROOT / "alphaapollo"
 _COMMON_ROOT = _PACKAGE_ROOT / "common"
+_DATA_PREPROCESS_ROOT = _PACKAGE_ROOT / "data_preprocess"
 _REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
 _WORKFLOWS_ROOT = _PACKAGE_ROOT / "workflows"
 _PRODUCTS = ("reasoning", "learning", "evolving")
 _PRODUCT_PREFIXES = {f"alphaapollo.{name}" for name in _PRODUCTS}
+_COMMON_FORBIDDEN = _PRODUCT_PREFIXES | {"alphaapollo.workflows"}
 # The #186 layout contract, minus the four `environment/<task>/prompts.py`
 # modules. Prompt centralization (b53dee3c) moved every environment prompt into
 # `common/prompts/resources/environments/*.yaml`, reached through
@@ -24,7 +26,13 @@ _PRODUCT_PREFIXES = {f"alphaapollo.{name}" for name in _PRODUCTS}
 _ISSUE_186_REQUIRED_FILES = {
     "environment/__init__.py",
     "environment/base.py",
+    "environment/provider.py",
     "environment/registry.py",
+    "environment/circle_packing/__init__.py",
+    "environment/circle_packing/environment.py",
+    "environment/circle_packing/evaluation.py",
+    "environment/circle_packing/projection.py",
+    "environment/circle_packing/runner.py",
     "environment/default/__init__.py",
     "environment/default/environment.py",
     "environment/default/projection.py",
@@ -167,15 +175,33 @@ def test_common_tree_contains_issue_186_contract() -> None:
 
 
 def test_task_environment_provenance_is_retained() -> None:
-    for task_name in ("alfworld", "search", "sokoban", "webshop"):
+    for task_name in ("alfworld", "circle_packing", "search", "sokoban", "webshop"):
         assert (_COMMON_ROOT / "environment" / task_name / "UPSTREAM.md").is_file()
 
 
 def test_common_has_no_product_line_imports() -> None:
-    assert _find_violations(_COMMON_ROOT, _PRODUCT_PREFIXES) == []
+    assert _find_violations(_COMMON_ROOT, _COMMON_FORBIDDEN) == []
 
 
-def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Path) -> None:
+def test_vla_generation_does_not_import_execution_tools() -> None:
+    assert (
+        _find_violations(
+            _COMMON_ROOT / "generation" / "vla",
+            {"alphaapollo.common.execution.tools"},
+        )
+        == []
+    )
+
+
+def test_data_preparation_has_no_runtime_or_workflow_imports() -> None:
+    forbidden = {"alphaapollo.reasoning", "alphaapollo.workflows"}
+
+    assert _find_violations(_DATA_PREPROCESS_ROOT, forbidden) == []
+
+
+def test_boundary_parser_catches_alias_relative_and_dynamic_imports(
+    tmp_path: Path,
+) -> None:
     root = tmp_path / "alphaapollo"
     source = root / "common" / "probe.py"
     source.parent.mkdir(parents=True)
@@ -212,11 +238,30 @@ def test_global_schema_package_is_removed() -> None:
 def test_product_lines_do_not_import_sibling_policy_or_workflows() -> None:
     for product in _PRODUCTS:
         forbidden = {prefix for prefix in _PRODUCT_PREFIXES if prefix != f"alphaapollo.{product}"}
-        # Evaluation is an application package and may compose top-level
-        # Workflows; Runtime/Verification remain the lower Reasoning layers.
-        if product != "reasoning":
-            forbidden.add("alphaapollo.workflows")
-        assert _find_violations(_PACKAGE_ROOT / product, forbidden) == []
+        # demo/robotics keeps Workflows out of every product package,
+        # including the Robotics evaluation code under Reasoning: the
+        # evaluation runner in the Workflows layer composes them instead.
+        forbidden.add("alphaapollo.workflows")
+        violations = _find_violations(_PACKAGE_ROOT / product, forbidden)
+        if product == "learning":
+            # #201 defines one explicit composition seam: Learning owns the
+            # training rollout pipeline and may consume Reasoning's *public*
+            # Runtime contract there. Keep every other Learning -> Reasoning
+            # dependency, and every dependency on Reasoning internals, forbidden.
+            allowed_path = "learning/on_policy/rollout/reasoning_consumer.py"
+            allowed_module = "alphaapollo.reasoning.runtime"
+            violations = [
+                violation
+                for violation in violations
+                if not (
+                    violation.startswith(f"{allowed_path}: {allowed_module}")
+                    and (
+                        violation == f"{allowed_path}: {allowed_module}"
+                        or violation.startswith(f"{allowed_path}: {allowed_module}.")
+                    )
+                )
+            ]
+        assert violations == []
 
 
 def test_lower_layers_do_not_import_workflows() -> None:
@@ -266,7 +311,9 @@ import sys
 for name in (
     'docker', 'openai', 'torch', 'ray', 'verl', 'vllm', 'sglang',
     'requests', 'sympy', 'gym', 'gym_sokoban', 'pyarrow', 'datasets',
-    'openpi_client',
+    'openpi_client', 'PIL',
+    'requests', 'sympy', 'scipy', 'matplotlib', 'gym', 'gym_sokoban',
+    'pyarrow', 'datasets',
 ):
     sys.modules[name] = None
 import alphaapollo.common
@@ -275,6 +322,8 @@ import alphaapollo.common.environment
 import alphaapollo.common.execution
 import alphaapollo.common.generation
 import alphaapollo.common.generation.vla
+import alphaapollo.common.generation.vla.adapters
+import alphaapollo.common.generation.vla.adapters.libero_openpi
 import alphaapollo.common.grader
 import alphaapollo.common.prompts
 import alphaapollo.common.trajectory

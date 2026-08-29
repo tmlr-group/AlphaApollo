@@ -1,0 +1,138 @@
+"""Fixed in-container STATE operation used by the canonical Bio entrypoint."""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+_MODEL_DIR = "/models/fewshot/k562"
+_CHECKPOINT = f"{_MODEL_DIR}/checkpoints/best.ckpt"
+_OUTPUT = Path("/workspace/outputs/state-predicted.h5ad")
+_OUTPUT_RELATIVE = "outputs/state-predicted.h5ad"
+_OUTPUT_MEDIA_TYPE = "application/x-anndata+h5ad"
+
+
+def _input_path(request: Mapping[str, Any], logical_name: str) -> str:
+    for item in request["inputs"]:
+        if item["logical_name"] == logical_name:
+            return f"/workspace/{item['relative_path']}"
+    raise ValueError(f"request has no {logical_name!r} input")
+
+
+def _arguments(request: Mapping[str, Any]) -> tuple[str, str, str, str, tuple[str, ...]]:
+    arguments = request["arguments"]
+    expected = {
+        "pert_col",
+        "control_perturbation",
+        "celltype_col",
+        "batch_col",
+        "candidate_ids",
+    }
+    if set(arguments) != expected:
+        raise ValueError("state_predict arguments do not match the fixed contract")
+    strings = tuple(arguments[name] for name in tuple(expected - {"candidate_ids"}))
+    if any(not isinstance(value, str) or not value.strip() for value in strings):
+        raise ValueError("STATE column and control bindings must be non-empty strings")
+    candidate_ids = arguments["candidate_ids"]
+    if (
+        not isinstance(candidate_ids, Sequence)
+        or isinstance(candidate_ids, (str, bytes))
+        or not candidate_ids
+        or any(not isinstance(item, str) or not item.strip() for item in candidate_ids)
+        or len(set(candidate_ids)) != len(candidate_ids)
+    ):
+        raise ValueError("candidate_ids must be unique non-empty strings")
+    return (
+        arguments["pert_col"],
+        arguments["control_perturbation"],
+        arguments["celltype_col"],
+        arguments["batch_col"],
+        tuple(candidate_ids),
+    )
+
+
+def _mean_effects(
+    *, output: Path, pert_col: str, control: str, candidate_ids: tuple[str, ...]
+) -> dict[str, float]:
+    import anndata as ad
+    import numpy as np
+
+    adata = ad.read_h5ad(output, backed="r")
+    try:
+        if pert_col not in adata.obs:
+            raise ValueError("STATE output is missing the bound perturbation column")
+        labels = adata.obs[pert_col].astype(str).to_numpy()
+
+        def mean_for(label: str):
+            positions = np.flatnonzero(labels == label)
+            if not len(positions):
+                raise ValueError("STATE output is missing a requested population")
+            return np.asarray(adata.X[positions].mean(axis=0)).reshape(-1)
+
+        control_mean = mean_for(control)
+        return {
+            candidate_id: float(np.abs(mean_for(candidate_id) - control_mean).mean())
+            for candidate_id in candidate_ids
+        }
+    finally:
+        adata.file.close()
+
+
+def run_state(request: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Run the one frozen STATE command and summarize effects inside the container."""
+
+    pert_col, control, celltype_col, batch_col, candidate_ids = _arguments(request)
+    basal = _input_path(request, "basal")
+    candidates = _input_path(request, "candidates")
+    _OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        "state",
+        "tx",
+        "infer",
+        "--model-dir",
+        _MODEL_DIR,
+        "--checkpoint",
+        _CHECKPOINT,
+        "--adata",
+        basal,
+        "--pert-col",
+        pert_col,
+        "--celltype-col",
+        celltype_col,
+        "--batch-col",
+        batch_col,
+        "--control-pert",
+        control,
+        "--tsv",
+        candidates,
+        "--output",
+        str(_OUTPUT),
+        "--seed",
+        "42",
+        "--quiet",
+    ]
+    completed = subprocess.run(command, check=False, capture_output=True, text=False)
+    if completed.returncode != 0:
+        raise RuntimeError("STATE backend failed")
+    effects = _mean_effects(
+        output=_OUTPUT,
+        pert_col=pert_col,
+        control=control,
+        candidate_ids=candidate_ids,
+    )
+    return {
+        "data": {
+            "effects": effects,
+            "effect_semantics": "mean absolute predicted change from control",
+            "calibration": "uncalibrated",
+        },
+        "outputs": [
+            {
+                "logical_name": "predicted",
+                "relative_path": _OUTPUT_RELATIVE,
+                "media_type": _OUTPUT_MEDIA_TYPE,
+            }
+        ],
+    }

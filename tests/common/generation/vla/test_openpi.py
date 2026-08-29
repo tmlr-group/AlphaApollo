@@ -1,8 +1,7 @@
 """CPU tests for the Common ``OpenPIClientPolicy`` (#294 policy-layer slice).
 
 No ``openpi_client`` install is required: the websocket client module is
-stubbed via ``sys.modules`` (the pattern established by the robocasa snapshot
-tests). The constructor's reachability pre-check runs against real local
+stubbed via ``sys.modules``. The constructor's reachability pre-check runs against real local
 sockets so the code path under test is the production one. The fake server's
 metadata matches the versioned envelope emitted by the #321 launcher.
 """
@@ -327,6 +326,30 @@ def test_startup_deadline_when_no_server_listens(fake_client) -> None:
         blocker.close()
 
 
+def test_startup_probe_aborts_port_polling_when_managed_process_exits(fake_client) -> None:
+    blocker = socket.socket()
+    blocker.bind(("127.0.0.1", 0))
+    port = blocker.getsockname()[1]
+    probes = 0
+
+    def process_probe() -> None:
+        nonlocal probes
+        probes += 1
+        if probes >= 2:
+            raise RuntimeError("managed OpenPI process exited before readiness (exit code 17)")
+
+    start = time.monotonic()
+    try:
+        with pytest.raises(RuntimeError, match="exit code 17"):
+            _policy(port, startup_timeout_s=5.0, startup_probe=process_probe)
+    finally:
+        blocker.close()
+
+    assert probes == 2
+    assert time.monotonic() - start < 0.6
+    assert fake_client.constructed == []
+
+
 def test_startup_polls_and_connects_when_server_appears_midway(fake_client) -> None:
     # The budget must not be slept away after a refusal: a server that starts
     # listening inside the startup window is connected to, not timed out.
@@ -420,6 +443,32 @@ def test_abandoned_handshake_closes_the_late_client(fake_client, reachable_port)
             break
         time.sleep(0.05)
     assert fake_client.instances, "the late constructor never completed"
+    assert fake_client.instances[-1]._ws.closed
+
+
+def test_startup_probe_aborts_a_stalled_handshake_and_closes_late_client(
+    fake_client, reachable_port
+) -> None:
+    fake_client.construct_stall_s = 0.4
+    probes = 0
+
+    def process_probe() -> None:
+        nonlocal probes
+        probes += 1
+        if probes >= 2:
+            raise RuntimeError("managed OpenPI process exited before readiness (exit code 23)")
+
+    start = time.monotonic()
+    with pytest.raises(RuntimeError, match="exit code 23"):
+        _policy(reachable_port, startup_timeout_s=5.0, startup_probe=process_probe)
+    assert time.monotonic() - start < 0.6
+
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline:
+        if fake_client.instances and fake_client.instances[-1]._ws.closed:
+            break
+        time.sleep(0.05)
+    assert fake_client.instances
     assert fake_client.instances[-1]._ws.closed
 
 

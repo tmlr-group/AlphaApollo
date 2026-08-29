@@ -1,0 +1,16 @@
+# Connect to an operator-owned OpenPI server. External lifecycle deliberately
+# has no checkpoint, launcher, or shutdown settings: AlphaApollo owns only its
+# client connection and must never terminate the remote service.
+type: openpi
+options:
+  lifecycle: external
+  host: ???
+  port: ???
+  startup_timeout_s: 60
+  infer_timeout_s: 120
+  # Optional authentication is configured as api_key_env: ENV_VAR_NAME so a
+  # secret value never enters the serialized run config.
+  expected:
+    openpi_source_revision: 15a9616a00943ada6c20a0f158e3adb39df2ccac
+    policy_config: pi05_libero
+    checkpoint_identity: ???

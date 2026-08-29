@@ -1,0 +1,9 @@
+# In-process LIBERO backend for the shared robotics evaluator. Benchmark
+# semantics such as camera size, horizons, settling, and seeds come only from
+# the selected evaluation Profile and are injected by the evaluator.
+type: robotics
+options:
+  artifact_root: ???
+  backend:
+    type: libero
+    options: {}

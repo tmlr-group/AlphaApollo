@@ -173,6 +173,14 @@ class RobotCameraRole(str, Enum):
     AUXILIARY = "auxiliary_camera"
 
 
+class RobotImageOrientation(str, Enum):
+    """Stored RGB orientation needed by downstream model adapters."""
+
+    RAW = "raw"
+    UPRIGHT = "upright"
+    ROTATE_180 = "rotate_180"
+
+
 def _finite_vector(
     value: Sequence[float],
     *,
@@ -203,6 +211,7 @@ class PublicRobotRGBView:
     name: str
     role: RobotCameraRole
     artifact_ref: ArtifactRef
+    orientation: RobotImageOrientation | str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _non_empty(self.name, path="$.name"))
@@ -211,6 +220,13 @@ class PublicRobotRGBView:
         except ValueError as exc:
             raise ValueError(f"$.role is unsupported: {self.role!r}") from exc
         object.__setattr__(self, "role", role)
+        orientation = self.orientation
+        if orientation is not None:
+            try:
+                orientation = RobotImageOrientation(orientation)
+            except ValueError as exc:
+                raise ValueError(f"$.orientation is unsupported: {self.orientation!r}") from exc
+        object.__setattr__(self, "orientation", orientation)
         try:
             ref = (
                 self.artifact_ref.model_copy(deep=True)
@@ -293,6 +309,111 @@ class PublicRobotObservation:
         object.__setattr__(self, "rgb_views", views)
 
 
+@dataclass(frozen=True, slots=True)
+class RobotEpisodeStatus:
+    """Atomic public snapshot of one robot episode's lifecycle state.
+
+    ``episode_steps_used`` counts native simulator steps since reset.  Reset
+    settling is environment initialization, not policy work: backends that
+    settle (LIBERO's official dummy-action stabilization) report the audit
+    count in ``reset_settle_steps`` without folding it into the action
+    budget; a remote worker may publish its synchronized audit count.
+    """
+
+    terminated: bool
+    truncated: bool
+    success: bool | None
+    termination_reason: str | None
+    episode_steps_used: int
+    reset_settle_steps: int = 0
+
+    def __post_init__(self) -> None:
+        for name in ("terminated", "truncated"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"$.{name} must be a bool")
+        if self.success is not None and not isinstance(self.success, bool):
+            raise TypeError("$.success must be a bool or None")
+        if self.success is not None and not self.done:
+            raise ValueError("$.success requires a terminal episode")
+        if self.done and self.termination_reason is None:
+            raise ValueError("a terminal episode requires $.termination_reason")
+        if not self.done and self.termination_reason is not None:
+            raise ValueError("a running episode cannot have $.termination_reason")
+        if self.termination_reason is not None:
+            object.__setattr__(
+                self,
+                "termination_reason",
+                _non_empty(self.termination_reason, path="$.termination_reason"),
+            )
+        for name in ("episode_steps_used", "reset_settle_steps"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"$.{name} must be an int")
+            if value < 0:
+                raise ValueError(f"$.{name} must be non-negative")
+
+    @property
+    def done(self) -> bool:
+        """Return whether the episode ended for any reason."""
+
+        return self.terminated or self.truncated
+
+
+@dataclass(frozen=True, slots=True)
+class PublicRobotResetResult:
+    """Public reset result without private backend provenance."""
+
+    observation: PublicRobotObservation
+    status: RobotEpisodeStatus
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.observation, PublicRobotObservation):
+            raise TypeError("observation must be a PublicRobotObservation")
+        if not isinstance(self.status, RobotEpisodeStatus):
+            raise TypeError("status must be a RobotEpisodeStatus")
+
+
+@dataclass(frozen=True, slots=True)
+class PublicRobotTransition:
+    """Public action result with an unambiguous native-step delta."""
+
+    observation: PublicRobotObservation
+    simulator_steps_executed: int
+    status: RobotEpisodeStatus
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.observation, PublicRobotObservation):
+            raise TypeError("observation must be a PublicRobotObservation")
+        if isinstance(self.simulator_steps_executed, bool) or not isinstance(
+            self.simulator_steps_executed, int
+        ):
+            raise TypeError("simulator_steps_executed must be an int")
+        if self.simulator_steps_executed < 0:
+            raise ValueError("simulator_steps_executed must be non-negative")
+        if not isinstance(self.status, RobotEpisodeStatus):
+            raise TypeError("status must be a RobotEpisodeStatus")
+
+    @property
+    def terminated(self) -> bool:
+        return self.status.terminated
+
+    @property
+    def truncated(self) -> bool:
+        return self.status.truncated
+
+    @property
+    def success(self) -> bool | None:
+        return self.status.success
+
+    @property
+    def termination_reason(self) -> str | None:
+        return self.status.termination_reason
+
+    @property
+    def done(self) -> bool:
+        return self.status.done
+
+
 _WRIST_KEY_MARKERS = ("eye_in_hand", "wrist")
 _FIXED_KEY_MARKERS = ("agentview", "frontview")
 
@@ -356,32 +477,54 @@ def public_camera_name_map(observation: RobotObservation) -> dict[str, str]:
     return ordered
 
 
-def to_public_robot_observation(observation: RobotObservation) -> PublicRobotObservation:
-    """Construct the public DTO from one private Backend observation."""
+def to_public_robot_observation(
+    observation: RobotObservation,
+    *,
+    camera_name_map: Mapping[str, str] | None = None,
+) -> PublicRobotObservation:
+    """Construct the public DTO from one private Backend observation.
+
+    ``camera_name_map`` lets an episode owner supply its persistent
+    public-to-Backend alias registry so view names stay stable for the whole
+    episode; without it the per-observation compatibility map is used. Only
+    views whose Backend camera key is reversible through that map are
+    advertised: an image artifact with no role declaration cannot round-trip
+    through inspection, grounding, or back-projection and is therefore not
+    presented as a camera view.
+    """
 
     if not isinstance(observation, RobotObservation):
         raise TypeError("observation must be a RobotObservation")
 
-    name_map = public_camera_name_map(observation)
+    if camera_name_map is None:
+        name_map: Mapping[str, str] = public_camera_name_map(observation)
+    elif isinstance(camera_name_map, Mapping):
+        name_map = {str(key): str(value) for key, value in camera_name_map.items()}
+    else:
+        raise TypeError("camera_name_map must be a mapping or None")
     roles = observation.backend_metadata.get("artifact_roles", {})
     roles = roles if isinstance(roles, Mapping) else {}
     refs_by_id = {
         ref.id: ref for ref in observation.artifact_refs if (ref.type or "").startswith("image/")
     }
+    orientation: RobotImageOrientation | None = None
+    environment = observation.backend_metadata.get("environment")
+    if isinstance(environment, Mapping):
+        declared_orientation = environment.get("image_orientation")
+        if declared_orientation is not None:
+            try:
+                orientation = RobotImageOrientation(declared_orientation)
+            except ValueError as exc:
+                raise ValueError(
+                    "$.backend_metadata.environment.image_orientation is unsupported: "
+                    f"{declared_orientation!r}"
+                ) from exc
 
     # Build views forward from the role declarations: distinct roles may
     # legitimately reference the same content-addressed artifact (identical
     # fixed and wrist frames share one SHA256 ID), so the mapping must never
     # be reversed into a single-valued artifact-to-role map.
     views: list[PublicRobotRGBView] = []
-    auxiliary_index = max(
-        (
-            int(name.removeprefix("camera_view_"))
-            for name in name_map
-            if name.startswith("camera_view_")
-        ),
-        default=0,
-    )
     for public_name, backend_key in name_map.items():
         artifact_id = roles.get(backend_key)
         if not isinstance(artifact_id, str):
@@ -395,18 +538,12 @@ def to_public_robot_observation(observation: RobotObservation) -> PublicRobotObs
             role = RobotCameraRole.WRIST
         else:
             role = RobotCameraRole.AUXILIARY
-        views.append(PublicRobotRGBView(name=public_name, role=role, artifact_ref=ref))
-
-    claimed_ids = {value for value in roles.values() if isinstance(value, str)}
-    for ref in observation.artifact_refs:
-        if not (ref.type or "").startswith("image/") or ref.id in claimed_ids:
-            continue
-        auxiliary_index += 1
         views.append(
             PublicRobotRGBView(
-                name=f"camera_view_{auxiliary_index}",
-                role=RobotCameraRole.AUXILIARY,
+                name=public_name,
+                role=role,
                 artifact_ref=ref,
+                orientation=orientation,
             )
         )
 
@@ -489,7 +626,7 @@ class RobotGroundedPoint:
             "depth_m": self.depth_m,
             "world_xyz": list(self.world_xyz),
             "frame": "world",
-            "steps_used": self.steps_used,
+            "episode_steps_used": self.steps_used,
             "observation_timestamp": self.observation_timestamp,
         }
 
@@ -605,10 +742,14 @@ __all__ = [
     "EpisodeResetContext",
     "PublicRobotObservation",
     "PublicRobotProprioception",
+    "PublicRobotResetResult",
     "PublicRobotRGBView",
+    "PublicRobotTransition",
     "RobotAction",
     "RobotCameraRole",
+    "RobotEpisodeStatus",
     "RobotGroundedPoint",
+    "RobotImageOrientation",
     "RobotObservation",
     "RobotResetResult",
     "RobotTask",

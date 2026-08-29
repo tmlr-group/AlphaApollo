@@ -10,18 +10,15 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.execution.robotics import (
-    DriverDecision,
-    EpisodeFailureStage,
     EpisodeResetContext,
-    EpisodeSpec,
-    EpisodeValidity,
     RobotAction,
     RobotBackend,
     RobotEvidenceError,
     RobotGeometryBackend,
+    RobotImageOrientation,
     RobotProtocolError,
     RobotTask,
-    run_robot_episode,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.robotics.backends import (
     LiberoBackend,
@@ -30,6 +27,13 @@ from alphaapollo.common.execution.robotics.backends import (
 from alphaapollo.common.execution.robotics.backends import libero as libero_backend
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.data_preprocess.robotics import prepare_libero, prepare_liberopro
+from alphaapollo.reasoning.robotics import (
+    DriverDecision,
+    EpisodeFailureStage,
+    EpisodeSpec,
+    EpisodeValidity,
+    run_robot_episode,
+)
 
 _INSTRUCTION = "pick up the black bowl and place it on the plate"
 _TASK_NAME = "pick_up_the_black_bowl_and_place_it_on_the_plate"
@@ -210,7 +214,9 @@ def _episode_spec(
         prediction_horizon=2,
         replan_steps=1,
         policy_horizon=2,
+        requested_scope="diagnostic",
         formal_scope=False,
+        run_manifest_digest="a" * 64,
         driver_identity="never-called-v1",
         task=task or _task(),
     )
@@ -976,8 +982,12 @@ def test_libero_backend_preserves_raw_camera_orientation(tmp_path: Path) -> None
         clock=lambda: "2026-08-16T00:00:00Z",
     )
 
-    backend.reset(_task(), _context())
+    reset = backend.reset(_task(), _context())
+    public = to_public_robot_observation(reset.observation)
+
     assert captured and captured[0][0][0][0] == 0
+    assert reset.info["environment"]["image_orientation"] == "raw"
+    assert public.rgb_views[0].orientation is RobotImageOrientation.RAW
 
 
 def test_libero_backend_records_a_dense_episode_trace_and_video(tmp_path: Path) -> None:
@@ -1455,13 +1465,13 @@ def test_libero_backend_refuses_an_unknown_benchmark(tmp_path: Path) -> None:
     backend = _backend(_Env(), tmp_path / "artifacts")
     task = RobotTask(
         task_id="t",
-        benchmark="robocasa",
+        benchmark="othersim",
         instruction=_INSTRUCTION,
-        environment_version="robocasa@921c9a5",
+        environment_version="othersim@921c9a5",
         backend_metadata=dict(_task().backend_metadata),
     )
 
-    with pytest.raises(ValueError, match="cannot reset benchmark 'robocasa'"):
+    with pytest.raises(ValueError, match="cannot reset benchmark 'othersim'"):
         backend.reset(task, _context())
 
 
@@ -1921,3 +1931,48 @@ def test_default_official_runtime_rejects_prepared_runtime_revision_mismatch(
 
     with pytest.raises(RobotProtocolError, match="does not match the runtime checkout"):
         backend.reset(_task(), _context())
+
+
+def test_libero_backend_touches_its_environment_from_one_thread(tmp_path: Path) -> None:
+    """Pin the GL thread affinity the native environment needs.
+
+    MuJoCo binds an offscreen context to the thread that created it and, under
+    OSMesa, rendering from another thread returns a partially written buffer
+    rather than raising. One episode is driven from more than one thread: the
+    evaluation controller resets and settles it, and the Agent runtime steps it
+    from a slot worker. The Backend therefore owns the affinity so that neither
+    caller has to, and the environment sees exactly one thread.
+    """
+
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    seen: list[str] = []
+
+    class _ThreadRecordingEnv(_Env):
+        def reset(self) -> dict[str, Any]:
+            seen.append(threading.current_thread().name)
+            return super().reset()
+
+        def step(self, action: Any) -> tuple[Any, float, bool, dict[str, Any]]:
+            seen.append(threading.current_thread().name)
+            return super().step(action)
+
+        def close(self) -> None:
+            seen.append(threading.current_thread().name)
+            super().close()
+
+    env = _ThreadRecordingEnv()
+    backend = _backend(env, tmp_path / "artifacts")
+
+    # Reset on the caller's thread, then step from two unrelated workers, the
+    # way the controller hands one episode to the runtime.
+    backend.reset(_task(), _context())
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="caller") as pool:
+        for future in [pool.submit(backend.execute, _action()) for _ in range(2)]:
+            future.result()
+    backend.close()
+
+    assert len(seen) >= 4, seen
+    assert len(set(seen)) == 1, seen
+    assert seen[0].startswith("libero-gl"), seen

@@ -241,13 +241,21 @@ def build_alfworld_envs(
 class AlfWorldEnvironment(BaseEnvironment[str, str]):
     """Adapt one ALFWorld worker to the common environment contract."""
 
-    def __init__(self, worker: Any, *, max_steps: int | None = None) -> None:
+    def __init__(
+        self,
+        worker: Any,
+        *,
+        max_steps: int | None = None,
+        require_think: bool = True,
+    ) -> None:
         self._worker = worker
         self._max_steps = max_steps
+        self._require_think = require_think
         self._steps = 0
         self._active = False
         self._closed = False
         self._admissible_commands: list[str] = []
+        self._gamefile: str | None = None
 
     def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
         if self._active or self._closed:
@@ -255,6 +263,7 @@ class AlfWorldEnvironment(BaseEnvironment[str, str]):
         observation, info = self._worker.reset(context.seed)
         metadata = dict(info or {})
         self._admissible_commands = list(metadata.get("admissible_commands") or [])
+        self._gamefile = metadata.get("extra.gamefile")
         self._steps = 0
         self._active = True
         return EnvironmentInitResult(observation=str(observation), metadata=metadata)
@@ -265,10 +274,13 @@ class AlfWorldEnvironment(BaseEnvironment[str, str]):
         projected, _, format_valid, env_valid = alfworld_projection(
             [action],
             [self._admissible_commands] if self._admissible_commands else None,
+            require_think=self._require_think,
             return_validity_details=True,
         )
         observation, reward, done, info = self._worker.step(projected[0])
         metadata = dict(info or {})
+        if metadata.get("extra.gamefile") is None and self._gamefile is not None:
+            metadata["extra.gamefile"] = self._gamefile
         self._admissible_commands = list(metadata.get("admissible_commands") or [])
         self._steps += 1
         if self._max_steps is not None and self._steps >= self._max_steps and not done:
@@ -287,6 +299,7 @@ class AlfWorldEnvironment(BaseEnvironment[str, str]):
             env_action_valid=bool(env_valid[0]),
             termination_reason=reason,
             metadata=metadata,
+            executed_action=projected[0],
         )
 
     def terminate(self, reason: str = "runtime_requested") -> None:

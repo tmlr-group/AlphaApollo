@@ -26,8 +26,10 @@ class ExecutionContext:
     The upper layer supplies these values. They must never be accepted from the
     model-controlled tool arguments. ``timeout_s`` is the system/policy hard
     upper bound. A tool may request a shorter timeout, but never a longer one.
-    Policy must fail closed when an execution profile requires a timeout and
-    the selected backend cannot enforce it.
+    ``max_steps`` is the corresponding system-owned bound for tools that repeat
+    atomic domain operations inside one invocation. Policy must fail closed
+    when an execution profile requires either bound and the selected backend
+    cannot enforce it.
     """
 
     session_id: str
@@ -36,6 +38,7 @@ class ExecutionContext:
     actor: str = "solver"
     mode: str = "default"
     timeout_s: float | None = None
+    max_steps: int | None = None
 
     def __post_init__(self) -> None:
         for field_name in ("session_id", "branch_id", "actor", "mode"):
@@ -55,6 +58,12 @@ class ExecutionContext:
                 or self.timeout_s <= 0
             ):
                 raise ValueError("timeout_s must be a finite positive number when provided")
+        if self.max_steps is not None and (
+            isinstance(self.max_steps, bool)
+            or not isinstance(self.max_steps, int)
+            or self.max_steps < 1
+        ):
+            raise ValueError("max_steps must be a positive integer when provided")
 
     def effective_timeout_s(self, requested_s: float | None = None) -> float | None:
         """Return the smaller applicable system and tool-requested timeout."""
@@ -70,6 +79,19 @@ class ExecutionContext:
         if requested_s is None:
             return self.timeout_s
         return min(self.timeout_s, requested_s)
+
+    def effective_max_steps(self, requested: int | None = None) -> int | None:
+        """Return the smaller applicable system and tool-requested step bound."""
+
+        if requested is not None and (
+            isinstance(requested, bool) or not isinstance(requested, int) or requested < 1
+        ):
+            raise ValueError("requested max_steps must be a positive integer when provided")
+        if self.max_steps is None:
+            return requested
+        if requested is None:
+            return self.max_steps
+        return min(self.max_steps, requested)
 
 
 @dataclass(frozen=True, slots=True)
