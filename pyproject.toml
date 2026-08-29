@@ -156,6 +156,7 @@ include-package-data = true
 "alphaapollo.common.prompts.resources.roles" = ["*.yaml"]
 "alphaapollo.common.prompts.resources.environments" = ["*.yaml"]
 "alphaapollo.data_preprocess.robotics.snapshots" = ["*.jsonl", "*.json"]
+"alphaapollo.data_preprocess.bio.perturbhd" = ["json/*.json", "*.json"]
 "alphaapollo.learning.adapters" = ["json/*.json"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
 "alphaapollo.reasoning.runtime.external.bridge" = ["*.ts"]

@@ -1,5 +1,13 @@
 """Public preparation contracts for Apollo-Bio benchmark tasks."""
 
+from .perturbhd import (
+    PerturbHDCandidateIndex,
+    PerturbHDEvaluatorBinding,
+    PerturbHDSplitManifest,
+    PerturbHDTaskBinding,
+    PerturbHDTaskContract,
+    resolve_task,
+)
 from .prepare_drug_perturbation import (
     STATE_TAHOE_REVISION,
     TAHOE_METADATA_SOURCE,
@@ -38,6 +46,11 @@ __all__ = [
     "GeneDiscoveryInputs",
     "PERTURBHD_REVISION",
     "PHENOTYPE",
+    "PerturbHDCandidateIndex",
+    "PerturbHDEvaluatorBinding",
+    "PerturbHDSplitManifest",
+    "PerturbHDTaskBinding",
+    "PerturbHDTaskContract",
     "PreparedGeneDiscovery",
     "PreparedGeneDiscoveryInputs",
     "STATE_TAHOE_REVISION",
@@ -50,4 +63,5 @@ __all__ = [
     "load_gene_discovery_evidence",
     "prepare_gene_discovery_inputs",
     "prepare_drug_perturbation_task",
+    "resolve_task",
 ]

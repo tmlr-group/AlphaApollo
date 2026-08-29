@@ -1,0 +1,51 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "candidate_index_path": {
+      "format": "path",
+      "title": "Candidate Index Path",
+      "type": "string"
+    },
+    "public_tasks_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Public Tasks Digest",
+      "type": "string"
+    },
+    "public_tasks_path": {
+      "format": "path",
+      "title": "Public Tasks Path",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "split_manifest_path": {
+      "format": "path",
+      "title": "Split Manifest Path",
+      "type": "string"
+    },
+    "task_contract_path": {
+      "format": "path",
+      "title": "Task Contract Path",
+      "type": "string"
+    },
+    "unit_id": {
+      "pattern": "^\\S(?:.*\\S)?$",
+      "title": "Unit Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "unit_id",
+    "task_contract_path",
+    "candidate_index_path",
+    "split_manifest_path",
+    "public_tasks_path",
+    "public_tasks_digest"
+  ],
+  "title": "PerturbHDTaskBinding",
+  "type": "object"
+}
