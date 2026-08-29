@@ -1,0 +1,1 @@
+{"task_id":"warehouse-mapf-scale-suite","question":"Given robots with fixed starts and goals on a warehouse grid, implement a scalable planner that moves every robot to its goal without collisions and then minimizes completion time.","task":"robot_routing"}

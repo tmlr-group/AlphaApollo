@@ -383,6 +383,9 @@ def _reject_existing_real_robotics_artifacts(root: Path, *, report_name: str) ->
         root / "episodes",
         root / report_name,
         root / "report.md",
+        # A journal left by an earlier run is recovered when the new run
+        # declares the same run_id, so it is run state like the rest.
+        root / "workflow-memory.jsonl",
     ]
     existing = [
         candidate.relative_to(root).as_posix() for candidate in candidates if candidate.exists()
@@ -435,7 +438,7 @@ def run_robotics_evaluation(
     evaluator_identity = _robotics_evaluator_identity()
     schedule_identity = _robotics_schedule_identity(normalized, provisional_episodes)
 
-    with compose_robotics_evaluation_resources(normalized) as resources:
+    with compose_robotics_evaluation_resources(normalized, root=root) as resources:
         manifest = RoboticsRunManifest(
             requested_scope=normalized.execution.scope or "diagnostic",
             profile={

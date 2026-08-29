@@ -44,6 +44,7 @@ from verl.utils.tracking import Tracking
 
 from . import metrics as aa_metrics
 from .reward_manager import penalty as algos
+from .rollout.provenance import synchronize_rollout_weights, tokenizer_fingerprints
 
 
 class AlphaApolloRayPPOTrainer(RayPPOTrainer):
@@ -75,6 +76,11 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         dataloader-yield counter (0-based, persists across epochs)."""
         return batch
 
+    def _postprocess_trajectories(self, trajectories, *, is_train: bool):
+        """Algorithm hook over the stable Learning trajectory contract."""
+
+        return trajectories
+
     def _compute_advantage(self, batch: DataProto, batch_idx: int, metrics: dict) -> DataProto:
         """Compute advantages (default: verl-native compute_advantage).
 
@@ -94,7 +100,43 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
     # ------------------------------------------------------------------ init_workers
     def init_workers(self):
         super().init_workers()
-        self.traj_collector.llm_client = self.llm_server_manager.get_client()
+        # Learning owns the HYBRID rollout workers, server manager, and weight
+        # synchronization. Common only wraps the already-running client; the
+        # resulting backend is injected into Reasoning through Learning's single
+        # rollout-consumer boundary.
+        from alphaapollo.common.generation import VerlLLMServerGenerationBackend
+
+        model_name = str(self.config.actor_rollout_ref.model.path)
+        tokenizer_id = str(getattr(self.tokenizer, "name_or_path", model_name))
+        tokenizer_fingerprint, chat_template_fingerprint = tokenizer_fingerprints(
+            self.tokenizer,
+            tokenizer_id,
+        )
+        backend = VerlLLMServerGenerationBackend(
+            client=self.llm_server_manager.get_client(),
+            tokenizer=self.tokenizer,
+            model_name=model_name,
+            tokenizer_id=tokenizer_id,
+            tokenizer_fingerprint=tokenizer_fingerprint,
+            chat_template_fingerprint=chat_template_fingerprint,
+            actor="policy",
+            max_prompt_tokens=int(self.config.data.max_prompt_length),
+            prompt_truncation=str(self.config.data.get("truncation", "error")),
+        )
+        self._generation_backend = backend
+        self._rollout_sync_count = 0
+        self.traj_collector.set_generation_backend(backend)
+        self.traj_collector.set_trajectory_postprocessor(self._postprocess_trajectories)
+
+    def _sync_rollout_weights(self) -> None:
+        """Synchronize rollout replicas, then publish the version they now serve."""
+
+        self._rollout_sync_count = synchronize_rollout_weights(
+            checkpoint_manager=self.checkpoint_manager,
+            generation_backend=self._generation_backend,
+            global_step=self.global_steps,
+            previous_sync_count=self._rollout_sync_count,
+        )
 
     # ------------------------------------------------------------------ fit
     def fit(self):
@@ -106,7 +148,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
         )
         self.global_steps = 0
         self._load_checkpoint()
-        self.checkpoint_manager.update_weights(self.global_steps)
+        self._sync_rollout_weights()
 
         if self.config.trainer.get("val_before_train", True):
             logger.log(self._validate(), step=self.global_steps)
@@ -141,7 +183,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
 
                 with marked_timer("step", timing_raw):
                     # ============ rollout seam ============
-                    self.checkpoint_manager.update_weights(self.global_steps)
+                    self._sync_rollout_weights()
                     with marked_timer("gen", timing_raw, color="red"):
                         gen_batch_output = self.traj_collector.multi_turn_loop(
                             gen_batch=gen_batch,
@@ -178,7 +220,8 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         # singleton GRPO group (verl core_algos.py: len==1 ->
                         # mean=0,std=1 -> advantage=0). The sentinel is deterministic
                         # (not uuid4) so frozen artifacts stay reproducible.
-                        batch.batch["rm_scores"][-_pad_size:] = 0
+                        if "rm_scores" in batch.batch:
+                            batch.batch["rm_scores"][-_pad_size:] = 0
                         for i in range(_pad_size):
                             batch.non_tensor_batch["uid"][-(i + 1)] = (
                                 f"__pad_{self.global_steps}_{i}__"
@@ -274,7 +317,7 @@ class AlphaApolloRayPPOTrainer(RayPPOTrainer):
                         with marked_timer("update_actor", timing_raw, color="red"):
                             a_out = self._update_actor(batch)
                         metrics.update(reduce_metrics(a_out.meta_info["metrics"]))
-                    self.checkpoint_manager.update_weights(self.global_steps)
+                    self._sync_rollout_weights()
 
                 # checkpoint / validate
                 if self.config.trainer.save_freq > 0 and (

@@ -13,6 +13,7 @@ the storage and resource implementations through the injected callbacks.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -32,6 +33,9 @@ from alphaapollo.reasoning.robotics.controller import (
 StoredEpisode = TypeVar("StoredEpisode")
 
 _monotonic = time.monotonic
+
+
+logger = logging.getLogger(__name__)
 
 
 class FatalRoboticsEvaluationError(RuntimeError):
@@ -231,12 +235,37 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
         persisted_fatal = self._read_fatal_error()
         if fatal is None:
             fatal = persisted_fatal
+        # The method may be holding a trajectory staged for this Episode. Only
+        # here is it known whether the Episode happened: the controller has
+        # ruled on validity, persistence has run, and any fatal error is in
+        # hand. An invalid or fatal Episode is infrastructure noise, so its
+        # trajectory is dropped rather than stored as evidence about the task.
+        self._settle_episode_memory(
+            spec.episode_id,
+            accepted=result.validity is EpisodeValidity.VALID and fatal is None,
+        )
         if fatal is not None:
             raise FatalRoboticsEvaluationError(
                 episode_index=index,
                 episode_id=spec.episode_id,
             ) from fatal
         return stored
+
+    def _settle_episode_memory(self, episode_id: str, *, accepted: bool) -> None:
+        """Tell a memory-carrying method whether this Episode was accepted.
+
+        Optional by design: only the Agentic method carries episode memory, and
+        a settle fault must not discard an Episode the evaluator has already
+        persisted.
+        """
+
+        settle = getattr(self._method, "settle_episode_memory", None)
+        if not callable(settle):
+            return
+        try:
+            settle(episode_id=episode_id, accepted=accepted)
+        except Exception:
+            logger.exception("robotics episode memory settle failed; episode result preserved")
 
     def _read_fatal_error(self) -> BaseException | None:
         error = self._fatal_error()

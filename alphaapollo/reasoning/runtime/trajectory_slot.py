@@ -62,7 +62,36 @@ class _TrajectorySlot:
             raise TypeError("environment init result must expose observation and metadata")
         self.environment_init = result
         observation = result.observation
-        initial_content = self.task.prompt if observation in (None, "") else observation
+        if observation in (None, ""):
+            # No environment-authored first message: `task.prompt` already
+            # carries any workflow-memory context appended by the executor.
+            initial_content: Any = self.task.prompt
+        else:
+            # The environment authors the first message and must never see
+            # memory (its task definition is validated against the unaugmented
+            # prompt), so the executor ships the agent-facing context through
+            # metadata and it is attached here, after the environment content.
+            initial_content = copy.deepcopy(observation)
+            memory_context = (
+                self.task.metadata.get("agent_memory_context")
+                if isinstance(self.task.metadata, Mapping)
+                else None
+            )
+            if isinstance(memory_context, str) and memory_context.strip():
+                if isinstance(initial_content, str):
+                    initial_content = f"{initial_content}\n\n{memory_context}"
+                elif isinstance(initial_content, Sequence) and not isinstance(
+                    initial_content, (str, bytes)
+                ):
+                    initial_content = [
+                        *initial_content,
+                        {"type": "text", "text": memory_context},
+                    ]
+                else:
+                    raise TypeError(
+                        "cannot attach agent memory context to an environment "
+                        f"observation of type {type(initial_content).__name__}"
+                    )
         messages: list[dict[str, Any]] = []
         if self.task.system:
             messages.append({"role": "system", "content": self.task.system})
@@ -117,12 +146,18 @@ class _TrajectorySlot:
         if self.active or self.termination_reason is None:
             raise RuntimeError("cannot produce a result for an active trajectory slot")
         metadata = _thaw_json(self.task.metadata)
+        initial_observation = None
         if self.environment_init is not None and self.environment_init.metadata:
             metadata["environment_init"] = _thaw_json(self.environment_init.metadata)
+        if self.environment_init is not None:
+            initial_observation = self.environment_init.raw_observation
+            if initial_observation is None:
+                initial_observation = self.environment_init.observation
         return AgentResult(
             task_id=self.task.task_id,
             final_text=self.final_text,
             turns=tuple(self.turns),
             termination_reason=self.termination_reason,
             metadata=metadata,
+            initial_observation=copy.deepcopy(initial_observation),
         )

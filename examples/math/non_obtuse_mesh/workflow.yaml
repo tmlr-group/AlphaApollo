@@ -1,0 +1,88 @@
+version: 1
+name: non_obtuse_mesh_feedback_loop
+
+roles:
+  - id: optimizer
+    target: solver
+    tools: []
+    system_prompt: |
+      You are the optimization engineer in an AlphaApollo feedback loop. Each
+      invocation has fresh model context but shares one working directory. The
+      first invocation starts from an unimplemented optimizer.py. Later calls
+      revise that file using a complete Verifier-owned experiment history. The
+      host injects every prior attempt and score into each revision prompt, and
+      also persists the same record in experiment_history.json.
+
+      Inspect README.md, problem.json, the current optimizer.py, the complete
+      experiment_history.json, and the injected feedback. Before editing, identify
+      the best known approach, the last outcome, and strategies that already failed
+      or repeated. Never edit experiment_history.json or last_evaluation.json.
+      When trusted feedback marks an algorithm family exhausted with MANDATORY
+      STRATEGY EXIT, replace that family; a variation inside it is not a revision.
+      Implement one deterministic, scalable algorithm that handles arbitrary
+      supplied cases through stdin. The host rebuilds Delaunay triangulations and
+      measures their angles; you choose the coordinates of every added point
+      inside the original convex hull. Each input is a differently warped,
+      locally irregular triangular mesh with randomly chosen interior nodes
+      removed. Adjacent removals can form larger damaged patches. No repair
+      candidate coordinates are supplied. Use local Delaunay geometry to locate
+      and fill cavities, then try to remove or merge redundant additions after
+      reaching zero obtuse triangles. You may use SciPy and NumPy.
+      Keep the solver scalable: a 1000-point case should finish in about ten
+      seconds, so prefer a bounded number of vectorized passes over exhaustive
+      one-point-at-a-time refinement. This is a twelve-call experiment; make one
+      concrete revision per call and let the trusted feedback guide the next
+      call instead of repeatedly benchmarking toward convergence inside one call.
+      Edit optimizer.py in every round when a useful experiment remains. Do not
+      cache visible-case answers or print anything except the result JSON.
+      End with a concise description of the hypothesis, the prior-round evidence
+      behind it, and the algorithm change; the file is scored.
+
+  - id: verifier
+    target: mesh_verifier
+
+steps:
+  - id: propose
+    kind: agent
+    role: optimizer
+    input_template: |
+      Solver call 1 of 12. No initial solution is provided. Design and implement
+      a simple correct first algorithm from scratch. Prioritize valid output and
+      fast geometry. Make one bounded implementation, test it briefly, and return;
+      eleven later calls will improve it from trusted measurements.
+  - id: evaluate
+    kind: verifier
+    role: verifier
+  - id: revise
+    kind: agent
+    role: optimizer
+    input_template: |
+      The Verifier evaluated the previous optimizer.py.
+
+      {feedback}
+
+      Read the complete experiment memory above before touching optimizer.py.
+      Continue from the best evidence in the existing file. Make one concrete
+      algorithm revision based on these measurements, test it briefly, then leave
+      the new implementation in optimizer.py. Do not repeat an earlier algorithm
+      or fold multiple speculative revisions into this call. Failed or regressed
+      experiments remain visible in the replay.
+  - id: finish
+    kind: verifier
+    role: verifier
+    output: true
+
+entry_step: propose
+
+transitions:
+  - source: propose
+    target: evaluate
+  - source: evaluate
+    target: revise
+    condition: always
+    max_iterations: 11
+  - source: evaluate
+    target: finish
+    condition: always
+  - source: revise
+    target: evaluate

@@ -1,0 +1,249 @@
+[
+  {
+    "task_id": "euclidean-steiner-scale-suite",
+    "statement": "Implement a scalable explicit-topology Euclidean Steiner tree optimizer from an unimplemented scaffold, then improve it over nine feedback-driven revisions. The program receives arbitrary 2D and 3D cases on stdin and must submit both Steiner coordinates and tree edges. After each of ten solver calls, the Verifier measures eighteen held-out cases across both dimensions and 100, 300, and 1000 terminals, then returns aggregate scores for the next call.",
+    "generator_version": "random-field-mixture-lcg-v3",
+    "scales": [
+      {
+        "id": "train-100",
+        "dimension": 2,
+        "terminal_count": 100,
+        "seed": 71,
+        "max_steiner_points": 50,
+        "minimum_improvement_percent": 5.0,
+        "split": "training",
+        "display": false
+      },
+      {
+        "id": "heldout-100-a",
+        "dimension": 2,
+        "terminal_count": 100,
+        "seed": 104729,
+        "max_steiner_points": 50,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": true
+      },
+      {
+        "id": "heldout-100-b",
+        "dimension": 2,
+        "terminal_count": 100,
+        "seed": 130363,
+        "max_steiner_points": 50,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": false
+      },
+      {
+        "id": "heldout-100-c",
+        "dimension": 2,
+        "terminal_count": 100,
+        "seed": 155921,
+        "max_steiner_points": 50,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": false
+      },
+      {
+        "id": "train-300",
+        "dimension": 2,
+        "terminal_count": 300,
+        "seed": 131,
+        "max_steiner_points": 150,
+        "minimum_improvement_percent": 5.0,
+        "split": "training",
+        "display": false
+      },
+      {
+        "id": "heldout-300-a",
+        "dimension": 2,
+        "terminal_count": 300,
+        "seed": 196613,
+        "max_steiner_points": 150,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": true
+      },
+      {
+        "id": "heldout-300-b",
+        "dimension": 2,
+        "terminal_count": 300,
+        "seed": 221057,
+        "max_steiner_points": 150,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": false
+      },
+      {
+        "id": "heldout-300-c",
+        "dimension": 2,
+        "terminal_count": 300,
+        "seed": 249017,
+        "max_steiner_points": 150,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": false
+      },
+      {
+        "id": "train-1000",
+        "dimension": 2,
+        "terminal_count": 1000,
+        "seed": 197,
+        "max_steiner_points": 500,
+        "minimum_improvement_percent": 5.0,
+        "split": "training",
+        "display": false
+      },
+      {
+        "id": "heldout-1000-a",
+        "dimension": 2,
+        "terminal_count": 1000,
+        "seed": 275015,
+        "max_steiner_points": 500,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": true
+      },
+      {
+        "id": "heldout-1000-b",
+        "dimension": 2,
+        "terminal_count": 1000,
+        "seed": 304223,
+        "max_steiner_points": 500,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": false
+      },
+      {
+        "id": "heldout-1000-c",
+        "dimension": 2,
+        "terminal_count": 1000,
+        "seed": 333667,
+        "max_steiner_points": 500,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": false
+      },
+      {
+        "id": "train-3d-100",
+        "dimension": 3,
+        "terminal_count": 100,
+        "seed": 401,
+        "max_steiner_points": 50,
+        "minimum_improvement_percent": 5.0,
+        "split": "training",
+        "display": false
+      },
+      {
+        "id": "heldout-3d-100-a",
+        "dimension": 3,
+        "terminal_count": 100,
+        "seed": 401111,
+        "max_steiner_points": 50,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": true
+      },
+      {
+        "id": "heldout-3d-100-b",
+        "dimension": 3,
+        "terminal_count": 100,
+        "seed": 401129,
+        "max_steiner_points": 50,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": false
+      },
+      {
+        "id": "heldout-3d-100-c",
+        "dimension": 3,
+        "terminal_count": 100,
+        "seed": 401161,
+        "max_steiner_points": 50,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": false
+      },
+      {
+        "id": "train-3d-300",
+        "dimension": 3,
+        "terminal_count": 300,
+        "seed": 503,
+        "max_steiner_points": 150,
+        "minimum_improvement_percent": 5.0,
+        "split": "training",
+        "display": false
+      },
+      {
+        "id": "heldout-3d-300-a",
+        "dimension": 3,
+        "terminal_count": 300,
+        "seed": 503111,
+        "max_steiner_points": 150,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": true
+      },
+      {
+        "id": "heldout-3d-300-b",
+        "dimension": 3,
+        "terminal_count": 300,
+        "seed": 503129,
+        "max_steiner_points": 150,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": false
+      },
+      {
+        "id": "heldout-3d-300-c",
+        "dimension": 3,
+        "terminal_count": 300,
+        "seed": 503159,
+        "max_steiner_points": 150,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": false
+      },
+      {
+        "id": "train-3d-1000",
+        "dimension": 3,
+        "terminal_count": 1000,
+        "seed": 601,
+        "max_steiner_points": 500,
+        "minimum_improvement_percent": 5.0,
+        "split": "training",
+        "display": false
+      },
+      {
+        "id": "heldout-3d-1000-a",
+        "dimension": 3,
+        "terminal_count": 1000,
+        "seed": 601111,
+        "max_steiner_points": 500,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": true
+      },
+      {
+        "id": "heldout-3d-1000-b",
+        "dimension": 3,
+        "terminal_count": 1000,
+        "seed": 601129,
+        "max_steiner_points": 500,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": false
+      },
+      {
+        "id": "heldout-3d-1000-c",
+        "dimension": 3,
+        "terminal_count": 1000,
+        "seed": 601169,
+        "max_steiner_points": 500,
+        "minimum_improvement_percent": 5.0,
+        "split": "evaluation",
+        "display": false
+      }
+    ]
+  }
+]

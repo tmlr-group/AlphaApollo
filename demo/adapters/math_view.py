@@ -1,27 +1,213 @@
-"""Project a recorded AlphaApollo-Math replay into the demo Workbench.
+"""Project recorded AlphaApollo-Math replays into one Workbench contract.
 
-The Math demo publishes a JavaScript assignment so its static page can open
-without a backend. This reader keeps the real geometry, submitted solutions,
-and best-so-far scores needed by the Workbench's interactive replay while
-projecting the verbose iteration metadata into compact proposal cards.
+Each Math producer owns a different solution schema.  This adapter preserves the
+real geometry or schedule needed by its renderer while giving the shared page one
+task identity, one score curve, and one proposal-card shape.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 _ASSIGNMENT = re.compile(r"^window\.[A-Z0-9_]+=(.*);\s*$", re.DOTALL)
 
+_TASKS: dict[str, dict[str, Any]] = {
+    "euclidean-steiner-scale-suite": {
+        "slug": "steiner-scale",
+        "type": "steiner",
+        "title": "Connect every point with less wire",
+        "heading": "Build lower-cost infrastructure networks",
+        "intro": "Small geometry improvements compound across every kilometer of a network.",
+        "technical_name": "Euclidean Steiner tree construction",
+        "application": {
+            "sector": "Telecom and utilities",
+            "mission": "Plan a lower-cost fiber backbone",
+            "story": (
+                "A network operator must connect hundreds or thousands of sites and may "
+                "place junction boxes wherever they reduce the total cable required."
+            ),
+            "impact": (
+                "The same design pressure appears in fiber, utility corridors, pipelines, "
+                "and circuit routing. Even a small percentage reduction can save substantial "
+                "material and construction cost at scale."
+            ),
+            "success": "Every site connected; lower total length wins",
+        },
+        "baseline": {
+            "name": "Terminal-only MST",
+            "note": (
+                "A minimum spanning tree connects the required sites directly without adding "
+                "new junctions. It is a practical reference, not the exact Steiner optimum."
+            ),
+        },
+        "description": (
+            "Given terminal coordinates, submit an explicit connected tree with optional "
+            "Steiner junctions that minimizes total Euclidean edge length."
+        ),
+        "workflow": (
+            "The solver revises one network optimizer, the verifier checks the submitted "
+            "tree, and held-out normalized length guides the next round."
+        ),
+        "validation": "Connectivity, indexing, and explicit tree structure",
+        "evaluation": "Normalized Euclidean tree length",
+        "scale_key": "terminal_count",
+        "scale_noun": "points",
+        "score_label": "normalized tree length",
+        "curve_scale": "linear",
+        "visual_title": "LIVE SOLUTION GEOMETRY",
+        "visual_hint": "Drag to rotate · Scroll to zoom",
+        "visual_footer": "TERMINALS + SUBMITTED JUNCTIONS",
+    },
+    "warehouse-mapf-scale-suite": {
+        "slug": "warehouse-mapf",
+        "type": "mapf",
+        "title": "Move every robot without crashing",
+        "heading": "Keep a robotic warehouse moving",
+        "intro": "Fleet coordination turns shared aisles into reliable order throughput.",
+        "technical_name": "Multi-agent path finding",
+        "application": {
+            "sector": "Warehouse automation",
+            "mission": "Route a dense robot fleet through shared aisles",
+            "story": (
+                "Hundreds of robots must carry orders between storage and packing stations "
+                "without blocking one another, swapping through the same edge, or colliding."
+            ),
+            "impact": (
+                "A stronger planner lets the same building move more orders with fewer traffic "
+                "jams, emergency stops, and idle robots."
+            ),
+            "success": "Every robot arrives collision-free; then finish sooner",
+        },
+        "baseline": {
+            "name": "Independent shortest paths",
+            "note": (
+                "Round one routes each robot independently. It is fast but ignores fleet-level "
+                "conflicts, so improvement is meaningful only if the remaining failures are "
+                "shown as well."
+            ),
+        },
+        "description": (
+            "Give every robot a legal path to its goal. First remove collisions and "
+            "unfinished routes; then reduce how long the fleet takes to finish."
+        ),
+        "workflow": (
+            "The solver revises one fleet planner, the verifier replays every path and "
+            "counts coordination failures, and the next round receives the measured debt."
+        ),
+        "validation": "Legal moves, completed routes, vertex collisions, and edge swaps",
+        "evaluation": "Coordination issues, then collision-free makespan",
+        "scale_key": "agent_count",
+        "scale_noun": "robots",
+        "score_label": "coordination issues",
+        "curve_scale": "log10",
+        "visual_title": "LIVE WAREHOUSE REPLAY",
+        "visual_hint": "Robots advance automatically · Scroll to zoom",
+        "visual_footer": "STARTS + GOALS + MOVING ROBOTS",
+    },
+    "non-obtuse-delaunay-mesh": {
+        "slug": "non-obtuse-mesh",
+        "type": "mesh",
+        "title": "Repair the mesh with fewer points",
+        "heading": "Prepare geometry for reliable simulation",
+        "intro": "Repair poor elements without making the engineering model unnecessarily large.",
+        "technical_name": "Non-obtuse Delaunay mesh repair",
+        "application": {
+            "sector": "Engineering simulation",
+            "mission": "Repair a mesh before running physical analysis",
+            "story": (
+                "Engineers convert parts, terrain, and scanned geometry into triangle meshes "
+                "before simulating heat, stress, or flow. Wide triangles must be repaired while "
+                "keeping the model compact."
+            ),
+            "impact": (
+                "Poorly shaped elements can degrade numerical behavior, while every added point "
+                "increases downstream simulation cost. The useful solution balances both."
+            ),
+            "success": "Zero wide triangles; fewer repair points break ties",
+        },
+        "baseline": {
+            "name": "No repair points",
+            "note": (
+                "The original Delaunay mesh is measured before any new points are added. Zero "
+                "wide triangles is an exact completion target; minimum point count is not known."
+            ),
+        },
+        "description": (
+            "Add freely placed points and retriangulate until no angle exceeds 90 degrees. "
+            "A complete repair wins before the number of added points is compared."
+        ),
+        "workflow": (
+            "The solver revises one geometric repair strategy, the verifier rebuilds the "
+            "Delaunay mesh, and exact angle measurements guide the next round."
+        ),
+        "validation": "Finite in-domain points and a valid Delaunay triangulation",
+        "evaluation": "Wide triangles first, then added repair points",
+        "scale_key": "point_count",
+        "scale_noun": "fixed points",
+        "score_label": "wide triangles / 100 points",
+        "curve_scale": "linear",
+        "visual_title": "LIVE TRIANGLE MESH",
+        "visual_hint": "Wide triangles are highlighted · Scroll to zoom",
+        "visual_footer": "FIXED + FREELY PLACED REPAIR POINTS",
+    },
+    "flexible-job-shop-scheduling": {
+        "slug": "jobshop",
+        "type": "jobshop",
+        "title": "Finish every job sooner",
+        "heading": "Deliver more orders with the same factory",
+        "intro": "Better schedules turn machine flexibility into shorter production cycles.",
+        "technical_name": "Flexible job-shop scheduling",
+        "application": {
+            "sector": "Factory operations",
+            "mission": "Schedule a flexible production line",
+            "story": (
+                "Each customer order contains dependent operations, and each operation can run "
+                "on only a subset of machines. The factory must assign and time all work without "
+                "machine overlap."
+            ),
+            "impact": (
+                "Reducing the final completion time means more orders per shift, less work in "
+                "progress, and faster delivery without buying additional equipment."
+            ),
+            "success": "Every operation is valid; lower factory makespan wins",
+        },
+        "baseline": {
+            "name": "Sequential first-fit",
+            "note": (
+                "A deterministic greedy scheduler chooses the earliest available eligible "
+                "machine. It is a reproducible reference, not a proven optimal schedule."
+            ),
+        },
+        "description": (
+            "Choose a machine and start time for every operation while respecting release "
+            "times and job order. The schedule with the earliest finish wins."
+        ),
+        "workflow": (
+            "The solver revises one scheduler, the verifier checks machine and precedence "
+            "constraints, and measured makespan guides the next round."
+        ),
+        "validation": "Eligibility, precedence, release times, and machine non-overlap",
+        "evaluation": "Schedule makespan",
+        "scale_key": "operation_count",
+        "scale_noun": "operations",
+        "score_label": "makespan",
+        "curve_scale": "linear",
+        "visual_title": "LIVE FACTORY SCHEDULE",
+        "visual_hint": "Each row is a machine · Scroll to zoom time",
+        "visual_footer": "OPERATIONS PLACED ON MACHINE ROWS",
+    },
+}
 
-def build_math_view(path: Path) -> dict:
-    """Read one real Math replay assignment into a compact, stable view model."""
 
-    match = _ASSIGNMENT.match(path.read_text(encoding="utf-8"))
-    if match is None:
-        raise ValueError(f"unsupported AlphaApollo-Math replay assignment: {path}")
-    payload = json.loads(match.group(1))
+def build_math_view(path: Path) -> dict[str, Any]:
+    """Read one real Math replay assignment into the shared view model."""
+
+    payload = _read_assignment(path)
     run = payload.get("run", {})
     iterations = run.get("iterations")
     cases = payload.get("cases")
@@ -30,23 +216,22 @@ def build_math_view(path: Path) -> dict:
     if not isinstance(cases, list) or not cases:
         raise ValueError(f"Math replay has no evaluated cases: {path}")
 
+    suite = payload.get("suite", {})
+    task_id = suite.get("task_id")
+    spec = _TASKS.get(task_id)
+    if spec is None:
+        raise ValueError(f"unsupported AlphaApollo-Math task {task_id!r}: {path}")
+
+    replay_cases = [_replay_case(case, spec) for case in cases]
     representative = max(
-        cases,
-        key=lambda case: (
-            int(case.get("terminal_count", case.get("operation_count", 0))),
-            int(case.get("dimension", 0)),
-        ),
+        replay_cases,
+        key=lambda case: (int(case["scale"]), int(case.get("dimension") or 0)),
     )
-    solutions = {
-        int(solution["iteration"]): solution
-        for solution in representative.get("solutions", [])
-        if "iteration" in solution
-    }
+    solutions = {solution["iteration"]: solution for solution in representative["solutions"]}
     steps = []
     for iteration in iterations:
         number = int(iteration["iteration"])
         solution = solutions.get(number, {})
-        aggregate = solution.get("aggregate", {})
         steps.append(
             {
                 "iteration": number,
@@ -57,19 +242,21 @@ def build_math_view(path: Path) -> dict:
                 "code_changed": iteration.get("code_changed"),
                 "agent_seconds": iteration.get("agent_seconds"),
                 "evaluation_seconds": iteration.get("evaluation_seconds"),
-                "candidate_score": aggregate.get("candidate_normalized_length"),
-                "best_score": aggregate.get("best_normalized_length"),
-                "candidate_improvement": aggregate.get("candidate_improvement_percent"),
-                "best_improvement": aggregate.get("best_improvement_percent"),
+                "candidate_score": solution.get("candidate_score"),
+                "best_score": solution.get("best_score"),
+                "candidate_improvement": solution.get("candidate_improvement"),
+                "best_improvement": solution.get("best_improvement"),
             }
         )
 
-    suite = payload.get("suite", {})
     return {
         "source_path": path,
         "schema_version": payload.get("schema_version"),
         "source": payload.get("source", "unknown"),
-        "task_id": suite.get("task_id", "AlphaApollo-Math replay"),
+        "task_id": task_id,
+        "task_slug": spec["slug"],
+        "task_type": spec["type"],
+        "display": dict(spec),
         "objective": suite.get("objective", run.get("objective", "objective")),
         "algorithm": run.get("algorithm", steps[-1]["algorithm"]),
         "model": run.get("model", "unknown"),
@@ -83,32 +270,242 @@ def build_math_view(path: Path) -> dict:
         ),
         "training_case_count": suite.get("training_case_count", run.get("training_case_count")),
         "representative_case": {
-            "id": representative.get("id", "largest evaluated case"),
-            "scale": representative.get("terminal_count", representative.get("operation_count")),
+            "id": representative["id"],
+            "scale": representative["scale"],
+            "label": representative["label"],
             "dimension": representative.get("dimension"),
         },
-        "replay_cases": [_replay_case(case) for case in cases],
+        "replay_cases": replay_cases,
         "steps": steps,
     }
 
 
-def _replay_case(case: dict) -> dict:
-    return {
+def _read_assignment(path: Path) -> dict[str, Any]:
+    match = _ASSIGNMENT.match(path.read_text(encoding="utf-8"))
+    if match is None:
+        raise ValueError(f"unsupported AlphaApollo-Math replay assignment: {path}")
+    payload = json.loads(match.group(1))
+    if not isinstance(payload, dict):
+        raise ValueError(f"AlphaApollo-Math replay must contain an object: {path}")
+    return payload
+
+
+def _replay_case(case: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
+    task_type = spec["type"]
+    scale = int(case.get(spec["scale_key"], 0))
+    solutions = [_solution(solution, case, task_type) for solution in case.get("solutions", [])]
+    projection: dict[str, Any] = {
         "id": case.get("id"),
-        "dimension": case.get("dimension", 2),
-        "terminal_count": case.get("terminal_count", case.get("operation_count", 0)),
-        "terminals": case.get("terminals", []),
-        "solutions": [
-            {
-                "iteration": solution.get("iteration"),
-                "status": solution.get("status", "not-recorded"),
-                "candidate": solution.get("candidate"),
-                "best": solution.get("best"),
-                "aggregate": solution.get("aggregate", {}),
-            }
-            for solution in case.get("solutions", [])
-        ],
+        "task_type": task_type,
+        "scale": scale,
+        "label": _case_label(case, spec, scale),
+        "dimension": case.get("dimension"),
+        "solutions": solutions,
+    }
+    fields = {
+        "steiner": ("terminal_count", "terminals", "max_steiner_points"),
+        "mapf": ("agent_count", "width", "height", "max_steps", "obstacles", "agents"),
+        "mesh": ("point_count", "fixed_points", "domain_polygon"),
+        "jobshop": ("operation_count", "machine_count", "job_count"),
+    }[task_type]
+    projection.update({field: case.get(field) for field in fields})
+    projection["benchmark"] = _benchmark(case, solutions, spec)
+    return projection
+
+
+def _case_label(case: dict[str, Any], spec: dict[str, Any], scale: int) -> str:
+    if spec["type"] == "steiner":
+        return f"{case.get('dimension', 2)}D · {scale:,} {spec['scale_noun']}"
+    return f"{scale:,} {spec['scale_noun']}"
+
+
+def _solution(solution: dict[str, Any], case: dict[str, Any], task_type: str) -> dict[str, Any]:
+    candidate = solution.get("candidate")
+    best = solution.get("best")
+    candidate_score, best_score = _SCORES[task_type](solution, case)
+    candidate_improvement, best_improvement = _improvements(candidate, best)
+    return {
+        "iteration": int(solution.get("iteration", 0)),
+        "status": solution.get("status", "not-recorded"),
+        "candidate": candidate,
+        "best": best,
+        "aggregate": solution.get("aggregate"),
+        "aggregate_best": solution.get("aggregate_best"),
+        "candidate_score": candidate_score,
+        "best_score": best_score,
+        "candidate_improvement": candidate_improvement,
+        "best_improvement": best_improvement,
     }
 
+
+def _benchmark(
+    case: dict[str, Any], solutions: list[dict[str, Any]], spec: dict[str, Any]
+) -> dict[str, Any]:
+    """Compare the retained best with the first Verifier-scored reference."""
+
+    scored = []
+    for solution in solutions:
+        score = _preferred_score(solution)
+        if score is not None:
+            scored.append((solution, score))
+    if not scored:
+        raise ValueError(f"Math replay case {case.get('id')!r} has no scored baseline")
+    baseline_solution, baseline_score = scored[0]
+    final_solution, best_score = scored[-1]
+    assert baseline_score is not None and best_score is not None
+    improvement = (
+        100.0 * (baseline_score - best_score) / baseline_score
+        if baseline_score != 0.0
+        else (0.0 if best_score == 0.0 else None)
+    )
+    status, state, detail = _benchmark_outcome(
+        case, final_solution, spec["type"], baseline_score, best_score
+    )
+    baseline_iteration = int(baseline_solution["iteration"])
+    return {
+        "baseline_name": spec["baseline"]["name"],
+        "baseline_iteration": baseline_iteration,
+        "baseline_origin": "Start" if baseline_iteration == 0 else f"Round {baseline_iteration}",
+        "baseline_score": baseline_score,
+        "best_score": best_score,
+        "improvement_percent": improvement,
+        "status": status,
+        "state": state,
+        "detail": detail,
+    }
+
+
+def _preferred_score(solution: dict[str, Any]) -> float | None:
+    best = solution.get("best_score")
+    return best if _finite(best) else _number(solution.get("candidate_score"))
+
+
+def _benchmark_outcome(
+    case: dict[str, Any],
+    final_solution: dict[str, Any],
+    task_type: str,
+    baseline_score: float,
+    best_score: float,
+) -> tuple[str, str, str]:
+    if task_type == "mapf":
+        metrics = final_solution.get("aggregate_best") or final_solution.get("aggregate") or {}
+        feasible = int(metrics.get("feasible_cases") or 0)
+        total = int(metrics.get("case_count") or case.get("evaluation_case_count") or 0)
+        if total > 0 and feasible == total:
+            ratio = metrics.get("mean_makespan_ratio")
+            detail = (
+                f"Makespan is {float(ratio):.3f}× the Verifier lower bound."
+                if _finite(ratio)
+                else "Every measured warehouse is collision-free."
+            )
+            return "ALL CASES FEASIBLE", "complete", detail
+        issues = int(round(best_score))
+        return (
+            f"{feasible}/{total} CASES FEASIBLE",
+            "incomplete",
+            f"{issues:,} coordination issues remain at this scale.",
+        )
+
+    if task_type == "mesh":
+        shown = final_solution.get("best") or final_solution.get("candidate") or {}
+        added = len(shown.get("added_points") or [])
+        if best_score == 0.0:
+            return (
+                "ZERO WIDE TRIANGLES",
+                "complete",
+                f"The shown repair reaches the target with {added:,} added points.",
+            )
+        return (
+            "REPAIR INCOMPLETE",
+            "incomplete",
+            f"{best_score:.3f} wide triangles per 100 fixed points remain.",
+        )
+
+    improved = best_score < baseline_score
+    state = "improved" if improved else "incomplete"
+    status = "BEAT BASELINE" if improved else "DID NOT BEAT BASELINE"
+    if task_type == "steiner":
+        count = int((final_solution.get("aggregate") or {}).get("case_count") or 1)
+        detail = f"Measured across {count} held-out networks at this scale."
+    else:
+        detail = f"Selected schedule finishes in {best_score:,.0f} time units."
+    return status, state, detail
+
+
+def _improvements(candidate: Any, best: Any) -> tuple[float | None, float | None]:
+    def value(item: Any) -> float | None:
+        if not isinstance(item, dict):
+            return None
+        raw = item.get("improvement_percent")
+        return float(raw) if _finite(raw) else None
+
+    return value(candidate), value(best)
+
+
+def _steiner_scores(
+    solution: dict[str, Any], _case: dict[str, Any]
+) -> tuple[float | None, float | None]:
+    aggregate = solution.get("aggregate") or {}
+    return _number(aggregate.get("candidate_normalized_length")), _number(
+        aggregate.get("best_normalized_length")
+    )
+
+
+def _mapf_scores(
+    solution: dict[str, Any], _case: dict[str, Any]
+) -> tuple[float | None, float | None]:
+    return _coordination_debt(solution.get("aggregate")), _coordination_debt(
+        solution.get("aggregate_best")
+    )
+
+
+def _coordination_debt(metrics: Any) -> float | None:
+    if not isinstance(metrics, dict):
+        return None
+    values = [metrics.get(key) for key in ("invalid_moves", "unfinished_agents", "collisions")]
+    if not all(_finite(value) for value in values):
+        return None
+    return float(sum(values))
+
+
+def _mesh_scores(
+    solution: dict[str, Any], case: dict[str, Any]
+) -> tuple[float | None, float | None]:
+    scale = case.get("point_count")
+    if not _finite(scale) or float(scale) <= 0:
+        return None, None
+
+    def rate(item: Any) -> float | None:
+        if not isinstance(item, dict) or not _finite(item.get("obtuse_count")):
+            return None
+        return 100.0 * float(item["obtuse_count"]) / float(scale)
+
+    return rate(solution.get("candidate")), rate(solution.get("best"))
+
+
+def _jobshop_scores(
+    solution: dict[str, Any], _case: dict[str, Any]
+) -> tuple[float | None, float | None]:
+    def makespan(item: Any) -> float | None:
+        return _number(item.get("makespan")) if isinstance(item, dict) else None
+
+    return makespan(solution.get("candidate")), makespan(solution.get("best"))
+
+
+def _number(value: Any) -> float | None:
+    return float(value) if _finite(value) else None
+
+
+def _finite(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+_ScoreProjector = Callable[[dict[str, Any], dict[str, Any]], tuple[float | None, float | None]]
+_SCORES: dict[str, _ScoreProjector] = {
+    "steiner": _steiner_scores,
+    "mapf": _mapf_scores,
+    "mesh": _mesh_scores,
+    "jobshop": _jobshop_scores,
+}
 
 __all__ = ["build_math_view"]

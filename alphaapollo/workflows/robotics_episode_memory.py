@@ -1,0 +1,166 @@
+"""Workflow memory for the robotics evaluation route.
+
+The evaluation route has no Workflow topology and no step loop, so it cannot
+reach memory the way :mod:`alphaapollo.workflows.run` wires it. What it has is
+an episode loop, and an episode is the unit an agent can learn from: the
+Environment's terminal verdict for attempt *n* is exactly the evidence attempt
+*n+1* wants. This module is the seam between the two — it owns the session
+lifetime and the Workflow-side value types, and hands the Reasoning layer a
+small ``EpisodeMemory`` it can call without importing Workflows.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from alphaapollo.workflows.config import (
+    ConfigError,
+    MemoryConfig,
+    RunConfig,
+    evaluation_profile_digest,
+)
+from alphaapollo.workflows.memory import WorkflowMemorySession
+from alphaapollo.workflows.records import WorkflowInput
+
+logger = logging.getLogger(__name__)
+
+# Every rollout of one task shares this branch so a later attempt recalls an
+# earlier one. Rollouts are the repetitions memory is meant to carry evidence
+# between; formal scoring needs them independent, which is why enabling memory
+# under formal scope is refused outright.
+#
+# Under ``memory.cross_run`` (#340) the robotics adapter drops the branch suffix
+# from the task id and writes PERSISTENT entries, so evidence also crosses
+# invocations. This route needs that channel rather than journal recovery: a
+# real evaluation refuses to resume and refuses a non-empty output directory, so
+# a second invocation always starts from a fresh journal.
+_EPISODE_BRANCH_INDEX = 0
+_EPISODE_STEP_ID = "episode"
+
+
+class RoboticsEpisodeMemory:
+    """Adapt one :class:`WorkflowMemorySession` to the episode loop."""
+
+    def __init__(self, session: WorkflowMemorySession) -> None:
+        if not isinstance(session, WorkflowMemorySession):
+            raise TypeError("session must be a WorkflowMemorySession")
+        self._session = session
+        # episode_id -> the trajectory awaiting the evaluator's verdict.
+        self._staged: dict[str, tuple[str, str, object]] = {}
+
+    def recall(self, *, task_key: str, instruction: str, episode_id: str) -> str:
+        """Return the agent-facing context block for one episode."""
+
+        del episode_id  # Identity for the caller's logs; scope is the task.
+        try:
+            return self._session.render_context(
+                WorkflowInput(input_id=task_key, problem=instruction),
+                branch_index=_EPISODE_BRANCH_INDEX,
+                step_id=_EPISODE_STEP_ID,
+                prompt=instruction,
+            )
+        except Exception:
+            # Recall is an enhancement; a memory fault must not fail an
+            # episode that the evaluator can otherwise run and score.
+            logger.exception("robotics episode memory recall failed; continuing without it")
+            return ""
+
+    def stage(
+        self,
+        *,
+        task_key: str,
+        instruction: str,
+        episode_id: str,
+        result: object,
+    ) -> None:
+        """Hold one finished Agent trajectory until the evaluator rules on it.
+
+        Nothing is written here. The runner produces a trajectory before the
+        controller has judged the Episode valid and before the evaluator has
+        persisted it, and an invalid Episode is retried -- so writing at this
+        point would store infrastructure failures as evidence about the task,
+        and store every retry of one Episode again. Replacing any earlier stage
+        for the same episode is what keeps a retried Episode to one entry.
+        """
+
+        self._staged[episode_id] = (task_key, instruction, result)
+
+    def settle(self, *, episode_id: str, accepted: bool) -> None:
+        """Store the trajectory staged for one Episode, or drop it."""
+
+        staged = self._staged.pop(episode_id, None)
+        if staged is None or not accepted:
+            return
+        task_key, instruction, result = staged
+        try:
+            self._session.observe_output(
+                WorkflowInput(input_id=task_key, problem=instruction),
+                branch_index=_EPISODE_BRANCH_INDEX,
+                step_id=_EPISODE_STEP_ID,
+                output=result,
+            )
+        except Exception:
+            # The episode result is already the evaluator's to persist and
+            # score; losing its memory entry must not lose the episode.
+            logger.exception("robotics episode memory write failed; episode result preserved")
+
+
+def build_robotics_episode_memory(
+    config: RunConfig,
+    *,
+    root: Path | None = None,
+) -> RoboticsEpisodeMemory | None:
+    """Build the episode memory a robotics evaluation run was configured for.
+
+    Returns ``None`` when the run declares no ``memory`` block, which keeps the
+    default route byte-identical. A declared block is honored or refused, never
+    silently ignored.
+
+    ``root`` is the run root the caller actually resolved. ``run_robotics_evaluation``
+    accepts a ``workdir`` that overrides ``output.directory``, and the journal
+    has to follow the manifests, Episodes, and report it belongs to: reading it
+    from a different directory would let a stale journal carrying the same
+    ``run_id`` be recovered into a fresh run.
+    """
+
+    memory = config.memory
+    if memory is None:
+        return None
+    if not isinstance(memory, MemoryConfig):
+        raise ConfigError("run.memory must be a MemoryConfig")
+    if config.execution.scope == "formal":
+        # Memory shares one task's outcomes across its rollouts. Formal scores
+        # are only meaningful when rollouts are independent samples, so this
+        # combination is rejected before the first episode rather than
+        # producing a number nobody can compare.
+        raise ConfigError(
+            "robotics_evaluation with execution.scope='formal' cannot enable memory: "
+            "recall shares evidence across the rollouts a formal score samples"
+        )
+    profile = config.evaluation_profile
+    if profile is None:
+        raise ConfigError("robotics_evaluation memory requires an evaluation_profile")
+    directory = root if root is not None else config.output.directory
+    if not isinstance(directory, Path):
+        raise ConfigError("robotics_evaluation memory requires output.directory")
+    run_id = config.execution.run_id
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ConfigError("robotics_evaluation memory requires execution.run_id")
+    session = WorkflowMemorySession(
+        memory,
+        # The profile is the memory generation: a new benchmark authority means
+        # earlier outcomes describe a different task, and they retire with it.
+        # The id alone does not carry that authority -- two custom profiles may
+        # share one id while differing in benchmark revision, task ordering,
+        # horizons, or seeds, and under cross_run they would retrieve each
+        # other's persistent outcomes. The digest is the full benchmark
+        # semantics, so it is what separates them.
+        workflow_name=f"evaluation:{profile.profile_id}:{evaluation_profile_digest(profile)}",
+        run_id=run_id,
+        journal_path=directory / "workflow-memory.jsonl",
+    )
+    return RoboticsEpisodeMemory(session)
+
+
+__all__ = ["RoboticsEpisodeMemory", "build_robotics_episode_memory"]
