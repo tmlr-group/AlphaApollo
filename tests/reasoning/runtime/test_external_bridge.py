@@ -1050,3 +1050,52 @@ def _bridge_resolves(tool_id: str, *, environment_owned: bool) -> bool:
     except KeyError:
         return False
     return True
+
+
+def test_the_environment_fallback_invents_no_tool_of_its_own() -> None:
+    """The widening direction the agreement test cannot see.
+
+    `test_the_bridge_and_config_validation_admit_the_same_robotics_tools`
+    derives the bridged set by filtering the validated set, so by construction
+    it can only catch the bridge admitting too *few*. Nothing checks the other
+    way, and the two layers are not in fact symmetric: a robotics run may be
+    granted only the eleven `ROBOTICS_TOOL_SPECS` -- `resources.py` refuses the
+    rest with "grants non-robotics tools to RobotEnvironment" -- while the
+    bridge's fallback still resolves the workspace catalog underneath it.
+
+    That is not reachable through a validated config today, and the executor
+    enforces the grant again downstream. It is pinned because the fallback is
+    the piece most likely to be widened by hand later, and a tool it resolved
+    from nowhere would be published to a live agent before anything refused it.
+    """
+
+    from alphaapollo.common.execution.tools import list_tool_specs
+    from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+
+    known = {spec.tool_id for spec in list_tool_specs(include_internal=True)} | {
+        spec.tool_id for spec in ROBOTICS_TOOL_SPECS
+    }
+
+    for tool_id in ("not_a_tool", "vla_act_", "", "robotics", "__init__"):
+        assert not _bridge_resolves(tool_id, environment_owned=True), tool_id
+        assert tool_id not in known
+
+
+def test_an_unresolvable_id_says_both_catalogs_were_consulted() -> None:
+    """The path that looked in more places must not report less.
+
+    Without the chain the Environment-backed failure arrives bare while the
+    workspace-only one still carries the original `KeyError`, so the operator
+    reading it cannot tell whether the Environment catalog was searched at all.
+    """
+
+    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import _resolve_tool_spec
+
+    with pytest.raises(KeyError) as workspace_only:
+        _resolve_tool_spec("not_a_tool", environment_owned=False)
+    with pytest.raises(KeyError) as environment_backed:
+        _resolve_tool_spec("not_a_tool", environment_owned=True)
+
+    assert workspace_only.value.__cause__ is not None
+    assert environment_backed.value.__cause__ is not None
+    assert "neither the workspace catalog" in str(environment_backed.value)

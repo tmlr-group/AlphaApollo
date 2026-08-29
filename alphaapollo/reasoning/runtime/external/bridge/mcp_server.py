@@ -71,7 +71,7 @@ def _resolve_tool_spec(tool_id: str, *, environment_owned: bool) -> ToolSpec:
     """Resolve one bridged tool id, including tools an Environment owns.
 
     ``tools/base.py`` holds the fixed workspace catalog. An Environment may own
-    tools that are not in it: ``RobotEnvironment`` builds its own catalog from
+    tools that are not in it: ``RobotEnvironment`` executes
     ``ROBOTICS_EXECUTABLE_SPECS``, which is why the native runtime can call
     ``vla_act`` while this bridge could not. Without this an Environment-backed
     external agent can never be granted the tools its Environment exists to
@@ -83,9 +83,13 @@ def _resolve_tool_spec(tool_id: str, *, environment_owned: bool) -> ToolSpec:
 
     try:
         return get_tool_spec(tool_id)
-    except KeyError:
+    except KeyError as workspace_miss:
         if not environment_owned:
             raise
+        # Kept so the second miss can name the first. Without it the
+        # Environment-backed path -- the one that looked in *more* places --
+        # would report less than the workspace-only path does.
+        missed_in_workspace = workspace_miss
 
     # ROBOTICS_TOOL_SPECS, not a hand-rebuilt union: workflows/resources.py
     # resolves a robotics run against the same constant, and rebuilding it here
@@ -96,7 +100,10 @@ def _resolve_tool_spec(tool_id: str, *, environment_owned: bool) -> ToolSpec:
     for spec in ROBOTICS_TOOL_SPECS:
         if spec.tool_id == tool_id:
             return spec
-    raise KeyError(f"unknown tool id: {tool_id}")
+    raise KeyError(
+        f"unknown tool id: {tool_id}; it is in neither the workspace catalog nor "
+        "the Environment-owned catalog"
+    ) from missed_in_workspace
 
 
 def build_server(
