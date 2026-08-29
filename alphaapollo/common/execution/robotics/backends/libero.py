@@ -737,6 +737,54 @@ def _task_environment_key(
     )
 
 
+def _init_state_safe_globals() -> list[Any]:
+    """The numpy globals a LIBERO ``.pruned_init`` file unpickles through.
+
+    The list is deliberately explicit. Each entry is a plain numpy value type
+    that describes an array of initial states; none of them can execute code on
+    load, which is the property ``weights_only`` exists to protect.
+    """
+
+    import numpy
+
+    try:
+        reconstruct = numpy.core.multiarray._reconstruct
+    except AttributeError:  # numpy 2 moved the private module.
+        reconstruct = numpy._core.multiarray._reconstruct  # type: ignore[attr-defined]
+    allowed: list[Any] = [reconstruct, numpy.ndarray, numpy.dtype]
+    float64 = getattr(getattr(numpy, "dtypes", None), "Float64DType", None)
+    if float64 is not None:  # numpy < 1.25 has no numpy.dtypes module.
+        allowed.append(float64)
+    return allowed
+
+
+def _load_task_init_states(suite: Any, task_index: int) -> Any:
+    """Read one task's initial states from the pinned LIBERO checkout.
+
+    LIBERO reads its ``.pruned_init`` files with a bare ``torch.load``. PyTorch
+    2.6 changed that call's ``weights_only`` default from False to True, and the
+    files are numpy pickles, so on torch >= 2.6 every LIBERO episode fails during
+    reset with an ``UnpicklingError`` before the simulator starts. The submodule
+    is pinned by revision and this Backend verifies that revision, so it cannot
+    be edited to fix this.
+
+    Allowlisting the four numpy globals these files use keeps ``weights_only``
+    on, so an unexpected type in a tampered file is still refused. Turning
+    ``weights_only`` off would restore the load by disabling that check for
+    everything, which is a much wider change than the problem needs.
+    """
+
+    import torch
+
+    safe_globals = getattr(torch.serialization, "safe_globals", None)
+    if safe_globals is None:
+        # torch < 2.6: ``weights_only`` still defaults to False, so these files
+        # load without an allowlist and there is nothing to relax.
+        return suite.get_task_init_states(task_index)
+    with safe_globals(_init_state_safe_globals()):
+        return suite.get_task_init_states(task_index)
+
+
 class LiberoBackend:
     """Execute prepared LIBERO tasks in-process with environment-owned success."""
 
@@ -882,7 +930,7 @@ class LiberoBackend:
             suite = self._suite_loader(spec["suite"], spec["task_order_index"])
             suite_task = suite.get_task(spec["task_index"])
             self._validate_suite_task(spec, suite_task, instruction=task.instruction)
-            init_states = suite.get_task_init_states(spec["task_index"])
+            init_states = _load_task_init_states(suite, spec["task_index"])
             if context.initial_state_index >= len(init_states):
                 raise _LiberoProtocolValueError(
                     f"LIBERO initial_state_index {context.initial_state_index} is out of "

@@ -1921,3 +1921,52 @@ def test_default_official_runtime_rejects_prepared_runtime_revision_mismatch(
 
     with pytest.raises(RobotProtocolError, match="does not match the runtime checkout"):
         backend.reset(_task(), _context())
+
+
+class TestInitStateLoading:
+    """LIBERO's `.pruned_init` files vs PyTorch 2.6's `weights_only` default.
+
+    LIBERO reads these files with a bare `torch.load`. Since PyTorch 2.6 that
+    call refuses numpy pickles by default, which breaks every episode at reset.
+    """
+
+    @staticmethod
+    def _suite(path):
+        import torch
+
+        class _Suite:
+            def get_task_init_states(self, task_index: int):
+                # Exactly what LIBERO does, including the default weights_only.
+                return torch.load(path)
+
+        return _Suite()
+
+    def test_numpy_init_states_load_under_torch_defaults(self, tmp_path) -> None:
+        import numpy
+        import torch
+
+        from alphaapollo.common.execution.robotics.backends.libero import (
+            _load_task_init_states,
+        )
+
+        states = numpy.zeros((50, 92), dtype=numpy.float64)
+        path = tmp_path / "task.pruned_init"
+        torch.save(states, path)
+
+        loaded = _load_task_init_states(self._suite(path), 0)
+
+        assert loaded.shape == (50, 92)
+
+    def test_allowlist_names_only_inert_numpy_types(self) -> None:
+        """The allowlist must not smuggle in anything that can execute on load."""
+
+        import numpy
+
+        from alphaapollo.common.execution.robotics.backends.libero import (
+            _init_state_safe_globals,
+        )
+
+        allowed = _init_state_safe_globals()
+
+        assert numpy.ndarray in allowed
+        assert all(getattr(entry, "__module__", "").startswith("numpy") for entry in allowed)
