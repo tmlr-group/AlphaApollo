@@ -33,6 +33,7 @@ import logging
 import math
 import os
 import subprocess
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -751,6 +752,10 @@ def _task_environment_key(
     )
 
 
+#: Serializes the process-wide ``safe_globals`` allowlist these loads depend on.
+_INIT_STATE_ALLOWLIST_LOCK = threading.Lock()
+
+
 def _init_state_safe_globals() -> list[Any]:
     """The numpy globals a LIBERO ``.pruned_init`` file unpickles through.
 
@@ -761,10 +766,20 @@ def _init_state_safe_globals() -> list[Any]:
 
     import numpy
 
-    try:
-        reconstruct = numpy.core.multiarray._reconstruct
-    except AttributeError:  # numpy 2 moved the private module.
-        reconstruct = numpy._core.multiarray._reconstruct  # type: ignore[attr-defined]
+    # numpy 2 renamed the private module, and each version keeps a stub of the
+    # other name: on numpy 2 ``numpy.core`` still resolves but warns on every
+    # access, and on numpy 1 ``numpy._core`` exists without ``multiarray``.
+    # Neither module can be tested for by name, so probe the attribute that is
+    # actually needed and take the first that has it -- new name first, which is
+    # what keeps numpy 2 free of the DeprecationWarning.
+    reconstruct = None
+    for name in ("_core", "core"):
+        multiarray = getattr(getattr(numpy, name, None), "multiarray", None)
+        reconstruct = getattr(multiarray, "_reconstruct", None)
+        if reconstruct is not None:
+            break
+    if reconstruct is None:  # pragma: no cover - no supported numpy lacks it
+        raise RuntimeError("numpy exposes no multiarray._reconstruct to allowlist")
     allowed: list[Any] = [reconstruct, numpy.ndarray, numpy.dtype]
     float64 = getattr(getattr(numpy, "dtypes", None), "Float64DType", None)
     if float64 is not None:  # numpy < 1.25 has no numpy.dtypes module.
@@ -786,6 +801,15 @@ def _load_task_init_states(suite: Any, task_index: int) -> Any:
     on, so an unexpected type in a tampered file is still refused. Turning
     ``weights_only`` off would restore the load by disabling that check for
     everything, which is a much wider change than the problem needs.
+
+    The allowlist ``safe_globals`` maintains is process-wide, and its context
+    manager adds on entry and removes on exit with no lock and no reference
+    count. Two Backends resetting at once would therefore have one of them
+    remove the allowlist while the other is still reading, failing a load that
+    is perfectly valid. Each Backend owns its own thread, so that is reachable
+    as soon as a batch runs more than one slot; the lock keeps these loads
+    serial, which costs nothing for a handful of small files read once per
+    episode.
     """
 
     import torch
@@ -795,7 +819,7 @@ def _load_task_init_states(suite: Any, task_index: int) -> Any:
         # torch < 2.6: ``weights_only`` still defaults to False, so these files
         # load without an allowlist and there is nothing to relax.
         return suite.get_task_init_states(task_index)
-    with safe_globals(_init_state_safe_globals()):
+    with _INIT_STATE_ALLOWLIST_LOCK, safe_globals(_init_state_safe_globals()):
         return suite.get_task_init_states(task_index)
 
 
