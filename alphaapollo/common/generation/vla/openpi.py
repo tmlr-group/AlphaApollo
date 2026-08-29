@@ -167,7 +167,13 @@ def _validate_server_metadata(
     return reported
 
 
-def _call_with_deadline(fn: Callable[[], _T], timeout_s: float, failure: str) -> _T:
+def _call_with_deadline(
+    fn: Callable[[], _T],
+    timeout_s: float,
+    failure: str,
+    *,
+    progress_probe: Callable[[], None] | None = None,
+) -> _T:
     """Run ``fn`` on a daemon thread and raise ``TimeoutError`` past the deadline.
 
     Daemon on purpose: an abandoned call may stay blocked on the socket
@@ -184,7 +190,14 @@ def _call_with_deadline(fn: Callable[[], _T], timeout_s: float, failure: str) ->
 
     worker = threading.Thread(target=run, daemon=True, name="openpi-policy-call")
     worker.start()
-    worker.join(timeout_s)
+    deadline = time.monotonic() + timeout_s
+    while worker.is_alive():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        worker.join(min(0.1, remaining) if progress_probe is not None else remaining)
+        if worker.is_alive() and progress_probe is not None:
+            progress_probe()
     if worker.is_alive():
         raise TimeoutError(f"{failure} exceeded {timeout_s}s; call abandoned (no retry)")
     if error:
@@ -230,6 +243,7 @@ class OpenPIClientPolicy:
         expected: Mapping[str, Any],
         startup_timeout_s: float,
         infer_timeout_s: float,
+        startup_probe: Callable[[], None] | None = None,
     ) -> None:
         """Connect only when the server proves the experiment's identity.
 
@@ -237,10 +251,14 @@ class OpenPIClientPolicy:
         metadata envelope, not the outer metadata mapping. Source revision,
         policy config, and public checkpoint identity are required and matched
         type-strictly. Extra experiment-only fields are retained in
-        ``provenance`` but are not treated as claims made by the server.
+        ``provenance`` but are not treated as claims made by the server. A
+        managed deployment may provide ``startup_probe`` to fail immediately
+        when its owned server process exits during readiness.
         """
         startup_timeout_s = _positive_finite_timeout(startup_timeout_s, name="startup_timeout_s")
         infer_timeout_s = _positive_finite_timeout(infer_timeout_s, name="infer_timeout_s")
+        if startup_probe is not None and not callable(startup_probe):
+            raise TypeError("startup_probe must be callable or None")
         expected_identity = _validate_expected_identity(expected)
         # openpi_client stays an optional dependency; importing
         # it lazily keeps module import working without it installed.
@@ -259,11 +277,14 @@ class OpenPIClientPolicy:
         )
         deadline = time.monotonic() + startup_timeout_s
         while True:
+            if startup_probe is not None:
+                startup_probe()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(not_ready) from None
             try:
-                with socket.create_connection((host, port), timeout=min(5.0, remaining)):
+                attempt_timeout = min(0.1 if startup_probe is not None else 5.0, remaining)
+                with socket.create_connection((host, port), timeout=attempt_timeout):
                     pass
                 break
             except OSError:
@@ -299,9 +320,12 @@ class OpenPIClientPolicy:
             raise TimeoutError(handshake_not_ready) from None
         try:
             self._client = _call_with_deadline(
-                construct, handshake_budget, "OpenPI policy server handshake"
+                construct,
+                handshake_budget,
+                "OpenPI policy server handshake",
+                progress_probe=startup_probe,
             )
-        except TimeoutError:
+        except BaseException:
             gave_up.set()
             while late_clients:
                 _close_client(late_clients.pop())
@@ -311,6 +335,8 @@ class OpenPIClientPolicy:
             self._server_metadata = _validate_server_metadata(
                 self._client.get_server_metadata(), self._expected
             )
+            if startup_probe is not None:
+                startup_probe()
         except BaseException:
             # Metadata is part of construction. Any acquisition, conversion,
             # or contract failure rejects the client before inference and

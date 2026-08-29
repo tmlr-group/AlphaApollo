@@ -1,0 +1,381 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from alphaapollo.common.execution.robotics.schemas import RobotTask
+from alphaapollo.reasoning.robotics.controller import EpisodeSpec
+from alphaapollo.reasoning.robotics.planning import (
+    EvaluationCoverage,
+    EvaluationPlanRequest,
+    PlanConfigurationError,
+    PreparedRobotRow,
+    PreparedRobotRowError,
+    build_episode_plan,
+)
+from alphaapollo.reasoning.robotics.profile import (
+    RobotEvaluationProfile,
+    RobotSuiteProfile,
+    evaluation_profile_digest,
+)
+
+
+def _profile(**changes: object) -> RobotEvaluationProfile:
+    values: dict[str, object] = {
+        "profile_id": "test_libero_v1",
+        "authority_revision": "authority-1",
+        "benchmark": "libero",
+        "benchmark_revision": "benchmark-1",
+        "rollouts_per_task": 2,
+        "numpy_seed": 7,
+        "simulator_seed": 11,
+        "simulator_seed_scope": "task_environment",
+        "camera_height": 256,
+        "camera_width": 256,
+        "settling_action": (0.0,) * 7,
+        "settling_steps": 1,
+        "prediction_horizon": 2,
+        "replan_steps": 1,
+        "invalid_episode_retries": 0,
+        "initial_state_selection": "rollout_index_mod_available",
+        "suites": (RobotSuiteProfile("suite_a", task_count=1, policy_horizon=20),),
+        "success_metric": "backend_task_success",
+    }
+    values.update(changes)
+    return RobotEvaluationProfile(**values)  # type: ignore[arg-type]
+
+
+def _row(
+    state_index: int,
+    *,
+    task_index: int = 0,
+    suite: str = "suite_a",
+    task_name: str | None = None,
+    **metadata_changes: object,
+) -> PreparedRobotRow:
+    metadata: dict[str, object] = {
+        "suite": suite,
+        "task_order_index": 0,
+        "task_index": task_index,
+        "task_name": task_name or f"task_{task_index}",
+        "initial_state_index": state_index,
+        "source_revision": "benchmark-1",
+    }
+    metadata.update(metadata_changes)
+    return PreparedRobotRow(
+        input_id=f"row-{suite}-{task_index}-{state_index}",
+        problem="perform task",
+        instruction="perform task",
+        benchmark="libero",
+        environment_version="libero-v1",
+        backend_metadata=metadata,
+    )
+
+
+def _request(
+    rows: tuple[PreparedRobotRow, ...],
+    *,
+    profile: RobotEvaluationProfile | None = None,
+    coverage: EvaluationCoverage | None = None,
+    requested_scope: str = "diagnostic",
+    formal_execution: bool = False,
+    task_validator: object = None,
+) -> EvaluationPlanRequest:
+    return EvaluationPlanRequest(
+        run_id="run",
+        requested_scope=requested_scope,  # type: ignore[arg-type]
+        profile=profile or _profile(),
+        coverage=coverage or EvaluationCoverage(suites=("suite_a",)),
+        rows=rows,
+        driver_identity="driver-v1",
+        formal_execution=formal_execution,
+        task_validator=task_validator,  # type: ignore[arg-type]
+    )
+
+
+def test_episode_plan_preserves_profile_rollout_and_initial_state_order() -> None:
+    plan = build_episode_plan(_request((_row(1), _row(0))))
+
+    assert all(isinstance(episode, EpisodeSpec) for episode in plan)
+    assert [episode.episode_id for episode in plan] == [
+        "run:suite_a:000:000",
+        "run:suite_a:000:001",
+    ]
+    assert [episode.rollout_index for episode in plan] == [0, 1]
+    assert [episode.initial_state_index for episode in plan] == [0, 1]
+    assert [episode.task.task_id for episode in plan] == [
+        "row-suite_a-0-0",
+        "row-suite_a-0-1",
+    ]
+    assert {episode.profile_digest for episode in plan} == {evaluation_profile_digest(_profile())}
+    assert plan[0].settling_action.provenance == {"evaluation_profile_id": "test_libero_v1"}
+
+
+def test_coverage_selects_tasks_and_rollouts_without_reordering_profile_schedule() -> None:
+    profile = _profile(
+        rollouts_per_task=3,
+        suites=(RobotSuiteProfile("suite_a", task_count=2, policy_horizon=20),),
+    )
+    coverage = EvaluationCoverage(
+        suites=("suite_a",),
+        tasks=("suite_a:1:task_1",),
+        rollouts=(2, 0),
+    )
+
+    plan = build_episode_plan(
+        _request(
+            (_row(0, task_index=1), _row(0, task_index=0)),
+            profile=profile,
+            coverage=coverage,
+        )
+    )
+
+    assert [(episode.task_index, episode.rollout_index) for episode in plan] == [
+        (1, 0),
+        (1, 2),
+    ]
+    assert [episode.initial_state_index for episode in plan] == [0, 0]
+
+
+def test_formal_plan_schedules_only_the_profiles_formal_suites() -> None:
+    profile = _profile(
+        suites=(
+            RobotSuiteProfile("suite_a", task_count=1, policy_horizon=20),
+            RobotSuiteProfile(
+                "suite_b",
+                task_count=1,
+                policy_horizon=10,
+                formal_score=False,
+            ),
+        )
+    )
+    complete = _request(
+        (_row(0), _row(0, suite="suite_b")),
+        profile=profile,
+        coverage=EvaluationCoverage(suites=("suite_a",)),
+        requested_scope="formal",
+        formal_execution=True,
+    )
+
+    plan = build_episode_plan(complete)
+
+    assert [episode.suite for episode in plan] == ["suite_a", "suite_a"]
+    assert [episode.formal_scope for episode in plan] == [True, True]
+    with pytest.raises(PlanConfigurationError, match="exactly.*formal Suites.*canonical order"):
+        build_episode_plan(
+            _request(
+                (_row(0), _row(0, suite="suite_b")),
+                profile=profile,
+                coverage=EvaluationCoverage(suites=("suite_a", "suite_b")),
+                requested_scope="formal",
+                formal_execution=True,
+            )
+        )
+
+
+def test_formal_plan_requires_formal_suites_in_canonical_profile_order() -> None:
+    profile = _profile(
+        suites=(
+            RobotSuiteProfile("suite_a", task_count=1, policy_horizon=20),
+            RobotSuiteProfile("suite_b", task_count=1, policy_horizon=10),
+        )
+    )
+
+    with pytest.raises(PlanConfigurationError, match="canonical order"):
+        build_episode_plan(
+            _request(
+                (_row(0), _row(0, suite="suite_b")),
+                profile=profile,
+                coverage=EvaluationCoverage(suites=("suite_b", "suite_a")),
+                requested_scope="formal",
+                formal_execution=True,
+            )
+        )
+
+
+def test_formal_plan_requires_every_task_in_each_formal_suite() -> None:
+    profile = _profile(suites=(RobotSuiteProfile("suite_a", task_count=2, policy_horizon=20),))
+
+    with pytest.raises(PlanConfigurationError, match="every Profile Task in suite_a"):
+        build_episode_plan(
+            _request(
+                (_row(0),),
+                profile=profile,
+                requested_scope="formal",
+                formal_execution=True,
+            )
+        )
+
+
+def test_formal_plan_rejects_a_prepared_task_order_outside_the_profile() -> None:
+    with pytest.raises(
+        PreparedRobotRowError,
+        match=r"task_order_index 7 does not match Profile task_order_index 0",
+    ):
+        build_episode_plan(
+            _request(
+                (_row(0, task_order_index=7),),
+                requested_scope="formal",
+                formal_execution=True,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("coverage", "match"),
+    [
+        (EvaluationCoverage(suites=("missing",)), "absent from the Profile"),
+        (
+            EvaluationCoverage(suites=("suite_a",), tasks=("suite_a:4:missing",)),
+            "unknown or outside",
+        ),
+        (
+            EvaluationCoverage(suites=("suite_a",), rollouts=(2,)),
+            "outside the Profile's rollouts_per_task",
+        ),
+    ],
+)
+def test_plan_rejects_unknown_profile_coverage(
+    coverage: EvaluationCoverage,
+    match: str,
+) -> None:
+    with pytest.raises(PlanConfigurationError, match=match):
+        build_episode_plan(_request((_row(0),), coverage=coverage))
+
+
+def test_every_requested_suite_must_have_prepared_tasks() -> None:
+    profile = _profile(
+        suites=(
+            RobotSuiteProfile("suite_a", task_count=1, policy_horizon=20),
+            RobotSuiteProfile("suite_b", task_count=1, policy_horizon=10),
+        )
+    )
+
+    with pytest.raises(PlanConfigurationError, match="Suites with no prepared Tasks.*suite_b"):
+        build_episode_plan(
+            _request(
+                (_row(0),),
+                profile=profile,
+                coverage=EvaluationCoverage(suites=("suite_a", "suite_b")),
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("rows", "match"),
+    [
+        ((replace(_row(0), problem="different"),), "public problem does not match"),
+        ((replace(_row(0), benchmark="othersim"),), "does not match Profile benchmark"),
+        (
+            (
+                replace(
+                    _row(0),
+                    backend_metadata={**_row(0).backend_metadata, "source_revision": "x"},
+                ),
+            ),
+            "does not match Profile benchmark_revision",
+        ),
+        ((_row(1),), "contiguous from zero"),
+        ((_row(0), _row(0)), "duplicate Initial State"),
+        ((_row(0, prediction_horizon=10),), "Profile-owned field"),
+    ],
+)
+def test_invalid_prepared_rows_fail_before_episode_construction(
+    rows: tuple[PreparedRobotRow, ...],
+    match: str,
+) -> None:
+    with pytest.raises(PreparedRobotRowError, match=match):
+        build_episode_plan(_request(rows))
+
+
+def test_initial_states_must_agree_on_task_metadata() -> None:
+    changed = replace(
+        _row(1),
+        backend_metadata={**_row(1).backend_metadata, "asset": "changed"},
+    )
+
+    with pytest.raises(PreparedRobotRowError, match="disagree on Task metadata"):
+        build_episode_plan(_request((_row(0), changed)))
+
+
+def test_rollout_index_selection_requires_enough_initial_states() -> None:
+    profile = _profile(initial_state_selection="rollout_index")
+
+    with pytest.raises(PreparedRobotRowError, match="has 1 Initial States.*requires 2"):
+        build_episode_plan(_request((_row(0),), profile=profile))
+
+
+def test_optional_task_validator_is_injected_without_workflow_or_backend_config() -> None:
+    seen: list[RobotTask] = []
+
+    def validate(task: RobotTask) -> None:
+        seen.append(task)
+
+    build_episode_plan(_request((_row(0),), task_validator=validate))
+    assert len(seen) == 1
+    assert seen[0].backend_metadata["suite"] == "suite_a"
+
+    def reject(_task: RobotTask) -> None:
+        raise ValueError("backend-specific task is invalid")
+
+    with pytest.raises(PreparedRobotRowError, match="backend-specific task is invalid"):
+        build_episode_plan(_request((_row(0),), task_validator=reject))
+
+
+def test_prepared_row_payload_projection_is_explicit_and_immutable() -> None:
+    payload = {
+        "instruction": "perform task",
+        "benchmark": "libero",
+        "environment_version": "libero-v1",
+        "backend_metadata": {
+            "suite": "suite_a",
+            "task_index": 0,
+            "task_name": "task_0",
+            "initial_state_index": 0,
+            "source_revision": "benchmark-1",
+            "nested": {"values": [1]},
+        },
+    }
+    row = PreparedRobotRow.from_task_payload(
+        input_id="row-0",
+        problem="perform task",
+        task_payload=payload,
+        row_index=0,
+    )
+    payload["backend_metadata"]["nested"]["values"].append(2)  # type: ignore[index,union-attr]
+
+    assert row.backend_metadata["nested"]["values"] == (1,)
+    with pytest.raises(TypeError, match="do not support mutation"):
+        row.backend_metadata["suite"] = "changed"  # type: ignore[index]
+    with pytest.raises(PreparedRobotRowError, match="missing task payload field 'benchmark'"):
+        PreparedRobotRow.from_task_payload(
+            input_id="row-0",
+            problem="perform task",
+            task_payload={"instruction": "perform task"},
+            row_index=0,
+        )
+
+
+@pytest.mark.parametrize(
+    "coverage",
+    [
+        lambda: EvaluationCoverage(suites=()),
+        lambda: EvaluationCoverage(suites=("suite_a", "suite_a")),
+        lambda: EvaluationCoverage(suites=("suite_a",), tasks=()),
+        lambda: EvaluationCoverage(suites=("suite_a",), rollouts=(0, 0)),
+        lambda: EvaluationCoverage(suites=("suite_a",), rollouts=(True,)),
+    ],
+)
+def test_coverage_is_validated_at_construction(coverage: object) -> None:
+    with pytest.raises(PlanConfigurationError):
+        coverage()  # type: ignore[operator]
+
+
+def test_plan_request_rejects_non_semantic_or_mutable_shape_errors() -> None:
+    with pytest.raises(PlanConfigurationError, match="lowercase SHA-256"):
+        replace(_request((_row(0),)), run_manifest_digest="not-a-digest")
+    with pytest.raises(PlanConfigurationError, match="PreparedRobotRow values"):
+        replace(_request((_row(0),)), rows=(object(),))
+    with pytest.raises(PlanConfigurationError, match="task_validator"):
+        _request((_row(0),), task_validator=object())

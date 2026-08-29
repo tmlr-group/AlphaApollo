@@ -32,8 +32,8 @@ from alphaapollo.common.execution.tools.robotics.perception import (
 from alphaapollo.common.execution.tools.robotics.vla import (
     VLAProvider,
     VLARequest,
-    VLAResult,
 )
+from alphaapollo.common.generation.vla.result import VLAResult
 
 
 class MCPProviderError(RuntimeError):

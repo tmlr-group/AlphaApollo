@@ -29,3 +29,15 @@ python -m pip install -e third_party/verl
 GPU rollout engines such as vLLM or SGLang still follow verl's platform-specific
 installation guide. They remain optional and are imported only on the Learning
 runtime path.
+
+The Robotics evaluator has a separate, locked Python 3.11 environment because
+its simulator stack is not compatible with every AlphaApollo domain runtime:
+
+```bash
+bash requirements/install.sh robotics --env libero
+```
+
+This installs only the LIBERO evaluator and lightweight OpenPI client. The
+OpenPI JAX/CUDA server remains process- and environment-separated. See
+[`docs/environments/robotics.md`](docs/environments/robotics.md) for system
+prerequisites, verification, and environment ownership.

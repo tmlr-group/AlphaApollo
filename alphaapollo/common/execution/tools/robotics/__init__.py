@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from types import MappingProxyType
 
-from alphaapollo.common.execution.robotics import RobotBackend
+from alphaapollo.common.execution.robotics import RobotEpisode
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolExecutor,
@@ -51,6 +51,7 @@ from alphaapollo.common.execution.tools.robotics.vla import (
     VLAProvider,
     VLARequest,
     VLAResult,
+    vla_act_spec,
 )
 
 FINISH_TOOL_SOURCE = "AlphaApollo robotics environment control tool"
@@ -96,19 +97,22 @@ ROBOTICS_TOOL_SPECS = (FINISH_SPEC, *ROBOTICS_EXECUTABLE_SPECS)
 
 
 class RoboticsToolExecutor:
-    """Dispatch semantic tool requests to one episode's provider-bound handlers."""
+    """Dispatch semantic tool requests to one episode's provider-bound handlers.
+
+    A caller may register any subset of the executable specs.  A composition
+    that cannot supply a provider for a tool family simply leaves it out, and
+    the tool grant is what decides which of the registered ids a model may
+    reach; dispatching an unregistered id is still an error.
+    """
 
     def __init__(self, executors: Mapping[str, ToolExecutor]) -> None:
         if not isinstance(executors, Mapping):
             raise TypeError("executors must be a mapping")
         materialized = dict(executors)
         expected = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS}
-        if set(materialized) != expected:
-            raise ValueError(
-                "robotics executors must match executable specs: "
-                f"missing={sorted(expected - set(materialized))}, "
-                f"unexpected={sorted(set(materialized) - expected)}"
-            )
+        unexpected = sorted(set(materialized) - expected)
+        if unexpected:
+            raise ValueError(f"robotics executors contain unknown tool ids: {unexpected}")
         if any(not isinstance(executor, ToolExecutor) for executor in materialized.values()):
             raise TypeError("robotics executor values must implement ToolExecutor")
         self._executors = MappingProxyType(materialized)
@@ -149,14 +153,14 @@ def build_robotics_tool_executors(
     *,
     vla_provider: VLAProvider,
     perception_provider: PerceptionProvider,
-    backend: RobotBackend,
+    episode: RobotEpisode,
 ) -> Mapping[str, ToolExecutor]:
     """Build handlers for registration with the shared execution session."""
 
-    vla_tool = VLAActTool(provider=vla_provider, backend=backend)
-    perception_tools = PerceptionTools(provider=perception_provider, backend=backend)
-    inspection_tools = InspectionTools(backend=backend)
-    primitive_tools = PrimitiveTools(backend=backend)
+    vla_tool = VLAActTool(provider=vla_provider, episode=episode)
+    perception_tools = PerceptionTools(provider=perception_provider, episode=episode)
+    inspection_tools = InspectionTools(episode=episode)
+    primitive_tools = PrimitiveTools(episode=episode)
     return MappingProxyType(
         {
             VLA_ACT_SPEC.tool_id: vla_tool,
@@ -204,6 +208,7 @@ __all__ = [
     "VIEW_CAMERA_META_SPEC",
     "VIEW_ENV_STATE_SPEC",
     "VLAActTool",
+    "vla_act_spec",
     "VLAProvider",
     "VLARequest",
     "VLAResult",

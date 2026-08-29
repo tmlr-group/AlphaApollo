@@ -53,6 +53,7 @@ from alphaapollo.common.execution.robotics.protocol import (
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
+    RobotEpisodeStatus,
     RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
@@ -716,6 +717,19 @@ def _task_spec(task: RobotTask) -> tuple[LiberoDistribution, dict[str, Any]]:
     return distribution, spec
 
 
+def validate_libero_task(task: RobotTask) -> None:
+    """Validate a prepared LIBERO task without acquiring simulator resources.
+
+    Episode planners use this boundary before starting a managed policy service
+    or constructing a Backend.  ``_task_spec`` remains the single schema and
+    package-identity authority used again by :meth:`LiberoBackend.reset`.
+    """
+
+    if not isinstance(task, RobotTask):
+        raise TypeError("task must be a RobotTask")
+    _task_spec(task)
+
+
 def _task_environment_key(
     task: RobotTask,
     distribution: LiberoDistribution,
@@ -881,6 +895,18 @@ class LiberoBackend:
     def steps_used(self) -> int:
         return self._steps_used
 
+    def status(self) -> RobotEpisodeStatus:
+        """Return one atomic public snapshot of the episode lifecycle."""
+
+        self._require_open()
+        return RobotEpisodeStatus(
+            terminated=self._terminated,
+            truncated=self._truncated,
+            success=self._success,
+            termination_reason=self._termination_reason,
+            episode_steps_used=self._steps_used,
+        )
+
     def reset(
         self,
         task: RobotTask,
@@ -1009,6 +1035,7 @@ class LiberoBackend:
                 "bddl_file": spec["bddl_file"],
                 "environment_version": task.environment_version,
                 "camera": {"height": self._camera_height, "width": self._camera_width},
+                "image_orientation": "raw",
                 "reset_context": reset_context,
                 "seed_lifecycle": seed_lifecycle,
             }
@@ -1620,4 +1647,5 @@ __all__ = [
     "LiberoBackend",
     "LiberoConformanceError",
     "LiberoDistribution",
+    "validate_libero_task",
 ]
