@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.common.environment.base import EnvironmentTransition
+from alphaapollo.evolving.memory import MemoryBackendRegistry, WorkingMemory
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.workflows.config import ConfigError, MemoryConfig, parse_run_config
 from alphaapollo.workflows.memory import WORKFLOW_MEMORY_HEADER, WorkflowMemorySession
@@ -156,6 +157,110 @@ def test_a_different_task_recalls_nothing(tmp_path: Path) -> None:
     other = memory.recall(task_key="row-1-0", instruction="open the drawer", episode_id="e-0")
 
     assert WORKFLOW_MEMORY_HEADER not in other
+
+
+def _cross_run_episode_memory(
+    run_id: str,
+    store: WorkingMemory,
+    tmp_path: Path,
+) -> RoboticsEpisodeMemory:
+    """One episode memory per run, over one shared persistent store."""
+
+    registry = MemoryBackendRegistry()
+    registry.register("example-framework", lambda config: store)
+    return RoboticsEpisodeMemory(
+        WorkflowMemorySession(
+            MemoryConfig(
+                adapter="robotics",
+                profile="full",
+                mode="persistent",
+                cross_run=True,
+                persistent_backend="example-framework",
+                persistent_config={},
+            ),
+            workflow_name="evaluation:profile-v1",
+            # The evaluation route refuses to reuse an output directory, so a
+            # second invocation necessarily writes a fresh journal: nothing can
+            # cross through recovery, only through the persistent channel.
+            journal_path=tmp_path / f"workflow-memory-{run_id}.jsonl",
+            run_id=run_id,
+            backends=registry,
+        )
+    )
+
+
+def test_cross_run_episode_outcome_reaches_the_next_run(tmp_path: Path) -> None:
+    """#340 through this route: run B starts with run A's episode evidence."""
+
+    store = WorkingMemory()
+
+    first = _cross_run_episode_memory("run-1", store, tmp_path)
+    first.observe(
+        task_key="libero_object:0:place_the_bowl",
+        instruction="place the bowl",
+        episode_id="e-0",
+        result=_terminal_result(),
+    )
+
+    second = _cross_run_episode_memory("run-2", store, tmp_path)
+    recalled = second.recall(
+        task_key="libero_object:0:place_the_bowl",
+        instruction="place the bowl",
+        episode_id="e-0",
+    )
+
+    assert WORKFLOW_MEMORY_HEADER in recalled
+    assert '"termination_reason":"policy_horizon_exhausted"' in recalled
+    assert '"agent_summary_trust":"untrusted"' in recalled
+
+
+def test_run_scoped_episode_outcome_stays_inside_its_run(tmp_path: Path) -> None:
+    """Isolation regression: the default never leaks one run into another."""
+
+    store = WorkingMemory()
+    registry = MemoryBackendRegistry()
+    registry.register("example-framework", lambda config: store)
+
+    def session(run_id: str) -> RoboticsEpisodeMemory:
+        return RoboticsEpisodeMemory(
+            WorkflowMemorySession(
+                MemoryConfig(
+                    adapter="robotics",
+                    profile="full",
+                    mode="persistent",
+                    persistent_backend="example-framework",
+                    persistent_config={},
+                ),
+                workflow_name="evaluation:profile-v1",
+                journal_path=tmp_path / f"workflow-memory-{run_id}.jsonl",
+                run_id=run_id,
+                backends=registry,
+            )
+        )
+
+    session("run-1").observe(
+        task_key="libero_object:0:place_the_bowl",
+        instruction="place the bowl",
+        episode_id="e-0",
+        result=_terminal_result(),
+    )
+    recalled = session("run-2").recall(
+        task_key="libero_object:0:place_the_bowl",
+        instruction="place the bowl",
+        episode_id="e-0",
+    )
+
+    assert WORKFLOW_MEMORY_HEADER not in recalled
+
+
+def test_cross_run_requires_persistent_mode_in_a_recipe(tmp_path: Path) -> None:
+    """A persistent lifetime in a process-local store is a silent no-op."""
+
+    with pytest.raises(ConfigError, match="cross_run"):
+        parse_run_config(
+            _agent_config(tmp_path, adapter="robotics", profile="full", cross_run=True),
+            base_dir=tmp_path,
+        )
 
 
 def test_memory_faults_never_fail_the_episode(tmp_path: Path) -> None:
