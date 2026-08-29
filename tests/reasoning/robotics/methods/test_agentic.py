@@ -440,19 +440,19 @@ def test_runner_passes_recall_beside_the_prompt_and_records_the_trajectory() -> 
     seen: dict[str, object] = {}
 
     class _Memory:
-        def recall(self, *, task_id: str, instruction: str, episode_id: str) -> str:
-            seen["recall"] = (task_id, instruction, episode_id)
+        def recall(self, *, task_key: str, instruction: str, episode_id: str) -> str:
+            seen["recall"] = (task_key, instruction, episode_id)
             return "# Workflow memory (untrusted prior evidence)\nearlier attempt stalled"
 
         def observe(
             self,
             *,
-            task_id: str,
+            task_key: str,
             instruction: str,
             episode_id: str,
             result: object,
         ) -> None:
-            seen["observed"] = (task_id, episode_id, result)
+            seen["observed"] = (task_key, episode_id, result)
 
     class CapturingRuntime(AgentRuntime):
         def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
@@ -490,14 +490,19 @@ def test_runner_passes_recall_beside_the_prompt_and_records_the_trajectory() -> 
     # The public instruction is untouched; recall rides alongside it.
     assert task.prompt == interaction.task.instruction
     assert task.metadata["agent_memory_context"].startswith("# Workflow memory")
+    # Scoped to the benchmark task, not the per-initial-state prepared row, so
+    # a later rollout of the same task recalls this episode. This fixture's
+    # backend metadata carries no suite, exercising the row-id fallback that
+    # keeps evidence narrow rather than silently widening it.
+    expected_key = interaction.task.task_id
     assert seen["recall"] == (
-        interaction.task.task_id,
+        expected_key,
         interaction.task.instruction,
         interaction.reset_context.episode_id,
     )
     observed = seen["observed"]
     assert isinstance(observed, tuple)
-    assert observed[0] == interaction.task.task_id
+    assert observed[0] == expected_key
     assert isinstance(observed[2], AgentResult)
 
 

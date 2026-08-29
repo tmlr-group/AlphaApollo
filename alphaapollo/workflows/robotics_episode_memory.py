@@ -36,13 +36,13 @@ class RoboticsEpisodeMemory:
             raise TypeError("session must be a WorkflowMemorySession")
         self._session = session
 
-    def recall(self, *, task_id: str, instruction: str, episode_id: str) -> str:
+    def recall(self, *, task_key: str, instruction: str, episode_id: str) -> str:
         """Return the agent-facing context block for one episode."""
 
         del episode_id  # Identity for the caller's logs; scope is the task.
         try:
             return self._session.render_context(
-                WorkflowInput(input_id=task_id, problem=instruction),
+                WorkflowInput(input_id=task_key, problem=instruction),
                 branch_index=_EPISODE_BRANCH_INDEX,
                 step_id=_EPISODE_STEP_ID,
                 prompt=instruction,
@@ -56,7 +56,7 @@ class RoboticsEpisodeMemory:
     def observe(
         self,
         *,
-        task_id: str,
+        task_key: str,
         instruction: str,
         episode_id: str,
         result: object,
@@ -66,7 +66,7 @@ class RoboticsEpisodeMemory:
         del episode_id
         try:
             self._session.observe_output(
-                WorkflowInput(input_id=task_id, problem=instruction),
+                WorkflowInput(input_id=task_key, problem=instruction),
                 branch_index=_EPISODE_BRANCH_INDEX,
                 step_id=_EPISODE_STEP_ID,
                 output=result,

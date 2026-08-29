@@ -57,6 +57,23 @@ class AgentEpisodeRunner(Protocol):
     def __call__(self, interaction: EpisodeInteraction) -> AgenticRunOutcome: ...
 
 
+def _episode_task_key(task: Any, backend_metadata: Mapping[str, Any]) -> str:
+    """Return the benchmark task identity shared by every rollout of a task.
+
+    Mirrors the evaluator's ``task_uid`` (suite, task index, task name). Falls
+    back to the prepared row id when a backend does not carry the fields, which
+    scopes evidence to that row rather than silently widening it.
+    """
+
+    suite = backend_metadata.get("suite")
+    task_index = backend_metadata.get("task_index")
+    task_name = backend_metadata.get("task_name")
+    if isinstance(suite, str) and suite and isinstance(task_index, int):
+        name = task_name if isinstance(task_name, str) and task_name else "task"
+        return f"{suite}:{task_index}:{name}"
+    return str(task.task_id)
+
+
 @runtime_checkable
 class EpisodeMemory(Protocol):
     """Carry evidence between episodes of one task.
@@ -65,16 +82,19 @@ class EpisodeMemory(Protocol):
     layer only states what it needs and stays free of Workflow imports.
     ``recall`` returns the agent-facing context block for the episode about to
     run, empty when there is nothing to inject, and ``observe`` offers the
-    finished Agent trajectory for projection. Neither may raise: a memory
-    fault must not discard an evaluated episode.
+    finished Agent trajectory for projection. ``task_key`` is the benchmark
+    task the episodes are attempts at -- not the prepared row id, which
+    changes with the initial state -- so a later rollout recalls an earlier
+    one. Neither call may raise: a memory fault must not discard an evaluated
+    episode.
     """
 
-    def recall(self, *, task_id: str, instruction: str, episode_id: str) -> str: ...
+    def recall(self, *, task_key: str, instruction: str, episode_id: str) -> str: ...
 
     def observe(
         self,
         *,
-        task_id: str,
+        task_key: str,
         instruction: str,
         episode_id: str,
         result: object,
@@ -630,13 +650,17 @@ class RuntimeAgentEpisodeRunner:
             "session_id": episode_id,
             "actor": "robotics-agent",
         }
+        # Rollouts of one benchmark task are separate prepared rows -- one per
+        # initial state -- so the row id cannot key evidence between them. The
+        # task identity the evaluator schedules by is suite plus task index.
+        task_key = _episode_task_key(task, metadata)
         if self._memory is not None:
             # The Environment authors the first model message from the public
             # instruction, so recall travels beside it rather than inside the
             # prompt: the runtime appends this block after the environment
             # content and the Environment never sees it.
             recalled = self._memory.recall(
-                task_id=task.task_id,
+                task_key=task_key,
                 instruction=task.instruction,
                 episode_id=episode_id,
             )
@@ -656,7 +680,7 @@ class RuntimeAgentEpisodeRunner:
             )
             if self._memory is not None:
                 self._memory.observe(
-                    task_id=task.task_id,
+                    task_key=task_key,
                     instruction=task.instruction,
                     episode_id=episode_id,
                     result=result,

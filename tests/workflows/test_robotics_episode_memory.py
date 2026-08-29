@@ -113,16 +113,16 @@ def test_episode_outcome_is_recalled_by_the_next_episode(tmp_path: Path) -> None
 
     # The full profile always renders the branch scratchpad block, so a
     # first episode gets context without any recalled evidence in it.
-    first = memory.recall(task_id="row-0-0", instruction="place the bowl", episode_id="e-0")
+    first = memory.recall(task_key="row-0-0", instruction="place the bowl", episode_id="e-0")
     assert WORKFLOW_MEMORY_HEADER not in first
 
     memory.observe(
-        task_id="row-0-0",
+        task_key="row-0-0",
         instruction="place the bowl",
         episode_id="e-0",
         result=_terminal_result(),
     )
-    recalled = memory.recall(task_id="row-0-0", instruction="place the bowl", episode_id="e-1")
+    recalled = memory.recall(task_key="row-0-0", instruction="place the bowl", episode_id="e-1")
 
     assert WORKFLOW_MEMORY_HEADER in recalled
     assert '"success":false' in recalled
@@ -147,13 +147,13 @@ def test_a_different_task_recalls_nothing(tmp_path: Path) -> None:
     )
     memory = RoboticsEpisodeMemory(session)
     memory.observe(
-        task_id="row-0-0",
+        task_key="row-0-0",
         instruction="place the bowl",
         episode_id="e-0",
         result=_terminal_result(),
     )
 
-    other = memory.recall(task_id="row-1-0", instruction="open the drawer", episode_id="e-0")
+    other = memory.recall(task_key="row-1-0", instruction="open the drawer", episode_id="e-0")
 
     assert WORKFLOW_MEMORY_HEADER not in other
 
@@ -178,9 +178,9 @@ def test_memory_faults_never_fail_the_episode(tmp_path: Path) -> None:
     )
 
     # A failing session yields no context at all rather than propagating.
-    assert memory.recall(task_id="row-0-0", instruction="place the bowl", episode_id="e-0") == ""
+    assert memory.recall(task_key="row-0-0", instruction="place the bowl", episode_id="e-0") == ""
     memory.observe(
-        task_id="row-0-0",
+        task_key="row-0-0",
         instruction="place the bowl",
         episode_id="e-0",
         result=_terminal_result(),
