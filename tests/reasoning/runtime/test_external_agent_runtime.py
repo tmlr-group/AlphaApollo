@@ -1426,8 +1426,10 @@ class TestEnvironmentThreadConfinement:
                 "a re-entrant Environment call deadlocked: the owning thread was "
                 "waiting on itself and submit() has no timeout to break it"
             )
-            # The inner call still ran confined, on the owning thread.
-            assert finished == ["alphaapollo-environment"]
+            # The inner call still ran confined, on the owning thread. Compare
+            # against that thread rather than a literal name: the point is
+            # which thread served the call, and the names are per-Environment.
+            assert finished == [confined._thread.name]
         finally:
             confined.shutdown()
 
@@ -1516,3 +1518,28 @@ class TestEnvironmentThreadConfinement:
         owner = observed.pop()
         assert owner != threading.current_thread().name
         assert "socket" not in owner
+
+
+def test_each_environment_thread_is_named_apart_from_the_others() -> None:
+    """Two confined Environments must be distinguishable in a stack dump.
+
+    This confinement exists because a cross-thread render failed silently, and
+    it stayed hidden for as long as it did because nothing in the record said
+    which thread had touched which Environment. A batch whose threads all share
+    one name would leave the next fault exactly as hard to read.
+    """
+
+    from alphaapollo.reasoning.runtime.external_agent_runtime import _ConfinedEnvironment
+
+    class _Environment:
+        def close(self) -> None:
+            return None
+
+    first = _ConfinedEnvironment(_Environment)
+    second = _ConfinedEnvironment(_Environment)
+    try:
+        assert first._thread.name != second._thread.name
+        assert first._thread.name.startswith("alphaapollo-environment-")
+    finally:
+        first.shutdown()
+        second.shutdown()

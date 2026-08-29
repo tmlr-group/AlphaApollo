@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import itertools
 import json
 import queue
 import shutil
@@ -602,6 +603,11 @@ def _safe_directory_name(task_id: str, index: int) -> str:
 
 #: How long to wait for the Environment thread to retire after close.
 _ENVIRONMENT_THREAD_JOIN_S = 30.0
+#: Numbers the Environment threads so a stack dump can tell them apart. The
+#: fault this confinement fixes was invisible for as long as it was because
+#: nothing in the record named which thread had touched which Environment; a
+#: batch of shared names would leave the next one just as hard to read.
+_ENVIRONMENT_THREAD_SEQUENCE = itertools.count()
 
 #: How often a caller waiting on the Environment thread re-checks that it is
 #: still there. A caller must never outlive the thread it is waiting on.
@@ -637,7 +643,9 @@ class _ConfinedEnvironment:
         self._factory = factory
         self._retiring = threading.Event()
         self._thread = threading.Thread(
-            target=self._own, name="alphaapollo-environment", daemon=True
+            target=self._own,
+            name=f"alphaapollo-environment-{next(_ENVIRONMENT_THREAD_SEQUENCE)}",
+            daemon=True,
         )
         self._thread.start()
         self._started.wait()
