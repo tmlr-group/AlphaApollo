@@ -603,6 +603,10 @@ def _safe_directory_name(task_id: str, index: int) -> str:
 #: How long to wait for the Environment thread to retire after close.
 _ENVIRONMENT_THREAD_JOIN_S = 30.0
 
+#: How often a caller waiting on the Environment thread re-checks that it is
+#: still there. A caller must never outlive the thread it is waiting on.
+_ENVIRONMENT_LIVENESS_POLL_S = 0.05
+
 
 class _ConfinedEnvironment:
     """Run every Environment call on the one thread that created it.
@@ -631,6 +635,7 @@ class _ConfinedEnvironment:
         self._start_error: BaseException | None = None
         self._environment: Any = None
         self._factory = factory
+        self._retiring = threading.Event()
         self._thread = threading.Thread(
             target=self._own, name="alphaapollo-environment", daemon=True
         )
@@ -650,6 +655,7 @@ class _ConfinedEnvironment:
         while True:
             request = self._requests.get()
             if request is None:
+                self._retiring.set()
                 return
             call, box, done = request
             try:
@@ -674,12 +680,17 @@ class _ConfinedEnvironment:
         # confined, which is the only property this proxy has to preserve.
         if threading.current_thread() is self._thread:
             return call(self._environment)
-        if not self._thread.is_alive():
+        if self._retiring.is_set() or not self._thread.is_alive():
             raise RuntimeError("the Environment thread is no longer running")
         box: dict[str, Any] = {}
         done = threading.Event()
         self._requests.put((call, box, done))
-        done.wait()
+        # Waiting without a liveness check is waiting forever: a request queued
+        # behind the retirement sentinel is never served, and the caller has no
+        # other signal that its result is not coming.
+        while not done.wait(_ENVIRONMENT_LIVENESS_POLL_S):
+            if not self._thread.is_alive() and not done.is_set():
+                raise RuntimeError("the Environment thread retired before serving the call")
         if "error" in box:
             raise box["error"]
         return box["result"]

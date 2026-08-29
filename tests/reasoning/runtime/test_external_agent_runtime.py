@@ -1430,3 +1430,41 @@ class TestEnvironmentThreadConfinement:
             assert finished == ["alphaapollo-environment"]
         finally:
             confined.shutdown()
+
+    def test_a_call_queued_behind_shutdown_fails_instead_of_hanging(self) -> None:
+        """A caller must never outlive the thread it is waiting on.
+
+        ``submit`` checks liveness once and then waits on an Event with no
+        timeout. If the owning thread retires between that check and the wait,
+        the request is left in the queue forever and the caller blocks for the
+        life of the process rather than raising.
+        """
+
+        from alphaapollo.reasoning.runtime.external_agent_runtime import _ConfinedEnvironment
+
+        class _Env:
+            def ping(self) -> str:
+                return "pong"
+
+        confined = _ConfinedEnvironment(_Env)
+        # Reproduce the interleaving deterministically: the retirement sentinel
+        # is already queued, exactly as shutdown() leaves it, while the owning
+        # thread is still alive so submit()'s liveness check passes.
+        outcome: list[object] = []
+
+        def call() -> None:
+            try:
+                outcome.append(("result", confined.ping()))
+            except BaseException as exc:  # noqa: BLE001 - the point of the test
+                outcome.append((type(exc).__name__, str(exc)))
+
+        confined._requests.put(None)
+        worker = threading.Thread(target=call, name="socket-like", daemon=True)
+        worker.start()
+        worker.join(timeout=10.0)
+
+        assert not worker.is_alive(), (
+            "a call queued behind the retirement sentinel never returned: the "
+            "owning thread is gone and nothing wakes the caller"
+        )
+        assert outcome and outcome[0][0] == "RuntimeError", outcome
