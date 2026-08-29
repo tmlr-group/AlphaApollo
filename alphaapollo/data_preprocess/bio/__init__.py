@@ -21,6 +21,7 @@ from .prepare_gene_discovery import (
     prepare_gene_discovery_inputs,
 )
 from .task_package import (
+    TASK_PACKAGE_SCHEMA_VERSION,
     CandidateKey,
     StateCompatibilityReport,
     TaskPackage,
@@ -42,6 +43,7 @@ __all__ = [
     "STATE_TAHOE_REVISION",
     "StateDrugEvidence",
     "StateCompatibilityReport",
+    "TASK_PACKAGE_SCHEMA_VERSION",
     "TAHOE_METADATA_SOURCE",
     "TaskPackage",
     "check_state_compatibility",
