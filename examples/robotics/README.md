@@ -156,6 +156,31 @@ launches and stops its own OpenPI process. Do not run
 `serve_openpi_server.sh` at the same time; that manual launcher is for the GPU
 smoke test or a copied configuration that selects `remote` deployment.
 
+### `run_libero.sh`
+
+`run_libero.sh` composes the same command from the operator-owned inputs above
+and refuses to start until each one is present, so a missing dataset build or a
+reused run directory fails immediately instead of after the OpenPI handshake.
+It adds no evaluation semantics: the Profile still owns benchmark rules and the
+controller still owns the Episode.
+
+```bash
+./examples/robotics/run_libero.sh --help
+./examples/robotics/run_libero.sh --dry-run     # print the command, run nothing
+
+# Agentic (the default), restricted to one coverage task
+./examples/robotics/run_libero.sh \
+  --task libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate
+
+# Direct, against a server already listening on 127.0.0.1:8000
+./examples/robotics/run_libero.sh --driver direct --openpi remote
+```
+
+`--openpi remote` generates the external-deployment leaf described below and
+removes it when the run ends. `--dataset-format jsonl` adds the three dataset
+overrides shown above. The API key is read from `ALPHAAPOLLO_AGENT_API_KEY`
+rather than an option, so its value never reaches `argv` on a shared host.
+
 ### Against an OpenPI server you already run
 
 The managed deployment launches the server from *this* checkout and refuses a
