@@ -46,6 +46,8 @@ from .contracts import (
 _REGISTRY_RESOURCE = "source_registry_v1.json"
 _ARTIFACT_SPLIT_REVISION = "alphaapollo-perturbhd-artifact-splits-v1"
 _OFFICIAL_SPLIT_REVISION = "cell-gears-0.1.2-simulation-0.75-v1"
+
+
 def load_source_registry() -> PerturbHDSourceRegistry:
     resource = importlib.resources.files(__package__).joinpath(_REGISTRY_RESOURCE)
     return PerturbHDSourceRegistry.model_validate_json(resource.read_bytes())
@@ -257,9 +259,7 @@ def build_artifact_split_manifests(
             )
             for dataset_id in DATASET_IDS:
                 split_name = (
-                    "all"
-                    if dataset_id == "replogle_k562_essential_full"
-                    else "gem_split_1"
+                    "all" if dataset_id == "replogle_k562_essential_full" else "gem_split_1"
                 )
                 path = analysis_dir / "mean_effects_aucell" / f"{dataset_id}-h.all-{split_name}.pq"
                 try:
@@ -325,7 +325,7 @@ def build_official_split_manifests(
     )
     if verification.source_registry_digest != registry.digest:
         raise ValueError("source verification report does not match the packaged registry")
-    verification_failure = _gate_b_verification_failure(registry, verification)
+    verification_failure = gate_b_verification_failure(registry, verification)
     reference_root = Path(reference_split_build).expanduser().resolve()
     reference_report = load_contract(
         reference_root / "reports" / "split-build.json",
@@ -334,8 +334,7 @@ def build_official_split_manifests(
     if (
         reference_report.status != "inconclusive"
         or len(reference_report.manifests) != 12
-        or {item.evidence_source for item in reference_report.manifests}
-        != {"artifact-derived"}
+        or {item.evidence_source for item in reference_report.manifests} != {"artifact-derived"}
     ):
         raise ValueError("reference split build must contain 12 artifact-derived manifests")
     if reference_report.analysis_archive_digest != ANALYSIS_ARCHIVE_DIGEST:
@@ -443,7 +442,7 @@ def build_official_split_manifests(
         raise
 
 
-def _gate_b_verification_failure(
+def gate_b_verification_failure(
     registry: PerturbHDSourceRegistry,
     verification: PerturbHDSourceVerificationReport,
 ) -> str | None:
@@ -758,6 +757,7 @@ __all__ = [
     "acquire_source",
     "build_artifact_split_manifests",
     "build_official_split_manifests",
+    "gate_b_verification_failure",
     "load_source_registry",
     "source_path",
     "verify_sources",

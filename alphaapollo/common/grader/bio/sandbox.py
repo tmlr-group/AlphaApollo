@@ -38,6 +38,7 @@ class PodmanEvaluationSandbox:
     cpus: float | None = 1.0
     cpu_affinity: str | None = None
     pids_limit: int = 64
+    executable: str = "podman"
 
     def __post_init__(self) -> None:
         digest = self.image.rsplit("@sha256:", 1)
@@ -69,6 +70,8 @@ class PodmanEvaluationSandbox:
             raise ValueError("CPU affinity must be a numeric CPU list")
         if self.pids_limit <= 0 or re.fullmatch(r"[1-9][0-9]*[kKmMgG]", self.memory) is None:
             raise ValueError("container resource limits must be positive and bounded")
+        if not self.executable or self.executable.startswith("-") or "\x00" in self.executable:
+            raise ValueError("container executable must be non-empty")
 
     def __call__(self, request: Mapping[str, object]) -> Mapping[str, object]:
         try:
@@ -108,7 +111,7 @@ class PodmanEvaluationSandbox:
         """Return the fixed, inspectable container security boundary."""
 
         command = [
-            "podman",
+            self.executable,
             "run",
             "--rm",
             "--interactive",

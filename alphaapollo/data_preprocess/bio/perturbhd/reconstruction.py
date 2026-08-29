@@ -26,6 +26,8 @@ from .artifacts import (
 )
 from .contracts import (
     CELL_LINES,
+    DATASET_IDS,
+    GATE_B_SOURCE_IDS,
     PROTECTED_FIELDS,
     PUBLIC_FIELDS,
     REPRESENTATIVE_SOURCE_IDS,
@@ -37,6 +39,8 @@ from .contracts import (
     PerturbHDReconstructionEnvironment,
     PerturbHDReconstructionReport,
     PerturbHDResourceUsage,
+    PerturbHDScaleReport,
+    PerturbHDScaleUnit,
     PerturbHDSourceVerificationReport,
     PerturbHDSplitBuildReport,
     PerturbHDSplitManifest,
@@ -56,7 +60,12 @@ from .reconstruct import (
 
 REPRESENTATIVE_UNIT = "nadig_hepg2_essential_full-seed1"
 REPRESENTATIVE_DATASET = "nadig_hepg2_essential_full"
-REPRESENTATIVE_SOURCE = "nadig-hepg2"
+SOURCE_BY_DATASET = {
+    "replogle_k562_essential_full": "replogle-k562-essential",
+    "replogle_rpe1_essential_full": "replogle-rpe1-essential",
+    "nadig_hepg2_essential_full": "nadig-hepg2",
+    "nadig_jurkat_essential_full": "nadig-jurkat",
+}
 EFFECT_TOLERANCE = 1e-8
 PERTURBHD_EVALUATOR_CONTRACT_DIGEST = canonical_digest(
     {
@@ -170,6 +179,9 @@ def run_representative_reconstruction(
             assert split_report is not None and gate_a is not None
             try:
                 report = _run_raw_gate(
+                    unit_identity=REPRESENTATIVE_UNIT,
+                    dataset_id=REPRESENTATIVE_DATASET,
+                    seed=1,
                     cache_root=cache_root,
                     split_build=Path(split_build),
                     archive=archive,
@@ -210,9 +222,7 @@ def run_representative_reconstruction(
             except FileNotFoundError:
                 units_metadata = None
             if units_metadata is not None:
-                if stat.S_ISLNK(units_metadata.st_mode) or not stat.S_ISDIR(
-                    units_metadata.st_mode
-                ):
+                if stat.S_ISLNK(units_metadata.st_mode) or not stat.S_ISDIR(units_metadata.st_mode):
                     raise RuntimeError("protected reconstruction artifacts have unsafe type")
                 shutil.rmtree(units)
             try:
@@ -221,9 +231,7 @@ def run_representative_reconstruction(
                 pass
             else:
                 raise RuntimeError("protected reconstruction artifacts could not be removed")
-            report = report.model_copy(
-                update={"resources": _resource_usage(started, staging)}
-            )
+            report = report.model_copy(update={"resources": _resource_usage(started, staging)})
         write_json_atomic(staging / "reports" / "reconstruction-gate-b.json", report)
         _publish_generation(staging, output_root / "reconstruction")
         return report
@@ -232,8 +240,157 @@ def run_representative_reconstruction(
         raise
 
 
+def run_all_unit_reconstruction(
+    *,
+    cache_root: Path,
+    split_build: Path,
+    conformance_report: Path,
+    archive: Path,
+    output_root: Path,
+) -> PerturbHDScaleReport:
+    """Build all twelve unit bundles, or atomically publish report-only evidence."""
+
+    registry = load_source_registry()
+    try:
+        source_report = verify_sources(cache_root, scope="gate-b")
+    except Exception:
+        source_report = PerturbHDSourceVerificationReport(
+            scope="gate-b",
+            status="failed",
+            source_registry_digest=registry.digest,
+            entries=tuple(
+                SourceVerificationEntry(
+                    source_id=source_id,
+                    status="mismatch",
+                    reason_code="source_verification_error",
+                )
+                for source_id in GATE_B_SOURCE_IDS
+            ),
+        )
+    output_root = Path(output_root).expanduser().resolve()
+    output_root.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".perturbhd-scale-", dir=output_root))
+    write_json_atomic(staging / "reports" / "source-verification.json", source_report)
+    errors: list[str] = []
+    missing: list[str] = []
+    split_report: PerturbHDSplitBuildReport | None = None
+    gate_a: PerturbHDConformanceReport | None = None
+    if source_report.status == "failed":
+        errors.append("Gate B source verification failed")
+    elif source_report.status == "inconclusive":
+        missing.append("reviewed full Gate B source identities, licenses, and bytes")
+    try:
+        split_report = load_contract(
+            Path(split_build) / "reports" / "split-build.json",
+            PerturbHDSplitBuildReport,
+        )
+    except (FileNotFoundError, RuntimeError, TypeError, ValueError):
+        errors.append("split build is invalid")
+    else:
+        if split_report.status == "failed":
+            errors.append("official split build failed")
+        elif split_report.status == "inconclusive":
+            missing.extend(split_report.missing_evidence or ("official split evidence",))
+    try:
+        gate_a = load_conformance_report(conformance_report)
+    except (FileNotFoundError, RuntimeError, TypeError, ValueError):
+        errors.append("Gate A report is invalid")
+    else:
+        if gate_a.status != "passed" or gate_a.analysis_archive_digest != ANALYSIS_ARCHIVE_DIGEST:
+            errors.append("Gate A conformance did not pass against the pinned archive")
+
+    unit_evidence: list[PerturbHDScaleUnit] = []
+    if not errors and not missing:
+        assert split_report is not None and gate_a is not None
+        observed_cache: dict[str, tuple[Any, PerturbHDReconstructionEnvironment]] = {}
+        for dataset_id in DATASET_IDS:
+            for seed in (1, 2, 3):
+                identity = f"{dataset_id}-seed{seed}"
+                try:
+                    report = _run_raw_gate(
+                        unit_identity=identity,
+                        dataset_id=dataset_id,
+                        seed=seed,
+                        cache_root=cache_root,
+                        split_build=Path(split_build),
+                        archive=archive,
+                        staging=staging,
+                        source_report=source_report,
+                        split_report=split_report,
+                        gate_a=gate_a,
+                        started=time.monotonic(),
+                        observed_cache=observed_cache,
+                        revalidate_sources=False,
+                    )
+                except InsufficientReconstructionEvidence:
+                    missing.append(f"{identity} has non-finite aligned effects")
+                    break
+                except Exception as exc:
+                    errors.append(f"{identity} reconstruction failed: {type(exc).__name__}")
+                    break
+                if report.status != "passed":
+                    missing.extend(report.missing_evidence or (f"{identity} mismatch",))
+                    break
+                write_json_atomic(
+                    staging / "units" / identity / "private" / "reconstruction_report.json",
+                    report,
+                )
+                assert (
+                    report.task_contract_digest is not None
+                    and report.candidate_index_digest is not None
+                    and report.evaluator_build_manifest_digest is not None
+                )
+                unit_evidence.append(
+                    PerturbHDScaleUnit(
+                        unit_id=identity,
+                        reconstruction_report_digest=report.digest,
+                        task_contract_digest=report.task_contract_digest,
+                        candidate_index_digest=report.candidate_index_digest,
+                        evaluator_build_manifest_digest=report.evaluator_build_manifest_digest,
+                    )
+                )
+            if errors or missing:
+                break
+        try:
+            repeated = verify_sources(cache_root, scope="gate-b")
+        except Exception:
+            errors.append("Gate B source re-verification failed")
+        else:
+            if repeated.digest != source_report.digest:
+                errors.append("Gate B source evidence changed during twelve-unit reconstruction")
+
+    if errors or missing:
+        units = staging / "units"
+        if units.exists():
+            shutil.rmtree(units)
+        unit_evidence.clear()
+        status = "failed" if errors else "inconclusive"
+    else:
+        status = "passed"
+    report = PerturbHDScaleReport(
+        status=status,
+        source_registry_digest=registry.digest,
+        source_verification_report_digest=source_report.digest,
+        split_build_report_digest=split_report.digest if split_report else None,
+        conformance_report_digest=gate_a.digest if gate_a else None,
+        units=tuple(unit_evidence),
+        missing_evidence=tuple(sorted(set(missing))),
+        errors=tuple(sorted(set(errors))),
+    )
+    write_json_atomic(staging / "reports" / "scale-report.json", report)
+    try:
+        _publish_generation(staging, output_root / "scale")
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return report
+
+
 def _run_raw_gate(
     *,
+    unit_identity: str,
+    dataset_id: str,
+    seed: int,
     cache_root: Path,
     split_build: Path,
     archive: Path,
@@ -242,17 +399,19 @@ def _run_raw_gate(
     split_report: PerturbHDSplitBuildReport,
     gate_a: PerturbHDConformanceReport,
     started: float,
+    observed_cache: dict[str, tuple[Any, PerturbHDReconstructionEnvironment]] | None = None,
+    revalidate_sources: bool = True,
 ) -> PerturbHDReconstructionReport:
     registry = load_source_registry()
     entries = {entry.source_id: entry for entry in registry.entries}
-    raw_path = source_path(entries[REPRESENTATIVE_SOURCE], cache_root)
+    raw_path = source_path(entries[SOURCE_BY_DATASET[dataset_id]], cache_root)
     gmt_path = source_path(entries["msigdb-h-all-2026-1-hs"], cache_root)
     split_manifest = load_contract(
-        split_build / "splits" / f"{REPRESENTATIVE_UNIT}.json",
+        split_build / "splits" / f"{unit_identity}.json",
         PerturbHDSplitManifest,
     )
     split_evidence = {item.unit_id: item for item in split_report.manifests}
-    recorded_split = split_evidence.get(REPRESENTATIVE_UNIT)
+    recorded_split = split_evidence.get(unit_identity)
     split_source_report = load_contract(
         split_build / "reports" / "source-verification.json",
         PerturbHDSourceVerificationReport,
@@ -269,16 +428,26 @@ def _run_raw_gate(
         or recorded_split.manifest_digest != split_manifest.digest
     ):
         raise ValueError("representative split manifest is not accepted official evidence")
-    if split_manifest.dataset_id != REPRESENTATIVE_DATASET or split_manifest.seed != 1:
+    if split_manifest.dataset_id != dataset_id or split_manifest.seed != seed:
         raise ValueError("representative split manifest has the wrong unit identity")
 
     pathways = _read_gmt(gmt_path)
     if len(pathways) != 50:
         raise ValueError("the pinned Hallmark GMT must contain exactly 50 pathways")
-    observed, environment = _reconstruct_pathway_effects(raw_path, pathways)
-    repeated_source_report = verify_sources(cache_root, scope="representative")
-    if repeated_source_report.digest != source_report.digest:
-        raise RuntimeError("representative source evidence changed during reconstruction")
+    if observed_cache is not None and dataset_id in observed_cache:
+        observed, environment = observed_cache[dataset_id]
+    else:
+        observed, environment = _reconstruct_pathway_effects(
+            raw_path,
+            pathways,
+            technical_replicate=dataset_id != "replogle_k562_essential_full",
+        )
+        if observed_cache is not None:
+            observed_cache[dataset_id] = (observed, environment)
+    if revalidate_sources:
+        repeated_source_report = verify_sources(cache_root, scope=source_report.scope)
+        if repeated_source_report.digest != source_report.digest:
+            raise RuntimeError("source evidence changed during reconstruction")
     phenotypes = tuple(sorted(pathways))
     candidate_index = _candidate_index(split_manifest, phenotypes)
 
@@ -286,11 +455,8 @@ def _run_raw_gate(
         if archive_digest != ANALYSIS_ARCHIVE_DIGEST:
             raise ValueError("raw reconstruction reference is not the pinned archive")
         pd = _pandas()
-        official_path = (
-            analysis_dir
-            / "mean_effects_aucell"
-            / f"{REPRESENTATIVE_DATASET}-h.all-gem_split_1.pq"
-        )
+        split_name = "all" if dataset_id == "replogle_k562_essential_full" else "gem_split_1"
+        official_path = analysis_dir / "mean_effects_aucell" / f"{dataset_id}-h.all-{split_name}.pq"
         official = pd.read_parquet(official_path)
         expected_assignments = _split_assignments(official, "split-1")
         split_match = expected_assignments == {
@@ -301,13 +467,13 @@ def _run_raw_gate(
         ].copy()
         expected = expected.sort_values(["pert", "pheno"]).reset_index(drop=True)
         official_index = PerturbHDCandidateIndex(
-            unit_id=REPRESENTATIVE_UNIT,
+            unit_id=unit_identity,
             rows=tuple(
                 CandidateIndexRow(position=position, pert=row.pert, pheno=row.pheno)
                 for position, row in enumerate(expected.itertuples(index=False))
             ),
         )
-        replay = load_official_unit(analysis_dir, REPRESENTATIVE_DATASET, 1)
+        replay = load_official_unit(analysis_dir, dataset_id, seed)
 
     observed = observed[
         observed["pert"].isin(split_manifest.test_perturbations)
@@ -331,8 +497,7 @@ def _run_raw_gate(
     expected_hit_count = int(expected_labels["hit"].sum())
     observed_hit_count = int(observed_labels["hit"].sum())
     hit_assignments_match = (
-        pathway_rows_match
-        and expected_labels["hit"].tolist() == observed_labels["hit"].tolist()
+        pathway_rows_match and expected_labels["hit"].tolist() == observed_labels["hit"].tolist()
     )
 
     comparison = PerturbHDReconstructionComparison(
@@ -359,7 +524,7 @@ def _run_raw_gate(
         return PerturbHDReconstructionReport(
             status="inconclusive",
             classification="insufficient-evidence",
-            unit_id=REPRESENTATIVE_UNIT,
+            unit_id=unit_identity,
             source_registry_digest=registry.digest,
             source_verification_report_digest=source_report.digest,
             split_build_report_digest=split_report.digest,
@@ -370,7 +535,7 @@ def _run_raw_gate(
             missing_evidence=("classification of the raw-to-official reconstruction mismatch",),
         )
 
-    unit_root = staging / "units" / REPRESENTATIVE_UNIT
+    unit_root = staging / "units" / unit_identity
     public_root = unit_root / "public"
     private_root = unit_root / "private"
     write_json_atomic(public_root / "candidate_index.json", candidate_index)
@@ -396,21 +561,23 @@ def _run_raw_gate(
     )
 
     package = TaskPackage(
-        task_id=REPRESENTATIVE_UNIT,
+        task_id=unit_identity,
         upstream_revision=UPSTREAM_REVISION,
-        split="simulation-seed-1",
+        split=f"simulation-seed-{seed}",
         evaluation_index=tuple(row.key for row in candidate_index.rows),
         evaluator_contract_digest=PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
-        datasets=(REPRESENTATIVE_DATASET,),
+        datasets=(dataset_id,),
         budget_fraction=0.05,
         fdr_target=0.20,
     )
     task_contract = PerturbHDTaskContract(
-        unit_id=REPRESENTATIVE_UNIT,
-        dataset_id=REPRESENTATIVE_DATASET,
-        cell_line=CELL_LINES[REPRESENTATIVE_DATASET],
-        split_seed=1,
-        replicate_mode="technical",
+        unit_id=unit_identity,
+        dataset_id=dataset_id,
+        cell_line=CELL_LINES[dataset_id],
+        split_seed=seed,
+        replicate_mode=(
+            "biological" if dataset_id == "replogle_k562_essential_full" else "technical"
+        ),
         upstream_revision=UPSTREAM_REVISION,
         source_registry_digest=registry.digest,
         phenotype_collection="MSigDB-2026.1.Hs-h.all",
@@ -425,7 +592,7 @@ def _run_raw_gate(
     )
     write_json_atomic(public_root / "task_contract.json", task_contract)
     build_manifest = PerturbHDEvaluatorBuildManifest(
-        unit_id=REPRESENTATIVE_UNIT,
+        unit_id=unit_identity,
         task_contract_digest=task_contract.digest,
         candidate_index_digest=candidate_index.digest,
         split_manifest_digest=split_manifest.digest,
@@ -439,7 +606,7 @@ def _run_raw_gate(
     return PerturbHDReconstructionReport(
         status="passed",
         classification="none",
-        unit_id=REPRESENTATIVE_UNIT,
+        unit_id=unit_identity,
         source_registry_digest=registry.digest,
         source_verification_report_digest=source_report.digest,
         split_build_report_digest=split_report.digest,
@@ -453,7 +620,12 @@ def _run_raw_gate(
     )
 
 
-def _reconstruct_pathway_effects(raw_path: Path, pathways: dict[str, tuple[str, ...]]):
+def _reconstruct_pathway_effects(
+    raw_path: Path,
+    pathways: dict[str, tuple[str, ...]],
+    *,
+    technical_replicate: bool,
+):
     try:
         import anndata
         import scanpy as sc
@@ -477,10 +649,11 @@ def _reconstruct_pathway_effects(raw_path: Path, pathways: dict[str, tuple[str, 
     sc.pp.normalize_total(adata, target_sum=1e4)
     sc.pp.log1p(adata)
     sc.pp.highly_variable_genes(adata, n_top_genes=5000, subset=True)
-    gem_groups, _ = train_test_split(
-        adata.obs["gem_group"].unique(), train_size=0.5, random_state=0
-    )
-    adata = adata[adata.obs["gem_group"].isin(set(gem_groups))].copy()
+    if technical_replicate:
+        gem_groups, _ = train_test_split(
+            adata.obs["gem_group"].unique(), train_size=0.5, random_state=0
+        )
+        adata = adata[adata.obs["gem_group"].isin(set(gem_groups))].copy()
     expression = adata.to_df()
     expression.columns = adata.var["gene_name"].astype(str)
     expression_genes = set(expression.columns)
@@ -577,9 +750,7 @@ def _insert_hits(frame: Any) -> Any:
 
 def _effects_are_finite(frame: Any) -> bool:
     return all(
-        math.isfinite(float(value))
-        for column in ("mean", "mean_diff")
-        for value in frame[column]
+        math.isfinite(float(value)) for column in ("mean", "mean_diff") for value in frame[column]
     )
 
 
@@ -624,5 +795,6 @@ __all__ = [
     "EFFECT_TOLERANCE",
     "PERTURBHD_EVALUATOR_CONTRACT_DIGEST",
     "REPRESENTATIVE_UNIT",
+    "run_all_unit_reconstruction",
     "run_representative_reconstruction",
 ]

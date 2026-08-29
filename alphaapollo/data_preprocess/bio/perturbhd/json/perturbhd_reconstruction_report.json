@@ -378,7 +378,7 @@
       "title": "Task Contract Digest"
     },
     "unit_id": {
-      "const": "nadig_hepg2_essential_full-seed1",
+      "pattern": "^\\S(?:.*\\S)?$",
       "title": "Unit Id",
       "type": "string"
     }

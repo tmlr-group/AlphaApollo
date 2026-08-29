@@ -80,6 +80,7 @@ REPRESENTATIVE_SOURCE_IDS = (
     "nadig-hepg2",
     "msigdb-h-all-2026-1-hs",
 )
+FREEZE_SOURCE_IDS = tuple(dict.fromkeys((*GATE_A_SOURCE_IDS, *GATE_B_SOURCE_IDS)))
 _IMAGE_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}\Z")
 
 StrictModel = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
@@ -615,7 +616,7 @@ class PerturbHDReconstructionReport(BaseModel):
         "reconstruction-error",
         "insufficient-evidence",
     ]
-    unit_id: Literal["nadig_hepg2_essential_full-seed1"]
+    unit_id: NonEmpty
     source_registry_digest: Digest
     source_verification_report_digest: Digest
     split_build_report_digest: Digest | None = None
@@ -631,6 +632,11 @@ class PerturbHDReconstructionReport(BaseModel):
 
     @model_validator(mode="after")
     def disposition_matches_evidence(self) -> PerturbHDReconstructionReport:
+        expected_units = {
+            unit_id(dataset_id, seed) for dataset_id in DATASET_IDS for seed in (1, 2, 3)
+        }
+        if self.unit_id not in expected_units:
+            raise ValueError("reconstruction report unit is not canonical")
         outputs = (
             self.task_contract_digest,
             self.candidate_index_digest,
@@ -662,6 +668,224 @@ class PerturbHDReconstructionReport(BaseModel):
             or any(value is not None for value in outputs)
         ):
             raise ValueError("inconclusive reconstruction requires only named missing evidence")
+        return self
+
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
+
+
+class PerturbHDEvaluatorImageReport(BaseModel):
+    model_config = StrictModel
+
+    schema_version: Literal[1] = SCHEMA_VERSION
+    status: Literal["passed", "failed", "inconclusive"]
+    unit_id: NonEmpty
+    evaluator_binding_digest: Digest | None = None
+    expected_image_digest: Digest | None = None
+    observed_image_digest: Digest | None = None
+    evaluator_contract_digest: Digest
+    evaluator_build_manifest_digest: Digest
+    grader_bundle_digest: Digest
+    base_image_reference: NonEmpty
+    base_image_digest: Digest
+    base_image_license_id: NonEmpty
+    base_image_verified: bool
+    labels_verified: bool
+    smoke_test_passed: bool
+    reason_code: NonEmpty | None = None
+
+    @model_validator(mode="after")
+    def image_status_matches_evidence(self) -> PerturbHDEvaluatorImageReport:
+        if _IMAGE_RE.fullmatch(self.base_image_reference) is None:
+            raise ValueError("base evaluator image must be an OCI sha256 digest reference")
+        if self.base_image_reference.rsplit("@", 1)[1] != self.base_image_digest:
+            raise ValueError("base evaluator image digest does not match its reference")
+        passed = (
+            self.evaluator_binding_digest is not None
+            and self.expected_image_digest is not None
+            and self.observed_image_digest == self.expected_image_digest
+            and self.base_image_verified
+            and self.labels_verified
+            and self.smoke_test_passed
+            and self.reason_code is None
+        )
+        if (self.status == "passed") != passed:
+            raise ValueError("evaluator image status does not match verification evidence")
+        if self.status != "passed" and self.reason_code is None:
+            raise ValueError("non-passing image verification requires a reason code")
+        return self
+
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
+
+
+class PerturbHDScaleUnit(BaseModel):
+    model_config = StrictModel
+
+    unit_id: NonEmpty
+    reconstruction_report_digest: Digest
+    task_contract_digest: Digest
+    candidate_index_digest: Digest
+    evaluator_build_manifest_digest: Digest
+
+
+class PerturbHDScaleReport(BaseModel):
+    model_config = StrictModel
+
+    schema_version: Literal[1] = SCHEMA_VERSION
+    status: Literal["passed", "failed", "inconclusive"]
+    source_registry_digest: Digest
+    source_verification_report_digest: Digest
+    split_build_report_digest: Digest | None = None
+    conformance_report_digest: Digest | None = None
+    units: tuple[PerturbHDScaleUnit, ...] = ()
+    missing_evidence: tuple[NonEmpty, ...] = ()
+    errors: tuple[NonEmpty, ...] = ()
+
+    @model_validator(mode="after")
+    def status_matches_units(self) -> PerturbHDScaleReport:
+        expected = tuple(
+            unit_id(dataset_id, seed) for dataset_id in DATASET_IDS for seed in (1, 2, 3)
+        )
+        complete = tuple(unit.unit_id for unit in self.units) == expected
+        if self.status == "passed":
+            if (
+                not complete
+                or self.split_build_report_digest is None
+                or self.conformance_report_digest is None
+                or self.missing_evidence
+                or self.errors
+            ):
+                raise ValueError("passed scale report requires twelve complete units")
+        elif self.status == "failed":
+            if not self.errors or self.units:
+                raise ValueError("failed scale report requires errors and no published units")
+        elif not self.missing_evidence or self.units:
+            raise ValueError("inconclusive scale report requires missing evidence and no units")
+        return self
+
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
+
+
+class PerturbHDFreezeUnit(BaseModel):
+    model_config = StrictModel
+
+    unit_id: NonEmpty
+    phenotype_ids: tuple[Identifier, ...] = Field(min_length=50, max_length=50)
+    task_contract_digest: Digest
+    candidate_index_digest: Digest
+    split_manifest_digest: Digest
+    evaluator_build_manifest_digest: Digest
+    evaluator_binding_digest: Digest
+    evaluator_image_report_digest: Digest
+
+    @model_validator(mode="after")
+    def phenotypes_are_canonical(self) -> PerturbHDFreezeUnit:
+        if (
+            len(set(self.phenotype_ids)) != 50
+            or tuple(sorted(self.phenotype_ids)) != self.phenotype_ids
+        ):
+            raise ValueError("freeze unit requires 50 sorted unique phenotype IDs")
+        return self
+
+
+class PerturbHDFreezeDecision(BaseModel):
+    model_config = StrictModel
+
+    schema_version: Literal[1] = SCHEMA_VERSION
+    status: Literal["Ready", "Not ready", "Inconclusive"]
+    source_registry_digest: Digest
+    conformance_report_digest: Digest | None = None
+    split_build_report_digest: Digest | None = None
+    reconstruction_report_digest: Digest | None = None
+    scale_report_digest: Digest | None = None
+    accepted_unit_count: int = Field(ge=0, le=12)
+    freeze_manifest_digest: Digest | None = None
+    reason_codes: tuple[Identifier, ...] = ()
+    next_owner: NonEmpty | None = None
+
+    @model_validator(mode="after")
+    def decision_matches_evidence(self) -> PerturbHDFreezeDecision:
+        evidence = (
+            self.conformance_report_digest,
+            self.split_build_report_digest,
+            self.reconstruction_report_digest,
+            self.scale_report_digest,
+        )
+        if self.status == "Ready":
+            if (
+                any(value is None for value in evidence)
+                or self.accepted_unit_count != 12
+                or self.freeze_manifest_digest is None
+                or self.reason_codes
+                or self.next_owner is not None
+            ):
+                raise ValueError("Ready decision requires complete twelve-unit evidence")
+        elif (
+            self.freeze_manifest_digest is not None
+            or not self.reason_codes
+            or self.next_owner is None
+        ):
+            raise ValueError("non-Ready decision requires reasons and no freeze manifest")
+        return self
+
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
+
+
+class PerturbHDFreezeManifest(BaseModel):
+    model_config = StrictModel
+
+    schema_version: Literal[1] = SCHEMA_VERSION
+    upstream_revision: Literal["36620ca45f18fb088dd894cea5336744524dff0a"]
+    source_registry_digest: Digest
+    sources: tuple[PerturbHDSourceEntry, ...]
+    conformance_report_digest: Digest
+    split_build_report_digest: Digest
+    reconstruction_report_digest: Digest
+    scale_report_digest: Digest
+    evaluator_contract_digest: Digest
+    phenotype_collection: Literal["MSigDB-2026.1.Hs-h.all"]
+    phenotype_ids: tuple[Identifier, ...] = Field(min_length=50, max_length=50)
+    display_methods: tuple[NonEmpty, ...]
+    official_evaluated_streams: tuple[NonEmpty, ...]
+    units: tuple[PerturbHDFreezeUnit, ...] = Field(min_length=12, max_length=12)
+
+    @model_validator(mode="after")
+    def frozen_inputs_are_complete(self) -> PerturbHDFreezeManifest:
+        registry = PerturbHDSourceRegistry(
+            upstream_revision=self.upstream_revision,
+            entries=self.sources,
+        )
+        if registry.digest != self.source_registry_digest:
+            raise ValueError("freeze sources do not match the source registry digest")
+        affecting = tuple(
+            source
+            for source_id in FREEZE_SOURCE_IDS
+            for source in self.sources
+            if source.source_id == source_id
+        )
+        if any(
+            source.identity_status != "verified" or source.license_status != "known"
+            for source in affecting
+        ):
+            raise ValueError("Ready freeze sources require reviewed identities and licenses")
+        if self.display_methods != DISPLAY_METHODS:
+            raise ValueError("freeze display methods do not match conformance provenance")
+        if self.official_evaluated_streams != OFFICIAL_EVALUATED_STREAMS:
+            raise ValueError("freeze stream set does not match conformance provenance")
+        if any(unit.phenotype_ids != self.phenotype_ids for unit in self.units):
+            raise ValueError("freeze units do not share one frozen phenotype set")
+        expected_units = tuple(
+            unit_id(dataset_id, seed) for dataset_id in DATASET_IDS for seed in (1, 2, 3)
+        )
+        if tuple(unit.unit_id for unit in self.units) != expected_units:
+            raise ValueError("freeze manifest requires the canonical twelve-unit order")
         return self
 
     @property
@@ -906,7 +1130,11 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "perturbhd_conformance_report": PerturbHDConformanceReport,
     "perturbhd_evaluator_binding": PerturbHDEvaluatorBinding,
     "perturbhd_evaluator_build_manifest": PerturbHDEvaluatorBuildManifest,
+    "perturbhd_evaluator_image_report": PerturbHDEvaluatorImageReport,
+    "perturbhd_freeze_decision": PerturbHDFreezeDecision,
+    "perturbhd_freeze_manifest": PerturbHDFreezeManifest,
     "perturbhd_reconstruction_report": PerturbHDReconstructionReport,
+    "perturbhd_scale_report": PerturbHDScaleReport,
     "perturbhd_source_registry": PerturbHDSourceRegistry,
     "perturbhd_source_verification_report": PerturbHDSourceVerificationReport,
     "perturbhd_split_build_report": PerturbHDSplitBuildReport,
@@ -919,6 +1147,7 @@ __all__ = [
     "CELL_LINES",
     "DATASET_IDS",
     "DISPLAY_METHODS",
+    "FREEZE_SOURCE_IDS",
     "GATE_A_SOURCE_IDS",
     "GATE_B_SOURCE_IDS",
     "OFFICIAL_EVALUATED_STREAMS",
@@ -935,10 +1164,16 @@ __all__ = [
     "PerturbHDConformanceUnit",
     "PerturbHDEvaluatorBinding",
     "PerturbHDEvaluatorBuildManifest",
+    "PerturbHDEvaluatorImageReport",
+    "PerturbHDFreezeDecision",
+    "PerturbHDFreezeManifest",
+    "PerturbHDFreezeUnit",
     "PerturbHDReconstructionComparison",
     "PerturbHDReconstructionEnvironment",
     "PerturbHDReconstructionReport",
     "PerturbHDResourceUsage",
+    "PerturbHDScaleReport",
+    "PerturbHDScaleUnit",
     "PerturbHDSplitManifest",
     "PerturbHDSplitBuildReport",
     "PerturbHDSourceEntry",

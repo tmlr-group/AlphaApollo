@@ -11,6 +11,8 @@ from .artifacts import (
     run_official_archive_conformance,
     write_conformance_report,
 )
+from .evaluator_image import build_evaluator_image
+from .freeze import freeze_perturbhd
 from .reconstruct import (
     acquire_source,
     build_artifact_split_manifests,
@@ -18,7 +20,11 @@ from .reconstruct import (
     verify_sources,
     write_json_atomic,
 )
-from .reconstruction import REPRESENTATIVE_UNIT, run_representative_reconstruction
+from .reconstruction import (
+    REPRESENTATIVE_UNIT,
+    run_all_unit_reconstruction,
+    run_representative_reconstruction,
+)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -56,6 +62,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     unit.add_argument("--conformance-report", type=Path, required=True)
     unit.add_argument("--archive", type=Path, required=True)
     unit.add_argument("--output-root", type=Path, required=True)
+    all_units = build_commands.add_parser("all-units", help="reconstruct all twelve units")
+    all_units.add_argument("--cache-root", type=Path, required=True)
+    all_units.add_argument("--split-build", type=Path, required=True)
+    all_units.add_argument("--conformance-report", type=Path, required=True)
+    all_units.add_argument("--archive", type=Path, required=True)
+    all_units.add_argument("--output-root", type=Path, required=True)
+    image = build_commands.add_parser("image", help="build one protected evaluator image")
+    image.add_argument("--unit-root", type=Path, required=True)
+    image.add_argument("--base-image", required=True)
+    image.add_argument("--base-image-license", required=True)
+    image.add_argument("--image-name", required=True)
+    image.add_argument("--output-root", type=Path, required=True)
+    image.add_argument("--podman", default="podman")
+    freeze = commands.add_parser("freeze", help="publish the final readiness decision")
+    freeze.add_argument("--conformance-report", type=Path, required=True)
+    freeze.add_argument("--split-build", type=Path, required=True)
+    freeze.add_argument("--reconstruction-report", type=Path, required=True)
+    freeze.add_argument("--scale-report", type=Path, required=True)
+    freeze.add_argument("--units-root", type=Path, required=True)
+    freeze.add_argument("--output-root", type=Path, required=True)
+    freeze.add_argument("--next-owner", default="@ZYM66")
     args = parser.parse_args(argv)
 
     if args.command == "acquire":
@@ -94,9 +121,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 or args.reference_split_build is not None
                 or args.environment_digest is not None
             ):
-                parser.error(
-                    "official split evidence options require --split-root"
-                )
+                parser.error("official split evidence options require --split-root")
             report = build_artifact_split_manifests(args.archive, args.output_root)
         else:
             if (
@@ -104,9 +129,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 or args.reference_split_build is None
                 or args.environment_digest is None
             ):
-                parser.error(
-                    "--split-root requires source, reference, and environment evidence"
-                )
+                parser.error("--split-root requires source, reference, and environment evidence")
             report = build_official_split_manifests(
                 args.split_root,
                 args.source_verification_report,
@@ -134,12 +157,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             archive=args.archive,
             output_root=args.output_root,
         )
-        report_path = (
-            args.output_root
-            / "reconstruction"
-            / "reports"
-            / "reconstruction-gate-b.json"
-        )
+        report_path = args.output_root / "reconstruction" / "reports" / "reconstruction-gate-b.json"
         print(
             json.dumps(
                 {
@@ -151,6 +169,44 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         )
         return {"passed": 0, "inconclusive": 2, "failed": 1}[report.status]
+    if args.command == "build" and args.build_command == "all-units":
+        report = run_all_unit_reconstruction(
+            cache_root=args.cache_root,
+            split_build=args.split_build,
+            conformance_report=args.conformance_report,
+            archive=args.archive,
+            output_root=args.output_root,
+        )
+        print(json.dumps({"status": report.status, "digest": report.digest}, sort_keys=True))
+        return {"passed": 0, "inconclusive": 2, "failed": 1}[report.status]
+    if args.command == "build" and args.build_command == "image":
+        report = build_evaluator_image(
+            args.unit_root,
+            base_image=args.base_image,
+            base_image_license_id=args.base_image_license,
+            image_name=args.image_name,
+            output_root=args.output_root,
+            podman=args.podman,
+        )
+        print(json.dumps({"status": report.status, "digest": report.digest}, sort_keys=True))
+        return {"passed": 0, "inconclusive": 2, "failed": 1}[report.status]
+    if args.command == "freeze":
+        decision = freeze_perturbhd(
+            conformance_report=args.conformance_report,
+            split_build=args.split_build,
+            reconstruction_report=args.reconstruction_report,
+            scale_report=args.scale_report,
+            units_root=args.units_root,
+            output_root=args.output_root,
+            next_owner=args.next_owner,
+        )
+        print(
+            json.dumps(
+                {"status": decision.status, "decision_digest": decision.digest},
+                sort_keys=True,
+            )
+        )
+        return {"Ready": 0, "Inconclusive": 2, "Not ready": 1}[decision.status]
     raise AssertionError(f"unhandled command {args.command}")
 
 

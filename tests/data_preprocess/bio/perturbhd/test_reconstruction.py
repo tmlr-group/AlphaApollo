@@ -29,6 +29,7 @@ from alphaapollo.data_preprocess.bio.perturbhd.reconstruction import (
     _candidate_index,
     _effects_are_finite,
     _insert_hits,
+    run_all_unit_reconstruction,
     run_representative_reconstruction,
 )
 
@@ -186,6 +187,33 @@ def test_source_verification_failure_publishes_redacted_failed_report(tmp_path: 
     for path in generation.rglob("*"):
         if path.is_file():
             assert protected not in path.read_text(encoding="utf-8")
+
+
+def test_all_unit_build_with_missing_raw_evidence_is_report_only(tmp_path: Path) -> None:
+    split_build = _provisional_split_build(tmp_path)
+    gate_a = SimpleNamespace(
+        status="passed",
+        analysis_archive_digest=ANALYSIS_ARCHIVE_DIGEST,
+        digest=f"sha256:{'c' * 64}",
+    )
+
+    with patch(
+        "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.load_conformance_report",
+        return_value=gate_a,
+    ):
+        report = run_all_unit_reconstruction(
+            cache_root=tmp_path / "cache",
+            split_build=split_build,
+            conformance_report=tmp_path / "conformance.json",
+            archive=tmp_path / "analysis.zip",
+            output_root=tmp_path / "output",
+        )
+
+    assert report.status == "inconclusive"
+    assert not report.units
+    generation = tmp_path / "output" / "scale"
+    assert (generation / "reports" / "scale-report.json").is_file()
+    assert not (generation / "units").exists()
 
 
 def test_candidate_index_is_test_perturbations_cross_lexical_phenotypes() -> None:

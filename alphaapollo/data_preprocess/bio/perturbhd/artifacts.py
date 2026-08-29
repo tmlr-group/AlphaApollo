@@ -20,7 +20,6 @@ from typing import Any, BinaryIO, Literal
 
 from alphaapollo.common.grader.bio.metrics import evaluate_perturb_hd_details
 from alphaapollo.common.grader.bio.models import RankingRow, RankingSubmission
-from alphaapollo.data_preprocess.io import file_sha256
 
 from .contracts import (
     DATASET_IDS,
@@ -591,9 +590,17 @@ def _package_version(name: str) -> str:
 
 
 def _metric_implementation_digest() -> str:
-    from alphaapollo.common.grader.bio import metrics
+    import hashlib
 
-    return f"sha256:{file_sha256(Path(metrics.__file__))}"
+    from alphaapollo.common.grader.bio import metrics, models
+
+    digest = hashlib.sha256()
+    for module in (models, metrics):
+        source = Path(module.__file__).resolve()
+        digest.update(source.name.encode())
+        digest.update(b"\0")
+        digest.update(source.read_bytes())
+    return f"sha256:{digest.hexdigest()}"
 
 
 __all__ = [

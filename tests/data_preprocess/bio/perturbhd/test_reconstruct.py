@@ -28,6 +28,7 @@ from alphaapollo.data_preprocess.bio.perturbhd.reconstruct import (
     _observe_revision,
     _read_official_split_pickle,
     _split_manifest,
+    gate_b_verification_failure,
     write_json_atomic,
 )
 
@@ -61,6 +62,15 @@ def test_source_verification_is_inconclusive_when_required_files_or_licenses_are
     assert code.status == "missing"
     assert code.observed_revision is None
     assert code.reason_code == "checkout_missing"
+
+
+def test_gate_b_source_validator_rejects_wrong_scope(tmp_path: Path) -> None:
+    registry = load_source_registry()
+    report = verify_sources(tmp_path, scope="gate-a")
+
+    assert gate_b_verification_failure(registry, report) == (
+        "source verification scope does not cover Gate B"
+    )
 
 
 def test_source_verification_rejects_symlinked_cache_parent(tmp_path: Path) -> None:
@@ -271,12 +281,7 @@ def test_official_split_build_normalizes_twelve_primitive_pickles(tmp_path: Path
     split_root = tmp_path / "generated"
     for dataset_id in DATASET_IDS:
         for seed in (1, 2, 3):
-            path = (
-                split_root
-                / dataset_id
-                / "splits"
-                / f"{dataset_id}_simulation_{seed}_0.75.pkl"
-            )
+            path = split_root / dataset_id / "splits" / f"{dataset_id}_simulation_{seed}_0.75.pkl"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(
                 pickle.dumps(
@@ -304,13 +309,7 @@ def test_official_split_build_normalizes_twelve_primitive_pickles(tmp_path: Path
     assert report.status == "passed"
     assert len(report.manifests) == 12
     bundled_source = PerturbHDSourceVerificationReport.model_validate_json(
-        (
-            tmp_path
-            / "output"
-            / "split-build"
-            / "reports"
-            / "source-verification.json"
-        ).read_bytes()
+        (tmp_path / "output" / "split-build" / "reports" / "source-verification.json").read_bytes()
     )
     assert bundled_source.digest == verification.digest
     paths = sorted((tmp_path / "output" / "split-build" / "splits").glob("*.json"))
