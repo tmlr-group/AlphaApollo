@@ -54,6 +54,27 @@ OFFICIAL_EVALUATED_STREAMS = (
 )
 PUBLIC_FIELDS = ("row_id", "pert", "pheno")
 PROTECTED_FIELDS = ("mean_effect", "hit", "hit_threshold")
+SOURCE_IDS = (
+    "perturb-hd-repository",
+    "analysis-data",
+    "analysis-data-gene",
+    "replogle-k562-essential",
+    "replogle-rpe1-essential",
+    "replogle-k562-gw",
+    "nadig-hepg2",
+    "nadig-jurkat",
+    "msigdb-h-all-2026-1-hs",
+)
+GATE_A_SOURCE_IDS = ("perturb-hd-repository", "analysis-data")
+GATE_B_SOURCE_IDS = (
+    "perturb-hd-repository",
+    "replogle-k562-essential",
+    "replogle-rpe1-essential",
+    "replogle-k562-gw",
+    "nadig-hepg2",
+    "nadig-jurkat",
+    "msigdb-h-all-2026-1-hs",
+)
 _IMAGE_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}\Z")
 
 StrictModel = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
@@ -164,6 +185,203 @@ class PerturbHDSplitManifest(BaseModel):
     @property
     def test_perturbations(self) -> tuple[str, ...]:
         return tuple(member.perturbation for member in self.members if member.split == "test")
+
+
+class SourcePolicy(BaseModel):
+    model_config = StrictModel
+
+    ci_download: bool
+    cache: bool
+    redistribute: bool
+    user_supplied: bool
+
+
+class PerturbHDSourceEntry(BaseModel):
+    model_config = StrictModel
+
+    source_id: Identifier
+    role: Literal["code", "official-analysis", "raw-data", "pathway-data"]
+    uri: Annotated[str, Field(pattern=r"^https://")]
+    checkout_path: NonEmpty | None = None
+    filename: NonEmpty | None = None
+    expected_size: int | None = Field(default=None, gt=0)
+    sha256: Digest | None = None
+    revision: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")] | None = None
+    identity_status: Literal["verified", "unverified"]
+    license_id: NonEmpty | None = None
+    license_status: Literal["known", "unknown", "incompatible"]
+    policy: SourcePolicy
+
+    @model_validator(mode="after")
+    def identity_and_policy_are_honest(self) -> PerturbHDSourceEntry:
+        if Path(self.source_id).name != self.source_id or self.source_id in {".", ".."}:
+            raise ValueError("source_id must be a safe path segment")
+        if self.filename is not None and (
+            Path(self.filename).name != self.filename or self.filename in {".", ".."}
+        ):
+            raise ValueError("source filename must be a safe path segment")
+        if self.identity_status == "verified" and self.sha256 is None and self.revision is None:
+            raise ValueError("verified sources require a content digest or revision")
+        if self.role == "code" and self.checkout_path is None:
+            raise ValueError("code sources require a checkout path")
+        if self.role != "code" and self.checkout_path is not None:
+            raise ValueError("file sources cannot declare a checkout path")
+        if self.role != "code" and self.filename is None:
+            raise ValueError("file sources require a filename")
+        if self.sha256 is not None and self.expected_size is None:
+            raise ValueError("content-addressed sources require expected_size")
+        if self.license_status != "known" and self.policy.redistribute:
+            raise ValueError("unknown or incompatible licenses cannot allow redistribution")
+        return self
+
+
+class PerturbHDSourceRegistry(BaseModel):
+    model_config = StrictModel
+
+    schema_version: Literal[1] = SCHEMA_VERSION
+    upstream_revision: Literal["36620ca45f18fb088dd894cea5336744524dff0a"]
+    entries: tuple[PerturbHDSourceEntry, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def source_ids_are_unique(self) -> PerturbHDSourceRegistry:
+        source_ids = tuple(entry.source_id for entry in self.entries)
+        if len(source_ids) != len(set(source_ids)):
+            raise ValueError("source registry contains duplicate source IDs")
+        if set(source_ids) != set(SOURCE_IDS):
+            raise ValueError("source registry does not contain the canonical source set")
+        return self
+
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
+
+
+class SourceVerificationEntry(BaseModel):
+    model_config = StrictModel
+
+    source_id: Identifier
+    status: Literal["verified", "missing", "unverified", "mismatch", "incompatible"]
+    observed_size: int | None = Field(default=None, ge=0)
+    observed_sha256: Digest | None = None
+    observed_revision: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")] | None = None
+    license_id: NonEmpty | None = None
+    reason_code: NonEmpty | None = None
+
+    @model_validator(mode="after")
+    def observations_are_coherent(self) -> SourceVerificationEntry:
+        if self.observed_sha256 is not None and self.observed_size is None:
+            raise ValueError("an observed source digest requires an observed size")
+        if self.observed_sha256 is not None and self.observed_revision is not None:
+            raise ValueError("source evidence cannot identify both file bytes and a revision")
+        if self.status == "verified" and (
+            self.license_id is None
+            or (self.observed_sha256 is None and self.observed_revision is None)
+        ):
+            raise ValueError("verified source evidence requires identity and license observations")
+        return self
+
+
+class PerturbHDSourceVerificationReport(BaseModel):
+    model_config = StrictModel
+
+    schema_version: Literal[1] = SCHEMA_VERSION
+    scope: Literal["gate-a", "gate-b", "all"]
+    status: Literal["passed", "failed", "inconclusive"]
+    source_registry_digest: Digest
+    entries: tuple[SourceVerificationEntry, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def status_matches_entries(self) -> PerturbHDSourceVerificationReport:
+        source_ids = tuple(entry.source_id for entry in self.entries)
+        if len(source_ids) != len(set(source_ids)):
+            raise ValueError("source verification contains duplicate source IDs")
+        expected_sources = {
+            "gate-a": set(GATE_A_SOURCE_IDS),
+            "gate-b": set(GATE_B_SOURCE_IDS),
+            "all": set(SOURCE_IDS),
+        }[self.scope]
+        if set(source_ids) != expected_sources:
+            raise ValueError("source verification entries do not match its scope")
+        states = {entry.status for entry in self.entries}
+        expected = "passed"
+        if states & {"mismatch", "incompatible"}:
+            expected = "failed"
+        elif states & {"missing", "unverified"}:
+            expected = "inconclusive"
+        if self.status != expected:
+            raise ValueError("source verification status does not match entries")
+        return self
+
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
+
+
+class SplitManifestEvidence(BaseModel):
+    model_config = StrictModel
+
+    unit_id: NonEmpty
+    manifest_digest: Digest
+    member_count: int = Field(gt=0)
+    train_count: int = Field(gt=0)
+    val_count: int = Field(gt=0)
+    test_count: int = Field(gt=0)
+    evidence_source: Literal["official", "artifact-derived"]
+    reference_manifest_digest: Digest | None = None
+    membership_match: bool | None = None
+
+    @model_validator(mode="after")
+    def counts_agree(self) -> SplitManifestEvidence:
+        if self.member_count != self.train_count + self.val_count + self.test_count:
+            raise ValueError("split evidence counts do not add up")
+        if self.evidence_source == "official":
+            if self.reference_manifest_digest is None or self.membership_match is not True:
+                raise ValueError("official split evidence requires matching reference membership")
+        elif self.reference_manifest_digest is not None or self.membership_match is not None:
+            raise ValueError("artifact-derived split evidence cannot claim official parity")
+        return self
+
+
+class PerturbHDSplitBuildReport(BaseModel):
+    model_config = StrictModel
+
+    schema_version: Literal[1] = SCHEMA_VERSION
+    status: Literal["passed", "failed", "inconclusive"]
+    source_registry_digest: Digest
+    analysis_archive_digest: Digest | None = None
+    source_verification_report_digest: Digest | None = None
+    reference_split_build_digest: Digest | None = None
+    manifests: tuple[SplitManifestEvidence, ...]
+    errors: tuple[NonEmpty, ...] = ()
+    missing_evidence: tuple[NonEmpty, ...] = ()
+
+    @model_validator(mode="after")
+    def status_matches_manifests(self) -> PerturbHDSplitBuildReport:
+        expected_units = {unit_id(dataset, seed) for dataset in DATASET_IDS for seed in range(1, 4)}
+        observed = tuple(item.unit_id for item in self.manifests)
+        if len(observed) != len(set(observed)):
+            raise ValueError("split build report contains duplicate units")
+        complete = set(observed) == expected_units and len(observed) == 12
+        sources = {item.evidence_source for item in self.manifests}
+        if complete and sources == {"official"} and self.source_verification_report_digest is None:
+            raise ValueError("official split manifests require source verification evidence")
+        if complete and sources == {"official"} and self.reference_split_build_digest is None:
+            raise ValueError("official split manifests require reference split-build evidence")
+        if complete and sources == {"artifact-derived"} and self.analysis_archive_digest is None:
+            raise ValueError("artifact-derived split manifests require an analysis archive digest")
+        if self.errors:
+            expected_status = "failed"
+        elif complete and sources == {"official"} and not self.missing_evidence:
+            expected_status = "passed"
+        else:
+            expected_status = "inconclusive"
+        if self.status != expected_status:
+            raise ValueError("split build status does not match manifests and errors")
+        return self
+
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
 
 
 class PerturbHDTaskContract(BaseModel):
@@ -511,6 +729,9 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "perturbhd_candidate_index": PerturbHDCandidateIndex,
     "perturbhd_conformance_report": PerturbHDConformanceReport,
     "perturbhd_evaluator_binding": PerturbHDEvaluatorBinding,
+    "perturbhd_source_registry": PerturbHDSourceRegistry,
+    "perturbhd_source_verification_report": PerturbHDSourceVerificationReport,
+    "perturbhd_split_build_report": PerturbHDSplitBuildReport,
     "perturbhd_split_manifest": PerturbHDSplitManifest,
     "perturbhd_task_binding": PerturbHDTaskBinding,
     "perturbhd_task_contract": PerturbHDTaskContract,
@@ -520,10 +741,13 @@ __all__ = [
     "CELL_LINES",
     "DATASET_IDS",
     "DISPLAY_METHODS",
+    "GATE_A_SOURCE_IDS",
+    "GATE_B_SOURCE_IDS",
     "OFFICIAL_EVALUATED_STREAMS",
     "PROTECTED_FIELDS",
     "PUBLIC_FIELDS",
     "SCHEMA_MODELS",
+    "SOURCE_IDS",
     "CandidateIndexRow",
     "PerturbHDCandidateIndex",
     "PerturbHDConformanceCell",
@@ -532,9 +756,16 @@ __all__ = [
     "PerturbHDConformanceUnit",
     "PerturbHDEvaluatorBinding",
     "PerturbHDSplitManifest",
+    "PerturbHDSplitBuildReport",
+    "PerturbHDSourceEntry",
+    "PerturbHDSourceRegistry",
+    "PerturbHDSourceVerificationReport",
     "PerturbHDTaskBinding",
     "PerturbHDTaskContract",
     "SplitMember",
+    "SplitManifestEvidence",
+    "SourcePolicy",
+    "SourceVerificationEntry",
     "canonical_digest",
     "file_digest",
     "load_contract",

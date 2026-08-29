@@ -58,6 +58,8 @@ _CURRENT_LAYOUT = {
     "alphaapollo/data_preprocess/bio/perturbhd/__main__.py",
     "alphaapollo/data_preprocess/bio/perturbhd/artifacts.py",
     "alphaapollo/data_preprocess/bio/perturbhd/contracts.py",
+    "alphaapollo/data_preprocess/bio/perturbhd/reconstruct.py",
+    "alphaapollo/data_preprocess/bio/perturbhd/source_registry_v1.json",
     "alphaapollo/data_preprocess/bio/task_package.py",
     "examples/bio/agent.py",
     "examples/bio/config.py",
