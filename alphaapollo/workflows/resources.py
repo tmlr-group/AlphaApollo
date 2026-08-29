@@ -2993,6 +2993,23 @@ def _robotics_nonnegative_int(value: object, *, where: str) -> int | None:
     return value
 
 
+def _public_robot_instruction(task: object) -> str:
+    """Return the task instruction the Environment validates against.
+
+    Memory is an agent-facing context layer: the executor appends recalled
+    evidence to ``AgentTask.prompt`` and keeps the unaugmented public
+    instruction in ``metadata['environment_user_prompt']`` for exactly this
+    purpose, so enabling memory never reads as a changed task definition. Same
+    key and same fallback as ``invoke_environment_init``.
+    """
+
+    metadata = getattr(task, "metadata", None)
+    public = metadata.get("environment_user_prompt") if isinstance(metadata, Mapping) else None
+    if public is None:
+        public = getattr(task, "prompt", None)
+    return _non_empty_string(public, "robotics task.prompt")
+
+
 def _bind_robot_episode(task: object, options: Mapping[str, Any], backend: object) -> object:
     """Consume private prepared-task data and return one public episode handle."""
 
@@ -3023,7 +3040,7 @@ def _bind_robot_episode(task: object, options: Mapping[str, Any], backend: objec
     initial_state_index = backend_metadata.pop("initial_state_index", None)
     payload_simulator_seed = backend_metadata.pop("simulator_seed", None)
 
-    instruction = _non_empty_string(getattr(task, "prompt", None), "robotics task.prompt")
+    instruction = _public_robot_instruction(task)
     payload_instruction = task_payload.get("instruction")
     if (
         payload_instruction is not None
@@ -3211,7 +3228,11 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         assert isinstance(task_payload, Mapping)
         return RobotEnvironment(
             episode=episode,
-            instruction=_non_empty_string(getattr(task, "prompt", None), "robotics task.prompt"),
+            # The public task instruction, not the agent-facing prompt: memory
+            # recall is appended to AgentTask.prompt, and init() checks this
+            # value against the EnvironmentContext user_prompt the runtime
+            # takes from the same metadata key.
+            instruction=_public_robot_instruction(task),
             task_id=_non_empty_string(getattr(task, "task_id", None), "robotics task.task_id"),
             benchmark=_non_empty_string(
                 task_payload.get("benchmark"), "robotics task_payload.benchmark"

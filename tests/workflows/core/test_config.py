@@ -1125,9 +1125,16 @@ def test_memory_off_keeps_the_pre_memory_config_digest_shape(tmp_path: Path) -> 
     payload = workflow_config._jsonable(config)
     payload.pop("memory")
     payload.pop("output")
+    # Absent optional sections this branch added for robotics evaluation drop
+    # out of the digest for the same reason memory does: an unused capability
+    # must not re-key a recipe that predates it.
+    for optional in ("evaluation_profile", "deployment", "driver"):
+        payload.pop(optional)
     payload["dataset"].pop("path")
     payload["dataset"].pop("task_payload_path")
-    for key in ("concurrency", "limit", "resume"):
+    if isinstance(payload.get("scoring"), dict):
+        payload["scoring"].pop("type")
+    for key in ("concurrency", "limit", "resume", "mode", "scope", "run_id", "coverage"):
         payload["execution"].pop(key)
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
