@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import copy
 import json
+import queue
 import shutil
 import tempfile
 import threading
@@ -596,6 +597,107 @@ def _safe_directory_name(task_id: str, index: int) -> str:
     return f"{index:04d}-{cleaned[:80] or 'task'}"
 
 
+#: How long to wait for the Environment thread to retire after close.
+_ENVIRONMENT_THREAD_JOIN_S = 30.0
+
+
+class _ConfinedEnvironment:
+    """Run every Environment call on the one thread that created it.
+
+    A simulator Environment is not thread-safe. MuJoCo binds its OpenGL context
+    to the thread that created it, and stepping the same model from two threads
+    is undefined. The external-agent path has two threads by construction: the
+    Runtime creates and finally closes the Environment on the executing thread,
+    while every bridged tool call is served on the socket's own thread.
+
+    Left alone, that combination does not raise. It renders. The frames it
+    returns are garbage -- in a measured LIBERO run, 97% of stored camera
+    frames were noise, and only the reset frames, taken before the socket
+    thread existed, were correct. Nothing in the run record showed it, so the
+    planner and the policy were scored on images they could not have used.
+
+    This proxy removes the second thread rather than trying to make the
+    Environment tolerate it: the factory runs here, so the context is created
+    on the owning thread, and every later call is handed back to that same
+    thread. Callers keep using the Environment exactly as before.
+    """
+
+    def __init__(self, factory: Callable[[], Any]) -> None:
+        self._requests: queue.Queue[Any] = queue.Queue()
+        self._started = threading.Event()
+        self._start_error: BaseException | None = None
+        self._environment: Any = None
+        self._factory = factory
+        self._thread = threading.Thread(
+            target=self._own, name="alphaapollo-environment", daemon=True
+        )
+        self._thread.start()
+        self._started.wait()
+        if self._start_error is not None:
+            raise self._start_error
+
+    def _own(self) -> None:
+        try:
+            self._environment = self._factory()
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the calling thread
+            self._start_error = exc
+            return
+        finally:
+            self._started.set()
+        while True:
+            request = self._requests.get()
+            if request is None:
+                return
+            call, box, done = request
+            try:
+                box["result"] = call(self._environment)
+            except BaseException as exc:  # noqa: BLE001 - re-raised on the calling thread
+                box["error"] = exc
+            finally:
+                done.set()
+
+    @property
+    def raw(self) -> Any:
+        """The owned Environment, for identity checks only -- never to call."""
+
+        return self._environment
+
+    def submit(self, call: Callable[[Any], Any]) -> Any:
+        """Run ``call`` against the Environment on its owning thread."""
+
+        if not self._thread.is_alive():
+            raise RuntimeError("the Environment thread is no longer running")
+        box: dict[str, Any] = {}
+        done = threading.Event()
+        self._requests.put((call, box, done))
+        done.wait()
+        if "error" in box:
+            raise box["error"]
+        return box["result"]
+
+    def shutdown(self) -> None:
+        """Stop the owning thread once the Environment itself is closed."""
+
+        if self._thread.is_alive():
+            self._requests.put(None)
+            self._thread.join(timeout=_ENVIRONMENT_THREAD_JOIN_S)
+
+    def __getattr__(self, name: str) -> Any:
+        # Only reached for names this proxy does not define itself. Private
+        # names are refused so a lookup during __init__, before the queue and
+        # thread exist, raises AttributeError instead of recursing forever.
+        if name.startswith("_"):
+            raise AttributeError(name)
+        attribute = self.submit(lambda environment: getattr(environment, name))
+        if not callable(attribute):
+            return attribute
+
+        def _call(*args: Any, **kwargs: Any) -> Any:
+            return self.submit(lambda environment: getattr(environment, name)(*args, **kwargs))
+
+        return _call
+
+
 class ExternalAgentRuntime(AgentRuntime):
     """Run each task through its own external agent session and workspace.
 
@@ -699,17 +801,24 @@ class ExternalAgentRuntime(AgentRuntime):
                 execution_error: BaseException | None = None
                 try:
                     if self._environment_factory is not None:
-                        environment = self._environment_factory(task)
-                        if environment is None:
+                        # Built on its own thread: a simulator Environment binds
+                        # its render context to the thread that creates it, and
+                        # the socket serves tool calls from a different one.
+                        factory = self._environment_factory
+                        environment = _ConfinedEnvironment(lambda: factory(task))
+                        if environment.raw is None:
+                            environment.shutdown()
+                            environment = None
                             raise TypeError("environment_factory must return an Environment")
                         with environments_lock:
-                            if any(environment is existing for existing in environments):
+                            if any(environment.raw is existing for existing in environments):
+                                environment.shutdown()
                                 environment = None
                                 raise TypeError(
                                     "environment_factory must return a distinct Environment "
                                     "for each task"
                                 )
-                            environments.append(environment)
+                            environments.append(environment.raw)
                         environment_init = initialize_environment(environment, task, seed=None)
                         initial_observation = environment_init.observation
                         if initial_observation not in (None, ""):
@@ -788,6 +897,12 @@ class ExternalAgentRuntime(AgentRuntime):
                         if callable(close):
                             try:
                                 close()
+                            except BaseException as exc:  # noqa: BLE001 - preserve primary error
+                                cleanup_errors.append(exc)
+                        shutdown = getattr(environment, "shutdown", None)
+                        if callable(shutdown):
+                            try:
+                                shutdown()
                             except BaseException as exc:  # noqa: BLE001 - preserve primary error
                                 cleanup_errors.append(exc)
                     if cleanup_errors and execution_error is None:

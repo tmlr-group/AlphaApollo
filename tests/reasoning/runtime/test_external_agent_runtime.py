@@ -1028,3 +1028,67 @@ class TestProcessGroup:
         assert run.timed_out is True
         assert run.stdout == '{"type":"a"}\n'
         assert run.dropped_partial_record is True
+
+
+class TestEnvironmentThreadConfinement:
+    """A simulator Environment must only ever be touched by one thread.
+
+    MuJoCo binds its render context to the creating thread. When the bridge
+    served tool calls from the socket thread, stepping still "worked" but
+    returned corrupted frames, so runs were scored on unusable images with
+    nothing in the record to show it.
+    """
+
+    @staticmethod
+    def _environment():
+        import threading
+
+        class _Env:
+            def __init__(self) -> None:
+                self.built_on = threading.current_thread().name
+                self.stepped_on: list[str] = []
+
+            def step(self, action):
+                self.stepped_on.append(threading.current_thread().name)
+                return {"done": True, "reward": 0.0}
+
+        return _Env()
+
+    def test_calls_run_on_the_thread_that_built_the_environment(self) -> None:
+        import threading
+
+        from alphaapollo.reasoning.runtime.external_agent_runtime import _ConfinedEnvironment
+
+        confined = _ConfinedEnvironment(self._environment)
+        caller = threading.current_thread().name
+
+        # Call from a second thread, the way the socket bridge does.
+        def from_another_thread() -> None:
+            confined.step({"kind": "noop"})
+
+        worker = threading.Thread(target=from_another_thread, name="socket-like")
+        worker.start()
+        worker.join()
+        confined.step({"kind": "noop"})
+
+        built_on = confined.raw.built_on
+        stepped_on = confined.raw.stepped_on
+        confined.shutdown()
+
+        assert stepped_on == [built_on, built_on], (
+            "every Environment call must run on its owning thread, "
+            f"but ran on {stepped_on} while the Environment was built on {built_on!r}"
+        )
+        assert built_on != caller
+        assert "socket-like" not in stepped_on
+
+    def test_a_failing_factory_surfaces_on_the_calling_thread(self) -> None:
+        """A build error must not be swallowed by the owning thread."""
+
+        from alphaapollo.reasoning.runtime.external_agent_runtime import _ConfinedEnvironment
+
+        def explode():
+            raise RuntimeError("environment could not be built")
+
+        with pytest.raises(RuntimeError, match="could not be built"):
+            _ConfinedEnvironment(explode)
