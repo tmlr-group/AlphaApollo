@@ -28,6 +28,7 @@ from .contracts import (
     DATASET_IDS,
     GATE_A_SOURCE_IDS,
     GATE_B_SOURCE_IDS,
+    REPRESENTATIVE_SOURCE_IDS,
     SOURCE_IDS,
     PerturbHDSourceEntry,
     PerturbHDSourceRegistry,
@@ -122,12 +123,13 @@ def acquire_source(source_id: str, cache_root: Path) -> Path:
 def verify_sources(
     cache_root: Path,
     *,
-    scope: Literal["gate-a", "gate-b", "all"] = "all",
+    scope: Literal["gate-a", "gate-b", "representative", "all"] = "all",
 ) -> PerturbHDSourceVerificationReport:
     registry = load_source_registry()
     selected = {
         "gate-a": set(GATE_A_SOURCE_IDS),
         "gate-b": set(GATE_B_SOURCE_IDS),
+        "representative": set(REPRESENTATIVE_SOURCE_IDS),
         "all": set(SOURCE_IDS),
     }[scope]
     evidence: list[SourceVerificationEntry] = []
@@ -432,6 +434,7 @@ def build_official_split_manifests(
             errors=tuple(errors),
             missing_evidence=tuple(missing),
         )
+        write_json_atomic(staging / "reports" / "source-verification.json", verification)
         write_json_atomic(staging / "reports" / "split-build.json", report)
         _publish_split_build(staging, output_root / "split-build")
         return report

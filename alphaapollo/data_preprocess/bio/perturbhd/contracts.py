@@ -75,6 +75,11 @@ GATE_B_SOURCE_IDS = (
     "nadig-jurkat",
     "msigdb-h-all-2026-1-hs",
 )
+REPRESENTATIVE_SOURCE_IDS = (
+    "perturb-hd-repository",
+    "nadig-hepg2",
+    "msigdb-h-all-2026-1-hs",
+)
 _IMAGE_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}\Z")
 
 StrictModel = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
@@ -285,7 +290,7 @@ class PerturbHDSourceVerificationReport(BaseModel):
     model_config = StrictModel
 
     schema_version: Literal[1] = SCHEMA_VERSION
-    scope: Literal["gate-a", "gate-b", "all"]
+    scope: Literal["gate-a", "gate-b", "representative", "all"]
     status: Literal["passed", "failed", "inconclusive"]
     source_registry_digest: Digest
     entries: tuple[SourceVerificationEntry, ...] = Field(min_length=1)
@@ -298,6 +303,7 @@ class PerturbHDSourceVerificationReport(BaseModel):
         expected_sources = {
             "gate-a": set(GATE_A_SOURCE_IDS),
             "gate-b": set(GATE_B_SOURCE_IDS),
+            "representative": set(REPRESENTATIVE_SOURCE_IDS),
             "all": set(SOURCE_IDS),
         }[self.scope]
         if set(source_ids) != expected_sources:
@@ -454,6 +460,10 @@ class PerturbHDTaskContract(BaseModel):
             raise ValueError("TaskPackage digest does not match task contract")
         return package
 
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
+
 
 class PerturbHDTaskBinding(BaseModel):
     model_config = StrictModel
@@ -491,6 +501,172 @@ class PerturbHDEvaluatorBinding(BaseModel):
         if _IMAGE_RE.fullmatch(self.image_reference) is None:
             raise ValueError("evaluator image must be an OCI sha256 digest reference")
         return self
+
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
+
+
+class PerturbHDEvaluatorBuildManifest(BaseModel):
+    model_config = StrictModel
+
+    schema_version: Literal[1] = SCHEMA_VERSION
+    unit_id: NonEmpty
+    task_contract_digest: Digest
+    candidate_index_digest: Digest
+    split_manifest_digest: Digest
+    source_registry_digest: Digest
+    evaluator_contract_digest: Digest
+    effects_digest: Digest
+    labels_digest: Digest
+    row_count: int = Field(gt=0)
+
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
+
+
+class PerturbHDReconstructionEnvironment(BaseModel):
+    model_config = StrictModel
+
+    python: NonEmpty
+    numpy: NonEmpty
+    pandas: NonEmpty
+    anndata: NonEmpty
+    scanpy: NonEmpty
+    scikit_learn: NonEmpty
+    pyscenic: NonEmpty
+    ctxcore: NonEmpty
+    worker_count: Literal[1] = 1
+    aucell_seed: Literal[0] = 0
+    dtype: NonEmpty
+
+
+class PerturbHDResourceUsage(BaseModel):
+    model_config = StrictModel
+
+    elapsed_seconds: float = Field(ge=0)
+    peak_rss_bytes: int = Field(ge=0)
+    output_bytes: int = Field(ge=0)
+    cpu_count: int = Field(gt=0)
+    gpu_used: Literal[False] = False
+
+
+class PerturbHDReconstructionComparison(BaseModel):
+    model_config = StrictModel
+
+    split_members: int = Field(gt=0)
+    pathway_count: int = Field(gt=0)
+    expected_pathway_rows: int = Field(gt=0)
+    observed_pathway_rows: int = Field(gt=0)
+    expected_pathway_keys_digest: Digest
+    observed_pathway_keys_digest: Digest
+    formal_candidate_rows: int = Field(gt=0)
+    official_replay_rows: int = Field(gt=0)
+    expected_hit_count: int = Field(ge=0)
+    observed_hit_count: int = Field(ge=0)
+    max_abs_effect_error: float | None = Field(default=None, ge=0)
+    effect_tolerance: float = Field(gt=0)
+    split_membership_match: bool
+    pathway_rows_match: bool
+    effects_match: bool
+    hit_counts_match: bool
+    hit_assignments_match: bool
+    candidate_index_match: bool
+
+    @model_validator(mode="after")
+    def derived_matches_are_consistent(self) -> PerturbHDReconstructionComparison:
+        expected_pathway_match = (
+            self.expected_pathway_rows == self.observed_pathway_rows
+            and self.expected_pathway_keys_digest == self.observed_pathway_keys_digest
+        )
+        if self.pathway_rows_match != expected_pathway_match:
+            raise ValueError("pathway row match does not agree with row identities")
+        if self.effects_match != (
+            self.max_abs_effect_error is not None
+            and self.max_abs_effect_error <= self.effect_tolerance
+        ):
+            raise ValueError("effect match does not agree with its tolerance")
+        if self.hit_counts_match != (self.expected_hit_count == self.observed_hit_count):
+            raise ValueError("hit-count match does not agree with hit counts")
+        return self
+
+    @property
+    def passed(self) -> bool:
+        return all(
+            (
+                self.split_membership_match,
+                self.pathway_rows_match,
+                self.effects_match,
+                self.hit_counts_match,
+                self.hit_assignments_match,
+                self.candidate_index_match,
+            )
+        )
+
+
+class PerturbHDReconstructionReport(BaseModel):
+    model_config = StrictModel
+
+    schema_version: Literal[1] = SCHEMA_VERSION
+    status: Literal["passed", "failed", "inconclusive"]
+    classification: Literal[
+        "none",
+        "reconstruction-error",
+        "insufficient-evidence",
+    ]
+    unit_id: Literal["nadig_hepg2_essential_full-seed1"]
+    source_registry_digest: Digest
+    source_verification_report_digest: Digest
+    split_build_report_digest: Digest | None = None
+    conformance_report_digest: Digest | None = None
+    environment: PerturbHDReconstructionEnvironment | None = None
+    resources: PerturbHDResourceUsage
+    comparison: PerturbHDReconstructionComparison | None = None
+    task_contract_digest: Digest | None = None
+    candidate_index_digest: Digest | None = None
+    evaluator_build_manifest_digest: Digest | None = None
+    missing_evidence: tuple[NonEmpty, ...] = ()
+    errors: tuple[NonEmpty, ...] = ()
+
+    @model_validator(mode="after")
+    def disposition_matches_evidence(self) -> PerturbHDReconstructionReport:
+        outputs = (
+            self.task_contract_digest,
+            self.candidate_index_digest,
+            self.evaluator_build_manifest_digest,
+        )
+        passed = (
+            self.comparison is not None
+            and self.comparison.passed
+            and all(value is not None for value in outputs)
+            and self.environment is not None
+            and self.conformance_report_digest is not None
+            and self.split_build_report_digest is not None
+            and not self.missing_evidence
+            and not self.errors
+        )
+        if self.status == "passed":
+            if not passed or self.classification != "none":
+                raise ValueError("passed reconstruction requires complete matching evidence")
+        elif self.status == "failed":
+            if (
+                not self.errors
+                or self.classification != "reconstruction-error"
+                or any(value is not None for value in outputs)
+            ):
+                raise ValueError("failed reconstruction requires a classified implementation error")
+        elif (
+            not self.missing_evidence
+            or self.classification != "insufficient-evidence"
+            or any(value is not None for value in outputs)
+        ):
+            raise ValueError("inconclusive reconstruction requires only named missing evidence")
+        return self
+
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
 
 
 class PerturbHDConformanceCell(BaseModel):
@@ -729,6 +905,8 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "perturbhd_candidate_index": PerturbHDCandidateIndex,
     "perturbhd_conformance_report": PerturbHDConformanceReport,
     "perturbhd_evaluator_binding": PerturbHDEvaluatorBinding,
+    "perturbhd_evaluator_build_manifest": PerturbHDEvaluatorBuildManifest,
+    "perturbhd_reconstruction_report": PerturbHDReconstructionReport,
     "perturbhd_source_registry": PerturbHDSourceRegistry,
     "perturbhd_source_verification_report": PerturbHDSourceVerificationReport,
     "perturbhd_split_build_report": PerturbHDSplitBuildReport,
@@ -746,6 +924,7 @@ __all__ = [
     "OFFICIAL_EVALUATED_STREAMS",
     "PROTECTED_FIELDS",
     "PUBLIC_FIELDS",
+    "REPRESENTATIVE_SOURCE_IDS",
     "SCHEMA_MODELS",
     "SOURCE_IDS",
     "CandidateIndexRow",
@@ -755,6 +934,11 @@ __all__ = [
     "PerturbHDConformanceReport",
     "PerturbHDConformanceUnit",
     "PerturbHDEvaluatorBinding",
+    "PerturbHDEvaluatorBuildManifest",
+    "PerturbHDReconstructionComparison",
+    "PerturbHDReconstructionEnvironment",
+    "PerturbHDReconstructionReport",
+    "PerturbHDResourceUsage",
     "PerturbHDSplitManifest",
     "PerturbHDSplitBuildReport",
     "PerturbHDSourceEntry",

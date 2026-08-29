@@ -303,6 +303,16 @@ def test_official_split_build_normalizes_twelve_primitive_pickles(tmp_path: Path
 
     assert report.status == "passed"
     assert len(report.manifests) == 12
+    bundled_source = PerturbHDSourceVerificationReport.model_validate_json(
+        (
+            tmp_path
+            / "output"
+            / "split-build"
+            / "reports"
+            / "source-verification.json"
+        ).read_bytes()
+    )
+    assert bundled_source.digest == verification.digest
     paths = sorted((tmp_path / "output" / "split-build" / "splits").glob("*.json"))
     assert len(paths) == 12
     manifest = PerturbHDSplitManifest.model_validate_json(paths[0].read_bytes())

@@ -18,6 +18,7 @@ from .reconstruct import (
     verify_sources,
     write_json_atomic,
 )
+from .reconstruction import REPRESENTATIVE_UNIT, run_representative_reconstruction
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -29,7 +30,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     verify = commands.add_parser("verify", help="verify source identities and licenses")
     verify.add_argument("--cache-root", type=Path, required=True)
     verify.add_argument("--output-root", type=Path, required=True)
-    verify.add_argument("--scope", choices=("gate-a", "gate-b", "all"), default="all")
+    verify.add_argument(
+        "--scope",
+        choices=("gate-a", "gate-b", "representative", "all"),
+        default="all",
+    )
     conform = commands.add_parser("conform", help="compare canonical metrics to official artifacts")
     conform.add_argument("--archive", type=Path, required=True)
     conform.add_argument("--output-root", type=Path, required=True)
@@ -44,6 +49,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     splits.add_argument("--reference-split-build", type=Path)
     splits.add_argument("--environment-digest")
     splits.add_argument("--output-root", type=Path, required=True)
+    unit = build_commands.add_parser("unit", help="reconstruct one raw evaluation unit")
+    unit.add_argument("--unit", choices=(REPRESENTATIVE_UNIT,), required=True)
+    unit.add_argument("--cache-root", type=Path, required=True)
+    unit.add_argument("--split-build", type=Path, required=True)
+    unit.add_argument("--conformance-report", type=Path, required=True)
+    unit.add_argument("--archive", type=Path, required=True)
+    unit.add_argument("--output-root", type=Path, required=True)
     args = parser.parse_args(argv)
 
     if args.command == "acquire":
@@ -109,6 +121,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "status": report.status,
                     "manifests": len(report.manifests),
                     "report": str(report_path),
+                },
+                sort_keys=True,
+            )
+        )
+        return {"passed": 0, "inconclusive": 2, "failed": 1}[report.status]
+    if args.command == "build" and args.build_command == "unit":
+        report = run_representative_reconstruction(
+            cache_root=args.cache_root,
+            split_build=args.split_build,
+            conformance_report=args.conformance_report,
+            archive=args.archive,
+            output_root=args.output_root,
+        )
+        report_path = (
+            args.output_root
+            / "reconstruction"
+            / "reports"
+            / "reconstruction-gate-b.json"
+        )
+        print(
+            json.dumps(
+                {
+                    "status": report.status,
+                    "report": str(report_path),
+                    "digest": report.digest,
                 },
                 sort_keys=True,
             )
