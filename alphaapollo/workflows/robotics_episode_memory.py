@@ -41,6 +41,8 @@ class RoboticsEpisodeMemory:
         if not isinstance(session, WorkflowMemorySession):
             raise TypeError("session must be a WorkflowMemorySession")
         self._session = session
+        # episode_id -> the trajectory awaiting the evaluator's verdict.
+        self._staged: dict[str, tuple[str, str, object]] = {}
 
     def recall(self, *, task_key: str, instruction: str, episode_id: str) -> str:
         """Return the agent-facing context block for one episode."""
@@ -59,7 +61,7 @@ class RoboticsEpisodeMemory:
             logger.exception("robotics episode memory recall failed; continuing without it")
             return ""
 
-    def observe(
+    def stage(
         self,
         *,
         task_key: str,
@@ -67,9 +69,25 @@ class RoboticsEpisodeMemory:
         episode_id: str,
         result: object,
     ) -> None:
-        """Offer one finished Agent trajectory to the configured projector."""
+        """Hold one finished Agent trajectory until the evaluator rules on it.
 
-        del episode_id
+        Nothing is written here. The runner produces a trajectory before the
+        controller has judged the Episode valid and before the evaluator has
+        persisted it, and an invalid Episode is retried -- so writing at this
+        point would store infrastructure failures as evidence about the task,
+        and store every retry of one Episode again. Replacing any earlier stage
+        for the same episode is what keeps a retried Episode to one entry.
+        """
+
+        self._staged[episode_id] = (task_key, instruction, result)
+
+    def settle(self, *, episode_id: str, accepted: bool) -> None:
+        """Store the trajectory staged for one Episode, or drop it."""
+
+        staged = self._staged.pop(episode_id, None)
+        if staged is None or not accepted:
+            return
+        task_key, instruction, result = staged
         try:
             self._session.observe_output(
                 WorkflowInput(input_id=task_key, problem=instruction),

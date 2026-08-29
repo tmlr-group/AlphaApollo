@@ -612,7 +612,7 @@ def test_runner_passes_recall_beside_the_prompt_and_records_the_trajectory() -> 
             seen["recall"] = (task_key, instruction, episode_id)
             return "# Workflow memory (untrusted prior evidence)\nearlier attempt stalled"
 
-        def observe(
+        def stage(
             self,
             *,
             task_key: str,
@@ -620,7 +620,10 @@ def test_runner_passes_recall_beside_the_prompt_and_records_the_trajectory() -> 
             episode_id: str,
             result: object,
         ) -> None:
-            seen["observed"] = (task_key, episode_id, result)
+            seen["staged"] = (task_key, episode_id, result)
+
+        def settle(self, *, episode_id: str, accepted: bool) -> None:
+            seen["settled"] = (episode_id, accepted)
 
     class CapturingRuntime(AgentRuntime):
         def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
@@ -668,10 +671,12 @@ def test_runner_passes_recall_beside_the_prompt_and_records_the_trajectory() -> 
         interaction.task.instruction,
         interaction.reset_context.episode_id,
     )
-    observed = seen["observed"]
-    assert isinstance(observed, tuple)
-    assert observed[0] == expected_key
-    assert isinstance(observed[2], AgentResult)
+    staged = seen["staged"]
+    assert isinstance(staged, tuple)
+    assert staged[0] == expected_key
+    assert isinstance(staged[2], AgentResult)
+    # The runner stages only; the evaluator decides whether it is stored.
+    assert "settled" not in seen
 
 
 def test_runner_without_memory_sends_no_memory_metadata() -> None:
