@@ -10,7 +10,12 @@ import pytest
 from alphaapollo.common.environment.base import EnvironmentTransition
 from alphaapollo.evolving.memory import MemoryBackendRegistry, WorkingMemory
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
-from alphaapollo.workflows.config import ConfigError, MemoryConfig, parse_run_config
+from alphaapollo.workflows.config import (
+    ConfigError,
+    MemoryConfig,
+    evaluation_profile_digest,
+    parse_run_config,
+)
 from alphaapollo.workflows.memory import WORKFLOW_MEMORY_HEADER, WorkflowMemorySession
 from alphaapollo.workflows.robotics_episode_memory import (
     RoboticsEpisodeMemory,
@@ -96,7 +101,12 @@ def test_configured_memory_builds_a_session_scoped_to_the_profile(tmp_path: Path
 
     assert isinstance(memory, RoboticsEpisodeMemory)
     assert config.evaluation_profile is not None
-    assert memory._session.workflow_name == f"evaluation:{config.evaluation_profile.profile_id}"
+    # The namespace carries the full benchmark semantics, not just the id: two
+    # custom profiles may share an id while differing in what they measure.
+    assert memory._session.workflow_name == (
+        f"evaluation:{config.evaluation_profile.profile_id}"
+        f":{evaluation_profile_digest(config.evaluation_profile)}"
+    )
     assert memory._session.run_id == "test-run"
     assert memory._session.journal_path == config.output.directory / "workflow-memory.jsonl"
 
@@ -117,12 +127,13 @@ def test_episode_outcome_is_recalled_by_the_next_episode(tmp_path: Path) -> None
     first = memory.recall(task_key="row-0-0", instruction="place the bowl", episode_id="e-0")
     assert WORKFLOW_MEMORY_HEADER not in first
 
-    memory.observe(
+    memory.stage(
         task_key="row-0-0",
         instruction="place the bowl",
         episode_id="e-0",
         result=_terminal_result(),
     )
+    memory.settle(episode_id="e-0", accepted=True)
     recalled = memory.recall(task_key="row-0-0", instruction="place the bowl", episode_id="e-1")
 
     assert WORKFLOW_MEMORY_HEADER in recalled
@@ -147,12 +158,13 @@ def test_a_different_task_recalls_nothing(tmp_path: Path) -> None:
         journal_path=tmp_path / "workflow-memory.jsonl",
     )
     memory = RoboticsEpisodeMemory(session)
-    memory.observe(
+    memory.stage(
         task_key="row-0-0",
         instruction="place the bowl",
         episode_id="e-0",
         result=_terminal_result(),
     )
+    memory.settle(episode_id="e-0", accepted=True)
 
     other = memory.recall(task_key="row-1-0", instruction="open the drawer", episode_id="e-0")
 
@@ -195,12 +207,13 @@ def test_cross_run_episode_outcome_reaches_the_next_run(tmp_path: Path) -> None:
     store = WorkingMemory()
 
     first = _cross_run_episode_memory("run-1", store, tmp_path)
-    first.observe(
+    first.stage(
         task_key="libero_object:0:place_the_bowl",
         instruction="place the bowl",
         episode_id="e-0",
         result=_terminal_result(),
     )
+    first.settle(episode_id="e-0", accepted=True)
 
     second = _cross_run_episode_memory("run-2", store, tmp_path)
     recalled = second.recall(
@@ -238,12 +251,14 @@ def test_run_scoped_episode_outcome_stays_inside_its_run(tmp_path: Path) -> None
             )
         )
 
-    session("run-1").observe(
+    first = session("run-1")
+    first.stage(
         task_key="libero_object:0:place_the_bowl",
         instruction="place the bowl",
         episode_id="e-0",
         result=_terminal_result(),
     )
+    first.settle(episode_id="e-0", accepted=True)
     recalled = session("run-2").recall(
         task_key="libero_object:0:place_the_bowl",
         instruction="place the bowl",
@@ -284,9 +299,147 @@ def test_memory_faults_never_fail_the_episode(tmp_path: Path) -> None:
 
     # A failing session yields no context at all rather than propagating.
     assert memory.recall(task_key="row-0-0", instruction="place the bowl", episode_id="e-0") == ""
-    memory.observe(
+    memory.stage(
         task_key="row-0-0",
         instruction="place the bowl",
         episode_id="e-0",
         result=_terminal_result(),
     )
+    memory.settle(episode_id="e-0", accepted=True)
+
+
+def test_memory_refuses_the_verification_adapter_on_this_route(tmp_path: Path) -> None:
+    """The default adapter projects nothing here, so it must not compose.
+
+    `adapter` defaults to 'verification', which projects verifier verdicts and
+    returns None for this route's terminal AgentResult. Accepted silently, a
+    block like `memory: {mode: working}` would run and store nothing.
+    """
+
+    with pytest.raises(ConfigError, match="memory.adapter='robotics'"):
+        parse_run_config(_agent_config(tmp_path, mode="working", top_k=3), base_dir=tmp_path)
+
+    with pytest.raises(ConfigError, match="memory.adapter='robotics'"):
+        parse_run_config(_agent_config(tmp_path, adapter="verification"), base_dir=tmp_path)
+
+
+def test_unified_adapter_is_accepted_on_this_route(tmp_path: Path) -> None:
+    config = parse_run_config(
+        _agent_config(tmp_path, adapter="unified", profile="full"),
+        base_dir=tmp_path,
+    )
+
+    assert build_robotics_episode_memory(config) is not None
+
+
+def test_journal_follows_the_resolved_run_root(tmp_path: Path) -> None:
+    """A workdir override moves the run; the journal has to move with it.
+
+    `run_robotics_evaluation` resolves its root from `workdir` when one is
+    given. Left on `output.directory`, memory would be recovered from and
+    written to a directory holding no Episodes of this run -- and a stale
+    journal there carrying the same run_id would be replayed into it.
+    """
+
+    config = parse_run_config(
+        _agent_config(tmp_path, adapter="robotics", profile="full"),
+        base_dir=tmp_path,
+    )
+    workdir = tmp_path / "elsewhere"
+
+    memory = build_robotics_episode_memory(config, root=workdir)
+
+    assert memory is not None
+    assert memory._session.journal_path == workdir / "workflow-memory.jsonl"
+    # Absent an override the configured output directory still wins.
+    default = build_robotics_episode_memory(config)
+    assert default is not None
+    assert default._session.journal_path == config.output.directory / "workflow-memory.jsonl"
+
+
+def _staging_memory(tmp_path: Path) -> RoboticsEpisodeMemory:
+    return RoboticsEpisodeMemory(
+        WorkflowMemorySession(
+            MemoryConfig(adapter="robotics", profile="full"),
+            workflow_name="evaluation:profile-v1",
+            run_id="run-1",
+            journal_path=tmp_path / "workflow-memory.jsonl",
+        )
+    )
+
+
+def _committed(tmp_path: Path) -> list[str]:
+    journal = tmp_path / "workflow-memory.jsonl"
+    if not journal.is_file():
+        return []
+    return [
+        json.loads(line)["entry_id"]
+        for line in journal.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["kind"] == "write_committed"
+    ]
+
+
+def test_a_staged_episode_is_not_stored_until_the_evaluator_accepts(tmp_path: Path) -> None:
+    """The runner is not the authority on whether an Episode happened."""
+
+    memory = _staging_memory(tmp_path)
+
+    memory.stage(
+        task_key="libero_object:0:place_the_bowl",
+        instruction="place the bowl",
+        episode_id="e-0",
+        result=_terminal_result(),
+    )
+    assert _committed(tmp_path) == []
+
+    memory.settle(episode_id="e-0", accepted=True)
+    assert len(_committed(tmp_path)) == 1
+
+
+def test_a_rejected_episode_is_never_stored(tmp_path: Path) -> None:
+    """An invalid or fatal Episode is infrastructure noise, not task evidence.
+
+    Under cross_run a single stored one would steer every later run of the task.
+    """
+
+    memory = _staging_memory(tmp_path)
+    memory.stage(
+        task_key="libero_object:0:place_the_bowl",
+        instruction="place the bowl",
+        episode_id="e-0",
+        result=_terminal_result(),
+    )
+
+    memory.settle(episode_id="e-0", accepted=False)
+
+    assert _committed(tmp_path) == []
+    # The stage is consumed, so a later settle cannot resurrect it.
+    memory.settle(episode_id="e-0", accepted=True)
+    assert _committed(tmp_path) == []
+
+
+def test_retrying_an_invalid_episode_stores_one_entry(tmp_path: Path) -> None:
+    """The evaluator retries invalid Episodes; each retry replaces the stage."""
+
+    memory = _staging_memory(tmp_path)
+    for _attempt in range(3):
+        memory.stage(
+            task_key="libero_object:0:place_the_bowl",
+            instruction="place the bowl",
+            episode_id="e-0",
+            result=_terminal_result(),
+        )
+
+    memory.settle(episode_id="e-0", accepted=True)
+
+    assert len(_committed(tmp_path)) == 1
+
+
+def test_settling_an_unknown_episode_is_a_no_op(tmp_path: Path) -> None:
+    """The evaluator settles every Episode, including ones with no memory."""
+
+    memory = _staging_memory(tmp_path)
+
+    memory.settle(episode_id="never-staged", accepted=True)
+
+    assert _committed(tmp_path) == []
