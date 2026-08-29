@@ -679,10 +679,10 @@ def test_task_environment_reuses_one_resource_for_task_rollouts(
     original = run_module.compose_robotics_evaluation_resources
 
     @contextmanager
-    def counting_composer(config: object):
+    def counting_composer(config: object, **kwargs: object):
         nonlocal constructions
         constructions += 1
-        with original(config) as resources:
+        with original(config, **kwargs) as resources:
             yield resources
 
     monkeypatch.setattr(run_module, "compose_robotics_evaluation_resources", counting_composer)

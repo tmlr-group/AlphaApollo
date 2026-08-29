@@ -2022,8 +2022,17 @@ class RobotEvaluationResources:
         return False
 
 
-def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationResources:
-    """Acquire one run-scoped robotics method without resetting the simulator."""
+def compose_robotics_evaluation_resources(
+    config: RunConfig,
+    *,
+    root: Path | None = None,
+) -> RobotEvaluationResources:
+    """Acquire one run-scoped robotics method without resetting the simulator.
+
+    ``root`` is the run root the caller resolved, which a ``workdir`` argument
+    can move off ``output.directory``. Only memory reads it, and only so its
+    journal stays with the run whose Episodes it describes.
+    """
 
     _validate_robotics_evaluation_config(config)
     backend_resource = _nested_resource(
@@ -2157,7 +2166,7 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 ),
                 runtime_max_turns=runtime_max_turns,
                 quarantine=fatal_adapter.quarantine,
-                memory=build_robotics_episode_memory(config),
+                memory=build_robotics_episode_memory(config, root=root),
                 tool_ids=granted_tools,
             )
             # Same tuple the Environment publishes, so the schema the model is
