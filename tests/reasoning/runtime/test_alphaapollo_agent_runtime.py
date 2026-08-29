@@ -1810,3 +1810,62 @@ def test_image_history_messages_must_be_a_positive_integer(value: Any) -> None:
             environment_factory=lambda _task: object(),
             image_history_messages=value,
         )
+
+
+def test_each_environment_is_built_and_driven_on_one_dedicated_thread() -> None:
+    """Pin per-slot thread affinity for Environment-owned resources.
+
+    An Environment may hold a resource that is legal only on its creating
+    thread. MuJoCo's offscreen GL context under OSMesa is the case this batch
+    meets in the robotics evaluation route: rendering it from another thread
+    returns a partially written buffer rather than raising, so a batch that
+    built the Environment on the caller's thread and stepped it on a pool
+    worker produced corrupted camera frames from the first policy step onward.
+    Two slots also must not share a worker, or consecutive steps of one
+    Environment can land on different threads.
+    """
+
+    threads: dict[str, list[tuple[str, str]]] = {"a": [], "b": []}
+
+    class _ThreadRecordingEnvironment(_Environment):
+        def __init__(self, task_id: str, events: list[tuple[str, str, Any]]) -> None:
+            super().__init__(task_id, [_final(f"{task_id}-final")], events)
+            threads[task_id].append(("construct", threading.current_thread().name))
+
+        def init(self, context: Any) -> _Init:
+            threads[self.task_id].append(("init", threading.current_thread().name))
+            return super().init(context)
+
+        def step(self, action: Any) -> _Transition:
+            threads[self.task_id].append(("step", threading.current_thread().name))
+            return super().step(action)
+
+        def close(self) -> None:
+            threads[self.task_id].append(("close", threading.current_thread().name))
+
+    events: list[tuple[str, str, Any]] = []
+    backend = _Backend(
+        {"a": [_Response("unused", "a-final")], "b": [_Response("unused", "b-final")]}
+    )
+    runtime = AlphaApolloAgentRuntime(
+        backend,
+        model="fake",
+        environment_factory=lambda task: _ThreadRecordingEnvironment(task.task_id, events),
+        max_turns=2,
+    )
+
+    runtime.run_batch([_task("a"), _task("b")])
+
+    for task_id in ("a", "b"):
+        recorded = threads[task_id]
+        stages = [stage for stage, _ in recorded]
+        assert stages == ["construct", "init", "step", "close"], recorded
+        names = {name for _, name in recorded}
+        # Construction, init, every step, and release share one thread...
+        assert len(names) == 1, recorded
+        # ...and it is a worker, not the caller: a caller-thread build is the
+        # half of the defect a single shared pool still leaves in place.
+        assert names != {threading.current_thread().name}, recorded
+
+    # Distinct slots never share a worker.
+    assert {name for _, name in threads["a"]} != {name for _, name in threads["b"]}
