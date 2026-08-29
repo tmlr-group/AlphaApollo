@@ -175,6 +175,16 @@ def test_common_has_no_product_line_imports() -> None:
     assert _find_violations(_COMMON_ROOT, _PRODUCT_PREFIXES) == []
 
 
+def test_vla_generation_does_not_import_execution_tools() -> None:
+    assert (
+        _find_violations(
+            _COMMON_ROOT / "generation" / "vla",
+            {"alphaapollo.common.execution.tools"},
+        )
+        == []
+    )
+
+
 def test_boundary_parser_catches_alias_relative_and_dynamic_imports(tmp_path: Path) -> None:
     root = tmp_path / "alphaapollo"
     source = root / "common" / "probe.py"
@@ -212,10 +222,7 @@ def test_global_schema_package_is_removed() -> None:
 def test_product_lines_do_not_import_sibling_policy_or_workflows() -> None:
     for product in _PRODUCTS:
         forbidden = {prefix for prefix in _PRODUCT_PREFIXES if prefix != f"alphaapollo.{product}"}
-        # Evaluation is an application package and may compose top-level
-        # Workflows; Runtime/Verification remain the lower Reasoning layers.
-        if product != "reasoning":
-            forbidden.add("alphaapollo.workflows")
+        forbidden.add("alphaapollo.workflows")
         assert _find_violations(_PACKAGE_ROOT / product, forbidden) == []
 
 
@@ -266,7 +273,7 @@ import sys
 for name in (
     'docker', 'openai', 'torch', 'ray', 'verl', 'vllm', 'sglang',
     'requests', 'sympy', 'gym', 'gym_sokoban', 'pyarrow', 'datasets',
-    'openpi_client',
+    'openpi_client', 'PIL',
 ):
     sys.modules[name] = None
 import alphaapollo.common
@@ -275,6 +282,8 @@ import alphaapollo.common.environment
 import alphaapollo.common.execution
 import alphaapollo.common.generation
 import alphaapollo.common.generation.vla
+import alphaapollo.common.generation.vla.adapters
+import alphaapollo.common.generation.vla.adapters.libero_openpi
 import alphaapollo.common.grader
 import alphaapollo.common.prompts
 import alphaapollo.common.trajectory

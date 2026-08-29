@@ -290,13 +290,9 @@ the same layout:
 - `python -m alphaapollo.data_preprocess.prepare_custom_data` — knows nothing
   about your data. You state `--question-key`, `--answer-key`, `--id-key`,
   `--metadata-keys`, and `--grader-id`.
-- `python -m alphaapollo.data_preprocess.robotics.prepare_robocasa` — the
-  vendored RoboCasa365 task suite. No text answer: the scene triplet rides in
-  the private `env_payload` and `grader_id="environment_success"` names the
-  simulator as the oracle.
 
-The first two take a Hub repo id or a local `.parquet` / `.jsonl` / `.json` path
-via `--data-source`; `prepare_robocasa` reads its vendored snapshot. Output is **Parquet by default**; `--format jsonl` and
+Both take a Hub repo id or a local `.parquet` / `.jsonl` / `.json` path
+via `--data-source`. Output is **Parquet by default**; `--format jsonl` and
 `--format json` are supported. A build lands under `$ALPHAAPOLLO_DATA_DIR` (or
 `~/.alphaapollo/data_preprocess`) unless `--output-root` says otherwise:
 

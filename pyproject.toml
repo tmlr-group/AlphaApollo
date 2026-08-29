@@ -30,6 +30,7 @@ api = ["openai>=1.0"]
 mcp = ["mcp>=1.27,<2"]
 test = [
     "pytest>=7.0",
+    "pillow>=10",
     "pyarrow>=15,<26",
     "sympy>=1.12,<2",
     "pyyaml>=6.0",
@@ -41,6 +42,7 @@ test = [
 dev = [
     "openai>=1.0",
     "pytest>=7.0",
+    "pillow>=10",
     "pyarrow>=15,<26",
     "sympy>=1.12,<2",
     "ruff==0.15.6",
@@ -93,18 +95,12 @@ math = ["sympy>=1.12,<2"]
 # Backward-compatible narrow extra for callers that only need local Parquet I/O.
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]
-# No `robocasa` extra: the snapshot generator's one new third-party import
-# is `robocasa` itself, which is a source install (see
-# alphaapollo/data_preprocess/robotics/UPSTREAM.md) that brings its own
-# robosuite/mujoco/numpy pins. An extra naming those transitive packages
-# would read as "this installs the generator's runtime" while installing
-# something that still cannot run it. Preparation needs none of it.
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
-# The real-model robotics MCP services in examples/robotics/services/. Nothing
-# in the library imports them; the deterministic fixture services need only
-# the "mcp" extra. RLinf is not published on PyPI, so ``pi05_vla_server.py``
-# additionally needs a local ``rlinf`` checkout on PYTHONPATH, and
-# ``sam3_hf_server.py`` needs a transformers release that ships SAM3.
+# The MCP robotics services in examples/robotics/services/ and the MCP provider
+# adapter in alphaapollo/common/execution/tools/robotics/mcp.py. Nothing in the
+# library imports the MCP SDK eagerly; it loads only when a config selects an
+# "mcp" provider. ``sam3_hf_server.py`` needs a transformers release that ships
+# SAM3.
 robotics-services = [
     "mcp>=1.27,<2",
     "torch>=2.1",
@@ -129,7 +125,6 @@ include-package-data = true
 "alphaapollo.common.prompts" = ["README.md"]
 "alphaapollo.common.prompts.resources.roles" = ["*.yaml"]
 "alphaapollo.common.prompts.resources.environments" = ["*.yaml"]
-"alphaapollo.data_preprocess.robotics.snapshots" = ["*.jsonl", "*.json"]
 "alphaapollo.learning.adapters" = ["json/*.json"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
 "alphaapollo.reasoning.runtime.external.bridge" = ["*.ts"]

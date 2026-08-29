@@ -14,15 +14,13 @@ backends publish best-effort intrinsics/extrinsics per camera role.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from alphaapollo.common.execution.robotics import (
-    RobotBackend,
-    RobotGeometryBackend,
-    public_camera_name_map,
-    to_public_robot_observation,
+    RobotEpisode,
+    is_robot_episode,
+    is_robot_inspection_episode,
 )
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -99,25 +97,13 @@ BACK_PROJECT_SPEC = ToolSpec(
 )
 
 
-def _camera_view(metadata: Mapping[str, Any]) -> Mapping[str, Any]:
-    environment = metadata.get("environment")
-    if isinstance(environment, Mapping):
-        cameras = environment.get("cameras")
-        if isinstance(cameras, Mapping) and cameras:
-            return cameras
-    cameras = metadata.get("cameras")
-    if isinstance(cameras, Mapping) and cameras:
-        return cameras
-    return {}
-
-
 @dataclass
 class InspectionTools:
-    backend: RobotBackend
+    episode: RobotEpisode
 
     def __post_init__(self) -> None:
-        if not isinstance(self.backend, RobotBackend):
-            raise TypeError("backend must implement RobotBackend")
+        if not is_robot_episode(self.episode):
+            raise TypeError("episode must implement RobotEpisode")
 
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         del context
@@ -128,55 +114,53 @@ class InspectionTools:
         ):
             raise ValueError(f"InspectionTools cannot execute {request.tool_id!r}")
         try:
-            observation = self.backend.observe()
             if request.tool_id == VIEW_ENV_STATE_SPEC.tool_id:
-                public_observation = to_public_robot_observation(observation)
+                public_observation = self.episode.observe()
+                status = self.episode.status()
                 payload: dict[str, Any] = {
                     "proprio": public_proprioception_payload(public_observation.proprioception)
                     or {},
-                    "steps_used": self.backend.steps_used,
-                    "terminated": self.backend.terminated,
-                    "truncated": self.backend.truncated,
-                    "success": self.backend.success,
-                    "termination_reason": self.backend.termination_reason,
+                    "episode_steps_used": status.episode_steps_used,
+                    "terminated": status.terminated,
+                    "truncated": status.truncated,
+                    "success": status.success,
+                    "termination_reason": status.termination_reason,
                 }
             elif request.tool_id == VIEW_CAMERA_META_SPEC.tool_id:
-                cameras = _camera_view(thaw_json(observation.backend_metadata))
+                if not is_robot_inspection_episode(self.episode):
+                    raise RuntimeError("this episode does not publish camera metadata")
+                cameras = thaw_json(self.episode.camera_metadata())
                 if not cameras:
                     raise RuntimeError(
                         "this backend does not publish camera metadata for the current scene"
                     )
-                # The Agent only ever sees and supplies public camera names;
-                # the Backend-owned keys stay behind this translation.
-                name_map = public_camera_name_map(observation)
-                public_cameras = {
-                    public_name: cameras[backend_key]
-                    for public_name, backend_key in name_map.items()
-                    if backend_key in cameras
-                }
+                # The episode adapter already keys calibration by public
+                # camera names; Backend-owned keys never reach this layer.
                 selected = request.arguments.get("camera")
                 if selected is not None:
-                    if selected not in public_cameras:
+                    if selected not in cameras:
                         raise ToolArgumentError(
-                            f"unknown camera {selected!r}; available: {sorted(public_cameras)}"
+                            f"unknown camera {selected!r}; available: {sorted(cameras)}"
                         )
-                    public_cameras = {selected: public_cameras[selected]}
-                payload = {"cameras": public_cameras}
+                    cameras = {selected: cameras[selected]}
+                payload = {"cameras": cameras}
             else:
-                if not isinstance(self.backend, RobotGeometryBackend):
+                if not is_robot_inspection_episode(self.episode):
                     raise RuntimeError(
-                        "this backend does not expose live metric depth for back_project"
+                        "this episode does not expose live metric depth for back_project"
                     )
-                name_map = public_camera_name_map(observation)
                 selected = request.arguments.get("camera", "fixed_camera")
-                backend_camera = name_map.get(selected)
-                if backend_camera is None:
+                names = self.episode.camera_names()
+                # An empty name set means the episode publishes no cameras at
+                # all; let back_project surface the capability error instead
+                # of blaming the camera argument.
+                if names and selected not in names:
                     raise ToolArgumentError(
-                        f"unknown camera {selected!r}; available: {sorted(name_map)}"
+                        f"unknown camera {selected!r}; available: {sorted(names)}"
                     )
                 pixel = request.arguments["pixel"]
-                payload = self.backend.back_project(
-                    camera=backend_camera,
+                payload = self.episode.back_project(
+                    camera=selected,
                     pixel_x=int(pixel["x"]),
                     pixel_y=int(pixel["y"]),
                 ).to_dict()

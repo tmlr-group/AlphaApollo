@@ -25,7 +25,11 @@ from alphaapollo.common.execution.robotics import (
 )
 from alphaapollo.common.execution.tools.base import ToolRequest, ToolResponse
 
-_EXECUTION_COUNTER_KEYS = ("actions_executed", "simulator_steps_executed")
+_EXECUTION_COUNTER_KEYS = (
+    "actions_executed",
+    "simulator_steps_executed",
+    "episode_steps_used",
+)
 
 __all__ = [
     "ToolArgumentError",
@@ -65,6 +69,7 @@ def public_observation_payload(observation: PublicRobotObservation) -> dict[str,
             {
                 "name": view.name,
                 "role": view.role.value,
+                "orientation": view.orientation.value if view.orientation is not None else None,
                 "image_handle": {
                     "artifact_id": view.artifact_ref.id,
                     "media_type": view.artifact_ref.type,

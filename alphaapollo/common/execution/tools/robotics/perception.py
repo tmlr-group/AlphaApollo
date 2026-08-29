@@ -16,10 +16,9 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
-    RobotBackend,
-    RobotGeometryBackend,
-    public_camera_name_map,
-    to_public_robot_observation,
+    RobotEpisode,
+    is_robot_episode,
+    is_robot_inspection_episode,
 )
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -185,14 +184,14 @@ class PerceptionProvider(Protocol):
 @dataclass(slots=True)
 class PerceptionTools:
     provider: PerceptionProvider
-    backend: RobotBackend
+    episode: RobotEpisode
     default_min_score: float = 0.2
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider, PerceptionProvider):
             raise TypeError("provider must implement PerceptionProvider")
-        if not isinstance(self.backend, RobotBackend):
-            raise TypeError("backend must implement RobotBackend")
+        if not is_robot_episode(self.episode):
+            raise TypeError("episode must implement RobotEpisode")
         if (
             isinstance(self.default_min_score, bool)
             or not isinstance(self.default_min_score, (int, float))
@@ -220,7 +219,6 @@ class PerceptionTools:
     def _ground_segment_items(
         self,
         items: tuple[Mapping[str, Any], ...],
-        camera_name_map: Mapping[str, str],
     ) -> list[dict[str, Any]]:
         grounded: list[dict[str, Any]] = []
         for raw_item in items:
@@ -236,17 +234,10 @@ class PerceptionTools:
                 pixel_x, pixel_y = self._centroid_pixel(item)
                 item["camera"] = camera
                 item["centroid_pixel"] = {"x": pixel_x, "y": pixel_y}
-                if not isinstance(self.backend, RobotGeometryBackend):
-                    raise RuntimeError("backend does not expose live metric depth")
-                # Providers see only public view names; translate back to the
-                # Backend camera key before grounding.
-                backend_camera = camera_name_map.get(camera)
-                if backend_camera is None:
-                    raise ValueError(
-                        f"unknown camera {camera!r}; available: {sorted(camera_name_map)}"
-                    )
-                point = self.backend.back_project(
-                    camera=backend_camera,
+                if not is_robot_inspection_episode(self.episode):
+                    raise RuntimeError("episode does not expose live metric depth")
+                point = self.episode.back_project(
+                    camera=camera,
                     pixel_x=pixel_x,
                     pixel_y=pixel_y,
                 )
@@ -256,7 +247,7 @@ class PerceptionTools:
                         "depth_m": point.depth_m,
                         "grounding_valid": True,
                         "grounding_error": None,
-                        "grounding_steps_used": point.steps_used,
+                        "grounding_episode_steps_used": point.steps_used,
                         "grounding_observation_timestamp": point.observation_timestamp,
                     }
                 )
@@ -271,9 +262,7 @@ class PerceptionTools:
         raw_point = request.arguments.get("point")
         point = None if raw_point is None else tuple(raw_point)
         try:
-            private_observation = self.backend.observe()
-            observation = to_public_robot_observation(private_observation)
-            camera_name_map = public_camera_name_map(private_observation)
+            observation = self.episode.observe()
             result = self.provider.inspect(
                 PerceptionRequest(
                     operation=request.tool_id,
@@ -287,7 +276,7 @@ class PerceptionTools:
         except Exception as exc:  # noqa: BLE001 - provider faults are episode data
             return runtime_failure(request, exc)
         items = (
-            self._ground_segment_items(result.items, camera_name_map)
+            self._ground_segment_items(result.items)
             if request.tool_id == SEGMENT_SPEC.tool_id
             else [deepcopy(dict(item)) for item in result.items]
         )

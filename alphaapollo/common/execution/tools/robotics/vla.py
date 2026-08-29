@@ -3,23 +3,25 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Provider-neutral VLA tool contracts and the ``vla_act`` handler."""
+"""Provider-neutral VLA tool contracts and the ``vla_act`` handler.
+
+``VLAResult`` is owned by :mod:`alphaapollo.common.generation.vla` and remains
+available here as a compatibility re-export.
+"""
 
 from __future__ import annotations
 
 import json
 import math
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
-    RobotAction,
-    RobotBackend,
-    RobotTransition,
-    to_public_robot_observation,
+    PublicRobotTransition,
+    RobotEpisode,
+    is_robot_episode,
 )
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -33,7 +35,9 @@ from alphaapollo.common.execution.tools.robotics._shared import (
     object_schema,
     public_observation_payload,
     runtime_failure,
+    thaw_json,
 )
+from alphaapollo.common.generation.vla.result import VLAResult
 
 VLA_TOOL_SOURCE = "AlphaApollo robotics semantic VLA tool"
 
@@ -89,6 +93,34 @@ def _positive_int(value: object, *, name: str) -> int:
     return value
 
 
+def vla_act_spec(*, max_actions_limit: int = MAX_ACTIONS_LIMIT) -> ToolSpec:
+    """Return the ``vla_act`` spec advertising a composition's real ceiling.
+
+    The catalog schema is advisory -- nothing validates arguments against it --
+    so a composition that enforces a narrower ceiling must also advertise it,
+    or a model that respects the published maximum still gets an argument
+    error.
+    """
+
+    limit = _positive_int(max_actions_limit, name="max_actions_limit")
+    if limit > MAX_ACTIONS_LIMIT:
+        raise ValueError(f"max_actions_limit must be <= {MAX_ACTIONS_LIMIT}")
+    if limit == MAX_ACTIONS_LIMIT:
+        return VLA_ACT_SPEC
+    parameters = thaw_json(VLA_ACT_SPEC.parameters)
+    max_actions = parameters["properties"]["max_actions"]
+    max_actions["maximum"] = limit
+    max_actions["description"] = (
+        "Upper bound on VLA actions executed in this call "
+        f"(default and maximum {limit} for this run). The tool re-predicts "
+        "between chunks until the budget is spent or the episode ends, so one "
+        "call completes a whole skill segment; prefer the default over small "
+        "values. Simulator steps may exceed this count when the backend "
+        "expands one action into several steps; the response reports both."
+    )
+    return replace(VLA_ACT_SPEC, parameters=parameters)
+
+
 @dataclass(frozen=True, slots=True)
 class VLARequest:
     instruction: str
@@ -118,27 +150,6 @@ class VLARequest:
         }
 
 
-@dataclass(frozen=True, slots=True)
-class VLAResult:
-    actions: tuple[RobotAction, ...]
-    provider: str
-    model: str | None = None
-    metadata: Mapping[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        actions = tuple(self.actions)
-        if not actions:
-            raise ValueError("actions must not be empty")
-        if any(not isinstance(action, RobotAction) for action in actions):
-            raise TypeError("actions must contain only RobotAction values")
-        if not isinstance(self.provider, str) or not self.provider.strip():
-            raise ValueError("provider must be non-empty")
-        if self.model is not None and (not isinstance(self.model, str) or not self.model.strip()):
-            raise ValueError("model must be non-empty when provided")
-        object.__setattr__(self, "actions", actions)
-        object.__setattr__(self, "metadata", json_mapping(self.metadata, path="$.metadata"))
-
-
 @runtime_checkable
 class VLAProvider(Protocol):
     def predict(self, request: VLARequest) -> VLAResult: ...
@@ -146,21 +157,36 @@ class VLAProvider(Protocol):
 
 @dataclass(slots=True)
 class VLAActTool:
+    """Execute a provider-planned action chunk within a bounded action budget.
+
+    ``default_max_actions`` applies when the model omits the argument;
+    ``max_actions_limit`` is the ceiling it may never exceed.  A composition
+    that narrows the ceiling should narrow the advertised schema with
+    :func:`vla_act_spec` too, so the model is told the bound it is held to.
+    """
+
     provider: VLAProvider
-    backend: RobotBackend
+    episode: RobotEpisode
     default_max_actions: int = 25
+    max_actions_limit: int = MAX_ACTIONS_LIMIT
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider, VLAProvider):
             raise TypeError("provider must implement VLAProvider")
-        if not isinstance(self.backend, RobotBackend):
-            raise TypeError("backend must implement RobotBackend")
+        if not is_robot_episode(self.episode):
+            raise TypeError("episode must implement RobotEpisode")
+        self.max_actions_limit = _positive_int(
+            self.max_actions_limit,
+            name="max_actions_limit",
+        )
+        if self.max_actions_limit > MAX_ACTIONS_LIMIT:
+            raise ValueError(f"max_actions_limit must be <= {MAX_ACTIONS_LIMIT}")
         self.default_max_actions = _positive_int(
             self.default_max_actions,
             name="default_max_actions",
         )
-        if self.default_max_actions > MAX_ACTIONS_LIMIT:
-            raise ValueError(f"default_max_actions must be <= {MAX_ACTIONS_LIMIT}")
+        if self.default_max_actions > self.max_actions_limit:
+            raise ValueError("default_max_actions must be <= max_actions_limit")
 
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         if request.tool_id != VLA_ACT_SPEC.tool_id:
@@ -171,6 +197,7 @@ class VLAActTool:
         actions_requested = 0
         vla_inference_calls = 0
         action_chunks = 0
+        inference_metadata: list[dict[str, Any]] = []
         confirmed_simulator_steps = 0
         episode_steps_before: int | None = None
         action_in_flight = False
@@ -182,9 +209,17 @@ class VLAActTool:
                 max_actions = _positive_int(max_actions, name="max_actions")
             except ValueError as exc:
                 raise ToolArgumentError(str(exc)) from exc
-            if max_actions > MAX_ACTIONS_LIMIT:
-                raise ToolArgumentError(f"max_actions must be <= {MAX_ACTIONS_LIMIT}")
-            if self.backend.terminated or self.backend.truncated:
+            if max_actions > self.max_actions_limit:
+                raise ToolArgumentError(f"max_actions must be <= {self.max_actions_limit}")
+            # The environment owns the remaining episode allowance; the
+            # model-controlled max_actions can only narrow it. One RobotAction
+            # is exactly one native step, so the clamped action budget IS the
+            # step budget for this call.
+            action_limit = context.effective_max_steps(max_actions)
+            if action_limit is None or action_limit < 1:
+                raise RuntimeError("vla_act could not resolve a positive action limit")
+            initial_status = self.episode.status()
+            if initial_status.done:
                 raise RuntimeError("the episode is already terminal")
             # Re-predict between chunks until the action budget is spent or the
             # episode ends: one call completes a whole closed-loop skill
@@ -197,8 +232,8 @@ class VLAActTool:
             deadline = None if total_timeout is None else _monotonic() + total_timeout
             transition = None
             prediction = None
-            episode_steps_before = self.backend.steps_used
-            while actions_executed < max_actions:
+            episode_steps_before = initial_status.episode_steps_used
+            while actions_executed < action_limit:
                 remaining_s: float | None = None
                 if deadline is not None:
                     remaining_s = deadline - _monotonic()
@@ -208,20 +243,29 @@ class VLAActTool:
                                 "vla_act timeout budget exhausted before any action executed"
                             )
                         break
-                observation = to_public_robot_observation(self.backend.observe())
+                observation = self.episode.observe()
                 vla_inference_calls += 1
                 prediction = self.provider.predict(
                     VLARequest(
                         instruction=instruction,
                         observation=observation,
-                        max_actions=max_actions - actions_executed,
+                        max_actions=action_limit - actions_executed,
                         timeout_s=remaining_s,
                     )
                 )
-                if len(prediction.actions) > max_actions - actions_executed:
+                # Preserve each returned result before validating or executing
+                # it. RobotEnvironment records the raw response for trajectory
+                # evidence while its Agent projection omits this private field.
+                inference_metadata.append(
+                    json_mapping(
+                        prediction.metadata,
+                        path=f"$.inference_metadata[{len(inference_metadata)}]",
+                    )
+                )
+                if len(prediction.actions) > action_limit - actions_executed:
                     raise ValueError(
                         f"VLA provider returned {len(prediction.actions)} actions; "
-                        f"limit is {max_actions - actions_executed}"
+                        f"limit is {action_limit - actions_executed}"
                     )
                 if not prediction.actions:
                     # A duck-typed provider can return an empty sequence on any
@@ -231,17 +275,17 @@ class VLAActTool:
                 actions_requested += len(prediction.actions)
                 for action in prediction.actions:
                     action_in_flight = True
-                    transition = self.backend.execute(action)
-                    if not isinstance(transition, RobotTransition):
-                        raise TypeError("backend.execute() must return RobotTransition")
+                    transition = self.episode.execute(action)
+                    if not isinstance(transition, PublicRobotTransition):
+                        raise TypeError("episode.execute() must return PublicRobotTransition")
                     next_actions_executed = actions_executed + 1
                     expected_cumulative_steps = episode_steps_before + next_actions_executed
-                    if transition.steps_used != expected_cumulative_steps:
+                    if transition.status.episode_steps_used != expected_cumulative_steps:
                         raise RuntimeError(
                             "one RobotAction must advance cumulative backend steps_used "
                             "by exactly one: "
                             f"expected {expected_cumulative_steps}, "
-                            f"got {transition.steps_used}"
+                            f"got {transition.status.episode_steps_used}"
                         )
                     actions_executed = next_actions_executed
                     confirmed_simulator_steps = actions_executed
@@ -252,7 +296,7 @@ class VLAActTool:
                 if transition.done:
                     break
             assert transition is not None and prediction is not None
-            final_cumulative_steps = self.backend.steps_used
+            final_cumulative_steps = self.episode.status().episode_steps_used
             expected_final_steps = episode_steps_before + confirmed_simulator_steps
             if final_cumulative_steps != expected_final_steps:
                 raise RuntimeError(
@@ -268,6 +312,7 @@ class VLAActTool:
                 # these provider/runtime metrics from model-visible feedback.
                 "vla_inference_calls": vla_inference_calls,
                 "action_chunks": action_chunks,
+                "inference_metadata": inference_metadata,
             }
             stdout = json.dumps(payload, sort_keys=True)
         except Exception as exc:  # noqa: BLE001 - provider/backend faults are episode data
@@ -277,17 +322,21 @@ class VLAActTool:
             # still readable and monotone. A lost response may have moved the
             # robot, so publishing the stale cached delta as zero would invite
             # an unsafe retry; report explicit uncertainty instead.
-            executed: dict[str, Any] | None = None
+            executed: dict[str, Any] = {"inference_metadata": inference_metadata}
             progress_uncertain = action_in_flight
             if episode_steps_before is not None:
-                executed = {
-                    "actions_requested": actions_requested,
-                    "vla_inference_calls": vla_inference_calls,
-                    "action_chunks": action_chunks,
-                }
+                executed.update(
+                    {
+                        "actions_requested": actions_requested,
+                        "vla_inference_calls": vla_inference_calls,
+                        "action_chunks": action_chunks,
+                    }
+                )
                 if not progress_uncertain:
                     try:
-                        simulator_steps_executed = self.backend.steps_used - episode_steps_before
+                        simulator_steps_executed = (
+                            self.episode.status().episode_steps_used - episode_steps_before
+                        )
                     except Exception:  # noqa: BLE001 - snapshot loss must not mask exc
                         progress_uncertain = True
                     else:

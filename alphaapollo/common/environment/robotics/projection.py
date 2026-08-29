@@ -46,6 +46,7 @@ __all__ = [
     "tool_call_payload",
 ]
 
+
 _VLA_TOOL_ID = "vla_act"
 _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 _PRIMITIVE_TOOL_IDS = frozenset({"set_gripper", "retreat", "move_to", "rotate_wrist"})
@@ -81,7 +82,7 @@ _PERCEPTION_ITEM_FIELDS = frozenset(
         "world_xyz",
         "depth_m",
         "grounding_valid",
-        "grounding_steps_used",
+        "grounding_episode_steps_used",
     }
 )
 _CAMERA_FIELDS = frozenset({"width", "height", "intrinsics", "extrinsics"})
@@ -90,7 +91,7 @@ _PRIMITIVE_RESULT_FIELDS = frozenset(
         "primitive",
         "reached",
         "error",
-        "steps_used",
+        "simulator_steps_executed",
         "gripper",
         "target",
         "final_eef_pos",
@@ -98,7 +99,15 @@ _PRIMITIVE_RESULT_FIELDS = frozenset(
     }
 )
 _BACK_PROJECT_FIELDS = frozenset(
-    {"camera", "pixel", "image_size", "depth_m", "world_xyz", "frame", "steps_used"}
+    {
+        "camera",
+        "pixel",
+        "image_size",
+        "depth_m",
+        "world_xyz",
+        "frame",
+        "episode_steps_used",
+    }
 )
 
 
@@ -362,7 +371,7 @@ def _agent_tool_result(response: ToolResponse) -> dict[str, Any]:
                 if isinstance(proprio, Mapping)
                 else {}
             ),
-            **_copy_fields(raw, {"steps_used"}),
+            **_copy_fields(raw, {"episode_steps_used"}),
         }
     if tool_id == "view_camera_meta":
         cameras = raw.get("cameras")

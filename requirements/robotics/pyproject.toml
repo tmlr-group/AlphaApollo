@@ -1,0 +1,39 @@
+[project]
+name = "alphaapollo-robotics-environment"
+version = "0.1.0"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "alphaapollo[api,data-parquet]",
+    "bddl==1.0.1",
+    "cloudpickle==2.1.0",
+    "easydict==1.9",
+    "future==1.0.0",
+    "gym==0.25.2",
+    "imageio[ffmpeg]>=2.36,<3",
+    "libero==0.1.0",
+    "matplotlib>=3.8,<4",
+    "mujoco==2.3.7",
+    "numpy==1.26.4",
+    "openai>=1,<3",
+    "openpi-client==0.1.0",
+    "opencv-python==4.6.0.66",
+    "robosuite==1.4.0",
+    "setuptools<81",
+    "termcolor>=2,<4",
+    "torch==2.5.1",
+    "typing-extensions>=4.12,<5",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+alphaapollo = { path = "../..", editable = true }
+libero = { path = "../../third_party/libero", editable = true }
+openpi-client = { path = "../../third_party/openpi/packages/openpi-client", editable = true }
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

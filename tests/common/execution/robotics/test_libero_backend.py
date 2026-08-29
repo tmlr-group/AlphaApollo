@@ -10,18 +10,15 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.execution.robotics import (
-    DriverDecision,
-    EpisodeFailureStage,
     EpisodeResetContext,
-    EpisodeSpec,
-    EpisodeValidity,
     RobotAction,
     RobotBackend,
     RobotEvidenceError,
     RobotGeometryBackend,
+    RobotImageOrientation,
     RobotProtocolError,
     RobotTask,
-    run_robot_episode,
+    to_public_robot_observation,
 )
 from alphaapollo.common.execution.robotics.backends import (
     LiberoBackend,
@@ -30,6 +27,13 @@ from alphaapollo.common.execution.robotics.backends import (
 from alphaapollo.common.execution.robotics.backends import libero as libero_backend
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.data_preprocess.robotics import prepare_libero, prepare_liberopro
+from alphaapollo.reasoning.robotics import (
+    DriverDecision,
+    EpisodeFailureStage,
+    EpisodeSpec,
+    EpisodeValidity,
+    run_robot_episode,
+)
 
 _INSTRUCTION = "pick up the black bowl and place it on the plate"
 _TASK_NAME = "pick_up_the_black_bowl_and_place_it_on_the_plate"
@@ -210,7 +214,9 @@ def _episode_spec(
         prediction_horizon=2,
         replan_steps=1,
         policy_horizon=2,
+        requested_scope="diagnostic",
         formal_scope=False,
+        run_manifest_digest="a" * 64,
         driver_identity="never-called-v1",
         task=task or _task(),
     )
@@ -976,8 +982,12 @@ def test_libero_backend_preserves_raw_camera_orientation(tmp_path: Path) -> None
         clock=lambda: "2026-08-16T00:00:00Z",
     )
 
-    backend.reset(_task(), _context())
+    reset = backend.reset(_task(), _context())
+    public = to_public_robot_observation(reset.observation)
+
     assert captured and captured[0][0][0][0] == 0
+    assert reset.info["environment"]["image_orientation"] == "raw"
+    assert public.rgb_views[0].orientation is RobotImageOrientation.RAW
 
 
 def test_libero_backend_records_a_dense_episode_trace_and_video(tmp_path: Path) -> None:
@@ -1455,13 +1465,13 @@ def test_libero_backend_refuses_an_unknown_benchmark(tmp_path: Path) -> None:
     backend = _backend(_Env(), tmp_path / "artifacts")
     task = RobotTask(
         task_id="t",
-        benchmark="robocasa",
+        benchmark="othersim",
         instruction=_INSTRUCTION,
-        environment_version="robocasa@921c9a5",
+        environment_version="othersim@921c9a5",
         backend_metadata=dict(_task().backend_metadata),
     )
 
-    with pytest.raises(ValueError, match="cannot reset benchmark 'robocasa'"):
+    with pytest.raises(ValueError, match="cannot reset benchmark 'othersim'"):
         backend.reset(task, _context())
 
 

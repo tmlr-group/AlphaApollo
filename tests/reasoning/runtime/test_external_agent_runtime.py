@@ -513,10 +513,39 @@ class TestRunBatchContract:
     ) -> None:
         backends: list[FakeRobotBackend] = []
 
-        def environment_factory(_task: AgentTask) -> RobotEnvironment:
+        def environment_factory(task: AgentTask) -> RobotEnvironment:
+            from alphaapollo.common.execution.robotics import (
+                BackendRobotEpisode,
+                EpisodeResetContext,
+                RobotTask,
+            )
+
             backend = FakeRobotBackend(initial_observation=RobotObservation(state={}))
             backends.append(backend)
-            return RobotEnvironment(backend=backend, tool_bridge=TextOnlyToolBridge())
+            payload = dict(task.task_payload or {})
+            episode = BackendRobotEpisode(
+                backend=backend,
+                task=RobotTask(
+                    task_id=task.task_id,
+                    benchmark=str(payload["benchmark"]),
+                    instruction=task.prompt,
+                    environment_version=str(payload["environment_version"]),
+                ),
+                # Episode identity comes from the prepared payload, never from
+                # the runtime's model-sampling seed.
+                reset_context=EpisodeResetContext(
+                    episode_id=task.task_id,
+                    initial_state_index=0,
+                    simulator_seed=int(payload["simulator_seed"]),
+                ),
+            )
+            return RobotEnvironment(
+                episode=episode,
+                instruction=task.prompt,
+                task_id=task.task_id,
+                benchmark=str(payload["benchmark"]),
+                tool_bridge=TextOnlyToolBridge(),
+            )
 
         runtime = ExternalAgentRuntime(
             session_factory("fake"),

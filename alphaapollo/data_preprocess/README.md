@@ -7,8 +7,6 @@ sources by benchmark:
 - `prepare_custom_data.py` maps user-selected columns from local or Hub data.
 - `robotics/prepare_libero.py` prepares Tasks and Initial States from an official LIBERO checkout.
 - `robotics/prepare_liberopro.py` prepares the pinned LIBERO-Pro perturbation suites.
-- `robotics/prepare_robocasa.py` builds the vendored RoboCasa365 task-suite
-  snapshot into a prepared dataset with the scene triplet in `env_payload`.
 - `core.py` owns stable identity, validation, public/private separation, and builds.
 - `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
 
@@ -101,8 +99,22 @@ checkout.
 Reach for `robotics.prepare_liberopro` for the packaged LIBERO-Pro perturbation
 suites; it deliberately excludes base LIBERO, historical experiment suites,
 and dynamic `*_temp` registries.
-`prepare_robocasa` is not a choice you make -- it builds the one vendored
-RoboCasa task suite.
+
+## Removed RoboCasa preparation
+
+The RoboCasa Backend never gained a shipped policy-driven evaluation path, so
+its preparer, snapshot generator, and bundled 370-task snapshot were removed
+together with the Backend. The public module and CLI
+`alphaapollo.data_preprocess.robotics.prepare_robocasa` therefore have no
+replacement in the current tree. Existing prepared outputs are not deleted,
+but the current tree ships no RoboCasa-specific Backend, Profile, or run leaf
+that evaluates them as a supported path.
+
+For historical reproduction, the last tree containing the Backend, preparer,
+generator, snapshot, and their tests is preserved on `archive/robocasa` at
+commit `4a4bbdad`. Treat that revision as an archive, not as a supported current
+runtime. Reintroducing RoboCasa requires a new policy-backed evaluation leaf and
+fresh compatibility evidence for its simulator and rendering stack.
 
 ## Prepare LIBERO task metadata
 
@@ -267,70 +279,6 @@ extras because it brings the full simulator dependency stack. Install the exact
 package in the environment used to build LIBERO-Pro metadata. License and
 provenance defaults remain `unverified`; see `robotics/UPSTREAM.md` before
 asserting stronger claims.
-
-## Prepare RoboCasa
-
-RoboCasa tasks have no text answer: the simulator's success predicate decides
-the outcome. `prepare_robocasa` therefore records a placeholder `answer`,
-declares `grader_id="environment_success"`, and fills the reserved
-`env_payload` column — the `(task_name, layout_id, style_id, scene_seed)`
-scene triplet plus the task's official `max_episode_steps` budget that a
-training-side loader needs to rebuild and bound the exact scene (see
-[Private extension fields](#private-extension-fields)).
-
-```bash
-# build from the committed snapshot (370 tasks); the environment version is
-# required and names the robocasa+robosuite checkout that sampled the scenes
-python -m alphaapollo.data_preprocess.robotics.prepare_robocasa \
-  --environment-version robocasa-921c9a5+robosuite-5ce6643
-
-# or from a locally regenerated snapshot (requires the robocasa runtime)
-python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot --output my.jsonl
-python -m alphaapollo.data_preprocess.robotics.prepare_robocasa \
-  --environment-version <robocasa-commit>+robosuite-<commit> --data-source my.jsonl
-
-# verify the committed snapshot against the runtime (rebuilds every scene
-# through the backend's exact factory call and refuses on any mismatch)
-python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot --check
-```
-
-The private payload follows the robotics envelope contract:
-`benchmark="robocasa"` and the required `environment_version` are named
-envelope fields feeding `RobotTask.benchmark` and
-`RobotTask.environment_version`, and everything else in the payload — the
-`(task_name, layout_id, style_id, scene_seed)` triplet and
-`max_episode_steps` — is backend task metadata. The backend refuses a scene whose sampled instruction differs
-from the prepared one, so the version must be the checkout that generated
-the rows — it is task identity, not provenance.
-
-The snapshot rows are generated deterministically (generator seed 42, matching
-the ENPIRE arXiv 2606.19980 matched-evaluation protocol) and instructions are
-recorded from each built scene, so they embed the sampled object name. The
-snapshot is an AlphaApollo-derived task-suite manifest, not the official
-RoboCasa demonstration datasets (LeRobot trajectory data for VLA training,
-out of scope for this slice). Per-task horizons come from the official
-`dataset_registry` of the pinned checkout where the task has an entry; the
-env constructor's default applies to the tasks without one, named together
-with the protocol, seed, and upstream pins in
-`robotics/snapshots/robocasa365_tasks.meta.json`. The prepared `env_payload`
-carries each task's horizon as `max_episode_steps`, so episodes terminate on
-the task's own budget instead of the env-wide constructor default. Three
-instruction texts repeat across task pairs (CoffeeServeMug/PickPlaceCoffee,
-ManipulateSinkFaucet/TurnOnSinkFaucet, MicrowavePressButton/TurnOnMicrowave):
-upstream `ep_meta` wording collides while the success predicates differ, so the
-`statement` alone does not distinguish those six rows — disambiguate by
-`task_uid`/`env_payload`.
-
-Regenerating the snapshot requires the robocasa runtime — a source install of
-RoboCasa365 v1.0.1 with robosuite **master** (the 1.5.2 wheel lacks kwargs
-robocasa calls) plus the ~10 GB kitchen assets; the exact pins, the
-network-restricted install routes, and the asset mirror procedure are in
-`robotics/UPSTREAM.md`. There is deliberately no pip extra for it: the
-source install carries its own robosuite/mujoco/numpy pins, and an extra
-naming those would install something that still cannot run the generator.
-Preparation itself never starts a simulator, and `--limit` or a non-default
-`--seed` must name its own `--output` rather than replace the committed
-suite.
 
 ## Prepare custom data
 
