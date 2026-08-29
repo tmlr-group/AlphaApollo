@@ -72,10 +72,12 @@ from alphaapollo.reasoning.verification import (
 )
 from alphaapollo.workflows.config import (
     ConfigError,
+    MemoryConfig,
     ResourceConfig,
     RoleConfig,
     RunConfig,
     WorkflowConfig,
+    _jsonable,
     _thaw_json,
 )
 from alphaapollo.workflows.records import Workflow
@@ -2235,6 +2237,14 @@ def compose_robotics_evaluation_resources(
                 },
                 "generation_backend": generation_identity,
             }
+            # Memory changes what the model is shown, so two runs differing only
+            # in it are not the same method. The key is added only when memory
+            # is configured: before this route could reach memory at all, the
+            # absent representation was no key, and every memory-off identity
+            # has to keep it.
+            memory_identity = _robotics_memory_identity(config.memory)
+            if memory_identity is not None:
+                method["memory"] = memory_identity
         owned.append(evaluation_method)
         return RobotEvaluationResources(
             driver=evaluation_method,
@@ -2965,6 +2975,34 @@ def _robotics_nonnegative_int(value: object, *, where: str) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ConfigError(f"{where} must be a non-negative int")
     return value
+
+
+def _robotics_memory_identity(memory: object) -> dict[str, Any] | None:
+    """Return the behavior-relevant memory identity for the run manifest.
+
+    ``None`` when memory is absent, so a memory-off method identity carries no
+    memory key at all. Persistent backend configuration is reduced to a digest:
+    it holds credentials and machine-local paths, and the manifest is published
+    evidence, but two different stores are still two different identities.
+    """
+
+    if memory is None:
+        return None
+    if not isinstance(memory, MemoryConfig):
+        raise ConfigError("run.memory must be a MemoryConfig")
+    identity: dict[str, Any] = {
+        "adapter": memory.adapter,
+        "mode": memory.mode,
+        "profile": memory.profile,
+        "top_k": memory.top_k,
+        "cross_run": memory.cross_run,
+        "persistent_backend": memory.persistent_backend,
+    }
+    if memory.persistent_config is not None:
+        identity["persistent_config_digest"] = hashlib.sha256(
+            json.dumps(_jsonable(memory.persistent_config), sort_keys=True).encode("utf-8")
+        ).hexdigest()
+    return identity
 
 
 def _public_robot_instruction(task: object) -> str:
