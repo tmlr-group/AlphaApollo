@@ -183,6 +183,22 @@ thin-memory path. Omitting the block preserves the existing execution and
 config digest. The contract, journal, Bio modes, and live AIME recipe are
 documented in `docs/design/reasoning-memory.md`.
 
+`execution.mode: robotics_evaluation` runs an episode loop rather than a step
+loop, so it reaches memory through `robotics_episode_memory.py` instead of the
+Workflow executor: one session per run, scoped to the benchmark task
+(`suite:task_index:task_name`) under an `evaluation:<profile_id>` namespace, so
+a new benchmark authority retires outcomes that described a different task. The
+agent driver's runner recalls before each episode and offers the finished
+trajectory after it; recall travels in `agent_memory_context` metadata so the
+Environment still authors and validates the first model message from the public
+instruction. A declared block is honored or refused, never ignored: `memory`
+under a non-agent driver and under `execution.scope: formal` are both rejected
+at configuration time. Without `cross_run` the evidence carried is between the
+rollouts of one invocation; with it, between invocations — this route cannot
+use journal recovery for that, because a real evaluation refuses to resume and
+refuses a non-empty output directory, so every invocation starts from a fresh
+journal and only the persistent channel crosses.
+
 Role prompts are referenced by stable IDs such as `roles.proposer` and resolved
 from `alphaapollo.common.prompts`. Inline `system_prompt` and `input_template`
 remain supported for compatibility, but a role cannot combine them with

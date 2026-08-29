@@ -24,6 +24,12 @@ logger = logging.getLogger(__name__)
 # earlier one. Rollouts are the repetitions memory is meant to carry evidence
 # between; formal scoring needs them independent, which is why enabling memory
 # under formal scope is refused outright.
+#
+# Under ``memory.cross_run`` (#340) the robotics adapter drops the branch suffix
+# from the task id and writes PERSISTENT entries, so evidence also crosses
+# invocations. This route needs that channel rather than journal recovery: a
+# real evaluation refuses to resume and refuses a non-empty output directory, so
+# a second invocation always starts from a fresh journal.
 _EPISODE_BRANCH_INDEX = 0
 _EPISODE_STEP_ID = "episode"
 
