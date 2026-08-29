@@ -395,3 +395,70 @@ def test_real_run_refuses_existing_artifacts_before_acquiring_resources(
     assert exit_code == 2
     assert acquisitions == []
     assert artifact.read_text(encoding="utf-8") == "stale evidence"
+
+
+def test_agentic_cli_slice_carries_one_episode_outcome_into_the_next(
+    robotics_run_environment: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Memory through the real evaluation route, end to end.
+
+    Two rollouts of one task under the shipped agentic recipe: the first
+    episode's terminal outcome must reach the second episode's model call.
+    Only the leaf resources (policy, backend, generation) are offline; the
+    runner, evaluator, controller, agentic method, and memory session are the
+    production ones.
+    """
+
+    _install_offline_robotics_resources(monkeypatch)
+    dataset = tmp_path / "prepared/libero_spatial/v1"
+    # `memory` is null in the composition root, so `--set` cannot descend into
+    # it; a recipe declares the block the way a deployment would.
+    recipe = RUN_CONFIGS / "libero_openpi_pi05_agentic_memory.yaml"
+    recipe.write_text(
+        "defaults:\n"
+        "  - libero_openpi_pi05_agentic\n"
+        "  - _self_\n"
+        "\n"
+        "memory:\n"
+        "  adapter: robotics\n"
+        "  profile: full\n"
+        "  top_k: 3\n",
+        encoding="utf-8",
+    )
+
+    try:
+        exit_code = run_cli(
+            [
+                "--config",
+                str(recipe),
+                "--set",
+                f"dataset.path={dataset / 'public/test.jsonl'}",
+                "--set",
+                f"dataset.task_payload_path={dataset / 'private/test.jsonl'}",
+                "--set",
+                "dataset.format=jsonl",
+                "--set",
+                'execution.coverage.tasks=["libero_spatial:0:task_0"]',
+                "--set",
+                "execution.coverage.rollouts=[0, 1]",
+                "--quiet",
+            ]
+        )
+    finally:
+        recipe.unlink(missing_ok=True)
+
+    assert exit_code == 0
+    journal = tmp_path / "run" / "workflow-memory.jsonl"
+    assert journal.is_file()
+    events = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    committed = [event["entry_id"] for event in events if event["kind"] == "write_committed"]
+    retrievals = [event for event in events if event["kind"] == "memory_retrieve"]
+
+    # One committed outcome per episode, and the second episode's retrieval
+    # returns the first episode's entry — the recall that was impossible
+    # before memory reached this route.
+    assert len(committed) == 2
+    assert retrievals, "the second episode recalled nothing"
+    assert retrievals[0]["entry_ids"] == committed[:1]

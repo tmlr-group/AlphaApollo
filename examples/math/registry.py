@@ -1,0 +1,59 @@
+"""Register the four Math Verifiers used by the runnable examples."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from alphaapollo.reasoning.verification import (
+    Verifier,
+    available_custom_verifiers,
+    get_custom_verifier_factory,
+    register_custom_verifier,
+)
+
+MathVerifierFactory = Callable[[Mapping[str, Any]], Verifier]
+
+
+def _steiner(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.steiner.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
+def _robot_routing(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.robot_routing.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
+def _non_obtuse_mesh(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.non_obtuse_mesh.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
+def _jobshop(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.jobshop.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
+MATH_VERIFIERS: dict[str, MathVerifierFactory] = {
+    "math.steiner": _steiner,
+    "math.robot_routing": _robot_routing,
+    "math.non_obtuse_mesh": _non_obtuse_mesh,
+    "math.jobshop": _jobshop,
+}
+
+
+def register_math_verifiers() -> None:
+    """Register every Math implementation without masking a conflicting owner."""
+
+    available = set(available_custom_verifiers())
+    for name, factory in MATH_VERIFIERS.items():
+        if name not in available:
+            register_custom_verifier(name, factory)
+            continue
+        if get_custom_verifier_factory(name) is not factory:
+            raise ValueError(f"custom Verifier {name!r} is registered by another factory")

@@ -29,6 +29,7 @@ decodes, selects, or rewrites tool calls.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import copy
 import hashlib
 import json
@@ -48,7 +49,7 @@ from alphaapollo.reasoning.runtime.agent_runtime import (
 from alphaapollo.reasoning.runtime.environment_lifecycle import (
     EnvironmentInitialization,
     effective_task_seed,
-    initialize_environment,
+    invoke_environment_init,
     normalize_environment_init,
 )
 from alphaapollo.reasoning.runtime.trajectory_slot import _TrajectorySlot
@@ -180,6 +181,9 @@ class _EnvironmentTransition:
     env_action_valid: bool = True
     termination_reason: str | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    previous_observation: Any | None = None
+    raw_observation: Any | None = None
+    executed_action: Any | None = None
 
     @property
     def action_valid(self) -> bool:
@@ -238,9 +242,37 @@ class _PerSlotEnvironmentBatch:
         self._environments: list[Any] = []
         self._initialized = [False] * len(tasks)
         self._seed = seed
+        # One single-worker executor per slot, and the Environment is built on
+        # the worker that will drive it. A slot's Environment may own resources
+        # that are legal only on the thread that created them -- an offscreen
+        # GL context is the case this batch actually meets: MuJoCo under OSMesa
+        # binds the context to the creating thread, and rendering from another
+        # one silently returns a partially written buffer instead of failing.
+        # A shared pool broke that two ways at once: the Environment was built
+        # on the caller's thread and stepped on a worker, and with more than one
+        # task consecutive steps of one Environment could land on different
+        # workers. Per-slot affinity fixes both and keeps slots concurrent.
+        self._executors: list[concurrent.futures.ThreadPoolExecutor] = []
         try:
-            for task in tasks:
-                self._environments.append(factory(task))
+            self._executors = [
+                concurrent.futures.ThreadPoolExecutor(
+                    max_workers=1,
+                    thread_name_prefix=f"alphaapollo-environment-{index}",
+                )
+                for index in range(len(tasks))
+            ]
+            creations = [
+                executor.submit(factory, task)
+                for executor, task in zip(self._executors, tasks, strict=True)
+            ]
+            first_error: BaseException | None = None
+            for creation in creations:
+                try:
+                    self._environments.append(creation.result())
+                except BaseException as exc:
+                    first_error = first_error or exc
+            if first_error is not None:
+                raise first_error
         except BaseException:
             _close_best_effort(self)
             raise
@@ -257,12 +289,26 @@ class _PerSlotEnvironmentBatch:
     def init(self, tasks: Sequence[AgentTask]) -> list[Any]:
         if tuple(tasks) != self._tasks:
             raise RuntimeError("Environment batch initialized with different tasks")
-        results: list[Any] = []
-        for index, (task, environment) in enumerate(zip(tasks, self._environments, strict=True)):
-            # A started init is owned even if it raises after acquiring resources.
-            self._initialized[index] = True
-            results.append(initialize_environment(environment, task, seed=self._seed))
-        return results
+        futures = [
+            executor.submit(invoke_environment_init, environment, task, seed=self._seed)
+            for executor, task, environment in zip(
+                self._executors, tasks, self._environments, strict=True
+            )
+        ]
+        results: list[Any | None] = [None] * len(futures)
+        first_error: BaseException | None = None
+        for index, future in enumerate(futures):
+            try:
+                raw_result = future.result()
+                self._initialized[index] = True
+                results[index] = normalize_environment_init(raw_result)
+            except BaseException as exc:
+                first_error = first_error or exc
+        if first_error is not None:
+            raise first_error
+        if any(result is None for result in results):
+            raise RuntimeError("Environment init completed without a result")
+        return [result for result in results if result is not None]
 
     def step(
         self,
@@ -272,6 +318,7 @@ class _PerSlotEnvironmentBatch:
         if len(actions) != len(self._environments) or len(active_mask) != len(self._environments):
             raise RuntimeError("Environment batch step cardinality mismatch")
         transitions: list[Any | None] = [None] * len(self._environments)
+        futures: dict[int, concurrent.futures.Future[Any]] = {}
         for index, (environment, action, active) in enumerate(
             zip(self._environments, actions, active_mask, strict=True)
         ):
@@ -279,7 +326,9 @@ class _PerSlotEnvironmentBatch:
                 continue
             if action is None:
                 raise RuntimeError("active Environment slot received no action")
-            transitions[index] = environment.step(action)
+            futures[index] = self._executors[index].submit(environment.step, action)
+        for index, future in futures.items():
+            transitions[index] = future.result()
         return transitions
 
     def projector(self, slot_index: int) -> EnvironmentProjector:
@@ -292,25 +341,34 @@ class _PerSlotEnvironmentBatch:
     def terminate(self, active_mask: Sequence[bool], reason: str) -> None:
         if len(active_mask) != len(self._environments):
             raise RuntimeError("Environment batch terminate cardinality mismatch")
+        # Teardown runs one slot at a time, in slot order. Each slot has its own
+        # worker now, so submitting them all at once would let two Environments
+        # tear down concurrently and in an arbitrary order -- an observable
+        # change for anything that records teardown, and no faster in any way
+        # that matters. One slot's failure must still not skip the next, so
+        # errors are collected and the first is raised once every slot is done.
         first_error: BaseException | None = None
-        for initialized, environment, active in zip(
-            self._initialized, self._environments, active_mask, strict=True
+        for index, (initialized, environment, active) in enumerate(
+            zip(self._initialized, self._environments, active_mask, strict=True)
         ):
             if not initialized or not active:
                 continue
             terminate = getattr(environment, "terminate", None)
             if callable(terminate):
                 try:
-                    terminate(reason)
+                    self._executors[index].submit(terminate, reason).result()
                 except BaseException as exc:
                     first_error = first_error or exc
         if first_error is not None:
             raise first_error
 
     def close(self) -> None:
-        first_error: BaseException | None = None
         closed: set[int] = set()
-        for environment in self._environments:
+        first_error: BaseException | None = None
+        # `self._environments` is a prefix of `self._executors` while a rejected
+        # construction unwinds, so pair them by index rather than by strict zip.
+        # One slot at a time and in slot order, for the reason terminate is.
+        for index, environment in enumerate(self._environments):
             identity = id(environment)
             if identity in closed:
                 continue
@@ -319,9 +377,13 @@ class _PerSlotEnvironmentBatch:
             if not callable(close):
                 continue
             try:
-                close()
+                # Released on the thread that created it, for the same reason it
+                # is stepped there.
+                self._executors[index].submit(close).result()
             except BaseException as exc:
                 first_error = first_error or exc
+        for executor in self._executors:
+            executor.shutdown(wait=True)
         if first_error is not None:
             raise first_error
 
@@ -424,7 +486,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                     f"Environment batch returned {len(initial)} init results for {len(slots)} tasks"
                 )
             for slot, init_result in zip(slots, initial, strict=True):
-                slot.initialize(_normalize_init(init_result))
+                slot.initialize(normalize_environment_init(init_result))
             init_completed = True
 
             for _ in range(self._max_turns):
@@ -638,6 +700,8 @@ def _normalize_transition(result: Any) -> _EnvironmentTransition:
         raise RuntimeError("active Environment slot returned no transition")
     if isinstance(result, _EnvironmentTransition):
         return result
+    if is_dataclass(result) and not isinstance(result, type):
+        return _adapt_transition_record(result)
     if isinstance(result, Mapping):
         return _adapt_legacy_transition(result)
     return _adapt_transition_record(result)
@@ -669,6 +733,9 @@ def _adapt_legacy_transition(result: Mapping[str, Any]) -> _EnvironmentTransitio
         env_action_valid=metadata.get("env_action_valid", True),
         termination_reason=termination_reason,
         metadata=metadata,
+        previous_observation=metadata.get("previous_observation"),
+        raw_observation=metadata.get("raw_observation"),
+        executed_action=metadata.get("executed_action"),
     )
 
 
@@ -699,6 +766,9 @@ def _adapt_transition_record(result: Any) -> _EnvironmentTransition:
         env_action_valid=result.env_action_valid,
         termination_reason=result.termination_reason,
         metadata=result.metadata,
+        previous_observation=copy.deepcopy(getattr(result, "previous_observation", None)),
+        raw_observation=copy.deepcopy(getattr(result, "raw_observation", None)),
+        executed_action=copy.deepcopy(getattr(result, "executed_action", None)),
     )
 
 

@@ -106,6 +106,61 @@ class AgentEpisodeRunner(Protocol):
     def __call__(self, interaction: EpisodeInteraction) -> AgenticRunOutcome: ...
 
 
+def _episode_task_key(task: Any, backend_metadata: Mapping[str, Any]) -> str:
+    """Return the benchmark task identity shared by every rollout of a task.
+
+    Mirrors the evaluator's ``task_uid`` (suite, task index, task name). Falls
+    back to the prepared row id when a backend does not carry the fields, which
+    scopes evidence to that row rather than silently widening it.
+    """
+
+    suite = backend_metadata.get("suite")
+    task_index = backend_metadata.get("task_index")
+    task_name = backend_metadata.get("task_name")
+    if isinstance(suite, str) and suite and isinstance(task_index, int):
+        name = task_name if isinstance(task_name, str) and task_name else "task"
+        return f"{suite}:{task_index}:{name}"
+    return str(task.task_id)
+
+
+@runtime_checkable
+class EpisodeMemory(Protocol):
+    """Carry evidence between episodes of one task.
+
+    Implemented in the Workflows layer, which owns the memory session; this
+    layer only states what it needs and stays free of Workflow imports.
+    ``recall`` returns the agent-facing context block for the episode about to
+    run, empty when there is nothing to inject. ``task_key`` is the benchmark
+    task the episodes are attempts at -- not the prepared row id, which
+    changes with the initial state -- so a later rollout recalls an earlier
+    one.
+
+    Writing is two steps, because the runner is not the authority on whether an
+    episode happened. ``stage`` offers a finished Agent trajectory and holds
+    it; ``settle`` stores it only once the evaluator has accepted the Episode
+    as valid and persisted it. An OpenPI outage, a backend protocol violation,
+    or any other invalidation is infrastructure noise, not evidence about the
+    task, and under ``cross_run`` a single stored one would steer every later
+    run. Invalid episodes are also retried, so an unsettled stage is replaced
+    rather than accumulated.
+
+    No call may raise: a memory fault must not discard an evaluated episode.
+    """
+
+    def recall(self, *, task_key: str, instruction: str, episode_id: str) -> str: ...
+
+    def stage(
+        self,
+        *,
+        task_key: str,
+        instruction: str,
+        episode_id: str,
+        result: object,
+    ) -> None: ...
+
+    def settle(self, *, episode_id: str, accepted: bool) -> None: ...
+
+
 class AgenticRunFailure(RuntimeError):
     """Agent episode failure carrying the JSON evidence completed before it failed."""
 
@@ -184,6 +239,13 @@ class AgenticEvaluationMethod:
         except Exception as exc:
             interaction.latch_fatal(exc)
             raise
+
+    def settle_episode_memory(self, *, episode_id: str, accepted: bool) -> None:
+        """Tell the runner whether the evaluator accepted this Episode."""
+
+        settle = getattr(self._runner, "settle_episode_memory", None)
+        if callable(settle):
+            settle(episode_id=episode_id, accepted=accepted)
 
     def close(self) -> None:
         """The injected Workflows runner owns its run-scoped resources."""
@@ -514,11 +576,14 @@ class RuntimeAgentEpisodeRunner:
         tool_timeout_s: float | None,
         runtime_max_turns: int,
         quarantine: Callable[[BaseException], None],
+        memory: EpisodeMemory | None = None,
         tool_ids: Sequence[str] = _DEFAULT_TOOL_IDS,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         if not isinstance(adapter, _PublicVLAAdapter):
             raise TypeError("adapter must expose infer(observation=..., prompt=...)")
+        if memory is not None and not isinstance(memory, EpisodeMemory):
+            raise TypeError("memory must implement recall(), stage(), and settle()")
         if not callable(load_artifact):
             raise TypeError("load_artifact must be callable")
         if not isinstance(system_prompt, str) or not system_prompt.strip():
@@ -542,6 +607,7 @@ class RuntimeAgentEpisodeRunner:
         if not callable(quarantine):
             raise TypeError("quarantine must be callable")
         self._quarantine = quarantine
+        self._memory = memory
         self._runtime: object | None = None
         self._interaction: EpisodeInteraction | None = None
         self._provider: AgenticVLAProvider | None = None
@@ -554,6 +620,18 @@ class RuntimeAgentEpisodeRunner:
         if self._runtime is not None:
             raise RuntimeError("Agent episode runner runtime is already bound")
         self._runtime = runtime
+
+    def settle_episode_memory(self, *, episode_id: str, accepted: bool) -> None:
+        """Store or drop the trajectory staged for one Episode.
+
+        The evaluator owns this call: only it knows whether the controller
+        judged the Episode valid and whether persistence succeeded. Without
+        memory configured there is nothing staged and nothing to do.
+        """
+
+        if self._memory is None:
+            return
+        self._memory.settle(episode_id=episode_id, accepted=accepted)
 
     def tool_specs(self) -> tuple[Any, ...]:
         """Return the exact specs this runner publishes.
@@ -690,6 +768,28 @@ class RuntimeAgentEpisodeRunner:
                     }
             return evidence
 
+        episode_id = interaction.reset_context.episode_id
+        task_metadata: dict[str, Any] = {
+            "session_id": episode_id,
+            "actor": "robotics-agent",
+        }
+        # Rollouts of one benchmark task are separate prepared rows -- one per
+        # initial state -- so the row id cannot key evidence between them. The
+        # task identity the evaluator schedules by is suite plus task index.
+        task_key = _episode_task_key(task, metadata)
+        if self._memory is not None:
+            # The Environment authors the first model message from the public
+            # instruction, so recall travels beside it rather than inside the
+            # prompt: the runtime appends this block after the environment
+            # content and the Environment never sees it.
+            recalled = self._memory.recall(
+                task_key=task_key,
+                instruction=task.instruction,
+                episode_id=episode_id,
+            )
+            if recalled:
+                task_metadata["agent_memory_context"] = recalled
+
         try:
             result = self._runtime.run(
                 AgentTask(
@@ -697,10 +797,10 @@ class RuntimeAgentEpisodeRunner:
                     system=self._system_prompt,
                     prompt=task.instruction,
                     tools=self._tool_ids,
-                    metadata={
-                        "session_id": interaction.reset_context.episode_id,
-                        "actor": "robotics-agent",
-                    },
+                    # Carries session_id and actor, plus recalled memory when a
+                    # session is configured; built before the call so the
+                    # Environment content still authors the first message.
+                    metadata=task_metadata,
                     task_payload=payload,
                 )
             )
@@ -728,6 +828,16 @@ class RuntimeAgentEpisodeRunner:
                     f"{type(fatal).__name__}: {fatal}",
                     evidence=evidence,
                 ) from fatal
+            # Staged only past the fatal gate, so a VLA outage or a latched
+            # provider failure never becomes evidence about the task. The
+            # evaluator settles it once the Episode is valid and persisted.
+            if self._memory is not None:
+                self._memory.stage(
+                    task_key=task_key,
+                    instruction=task.instruction,
+                    episode_id=episode_id,
+                    result=result,
+                )
             termination_reason = getattr(result, "termination_reason", None)
             if termination_reason == "max_turns":
                 evidence["method_budget"] = {

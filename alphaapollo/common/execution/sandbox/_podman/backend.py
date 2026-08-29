@@ -9,14 +9,18 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.output import format_truncated_output
 from alphaapollo.common.execution.sandbox._podman.cli import (
+    copy_in,
     copy_out,
+    exec_argv,
     exec_in_streaming,
+    inspect_container_image_digest,
     kill_container,
     remove_container,
     run_container,
@@ -145,10 +149,34 @@ class PodmanBackend:
             cpu_seconds=profile.cpu_seconds,
             max_open_files=profile.max_open_files,
             pids_limit=profile.max_processes,
+            gpus=profile.gpus,
+            read_only_root=profile.read_only_root,
+            drop_all_capabilities=profile.drop_all_capabilities,
+            no_new_privileges=profile.no_new_privileges,
+            run_as_user=profile.run_as_user,
+            workspace_tmpfs_bytes=profile.workspace_tmpfs_bytes,
+            tmp_tmpfs_bytes=profile.tmp_tmpfs_bytes,
             timeout_seconds=profile.timeout_seconds,
             runner=runner,
         )
         if result.exit_code != 0:
+            # ``podman run`` can create the named container before crun fails to
+            # start it. Remove that partial resource here because construction
+            # never returns an object whose ordinary ``release`` can own cleanup.
+            try:
+                cleanup = remove_container(self._name, runner=self._runner)
+                if cleanup.exit_code != 0:
+                    logger.warning(
+                        "failed to clean up Podman container %s after startup failure (exit=%s)",
+                        self._name,
+                        cleanup.exit_code,
+                    )
+            except Exception as exc:  # noqa: BLE001 — preserve the startup failure
+                logger.warning(
+                    "error cleaning up Podman container %s after startup failure with %s",
+                    self._name,
+                    type(exc).__name__,
+                )
             raise PodmanBackendError(
                 f"failed to start Podman container {self._name!r} from image "
                 f"{profile.image!r}: exit={result.exit_code} stderr={result.stderr!r}"
@@ -165,9 +193,77 @@ class PodmanBackend:
         """The container name this backend manages."""
         return self._name
 
+    @property
+    def image_digest(self) -> str:
+        """Resolve the immutable digest of the image this container actually uses."""
+
+        if self._released:
+            raise PodmanBackendError("backend has been released")
+        result = inspect_container_image_digest(self._name, runner=self._runner)
+        digest = result.stdout.strip() if result.exit_code == 0 else ""
+        if not digest.startswith("sha256:") or len(digest) != 71:
+            raise PodmanBackendError(
+                f"failed to resolve image digest for container {self._name!r}: "
+                f"exit={result.exit_code} stderr={result.stderr!r}"
+            )
+        return digest
+
     def exec(self, cmd: str) -> ToolCallRecord:
         """Compatibility entry point; execution itself is always streaming."""
         return self.exec_stream(cmd)
+
+    def exec_argv(self, argv: Sequence[str]) -> ToolCallRecord:
+        """Run an argument vector in the container without an intermediate shell.
+
+        Maps the ``exec_argv`` cli result through the same ``_materialize_streams``
+        contract as ``exec``, so a fixed-entrypoint tool gets the same bounded
+        stdout/stderr + timeout handling, but never builds a shell command.
+        """
+        if self._released:
+            raise PodmanBackendError("backend has been released")
+        if self._poisoned:
+            return ToolCallRecord(
+                tool_id=self._tool_id,
+                exit_code=-1,
+                stderr="sandbox is unavailable after a timed-out command; release it",
+            )
+        result = exec_argv(
+            self._name,
+            argv,
+            timeout_seconds=self._profile.timeout_seconds,
+            runner=self._runner,
+        )
+        stdout, stderr, artifacts, truncation, produced = _materialize_streams(
+            result,
+            None,
+        )
+        if result.timed_out or result.cancelled:
+            self._poisoned = True
+            try:
+                kill_container(self._name, runner=self._runner)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("error killing timed-out Podman container %s: %s", self._name, exc)
+            status = "command timed out" if result.timed_out else "command cancelled"
+            return ToolCallRecord(
+                tool_id=self._tool_id,
+                stdout=stdout,
+                stderr=f"{stderr}\n{status}" if stderr else status,
+                exit_code=124 if result.timed_out else 130,
+                fs_diff={},
+                sandbox={"output_truncation": truncation} if truncation else None,
+                artifacts=artifacts,
+                cost=CostProgressRecord(artifacts_produced=produced),
+            )
+        return ToolCallRecord(
+            tool_id=self._tool_id,
+            stdout=stdout,
+            stderr=stderr,
+            exit_code=result.exit_code,
+            fs_diff={},
+            sandbox={"output_truncation": truncation} if truncation else None,
+            artifacts=artifacts,
+            cost=CostProgressRecord(artifacts_produced=produced),
+        )
 
     def exec_with_timeout(
         self,
@@ -327,6 +423,22 @@ class PodmanBackend:
         if result.exit_code != 0:
             raise PodmanBackendError(
                 f"failed to copy {container_path!r} out of container {self._name!r}: "
+                f"exit={result.exit_code} stderr={result.stderr!r}"
+            )
+
+    def copy_in(self, host_src: str, container_path: str) -> None:
+        """Copy ``host_src`` into this backend's container at ``container_path``.
+
+        The staging primitive (``podman cp`` host -> container). The caller owns
+        path validation and digest verification; this fails loud on a non-zero
+        ``podman cp``, mirroring ``copy_out``.
+        """
+        if self._released:
+            raise PodmanBackendError("backend has been released")
+        result = copy_in(self._name, host_src, container_path, runner=self._runner)
+        if result.exit_code != 0:
+            raise PodmanBackendError(
+                f"failed to copy {host_src!r} into container {self._name!r}: "
                 f"exit={result.exit_code} stderr={result.stderr!r}"
             )
 

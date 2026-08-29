@@ -28,6 +28,7 @@ distribution, and every reset resolves exactly one of its records.
 
 from __future__ import annotations
 
+import concurrent.futures
 import importlib
 import logging
 import math
@@ -898,6 +899,35 @@ class LiberoBackend:
         self._termination_reason: str | None = None
         self._steps_used = 0
         self._closed = False
+        # The native environment owns an offscreen GL context, and MuJoCo binds
+        # that context to the thread it was created on: rendering it from any
+        # other thread returns a partially written buffer instead of raising.
+        # One episode is driven from more than one thread -- the evaluation
+        # controller resets and settles it, and the Agent runtime steps it from
+        # a slot worker -- so the affinity has to live with the resource rather
+        # than with every caller. Every entry point that can touch the context
+        # is marshalled onto this single worker; the pure-Python status
+        # properties are not, and stay direct reads.
+        self._gl_executor: concurrent.futures.ThreadPoolExecutor | None = None
+        self._gl_thread: threading.Thread | None = None
+        self._gl_lock = threading.Lock()
+
+    def _on_gl_thread(self, operation: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        """Run one context-touching operation on this Backend's own thread."""
+
+        # Re-entrant calls already hold the thread; submitting again would
+        # deadlock against the single worker that is running them.
+        if self._gl_thread is not None and threading.current_thread() is self._gl_thread:
+            return operation(*args, **kwargs)
+        with self._gl_lock:
+            if self._gl_executor is None:
+                self._gl_executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=1,
+                    thread_name_prefix="libero-gl",
+                )
+                self._gl_thread = self._gl_executor.submit(threading.current_thread).result()
+            executor = self._gl_executor
+        return executor.submit(operation, *args, **kwargs).result()
 
     @property
     def terminated(self) -> bool:
@@ -932,6 +962,15 @@ class LiberoBackend:
         )
 
     def reset(
+        self,
+        task: RobotTask,
+        context: EpisodeResetContext,
+    ) -> RobotResetResult:
+        # Creates the native environment and renders the first observation, so
+        # this is where the GL context gets bound. See ``_on_gl_thread``.
+        return self._on_gl_thread(self._reset_bound, task, context)
+
+    def _reset_bound(
         self,
         task: RobotTask,
         context: EpisodeResetContext,
@@ -1159,6 +1198,10 @@ class LiberoBackend:
         )
 
     def execute(self, action: RobotAction) -> RobotTransition:
+        # Steps the native environment and renders the next frames.
+        return self._on_gl_thread(self._execute_bound, action)
+
+    def _execute_bound(self, action: RobotAction) -> RobotTransition:
         self._require_active("execute")
         if not isinstance(action, RobotAction):
             raise TypeError("action must be a RobotAction")
@@ -1283,6 +1326,27 @@ class LiberoBackend:
         return transition
 
     def close(self) -> None:
+        if self._closed:
+            return
+        # A Backend closed before its first reset never bound a context, so it
+        # has no worker to release it on.
+        try:
+            if self._gl_executor is None:
+                self._close_bound()
+            else:
+                self._on_gl_thread(self._close_bound)
+        finally:
+            with self._gl_lock:
+                executor = self._gl_executor
+                worker = self._gl_thread
+                self._gl_executor = None
+                self._gl_thread = None
+            # A worker cannot join itself; a re-entrant close leaves the
+            # executor to be reclaimed when it goes out of scope.
+            if executor is not None and threading.current_thread() is not worker:
+                executor.shutdown(wait=True)
+
+    def _close_bound(self) -> None:
         if self._closed:
             return
         self._closed = True

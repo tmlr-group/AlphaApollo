@@ -67,16 +67,21 @@ from alphaapollo.reasoning.verification import (
     Lean4Verifier,
     SandboxLean4Runner,
     TemplateLean4SourceBuilder,
+    create_custom_verifier,
+    get_custom_verifier_factory,
 )
 from alphaapollo.workflows.config import (
     ConfigError,
+    MemoryConfig,
     ResourceConfig,
     RoleConfig,
     RunConfig,
     WorkflowConfig,
+    _jsonable,
     _thaw_json,
 )
 from alphaapollo.workflows.records import Workflow
+from alphaapollo.workflows.robotics_episode_memory import build_robotics_episode_memory
 
 __all__ = [
     "ExecutionResources",
@@ -491,9 +496,9 @@ def _validate_composition_config(
                 raise ConfigError(
                     f"verifier target {target!r} is shared by conflicting role configurations"
                 )
-        if resource.type == "lean4":
+        if resource.type in {"custom", "lean4"}:
             for role in unique_roles:
-                _validate_lean4_role(role)
+                _validate_non_agent_verifier_role(role, verifier_type=resource.type)
             resolved[target] = None
             continue
         system_prompt = _validate_agent_verifier_role(first)
@@ -562,8 +567,8 @@ def _validate_agent_verifier_role(role: RoleConfig) -> str:
     return system_prompt
 
 
-def _validate_lean4_role(role: RoleConfig) -> None:
-    """Reject AgentVerifier-only role fields for a deterministic verifier."""
+def _validate_non_agent_verifier_role(role: RoleConfig, *, verifier_type: str) -> None:
+    """Reject AgentVerifier-only role fields for a non-agent Verifier."""
 
     configured: list[str] = []
     if role.system_prompt is not None:
@@ -578,7 +583,8 @@ def _validate_lean4_role(role: RoleConfig) -> None:
         configured.append("tools")
     if configured:
         raise ConfigError(
-            f"lean4 verifier role {role.id!r} cannot configure AgentVerifier-only fields: "
+            f"{verifier_type} verifier role {role.id!r} cannot configure "
+            "AgentVerifier-only fields: "
             f"{configured}"
         )
 
@@ -665,6 +671,7 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
             "concurrency",
             "workspace_root",
             "keep_workspaces",
+            "reuse_workspace",
             "session",
             "tools",
         },
@@ -683,6 +690,8 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
         _non_empty_string(workspace_root, f"{where}.options.workspace_root")
     if not isinstance(options.get("keep_workspaces", False), bool):
         raise ConfigError(f"{where}.options.keep_workspaces must be a bool")
+    if not isinstance(options.get("reuse_workspace", False), bool):
+        raise ConfigError(f"{where}.options.reuse_workspace must be a bool")
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
     _configured_runtime_tools(resource, where=where)
@@ -864,12 +873,33 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
             where="environment.options",
         )
         return
+    if resource.type == "circle_packing":
+        options = _closed_options(
+            resource.options,
+            allowed={"sandbox_image", "timeout_s"},
+            required=set(),
+            where="environment.options",
+        )
+        _non_empty_string(
+            options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
+            "environment.options.sandbox_image",
+        )
+        timeout = options.get("timeout_s", 600.0)
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ConfigError("environment.options.timeout_s must be finite and positive")
+        return
     if resource.type == "robotics":
         _validate_robotics_environment_options(resource.options)
         return
     if resource.type != "default":
         raise ConfigError(
-            "environment.type must be 'default', 'robotics', 'text_only', or 'none', "
+            "environment.type must be 'circle_packing', 'default', 'robotics', "
+            "'text_only', or 'none', "
             f"got {resource.type!r}"
         )
     options = _closed_options(
@@ -927,8 +957,26 @@ def _validate_verifier_resource(name: str, resource: ResourceConfig, config: Run
         if runtime not in config.runtimes:
             raise ConfigError(f"{where} references unknown runtime {runtime!r}")
         return
+    if resource.type == "custom":
+        options = _closed_options(
+            resource.options,
+            allowed={"name", "config"},
+            required={"name"},
+            where=f"{where}.options",
+        )
+        registered_name = _non_empty_string(options["name"], f"{where}.options.name")
+        custom_config = options.get("config", {})
+        if not isinstance(custom_config, Mapping):
+            raise ConfigError(f"{where}.options.config must be a mapping")
+        try:
+            get_custom_verifier_factory(registered_name)
+        except ValueError as exc:
+            raise ConfigError(f"{where}.options.name is invalid: {exc}") from exc
+        return
     if resource.type != "lean4":
-        raise ConfigError(f"{where}.type must be 'agent' or 'lean4', got {resource.type!r}")
+        raise ConfigError(
+            f"{where}.type must be 'agent', 'custom', or 'lean4', got {resource.type!r}"
+        )
     options = _closed_options(
         resource.options,
         allowed={"image", "command", "workdir", "timeout_s", "checker_id", "placeholder"},
@@ -1129,7 +1177,7 @@ def _validate_tool_composition(
     schemas_by_runtime = {
         name: _runtime_tool_schemas(config, verifier_specs, name) for name in runtime_names
     }
-    if config.environment.type == "text_only" and any(
+    if config.environment.type in {"circle_packing", "text_only"} and any(
         schemas_by_runtime[name] for name in runtime_names
     ):
         raise ConfigError("tools require environment.type='default'")
@@ -1241,6 +1289,7 @@ def _build_external_runtime(
         model=options["model"],
         workspace_root=options.get("workspace_root"),
         keep_workspaces=options.get("keep_workspaces", False),
+        reuse_workspace=options.get("reuse_workspace", False),
         concurrency=options.get("concurrency", 1),
         environment_factory=environment_factory,
     )
@@ -1285,6 +1334,13 @@ def _environment_factory(resource: ResourceConfig) -> Any:
             )
         if resource.type == "text_only":
             environment: object = _TextOnlyEnvironment()
+        elif resource.type == "circle_packing":
+            from alphaapollo.common.environment.circle_packing import CirclePackingEnvironment
+
+            environment = CirclePackingEnvironment(
+                sandbox_image=options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
+                timeout_s=options.get("timeout_s", 600.0),
+            )
         elif resource.type == "robotics":
             environment = _robotics_environment(task, options)
         else:
@@ -1341,6 +1397,8 @@ def _build_verifier(
         assert spec is not None
         return AgentVerifier(runtimes[spec.runtime_key], spec.config), ()  # type: ignore[arg-type]
     options = _thaw_json(resource.options)
+    if resource.type == "custom":
+        return create_custom_verifier(options["name"], options.get("config", {})), ()
     runner = SandboxLean4Runner(
         image=options.get("image", "alphaapollo-lean:v4.24.0"),
         command=tuple(options.get("command", ("lake", "env", "lean"))),
@@ -1966,8 +2024,17 @@ class RobotEvaluationResources:
         return False
 
 
-def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationResources:
-    """Acquire one run-scoped robotics method without resetting the simulator."""
+def compose_robotics_evaluation_resources(
+    config: RunConfig,
+    *,
+    root: Path | None = None,
+) -> RobotEvaluationResources:
+    """Acquire one run-scoped robotics method without resetting the simulator.
+
+    ``root`` is the run root the caller resolved, which a ``workdir`` argument
+    can move off ``output.directory``. Only memory reads it, and only so its
+    journal stays with the run whose Episodes it describes.
+    """
 
     _validate_robotics_evaluation_config(config)
     backend_resource = _nested_resource(
@@ -2101,6 +2168,7 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 ),
                 runtime_max_turns=runtime_max_turns,
                 quarantine=fatal_adapter.quarantine,
+                memory=build_robotics_episode_memory(config, root=root),
                 tool_ids=granted_tools,
             )
             # Same tuple the Environment publishes, so the schema the model is
@@ -2169,6 +2237,14 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 },
                 "generation_backend": generation_identity,
             }
+            # Memory changes what the model is shown, so two runs differing only
+            # in it are not the same method. The key is added only when memory
+            # is configured: before this route could reach memory at all, the
+            # absent representation was no key, and every memory-off identity
+            # has to keep it.
+            memory_identity = _robotics_memory_identity(config.memory)
+            if memory_identity is not None:
+                method["memory"] = memory_identity
         owned.append(evaluation_method)
         return RobotEvaluationResources(
             driver=evaluation_method,
@@ -2901,6 +2977,51 @@ def _robotics_nonnegative_int(value: object, *, where: str) -> int | None:
     return value
 
 
+def _robotics_memory_identity(memory: object) -> dict[str, Any] | None:
+    """Return the behavior-relevant memory identity for the run manifest.
+
+    ``None`` when memory is absent, so a memory-off method identity carries no
+    memory key at all. Persistent backend configuration is reduced to a digest:
+    it holds credentials and machine-local paths, and the manifest is published
+    evidence, but two different stores are still two different identities.
+    """
+
+    if memory is None:
+        return None
+    if not isinstance(memory, MemoryConfig):
+        raise ConfigError("run.memory must be a MemoryConfig")
+    identity: dict[str, Any] = {
+        "adapter": memory.adapter,
+        "mode": memory.mode,
+        "profile": memory.profile,
+        "top_k": memory.top_k,
+        "cross_run": memory.cross_run,
+        "persistent_backend": memory.persistent_backend,
+    }
+    if memory.persistent_config is not None:
+        identity["persistent_config_digest"] = hashlib.sha256(
+            json.dumps(_jsonable(memory.persistent_config), sort_keys=True).encode("utf-8")
+        ).hexdigest()
+    return identity
+
+
+def _public_robot_instruction(task: object) -> str:
+    """Return the task instruction the Environment validates against.
+
+    Memory is an agent-facing context layer: the executor appends recalled
+    evidence to ``AgentTask.prompt`` and keeps the unaugmented public
+    instruction in ``metadata['environment_user_prompt']`` for exactly this
+    purpose, so enabling memory never reads as a changed task definition. Same
+    key and same fallback as ``invoke_environment_init``.
+    """
+
+    metadata = getattr(task, "metadata", None)
+    public = metadata.get("environment_user_prompt") if isinstance(metadata, Mapping) else None
+    if public is None:
+        public = getattr(task, "prompt", None)
+    return _non_empty_string(public, "robotics task.prompt")
+
+
 def _bind_robot_episode(task: object, options: Mapping[str, Any], backend: object) -> object:
     """Consume private prepared-task data and return one public episode handle."""
 
@@ -2931,7 +3052,7 @@ def _bind_robot_episode(task: object, options: Mapping[str, Any], backend: objec
     initial_state_index = backend_metadata.pop("initial_state_index", None)
     payload_simulator_seed = backend_metadata.pop("simulator_seed", None)
 
-    instruction = _non_empty_string(getattr(task, "prompt", None), "robotics task.prompt")
+    instruction = _public_robot_instruction(task)
     payload_instruction = task_payload.get("instruction")
     if (
         payload_instruction is not None
@@ -3100,7 +3221,11 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         assert isinstance(task_payload, Mapping)
         return RobotEnvironment(
             episode=episode,
-            instruction=_non_empty_string(getattr(task, "prompt", None), "robotics task.prompt"),
+            # The public task instruction, not the agent-facing prompt: memory
+            # recall is appended to AgentTask.prompt, and init() checks this
+            # value against the EnvironmentContext user_prompt the runtime
+            # takes from the same metadata key.
+            instruction=_public_robot_instruction(task),
             task_id=_non_empty_string(getattr(task, "task_id", None), "robotics task.task_id"),
             benchmark=_non_empty_string(
                 task_payload.get("benchmark"), "robotics task_payload.benchmark"
