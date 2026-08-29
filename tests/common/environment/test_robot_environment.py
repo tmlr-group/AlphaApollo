@@ -47,6 +47,20 @@ from alphaapollo.common.generation import ToolCall
 from alphaapollo.common.trajectory.recorder import EnvironmentEventKind
 
 
+def _png_bytes(top_left: tuple[int, int, int] = (255, 0, 0)) -> bytes:
+    """A real 2x2 PNG whose corners differ, so a rotation is detectable."""
+
+    import io
+
+    from PIL import Image
+
+    image = Image.new("RGB", (2, 2), (0, 0, 255))
+    image.putpixel((0, 0), top_left)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 def _observation() -> RobotObservation:
     return RobotObservation(state=[0.0, 0.0, 0.0], artifact_refs=())
 
@@ -814,7 +828,7 @@ def test_init_projects_reset_observation_images_and_info_to_the_first_turn() -> 
 
     def load_artifact(ref: ArtifactRef) -> bytes:
         loaded.append(ref.id)
-        return b"robot-camera-frame"
+        return _png_bytes()
 
     env = RobotEnvironment(
         backend=backend,
@@ -1440,7 +1454,7 @@ def test_continuation_uses_images_preloaded_during_the_environment_step() -> Non
 
     def load_artifact(ref: Any) -> bytes:
         loaded.append(ref)
-        return b"frame"
+        return _png_bytes()
 
     env = RobotEnvironment(
         backend=backend,
@@ -1849,3 +1863,68 @@ def test_agent_failure_counters_are_validated_and_bounded() -> None:
     assert len(json.dumps(fail_closed, sort_keys=True).encode("utf-8")) <= (
         MAX_OBSERVATION_STREAM_BYTES + 512
     )
+
+
+class TestModelVisibleImageOrientation:
+    """The planner must see the scene the same way up as the policy does.
+
+    A MuJoCo Backend stores the raw render buffer, which is upside down. The
+    VLA adapter turns it back before the policy sees it. The planner reads the
+    same stored bytes, so without the same step it was asked spatial questions
+    -- which bowl is *between* the plate and the ramekin -- about an upside-down
+    picture. Nothing failed; the answers were just worse.
+    """
+
+    @staticmethod
+    def _decode(block):
+        import base64
+        import io
+
+        from PIL import Image
+
+        url = block["image_url"]["url"]
+        data = base64.b64decode(url.split(",", 1)[1])
+        return Image.open(io.BytesIO(data)).convert("RGB")
+
+    def _blocks(self, stored_orientation):
+        from alphaapollo.common.environment.robotics.projection import (
+            load_observation_image_blocks,
+        )
+        from alphaapollo.common.execution.robotics.schemas import (
+            ArtifactRef,
+            PublicRobotObservation,
+            PublicRobotRGBView,
+            RobotCameraRole,
+        )
+
+        view = PublicRobotRGBView(
+            name="fixed_camera",
+            role=RobotCameraRole.FIXED,
+            artifact_ref=ArtifactRef(id="1" * 64, type="image/png", created_by="test"),
+        )
+        observation = PublicRobotObservation(rgb_views=(view,))
+        return load_observation_image_blocks(
+            observation,
+            lambda ref: _png_bytes(),
+            stored_orientation=stored_orientation,
+        )
+
+    def test_raw_frames_are_turned_the_right_way_up(self) -> None:
+        blocks = self._blocks("raw")
+
+        image = self._decode(blocks[1])
+
+        # _png_bytes marks the top-left corner; a 180 turn moves it to bottom-right.
+        assert image.getpixel((1, 1)) == (255, 0, 0)
+        assert image.getpixel((0, 0)) == (0, 0, 255)
+
+    def test_upright_frames_are_passed_through_untouched(self) -> None:
+        blocks = self._blocks("upright")
+
+        image = self._decode(blocks[1])
+
+        assert image.getpixel((0, 0)) == (255, 0, 0)
+
+    def test_an_unknown_orientation_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="stored_orientation must be one of"):
+            self._blocks("sideways")

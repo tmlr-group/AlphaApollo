@@ -35,6 +35,9 @@ __all__ = [
     "agent_observation_payload",
     "agent_tool_response_payload",
     "format_observation",
+    "STORED_ORIENTATIONS",
+    "STORED_ORIENTATION_RAW",
+    "STORED_ORIENTATION_UPRIGHT",
     "load_observation_image_blocks",
     "observation_payload",
     "observation_to_payload",
@@ -46,6 +49,16 @@ __all__ = [
 _VLA_TOOL_ID = "vla_act"
 _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 _PRIMITIVE_TOOL_IDS = frozenset({"set_gripper", "retreat", "move_to", "rotate_wrist"})
+
+#: How a Backend stores its RGB frames, so the projection knows whether the
+#: model-visible copy needs turning the right way up.
+#:
+#: ``raw`` is the MuJoCo render buffer, which is upside down; LIBERO and
+#: RoboCasa both store this. ``upright`` is already the right way up and is
+#: passed through untouched.
+STORED_ORIENTATION_RAW = "raw"
+STORED_ORIENTATION_UPRIGHT = "upright"
+STORED_ORIENTATIONS = (STORED_ORIENTATION_RAW, STORED_ORIENTATION_UPRIGHT)
 _PUBLIC_PROPRIO_FIELDS = frozenset(
     {
         "joint_positions_rad",
@@ -209,6 +222,8 @@ def format_observation(payload: Mapping[str, Any]) -> str:
 def load_observation_image_blocks(
     observation: PublicRobotObservation,
     load_artifact: Callable[[Any], bytes],
+    *,
+    stored_orientation: str = STORED_ORIENTATION_RAW,
 ) -> tuple[Mapping[str, Any], ...]:
     """Resolve image artifacts while the environment can isolate failures.
 
@@ -221,7 +236,9 @@ def load_observation_image_blocks(
         raise TypeError("observation must be a PublicRobotObservation")
     if not callable(load_artifact):
         raise TypeError("load_artifact must be callable")
-    return tuple(_image_blocks(observation, load_artifact))
+    if stored_orientation not in STORED_ORIENTATIONS:
+        raise ValueError(f"stored_orientation must be one of {list(STORED_ORIENTATIONS)}")
+    return tuple(_image_blocks(observation, load_artifact, stored_orientation=stored_orientation))
 
 
 def robot_continuation_messages(
@@ -246,9 +263,35 @@ def robot_continuation_messages(
     return tuple(messages)
 
 
+def _rotated_180(data: bytes) -> bytes:
+    """Turn a stored frame the right way up for a model that reads images.
+
+    A MuJoCo backend stores the raw render buffer, which is upside down. The
+    VLA adapter already turns it back before the policy sees it. The planner
+    reads the same stored bytes and had no such step, so it was shown an
+    upside-down scene while being asked spatial questions about it -- which
+    object is *between* two others, which is *on* the cabinet. Nothing failed;
+    the answers were just worse than they should have been.
+    """
+
+    try:
+        import io
+
+        from PIL import Image
+    except ImportError as exc:  # pragma: no cover - Pillow ships with the image path
+        raise RuntimeError("model-visible image orientation requires Pillow") from exc
+    with Image.open(io.BytesIO(data)) as image:
+        rotated = image.rotate(180)
+        buffer = io.BytesIO()
+        rotated.save(buffer, format=image.format or "PNG")
+    return buffer.getvalue()
+
+
 def _image_blocks(
     observation: PublicRobotObservation,
     load_artifact: Callable[[Any], bytes],
+    *,
+    stored_orientation: str = STORED_ORIENTATION_RAW,
 ) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     for view in observation.rgb_views:
@@ -260,6 +303,8 @@ def _image_blocks(
             raise TypeError(f"image artifact {ref.id!r} loader must return bytes")
         if not data:
             raise ValueError(f"image artifact {ref.id!r} is empty")
+        if stored_orientation == STORED_ORIENTATION_RAW:
+            data = _rotated_180(data)
         blocks.append({"type": "text", "text": role.upper()})
         encoded = base64.b64encode(data).decode("ascii")
         blocks.append(

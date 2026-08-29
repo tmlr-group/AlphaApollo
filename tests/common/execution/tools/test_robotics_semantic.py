@@ -52,6 +52,18 @@ from alphaapollo.common.execution.tools.robotics import mcp as mcp_adapters
 from alphaapollo.common.execution.tools.robotics._shared import runtime_failure
 
 
+def _png_bytes() -> bytes:
+    """A real PNG, because model-visible frames are decoded to fix orientation."""
+
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2), (0, 0, 255)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 def _observation(*, frame: str = "frame-1") -> RobotObservation:
     return RobotObservation(
         state={"camera": {"artifact_id": f"sha256:{frame}", "media_type": "image/png"}},
@@ -542,7 +554,7 @@ def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> Non
         backend=backend,
         tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
         catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
-        load_artifact=lambda _ref: b"camera-frame",
+        load_artifact=lambda _ref: _png_bytes(),
     )
     environment.init(
         EnvironmentContext(
