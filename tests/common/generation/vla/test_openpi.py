@@ -1,8 +1,7 @@
 """CPU tests for the Common ``OpenPIClientPolicy`` (#294 policy-layer slice).
 
 No ``openpi_client`` install is required: the websocket client module is
-stubbed via ``sys.modules`` (the pattern established by the robocasa snapshot
-tests). The constructor's reachability pre-check runs against real local
+stubbed via ``sys.modules``. The constructor's reachability pre-check runs against real local
 sockets so the code path under test is the production one. The fake server's
 metadata matches the versioned envelope emitted by the #321 launcher.
 """

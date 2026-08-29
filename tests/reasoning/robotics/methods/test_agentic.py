@@ -26,11 +26,13 @@ from alphaapollo.common.execution.tools.robotics import (
 )
 from alphaapollo.common.generation import GenerationRequest, GenerationResponse, ToolCall
 from alphaapollo.reasoning.robotics import (
+    EVALUATION_TOOL_IDS,
     AgenticEvaluationMethod,
     AgenticRunOutcome,
     AgenticVLAProvider,
     EpisodeInteraction,
     RuntimeAgentEpisodeRunner,
+    validate_evaluation_tool_ids,
 )
 from alphaapollo.reasoning.runtime import (
     AgentResult,
@@ -426,6 +428,172 @@ def test_agentic_outcome_rejects_non_json_evidence() -> None:
             termination_reason="done",
             evidence={"unsafe": object()},
         )
+
+
+def test_evaluation_tool_grant_normalizes_and_requires_the_mandatory_tools() -> None:
+    assert validate_evaluation_tool_ids(["finish", "move_to", "vla_act"]) == (
+        "vla_act",
+        "move_to",
+        "finish",
+    )
+    assert validate_evaluation_tool_ids(EVALUATION_TOOL_IDS) == EVALUATION_TOOL_IDS
+
+    with pytest.raises(ValueError, match=r"requires the tools \['finish'\]"):
+        validate_evaluation_tool_ids(["vla_act"])
+    with pytest.raises(ValueError, match=r"requires the tools \['vla_act'\]"):
+        validate_evaluation_tool_ids(["finish", "move_to"])
+    with pytest.raises(ValueError, match="duplicate"):
+        validate_evaluation_tool_ids(["vla_act", "vla_act", "finish"])
+
+
+def test_evaluation_tool_grant_rejects_tools_the_composition_cannot_serve() -> None:
+    """Perception and depth inspection have no provider or capability here."""
+
+    for unsupported in ("segment", "detect_objects", "view_camera_meta", "back_project"):
+        with pytest.raises(ValueError, match=f"cannot grant \\['{unsupported}'\\]"):
+            validate_evaluation_tool_ids(["vla_act", unsupported, "finish"])
+
+
+def _tool_runner(tool_ids: Sequence[str]) -> RuntimeAgentEpisodeRunner:
+    return RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=lambda _error: None,
+        tool_ids=tool_ids,
+    )
+
+
+def test_environment_factory_registers_only_the_granted_tools() -> None:
+    interaction = _interaction()
+    runner = _tool_runner(EVALUATION_TOOL_IDS)
+    runner._interaction = interaction
+
+    environment = runner.environment_factory(None)
+    robot_environment = environment._environment
+    executable_ids = {spec.tool_id for spec in robot_environment._catalog.list_specs()}
+    finish_ids = {spec.tool_id for spec in robot_environment._finish_catalog.list_specs()}
+
+    # RobotEnvironment holds finish in its own catalog, so the executable half is
+    # exactly what the bridge dispatches.
+    assert executable_ids == set(EVALUATION_TOOL_IDS) - {"finish"}
+    assert finish_ids == {"finish"}
+
+
+def test_environment_factory_defaults_to_the_minimal_grant() -> None:
+    interaction = _interaction()
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=lambda _error: None,
+    )
+    runner._interaction = interaction
+
+    environment = runner.environment_factory(None)
+    executable_ids = {spec.tool_id for spec in environment._environment._catalog.list_specs()}
+
+    assert executable_ids == {"vla_act"}
+
+
+def test_environment_factory_advertises_the_configured_vla_budget_as_a_ceiling() -> None:
+    """`max_vla_actions` is the bound, not just the default the model may raise."""
+
+    interaction = _interaction()
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=25,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=lambda _error: None,
+    )
+    runner._interaction = interaction
+
+    environment = runner.environment_factory(None)
+    spec = next(
+        item for item in environment._environment._catalog.list_specs() if item.tool_id == "vla_act"
+    )
+
+    assert spec.parameters["properties"]["max_actions"]["maximum"] == 25
+
+
+def test_generation_request_publishes_the_same_narrowed_schema_as_the_environment() -> None:
+    """The model must be told the bound the handler enforces.
+
+    Nothing validates arguments against the catalog, so a Runtime advertising
+    the package default while the Environment enforces the configured budget
+    would refuse a request the published schema invited.
+    """
+
+    interaction = _interaction()
+    captured: list[GenerationRequest] = []
+
+    class RecordingGenerationBackend:
+        def generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
+            captured.extend(requests)
+            request = requests[0]
+            return [
+                GenerationResponse(
+                    request_id=request.request_id,
+                    group_id=request.group_id,
+                    sample_id=request.sample_id,
+                    content="",
+                    finish_reason="tool_calls",
+                    tool_calls=(
+                        ToolCall(
+                            id="finish-call",
+                            name="finish",
+                            arguments='{"status":"failure","summary":"stopping"}',
+                        ),
+                    ),
+                )
+            ]
+
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=25,
+        tool_timeout_s=None,
+        runtime_max_turns=2,
+        quarantine=lambda _error: None,
+    )
+    # Exactly what the composition root passes to the Runtime.
+    published = tuple(
+        spec.to_openai_tool() for spec in ToolCatalog(runner.tool_specs()).list_specs()
+    )
+    runtime = AlphaApolloAgentRuntime(
+        RecordingGenerationBackend(),
+        model="fake",
+        environment_factory=runner.environment_factory,
+        max_turns=2,
+        tools=published,
+    )
+    runner.bind_runtime(runtime)
+
+    runner(interaction)
+
+    assert captured
+    tools = {tool["function"]["name"]: tool for tool in captured[0].tools}
+    advertised = tools["vla_act"]["function"]["parameters"]["properties"]["max_actions"]["maximum"]
+
+    assert advertised == 25
 
 
 def test_runner_passes_recall_beside_the_prompt_and_records_the_trajectory() -> None:

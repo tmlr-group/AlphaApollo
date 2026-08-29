@@ -327,6 +327,15 @@ def test_real_diagnostic_run_configs_complete_canonical_cli_offline_slice(
     assert (tmp_path / "run" / "run_manifest.json").is_file()
     manifest = json.loads((tmp_path / "run" / "run_manifest.json").read_text(encoding="utf-8"))
     report = json.loads((tmp_path / "run" / "report.json").read_text(encoding="utf-8"))
+    result_paths = list((tmp_path / "run" / "episodes").glob("*/result.json"))
+    evidence_paths = list((tmp_path / "run" / "episodes").glob("*/episode.json"))
+    assert len(result_paths) == len(evidence_paths) == 1
+    result = json.loads(result_paths[0].read_text(encoding="utf-8"))
+    evidence = json.loads(evidence_paths[0].read_text(encoding="utf-8"))
+    assert Path(result["trajectory_location"]).resolve() == evidence_paths[0].resolve()
+    assert len(result["evaluation"]["evidence_digest"]) == 64
+    assert evidence["actions"]
+    assert evidence["driver_attempts"]
     assert report["type"] == "robotics_evaluation"
     assert report["status"] == "DIAGNOSTIC_COMPLETE"
     assert report["suites"]["libero_spatial"]["expected_episodes"] == 1

@@ -47,6 +47,7 @@ from typing import Any
 from alphaapollo.common.execution.process_group import signal_process_group
 from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
 from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
+from alphaapollo.reasoning.robotics.methods.agentic import validate_evaluation_tool_ids
 from alphaapollo.reasoning.robotics.profile import (
     PROFILE_OWNED_OPTION_KEYS as _PROFILE_OWNED_OPTION_KEYS,
 )
@@ -1716,10 +1717,10 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     _validate_runtime_resource(runtime_name, runtime)
     runtime_options = _thaw_json(runtime.options)
     tools = _configured_runtime_tools(runtime, where=f"runtime {runtime_name!r}")
-    if tools != ("vla_act", "finish"):
-        raise ConfigError(
-            f"runtime {runtime_name!r}.options.tools must be exactly ['vla_act', 'finish']"
-        )
+    try:
+        validate_evaluation_tool_ids(tools)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"runtime {runtime_name!r}.options.tools is invalid: {exc}") from exc
     sampling = runtime_options.get("sampling", {})
     if isinstance(sampling, Mapping) and sampling.get("provider_options"):
         raise ConfigError(
@@ -2129,7 +2130,6 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
             method: Mapping[str, Any] = {"driver": "direct"}
         else:
             from alphaapollo.common.execution.tools import ToolCatalog
-            from alphaapollo.common.execution.tools.robotics import FINISH_SPEC, VLA_ACT_SPEC
             from alphaapollo.reasoning.robotics import (
                 AgenticEvaluationMethod,
                 RuntimeAgentEpisodeRunner,
@@ -2140,6 +2140,9 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
             runtime_resource = config.runtimes[runtime_name]
             runtime_options = _thaw_json(runtime_resource.options)
             runtime_max_turns = int(runtime_options.get("max_turns", 6))
+            granted_tools = validate_evaluation_tool_ids(
+                _configured_runtime_tools(runtime_resource, where=f"runtime {runtime_name!r}")
+            )
             bridge = RuntimeAgentEpisodeRunner(
                 adapter=fatal_adapter,
                 load_artifact=store.get,
@@ -2155,15 +2158,18 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 runtime_max_turns=runtime_max_turns,
                 quarantine=fatal_adapter.quarantine,
                 memory=build_robotics_episode_memory(config),
+                tool_ids=granted_tools,
             )
-            catalog = ToolCatalog((VLA_ACT_SPEC, FINISH_SPEC))
+            # Same tuple the Environment publishes, so the schema the model is
+            # given is the schema the handler enforces.
+            catalog = ToolCatalog(bridge.tool_specs())
             runtime, owned_generation_backend = _build_runtime(
                 runtime_name,
                 runtime_resource,
                 environment_factory=bridge.environment_factory,
                 verifier_formats={},
                 tools=tuple(spec.to_openai_tool() for spec in catalog.list_specs()),
-                tool_ids=("vla_act", "finish"),
+                tool_ids=granted_tools,
             )
             if owned_generation_backend is not None:
                 owned.append(owned_generation_backend)
@@ -2206,7 +2212,7 @@ def compose_robotics_evaluation_resources(config: RunConfig) -> RobotEvaluationR
                 "system_prompt_digest": hashlib.sha256(
                     options["system_prompt"].encode("utf-8")
                 ).hexdigest(),
-                "tools": ["vla_act", "finish"],
+                "tools": list(granted_tools),
                 "max_turns": runtime_max_turns,
                 "max_vla_actions": int(options.get("max_vla_actions", 25)),
                 "tool_timeout_s": options.get("tool_timeout_s"),
@@ -2487,29 +2493,15 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
     if resource.type == "fake":
         _fake_robot_backend_spec(value)
         return
-    if resource.type not in {"libero", "remote", "robocasa"}:
+    if resource.type not in {"libero", "remote"}:
         raise ConfigError(
-            "environment.options.backend.type must be 'fake', 'libero', 'remote', or 'robocasa', "
+            "environment.options.backend.type must be 'fake', 'libero', or 'remote', "
             f"got {resource.type!r}"
         )
     if artifact_root is None:
         raise ConfigError(
             f"environment.options.artifact_root is required for a {resource.type} backend"
         )
-    if resource.type == "robocasa":
-        options = _closed_options(
-            resource.options,
-            allowed={"environment_version", "enable_depth"},
-            required=set(),
-            where="environment.options.backend.options",
-        )
-        if "environment_version" in options:
-            _non_empty_string(
-                options["environment_version"],
-                "environment.options.backend.options.environment_version",
-            )
-        _validate_enable_depth(options)
-        return
     if resource.type == "libero":
         _validate_libero_backend_options(resource.options)
         return
@@ -2764,35 +2756,6 @@ def _remote_robot_backend(
     except BaseException:
         transport.close()
         raise
-
-
-def _robocasa_robot_backend(
-    value: object,
-    *,
-    artifact_store: object,
-) -> object:
-    """Build the optional-dependency-free-at-import RoboCasa adapter."""
-
-    from alphaapollo.common.execution.robotics.backends import RoboCasaBackend
-    from alphaapollo.common.execution.workspace import ArtifactStore
-
-    if not isinstance(artifact_store, ArtifactStore):
-        raise TypeError("artifact_store must be an ArtifactStore")
-    resource = _nested_resource(value, where="environment.options.backend")
-    if resource.type != "robocasa":
-        raise ConfigError("environment.options.backend.type must be 'robocasa'")
-    options = _closed_options(
-        resource.options,
-        allowed={"environment_version", "enable_depth"},
-        required=set(),
-        where="environment.options.backend.options",
-    )
-    _validate_enable_depth(options)
-    return RoboCasaBackend(
-        artifact_store=artifact_store,
-        environment_version=options.get("environment_version"),
-        enable_depth=options.get("enable_depth", False),
-    )
 
 
 def _fake_vla_provider(value: object) -> _ScriptedVLAProvider:
@@ -3055,15 +3018,14 @@ def _bind_robot_episode(task: object, options: Mapping[str, Any], backend: objec
     ).strip()
     benchmark_key = benchmark.lower()
     # No Backend owns a horizon on the merged contract (LIBERO rejects the
-    # field outright; RoboCasa ignores it). The prepared value is not
-    # discarded: _resolve_robot_horizon honors it as the RobotEnvironment
-    # horizon, the sole enforcement owner.
+    # field outright). The prepared value is not discarded:
+    # _resolve_robot_horizon honors it as the RobotEnvironment horizon, the
+    # sole enforcement owner.
     backend_metadata.pop("max_episode_steps", None)
 
     # Simulator identity is evaluator-owned: it comes only from the prepared
     # payload or explicit environment configuration, never from the runtime's
-    # model-sampling seed (#83d650c). RoboCasa pins it to the prepared
-    # scene_seed and refuses a divergent explicit value.
+    # model-sampling seed (#83d650c).
     payload_seed = _robotics_nonnegative_int(
         payload_simulator_seed,
         where="robotics task_payload.simulator_seed",
@@ -3077,18 +3039,6 @@ def _bind_robot_episode(task: object, options: Mapping[str, Any], backend: objec
             "robotics task_payload.simulator_seed conflicts with environment.options.simulator_seed"
         )
     simulator_seed = payload_seed if payload_seed is not None else configured_seed
-    if benchmark_key in {"robocasa", "robocasa365"}:
-        scene_seed = _robotics_nonnegative_int(
-            backend_metadata.get("scene_seed"),
-            where="robotics task_payload.scene_seed",
-        )
-        if scene_seed is None:
-            raise ConfigError("RoboCasa robotics task_payload.scene_seed is required")
-        if simulator_seed is not None and simulator_seed != scene_seed:
-            raise ConfigError(
-                f"robotics simulator_seed must match the prepared RoboCasa scene_seed {scene_seed}"
-            )
-        simulator_seed = scene_seed
     if simulator_seed is None:
         raise ConfigError(
             "robotics simulator seed is required in task_payload or environment options"
@@ -3136,8 +3086,8 @@ def _resolve_robot_horizon(
     """Resolve the episode horizon from the run options and prepared payload.
 
     A prepared payload may pin ``max_episode_steps``. Since the merged #329
-    contract removed every Backend-owned horizon (RoboCasa included),
-    ``RobotEnvironment`` is the sole enforcement owner for every benchmark:
+    contract removed every Backend-owned horizon, ``RobotEnvironment`` is the
+    sole enforcement owner for every benchmark:
     the prepared value must reach it rather than being silently dropped, and
     a conflicting explicit run configuration fails closed, mirroring
     ``simulator_seed``.
@@ -3193,15 +3143,9 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         if artifact_store is None:
             raise ConfigError("environment.options.artifact_root is required for a remote backend")
         backend = _remote_robot_backend(options["backend"])
-    elif backend_resource.type == "robocasa":
-        if artifact_store is None:
-            raise ConfigError(
-                "environment.options.artifact_root is required for a RoboCasa backend"
-            )
-        backend = _robocasa_robot_backend(options["backend"], artifact_store=artifact_store)
     else:  # validation normally catches this; keep the factory defensive for direct callers.
         raise ConfigError(
-            "environment.options.backend.type must be 'fake', 'libero', 'remote', or 'robocasa', "
+            "environment.options.backend.type must be 'fake', 'libero', or 'remote', "
             f"got {backend_resource.type!r}"
         )
     resources: list[object] = [backend]

@@ -39,11 +39,11 @@ jobs:
           node-version: "24"
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -e ".[dev]"
-      - run: ruff check alphaapollo tests
-      - run: ruff format --check alphaapollo tests
+      - run: ruff check alphaapollo requirements tests
+      - run: ruff format --check alphaapollo requirements tests
       - run: python -m pytest -q
       - run: python -m alphaapollo._schema_export
-      - run: python -m compileall -q alphaapollo tests
+      - run: python -m compileall -q alphaapollo requirements tests
       - name: Verify the pinned lightweight OpenPI client after the common suite
         if: matrix.python-version == '3.10'
         run: |
@@ -85,6 +85,53 @@ jobs:
             tests/learning/test_rollout_response_bridge.py \
             tests/learning/test_rollout_tensors.py \
             tests/learning/on_policy/test_runtime_contract.py
+
+  robotics-install:
+    runs-on: ubuntu-22.04
+    env:
+      MPLBACKEND: Agg
+      MUJOCO_GL: osmesa
+      PYOPENGL_PLATFORM: osmesa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install administrator-owned rendering prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            ffmpeg \
+            libgl1-mesa-dev \
+            libglew-dev \
+            libglfw3-dev \
+            libosmesa6-dev \
+            patchelf
+      - name: Install the pinned environment tool
+        run: python -m pip install uv==0.12.7
+      - name: Confirm the source submodules start uninitialized
+        run: |
+          test ! -f third_party/libero/libero/libero/__init__.py
+          test ! -f third_party/openpi/packages/openpi-client/pyproject.toml
+      - name: Install and verify the locked LIBERO evaluator
+        run: bash requirements/install.sh robotics --env libero
+      - name: Independently confirm the Robotics lockfile is current
+        run: uv lock --project requirements/robotics --check
+      - name: Re-run verification from the installed interpreter
+        run: |
+          export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
+          .venv-robotics/bin/python -I requirements/robotics/verify.py
+      - name: Run the canonical Direct and Agentic fixtures from the installed environment
+        run: |
+          export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
+          .venv-robotics/bin/python -m pytest -q \
+            tests/examples/robotics/test_robotics_evaluation_runs.py
+      - name: Confirm installation boundaries
+        run: |
+          test ! -d third_party/openpi/.venv
+          test -z "$(find .venv-robotics/libero/datasets -mindepth 1 -print -quit)"
+          git diff --exit-code -- requirements/robotics/uv.lock
 
   wheel:
     runs-on: ubuntu-latest

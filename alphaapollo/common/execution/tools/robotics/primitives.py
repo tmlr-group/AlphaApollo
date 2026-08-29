@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -170,6 +171,13 @@ def _yaw_from_quat(quat: Sequence[float]) -> float:
     return math.atan2(r10, r00)
 
 
+_monotonic = time.monotonic
+
+
+def _expired(deadline: float | None) -> bool:
+    return deadline is not None and _monotonic() >= deadline
+
+
 @dataclass
 class PrimitiveTools:
     episode: RobotEpisode
@@ -223,6 +231,13 @@ class PrimitiveTools:
         else:
             self._action_in_flight = False
             return transition
+
+    @staticmethod
+    def _raise_if_no_progress(tool_id: str, used: int) -> None:
+        """Mirror ``vla_act``: partial progress is a result, none is a timeout."""
+
+        if used == 0:
+            raise TimeoutError(f"{tool_id} timeout budget exhausted before any action executed")
 
     def _failure_progress(self) -> tuple[dict[str, int], bool]:
         """Return counters only when the episode snapshot remains trustworthy."""
@@ -286,6 +301,8 @@ class PrimitiveTools:
         self,
         request: ToolRequest,
         context: ExecutionContext,
+        *,
+        deadline: float | None = None,
     ) -> ToolResponse:
         command = -1.0 if request.arguments["open"] else 1.0
         requested_steps = int(request.arguments.get("steps", 8))
@@ -295,6 +312,9 @@ class PrimitiveTools:
         transition = None
         used = 0
         while used < steps:
+            if _expired(deadline):
+                self._raise_if_no_progress(request.tool_id, used)
+                break
             transition = self._step(request.tool_id, [0.0] * 6 + [command])
             used = self._consume_steps(used, transition, limit=steps)
             if transition.done:
@@ -315,12 +335,16 @@ class PrimitiveTools:
         max_steps: int,
         tolerance_m: float,
         grip: float,
+        deadline: float | None = None,
     ) -> ToolResponse:
         transition = None
         used = 0
         error = self._distance(target)
         while used < max_steps:
             if error <= tolerance_m:
+                break
+            if _expired(deadline):
+                self._raise_if_no_progress(request.tool_id, used)
                 break
             current = self._eef_pos()
             command = [
@@ -348,6 +372,8 @@ class PrimitiveTools:
         self,
         request: ToolRequest,
         context: ExecutionContext,
+        *,
+        deadline: float | None = None,
     ) -> ToolResponse:
         delta = float(request.arguments["delta_yaw_rad"])
         requested_steps = int(request.arguments.get("max_steps", 40))
@@ -362,6 +388,9 @@ class PrimitiveTools:
         error = abs(self._angle_error(target))
         while used < max_steps:
             if error <= tolerance:
+                break
+            if _expired(deadline):
+                self._raise_if_no_progress(request.tool_id, used)
                 break
             command = [0.0] * 5 + [
                 _clip(self._angle_error(target) / _ROT_RADIANS_PER_UNIT, _ROT_COMMAND_CLIP),
@@ -397,8 +426,13 @@ class PrimitiveTools:
             self._episode_steps_before = initial_status.episode_steps_used
             if initial_status.done:
                 raise PrimitiveFault("the episode is already terminal")
+            # One deadline spans the whole primitive, servo loop included. It is
+            # only ever checked between actions: an action already sent to the
+            # robot is never abandoned, so the counters stay exact.
+            timeout_s = context.effective_timeout_s()
+            deadline = None if timeout_s is None else _monotonic() + timeout_s
             if request.tool_id == SET_GRIPPER_SPEC.tool_id:
-                return self._set_gripper(request, context)
+                return self._set_gripper(request, context, deadline=deadline)
             if request.tool_id == RETREAT_SPEC.tool_id:
                 distance = float(request.arguments.get("distance_m", 0.1))
                 grip = 1.0 if request.arguments.get("hold_gripper_closed") else -1.0
@@ -413,6 +447,7 @@ class PrimitiveTools:
                     max_steps=max_steps,
                     tolerance_m=0.01,
                     grip=grip,
+                    deadline=deadline,
                 )
             if request.tool_id == MOVE_TO_SPEC.tool_id:
                 grip = 1.0 if request.arguments.get("hold_gripper_closed") else -1.0
@@ -430,9 +465,10 @@ class PrimitiveTools:
                     max_steps=max_steps,
                     tolerance_m=float(request.arguments.get("tolerance_m", 0.01)),
                     grip=grip,
+                    deadline=deadline,
                 )
             if request.tool_id == ROTATE_WRIST_SPEC.tool_id:
-                return self._rotate_wrist(request, context)
+                return self._rotate_wrist(request, context, deadline=deadline)
         except Exception as exc:  # noqa: BLE001 - primitive faults are episode data
             executed, progress_uncertain = self._failure_progress()
             return runtime_failure(

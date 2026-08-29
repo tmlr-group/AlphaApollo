@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics import (
@@ -35,6 +35,7 @@ from alphaapollo.common.execution.tools.robotics._shared import (
     object_schema,
     public_observation_payload,
     runtime_failure,
+    thaw_json,
 )
 from alphaapollo.common.generation.vla.result import VLAResult
 
@@ -92,6 +93,34 @@ def _positive_int(value: object, *, name: str) -> int:
     return value
 
 
+def vla_act_spec(*, max_actions_limit: int = MAX_ACTIONS_LIMIT) -> ToolSpec:
+    """Return the ``vla_act`` spec advertising a composition's real ceiling.
+
+    The catalog schema is advisory -- nothing validates arguments against it --
+    so a composition that enforces a narrower ceiling must also advertise it,
+    or a model that respects the published maximum still gets an argument
+    error.
+    """
+
+    limit = _positive_int(max_actions_limit, name="max_actions_limit")
+    if limit > MAX_ACTIONS_LIMIT:
+        raise ValueError(f"max_actions_limit must be <= {MAX_ACTIONS_LIMIT}")
+    if limit == MAX_ACTIONS_LIMIT:
+        return VLA_ACT_SPEC
+    parameters = thaw_json(VLA_ACT_SPEC.parameters)
+    max_actions = parameters["properties"]["max_actions"]
+    max_actions["maximum"] = limit
+    max_actions["description"] = (
+        "Upper bound on VLA actions executed in this call "
+        f"(default and maximum {limit} for this run). The tool re-predicts "
+        "between chunks until the budget is spent or the episode ends, so one "
+        "call completes a whole skill segment; prefer the default over small "
+        "values. Simulator steps may exceed this count when the backend "
+        "expands one action into several steps; the response reports both."
+    )
+    return replace(VLA_ACT_SPEC, parameters=parameters)
+
+
 @dataclass(frozen=True, slots=True)
 class VLARequest:
     instruction: str
@@ -128,21 +157,36 @@ class VLAProvider(Protocol):
 
 @dataclass(slots=True)
 class VLAActTool:
+    """Execute a provider-planned action chunk within a bounded action budget.
+
+    ``default_max_actions`` applies when the model omits the argument;
+    ``max_actions_limit`` is the ceiling it may never exceed.  A composition
+    that narrows the ceiling should narrow the advertised schema with
+    :func:`vla_act_spec` too, so the model is told the bound it is held to.
+    """
+
     provider: VLAProvider
     episode: RobotEpisode
     default_max_actions: int = 25
+    max_actions_limit: int = MAX_ACTIONS_LIMIT
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider, VLAProvider):
             raise TypeError("provider must implement VLAProvider")
         if not is_robot_episode(self.episode):
             raise TypeError("episode must implement RobotEpisode")
+        self.max_actions_limit = _positive_int(
+            self.max_actions_limit,
+            name="max_actions_limit",
+        )
+        if self.max_actions_limit > MAX_ACTIONS_LIMIT:
+            raise ValueError(f"max_actions_limit must be <= {MAX_ACTIONS_LIMIT}")
         self.default_max_actions = _positive_int(
             self.default_max_actions,
             name="default_max_actions",
         )
-        if self.default_max_actions > MAX_ACTIONS_LIMIT:
-            raise ValueError(f"default_max_actions must be <= {MAX_ACTIONS_LIMIT}")
+        if self.default_max_actions > self.max_actions_limit:
+            raise ValueError("default_max_actions must be <= max_actions_limit")
 
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         if request.tool_id != VLA_ACT_SPEC.tool_id:
@@ -165,8 +209,8 @@ class VLAActTool:
                 max_actions = _positive_int(max_actions, name="max_actions")
             except ValueError as exc:
                 raise ToolArgumentError(str(exc)) from exc
-            if max_actions > MAX_ACTIONS_LIMIT:
-                raise ToolArgumentError(f"max_actions must be <= {MAX_ACTIONS_LIMIT}")
+            if max_actions > self.max_actions_limit:
+                raise ToolArgumentError(f"max_actions must be <= {self.max_actions_limit}")
             # The environment owns the remaining episode allowance; the
             # model-controlled max_actions can only narrow it. One RobotAction
             # is exactly one native step, so the clamped action budget IS the
