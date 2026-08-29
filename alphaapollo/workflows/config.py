@@ -897,6 +897,17 @@ class RunConfig:
                         "robotics_evaluation memory requires execution.scope='diagnostic'; "
                         "recall shares evidence across the rollouts a formal score samples"
                     )
+                # `adapter` defaults to 'verification', which projects verifier
+                # verdicts and returns nothing for this route's terminal
+                # AgentResult. Left to the default, `memory: {mode: working}`
+                # would compose, run, and store nothing -- the silent no-op the
+                # other checks here exist to prevent.
+                if self.memory.adapter not in {"robotics", "unified"}:
+                    raise ConfigError(
+                        "robotics_evaluation memory requires memory.adapter='robotics' or "
+                        f"'unified'; got {self.memory.adapter!r}, which projects no robotics "
+                        "episode outcome"
+                    )
 
 
 # ---- 2. Loading and Hydra composition -------------------------------------
