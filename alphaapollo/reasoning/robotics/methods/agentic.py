@@ -11,7 +11,7 @@ import math
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -94,6 +94,48 @@ def validate_evaluation_tool_ids(tool_ids: Sequence[str]) -> tuple[str, ...]:
     if missing:
         raise ValueError(f"robotics evaluation requires the tools {missing}")
     return tuple(id_ for id_ in EVALUATION_TOOL_IDS if id_ in set(selected))
+
+
+def _without_point_prompt(spec: Any) -> Any:
+    """Drop ``segment``'s optional point prompt from a published schema."""
+
+    if spec.tool_id != "segment":
+        return spec
+    from alphaapollo.common.execution.tools.robotics._shared import thaw_json
+
+    # A ToolSpec nests frozen mappings, which neither deepcopy nor json accept.
+    parameters = thaw_json(spec.parameters)
+    properties = parameters.get("properties")
+    if not isinstance(properties, Mapping) or "point" not in properties:
+        return spec
+    parameters["properties"] = {
+        name: value for name, value in properties.items() if name != "point"
+    }
+    return replace(spec, parameters=parameters)
+
+
+class _DetachedPerceptionProvider:
+    """Forward perception calls without owning the run-scoped transport.
+
+    ``PerceptionTools.close()`` closes its provider, and Episode teardown
+    closes every tool, so handing the shared provider to each Episode would
+    close it after the first one and leave every later ``segment`` call
+    reporting a recoverable tool failure against a dead transport. The run
+    owns the real provider; an Episode only borrows it.
+    """
+
+    __slots__ = ("_provider",)
+
+    def __init__(self, provider: Any) -> None:
+        self._provider = provider
+
+    def inspect(self, request: Any) -> Any:
+        return self._provider.inspect(request)
+
+    def close(self) -> None:
+        """Detach only: ``RobotEvaluationResources`` closes the real provider."""
+
+        return None
 
 
 @runtime_checkable
@@ -594,9 +636,7 @@ class RuntimeAgentEpisodeRunner:
         # and a provider without a grant means an operator asked for perception
         # and the Agent will never see it.
         if granted_perception and perception_provider is None:
-            raise ValueError(
-                f"granting {list(granted_perception)} requires a perception provider"
-            )
+            raise ValueError(f"granting {list(granted_perception)} requires a perception provider")
         if perception_provider is not None and not granted_perception:
             raise ValueError(
                 "a perception provider was supplied but no perception tool is granted; "
@@ -673,7 +713,14 @@ class RuntimeAgentEpisodeRunner:
 
         granted = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
         narrowed = vla_act_spec(max_actions_limit=self._max_vla_actions)
-        return tuple(narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted)
+        published = tuple(
+            narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted
+        )
+        # Same reason as the action bound above: the shipped perception service
+        # answers text queries only and rejects a point prompt outright, so
+        # advertising one costs a turn to an argument error the model could not
+        # have known about.
+        return tuple(_without_point_prompt(spec) for spec in published)
 
     def environment_factory(self, _task: object) -> object:
         from alphaapollo.common.environment.default import ExecutorToolBridge
@@ -735,7 +782,7 @@ class RuntimeAgentEpisodeRunner:
             executors[_VIEW_ENV_STATE_TOOL_ID] = InspectionTools(episode=episode)
         if self._perception_tool_ids:
             perception = PerceptionTools(
-                provider=self._perception_provider,
+                provider=_DetachedPerceptionProvider(self._perception_provider),
                 episode=episode,
             )
             executors.update({id_: perception for id_ in self._perception_tool_ids})

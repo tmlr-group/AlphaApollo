@@ -731,3 +731,55 @@ def test_runner_without_memory_sends_no_memory_metadata() -> None:
     runner(interaction)
 
     assert "agent_memory_context" not in seen["task"].metadata
+
+
+class _CountingPerceptionProvider:
+    """Records close attempts so an Episode cannot silently end the run's."""
+
+    def __init__(self) -> None:
+        self.close_calls = 0
+
+    @property
+    def closed(self) -> bool:
+        return self.close_calls > 0
+
+    def inspect(self, request: object) -> object:  # pragma: no cover - not called
+        raise AssertionError("perception is not exercised by lifetime tests")
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+def test_episode_teardown_leaves_the_run_scoped_perception_provider_open() -> None:
+    """Workflows owns one provider for the whole run; an Episode only borrows it.
+
+    PerceptionTools closes its provider and Episode teardown closes every tool,
+    so handing the shared provider straight to each Episode would close it after
+    the first one and leave every later segment call reporting a recoverable
+    failure against a dead transport.
+    """
+
+    provider = _CountingPerceptionProvider()
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=lambda _error: None,
+        tool_ids=("vla_act", "segment", "detect_objects", "finish"),
+        perception_provider=provider,
+    )
+
+    for _episode in range(2):
+        runner._interaction = _interaction()
+        environment = runner.environment_factory(None)
+        environment.close()
+        assert provider.close_calls == 0, "an Episode closed the run's provider"
+
+    # The run, not the Episode, is what finally closes it.
+    provider.close()
+    assert provider.close_calls == 1

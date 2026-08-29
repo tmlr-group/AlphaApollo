@@ -381,7 +381,11 @@ the config:
 
 | Flag | Config key it must match | Symptom of a mismatch |
 | --- | --- | --- |
-| `--port` | `environment.options.providers.perception.options.endpoint` | the provider cannot connect |
+| `--port` | the configured perception `endpoint` | the provider cannot connect |
+
+Which key holds that endpoint depends on the route. A robotics evaluation reads
+`driver.options.perception`; the `RobotEnvironment` route reads
+`environment.options.providers.perception`. Each rejects the other's key.
 
 ### `sam3_hf_server.py` — real `facebook/sam3` service
 
@@ -403,7 +407,7 @@ Two flags must mirror the config that selects the provider:
 
 | Flag | Config key it must match | Symptom of a mismatch |
 | --- | --- | --- |
-| `--port` | `environment.options.providers.perception.options.endpoint` | the provider cannot connect |
+| `--port` | the configured perception `endpoint`, as above | the provider cannot connect |
 | `--artifact-root` | `environment.options.artifact_root` | `artifact <id> not found under <root>` |
 
 This service runs on the same host as the workflow and reads frames straight

@@ -913,9 +913,7 @@ def test_agent_perception_grant_requires_a_configured_provider(
 def test_agent_perception_provider_requires_a_granted_tool(tmp_path: Path) -> None:
     """A provider nobody can reach means the operator asked for perception in vain."""
 
-    raw = _agent_raw_config(
-        tmp_path, ["vla_act", "finish"], perception=dict(_PERCEPTION_RESOURCE)
-    )
+    raw = _agent_raw_config(tmp_path, ["vla_act", "finish"], perception=dict(_PERCEPTION_RESOURCE))
 
     with pytest.raises(ConfigError, match="no perception tool is granted"):
         resources_module.validate_composition_config(parse_run_config(raw))
@@ -936,3 +934,88 @@ def test_agent_driver_requires_the_mandatory_tools(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigError, match=r"requires the tools \['finish'\]"):
         resources_module.validate_composition_config(parse_run_config(raw))
+
+
+def test_perception_identity_distinguishes_two_services() -> None:
+    """Two providers must not persist under one method identity.
+
+    A fixture and a real SAM3 service, or two different models, change what the
+    model is shown, so results recorded under the same identity could not be
+    compared or audited.
+    """
+
+    identity = resources_module._robotics_perception_identity(
+        {
+            "type": "mcp",
+            "options": {
+                "endpoint": "http://127.0.0.1:8003/mcp",
+                "provider": "sam3-hf",
+                "model": "facebook/sam3",
+                "timeout_s": 45,
+                "segment_tool_name": "sam_segment",
+            },
+        }
+    )
+    other = resources_module._robotics_perception_identity(
+        {
+            "type": "mcp",
+            "options": {
+                "endpoint": "http://127.0.0.1:8003/mcp",
+                "provider": "sam3-hf",
+                "model": "facebook/sam3-large",
+                "timeout_s": 45,
+                "segment_tool_name": "sam_segment",
+            },
+        }
+    )
+
+    assert identity != other, "two models share one identity"
+    assert identity["provider"] == "sam3-hf"
+    assert identity["model"] == "facebook/sam3"
+    assert identity["identity_verified"] is False
+    assert identity["config"]["segment_tool_name"] == "sam_segment"
+    assert identity["config"]["timeout_s"] == 45
+
+
+def test_perception_identity_is_location_and_credential_free() -> None:
+    """The manifest is published evidence; the endpoint says where, not what."""
+
+    identity = resources_module._robotics_perception_identity(
+        {
+            "type": "mcp",
+            "options": {
+                "endpoint": "http://10.0.0.5:8003/mcp",
+                "provider": "sam3",
+                "model": "facebook/sam3",
+            },
+        }
+    )
+
+    assert "10.0.0.5" not in json.dumps(identity)
+    assert "endpoint" not in json.dumps(identity)
+
+
+def test_absent_perception_carries_no_identity_key() -> None:
+    """A perception-off method identity keeps the representation it always had."""
+
+    assert resources_module._robotics_perception_identity(None) is None
+
+
+def test_a_driver_perception_error_names_the_key_the_operator_wrote(tmp_path: Path) -> None:
+    """Evaluation reads driver.options.perception, so its errors must say so.
+
+    Reporting the environment path would send a reader to a key this route does
+    not accept at all.
+    """
+
+    raw = _agent_raw_config(
+        tmp_path,
+        ["vla_act", "segment", "finish"],
+        perception={"type": "grpc", "options": {"endpoint": "http://x", "provider": "p"}},
+    )
+
+    with pytest.raises(ConfigError) as error:
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+    assert "driver.options.perception" in str(error.value)
+    assert "environment.options.providers" not in str(error.value)
