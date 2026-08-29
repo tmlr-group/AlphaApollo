@@ -23,6 +23,7 @@ it.  Durable persistence is deliberately outside this in-process contract.
 
 from __future__ import annotations
 
+import copy
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
@@ -96,7 +97,8 @@ class AgentTask:
     empty ``tools`` tuple grants no tools, regardless of which schemas the Runtime
     has available. ``metadata`` is public invocation attribution. ``task_payload``
     is the isolated, recursively immutable input owned by the Runtime's
-    Environment; it is never model input or result metadata.
+    Environment; it is never model input or result metadata. Environment slot
+    and seed select the Learning-owned episode without exposing private payloads.
     """
 
     task_id: str
@@ -110,6 +112,8 @@ class AgentTask:
     round_index: int = 0
     sample_id: int = 0
     sampling_seed: int | None = None
+    environment_slot: int = 0
+    environment_seed: int | None = None
     task_payload: Mapping[str, Any] = field(
         default_factory=dict,
         repr=False,
@@ -134,6 +138,11 @@ class AgentTask:
             isinstance(self.sampling_seed, bool) or not isinstance(self.sampling_seed, int)
         ):
             raise TypeError("sampling_seed must be an integer when provided")
+        _require_non_negative_int(self.environment_slot, name="environment_slot")
+        if self.environment_seed is not None and (
+            isinstance(self.environment_seed, bool) or not isinstance(self.environment_seed, int)
+        ):
+            raise TypeError("environment_seed must be an integer when provided")
         if isinstance(self.tools, (str, bytes)) or not isinstance(self.tools, Sequence):
             raise TypeError("tools must be a sequence of names")
         tools = tuple(self.tools)
@@ -194,6 +203,7 @@ class AgentResult:
     turns: tuple[AgentTurn, ...] = ()
     termination_reason: str = "final"
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    initial_observation: Any = None
     # Whether the reply that produced ``final_text`` was cut off at the
     # sampler's ``max_tokens``, rather than the model choosing to stop.
     #
@@ -245,6 +255,7 @@ class AgentResult:
             "metadata",
             _freeze_json_mapping(self.metadata, where="metadata"),
         )
+        object.__setattr__(self, "initial_observation", copy.deepcopy(self.initial_observation))
 
 
 class AgentRuntime(ABC):

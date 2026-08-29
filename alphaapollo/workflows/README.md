@@ -17,10 +17,11 @@ alphaapollo/workflows/
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
 ├── records.py        # Workflow input/result records and repeated-run scoring records.
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
+├── _memory_journal.py # Crash-tolerant JSONL parsing shared by Workflow and Bio memory.
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
 ├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
-└── visualize.py      # Renders run directories as a self-contained HTML trajectory viewer.
+├── visualize.py      # Renders run directories as a self-contained HTML trajectory viewer.
 ```
 
 Reusable topology presets live in `alphaapollo/configs/preset/` beside the
@@ -154,6 +155,23 @@ samples, concurrency, limits, and resume policy, while optional `scoring` joins
 private gold only after execution. Repeated runs write isolated per-cell
 trajectories/results plus aggregate JSON and Markdown reports.
 
+Optional `memory: {adapter: verification, mode: working, profile: full,
+top_k: 3}` stores entries projected by a Workflow memory adapter and injects
+same-input, same-branch recalls into later agent steps. `verification` is the
+default and stores normalized verifier judgments. Robotics workflows can use
+`adapter: robotics`; that adapter accepts only a terminal
+`EnvironmentTransition` with an explicit boolean `success`, while any
+model-authored summary is retained as untrusted context. Applications with a
+domain-specific adapter can pass it directly to
+`run_workflow(..., memory_adapter=adapter)`, keeping memory independent from
+the verifier interface. Memory is agent-facing only: the runtime preserves the
+unaugmented public instruction for Environment initialization, so Robotics'
+task-payload consistency check remains intact. Profiles independently enable semantic recall, lexical
+grep recall, and the per-branch scratchpad; `semantic` preserves the original
+thin-memory path. Omitting the block preserves the existing execution and
+config digest. The contract, journal, Bio modes, and live AIME recipe are
+documented in `docs/design/reasoning-memory.md`.
+
 Role prompts are referenced by stable IDs such as `roles.proposer` and resolved
 from `alphaapollo.common.prompts`. Inline `system_prompt` and `input_template`
 remain supported for compatibility, but a role cannot combine them with
@@ -161,3 +179,54 @@ remain supported for compatibility, but a role cannot combine them with
 `roles.model_default` to send no system message; it does not guarantee that the
 provider supplies a semantic default instruction. Native tool descriptions
 remain separate structured schemas under `alphaapollo.common.execution.tools`.
+
+## Persistent external-agent workspaces
+
+External runtimes create a separate workspace for each invocation by default.
+Set `reuse_workspace: true` when later Workflow steps must revise files created
+by an earlier step:
+
+```yaml
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex
+      model: Codex CLI default
+      workspace_root: runs/workspaces
+      reuse_workspace: true
+      keep_workspaces: false
+```
+
+Reuse is scoped to one Workflow name, input ID, and ensemble branch. Different
+inputs and branches never share a directory, and concurrent use of the same
+branch is rejected. `reuse_workspace` controls reuse during the run;
+`keep_workspaces` independently controls whether those directories remain after
+the Runtime closes. Both options default to `false`.
+
+## Application-registered Verifiers
+
+`type: custom` lets an application select a Verifier factory it registered in
+Python before composing resources:
+
+```python
+from alphaapollo.reasoning.verification import register_custom_verifier
+
+register_custom_verifier("my.project.score", create_project_verifier)
+```
+
+```yaml
+verifiers:
+  project_verifier:
+    type: custom
+    options:
+      name: my.project.score
+      config:
+        threshold: 0.95
+```
+
+The `config` mapping is passed to the factory, which must return a fresh
+`Verifier`. Names must already be registered: YAML cannot import a module or
+execute a Python path. This keeps executable-code selection at the application
+boundary while allowing a complete `RunConfig` to configure the registered
+implementation.

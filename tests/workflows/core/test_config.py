@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import importlib.resources
 import json
 from dataclasses import replace
@@ -32,6 +33,20 @@ REPOSITORY_ROOT = Path(__file__).parents[3]
 PRESETS = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset"
 EXAMPLE_CONFIGS = REPOSITORY_ROOT / "examples" / "aime" / "configs"
 EXAMPLE_YAMLS = sorted(EXAMPLE_CONFIGS.glob("*.yaml"))
+
+
+@pytest.fixture
+def example_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compose-time stand-in for environment the live examples resolve.
+
+    The Mem0 example resolves ``ALPHAAPOLLO_MEM0_EMBED_MODEL`` with no default
+    on purpose — a missing embedder must fail before any model call is paid
+    for — so the enumeration tests supply a harmless placeholder instead of
+    weakening the config, and a dedicated test pins the missing-variable
+    error separately.
+    """
+
+    monkeypatch.setenv("ALPHAAPOLLO_MEM0_EMBED_MODEL", "placeholder-embed-model")
 
 
 def _linear_config() -> dict[str, object]:
@@ -241,7 +256,10 @@ def test_the_example_config_sweep_is_not_silently_empty() -> None:
 
 
 @pytest.mark.parametrize("example", EXAMPLE_YAMLS, ids=lambda path: path.name)
-def test_every_shipped_example_composes_into_a_strict_run_config(example: Path) -> None:
+def test_every_shipped_example_composes_into_a_strict_run_config(
+    example: Path,
+    example_environment: None,
+) -> None:
     """A packaged group could be renamed and only the one named example notice.
 
     Two of the seven examples were reached by a test; the rest were composed by
@@ -286,7 +304,9 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
         "environment",
         "output",
         "execution",
+        "memory",
         "scoring",
+        "grading",
     }
     assert config.workflow == load_workflow_config(PRESETS / "python_code_reasoning.yaml")
     assert config.environment.options["enable_python_code"] is True
@@ -294,9 +314,23 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
     # defaults (4096 tokens, the `served-model` placeholder) winning.
     assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 6000
     assert config.runtimes["solver"].options["model"] == "qwen3.5-27b"
+    assert config.memory is None
+    assert config.grading is None
 
 
-def test_every_tool_granting_example_tells_its_solver_roles_about_the_tool() -> None:
+def test_mem0_example_requires_the_embed_model_at_composition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The runtime contract stays fail-fast: no embedder variable, no compose."""
+
+    monkeypatch.delenv("ALPHAAPOLLO_MEM0_EMBED_MODEL", raising=False)
+    with pytest.raises(ConfigError, match="ALPHAAPOLLO_MEM0_EMBED_MODEL"):
+        load_run_config(EXAMPLE_CONFIGS / "external_codex_terra_mem0_smoke.yaml")
+
+
+def test_every_tool_granting_example_tells_its_solver_roles_about_the_tool(
+    example_environment: None,
+) -> None:
     """A granted tool no prompt mentions measures the condition without the tool.
 
     Measured before this guard existed: `aime26_cli.yaml` offered `bash` on every
@@ -348,6 +382,36 @@ def test_packaged_hydra_groups_are_installed_as_resources() -> None:
     assert root.joinpath("environment", "robotics", "libero.yaml").is_file()
     assert root.joinpath("deployment", "openpi", "local.yaml").is_file()
     assert root.joinpath("deployment", "openpi", "remote.yaml").is_file()
+    assert root.joinpath("grader", "bio_perturb_hd.yaml").is_file()
+    assert root.joinpath("bio", "gene_discovery.yaml").is_file()
+    assert root.joinpath("bio", "drug_discovery.yaml").is_file()
+
+
+def test_bio_grading_group_composes_into_the_run_config(tmp_path: Path) -> None:
+    primary = tmp_path / "bio.yaml"
+    primary.write_text(
+        """\
+defaults:
+  - workflow
+  - grader@grading: bio_perturb_hd
+  - _self_
+
+dataset:
+  path: prepared.jsonl
+
+output:
+  directory: output
+""",
+        encoding="utf-8",
+    )
+
+    config = load_run_config(primary)
+
+    assert config.grading is not None
+    assert config.grading.type == "bio_perturb_hd"
+    assert config.grading.metrics.budget_fraction == 0.05
+    assert config.grading.metrics.fdr_target == 0.20
+    assert config.grading.validation_max_calls == 16
 
 
 def test_ensemble_preset_is_selectable_from_the_hydra_root(tmp_path: Path) -> None:
@@ -397,6 +461,7 @@ output:
     assert config.dataset.path == tmp_path / "prepared.jsonl"
     assert config.output.directory == tmp_path / "output"
     assert config.scoring is None
+    assert config.grading is None
 
 
 def _scored_primary(tmp_path: Path, *, scoring: bool, grader_id: bool) -> Path:
@@ -988,8 +1053,168 @@ transitions: []
     assert config.dataset.metadata_keys == ("source", "difficulty")
     assert config.output.directory == (tmp_path / "runs" / "test").resolve()
     assert config.runtimes["primary"].options["seed"] == 7
+    assert config.memory is None
     with pytest.raises(TypeError):
         config.runtimes["primary"].options["seed"] = 9  # type: ignore[index]
+
+
+def test_run_config_accepts_opt_in_working_memory(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+        "memory": {"mode": "working", "top_k": 4},
+    }
+
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    assert config.memory is not None
+    assert config.memory.mode == "working"
+    assert config.memory.top_k == 4
+
+
+def test_run_config_accepts_independent_full_memory_profile(tmp_path: Path) -> None:
+    payload = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+    }
+    payload["memory"] = {"mode": "working", "profile": "full", "top_k": 5}
+
+    config = parse_run_config(payload, base_dir=tmp_path)
+
+    assert config.memory is not None
+    assert config.memory.profile == "full"
+
+
+def test_run_config_rejects_memory_off_profile_inside_enabled_block(tmp_path: Path) -> None:
+    payload = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+    }
+    payload["memory"] = {"profile": "off"}
+
+    with pytest.raises(ConfigError, match="memory.profile"):
+        parse_run_config(payload, base_dir=tmp_path)
+
+
+def test_memory_off_keeps_the_pre_memory_config_digest_shape(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+    }
+    config = parse_run_config(raw, base_dir=tmp_path)
+    payload = workflow_config._jsonable(config)
+    payload.pop("memory")
+    payload.pop("output")
+    payload["dataset"].pop("path")
+    payload["dataset"].pop("task_payload_path")
+    for key in ("concurrency", "limit", "resume"):
+        payload["execution"].pop(key)
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    assert (
+        workflow_config.config_digest(config)
+        == hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+    )
+
+
+def test_run_config_accepts_persistent_workflow_memory(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+        "memory": {
+            "adapter": "robotics",
+            "mode": "persistent",
+            "persistent_backend": "mem0",
+            "persistent_config": {
+                "vector_store": {"provider": "chroma", "config": {"path": "memory"}}
+            },
+        },
+    }
+
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    assert config.memory is not None
+    assert config.memory.adapter == "robotics"
+    assert config.memory.mode == "persistent"
+    assert config.memory.persistent_backend == "mem0"
+    assert config.memory.persistent_config == {
+        "vector_store": {"provider": "chroma", "config": {"path": "memory"}}
+    }
+    with pytest.raises(TypeError):
+        config.memory.persistent_config["vector_store"] = {}  # type: ignore[index]
+
+
+def test_run_config_rejects_unknown_workflow_memory_adapter(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+        "memory": {"adapter": "unknown"},
+    }
+
+    with pytest.raises(ConfigError, match="memory.adapter"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("memory", "message"),
+    [
+        ({"mode": "persistent"}, "persistent_backend"),
+        (
+            {"mode": "persistent", "persistent_backend": "mem0"},
+            "persistent_config",
+        ),
+        (
+            {"mode": "working", "persistent_backend": "mem0", "persistent_config": {}},
+            "requires memory.mode='persistent'",
+        ),
+    ],
+)
+def test_run_config_rejects_incomplete_persistent_workflow_memory(
+    tmp_path: Path, memory: dict[str, object], message: str
+) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+        "memory": memory,
+    }
+
+    with pytest.raises(ConfigError, match=message):
+        parse_run_config(raw, base_dir=tmp_path)
 
 
 def test_run_config_does_not_accept_resource_fields_in_topology() -> None:

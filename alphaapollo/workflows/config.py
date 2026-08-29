@@ -55,6 +55,7 @@ from string import Formatter
 from types import MappingProxyType
 from typing import Any
 
+from alphaapollo.common.grader.bio import BioGradingConfig
 from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
 from alphaapollo.reasoning.robotics.profile import (
     ProfileError,
@@ -71,11 +72,13 @@ from alphaapollo.reasoning.robotics.profile import (
 
 __all__ = [
     "CONFIG_VERSION",
+    "BioGradingConfig",
     "ConfigError",
     "CoverageConfig",
     "DatasetConfig",
     "ExecutionConfig",
     "EnsembleConfig",
+    "MemoryConfig",
     "OutputConfig",
     "ResourceConfig",
     "RobotEvaluationProfileConfig",
@@ -679,6 +682,51 @@ class ExecutionConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class MemoryConfig:
+    """Opt-in adapter-driven memory for one Workflow execution."""
+
+    adapter: str = "verification"
+    mode: str = "working"
+    top_k: int = 3
+    profile: str = "semantic"
+    persistent_backend: str | None = None
+    persistent_config: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        _require_non_empty_string(self.adapter, "memory.adapter")
+        if self.adapter not in {"verification", "robotics"}:
+            raise ConfigError(
+                "memory.adapter must be one of the built-in adapters: 'verification' or 'robotics'"
+            )
+        if self.mode not in {"working", "persistent"}:
+            raise ConfigError(
+                "memory.mode must be 'working' or 'persistent'; omit memory to disable it"
+            )
+        _require_int(self.top_k, "memory.top_k", minimum=1, maximum=20)
+        from alphaapollo.evolving.memory_profile import NAMED_PROFILES
+
+        if self.profile not in NAMED_PROFILES or self.profile == "off":
+            raise ConfigError(
+                "memory.profile must be one of "
+                f"{sorted(name for name in NAMED_PROFILES if name != 'off')}"
+            )
+        configured = self.persistent_backend is not None or self.persistent_config is not None
+        if self.mode != "persistent" and configured:
+            raise ConfigError("persistent backend configuration requires memory.mode='persistent'")
+        if self.mode == "persistent":
+            if self.persistent_backend is None or not self.persistent_backend.strip():
+                raise ConfigError("memory.mode='persistent' requires memory.persistent_backend")
+            if self.persistent_config is None:
+                raise ConfigError("memory.mode='persistent' requires memory.persistent_config")
+        if self.persistent_config is not None:
+            object.__setattr__(
+                self,
+                "persistent_config",
+                _freeze_json_mapping(self.persistent_config, "memory.persistent_config"),
+            )
+
+
+@dataclass(frozen=True, slots=True)
 class ScoringConfig:
     """Optional scoring configuration for prepared answers or robot Episodes."""
 
@@ -719,6 +767,8 @@ class RunConfig:
     evaluation_profile: RobotEvaluationProfileConfig | None = None
     deployment: ResourceConfig | None = None
     driver: ResourceConfig | None = None
+    memory: MemoryConfig | None = None
+    grading: BioGradingConfig | None = None
 
     def __post_init__(self) -> None:
         if self.version != CONFIG_VERSION:
@@ -747,6 +797,10 @@ class RunConfig:
             value = getattr(self, name)
             if value is not None and not isinstance(value, ResourceConfig):
                 raise ConfigError(f"run.{name} must be a ResourceConfig or null")
+        if self.memory is not None and not isinstance(self.memory, MemoryConfig):
+            raise ConfigError("run.memory must be a MemoryConfig")
+        if self.grading is not None and not isinstance(self.grading, BioGradingConfig):
+            raise ConfigError("run.grading must be a BioGradingConfig")
         runtimes = _resource_mapping(self.runtimes, "runtimes")
         verifiers = _resource_mapping(self.verifiers, "verifiers")
         object.__setattr__(self, "runtimes", runtimes)
@@ -964,6 +1018,8 @@ def parse_run_config(
             "evaluation_profile",
             "deployment",
             "driver",
+            "memory",
+            "grading",
         },
         "run config",
     )
@@ -1013,6 +1069,8 @@ def parse_run_config(
         driver=(
             _parse_resource(top["driver"], "run.driver") if top.get("driver") is not None else None
         ),
+        memory=_parse_memory(top.get("memory")),
+        grading=_parse_grading(top.get("grading")),
     )
 
 
@@ -1353,6 +1411,31 @@ def _parse_execution(value: Any) -> ExecutionConfig:
     )
 
 
+def _parse_memory(value: Any) -> MemoryConfig | None:
+    if value is None:
+        return None
+    where = "run.memory"
+    raw = _mapping(value, where)
+    _reject_unknown(
+        raw,
+        {"adapter", "mode", "profile", "top_k", "persistent_backend", "persistent_config"},
+        where,
+    )
+    persistent_config = raw.get("persistent_config")
+    if persistent_config is not None:
+        persistent_config = _mapping(persistent_config, f"{where}.persistent_config")
+    return MemoryConfig(
+        adapter=_raw_string(raw.get("adapter", "verification"), f"{where}.adapter"),
+        mode=_raw_string(raw.get("mode", "working"), f"{where}.mode"),
+        top_k=_raw_int(raw.get("top_k", 3), f"{where}.top_k"),
+        profile=_raw_string(raw.get("profile", "semantic"), f"{where}.profile"),
+        persistent_backend=_optional_string(
+            raw.get("persistent_backend"), f"{where}.persistent_backend"
+        ),
+        persistent_config=persistent_config,
+    )
+
+
 def _parse_scoring(value: Any, base_dir: Path) -> ScoringConfig:
     where = "run.scoring"
     raw = _mapping(value, where)
@@ -1371,6 +1454,15 @@ def _parse_scoring(value: Any, base_dir: Path) -> ScoringConfig:
         version=_raw_string(raw.get("version", "v1"), f"{where}.version"),
         report_name=_raw_string(raw.get("report_name", "report.json"), f"{where}.report_name"),
     )
+
+
+def _parse_grading(value: Any) -> BioGradingConfig | None:
+    if value is None:
+        return None
+    try:
+        return BioGradingConfig.from_mapping(value)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 # ---- 4. Template and graph validation -------------------------------------
@@ -1948,6 +2040,10 @@ def config_digest(config: RunConfig | object) -> str:
     for optional in ("evaluation_profile", "deployment", "driver"):
         if payload.get(optional) is None:
             payload.pop(optional, None)
+    # Adding an opt-in capability must not invalidate every existing memory-off
+    # resume key. Before this field existed, its absent representation was no key.
+    if payload.get("memory") is None:
+        payload.pop("memory", None)
     payload.get("dataset", {}).pop("path", None)
     payload.get("dataset", {}).pop("task_payload_path", None)
     scoring = payload.get("scoring")
@@ -1999,6 +2095,7 @@ def run_config_for_cell(
         output=OutputConfig(directory=run_dir / "canonical", format="jsonl"),
         execution=ExecutionConfig(),
         scoring=None,
+        grading=None,
     )
 
 

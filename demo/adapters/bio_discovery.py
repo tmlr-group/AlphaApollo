@@ -40,6 +40,14 @@ def build_discovery_view(run_dir: Path) -> dict:
         "task_detail": task,
         "runtime": runtime,
         "provenance": payload["provenance"],
+        "response_matrix_view": payload.get(
+            "response_matrix_view",
+            {"available": False, "reason": "run predates raw matrix projection"},
+        ),
+        "gene_locus_view": payload.get(
+            "gene_locus_view",
+            {"available": False, "reason": "run predates gene-locus annotation"},
+        ),
         "artifacts": _artifacts(run_dir),
     }
 

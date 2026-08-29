@@ -151,6 +151,25 @@ def test_task_environments_share_one_transition_contract(
     environment.close()
 
 
+def test_webshop_environment_uses_its_provider_split_unless_task_overrides_it() -> None:
+    resets = []
+
+    class Client(_WebShopClient):
+        def reset(self, *, goal_idx: int | None, seed: int, split: str):
+            resets.append((goal_idx, seed, split))
+            return "shop", {
+                "won": False,
+                "available_actions": {"has_search_bar": True, "clickables": []},
+            }
+
+    validation = WebShopEnvironment(Client(), default_split="test")
+    validation.init(_context(goal_idx=3))
+    explicit = WebShopEnvironment(Client(), default_split="test")
+    explicit.init(_context(goal_idx=4, split="train"))
+
+    assert resets == [(3, 7, "test"), (4, 7, "train")]
+
+
 def test_transition_rejects_inconsistent_terminal_fields() -> None:
     with pytest.raises(ValueError, match="require termination_reason"):
         EnvironmentTransition(observation="", reward=0.0, done=True)
@@ -184,6 +203,7 @@ def test_runtime_adapter_preserves_task_owned_termination() -> None:
 def test_builtin_registry_is_task_agnostic_and_complete() -> None:
     assert available_environments() == (
         "alfworld",
+        "circle_packing",
         "default",
         "robotics",
         "search",

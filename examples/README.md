@@ -35,6 +35,9 @@ prompts unchanged so it stays the baseline the tool arms are measured against.
 `configs/external_*.yaml` are single-problem smoke recipes for the external agent
 runtimes (Claude Code, Codex, and a fake stand-in). They reuse one AIME problem
 from `data/aime2024_smoke1/` as their fixture, which is why they live here.
+`external_codex_terra_memory_smoke.yaml` additionally enables verifier-aware
+working memory and records exact writes and recalls in `workflow-memory.jsonl`;
+see `docs/design/reasoning-memory.md`.
 
 ## `robotics/`
 
@@ -55,6 +58,22 @@ wire contracts but never move the arm and never detect anything, so no episode
 can succeed with them. `examples/robotics/README.md` documents that boundary
 and the exact launch commands for the real Pi0.5 and SAM3 services, including
 which of their flags must mirror which config keys.
+
+## `math/`
+
+Four iterative algorithm-design Workflows run Codex against stateful,
+programmatic Verifiers: 3D Steiner tree, robot routing, non-obtuse mesh repair,
+and flexible job-shop scheduling. Each recipe uses the native Workflow runner,
+retains the same per-input workspace across rounds, saves standard trajectories,
+and can publish replay data to the unified demo.
+
+```bash
+python -m pip install -e ".[math-demo]"
+python -m examples.math.main steiner --validate-only --no-publish
+```
+
+See `examples/math/README.md` for all task names, live-run commands, output
+artifacts, and the boundary between generic Workflow support and task code.
 
 ## Environment tasks
 
@@ -90,6 +109,13 @@ bash examples/webshop/run_webshop.sh \
 Use `--cfg job` to inspect a fully composed recipe without starting training.
 Search additionally requires `run_retrieval_server.sh`; each task's environment
 guide documents its optional dependencies and data preparation.
+
+### `circle_packing/`
+
+The OpenEvolve-compatible program-evaluation task includes a candidate image,
+a valid seed program, and a direct registry-backed runner. It is a single-step
+scientific-code Environment rather than a legacy vector training backend. See
+`circle_packing/README.md` for the Podman build and evaluation commands.
 
 The four entrypoints are:
 

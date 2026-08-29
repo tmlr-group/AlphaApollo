@@ -66,6 +66,8 @@ from alphaapollo.reasoning.verification import (
     Lean4Verifier,
     SandboxLean4Runner,
     TemplateLean4SourceBuilder,
+    create_custom_verifier,
+    get_custom_verifier_factory,
 )
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -490,9 +492,9 @@ def _validate_composition_config(
                 raise ConfigError(
                     f"verifier target {target!r} is shared by conflicting role configurations"
                 )
-        if resource.type == "lean4":
+        if resource.type in {"custom", "lean4"}:
             for role in unique_roles:
-                _validate_lean4_role(role)
+                _validate_non_agent_verifier_role(role, verifier_type=resource.type)
             resolved[target] = None
             continue
         system_prompt = _validate_agent_verifier_role(first)
@@ -561,8 +563,8 @@ def _validate_agent_verifier_role(role: RoleConfig) -> str:
     return system_prompt
 
 
-def _validate_lean4_role(role: RoleConfig) -> None:
-    """Reject AgentVerifier-only role fields for a deterministic verifier."""
+def _validate_non_agent_verifier_role(role: RoleConfig, *, verifier_type: str) -> None:
+    """Reject AgentVerifier-only role fields for a non-agent Verifier."""
 
     configured: list[str] = []
     if role.system_prompt is not None:
@@ -577,7 +579,8 @@ def _validate_lean4_role(role: RoleConfig) -> None:
         configured.append("tools")
     if configured:
         raise ConfigError(
-            f"lean4 verifier role {role.id!r} cannot configure AgentVerifier-only fields: "
+            f"{verifier_type} verifier role {role.id!r} cannot configure "
+            "AgentVerifier-only fields: "
             f"{configured}"
         )
 
@@ -664,6 +667,7 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
             "concurrency",
             "workspace_root",
             "keep_workspaces",
+            "reuse_workspace",
             "session",
             "tools",
         },
@@ -682,6 +686,8 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
         _non_empty_string(workspace_root, f"{where}.options.workspace_root")
     if not isinstance(options.get("keep_workspaces", False), bool):
         raise ConfigError(f"{where}.options.keep_workspaces must be a bool")
+    if not isinstance(options.get("reuse_workspace", False), bool):
+        raise ConfigError(f"{where}.options.reuse_workspace must be a bool")
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
     _configured_runtime_tools(resource, where=where)
@@ -863,12 +869,33 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
             where="environment.options",
         )
         return
+    if resource.type == "circle_packing":
+        options = _closed_options(
+            resource.options,
+            allowed={"sandbox_image", "timeout_s"},
+            required=set(),
+            where="environment.options",
+        )
+        _non_empty_string(
+            options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
+            "environment.options.sandbox_image",
+        )
+        timeout = options.get("timeout_s", 600.0)
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ConfigError("environment.options.timeout_s must be finite and positive")
+        return
     if resource.type == "robotics":
         _validate_robotics_environment_options(resource.options)
         return
     if resource.type != "default":
         raise ConfigError(
-            "environment.type must be 'default', 'robotics', 'text_only', or 'none', "
+            "environment.type must be 'circle_packing', 'default', 'robotics', "
+            "'text_only', or 'none', "
             f"got {resource.type!r}"
         )
     options = _closed_options(
@@ -926,8 +953,26 @@ def _validate_verifier_resource(name: str, resource: ResourceConfig, config: Run
         if runtime not in config.runtimes:
             raise ConfigError(f"{where} references unknown runtime {runtime!r}")
         return
+    if resource.type == "custom":
+        options = _closed_options(
+            resource.options,
+            allowed={"name", "config"},
+            required={"name"},
+            where=f"{where}.options",
+        )
+        registered_name = _non_empty_string(options["name"], f"{where}.options.name")
+        custom_config = options.get("config", {})
+        if not isinstance(custom_config, Mapping):
+            raise ConfigError(f"{where}.options.config must be a mapping")
+        try:
+            get_custom_verifier_factory(registered_name)
+        except ValueError as exc:
+            raise ConfigError(f"{where}.options.name is invalid: {exc}") from exc
+        return
     if resource.type != "lean4":
-        raise ConfigError(f"{where}.type must be 'agent' or 'lean4', got {resource.type!r}")
+        raise ConfigError(
+            f"{where}.type must be 'agent', 'custom', or 'lean4', got {resource.type!r}"
+        )
     options = _closed_options(
         resource.options,
         allowed={"image", "command", "workdir", "timeout_s", "checker_id", "placeholder"},
@@ -1128,7 +1173,7 @@ def _validate_tool_composition(
     schemas_by_runtime = {
         name: _runtime_tool_schemas(config, verifier_specs, name) for name in runtime_names
     }
-    if config.environment.type == "text_only" and any(
+    if config.environment.type in {"circle_packing", "text_only"} and any(
         schemas_by_runtime[name] for name in runtime_names
     ):
         raise ConfigError("tools require environment.type='default'")
@@ -1240,6 +1285,7 @@ def _build_external_runtime(
         model=options["model"],
         workspace_root=options.get("workspace_root"),
         keep_workspaces=options.get("keep_workspaces", False),
+        reuse_workspace=options.get("reuse_workspace", False),
         concurrency=options.get("concurrency", 1),
         environment_factory=environment_factory,
     )
@@ -1284,6 +1330,13 @@ def _environment_factory(resource: ResourceConfig) -> Any:
             )
         if resource.type == "text_only":
             environment: object = _TextOnlyEnvironment()
+        elif resource.type == "circle_packing":
+            from alphaapollo.common.environment.circle_packing import CirclePackingEnvironment
+
+            environment = CirclePackingEnvironment(
+                sandbox_image=options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
+                timeout_s=options.get("timeout_s", 600.0),
+            )
         elif resource.type == "robotics":
             environment = _robotics_environment(task, options)
         else:
@@ -1340,6 +1393,8 @@ def _build_verifier(
         assert spec is not None
         return AgentVerifier(runtimes[spec.runtime_key], spec.config), ()  # type: ignore[arg-type]
     options = _thaw_json(resource.options)
+    if resource.type == "custom":
+        return create_custom_verifier(options["name"], options.get("config", {})), ()
     runner = SandboxLean4Runner(
         image=options.get("image", "alphaapollo-lean:v4.24.0"),
         command=tuple(options.get("command", ("lake", "env", "lean"))),

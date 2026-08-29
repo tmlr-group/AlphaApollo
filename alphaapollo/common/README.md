@@ -10,7 +10,7 @@ Learning, and Evolving.
   from Issue #185 and the provider-neutral VLA subpackage from #294.
 - `environment/`: task action projection and Environment transitions.
 - `execution/`: typed tools, isolated backends, sessions, and workspaces.
-- `grader/`: policy-free answer normalization and deterministic grading.
+- `grader/`: policy-free answer grading plus protected domain ranking graders.
 - `prompts/`: canonical prompt resources and policy-free rendering shared by
   Learning and Reasoning.
 - `trajectory/`: complete episode capture, read-back, and persistence.
@@ -30,6 +30,10 @@ primitive. Their filenames are kept stable for import compatibility:
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.
+- `environment/circle_packing/` owns the OpenEvolve-compatible task prompt,
+  response projection, isolated candidate execution, and trusted packing
+  evaluation. Benchmark code does not enter the generic execution or Learning
+  layers.
 - `execution/sandbox/docker.py` owns the Docker CLI environment and backend.
   `sandbox/local.py` owns host-local subprocess execution,
   `sandbox/manager.py` selects a backend, and
@@ -71,6 +75,14 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/tools/builtins/files.py` is the stable workspace-tool facade.
   Worker source, command construction, and host-side adapters live separately
   under `execution/tools/builtins/_files/`.
+- `grader/bio/` owns public Bio row identity, exact-index submissions,
+  PerturbHD metrics, Podman isolation, budgets, and the test-once bundle.
+  Protected labels do not cross this grading boundary. Bio grading code imports
+  this package directly; the former `execution/bio/evaluation/` compatibility
+  package has been removed.
+- `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
+  executor. `environment/bio/environment.py` binds that executor to the shared
+  `DefaultEnvironment` grant and budget policy.
 - `trajectory/recorder.py` is the stable recording facade. Episode assembly,
   capture contracts, sinks, bounded sanitization, and typed replay live in
   focused `trajectory/_recorder/` modules.

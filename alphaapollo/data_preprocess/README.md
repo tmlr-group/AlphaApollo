@@ -6,11 +6,24 @@ sources by benchmark:
 - `prepare_aime.py` owns AIME-specific row normalization.
 - `prepare_custom_data.py` maps user-selected columns from local or Hub data.
 - `robotics/prepare_libero.py` prepares Tasks and Initial States from an official LIBERO checkout.
+- `preference_dataset.py` owns offline preference rows, pair-preserving collation,
+  and validation of frozen-reference cache metadata.
+- `prepare_dpo_reference.py` computes the reference log-probability columns and
+  writes the content-bound `*.refmeta.json` sidecar consumed by DPO training.
+  The tokenizer fingerprint follows vocabulary, special-token, and chat-template
+  semantics but ignores the local or Hub path from which equivalent files load.
+- `robotics/prepare_libero.py` normalizes metadata-only LIBERO task records.
 - `robotics/prepare_liberopro.py` prepares the pinned LIBERO-Pro perturbation suites.
 - `robotics/prepare_robocasa.py` builds the vendored RoboCasa365 task-suite
   snapshot into a prepared dataset with the scene triplet in `env_payload`.
 - `core.py` owns stable identity, validation, public/private separation, and builds.
 - `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
+- `bio/task_package.py` owns the frozen public discovery index and STATE
+  compatibility report.
+- `bio/prepare_gene_discovery.py` owns Replogle/PerturbHD normalization and
+  post-inference calibration; it does not start STATE, run an Agent workflow,
+  or render results. Frozen STATE process execution lives in
+  `common/execution/bio/state.py`.
 
 ## Prepare AIME
 

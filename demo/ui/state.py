@@ -46,3 +46,9 @@ def page_href(page: str) -> str:
 
 def vla_href(case_id: str) -> str:
     return f"{page_href('vla')}&case={quote(case_id)}"
+
+
+def math_href(task_slug: str) -> str:
+    """Select one of the Math domain's registered task replays."""
+
+    return f"{page_href('math')}&task={quote(task_slug)}"

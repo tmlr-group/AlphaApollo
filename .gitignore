@@ -46,5 +46,11 @@ tmp/
 # Local workflow run artifacts (trajectories, per-run result.json, reports).
 # Runs are reproducible from the config + seed; the outputs are not source.
 runs/
+
+# Apollo-Bio: downloaded weights, raw archives and generated mini subsets stay local.
+examples/bio/data/
+examples/bio/models/
+# Pre-layout Apollo-Bio source/tests retained only as a local migration backup.
+.apollo-bio-legacy/
 # Prepared datasets are reproducible from their pinned source revision + manifest.
 data/

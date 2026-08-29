@@ -1,0 +1,1 @@
+{"task_id":"non-obtuse-delaunay-mesh","question":"Given fixed points defining a damaged planar mesh, implement an algorithm that adds points so every angle in the resulting Delaunay triangulation is at most 90 degrees, using as few additions as possible.","task":"non_obtuse_mesh"}
