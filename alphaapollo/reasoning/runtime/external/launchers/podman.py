@@ -38,6 +38,7 @@ __all__ = ["PodmanCliRunner", "PodmanLauncherError"]
 _CONTAINER_NAME_PREFIX = "alphaapollo-ext-"
 _CONTAINER_HOME = "/tmp/alphaapollo-agent"
 _CONTAINER_PATH = "/usr/local/bin:/usr/bin:/bin"
+_CONTAINER_TMPFS = "/tmp:rw,nosuid,nodev,noexec,size=268435456,mode=1777"
 _IMAGE_REFERENCE = re.compile(
     r"(?:sha256:[0-9a-f]{64}|[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64})\Z"
 )
@@ -258,6 +259,8 @@ class PodmanCliRunner:
             "--pull=never",
             "--userns=keep-id",
             "--read-only",
+            "--tmpfs",
+            _CONTAINER_TMPFS,
             "--image-volume=ignore",
             "--cap-drop=all",
             "--security-opt=no-new-privileges",

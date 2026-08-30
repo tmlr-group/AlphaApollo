@@ -193,6 +193,8 @@ def test_launcher_uses_one_resolved_mount_and_preserves_the_cli_stream(
         "--pull=never",
         "--userns=keep-id",
         "--read-only",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,noexec,size=268435456,mode=1777",
         "--image-volume=ignore",
         "--cap-drop=all",
         "--security-opt=no-new-privileges",
@@ -227,6 +229,7 @@ def test_launcher_uses_one_resolved_mount_and_preserves_the_cli_stream(
         "--json",
     ]
     assert argv.count("--mount") == 1
+    assert argv.count("--tmpfs") == 1
     assert "solve exactly" not in argv
     assert secret not in argv
     assert "must-not-be-forwarded" not in argv
