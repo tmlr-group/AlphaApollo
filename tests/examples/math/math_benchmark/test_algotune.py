@@ -1,0 +1,261 @@
+"""Offline contract tests for the AlgoTune adapter."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from alphaapollo.reasoning.verification import VerificationRequest, Verifier
+from alphaapollo.workflows import WorkflowInput
+from examples.math.algotune import SOURCE_REVISION, create_verifier, load_tasks
+from examples.math.algotune.verifier import AlgoTuneVerifier
+
+FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "algotune"
+STANDARD_DETAIL_KEYS = {
+    "benchmark",
+    "task_id",
+    "valid",
+    "benchmark_success",
+    "raw_score",
+    "score",
+    "score_direction",
+    "metrics",
+    "source_revision",
+    "evaluation_settings",
+}
+DEFAULT_CANDIDATE = (
+    "class Solver:\n    def solve(self, problem, **kwargs):\n        return problem\n"
+)
+
+
+class _FakeEvaluator:
+    def __init__(self, result: tuple[bool, float | None, str]) -> None:
+        self.result = result
+        self.calls: list[tuple[str, str]] = []
+
+    def evaluate(self, task_id: str, solver_source: str) -> tuple[bool, float | None, str]:
+        self.calls.append((task_id, solver_source))
+        return self.result
+
+
+def _request(
+    candidate: str = DEFAULT_CANDIDATE,
+) -> VerificationRequest:
+    task = load_tasks(FIXTURE_ROOT)[0]
+    return VerificationRequest(
+        request_id="toy_speed:verify",
+        problem=task.problem,
+        candidate=candidate,
+        candidate_ref="candidate-one",
+        metadata=dict(task.metadata),
+    )
+
+
+def _verifier(
+    evaluator: _FakeEvaluator | object,
+    *,
+    evaluation_settings: dict[str, object] | None = None,
+) -> AlgoTuneVerifier:
+    task = load_tasks(FIXTURE_ROOT)[0]
+    return AlgoTuneVerifier(
+        evaluator,
+        task_inputs={task.input_id: task},
+        evaluation_settings=evaluation_settings,
+    )
+
+
+def test_load_tasks_projects_official_layout_without_importing_task_modules() -> None:
+    tasks = load_tasks(FIXTURE_ROOT)
+    task_root = FIXTURE_ROOT / "AlgoTuneTasks" / "toy_speed"
+
+    assert len(tasks) == 1
+    assert isinstance(tasks[0], WorkflowInput)
+    assert tasks[0].input_id == "toy_speed"
+    assert tasks[0].problem.startswith("Implement solve(problem)")
+    assert "class Solver:" in tasks[0].problem
+    assert dict(tasks[0].metadata) == {
+        "benchmark": "algotune",
+        "task_id": "toy_speed",
+        "category": "test_optimization",
+        "source_url": "https://github.com/oripress/AlgoTune",
+        "source_revision": SOURCE_REVISION,
+        "source_path": "AlgoTuneTasks/toy_speed",
+        "description_sha256": hashlib.sha256(
+            (task_root / "description.txt").read_bytes()
+        ).hexdigest(),
+        "implementation_sha256": hashlib.sha256(
+            (task_root / "toy_speed.py").read_bytes()
+        ).hexdigest(),
+        "score_direction": "maximize",
+    }
+
+
+def test_load_tasks_rejects_an_incomplete_official_task(tmp_path: Path) -> None:
+    task_root = tmp_path / "AlgoTuneTasks" / "missing_source"
+    task_root.mkdir(parents=True)
+    (task_root / "description.txt").write_text("A task", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="missing_source.*missing_source.py"):
+        load_tasks(tmp_path)
+
+
+def test_verifier_exposes_correctness_and_speedup() -> None:
+    evaluator = _FakeEvaluator((True, 2.5, "Stable across the test split."))
+    verifier = _verifier(
+        evaluator,
+        evaluation_settings={"evaluator": "fixture", "num_runs": 3},
+    )
+
+    result = verifier.verify(_request())
+
+    assert result.verdict == "pass"
+    assert set(result.details) == STANDARD_DETAIL_KEYS
+    assert result.details["valid"] is True
+    assert result.details["benchmark_success"] is True
+    assert result.details["raw_score"] == 2.5
+    assert result.details["score"] == 2.5
+    assert dict(result.details["metrics"]) == {
+        "correct": True,
+        "speedup": 2.5,
+        "beats_reference": True,
+    }
+    assert result.candidate_ref == "candidate-one"
+    assert evaluator.calls == [("toy_speed", _request().candidate.strip())]
+
+
+def test_verifier_reports_incorrect_candidate_without_a_speedup() -> None:
+    result = _verifier(_FakeEvaluator((False, None, "Wrong output on case 4."))).verify(
+        _request("def solve(problem):\n    return 0\n")
+    )
+
+    assert result.verdict == "fail"
+    assert result.details["valid"] is False
+    assert result.details["benchmark_success"] is False
+    assert result.details["raw_score"] is None
+    assert result.details["metrics"]["correct"] is False
+    assert result.feedback == "Wrong output on case 4."
+
+
+def test_correct_slowdown_is_valid_but_does_not_beat_the_reference() -> None:
+    result = _verifier(_FakeEvaluator((True, 0.75, "Correct but slower."))).verify(_request())
+
+    assert result.verdict == "pass"
+    assert result.details["valid"] is True
+    assert result.details["benchmark_success"] is False
+    assert result.details["score"] == 0.75
+    assert result.details["metrics"]["beats_reference"] is False
+
+
+def test_verifier_marks_evaluator_failure_inconclusive() -> None:
+    class BrokenEvaluator:
+        def evaluate(self, task_id: str, solver_source: str) -> tuple[bool, float | None, str]:
+            raise RuntimeError("dataset unavailable")
+
+    result = _verifier(BrokenEvaluator()).verify(_request())
+
+    assert result.verdict == "inconclusive"
+    assert result.details["benchmark_success"] is False
+    assert "dataset unavailable" in result.details["metrics"]["evaluation_error"]
+
+
+def test_create_verifier_defers_official_command_until_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upstream_root = tmp_path / "AlgoTune"
+    task_root = upstream_root / "AlgoTuneTasks" / "toy_speed"
+    task_root.mkdir(parents=True)
+    (task_root / "toy_speed.py").write_text("# fixture\n", encoding="utf-8")
+    (task_root / "description.txt").write_text(
+        "Implement solve(problem) for this fixture.\n\nCategory: test_optimization\n",
+        encoding="utf-8",
+    )
+    script = upstream_root / "scripts" / "evaluate_results.py"
+    script.parent.mkdir()
+    script.write_text("# official evaluator fixture\n", encoding="utf-8")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    generation_file = upstream_root / "reports" / "generation.json"
+    generation_file.parent.mkdir()
+    generation_file.write_text('{"toy_speed": {}}\n', encoding="utf-8")
+    monkeypatch.setenv("ALPHAAPOLLO_TEST_API_KEY", "must-not-reach-candidate")
+
+    verifier = create_verifier(
+        {
+            "upstream_root": str(upstream_root),
+            "data_dir": str(data_dir),
+            "timeout_s": 12,
+            "python_executable": "/fixture/algotune-python",
+        }
+    )
+
+    assert isinstance(verifier, Verifier)
+    with patch("examples.math.algotune.verifier.subprocess.run") as run:
+
+        def complete(command, **kwargs):
+            results_dir = Path(command[command.index("--results-dir") + 1])
+            assert (results_dir / "alphaapollo" / "toy_speed" / "solver.py").read_text(
+                encoding="utf-8"
+            ) == ("class Solver:\n    def solve(self, problem, **kwargs):\n        return problem")
+            output = Path(command[command.index("--output") + 1])
+            output.write_text(
+                json.dumps({"toy_speed": {"alphaapollo": {"final_speedup": "3.2500"}}}),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        run.side_effect = complete
+        task = load_tasks(upstream_root)[0]
+        result = verifier.verify(
+            VerificationRequest(
+                request_id="toy_speed:verify",
+                problem=task.problem,
+                candidate=(
+                    "Here is the solver:\n"
+                    "```python\n"
+                    "class Solver:\n"
+                    "    def solve(self, problem, **kwargs):\n"
+                    "        return problem\n"
+                    "```"
+                ),
+                candidate_ref="candidate-one",
+                metadata=dict(task.metadata),
+            )
+        )
+
+    assert result.verdict == "pass"
+    assert result.details["score"] == 3.25
+    assert dict(result.details["evaluation_settings"]) == {
+        "evaluator": "scripts/evaluate_results.py",
+        "timeout_s": 12.0,
+        "python_executable": "/fixture/algotune-python",
+        "source_revision_verified": False,
+    }
+    command = run.call_args.args[0]
+    assert command[0] == "/fixture/algotune-python"
+    assert command[command.index("--tasks") + 1] == "toy_speed"
+    assert "--num-runs" not in command
+    assert run.call_args.kwargs["cwd"] == upstream_root.resolve()
+    assert run.call_args.kwargs["timeout"] == 12.0
+    child_environment = run.call_args.kwargs["env"]
+    assert "ALPHAAPOLLO_TEST_API_KEY" not in child_environment
+    assert Path(child_environment["TMPDIR"]).name.startswith("alphaapollo-algotune-")
+    assert child_environment["PYTHONHASHSEED"] == "0"
+
+
+def test_verifier_rejects_mismatched_task_provenance() -> None:
+    request = _request()
+    request = VerificationRequest(
+        request_id=request.request_id,
+        problem=request.problem,
+        candidate=request.candidate,
+        candidate_ref=request.candidate_ref,
+        metadata={**dict(request.metadata), "source_revision": "different"},
+    )
+
+    with pytest.raises(ValueError, match="mismatched source_revision"):
+        _verifier(_FakeEvaluator((True, 2.0, ""))).verify(request)
