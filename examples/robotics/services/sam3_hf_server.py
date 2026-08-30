@@ -176,6 +176,12 @@ def build_server(
             "model": model_name,
             "metadata": {
                 "frame": {"height": height, "width": width},
+                # The acknowledgment the client requires whenever a stored view
+                # declares a non-identity orientation. A server that never
+                # learned to apply the orientation cannot emit it, so version
+                # skew fails loudly at the client instead of silently returning
+                # stored-frame pixels labeled as visible ones.
+                "pixel_frame": "planner_visible",
                 "threshold": threshold,
                 "instances": len(items),
             },
