@@ -427,12 +427,22 @@ class PodmanCliRunner:
                 now = time.monotonic()
                 new_termination: str | None = None
                 if termination is None:
-                    if cancel is not None and cancel.is_set():
-                        new_termination = "cancelled"
-                    elif now >= deadline:
-                        new_termination = "timed_out"
-                    elif output_limited:
+                    cancel_requested = cancel is not None and cancel.is_set()
+                    # Crossing the cap was observed in the preceding I/O pass;
+                    # a signal sampled afterward must not relabel that failure.
+                    if output_limited:
                         new_termination = "output_limited"
+                    else:
+                        # EOF may have been drained just before this iteration.
+                        # Do not relabel that completed result using a later signal
+                        # or clock read.
+                        process_done = process.poll() is not None
+                        if process_done and not open_outputs:
+                            break
+                        if cancel_requested:
+                            new_termination = "cancelled"
+                        elif now >= deadline:
+                            new_termination = "timed_out"
                 if new_termination is not None:
                     termination = new_termination
                     if not process.stdin.closed:

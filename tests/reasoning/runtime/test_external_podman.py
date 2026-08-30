@@ -646,6 +646,173 @@ def test_combined_output_at_the_configured_limit_is_preserved(
     assert result == CliRun("abc", "de", 0, timed_out=False)
 
 
+def test_completed_drained_process_wins_over_the_deadline_on_the_next_poll(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _CompletedProcess(stdout="", stderr="")
+    _install_popen(monkeypatch, process)
+    control = _ControlRunner()
+    # The deadline is 1.0: EOF is observed at 0.5, but the owner does not
+    # evaluate the completed-and-drained state until its 1.1 poll.
+    monotonic = iter((0.0, 0.5, 1.1))
+    monkeypatch.setattr(podman_module.time, "monotonic", lambda: next(monotonic))
+
+    result = PodmanCliRunner(image=IMAGE, _control_runner=control)(
+        ["agent"],
+        prompt="",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+    )
+
+    assert result == CliRun("", "", 0, timed_out=False)
+    assert process.read_prompt() == ""
+    assert [argv[1] for argv, _timeout in control.calls] == ["rm"]
+
+
+def test_completed_drained_process_wins_over_late_cancellation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cancel = threading.Event()
+    process = _CompletedProcess(stdout="", stderr="")
+    stdout_fd = process.stdout.fileno()
+    _install_popen(monkeypatch, process)
+    control = _ControlRunner()
+    real_read = podman_module.os.read
+
+    def read_then_cancel(file_descriptor: int, size: int) -> bytes:
+        chunk = real_read(file_descriptor, size)
+        # Cancellation becomes visible only after the selector has observed
+        # stdout EOF for an already-completed process.
+        if file_descriptor == stdout_fd and not chunk:
+            cancel.set()
+        return chunk
+
+    monkeypatch.setattr(podman_module.os, "read", read_then_cancel)
+
+    result = PodmanCliRunner(image=IMAGE, _control_runner=control)(
+        ["agent"],
+        prompt="",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+        cancel=cancel,
+    )
+
+    assert cancel.is_set()
+    assert result == CliRun("", "", 0, timed_out=False)
+    assert result.cancelled is False
+    assert process.read_prompt() == ""
+    assert [argv[1] for argv, _timeout in control.calls] == ["rm"]
+
+
+def test_output_limit_observed_before_the_deadline_wins_on_the_next_poll(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _CompletedProcess(stdout="xx", stderr="", hanging=True)
+    popen_calls = _install_popen(monkeypatch, process)
+    control = _ControlRunner()
+    process_group_kills: list[int] = []
+    # The cap is crossed during the 0.5 iteration. Its recorded failure must
+    # remain authoritative when the owner resumes after the 1.0 deadline.
+    monotonic = iter((0.0, 0.5, 1.1, 1.1, 1.2))
+    monkeypatch.setattr(podman_module.time, "monotonic", lambda: next(monotonic))
+
+    def record_kill(child: _CompletedProcess) -> None:
+        process_group_kills.append(child.pid)
+        child.kill()
+
+    monkeypatch.setattr(podman_module, "_kill_process_group", record_kill)
+
+    result = PodmanCliRunner(
+        image=IMAGE,
+        max_output_bytes=1,
+        _control_runner=control,
+    )(
+        ["agent"],
+        prompt="",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+    )
+
+    name = _container_name(popen_calls[0][0])
+    assert result == CliRun(
+        "",
+        "external agent output exceeded max_output_bytes=1",
+        -1,
+        timed_out=False,
+    )
+    assert process.read_prompt() == ""
+    assert process_group_kills == [process.pid]
+    assert _control_commands(control) == [
+        ["podman", "stop", "--time", "1", name],
+        ["podman", "kill", name],
+        ["podman", "rm", "-f", "--ignore", name],
+    ]
+
+
+def test_output_limit_observed_before_cancellation_wins_on_the_next_poll(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cancel = threading.Event()
+    process = _CompletedProcess(stdout="xx", stderr="", hanging=True)
+    stdout_fd = process.stdout.fileno()
+    popen_calls = _install_popen(monkeypatch, process)
+    control = _ControlRunner()
+    process_group_kills: list[int] = []
+    real_read = podman_module.os.read
+
+    def read_then_cancel(file_descriptor: int, size: int) -> bytes:
+        chunk = real_read(file_descriptor, size)
+        # The bytes that cross the cap have left the pipe before cancellation
+        # becomes visible to the next owner-loop iteration.
+        if file_descriptor == stdout_fd and chunk:
+            cancel.set()
+        return chunk
+
+    def record_kill(child: _CompletedProcess) -> None:
+        process_group_kills.append(child.pid)
+        child.kill()
+
+    monkeypatch.setattr(podman_module.os, "read", read_then_cancel)
+    monkeypatch.setattr(podman_module, "_kill_process_group", record_kill)
+
+    result = PodmanCliRunner(
+        image=IMAGE,
+        max_output_bytes=1,
+        _control_runner=control,
+    )(
+        ["agent"],
+        prompt="",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+        cancel=cancel,
+    )
+
+    name = _container_name(popen_calls[0][0])
+    assert cancel.is_set()
+    assert result == CliRun(
+        "",
+        "external agent output exceeded max_output_bytes=1",
+        -1,
+        timed_out=False,
+    )
+    assert result.cancelled is False
+    assert process.read_prompt() == ""
+    assert process_group_kills == [process.pid]
+    assert _control_commands(control) == [
+        ["podman", "stop", "--time", "1", name],
+        ["podman", "kill", name],
+        ["podman", "rm", "-f", "--ignore", name],
+    ]
+
+
 def test_output_above_the_configured_limit_stops_and_removes_the_container(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
