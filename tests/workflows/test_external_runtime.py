@@ -21,6 +21,8 @@ workflow_main = importlib.import_module("alphaapollo.workflows.main")
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE_CONFIG = REPOSITORY_ROOT / "examples/aime/configs/external_fake_vanilla.yaml"
+PODMAN_IMAGE = f"alphaapollo-codex@sha256:{'a' * 64}"
+PODMAN_LAUNCHER = {"type": "podman", "options": {"image": PODMAN_IMAGE}}
 
 
 def _external_runtime(**session_options: Any) -> dict[str, Any]:
@@ -108,6 +110,109 @@ class TestRuntimeResourceValidation:
                 parse_run_config(mapping, base_dir=tmp_path)
             )
 
+    def test_launcher_schema_error_retains_the_runtime_config_path(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"]["launcher"] = {
+            "type": "podman",
+            "options": {"image": PODMAN_IMAGE, "privileged": True},
+        }
+
+        with pytest.raises(
+            ConfigError,
+            match=r"runtime 'solver'\.options\.launcher.*unknown options.*privileged",
+        ):
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
+
+    def test_explicit_host_launcher_preserves_the_existing_fake_runtime(
+        self, tmp_path: Path
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"]["launcher"] = {"type": "host"}
+
+        with workflow_resources.compose_resources(
+            parse_run_config(mapping, base_dir=tmp_path)
+        ) as resources:
+            assert "solver" in resources.runtimes
+
+    def test_fake_runtime_rejects_a_non_host_launcher(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"]["launcher"] = PODMAN_LAUNCHER
+
+        with pytest.raises(ConfigError, match="does not run a CLI and cannot use a runner"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
+
+    def test_launcher_and_session_runner_are_not_competing_authorities(
+        self, tmp_path: Path
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex",
+            launcher=PODMAN_LAUNCHER,
+            session={"runner": "direct-session-runner"},
+        )
+
+        with pytest.raises(ConfigError, match="runner cannot be configured in both"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
+
+    def test_probe_and_runtime_factory_share_one_resolved_runner(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from alphaapollo.reasoning.runtime import external as external_registry
+        from alphaapollo.reasoning.runtime.external import launchers
+        from alphaapollo.reasoning.runtime.external.cli import CliRunner
+        from alphaapollo.reasoning.runtime.external.launchers.podman import PodmanCliRunner
+
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex",
+            launcher=PODMAN_LAUNCHER,
+            session={"sandbox": "read-only"},
+        )
+        built: list[CliRunner | None] = []
+        seen: list[CliRunner | None] = []
+        real_build_cli_runner = launchers.build_cli_runner
+        real_session_factory = external_registry.session_factory
+
+        def recording_build_cli_runner(value: Any) -> CliRunner | None:
+            runner = real_build_cli_runner(value)
+            built.append(runner)
+            return runner
+
+        def recording_session_factory(
+            agent: str,
+            options: Any = None,
+            *,
+            runner: CliRunner | None = None,
+        ) -> Any:
+            seen.append(runner)
+            return real_session_factory(agent, options, runner=runner)
+
+        monkeypatch.setattr(launchers, "build_cli_runner", recording_build_cli_runner)
+        monkeypatch.setattr(external_registry, "session_factory", recording_session_factory)
+
+        with workflow_resources.compose_resources(
+            parse_run_config(mapping, base_dir=tmp_path)
+        ) as resources:
+            assert len(built) == 1
+            runner = built[0]
+            runtime = resources.runtimes["solver"]
+            session = runtime._session_factory()  # type: ignore[attr-defined]
+            try:
+                assert session._settings.runner is runner  # type: ignore[attr-defined]
+            finally:
+                session.close()
+
+        assert isinstance(runner, PodmanCliRunner)
+        assert runner.image == PODMAN_IMAGE
+        assert seen == [runner, runner]
+        assert seen[0] is seen[1]
+
     def test_missing_model_is_rejected(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
         del mapping["runtimes"]["solver"]["options"]["model"]
@@ -182,14 +287,21 @@ class TestEnvironmentRequirement:
             runtime = resources.runtimes["solver"]
             assert runtime._environment_factory is not None  # type: ignore[attr-defined]
 
+    @pytest.mark.parametrize(
+        "launcher",
+        [None, PODMAN_LAUNCHER],
+        ids=["host", "podman"],
+    )
     def test_native_codex_refuses_an_environment_it_cannot_exclusively_own(
-        self, tmp_path: Path
+        self, tmp_path: Path, launcher: dict[str, Any] | None
     ) -> None:
         mapping = _run_mapping(tmp_path)
         mapping["environment"] = {"type": "text_only", "options": {}}
         mapping["runtimes"]["solver"]["options"].update(
             agent="codex", session={"sandbox": "read-only"}
         )
+        if launcher is not None:
+            mapping["runtimes"]["solver"]["options"]["launcher"] = launcher
 
         with pytest.raises(ConfigError, match="Codex cannot disable all native execution tools"):
             workflow_resources._validate_composition_config(

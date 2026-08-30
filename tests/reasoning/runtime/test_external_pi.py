@@ -37,6 +37,7 @@ from alphaapollo.reasoning.runtime.external.agents.pi import (
     PiSession,
     parse_mode_json,
 )
+from alphaapollo.reasoning.runtime.external.bridge.container import CONTAINER_PI_EXTENSION
 from alphaapollo.reasoning.runtime.external.cli import CliRun
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalAgentRuntime,
@@ -293,13 +294,22 @@ class TestInitialMultimodalObservation:
 
         assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
 
-    def test_extension_error_after_consumption_still_fails_loudly(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "extension_path",
+        [str(EXTENSION_PATH), CONTAINER_PI_EXTENSION],
+        ids=["host", "podman"],
+    )
+    def test_extension_error_after_consumption_still_fails_loudly(
+        self,
+        tmp_path: Path,
+        extension_path: str,
+    ) -> None:
         stream = "\n".join(
             [
                 json.dumps(
                     {
                         "type": "extension_error",
-                        "extensionPath": str(EXTENSION_PATH),
+                        "extensionPath": extension_path,
                         "event": "before_agent_start",
                         "message": "attachment failed",
                     }

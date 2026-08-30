@@ -23,23 +23,69 @@ fourth agent adds those two things and nothing else.
 
 from __future__ import annotations
 
+import inspect
 import os
 import signal
 import subprocess
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalRunOutcome
 
-__all__ = ["CliRun", "CliSettings", "finalize_outcome", "run_cli"]
+__all__ = [
+    "CliRun",
+    "CliRunner",
+    "CliSettings",
+    "finalize_outcome",
+    "host_cli_runner",
+    "run_cli",
+]
 
 #: Enough stderr to diagnose a failure without pasting a whole log into a record.
 _STDERR_LIMIT = 2000
 
 #: How long to wait for the pipes after killing the group, before giving up.
 _DRAIN_TIMEOUT_S = 10.0
+
+#: How often a cancellable host invocation re-checks its stop signal.
+_CANCEL_POLL_INTERVAL_S = 0.1
+
+
+@dataclass(frozen=True, slots=True)
+class CliRun:
+    """What one CLI invocation produced, including an interrupted partial stream."""
+
+    stdout: str
+    stderr: str
+    returncode: int
+    timed_out: bool
+    #: A timed-out or cancelled stream ended mid-record and that fragment was discarded.
+    dropped_partial_record: bool = False
+    #: The caller deliberately stopped the process before its timeout.
+    cancelled: bool = False
+
+
+class CliRunner(Protocol):
+    """Minimum contract for a host or isolated CLI launcher.
+
+    Implementations may additionally accept the optional ``cancel`` keyword;
+    :func:`run_cli` discovers and forwards that capability without excluding
+    existing five-argument runners from this public seam.
+    """
+
+    def __call__(
+        self,
+        argv: Sequence[str],
+        *,
+        prompt: str,
+        workspace: Path,
+        timeout_s: float,
+        env: Mapping[str, str] | None,
+    ) -> CliRun: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,9 +98,9 @@ class CliSettings:
     # here, and a stray debug print would put the operator's keys in a log.
     env: Mapping[str, str] | None = field(default=None, repr=False)
     extra_args: Sequence[str] = ()
-    #: Injected instead of spawning: same signature as :func:`_spawn`, so a test
+    #: Injected instead of spawning: same signature as :func:`host_cli_runner`, so a test
     #: describes the outcome it wants rather than faking a CompletedProcess.
-    runner: Callable[..., CliRun] | None = None
+    runner: CliRunner | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.cli, str) or not self.cli.strip():
@@ -69,21 +115,11 @@ class CliSettings:
             raise TypeError("env must be a mapping")
         if isinstance(self.extra_args, (str, bytes)) or not isinstance(self.extra_args, Sequence):
             raise TypeError("extra_args must be a sequence of arguments")
+        if self.runner is not None and not callable(self.runner):
+            raise TypeError("runner must be callable when provided")
         object.__setattr__(self, "timeout_s", float(self.timeout_s))
         object.__setattr__(self, "env", dict(self.env) if self.env is not None else None)
         object.__setattr__(self, "extra_args", tuple(str(argument) for argument in self.extra_args))
-
-
-@dataclass(frozen=True, slots=True)
-class CliRun:
-    """What one CLI invocation produced, including a timed-out partial stream."""
-
-    stdout: str
-    stderr: str
-    returncode: int
-    timed_out: bool
-    #: A timed-out stream ended mid-record and that fragment was discarded.
-    dropped_partial_record: bool = False
 
 
 def run_cli(
@@ -92,22 +128,27 @@ def run_cli(
     prompt: str,
     workspace: Path,
     settings: CliSettings,
+    cancel: threading.Event | None = None,
 ) -> CliRun:
     """Run one agent CLI with the prompt on stdin and never raise on timeout.
 
     A timeout is an outcome, not an exception: the partial stream is the only
     record of what the agent did before it was cut off, so it is preserved.
+    ``cancel`` is forwarded only to runners that declare the optional keyword;
+    older injected runners keep their original call contract.
     """
 
-    spawn = settings.runner if settings.runner is not None else _spawn
-    run = spawn(
+    runner = settings.runner if settings.runner is not None else host_cli_runner
+    run = _invoke_runner(
+        runner,
         list(argv),
         prompt=prompt,
         workspace=workspace,
         timeout_s=settings.timeout_s,
         env=settings.env,
+        cancel=cancel,
     )
-    if not run.timed_out:
+    if not (run.timed_out or run.cancelled):
         return run
     # SIGKILL lands wherever the CLI's stdout buffer happened to be, so the last
     # line of a killed stream is routinely half a JSON record. Every parser here
@@ -121,9 +162,49 @@ def run_cli(
         stdout,
         run.stderr,
         run.returncode,
-        timed_out=True,
+        timed_out=run.timed_out,
         dropped_partial_record=dropped,
+        cancelled=run.cancelled,
     )
+
+
+def _invoke_runner(
+    runner: Callable[..., CliRun],
+    argv: list[str],
+    *,
+    prompt: str,
+    workspace: Path,
+    timeout_s: float,
+    env: Mapping[str, str] | None,
+    cancel: threading.Event | None,
+) -> CliRun:
+    """Invoke a runner without breaking the original five-argument test seam."""
+
+    if cancel is None or not _accepts_cancel(runner):
+        return runner(argv, prompt=prompt, workspace=workspace, timeout_s=timeout_s, env=env)
+    return runner(
+        argv,
+        prompt=prompt,
+        workspace=workspace,
+        timeout_s=timeout_s,
+        env=env,
+        cancel=cancel,
+    )
+
+
+def _accepts_cancel(runner: Callable[..., CliRun]) -> bool:
+    """Whether ``runner`` accepts ``cancel`` directly or through ``**kwargs``."""
+
+    try:
+        parameters = inspect.signature(runner).parameters
+    except (TypeError, ValueError):
+        # Some builtins expose no signature. Treat them as legacy runners: omitting
+        # one optional capability is safer than breaking their established call.
+        return False
+    if any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
+        return True
+    cancel = parameters.get("cancel")
+    return cancel is not None and cancel.kind is not inspect.Parameter.POSITIONAL_ONLY
 
 
 def _complete_records(stdout: str) -> tuple[str, bool]:
@@ -135,14 +216,19 @@ def _complete_records(stdout: str) -> tuple[str, bool]:
     return stdout[: end + 1], bool(stdout[end + 1 :].strip())
 
 
-def _spawn(
+def host_cli_runner(
     argv: Sequence[str],
     *,
     prompt: str,
     workspace: Path,
     timeout_s: float,
     env: Mapping[str, str] | None,
+    cancel: threading.Event | None = None,
 ) -> CliRun:
+    """Run an agent CLI directly on the host with bounded timeout and cancellation."""
+
+    if cancel is not None and cancel.is_set():
+        return CliRun("", "", returncode=-1, timed_out=False, cancelled=True)
     # start_new_session puts the agent and everything it spawns into one process
     # group, so a timeout takes the whole tree down. Killing only the agent would
     # orphan the shell commands and MCP servers it was in the middle of running,
@@ -157,18 +243,45 @@ def _spawn(
         env=None if env is None else dict(env),
         start_new_session=True,
     )
-    try:
-        stdout, stderr = process.communicate(prompt, timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        _kill_process_group(process)
+    if cancel is None:
         try:
-            # Bounded, because anything still holding the pipe after a group
-            # kill would otherwise hang the batch rather than merely slow it.
-            stdout, stderr = process.communicate(timeout=_DRAIN_TIMEOUT_S)
+            stdout, stderr = process.communicate(prompt, timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            stdout, stderr = "", "partial stream unreadable: the process tree outlived its kill"
-        return CliRun(stdout, stderr, returncode=-1, timed_out=True)
-    return CliRun(stdout, stderr, process.returncode, timed_out=False)
+            stdout, stderr = _kill_and_drain(process)
+            return CliRun(stdout, stderr, returncode=-1, timed_out=True)
+        return CliRun(stdout, stderr, process.returncode, timed_out=False)
+
+    deadline = time.monotonic() + timeout_s
+    input_text: str | None = prompt
+    while True:
+        if cancel.is_set():
+            stdout, stderr = _kill_and_drain(process)
+            return CliRun(stdout, stderr, returncode=-1, timed_out=False, cancelled=True)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            stdout, stderr = _kill_and_drain(process)
+            return CliRun(stdout, stderr, returncode=-1, timed_out=True)
+        try:
+            stdout, stderr = process.communicate(
+                input_text,
+                timeout=min(_CANCEL_POLL_INTERVAL_S, remaining),
+            )
+        except subprocess.TimeoutExpired:
+            # communicate() retains its pipe state after a timeout; subsequent
+            # calls resume collection but must not submit stdin a second time.
+            input_text = None
+            continue
+        return CliRun(stdout, stderr, process.returncode, timed_out=False)
+
+
+def _kill_and_drain(process: subprocess.Popen[str]) -> tuple[str, str]:
+    _kill_process_group(process)
+    try:
+        # Bounded, because anything still holding the pipe after a group kill
+        # would otherwise hang the batch rather than merely slow it.
+        return process.communicate(timeout=_DRAIN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return "", "partial stream unreadable: the process tree outlived its kill"
 
 
 def _kill_process_group(process: subprocess.Popen[str]) -> None:
@@ -196,7 +309,14 @@ def finalize_outcome(
     metadata = dict(outcome.provider_metadata)
     metadata.update(extra or {})
     termination_reason = outcome.termination_reason
-    if run.timed_out:
+    if run.cancelled:
+        termination_reason = "cancelled"
+        metadata.update(cancelled_by_runtime=True, partial_stream=True)
+        if run.dropped_partial_record:
+            metadata["dropped_partial_record"] = True
+        if run.stderr.strip():
+            metadata["stderr"] = run.stderr[-_STDERR_LIMIT:]
+    elif run.timed_out:
         termination_reason = "timeout"
         metadata.update(timeout_s=timeout_s, partial_stream=True)
         if run.dropped_partial_record:
