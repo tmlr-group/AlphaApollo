@@ -16,7 +16,8 @@ Real scoring requires the separately installed official `ale_bench` package and
 its documented Docker images. Configure the verifier with `data_dir` and the
 audited `source_revision`; `lite_version`, `evaluation_split`, `judge_version`,
 `num_workers`, and `reuse_containers` are optional. The adapter loads the full
-catalog from `data_dir`, binds every request to those digests, and temporarily
+catalog from `data_dir` by default; explicit lite mode reads
+`problem_ids_lite.txt`. It binds every request to those digests and temporarily
 sets `ALE_BENCH_DATA` to the same directory while starting the official session.
 
 Each request gets its own session, so the native Workflow batch path can score

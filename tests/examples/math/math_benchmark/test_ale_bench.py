@@ -22,6 +22,7 @@ from examples.math.ale_bench.problem import (
     ALE_BENCH_SOURCE_REVISION,
     ALE_BENCH_TASK_IDS,
     AleBenchDataError,
+    load_catalog,
     load_tasks,
     workflow_input,
 )
@@ -374,8 +375,9 @@ def test_official_dependency_session_and_data_environment_are_lazy(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _write_dataset(tmp_path)
-    task = load_tasks(tmp_path)[0]
+    _write_dataset(tmp_path, ("ahc017", "minimize"), ("ahc039", "maximize"))
+    (tmp_path / "problem_ids_lite.txt").write_text("ahc017\n", encoding="utf-8")
+    task = load_catalog(tmp_path, catalog_filename="problem_ids_lite.txt")[0]
     session = FakeAleSession(_fixture("accepted_public.json"))
     starts: list[tuple[dict[str, Any], str | None]] = []
 
@@ -410,6 +412,48 @@ def test_official_dependency_session_and_data_environment_are_lazy(
     ]
     assert os.environ["ALE_BENCH_DATA"] == "/previous/dataset"
     assert session.closed is True
+
+    full_only_task = load_tasks(tmp_path)[1]
+    with pytest.raises(ValueError, match="unknown ALE-Bench task_id 'ahc039'"):
+        verifier.verify(_request(full_only_task))
+    assert len(starts) == 1
+
+
+def test_factory_defaults_to_the_full_catalog(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_dataset(tmp_path, ("ahc017", "minimize"), ("ahc039", "maximize"))
+    (tmp_path / "problem_ids_lite.txt").write_text("ahc017\n", encoding="utf-8")
+    tasks = load_tasks(tmp_path)
+    sessions = {
+        "ahc017": FakeAleSession(_fixture("accepted_public.json")),
+        "ahc039": FakeAleSession(
+            _fixture("accepted_private.json"),
+            task_id="ahc039",
+            score_direction="maximize",
+        ),
+    }
+    starts: list[tuple[str, bool]] = []
+
+    def start(**options: Any) -> FakeAleSession:
+        task_id = options["problem_id"]
+        starts.append((task_id, options["lite_version"]))
+        return sessions[task_id]
+
+    monkeypatch.setitem(sys.modules, "ale_bench", types.SimpleNamespace(start=start))
+    verifier = create_verifier(
+        {
+            "data_dir": str(tmp_path),
+            "source_revision": ALE_BENCH_SOURCE_REVISION,
+        }
+    )
+
+    results = verifier.verify_batch(tuple(_request(task) for task in tasks))
+
+    assert [result.details["task_id"] for result in results] == ["ahc017", "ahc039"]
+    assert starts == [("ahc017", False), ("ahc039", False)]
+    assert all(session.closed for session in sessions.values())
 
 
 def test_judge_dataset_mismatch_fails_and_closes_session() -> None:

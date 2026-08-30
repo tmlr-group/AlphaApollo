@@ -75,6 +75,7 @@ ALE_BENCH_TASK_IDS = (
 _TASK_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 _SCORE_DIRECTIONS = frozenset(("minimize", "maximize"))
 _PROBLEM_TYPES = frozenset(("batch", "reactive"))
+_CATALOG_FILENAMES = frozenset(("problem_ids.txt", "problem_ids_lite.txt"))
 _SUBMISSION_CONTRACT = """## Submission contract
 
 Return one complete, self-contained C++20 program that reads the official
@@ -98,11 +99,14 @@ def load_catalog(
     upstream_root: Path,
     *,
     source_revision: str = ALE_BENCH_SOURCE_REVISION,
+    catalog_filename: str = "problem_ids.txt",
 ) -> tuple[WorkflowInput, ...]:
-    """Load tasks in the order declared by ``problem_ids.txt``."""
+    """Load tasks in the order declared by one official catalog file."""
 
     root = Path(upstream_root)
-    catalog_path = root / "problem_ids.txt"
+    if catalog_filename not in _CATALOG_FILENAMES:
+        raise AleBenchDataError(f"unsupported ALE-Bench catalog {catalog_filename!r}")
+    catalog_path = root / catalog_filename
     try:
         catalog_bytes = catalog_path.read_bytes()
         catalog_text = catalog_bytes.decode("utf-8")
@@ -112,9 +116,9 @@ def load_catalog(
         raise AleBenchDataError(f"ALE-Bench catalog is not UTF-8 text: {catalog_path}") from exc
     task_ids = tuple(line.strip() for line in catalog_text.splitlines() if line.strip())
     if not task_ids:
-        raise AleBenchDataError("ALE-Bench problem_ids.txt must name at least one task")
+        raise AleBenchDataError(f"ALE-Bench {catalog_filename} must name at least one task")
     if len(set(task_ids)) != len(task_ids):
-        raise AleBenchDataError("ALE-Bench problem_ids.txt contains duplicate task ids")
+        raise AleBenchDataError(f"ALE-Bench {catalog_filename} contains duplicate task ids")
     for task_id in task_ids:
         _validate_task_id(task_id)
     catalog_sha256 = hashlib.sha256(catalog_bytes).hexdigest()

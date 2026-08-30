@@ -21,7 +21,7 @@ from examples.math.ale_bench.problem import (
     ALE_BENCH_CODE_LANGUAGE,
     ALE_BENCH_SOURCE_REVISION,
     BENCHMARK_NAME,
-    load_tasks,
+    load_catalog,
 )
 
 _ACCEPTED = "ACCEPTED"
@@ -52,7 +52,7 @@ class AleBenchVerifier(Verifier):
         source_revision: str,
         session_factory: SessionFactory,
         evaluation_split: str = "public",
-        lite_version: bool = True,
+        lite_version: bool = False,
         judge_version: str = "202301",
         num_workers: int = 1,
         reuse_containers: bool = False,
@@ -327,7 +327,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
     source_revision = _source_revision(source_revision)
     data_dir = _configured_path(config["data_dir"], where="data_dir")
     evaluation_split = config.get("evaluation_split", "public")
-    lite_version = config.get("lite_version", True)
+    lite_version = config.get("lite_version", False)
     judge_version = config.get("judge_version", "202301")
     num_workers = config.get("num_workers", 1)
     reuse_containers = config.get("reuse_containers", False)
@@ -346,7 +346,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
     catalog_name = "problem_ids_lite.txt" if lite_version else "problem_ids.txt"
     if not (data_dir / catalog_name).is_file():
         raise ValueError(f"ALE-Bench data directory is missing {catalog_name}")
-    task_inputs = load_tasks(data_dir)
+    task_inputs = load_catalog(data_dir, catalog_filename=catalog_name)
     session_factory = _official_session_factory(
         data_dir=data_dir,
         lite_version=lite_version,

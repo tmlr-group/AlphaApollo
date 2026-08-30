@@ -22,6 +22,16 @@ from examples.math.horizon_math.problem import (
 from examples.math.verifier_support import audit_git_checkout, candidate_process_environment
 
 _Evaluator = Callable[..., Mapping[str, Any]]
+_AUDITED_EVALUATOR_PATHS = (
+    "data/problems_full.json",
+    "data/baselines.json",
+    "scripts/evaluate.py",
+    "scripts/evaluator",
+    "scripts/validator_registry.py",
+    "scripts/baseline_comparator.py",
+    "validators",
+    "conjectures",
+)
 
 
 class HorizonMathEvaluationError(RuntimeError):
@@ -224,12 +234,7 @@ class HorizonMathVerifier(Verifier):
         self._source_revision_verified = audit_git_checkout(
             upstream_root.resolve(),
             expected_revision=UPSTREAM_REVISION,
-            relevant_paths=(
-                "data/problems_full.json",
-                "data/baselines.json",
-                "scripts/evaluate.py",
-                "scripts/evaluator",
-            ),
+            relevant_paths=_AUDITED_EVALUATOR_PATHS,
         )
         self._required_digits = required_digits
         self._timeout_s = timeout_s
