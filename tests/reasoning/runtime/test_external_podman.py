@@ -1015,7 +1015,10 @@ def test_real_podman_reaches_projected_ipv4_loopback(tmp_path: Path) -> None:
             [
                 "python3",
                 "-c",
-                "import sys,urllib.request;print(urllib.request.urlopen(sys.argv[1]).read().decode())",
+                (
+                    "import sys,urllib.request;"
+                    "print(urllib.request.urlopen(sys.argv[1]).read().decode())"
+                ),
                 f"http://{host}:{port}/health",
             ],
             prompt="",
