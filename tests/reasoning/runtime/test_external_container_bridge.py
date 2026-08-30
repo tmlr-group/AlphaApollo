@@ -154,33 +154,35 @@ def test_invocation_projects_explicit_loopback_http_urls(tmp_path: Path) -> None
 
 
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="AF_UNIX is unavailable")
-def test_environment_endpoint_accepts_the_declared_workspace_uds(
-    tmp_path: Path,
-) -> None:
-    endpoint_path = tmp_path / ".alphaapollo-environment.json"
-    original = json.dumps(
-        {
-            "host": "127.0.0.1",
-            "port": 43123,
-            "token": "per-run-secret",
-            "container_unix_path": CONTAINER_ENVIRONMENT_SOCKET,
-            "version": 1,
-        },
-        sort_keys=True,
-    ).encode()
-    endpoint_path.write_bytes(original)
-    unix_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    unix_path = tmp_path / ".alphaapollo-environment.sock"
-    unix_socket.bind(str(unix_path))
-    unix_path.chmod(0o600)
+def test_environment_endpoint_accepts_the_declared_workspace_uds() -> None:
+    # macOS limits AF_UNIX paths to 104 bytes; pytest's default nested temp
+    # directory can exceed that before the fixed socket basename is appended.
+    with tempfile.TemporaryDirectory(prefix="aa-endpoint-", dir="/tmp") as directory:
+        workspace = Path(directory).resolve()
+        endpoint_path = workspace / ".alphaapollo-environment.json"
+        original = json.dumps(
+            {
+                "host": "127.0.0.1",
+                "port": 43123,
+                "token": "per-run-secret",
+                "container_unix_path": CONTAINER_ENVIRONMENT_SOCKET,
+                "version": 1,
+            },
+            sort_keys=True,
+        ).encode()
+        endpoint_path.write_bytes(original)
+        unix_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        unix_path = workspace / ".alphaapollo-environment.sock"
+        unix_socket.bind(str(unix_path))
+        unix_path.chmod(0o600)
 
-    try:
-        validate_container_environment_endpoint(tmp_path)
-    finally:
-        unix_socket.close()
-        unix_path.unlink()
+        try:
+            validate_container_environment_endpoint(workspace)
+        finally:
+            unix_socket.close()
+            unix_path.unlink()
 
-    assert endpoint_path.read_bytes() == original
+        assert endpoint_path.read_bytes() == original
 
 
 def test_environment_endpoint_without_a_workspace_uds_fails_loudly(
