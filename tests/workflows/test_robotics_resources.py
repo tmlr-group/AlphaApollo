@@ -832,8 +832,13 @@ def test_timeout_quarantines_the_run_scoped_adapter_across_episodes() -> None:
 
 _PERCEPTION_RESOURCE = {
     "type": "mcp",
-    "options": {"endpoint": "http://127.0.0.1:8003/mcp", "provider": "sam3"},
+    "options": {
+        "endpoint": "http://127.0.0.1:8003/mcp",
+        "provider": "sam3",
+        "model": "facebook/sam3",
+    },
 }
+_MISSING = object()
 
 
 def _agent_raw_config(
@@ -929,6 +934,47 @@ def test_agent_perception_composes_when_granted_with_a_provider(tmp_path: Path) 
     resources_module.validate_composition_config(parse_run_config(raw))
 
 
+@pytest.mark.parametrize("model", [_MISSING, None, "", "   "])
+def test_agent_mcp_perception_requires_a_declared_model(
+    tmp_path: Path,
+    model: object,
+) -> None:
+    """The manifest identity must be complete before any resource is acquired."""
+
+    options: dict[str, Any] = {
+        "endpoint": "http://127.0.0.1:8003/mcp",
+        "provider": "sam3",
+    }
+    if model is not _MISSING:
+        options["model"] = model
+    raw = _agent_raw_config(
+        tmp_path,
+        ["vla_act", "segment", "finish"],
+        perception={
+            "type": "mcp",
+            "options": options,
+        },
+    )
+
+    with pytest.raises(ConfigError, match="model"):
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+
+def test_common_mcp_perception_keeps_the_model_optional() -> None:
+    """Only evaluation identity requires a model; RobotEnvironment stays compatible."""
+
+    resources_module._validate_robotics_provider(
+        {
+            "type": "mcp",
+            "options": {
+                "endpoint": "http://127.0.0.1:8003/mcp",
+                "provider": "sam3",
+            },
+        },
+        kind="perception",
+    )
+
+
 def test_agent_driver_requires_the_mandatory_tools(tmp_path: Path) -> None:
     raw = _agent_raw_config(tmp_path, ["vla_act", "move_to"])
 
@@ -975,6 +1021,19 @@ def test_perception_identity_distinguishes_two_services() -> None:
     assert identity["identity_verified"] is False
     assert identity["config"]["segment_tool_name"] == "sam_segment"
     assert identity["config"]["timeout_s"] == 45
+
+
+def test_perception_identity_rejects_an_mcp_provider_without_a_model() -> None:
+    with pytest.raises(ConfigError, match=r"missing required keys: \['model'\]"):
+        resources_module._robotics_perception_identity(
+            {
+                "type": "mcp",
+                "options": {
+                    "endpoint": "http://127.0.0.1:8003/mcp",
+                    "provider": "sam3",
+                },
+            }
+        )
 
 
 def test_perception_identity_is_location_and_credential_free() -> None:

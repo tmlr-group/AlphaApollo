@@ -170,3 +170,4 @@ def test_server_runs_inference_on_the_planner_visible_fixed_frame(
     assert processor.image.flags.c_contiguous
     assert result["items"] == []
     assert result["metadata"]["frame"] == {"height": 2, "width": 3}
+    assert result["metadata"]["pixel_frame"] == "planner_visible"

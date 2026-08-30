@@ -52,16 +52,24 @@ def _environment(prepared_build: Path, tmp_path: Path) -> dict[str, str]:
     }
 
 
-def _emit(prepared_build: Path, tmp_path: Path, *arguments: str) -> list[str]:
-    """Return the argv the script would run, without running it."""
-
-    completed = subprocess.run(
-        ["bash", str(SCRIPT), "--dry-run", *arguments],
+def _run(
+    prepared_build: Path,
+    tmp_path: Path,
+    *arguments: str,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(SCRIPT), *arguments],
         capture_output=True,
         text=True,
         env=_environment(prepared_build, tmp_path),
         check=False,
     )
+
+
+def _emit(prepared_build: Path, tmp_path: Path, *arguments: str) -> list[str]:
+    """Return the argv the script would run, without running it."""
+
+    completed = _run(prepared_build, tmp_path, "--dry-run", *arguments)
     assert completed.returncode == 0, completed.stderr
     return shlex.split(completed.stdout)
 
@@ -108,6 +116,8 @@ def test_the_perception_override_applies_to_the_shipped_leaf(
         "segment,detect_objects",
         "--perception-endpoint",
         "http://127.0.0.1:8003/mcp",
+        "--perception-model",
+        "facebook/sam3",
     )
     raw = _composed(argv, prepared_build, tmp_path, monkeypatch)
     assert "perception" not in raw["driver"]["options"]
@@ -117,7 +127,11 @@ def test_the_perception_override_applies_to_the_shipped_leaf(
 
     assert raw["driver"]["options"]["perception"] == {
         "type": "mcp",
-        "options": {"endpoint": "http://127.0.0.1:8003/mcp", "provider": "sam3"},
+        "options": {
+            "endpoint": "http://127.0.0.1:8003/mcp",
+            "provider": "sam3",
+            "model": "facebook/sam3",
+        },
     }
     assert set(raw["runtimes"]["robot_agent"]["options"]["tools"]) == {
         "segment",
@@ -147,6 +161,8 @@ def test_every_emitted_override_applies_to_its_leaf(
         "http://127.0.0.1:8003/mcp",
         "--perception-provider",
         "sam3-hf",
+        "--perception-model",
+        "facebook/sam3",
     )
     raw = _composed(argv, prepared_build, tmp_path, monkeypatch)
     for override in _overrides(argv):
@@ -157,32 +173,121 @@ def test_every_emitted_override_applies_to_its_leaf(
 
     assert raw["execution"]["coverage"]["suites"] == ["libero_object"]
     assert raw["driver"]["options"]["perception"]["options"]["provider"] == "sam3-hf"
+    assert raw["driver"]["options"]["perception"]["options"]["model"] == "facebook/sam3"
 
 
+@pytest.mark.parametrize(
+    ("option", "value", "prefix"),
+    (
+        ("--perception-endpoint", 'http://x/mcp"evil', ()),
+        (
+            "--perception-provider",
+            'sam3"evil',
+            ("--perception-endpoint", "http://127.0.0.1:8003/mcp"),
+        ),
+        (
+            "--perception-model",
+            'facebook/sam3"evil',
+            ("--perception-endpoint", "http://127.0.0.1:8003/mcp"),
+        ),
+    ),
+)
 def test_a_perception_value_that_would_break_the_json_is_refused(
     prepared_build: Path,
     tmp_path: Path,
+    option: str,
+    value: str,
+    prefix: tuple[str, ...],
 ) -> None:
     """The override is JSON, so a quote would build a different mapping."""
 
-    completed = subprocess.run(
-        [
-            "bash",
-            str(SCRIPT),
-            "--dry-run",
-            "--tools",
-            "segment",
-            "--perception-endpoint",
-            'http://x/mcp"evil',
-        ],
-        capture_output=True,
-        text=True,
-        env=_environment(prepared_build, tmp_path),
-        check=False,
+    model = () if option == "--perception-model" else ("--perception-model", "facebook/sam3")
+    completed = _run(
+        prepared_build,
+        tmp_path,
+        "--dry-run",
+        "--tools",
+        "segment",
+        *prefix,
+        *model,
+        option,
+        value,
     )
 
     assert completed.returncode == 2
     assert "quotes or backslashes" in completed.stderr
+
+
+_NEW_VALUE_OPTIONS = (
+    "--tools",
+    "--perception-endpoint",
+    "--perception-provider",
+    "--perception-model",
+)
+
+
+@pytest.mark.parametrize("option", _NEW_VALUE_OPTIONS)
+@pytest.mark.parametrize(
+    "form",
+    (
+        "missing",
+        "empty",
+        "empty-attached",
+        "long-flag-value",
+        "long-flag-value-attached",
+        "short-flag-value",
+        "short-flag-value-attached",
+    ),
+)
+def test_every_new_value_option_rejects_a_missing_or_option_shaped_value(
+    prepared_build: Path,
+    tmp_path: Path,
+    option: str,
+    form: str,
+) -> None:
+    arguments = {
+        "missing": (option,),
+        "empty": (option, ""),
+        "empty-attached": (f"{option}=",),
+        "long-flag-value": (option, "--dry-run"),
+        "long-flag-value-attached": (f"{option}=--dry-run",),
+        "short-flag-value": (option, "-x"),
+        "short-flag-value-attached": (f"{option}=-x",),
+    }[form]
+
+    completed = _run(prepared_build, tmp_path, *arguments)
+
+    assert completed.returncode == 2
+    assert f"{option} requires a value" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    (
+        ("--tools", "view_env_state"),
+        ("--perception-endpoint", "http://127.0.0.1:8003/mcp"),
+        ("--perception-provider", "sam3-hf"),
+        ("--perception-model", "facebook/sam3"),
+    ),
+)
+def test_every_new_value_option_is_rejected_for_the_direct_driver(
+    prepared_build: Path,
+    tmp_path: Path,
+    option: str,
+    value: str,
+) -> None:
+    completed = _run(
+        prepared_build,
+        tmp_path,
+        "--dry-run",
+        "--driver",
+        "direct",
+        option,
+        value,
+    )
+
+    assert completed.returncode == 2
+    assert "--tools and --perception-* apply only to --driver agent" in completed.stderr
 
 
 @pytest.mark.parametrize(
@@ -197,24 +302,44 @@ def test_a_perception_value_that_would_break_the_json_is_refused(
             "--perception-provider requires --perception-endpoint",
         ),
         (
-            ("--driver", "direct", "--perception-provider", "sam3-hf"),
-            "--perception-provider applies only to --driver agent",
+            ("--perception-model", "facebook/sam3"),
+            "--perception-model requires --perception-endpoint",
+        ),
+        (
+            ("--perception-model=facebook/sam3",),
+            "--perception-model requires --perception-endpoint",
+        ),
+        (
+            (
+                "--tools",
+                "segment",
+                "--perception-endpoint",
+                "http://127.0.0.1:8003/mcp",
+            ),
+            "--perception-endpoint requires --perception-model",
+        ),
+        (
+            ("--tools", "segment"),
+            "granting segment/detect_objects requires --perception-endpoint",
+        ),
+        (
+            (
+                "--perception-endpoint",
+                "http://127.0.0.1:8003/mcp",
+                "--perception-model",
+                "facebook/sam3",
+            ),
+            "--perception-endpoint was given but no perception tool is granted",
         ),
     ),
 )
-def test_an_explicit_perception_provider_is_never_silently_ignored(
+def test_perception_options_are_never_silently_ignored(
     prepared_build: Path,
     tmp_path: Path,
     arguments: tuple[str, ...],
     message: str,
 ) -> None:
-    completed = subprocess.run(
-        ["bash", str(SCRIPT), "--dry-run", *arguments],
-        capture_output=True,
-        text=True,
-        env=_environment(prepared_build, tmp_path),
-        check=False,
-    )
+    completed = _run(prepared_build, tmp_path, "--dry-run", *arguments)
 
     assert completed.returncode == 2
     assert message in completed.stderr

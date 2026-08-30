@@ -1745,7 +1745,10 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
                 f"{runtime_name!r}.options.tools or remove the provider"
             )
         _validate_robotics_provider(
-            perception, kind="perception", where="driver.options.perception"
+            perception,
+            kind="perception",
+            where="driver.options.perception",
+            require_model=True,
         )
     sampling = runtime_options.get("sampling", {})
     if isinstance(sampling, Mapping) and sampling.get("provider_options"):
@@ -2860,7 +2863,13 @@ def _fake_perception_provider(
     )
 
 
-def _validate_robotics_provider(value: object, *, kind: str, where: str | None = None) -> None:
+def _validate_robotics_provider(
+    value: object,
+    *,
+    kind: str,
+    where: str | None = None,
+    require_model: bool = False,
+) -> None:
     where = where or f"environment.options.providers.{kind}"
     resource = _nested_resource(value, where=where)
     if resource.type == "fake":
@@ -2884,6 +2893,8 @@ def _validate_robotics_provider(value: object, *, kind: str, where: str | None =
             "timeout_s",
         }
         required = {"endpoint", "provider"}
+    if require_model:
+        required.add("model")
     options = _closed_options(
         resource.options,
         allowed=allowed,
@@ -2895,7 +2906,7 @@ def _validate_robotics_provider(value: object, *, kind: str, where: str | None =
             options[name],
             f"{where}.options.{name}",
         )
-    if options.get("model") is not None:
+    if require_model or options.get("model") is not None:
         _non_empty_string(
             options["model"],
             f"{where}.options.model",
@@ -3043,6 +3054,12 @@ def _robotics_perception_identity(perception: object) -> dict[str, Any] | None:
 
     if perception is None:
         return None
+    _validate_robotics_provider(
+        perception,
+        kind="perception",
+        where="driver.options.perception",
+        require_model=True,
+    )
     resource = _nested_resource(perception, where="driver.options.perception")
     options = _thaw_json(resource.options)
     identity: dict[str, Any] = {

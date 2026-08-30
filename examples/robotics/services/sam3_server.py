@@ -33,6 +33,10 @@ def build_server(*, host: str = "127.0.0.1", port: int = 8003):
             "model": "deterministic-demo",
             "metadata": {
                 "mode": "placeholder",
+                # This fixture returns no pixel geometry at all, so its empty
+                # result is frame-agnostic and truthfully satisfies the
+                # planner-visible result contract for every stored orientation.
+                "pixel_frame": "planner_visible",
                 "query": query,
                 "min_score": max(0.0, min(1.0, float(min_score))),
                 "note": "fixture service; no frame was read and nothing is detected",

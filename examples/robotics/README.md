@@ -200,13 +200,20 @@ service:
 # Start SAM3 first; see the perception tier below
 ./examples/robotics/run_libero.sh \
   --tools view_env_state,segment,detect_objects \
-  --perception-endpoint http://127.0.0.1:8003/mcp
+  --perception-endpoint http://127.0.0.1:8003/mcp \
+  --perception-model facebook/sam3
 ```
 
 Perception is a capability of the Agent method, not a shared evaluation
 service — Direct has none — so it is configured on the driver and is off by
 default. A matched Direct-vs-Agent comparison should leave it off, since it
 widens the method difference beyond the prompt.
+
+`--perception-model` is required with `--perception-endpoint`. It is the public
+model identity recorded in the run manifest, not an attestation derived from
+the served weights. `--perception-provider` similarly records the operator's
+public service name and defaults to `sam3`; provide both explicitly when a more
+specific identity such as `sam3-hf` is needed.
 
 ### Against an OpenPI server you already run
 
