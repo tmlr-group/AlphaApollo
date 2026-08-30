@@ -414,7 +414,10 @@ This service runs on the same host as the workflow and reads frames straight
 out of the shared artifact store (`root/<digest[:2]>/<digest>`), so
 `--artifact-root` and `artifact_root` must resolve to the same directory; run
 both sides from the repository root or pass absolute paths on both sides. It
-does not authenticate its callers: keep `--host` on the loopback interface.
+uses each public view's stored-orientation declaration to present SAM3 with the
+same upright pixels shown to the planner; returned boxes and centroids are in
+that planner-visible frame. It does not authenticate its callers: keep `--host`
+on the loopback interface.
 Requested artifact ids are accepted only in the store's own form, a lowercase
 64-character sha256 digest, so a request body cannot address a file outside the
 root.

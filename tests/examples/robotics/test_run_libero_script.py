@@ -183,3 +183,38 @@ def test_a_perception_value_that_would_break_the_json_is_refused(
 
     assert completed.returncode == 2
     assert "quotes or backslashes" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    (
+        (
+            ("--perception-provider", "sam3-hf"),
+            "--perception-provider requires --perception-endpoint",
+        ),
+        (
+            ("--perception-provider=sam3-hf",),
+            "--perception-provider requires --perception-endpoint",
+        ),
+        (
+            ("--driver", "direct", "--perception-provider", "sam3-hf"),
+            "--perception-provider applies only to --driver agent",
+        ),
+    ),
+)
+def test_an_explicit_perception_provider_is_never_silently_ignored(
+    prepared_build: Path,
+    tmp_path: Path,
+    arguments: tuple[str, ...],
+    message: str,
+) -> None:
+    completed = subprocess.run(
+        ["bash", str(SCRIPT), "--dry-run", *arguments],
+        capture_output=True,
+        text=True,
+        env=_environment(prepared_build, tmp_path),
+        check=False,
+    )
+
+    assert completed.returncode == 2
+    assert message in completed.stderr

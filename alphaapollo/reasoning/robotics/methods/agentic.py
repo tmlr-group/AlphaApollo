@@ -28,6 +28,7 @@ from alphaapollo.common.execution.robotics.schemas import PublicRobotObservation
 from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 
 if TYPE_CHECKING:
+    from alphaapollo.common.execution.tools.robotics.perception import PerceptionProvider
     from alphaapollo.common.execution.tools.robotics.vla import VLARequest, VLAResult
 
 __all__ = [
@@ -126,7 +127,7 @@ class _DetachedPerceptionProvider:
 
     __slots__ = ("_provider",)
 
-    def __init__(self, provider: Any) -> None:
+    def __init__(self, provider: PerceptionProvider) -> None:
         self._provider = provider
 
     def inspect(self, request: Any) -> Any:
@@ -627,10 +628,17 @@ class RuntimeAgentEpisodeRunner:
         quarantine: Callable[[BaseException], None],
         memory: EpisodeMemory | None = None,
         tool_ids: Sequence[str] = _DEFAULT_TOOL_IDS,
-        perception_provider: Any | None = None,
+        perception_provider: PerceptionProvider | None = None,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
+        if perception_provider is not None:
+            from alphaapollo.common.execution.tools.robotics.perception import (
+                PerceptionProvider,
+            )
+
+            if not isinstance(perception_provider, PerceptionProvider):
+                raise TypeError("perception_provider must implement PerceptionProvider")
         # Both directions are configuration errors rather than silent no-ops: a
         # grant without a provider would fail at the first call, mid-episode,
         # and a provider without a grant means an operator asked for perception
