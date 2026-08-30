@@ -1,10 +1,12 @@
-"""Shared configuration boundary for the four stateful Math Verifiers."""
+"""Shared process and configuration boundaries for Math Verifiers."""
 
 from __future__ import annotations
 
 import math
 import os
-from collections.abc import Mapping
+import shutil
+import subprocess
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -101,6 +103,53 @@ def candidate_process_environment(workspace: Path) -> dict[str, str]:
         TMPDIR=str(workspace),
     )
     return environment
+
+
+def audit_git_checkout(
+    root: Path,
+    *,
+    expected_revision: str,
+    relevant_paths: Sequence[str],
+) -> bool:
+    """Verify a Git-backed upstream checkout and report whether it was attestable.
+
+    Constructed test fixtures and source archives can omit ``.git``; callers
+    should retain file digests for those cases. A real Git checkout must match
+    the audited commit and have no changes under the files used for evaluation.
+    """
+
+    if not (root / ".git").exists():
+        return False
+    git = shutil.which("git")
+    if git is None:
+        raise RuntimeError("git is required to verify the upstream checkout revision")
+    revision = _git_output(git, root, ("rev-parse", "HEAD")).strip()
+    if revision != expected_revision:
+        raise ValueError(
+            f"upstream checkout revision {revision!r} does not match {expected_revision!r}"
+        )
+    status = _git_output(
+        git,
+        root,
+        ("status", "--porcelain", "--", *relevant_paths),
+    ).strip()
+    if status:
+        raise ValueError("upstream checkout has changes in files used by the adapter")
+    return True
+
+
+def _git_output(git: str, root: Path, arguments: Sequence[str]) -> str:
+    completed = subprocess.run(
+        (git, "-C", str(root), *arguments),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30.0,
+    )
+    if completed.returncode != 0:
+        diagnostic = completed.stderr.strip() or completed.stdout.strip()
+        raise RuntimeError(f"could not inspect upstream Git checkout: {diagnostic}")
+    return completed.stdout
 
 
 def _path(value: object, name: str) -> Path:
