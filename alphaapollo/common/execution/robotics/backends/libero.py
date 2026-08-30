@@ -178,6 +178,10 @@ _REQUIRED_SPEC_FIELDS = (
     "init_states_file",
 )
 _OPTIONAL_SPEC_STRINGS = ("demonstration_id", "demonstration_path")
+#: How this Backend stores every RGB frame it renders: the raw MuJoCo buffer,
+#: bottom-up. Declared in the observation metadata and consumed by the episode
+#: video below, from one constant so the two can never disagree.
+_LIBERO_IMAGE_ORIENTATION = "raw"
 _OFFICIAL_LIBERO_REVISION = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
 _OFFICIAL_LIBERO_CHECKOUT = Path(__file__).resolve().parents[5] / "third_party" / "libero"
 
@@ -1060,7 +1064,7 @@ class LiberoBackend:
                 "bddl_file": spec["bddl_file"],
                 "environment_version": task.environment_version,
                 "camera": {"height": self._camera_height, "width": self._camera_width},
-                "image_orientation": "raw",
+                "image_orientation": _LIBERO_IMAGE_ORIENTATION,
                 "reset_context": reset_context,
                 "seed_lifecycle": seed_lifecycle,
             }
@@ -1320,6 +1324,43 @@ class LiberoBackend:
             # is unrepeatable once _closed is set.
             self._close_env()
 
+    @staticmethod
+    def _upright_video_frame(frame: Any) -> Any:
+        """Turn one raw render buffer the right way up for the episode video.
+
+        The video is the one artifact a person actually watches when deciding
+        whether a run did what it claims, and it was written straight from the
+        raw buffer: upside down. The correction is the shared stored-to-visible
+        decision, driven by the same orientation constant the observation
+        metadata declares -- a single-axis flip. Turning it 180 degrees instead
+        would land the scene right way up and mirrored, so a reviewer watching
+        the arm reach left would be watching an arm that reached right.
+
+        The stored artifacts and the VLA path stay raw on purpose: the policy
+        is pinned to its training-time transform, and the model-visible
+        projection corrects its own copy. Only the human-facing video is
+        corrected here.
+        """
+
+        import numpy as np
+
+        from alphaapollo.common.execution.robotics.orientation import (
+            PlannerImageTransform,
+            planner_image_transform,
+        )
+
+        array = np.asarray(frame)
+        if array.ndim < 2:
+            raise ValueError("a video frame must have at least two dimensions")
+        transform = planner_image_transform(_LIBERO_IMAGE_ORIENTATION)
+        if transform is PlannerImageTransform.FLIP_TOP_BOTTOM:
+            array = array[::-1]
+        elif transform is PlannerImageTransform.FLIP_LEFT_RIGHT:
+            array = array[:, ::-1]
+        # A flipped view has negative strides some encoders reject; hand the
+        # sink ordinary contiguous storage.
+        return np.ascontiguousarray(array)
+
     def _record_step(
         self, raw: Any, *, action: Sequence[float] | None, reward: float | None
     ) -> None:
@@ -1339,7 +1380,7 @@ class LiberoBackend:
                 and getattr(image, "size", None) != 0
                 and not (isinstance(image, Sequence) and not image)
             ):
-                frame = image
+                frame = self._upright_video_frame(image)
         self._recorder.record_step(
             step=self._steps_used,
             action=action,

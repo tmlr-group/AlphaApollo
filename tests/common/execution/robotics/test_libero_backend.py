@@ -1015,6 +1015,60 @@ def test_libero_backend_preserves_raw_camera_orientation(tmp_path: Path) -> None
     assert public.rgb_views[0].orientation is RobotImageOrientation.RAW
 
 
+def test_recorded_video_frames_are_upright_and_never_mirrored(tmp_path: Path) -> None:
+    """The episode video must show the scene, not the raw render buffer.
+
+    The Backend stores the raw MuJoCo buffer, which is upside down, and the
+    video was written straight from it. The correction is a single-axis flip:
+    a 180-degree turn would land the scene right way up and mirrored, so a
+    reviewer watching the arm reach left would be watching an arm that reached
+    right. The frame here is asymmetric on both axes so the two mistakes are
+    distinguishable: the marked corner must move rows, and only rows.
+    """
+
+    import numpy as np
+
+    captured: list[Any] = []
+
+    class _Sink:
+        def __init__(self, path: Path, fps: int) -> None:
+            del path, fps
+
+        def append(self, frame: Any) -> None:
+            captured.append(np.asarray(frame))
+
+        def close(self) -> None:
+            return None
+
+    # Top-left marked red, top-right green: raw storage puts them on the
+    # bottom row of the true scene.
+    stored = np.zeros((2, 2, 3), dtype=np.uint8)
+    stored[0, 0] = (255, 0, 0)
+    stored[0, 1] = (0, 255, 0)
+
+    class _FramedEnv(_Env):
+        def _obs(self) -> dict[str, Any]:
+            observation = super()._obs()
+            observation["agentview_image"] = stored.copy()
+            return observation
+
+    backend = _backend(
+        _FramedEnv(),
+        tmp_path / "artifacts",
+        record_dir=tmp_path / "rollout",
+        video_sink_factory=_Sink,
+    )
+    backend.reset(_task(), _context())
+
+    assert captured
+    frame = captured[0]
+    assert frame.flags["C_CONTIGUOUS"]
+    # Flipped top to bottom: the marks move to the bottom row, columns intact.
+    assert np.array_equal(frame, stored[::-1])
+    # And provably not turned 180, which would also swap the columns.
+    assert not np.array_equal(frame, stored[::-1, ::-1])
+
+
 def test_libero_backend_records_a_dense_episode_trace_and_video(tmp_path: Path) -> None:
     import json
 
