@@ -42,7 +42,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from alphaapollo.common.execution.process_group import signal_process_group
 from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
@@ -82,6 +82,9 @@ from alphaapollo.workflows.config import (
 )
 from alphaapollo.workflows.records import Workflow
 from alphaapollo.workflows.robotics_episode_memory import build_robotics_episode_memory
+
+if TYPE_CHECKING:
+    from alphaapollo.reasoning.runtime.external.cli import CliRunner
 
 __all__ = [
     "ExecutionResources",
@@ -466,14 +469,19 @@ class _AgentVerifierSpec:
 
 def _validate_composition_config(
     config: RunConfig,
+    *,
+    external_runners: dict[str, CliRunner | None] | None = None,
 ) -> dict[str, _AgentVerifierSpec | None]:
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
     if config.execution.mode == "robotics_evaluation":
         _validate_robotics_evaluation_config(config)
         return {}
+    resolved_external_runners: dict[str, CliRunner | None] = {}
     for name, resource in config.runtimes.items():
-        _validate_runtime_resource(name, resource)
+        runner = _validate_runtime_resource(name, resource)
+        if resource.type == "external":
+            resolved_external_runners[name] = runner
     _validate_environment_resource(config.environment)
     for name, resource in config.verifiers.items():
         _validate_verifier_resource(name, resource, config)
@@ -527,7 +535,13 @@ def _validate_composition_config(
     # error before run_workflow creates a backend.
     _fake_verifier_formats(resolved)
     _validate_environment_requirement(config, resolved)
-    _validate_tool_composition(config, resolved)
+    _validate_tool_composition(
+        config,
+        resolved,
+        external_runners=resolved_external_runners,
+    )
+    if external_runners is not None:
+        external_runners.update(resolved_external_runners)
     return resolved
 
 
@@ -589,11 +603,10 @@ def _validate_non_agent_verifier_role(role: RoleConfig, *, verifier_type: str) -
         )
 
 
-def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:
+def _validate_runtime_resource(name: str, resource: ResourceConfig) -> CliRunner | None:
     where = f"runtime {name!r}"
     if resource.type == "external":
-        _validate_external_runtime_resource(resource, where=where)
-        return
+        return _validate_external_runtime_resource(resource, where=where)
     if resource.type != "alphaapollo":
         raise ConfigError(
             f"{where}.type must be 'alphaapollo' or 'external', got {resource.type!r}"
@@ -658,10 +671,15 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:
     if not isinstance(provider_options, Mapping):
         raise ConfigError(f"{where}.options.sampling.provider_options must be a mapping")
     _validate_backend_options(options["backend"], where=f"{where}.options.backend")
+    return None
 
 
-def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str) -> None:
-    """Validate one external agent runtime without importing its session module."""
+def _validate_external_runtime_resource(
+    resource: ResourceConfig,
+    *,
+    where: str,
+) -> CliRunner | None:
+    """Validate one external runtime and resolve its launcher without starting it."""
 
     options = _closed_options(
         resource.options,
@@ -672,6 +690,7 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
             "workspace_root",
             "keep_workspaces",
             "reuse_workspace",
+            "launcher",
             "session",
             "tools",
         },
@@ -694,9 +713,25 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
         raise ConfigError(f"{where}.options.reuse_workspace must be a bool")
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
+    runner = _build_external_cli_runner(
+        options.get("launcher"),
+        where=f"{where}.options.launcher",
+    )
     _configured_runtime_tools(resource, where=where)
     # The session itself is bound in _validate_tool_composition, where the tool
     # grants that shape it are finally known.
+    return runner
+
+
+def _build_external_cli_runner(value: object, *, where: str) -> CliRunner | None:
+    """Resolve one closed launcher document and retain its configuration path."""
+
+    from alphaapollo.reasoning.runtime.external.launchers import build_cli_runner
+
+    try:
+        return build_cli_runner(_thaw_json(value))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where} cannot configure an external CLI launcher: {exc}") from exc
 
 
 def _external_agents() -> tuple[str, ...]:
@@ -705,11 +740,17 @@ def _external_agents() -> tuple[str, ...]:
     return available_agents()
 
 
-def _probe_external_session(agent: str, options: Mapping[str, Any], *, where: str) -> None:
+def _probe_external_session(
+    agent: str,
+    options: Mapping[str, Any],
+    *,
+    runner: CliRunner | None,
+    where: str,
+) -> None:
     from alphaapollo.reasoning.runtime.external import session_factory
 
     try:
-        session = session_factory(agent, _thaw_json(options))()
+        session = session_factory(agent, _thaw_json(options), runner=runner)()
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{where} cannot configure the {agent!r} session: {exc}") from exc
     _shutdown_resources((session,))
@@ -1171,6 +1212,8 @@ def _runtime_tool_schemas(
 def _validate_tool_composition(
     config: RunConfig,
     verifier_specs: Mapping[str, _AgentVerifierSpec | None],
+    *,
+    external_runners: Mapping[str, CliRunner | None],
 ) -> None:
     runtime_names = _needed_runtime_keys(config, verifier_specs)
     native_names = [name for name in runtime_names if config.runtimes[name].type != "external"]
@@ -1212,6 +1255,7 @@ def _validate_tool_composition(
                 where=where,
                 environment_backed=config.environment.type != "none",
             ),
+            runner=external_runners[name],
             where=f"{where}.options.session",
         )
 
@@ -1227,6 +1271,7 @@ def _build_runtime(
     verifier_formats: Mapping[str, str],
     tools: Sequence[Mapping[str, Any]],
     tool_ids: Sequence[str] = (),
+    external_runner: CliRunner | None = None,
 ) -> tuple[object, object | None]:
     options = _thaw_json(resource.options)
     if resource.type == "external":
@@ -1236,6 +1281,7 @@ def _build_runtime(
                 options,
                 tool_ids,
                 environment_factory=environment_factory,
+                runner=external_runner,
                 where=f"runtimes.{name}",
             ),
             None,
@@ -1269,6 +1315,7 @@ def _build_external_runtime(
     tool_ids: Sequence[str],
     *,
     environment_factory: Any = None,
+    runner: CliRunner | None = None,
     where: str,
 ) -> object:
     from alphaapollo.reasoning.runtime.external import session_factory
@@ -1284,6 +1331,7 @@ def _build_external_runtime(
                 where=where,
                 environment_backed=environment_factory is not None,
             ),
+            runner=runner,
         ),
         agent=agent,
         model=options["model"],
@@ -1532,7 +1580,13 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
 
     if config.execution.mode != "workflow":
         raise ConfigError("compose_resources is defined only for Workflow execution")
-    verifier_specs = _validate_composition_config(config)
+    # Resolve launchers once so the validation probe and the retained session
+    # factory cannot diverge on configuration or runner identity.
+    external_runners: dict[str, CliRunner | None] = {}
+    verifier_specs = _validate_composition_config(
+        config,
+        external_runners=external_runners,
+    )
     workflow = Workflow.from_config(_effective_workflow_config(config, verifier_specs))
     owned: list[object] = []
     try:
@@ -1550,6 +1604,7 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
                 verifier_formats=verifier_formats.get(name, {}),
                 tools=_runtime_tool_schemas(config, verifier_specs, name),
                 tool_ids=_runtime_tool_ids(config, verifier_specs, name),
+                external_runner=external_runners.get(name),
             )
             owned.extend((backend, runtime))
             runtimes[name] = runtime
