@@ -26,6 +26,7 @@ from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
     RuntimeEnvironmentSocket,
 )
 from alphaapollo.reasoning.runtime.external.cli import CliRun
+from alphaapollo.reasoning.runtime.external.launchers import build_cli_runner
 from alphaapollo.reasoning.runtime.external.launchers import podman as podman_module
 from alphaapollo.reasoning.runtime.external.launchers.podman import (
     PodmanCliRunner,
@@ -38,9 +39,15 @@ IMAGE = f"sha256:{'a' * 64}"
 class _ControlRunner:
     """Record Podman lifecycle calls without starting Podman."""
 
-    def __init__(self, *, result: PodmanResult | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        result: PodmanResult | None = None,
+        version_result: PodmanResult | None = None,
+    ) -> None:
         self.calls: list[tuple[list[str], float | None]] = []
         self.result = result
+        self.version_result = version_result
 
     def __call__(
         self,
@@ -49,6 +56,10 @@ class _ControlRunner:
         timeout_seconds: float | None = None,
     ) -> PodmanResult:
         self.calls.append((list(argv), timeout_seconds))
+        if argv[1] == "version":
+            if self.version_result is not None:
+                return self.version_result
+            return PodmanResult("3.4.4\n", "", 0)
         if self.result is not None:
             return self.result
         return PodmanResult("", "", 0)
@@ -58,69 +69,91 @@ class _CompletedProcess:
     """The small ``Popen`` surface exercised by a successful launcher call."""
 
     pid = 12345
-    returncode: int | None = 0
+    returncode: int | None
 
-    def __init__(self, stdout: str = "result\n", stderr: str = "diagnostic\n") -> None:
-        self.stdout = stdout
-        self.stderr = stderr
-        self.communicate_calls: list[tuple[str | None, float | None]] = []
+    def __init__(
+        self,
+        stdout: str = "result\n",
+        stderr: str = "diagnostic\n",
+        *,
+        hanging: bool = False,
+        on_first_poll: Callable[[], None] | None = None,
+    ) -> None:
+        self._input_reader, input_writer = os.pipe()
+        self.stdin = os.fdopen(input_writer, "wb", buffering=0)
+        self.stdout = self._read_pipe(stdout.encode())
+        self.stderr = self._read_pipe(stderr.encode())
+        self.returncode = None
+        self._hanging = hanging
+        self._on_first_poll = on_first_poll
+        self._polled = False
         self.killed = False
 
-    def communicate(
-        self,
-        input: str | None = None,
-        timeout: float | None = None,
-    ) -> tuple[str, str]:
-        self.communicate_calls.append((input, timeout))
-        return self.stdout, self.stderr
+    @staticmethod
+    def _read_pipe(data: bytes) -> Any:
+        reader, writer = os.pipe()
+        while data:
+            written = os.write(writer, data)
+            data = data[written:]
+        os.close(writer)
+        return os.fdopen(reader, "rb", buffering=0)
 
     def poll(self) -> int | None:
+        if not self._polled:
+            self._polled = True
+            if self._on_first_poll is not None:
+                self._on_first_poll()
+        if not self._hanging and self.stdin.closed and self.returncode is None:
+            self.returncode = 0
         return self.returncode
 
     def kill(self) -> None:
         self.killed = True
         self.returncode = -9
 
+    def read_prompt(self) -> str:
+        chunks: list[bytes] = []
+        while True:
+            chunk = os.read(self._input_reader, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        os.close(self._input_reader)
+        return b"".join(chunks).decode()
+
 
 class _HangingProcess(_CompletedProcess):
-    """Timeout once, then expose the partial streams during bounded drain."""
-
-    returncode = None
+    """Stay alive until the launcher's process-group kill is recorded."""
 
     def __init__(
         self,
         *,
         on_first_timeout: Callable[[], None] | None = None,
     ) -> None:
-        super().__init__('{"type":"partial"}\n', "still running\n")
-        self.returncode = None
-        self._on_first_timeout = on_first_timeout
-        self._timed_out_once = False
-
-    def communicate(
-        self,
-        input: str | None = None,
-        timeout: float | None = None,
-    ) -> tuple[str, str]:
-        self.communicate_calls.append((input, timeout))
-        if not self._timed_out_once:
-            self._timed_out_once = True
-            if self._on_first_timeout is not None:
-                self._on_first_timeout()
-            raise subprocess.TimeoutExpired("podman run", timeout or 0)
-        return self.stdout, self.stderr
+        super().__init__(
+            '{"type":"partial"}\n',
+            "still running\n",
+            hanging=True,
+            on_first_poll=on_first_timeout,
+        )
 
 
 class _ExplodingProcess(_CompletedProcess):
     """Fail after Podman has started so cleanup has to arbitrate the outcome."""
 
-    def communicate(
-        self,
-        input: str | None = None,
-        timeout: float | None = None,
-    ) -> tuple[str, str]:
-        self.communicate_calls.append((input, timeout))
-        raise LookupError("attach stream failed")
+    class _ExplodingPipe:
+        closed = False
+
+        def fileno(self) -> int:
+            raise LookupError("attach stream failed")
+
+        def close(self) -> None:
+            self.closed = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stdout.close()
+        self.stdout = self._ExplodingPipe()
 
 
 def _install_popen(
@@ -236,14 +269,14 @@ def test_launcher_uses_one_resolved_mount_and_preserves_the_cli_stream(
     assert kwargs["stdin"] is subprocess.PIPE
     assert kwargs["stdout"] is subprocess.PIPE
     assert kwargs["stderr"] is subprocess.PIPE
-    assert kwargs["text"] is True
-    assert kwargs["encoding"] == "utf-8"
-    assert kwargs["errors"] == "replace"
+    assert "text" not in kwargs
+    assert "encoding" not in kwargs
+    assert "errors" not in kwargs
     assert kwargs["start_new_session"] is True
     assert "shell" not in kwargs
     assert "cwd" not in kwargs
     assert kwargs["env"]["SAFE_EXTERNAL_AGENT_TOKEN"] == secret
-    assert process.communicate_calls == [("solve exactly", pytest.approx(0.1))]
+    assert process.read_prompt() == "solve exactly"
     assert _control_commands(control) == [
         ["podman", "rm", "-f", "--ignore", "alphaapollo-ext-1234567890abcdef"]
     ]
@@ -255,6 +288,7 @@ def test_network_access_stays_in_a_private_container_namespace(
 ) -> None:
     process = _CompletedProcess()
     popen_calls = _install_popen(monkeypatch, process)
+    control = _ControlRunner()
     monkeypatch.setenv("HOST_ONLY_AGENT_SECRET", "ambient-value-must-not-cross")
     for bridge_name in (
         "ALPHAAPOLLO_MCP_SERVERS",
@@ -262,7 +296,7 @@ def test_network_access_stays_in_a_private_container_namespace(
         "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES",
     ):
         monkeypatch.delenv(bridge_name, raising=False)
-    runner = PodmanCliRunner(image=IMAGE, network=True, _control_runner=_ControlRunner())
+    runner = PodmanCliRunner(image=IMAGE, network=True, _control_runner=control)
 
     runner(["agent"], prompt="prompt", workspace=tmp_path, timeout_s=1, env=None)
 
@@ -274,23 +308,31 @@ def test_network_access_stays_in_a_private_container_namespace(
     container_env = [argv[index + 1] for index, value in enumerate(argv) if value == "--env"]
     assert "HOST_ONLY_AGENT_SECRET" not in container_env
     assert "ambient-value-must-not-cross" not in argv
+    assert _control_commands(control) == [
+        ["podman", "rm", "-f", "--ignore", _container_name(argv)]
+    ]
 
 
+@pytest.mark.parametrize("podman_version", ["3.4.4", "5.7.0-dev"])
 def test_host_loopback_requires_network_and_projects_only_when_enabled(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    podman_version: str,
 ) -> None:
     with pytest.raises(ValueError, match="host_loopback requires network=true"):
         PodmanCliRunner(image=IMAGE, host_loopback=True)
 
     process = _CompletedProcess()
     popen_calls = _install_popen(monkeypatch, process)
+    control = _ControlRunner(
+        version_result=PodmanResult(f"{podman_version}\n", "", 0),
+    )
     runner = PodmanCliRunner(
         image=IMAGE,
         network=True,
         host_loopback=True,
         pass_env=("LOCAL_MODEL_URL",),
-        _control_runner=_ControlRunner(),
+        _control_runner=control,
     )
 
     runner(
@@ -309,6 +351,116 @@ def test_host_loopback_requires_network_and_projects_only_when_enabled(
     assert "LOCAL_MODEL_URL" in argv
     assert "ws://host.containers.internal:9000/events" not in argv
     assert kwargs["env"]["LOCAL_MODEL_URL"] == ("ws://host.containers.internal:9000/events")
+    assert _control_commands(control) == [
+        ["podman", "version", "--format", "{{.Client.Version}}"],
+        ["podman", "rm", "-f", "--ignore", _container_name(argv)],
+    ]
+
+
+@pytest.mark.parametrize("podman_version", ["6.0.0", "6.0.0-dev"])
+def test_podman_6_uses_a_dedicated_pasta_loopback_mapping(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    podman_version: str,
+) -> None:
+    process = _CompletedProcess()
+    popen_calls = _install_popen(monkeypatch, process)
+    control = _ControlRunner(
+        version_result=PodmanResult(f"{podman_version}\n", "", 0),
+    )
+    runner = PodmanCliRunner(
+        image=IMAGE,
+        network=True,
+        host_loopback=True,
+        _control_runner=control,
+    )
+
+    runner(
+        ["agent", "http://127.0.0.1:8000/v1"],
+        prompt="prompt",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+    )
+
+    argv = popen_calls[0][0]
+    network_index = argv.index("--network")
+    assert argv[network_index + 1] == ("pasta:--map-host-loopback,169.254.1.3")
+    add_host_index = argv.index("--add-host")
+    assert argv[add_host_index + 1] == ("host.containers.internal:169.254.1.3")
+    assert argv[-2:] == [IMAGE, "http://host.containers.internal:8000/v1"]
+    assert "--network=host" not in argv
+    assert _control_commands(control) == [
+        ["podman", "version", "--format", "{{.Client.Version}}"],
+        ["podman", "rm", "-f", "--ignore", _container_name(argv)],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("version_result", "message"),
+    [
+        (PodmanResult("", "", 0), "invalid version"),
+        (PodmanResult("6", "", 0), "invalid version"),
+        (PodmanResult("", "", 125), "non-zero status"),
+        (PodmanResult("", "", -1, timed_out=True), "timed out"),
+    ],
+)
+def test_host_loopback_version_probe_fails_before_spawn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version_result: PodmanResult,
+    message: str,
+) -> None:
+    process = _CompletedProcess()
+    popen_calls = _install_popen(monkeypatch, process)
+    control = _ControlRunner(version_result=version_result)
+
+    with pytest.raises(PodmanLauncherError, match=message):
+        PodmanCliRunner(
+            image=IMAGE,
+            network=True,
+            host_loopback=True,
+            _control_runner=control,
+        )(
+            ["agent", "http://127.0.0.1:8000/v1"],
+            prompt="prompt",
+            workspace=tmp_path,
+            timeout_s=1,
+            env={},
+        )
+
+    assert popen_calls == []
+    assert _control_commands(control) == [
+        ["podman", "version", "--format", "{{.Client.Version}}"]
+    ]
+
+
+def test_host_loopback_wraps_a_version_probe_transport_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _CompletedProcess()
+    popen_calls = _install_popen(monkeypatch, process)
+
+    def broken_control(_argv: Sequence[str]) -> PodmanResult:
+        raise OSError("podman control unavailable")
+
+    with pytest.raises(PodmanLauncherError, match="version probe failed") as error:
+        PodmanCliRunner(
+            image=IMAGE,
+            network=True,
+            host_loopback=True,
+            _control_runner=broken_control,
+        )(
+            ["agent", "http://127.0.0.1:8000/v1"],
+            prompt="prompt",
+            workspace=tmp_path,
+            timeout_s=1,
+            env={},
+        )
+
+    assert isinstance(error.value.__cause__, OSError)
+    assert popen_calls == []
 
 
 @pytest.mark.parametrize(
@@ -390,12 +542,15 @@ def test_timeout_stops_kills_and_removes_the_named_container(
     popen_calls = _install_popen(monkeypatch, process)
     control = _ControlRunner()
     process_group_kills: list[int] = []
-    monotonic = iter((0.0, 0.0, 2.0))
-    monkeypatch.setattr(podman_module.time, "monotonic", lambda: next(monotonic))
+
+    def record_kill(child: _CompletedProcess) -> None:
+        process_group_kills.append(child.pid)
+        child.kill()
+
     monkeypatch.setattr(
         podman_module,
         "_kill_process_group",
-        lambda child: process_group_kills.append(child.pid),
+        record_kill,
     )
     monkeypatch.setattr(podman_module, "default_podman_runner", control)
 
@@ -403,7 +558,7 @@ def test_timeout_stops_kills_and_removes_the_named_container(
         ["agent"],
         prompt="work",
         workspace=tmp_path,
-        timeout_s=1,
+        timeout_s=0.01,
         env={},
     )
 
@@ -414,8 +569,7 @@ def test_timeout_stops_kills_and_removes_the_named_container(
         -1,
         timed_out=True,
     )
-    assert process.communicate_calls[0][0] == "work"
-    assert process.communicate_calls[1] == (None, 10.0)
+    assert process.read_prompt() == "work"
     assert process_group_kills == [process.pid]
     assert _control_commands(control) == [
         ["podman", "stop", "--time", "1", name],
@@ -434,10 +588,15 @@ def test_cancellation_stops_kills_and_removes_the_named_container(
     popen_calls = _install_popen(monkeypatch, process)
     control = _ControlRunner()
     process_group_kills: list[int] = []
+
+    def record_kill(child: _CompletedProcess) -> None:
+        process_group_kills.append(child.pid)
+        child.kill()
+
     monkeypatch.setattr(
         podman_module,
         "_kill_process_group",
-        lambda child: process_group_kills.append(child.pid),
+        record_kill,
     )
     monkeypatch.setattr(podman_module, "default_podman_runner", control)
 
@@ -458,7 +617,7 @@ def test_cancellation_stops_kills_and_removes_the_named_container(
         timed_out=False,
         cancelled=True,
     )
-    assert process.communicate_calls[1] == (None, 10.0)
+    assert process.read_prompt() == "work"
     assert process_group_kills == [process.pid]
     assert _control_commands(control) == [
         ["podman", "stop", "--time", "1", name],
@@ -466,6 +625,70 @@ def test_cancellation_stops_kills_and_removes_the_named_container(
         ["podman", "rm", "-f", "--ignore", name],
     ]
     assert [timeout for _argv, timeout in control.calls] == [5.0, 5.0, 5.0]
+
+
+def test_combined_output_at_the_configured_limit_is_preserved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _CompletedProcess(stdout="abc", stderr="de")
+    _install_popen(monkeypatch, process)
+
+    result = PodmanCliRunner(
+        image=IMAGE,
+        max_output_bytes=5,
+        _control_runner=_ControlRunner(),
+    )(
+        ["agent"],
+        prompt="work",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+    )
+
+    assert result == CliRun("abc", "de", 0, timed_out=False)
+
+
+def test_output_above_the_configured_limit_stops_and_removes_the_container(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _HangingProcess()
+    popen_calls = _install_popen(monkeypatch, process)
+    control = _ControlRunner()
+    process_group_kills: list[int] = []
+
+    def record_kill(child: _CompletedProcess) -> None:
+        process_group_kills.append(child.pid)
+        child.kill()
+
+    monkeypatch.setattr(podman_module, "_kill_process_group", record_kill)
+
+    result = PodmanCliRunner(
+        image=IMAGE,
+        max_output_bytes=8,
+        _control_runner=control,
+    )(
+        ["agent"],
+        prompt="work",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+    )
+
+    name = _container_name(popen_calls[0][0])
+    assert result == CliRun(
+        "",
+        "external agent output exceeded max_output_bytes=8",
+        -1,
+        timed_out=False,
+    )
+    assert process_group_kills == [process.pid]
+    assert _control_commands(control) == [
+        ["podman", "stop", "--time", "1", name],
+        ["podman", "kill", name],
+        ["podman", "rm", "-f", "--ignore", name],
+    ]
 
 
 def test_nonzero_container_cleanup_fails_loudly(
@@ -612,6 +835,53 @@ def test_control_timeout_is_validated_and_bounds_every_control_call(
     )
 
     assert [timeout for _argv, timeout in control.calls] == [30.0]
+
+
+@pytest.mark.parametrize("value", [True, 0, -1])
+def test_max_output_bytes_must_be_a_positive_integer(value: object) -> None:
+    with pytest.raises(ValueError, match="max_output_bytes"):
+        PodmanCliRunner(image=IMAGE, max_output_bytes=value)  # type: ignore[arg-type]
+
+
+def test_launcher_configuration_passes_the_output_limit() -> None:
+    runner = build_cli_runner(
+        {
+            "type": "podman",
+            "options": {
+                "image": IMAGE,
+                "max_output_bytes": 123456,
+            },
+        }
+    )
+
+    assert isinstance(runner, PodmanCliRunner)
+    assert runner.max_output_bytes == 123456
+
+
+def test_host_loopback_version_probe_uses_the_control_deadline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _CompletedProcess()
+    _install_popen(monkeypatch, process)
+    control = _ControlRunner()
+    monkeypatch.setattr(podman_module, "default_podman_runner", control)
+
+    PodmanCliRunner(
+        image=IMAGE,
+        network=True,
+        host_loopback=True,
+        control_timeout_s=7,
+        _control_runner=control,
+    )(
+        ["agent", "http://127.0.0.1:8000/v1"],
+        prompt="work",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+    )
+
+    assert [timeout for _argv, timeout in control.calls] == [7.0, 7.0]
 
 
 def test_missing_podman_fails_loudly_without_a_host_fallback(
