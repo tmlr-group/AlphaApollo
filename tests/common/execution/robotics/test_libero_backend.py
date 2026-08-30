@@ -2001,3 +2001,55 @@ def test_libero_backend_touches_its_environment_from_one_thread(tmp_path: Path) 
     assert len(seen) >= 4, seen
     assert len(set(seen)) == 1, seen
     assert seen[0].startswith("libero-gl"), seen
+
+
+def test_init_state_loading_keeps_torch_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    from alphaapollo.common.execution.robotics.backends.libero import (
+        _load_task_init_states,
+    )
+
+    suite = _Suite()
+    monkeypatch.setitem(sys.modules, "torch", None)
+
+    assert _load_task_init_states(suite, 0) == [[0.0, 0.0], [1.0, 2.0]]
+
+
+def test_init_state_loading_reports_a_broken_torch_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from alphaapollo.common.execution.robotics.backends.libero import (
+        _load_task_init_states,
+    )
+
+    def broken_torch_import(name: str):
+        assert name == "torch"
+        raise ModuleNotFoundError("missing torch runtime component", name="torch._C")
+
+    monkeypatch.setattr(libero_backend.importlib, "import_module", broken_torch_import)
+
+    with pytest.raises(ModuleNotFoundError) as exc_info:
+        _load_task_init_states(_Suite(), 0)
+
+    assert exc_info.value.name == "torch._C"
+
+
+def test_numpy_init_states_load_under_torch_defaults(tmp_path: Path) -> None:
+    import numpy
+
+    torch = pytest.importorskip("torch")
+    from alphaapollo.common.execution.robotics.backends.libero import (
+        _load_task_init_states,
+    )
+
+    states = numpy.zeros((50, 92), dtype=numpy.float64)
+    path = tmp_path / "task.pruned_init"
+    torch.save(states, path)
+
+    class _TorchSuite:
+        def get_task_init_states(self, task_index: int):
+            # Exactly what LIBERO does, including the default weights_only.
+            return torch.load(path)
+
+    loaded = _load_task_init_states(_TorchSuite(), 0)
+
+    assert loaded.shape == (50, 92)
