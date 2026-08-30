@@ -153,6 +153,31 @@ def test_invocation_projects_explicit_loopback_http_urls(tmp_path: Path) -> None
     }
 
 
+def test_non_canonical_loopback_endpoints_fail_before_spawn(tmp_path: Path) -> None:
+    # slirp4netns maps the gateway to the host's 127.0.0.1 only, so a service
+    # bound elsewhere in 127.0.0.0/8 can never be reached from the container;
+    # enabling host_loopback must not turn that into a silent late failure.
+    for enabled in (False, True):
+        with pytest.raises(ValueError, match="bind the service on 127.0.0.1"):
+            project_container_invocation(
+                ["agent", "http://127.0.0.2:8000/v1"],
+                {},
+                workspace=tmp_path,
+                pass_env=(),
+                host_loopback=enabled,
+            )
+
+    # A long-form IPv6 loopback literal is still the canonical address.
+    invocation = project_container_invocation(
+        ["agent", "http://[0:0:0:0:0:0:0:1]:8000/v1"],
+        {},
+        workspace=tmp_path,
+        pass_env=(),
+        host_loopback=True,
+    )
+    assert invocation.argv == ("agent", f"http://{CONTAINER_HOST}:8000/v1")
+
+
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="AF_UNIX is unavailable")
 def test_environment_endpoint_accepts_the_declared_workspace_uds() -> None:
     # macOS limits AF_UNIX paths to 104 bytes; pytest's default nested temp

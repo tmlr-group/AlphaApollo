@@ -13,6 +13,7 @@ import stat
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 from urllib.parse import SplitResult, urlsplit, urlunsplit
@@ -52,7 +53,9 @@ _BRIDGE_ENV_NAMES = frozenset(
 )
 _ENDPOINT_FILE = ".alphaapollo-environment.json"
 _PI_EXTENSION = Path(__file__).with_name("pi_extension.ts").resolve()
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+# The rootless gateway maps exactly to the host's canonical loopback address.
+# Other 127.0.0.0/8 addresses are still loopback but unreachable through it.
+_CANONICAL_LOOPBACK_IPS = frozenset({ip_address("127.0.0.1"), ip_address("::1")})
 _ENDPOINT_SCHEMES = frozenset({"http", "https", "ws", "wss"})
 
 
@@ -228,13 +231,39 @@ def _project_value(value: Any, *, workspace: Path, host_loopback: bool) -> Any:
     return value
 
 
+def _loopback_kind(hostname: str | None) -> str | None:
+    """Classify a URL host: ``None``, canonical loopback, or other loopback."""
+
+    if hostname is None:
+        return None
+    if hostname == "localhost":
+        return "canonical"
+    try:
+        address = ip_address(hostname)
+    except ValueError:
+        return None
+    if not address.is_loopback:
+        return None
+    return "canonical" if address in _CANONICAL_LOOPBACK_IPS else "other"
+
+
 def _project_endpoint(value: str, *, host_loopback: bool) -> str:
     try:
         endpoint = urlsplit(value)
     except ValueError:
         return value
-    if endpoint.scheme not in _ENDPOINT_SCHEMES or endpoint.hostname not in _LOOPBACK_HOSTS:
+    if endpoint.scheme not in _ENDPOINT_SCHEMES:
         return value
+    loopback = _loopback_kind(endpoint.hostname)
+    if loopback is None:
+        return value
+    if loopback == "other":
+        # slirp4netns maps the gateway to the host's canonical loopback address
+        # only; enabling host_loopback would not make this endpoint reachable.
+        raise ValueError(
+            f"loopback endpoint host {endpoint.hostname!r} is not reachable from a "
+            "container; bind the service on 127.0.0.1"
+        )
     if not host_loopback:
         raise ValueError(
             "host-loopback endpoint requires podman launcher options.host_loopback=true"
