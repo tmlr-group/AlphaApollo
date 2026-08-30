@@ -1,0 +1,534 @@
+"""Lazy ALE-Bench judge adapter for AlphaApollo verification.
+
+The official package owns compilation, execution, validity, and scoring. This
+module only projects that result onto AlphaApollo's existing verifier contract.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import re
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
+from alphaapollo.workflows.records import WorkflowInput
+from examples.math.ale_bench.problem import (
+    ALE_BENCH_CODE_LANGUAGE,
+    ALE_BENCH_SOURCE_REVISION,
+    BENCHMARK_NAME,
+    load_tasks,
+)
+
+_ACCEPTED = "ACCEPTED"
+_INTERNAL_ERROR = "INTERNAL_ERROR"
+_EVALUATION_SPLITS = frozenset(("public", "private"))
+_SCORE_DIRECTIONS = frozenset(("minimize", "maximize"))
+_FENCED_CODE = re.compile(r"```[^\n]*\n(.*?)```", flags=re.DOTALL)
+_ALE_DATA_ENV_LOCK = threading.Lock()
+_REQUEST_PROVENANCE_FIELDS = (
+    "source_revision",
+    "statement_sha256",
+    "catalog_sha256",
+    "archive_sha256",
+    "score_direction",
+    "code_language",
+)
+
+SessionFactory = Callable[[str], object]
+
+
+class AleBenchVerifier(Verifier):
+    """Dispatch a batch of task-bound candidates to isolated official sessions."""
+
+    def __init__(
+        self,
+        *,
+        task_inputs: Sequence[WorkflowInput],
+        source_revision: str,
+        session_factory: SessionFactory,
+        evaluation_split: str = "public",
+        lite_version: bool = True,
+        judge_version: str = "202301",
+        num_workers: int = 1,
+        reuse_containers: bool = False,
+    ) -> None:
+        self._source_revision = _source_revision(source_revision)
+        if (
+            not isinstance(task_inputs, Sequence)
+            or isinstance(task_inputs, (str, bytes))
+            or not task_inputs
+        ):
+            raise ValueError("task_inputs must contain at least one ALE-Bench WorkflowInput")
+        checked_inputs: dict[str, WorkflowInput] = {}
+        for task in task_inputs:
+            if not isinstance(task, WorkflowInput):
+                raise TypeError("task_inputs must contain WorkflowInput objects")
+            task_id = _non_empty_text(task.input_id, where="task input_id")
+            if task_id in checked_inputs:
+                raise ValueError(f"task_inputs contains duplicate task {task_id!r}")
+            if task.metadata.get("benchmark") != BENCHMARK_NAME:
+                raise ValueError(f"task_inputs contains the wrong benchmark for {task_id!r}")
+            if task.metadata.get("source_revision") != self._source_revision:
+                raise ValueError(f"task_inputs contains mismatched provenance for {task_id!r}")
+            if task.metadata.get("code_language") != ALE_BENCH_CODE_LANGUAGE:
+                raise ValueError(f"task_inputs contains an unsupported language for {task_id!r}")
+            for field in ("statement_sha256", "catalog_sha256", "archive_sha256"):
+                _metadata_digest(task.metadata, field, where=f"task {task_id!r}")
+            score_direction = task.metadata.get("score_direction")
+            if score_direction not in _SCORE_DIRECTIONS:
+                raise ValueError(f"task_inputs contains an invalid score direction for {task_id!r}")
+            checked_inputs[task_id] = task
+        self._task_inputs = checked_inputs
+        if not callable(session_factory):
+            raise TypeError("session_factory must be callable")
+        self._session_factory = session_factory
+        if evaluation_split not in _EVALUATION_SPLITS:
+            raise ValueError("evaluation_split must be 'public' or 'private'")
+        self._evaluation_split = evaluation_split
+        if not isinstance(lite_version, bool):
+            raise TypeError("lite_version must be a bool")
+        self._lite_version = lite_version
+        self._judge_version = _non_empty_text(judge_version, where="judge_version")
+        if isinstance(num_workers, bool) or not isinstance(num_workers, int) or num_workers <= 0:
+            raise ValueError("num_workers must be a positive integer")
+        self._num_workers = num_workers
+        if not isinstance(reuse_containers, bool):
+            raise TypeError("reuse_containers must be a bool")
+        self._reuse_containers = reuse_containers
+
+    def verify_batch(
+        self,
+        requests: Sequence[VerificationRequest],
+    ) -> list[VerificationResult]:
+        prepared = [self._prepare_request(request) for request in requests]
+        return [
+            self._verify(request, task=task, submitted_code=submitted_code)
+            for request, task, submitted_code in prepared
+        ]
+
+    def _prepare_request(
+        self,
+        request: VerificationRequest,
+    ) -> tuple[VerificationRequest, WorkflowInput, str]:
+        if not isinstance(request, VerificationRequest):
+            raise TypeError("requests must contain VerificationRequest objects")
+        task_id = _non_empty_text(request.metadata.get("task_id"), where="task_id")
+        try:
+            task = self._task_inputs[task_id]
+        except KeyError as exc:
+            raise ValueError(f"unknown ALE-Bench task_id {task_id!r}") from exc
+        if request.metadata.get("benchmark") != BENCHMARK_NAME:
+            raise ValueError("ALE-Bench request metadata has the wrong benchmark")
+        if request.problem != task.problem:
+            raise ValueError(f"ALE-Bench request problem does not match task {task_id!r}")
+        for field in _REQUEST_PROVENANCE_FIELDS:
+            if request.metadata.get(field) != task.metadata.get(field):
+                raise ValueError(f"ALE-Bench request metadata has mismatched {field}")
+        return request, task, _candidate_source(request.candidate)
+
+    def _verify(
+        self,
+        request: VerificationRequest,
+        *,
+        task: WorkflowInput,
+        submitted_code: str,
+    ) -> VerificationResult:
+        task_id = task.input_id
+        session = self._session_factory(task_id)
+        if session is None:
+            raise RuntimeError("ALE-Bench session_factory returned None")
+        try:
+            return self._evaluate_request(
+                request,
+                task=task,
+                submitted_code=submitted_code,
+                session=session,
+            )
+        finally:
+            close = getattr(session, "close", None)
+            if callable(close):
+                close()
+
+    def _evaluate_request(
+        self,
+        request: VerificationRequest,
+        *,
+        task: WorkflowInput,
+        submitted_code: str,
+        session: object,
+    ) -> VerificationResult:
+        task_id = task.input_id
+        problem = _field(session, "problem", where="ALE-Bench session")
+        metadata = _field(problem, "metadata", where="ALE-Bench problem")
+        problem_id = _enum_text(
+            _field(metadata, "problem_id", where="ALE-Bench problem metadata"),
+            where="ALE-Bench problem id",
+        )
+        if problem_id != task_id:
+            raise RuntimeError(
+                f"ALE-Bench session problem mismatch: expected {task_id!r}, got {problem_id!r}"
+            )
+        official_statement = _field(problem, "statement", where="ALE-Bench problem")
+        if not isinstance(official_statement, str):
+            raise RuntimeError("ALE-Bench problem statement must be text")
+        statement_sha256 = _text_sha256(official_statement)
+        if statement_sha256 != task.metadata.get("statement_sha256"):
+            raise RuntimeError("ALE-Bench judge data does not match the loaded task statement")
+        score_direction = _enum_text(
+            _field(metadata, "score_type", where="ALE-Bench problem metadata"),
+            where="ALE-Bench score type",
+        )
+        if score_direction not in _SCORE_DIRECTIONS:
+            raise RuntimeError(f"unsupported ALE-Bench score direction {score_direction!r}")
+        if task.metadata.get("score_direction") != score_direction:
+            raise RuntimeError("ALE-Bench judge data changed the task score direction")
+
+        judged, rank, performance = self._evaluate(session, submitted_code)
+        judge_result = _enum_text(
+            _field(judged, "overall_judge_result", where="ALE-Bench result"),
+            where="ALE-Bench overall judge result",
+        ).upper()
+        absolute_score = _score(
+            _field(judged, "overall_absolute_score", where="ALE-Bench result"),
+            where="ALE-Bench overall absolute score",
+        )
+        relative_score = _optional_score(
+            _field(judged, "overall_relative_score", where="ALE-Bench result"),
+            where="ALE-Bench overall relative score",
+        )
+        cases = _case_metrics(_field(judged, "case_results", where="ALE-Bench result"))
+        valid = judge_result == _ACCEPTED
+        if valid:
+            verdict = "pass"
+        elif judge_result == _INTERNAL_ERROR:
+            verdict = "inconclusive"
+        else:
+            verdict = "fail"
+        raw_score: int | float | None = None
+        score: int | float | None = None
+        if valid and performance is not None:
+            raw_score = performance
+            score = performance
+        elif valid:
+            raw_score = absolute_score
+            score = absolute_score if score_direction == "maximize" else -absolute_score
+        metrics: dict[str, Any] = {
+            "judge_result": judge_result,
+            "absolute_score": absolute_score,
+            "absolute_score_direction": score_direction,
+            "relative_score": relative_score,
+            "rank": rank,
+            "performance": performance,
+            "case_count": len(cases),
+            "accepted_case_count": sum(case["judge_result"] == _ACCEPTED for case in cases),
+            "cases": cases,
+        }
+        details = {
+            "benchmark": BENCHMARK_NAME,
+            "task_id": task_id,
+            "valid": valid,
+            "benchmark_success": valid,
+            # Invalid submissions have no common score; their official zero or
+            # partial score remains available in ``metrics`` for diagnosis.
+            "raw_score": raw_score,
+            "score": score,
+            "score_direction": "maximize",
+            "metrics": metrics,
+            "source_revision": self._source_revision,
+            "dataset_provenance": {
+                "catalog_sha256": task.metadata["catalog_sha256"],
+                "archive_sha256": task.metadata["archive_sha256"],
+            },
+            "evaluation_settings": {
+                "split": self._evaluation_split,
+                "lite_version": self._lite_version,
+                "code_language": ALE_BENCH_CODE_LANGUAGE,
+                "judge_version": self._judge_version,
+                "num_workers": self._num_workers,
+                "reuse_containers": self._reuse_containers,
+                "skip_local_visualization": self._evaluation_split == "public",
+            },
+        }
+        feedback = (
+            f"ALE-Bench {task_id} {self._evaluation_split} judge: "
+            f"{judge_result}; absolute score {absolute_score} ({score_direction})."
+        )
+        if rank is not None:
+            feedback += f" Estimated rank {rank}, performance {performance} (maximize)."
+        return VerificationResult(
+            request_id=request.request_id,
+            verdict=verdict,
+            candidate=request.candidate,
+            candidate_ref=request.candidate_ref,
+            feedback=feedback,
+            details=details,
+            trust_level=2,
+            false_positive_risk=0.0,
+        )
+
+    def _evaluate(self, session: object, code: str) -> tuple[object, int | None, int | None]:
+        if self._evaluation_split == "public":
+            evaluate = getattr(session, "public_eval", None)
+            if not callable(evaluate):
+                raise RuntimeError("ALE-Bench session has no callable public_eval")
+            judged = evaluate(
+                code,
+                code_language=ALE_BENCH_CODE_LANGUAGE,
+                judge_version=self._judge_version,
+                skip_local_visualization=True,
+                reuse_containers=self._reuse_containers,
+            )
+            return judged, None, None
+        evaluate = getattr(session, "private_eval", None)
+        if not callable(evaluate):
+            raise RuntimeError("ALE-Bench session has no callable private_eval")
+        outcome = evaluate(
+            code,
+            code_language=ALE_BENCH_CODE_LANGUAGE,
+            judge_version=self._judge_version,
+            reuse_containers=self._reuse_containers,
+        )
+        if not isinstance(outcome, tuple) or len(outcome) != 3:
+            raise RuntimeError("ALE-Bench private_eval must return (result, rank, performance)")
+        judged, rank, performance = outcome
+        return (
+            judged,
+            _optional_int(rank, where="ALE-Bench rank"),
+            _optional_int(performance, where="ALE-Bench performance"),
+        )
+
+
+def create_verifier(config: Mapping[str, Any]) -> Verifier:
+    """Create a lazy official verifier from a custom-verifier config mapping."""
+
+    if not isinstance(config, Mapping):
+        raise TypeError("ALE-Bench verifier config must be a mapping")
+    required = {"source_revision", "data_dir"}
+    optional = {
+        "evaluation_split",
+        "lite_version",
+        "judge_version",
+        "num_workers",
+        "reuse_containers",
+    }
+    missing = required - set(config)
+    if missing:
+        raise ValueError(f"ALE-Bench verifier config is missing keys: {sorted(missing)}")
+    unknown = set(config) - required - optional
+    if unknown:
+        raise ValueError(f"ALE-Bench verifier config has unknown keys: {sorted(unknown)}")
+
+    source_revision = _non_empty_text(config["source_revision"], where="source_revision")
+    source_revision = _source_revision(source_revision)
+    data_dir = _configured_path(config["data_dir"], where="data_dir")
+    evaluation_split = config.get("evaluation_split", "public")
+    lite_version = config.get("lite_version", True)
+    judge_version = config.get("judge_version", "202301")
+    num_workers = config.get("num_workers", 1)
+    reuse_containers = config.get("reuse_containers", False)
+
+    if not isinstance(evaluation_split, str):
+        raise TypeError("evaluation_split must be a string")
+    if not isinstance(lite_version, bool):
+        raise TypeError("lite_version must be a bool")
+    if not isinstance(judge_version, str):
+        raise TypeError("judge_version must be a string")
+    if isinstance(num_workers, bool) or not isinstance(num_workers, int):
+        raise TypeError("num_workers must be an integer")
+    if not isinstance(reuse_containers, bool):
+        raise TypeError("reuse_containers must be a bool")
+
+    catalog_name = "problem_ids_lite.txt" if lite_version else "problem_ids.txt"
+    if not (data_dir / catalog_name).is_file():
+        raise ValueError(f"ALE-Bench data directory is missing {catalog_name}")
+    task_inputs = load_tasks(data_dir)
+    session_factory = _official_session_factory(
+        data_dir=data_dir,
+        lite_version=lite_version,
+        num_workers=num_workers,
+    )
+    return AleBenchVerifier(
+        task_inputs=task_inputs,
+        source_revision=source_revision,
+        session_factory=session_factory,
+        evaluation_split=evaluation_split,
+        lite_version=lite_version,
+        judge_version=judge_version,
+        num_workers=num_workers,
+        reuse_containers=reuse_containers,
+    )
+
+
+def _official_session_factory(
+    *,
+    data_dir: Path,
+    lite_version: bool,
+    num_workers: int,
+) -> SessionFactory:
+    def start_session(task_id: str) -> object:
+        try:
+            import ale_bench
+        except ImportError as exc:
+            raise RuntimeError(
+                "ALE-Bench verification requires the optional official 'ale_bench' package"
+            ) from exc
+        with _ALE_DATA_ENV_LOCK:
+            previous = os.environ.get("ALE_BENCH_DATA")
+            os.environ["ALE_BENCH_DATA"] = str(data_dir)
+            try:
+                return ale_bench.start(
+                    problem_id=task_id,
+                    lite_version=lite_version,
+                    num_workers=num_workers,
+                    run_visualization_server=False,
+                )
+            finally:
+                if previous is None:
+                    os.environ.pop("ALE_BENCH_DATA", None)
+                else:
+                    os.environ["ALE_BENCH_DATA"] = previous
+
+    return start_session
+
+
+def _configured_path(value: object, *, where: str) -> Path:
+    if isinstance(value, Path):
+        path = value.expanduser().resolve()
+    elif isinstance(value, str) and value.strip():
+        path = Path(value).expanduser().resolve()
+    else:
+        raise ValueError(f"{where} must be a non-empty path")
+    if not path.is_dir():
+        raise ValueError(f"{where} does not exist: {path}")
+    return path
+
+
+def _metadata_digest(metadata: Mapping[str, Any], name: str, *, where: str) -> str:
+    value = metadata.get(name)
+    if not isinstance(value, str):
+        raise ValueError(f"{where} metadata needs {name}")
+    digest = value.strip().lower()
+    if len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest):
+        raise ValueError(f"{where} {name} must be a SHA-256 hex digest")
+    return digest
+
+
+def _candidate_source(candidate: str) -> str:
+    blocks = _FENCED_CODE.findall(candidate)
+    source = blocks[-1] if blocks else candidate
+    if not source.strip():
+        raise ValueError("ALE-Bench candidate must contain non-empty source code")
+    return source.strip()
+
+
+def _text_sha256(value: str) -> str:
+    return hashlib.sha256(value.strip().encode("utf-8")).hexdigest()
+
+
+def _case_metrics(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or not value:
+        raise RuntimeError("ALE-Bench case_results must be a non-empty sequence")
+    metrics: list[dict[str, Any]] = []
+    for index, case in enumerate(value):
+        where = f"ALE-Bench case_results[{index}]"
+        judge_result = _enum_text(
+            _field(case, "judge_result", where=where),
+            where=f"{where}.judge_result",
+        ).upper()
+        metrics.append(
+            {
+                "judge_result": judge_result,
+                "raw_score": _score(
+                    _field(case, "absolute_score", where=where),
+                    where=f"{where}.absolute_score",
+                ),
+                "relative_score": _optional_score(
+                    _field(case, "relative_score", where=where),
+                    where=f"{where}.relative_score",
+                ),
+                "execution_time_seconds": _non_negative_number(
+                    _field(case, "execution_time", where=where),
+                    where=f"{where}.execution_time",
+                ),
+                "memory_usage_bytes": _non_negative_int(
+                    _field(case, "memory_usage", where=where),
+                    where=f"{where}.memory_usage",
+                ),
+            }
+        )
+    return metrics
+
+
+def _field(value: object, name: str, *, where: str) -> object:
+    if isinstance(value, Mapping):
+        if name not in value:
+            raise RuntimeError(f"{where} is missing {name!r}")
+        return value[name]
+    try:
+        return getattr(value, name)
+    except AttributeError as exc:
+        raise RuntimeError(f"{where} is missing {name!r}") from exc
+
+
+def _enum_text(value: object, *, where: str) -> str:
+    raw = getattr(value, "value", value)
+    if not isinstance(raw, str) or not raw.strip():
+        raise RuntimeError(f"{where} must be a non-empty string")
+    return raw.strip()
+
+
+def _non_empty_text(value: object, *, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{where} must be a non-empty string")
+    return value.strip()
+
+
+def _source_revision(value: object) -> str:
+    revision = _non_empty_text(value, where="source_revision")
+    if revision != ALE_BENCH_SOURCE_REVISION:
+        raise ValueError(
+            "source_revision must match the adapter's audited ALE-Bench revision "
+            f"{ALE_BENCH_SOURCE_REVISION}"
+        )
+    return revision
+
+
+def _score(value: object, *, where: str) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise RuntimeError(f"{where} must be finite and numeric")
+    return value
+
+
+def _optional_score(value: object, *, where: str) -> int | float | None:
+    if value is None:
+        return None
+    return _score(value, where=where)
+
+
+def _optional_int(value: object, *, where: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise RuntimeError(f"{where} must be an integer or null")
+    return value
+
+
+def _non_negative_number(value: object, *, where: str) -> int | float:
+    score = _score(value, where=where)
+    if score < 0:
+        raise RuntimeError(f"{where} must be non-negative")
+    return score
+
+
+def _non_negative_int(value: object, *, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise RuntimeError(f"{where} must be a non-negative integer")
+    return value
+
+
+__all__ = ["AleBenchVerifier", "SessionFactory", "create_verifier"]

@@ -1,0 +1,21 @@
+{
+  "overall_judge_result": "ACCEPTED",
+  "overall_absolute_score": 16300,
+  "overall_relative_score": 1950000,
+  "case_results": [
+    {
+      "judge_result": "ACCEPTED",
+      "absolute_score": 8100,
+      "relative_score": 970000,
+      "execution_time": 0.11,
+      "memory_usage": 1048576
+    },
+    {
+      "judge_result": "ACCEPTED",
+      "absolute_score": 8200,
+      "relative_score": 980000,
+      "execution_time": 0.13,
+      "memory_usage": 1179648
+    }
+  ]
+}
