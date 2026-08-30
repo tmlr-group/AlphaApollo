@@ -11,7 +11,7 @@ import math
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -28,10 +28,12 @@ from alphaapollo.common.execution.robotics.schemas import PublicRobotObservation
 from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 
 if TYPE_CHECKING:
+    from alphaapollo.common.execution.tools.robotics.perception import PerceptionProvider
     from alphaapollo.common.execution.tools.robotics.vla import VLARequest, VLAResult
 
 __all__ = [
     "EVALUATION_TOOL_IDS",
+    "PERCEPTION_TOOL_IDS",
     "AgentEpisodeRunner",
     "AgenticEvaluationMethod",
     "AgenticRunFailure",
@@ -46,19 +48,25 @@ _VLA_ACT_TOOL_ID = "vla_act"
 _FINISH_TOOL_ID = "finish"
 _VIEW_ENV_STATE_TOOL_ID = "view_env_state"
 _PRIMITIVE_TOOL_IDS = ("set_gripper", "retreat", "move_to", "rotate_wrist")
+_PERCEPTION_TOOL_IDS = ("segment", "detect_objects")
+#: Exported so configuration can cross-check a grant against its provider.
+PERCEPTION_TOOL_IDS = _PERCEPTION_TOOL_IDS
 
 # The robotics tools an evaluation Agent may be granted.  ``vla_act`` and
 # ``finish`` are mandatory: the run measures a policy, and the method needs a
 # typed STOP.  The primitives and ``view_env_state`` need nothing beyond the
-# public Episode the controller already hands out.  ``segment`` and
-# ``detect_objects`` are absent because evaluation resolves no perception
-# provider, and ``view_camera_meta``/``back_project`` because they require an
+# public Episode the controller already hands out.  The perception tools need a
+# provider, which is a method capability rather than a shared evaluation
+# service -- Direct has no perception at all -- so it is configured on the
+# Agent driver and granting these without it is a configuration error.
+# ``view_camera_meta``/``back_project`` remain absent because they require an
 # inspection capability the controller's attach-only Backend view does not
 # expose.
 EVALUATION_TOOL_IDS = (
     _VLA_ACT_TOOL_ID,
     *_PRIMITIVE_TOOL_IDS,
     _VIEW_ENV_STATE_TOOL_ID,
+    *_PERCEPTION_TOOL_IDS,
     _FINISH_TOOL_ID,
 )
 _REQUIRED_TOOL_IDS = frozenset({_VLA_ACT_TOOL_ID, _FINISH_TOOL_ID})
@@ -87,6 +95,48 @@ def validate_evaluation_tool_ids(tool_ids: Sequence[str]) -> tuple[str, ...]:
     if missing:
         raise ValueError(f"robotics evaluation requires the tools {missing}")
     return tuple(id_ for id_ in EVALUATION_TOOL_IDS if id_ in set(selected))
+
+
+def _without_point_prompt(spec: Any) -> Any:
+    """Drop ``segment``'s optional point prompt from a published schema."""
+
+    if spec.tool_id != "segment":
+        return spec
+    from alphaapollo.common.execution.tools.robotics._shared import thaw_json
+
+    # A ToolSpec nests frozen mappings, which neither deepcopy nor json accept.
+    parameters = thaw_json(spec.parameters)
+    properties = parameters.get("properties")
+    if not isinstance(properties, Mapping) or "point" not in properties:
+        return spec
+    parameters["properties"] = {
+        name: value for name, value in properties.items() if name != "point"
+    }
+    return replace(spec, parameters=parameters)
+
+
+class _DetachedPerceptionProvider:
+    """Forward perception calls without owning the run-scoped transport.
+
+    ``PerceptionTools.close()`` closes its provider, and Episode teardown
+    closes every tool, so handing the shared provider to each Episode would
+    close it after the first one and leave every later ``segment`` call
+    reporting a recoverable tool failure against a dead transport. The run
+    owns the real provider; an Episode only borrows it.
+    """
+
+    __slots__ = ("_provider",)
+
+    def __init__(self, provider: PerceptionProvider) -> None:
+        self._provider = provider
+
+    def inspect(self, request: Any) -> Any:
+        return self._provider.inspect(request)
+
+    def close(self) -> None:
+        """Detach only: ``RobotEvaluationResources`` closes the real provider."""
+
+        return None
 
 
 @runtime_checkable
@@ -578,8 +628,30 @@ class RuntimeAgentEpisodeRunner:
         quarantine: Callable[[BaseException], None],
         memory: EpisodeMemory | None = None,
         tool_ids: Sequence[str] = _DEFAULT_TOOL_IDS,
+        perception_provider: PerceptionProvider | None = None,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
+        granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
+        if perception_provider is not None:
+            from alphaapollo.common.execution.tools.robotics.perception import (
+                PerceptionProvider,
+            )
+
+            if not isinstance(perception_provider, PerceptionProvider):
+                raise TypeError("perception_provider must implement PerceptionProvider")
+        # Both directions are configuration errors rather than silent no-ops: a
+        # grant without a provider would fail at the first call, mid-episode,
+        # and a provider without a grant means an operator asked for perception
+        # and the Agent will never see it.
+        if granted_perception and perception_provider is None:
+            raise ValueError(f"granting {list(granted_perception)} requires a perception provider")
+        if perception_provider is not None and not granted_perception:
+            raise ValueError(
+                "a perception provider was supplied but no perception tool is granted; "
+                f"grant one of {list(_PERCEPTION_TOOL_IDS)} or remove the provider"
+            )
+        self._perception_provider = perception_provider
+        self._perception_tool_ids = granted_perception
         if not isinstance(adapter, _PublicVLAAdapter):
             raise TypeError("adapter must expose infer(observation=..., prompt=...)")
         if memory is not None and not isinstance(memory, EpisodeMemory):
@@ -649,7 +721,14 @@ class RuntimeAgentEpisodeRunner:
 
         granted = tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id in self._tool_ids)
         narrowed = vla_act_spec(max_actions_limit=self._max_vla_actions)
-        return tuple(narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted)
+        published = tuple(
+            narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted
+        )
+        # Same reason as the action bound above: the shipped perception service
+        # answers text queries only and rejects a point prompt outright, so
+        # advertising one costs a turn to an argument error the model could not
+        # have known about.
+        return tuple(_without_point_prompt(spec) for spec in published)
 
     def environment_factory(self, _task: object) -> object:
         from alphaapollo.common.environment.default import ExecutorToolBridge
@@ -657,6 +736,7 @@ class RuntimeAgentEpisodeRunner:
         from alphaapollo.common.execution.tools import ToolCatalog, ToolExecutor
         from alphaapollo.common.execution.tools.robotics import (
             InspectionTools,
+            PerceptionTools,
             PrimitiveTools,
             RoboticsToolExecutor,
             VLAActTool,
@@ -685,10 +765,11 @@ class RuntimeAgentEpisodeRunner:
         self._provider = provider
 
         # Only the families this composition can actually supply are registered.
-        # Perception needs a provider the evaluation path does not resolve, and
-        # the camera/depth inspection tools need an Episode capability the
-        # controller's attach-only Backend view does not expose, so neither is
-        # offered here; `_validate_tool_ids` rejects them at configuration time.
+        # Perception is registered only when a provider was configured, which
+        # __init__ already requires; the camera/depth inspection tools need an
+        # Episode capability the controller's attach-only Backend view does not
+        # expose, so they are never offered here and
+        # `validate_evaluation_tool_ids` rejects them at configuration time.
         # The configured budget is the ceiling, not just the default, and the
         # advertised schema is narrowed to match: nothing validates arguments
         # against the catalog, so a model told "maximum 200" would otherwise
@@ -707,6 +788,12 @@ class RuntimeAgentEpisodeRunner:
             executors.update({id_: primitives for id_ in primitive_ids})
         if _VIEW_ENV_STATE_TOOL_ID in self._tool_ids:
             executors[_VIEW_ENV_STATE_TOOL_ID] = InspectionTools(episode=episode)
+        if self._perception_tool_ids:
+            perception = PerceptionTools(
+                provider=_DetachedPerceptionProvider(self._perception_provider),
+                episode=episode,
+            )
+            executors.update({id_: perception for id_ in self._perception_tool_ids})
 
         bridge = ExecutorToolBridge(
             RoboticsToolExecutor(executors),

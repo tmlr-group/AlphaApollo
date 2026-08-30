@@ -3,8 +3,11 @@
 Serves the same ``segment`` / ``detect_objects`` wire contract as the
 deterministic fixture, running facebook/sam3 through ``transformers`` from a
 local checkout. The service reads camera frames from the shared artifact store
-(``root/<digest[:2]>/<digest>``) named by the observation's ``artifact_roles``,
-so results are in the same pixel coordinates as the frames the planner sees.
+(``root/<digest[:2]>/<digest>``) named by the public view's image handle,
+then applies the public view's orientation before inference. Model inputs and
+all returned pixel coordinates therefore use the same frame the planner sees;
+a provider that supports point prompts must interpret them in that
+planner-visible frame too.
 
 Items are planner-facing: box, score, and mask statistics only — no mask
 payloads, which would flood the planner context.
@@ -19,6 +22,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.execution.robotics.orientation import (
+    PlannerImageTransform,
+    planner_image_transform,
+)
+
 # Artifact ids arrive in an unauthenticated request body and are joined onto
 # the artifact root, so only the store's own identifier shape is accepted: a
 # lowercase 64-character sha256 digest (see ArtifactStore._validate_sha256_digest).
@@ -29,6 +37,77 @@ def _artifact_path(artifact_root: Path, artifact_id: str) -> Path:
     if not isinstance(artifact_id, str) or not _ARTIFACT_ID.fullmatch(artifact_id):
         raise ValueError(f"artifact id {artifact_id!r} is not a sha256 hex digest")
     return artifact_root / artifact_id[:2] / artifact_id
+
+
+def _fixed_camera_frame_reference(
+    observation: dict | None,
+) -> tuple[str, str | None]:
+    """Return the stored artifact and orientation for the selected public view."""
+
+    if not isinstance(observation, dict):
+        raise ValueError("SAM3 requires a public observation payload")
+    views = observation.get("rgb_views") or []
+    if not isinstance(views, list):
+        raise ValueError("observation rgb_views must be a list")
+    view = next(
+        (
+            candidate
+            for candidate in views
+            if isinstance(candidate, dict) and candidate.get("role") == "fixed_camera"
+        ),
+        None,
+    )
+    handle = view.get("image_handle") if view is not None else None
+    artifact_id = handle.get("artifact_id") if isinstance(handle, dict) else None
+    if not isinstance(artifact_id, str) or not artifact_id:
+        raise ValueError("observation has no fixed_camera artifact")
+    orientation = view.get("orientation")
+    if orientation is not None and not isinstance(orientation, str):
+        raise ValueError(f"image orientation is unsupported: {orientation!r}")
+    # Validate the untrusted transport value before reading the artifact or
+    # invoking the model. The same decision is applied to the decoded raster.
+    planner_image_transform(orientation)
+    return artifact_id, orientation
+
+
+def _decode_rgb_image(data: bytes):
+    """Decode one stored artifact without importing imageio at module import."""
+
+    import imageio.v3 as iio
+    import numpy as np
+
+    return np.asarray(iio.imread(io.BytesIO(data)))
+
+
+def _planner_visible_frame(image, orientation):
+    """Apply the shared stored-to-visible orientation decision to an RGB array."""
+
+    import numpy as np
+
+    transform = planner_image_transform(orientation)
+    if transform is PlannerImageTransform.FLIP_TOP_BOTTOM:
+        image = np.flip(image, axis=0)
+    elif transform is PlannerImageTransform.FLIP_LEFT_RIGHT:
+        image = np.flip(image, axis=1)
+    # np.flip returns a negative-stride view that torch-backed processors may
+    # reject. Always return ordinary contiguous storage, including identity.
+    return np.ascontiguousarray(image)
+
+
+def _load_visible_frame(
+    artifact_root: Path,
+    artifact_id: str,
+    orientation: str | None,
+):
+    """Load and orient one stored artifact into planner-visible RGB pixels."""
+
+    path = _artifact_path(artifact_root, artifact_id)
+    if not path.is_file():
+        raise ValueError(f"artifact {artifact_id!r} not found under {artifact_root}")
+    image = _decode_rgb_image(path.read_bytes())
+    if image.ndim != 3 or image.shape[-1] != 3:
+        raise ValueError(f"artifact {artifact_id!r} must decode to HxWx3 RGB")
+    return _planner_visible_frame(image, orientation)
 
 
 def _load_model(model_path: str, device: str):
@@ -54,39 +133,15 @@ def build_server(
         from mcp.server.fastmcp import FastMCP
     except ImportError as exc:
         raise SystemExit("the 'mcp' package is required to serve sam3_hf_server") from exc
-    import imageio.v3 as iio
     import numpy as np
 
     model, processor, torch = _load_model(model_path, device)
     server = FastMCP("alphaapollo-sam3-hf", host=host, port=port)
     model_name = Path(model_path).name or "sam3"
 
-    def _load_frame(artifact_id: str):
-        path = _artifact_path(artifact_root, artifact_id)
-        if not path.is_file():
-            raise ValueError(f"artifact {artifact_id!r} not found under {artifact_root}")
-        image = np.asarray(iio.imread(io.BytesIO(path.read_bytes())))
-        if image.ndim != 3 or image.shape[-1] != 3:
-            raise ValueError(f"artifact {artifact_id!r} must decode to HxWx3 RGB")
-        return image
-
     def _inspect(observation: dict | None, query: str, min_score: float) -> dict:
-        if not isinstance(observation, dict):
-            raise ValueError("SAM3 requires a public observation payload")
-        views = observation.get("rgb_views") or []
-        if not isinstance(views, list):
-            raise ValueError("observation rgb_views must be a list")
-        fixed_id = next(
-            (
-                (view.get("image_handle") or {}).get("artifact_id")
-                for view in views
-                if isinstance(view, dict) and view.get("role") == "fixed_camera"
-            ),
-            None,
-        )
-        if not fixed_id:
-            raise ValueError("observation has no fixed_camera artifact")
-        frame = _load_frame(fixed_id)
+        fixed_id, orientation = _fixed_camera_frame_reference(observation)
+        frame = _load_visible_frame(artifact_root, fixed_id, orientation)
         height, width = frame.shape[:2]
         inputs = processor(images=frame, text=query, return_tensors="pt").to(model.device)
         with torch.no_grad():
@@ -121,6 +176,12 @@ def build_server(
             "model": model_name,
             "metadata": {
                 "frame": {"height": height, "width": width},
+                # The acknowledgment the client requires whenever a stored view
+                # declares a non-identity orientation. A server that never
+                # learned to apply the orientation cannot emit it, so version
+                # skew fails loudly at the client instead of silently returning
+                # stored-frame pixels labeled as visible ones.
+                "pixel_frame": "planner_visible",
                 "threshold": threshold,
                 "instances": len(items),
             },

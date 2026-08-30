@@ -474,6 +474,48 @@ class MCPVLAProvider(VLAProvider):
             close()
 
 
+def _require_planner_visible_geometry(
+    request: PerceptionRequest,
+    payload: Mapping[str, Any],
+) -> None:
+    """Refuse a perception result whose pixel frame cannot be trusted.
+
+    The orientation transform lives in the remote service, which is the one
+    part of this path that can be deployed independently of the client. A
+    stale server ignores the orientation it is sent and returns stored-frame
+    pixels that everything downstream -- the planner, the grounding chain,
+    ``back_project`` -- will read as planner-visible. Nothing fails; the
+    coordinates are just wrong, which is this bug family's signature.
+
+    A server that applies the transform says so, by stamping its result
+    metadata with ``pixel_frame: planner_visible``. The stamp is demanded only
+    when a view actually declares a non-identity orientation: for identity
+    frames the two coordinate systems coincide and an older server is still
+    correct, so it is not broken retroactively.
+    """
+
+    from alphaapollo.common.execution.robotics.orientation import (
+        PlannerImageTransform,
+        planner_image_transform,
+    )
+
+    views = getattr(request.observation, "rgb_views", ()) or ()
+    if all(
+        planner_image_transform(view.orientation) is PlannerImageTransform.IDENTITY
+        for view in views
+    ):
+        return
+    metadata = payload.get("metadata")
+    stamp = metadata.get("pixel_frame") if isinstance(metadata, Mapping) else None
+    if stamp != "planner_visible":
+        raise MCPProviderError(
+            "a stored view declares a non-identity orientation, but the perception "
+            "service did not acknowledge planner-visible pixel geometry "
+            "(metadata.pixel_frame); the service is likely older than this client "
+            "and would return stored-frame pixels -- upgrade it"
+        )
+
+
 @dataclass(slots=True)
 class MCPPerceptionProvider(PerceptionProvider):
     client: MCPToolClient
@@ -512,6 +554,7 @@ class MCPPerceptionProvider(PerceptionProvider):
             (str, bytes, bytearray),
         ):
             raise MCPProviderError("perception MCP result must contain an items sequence")
+        _require_planner_visible_geometry(request, payload)
         provider, model, metadata = _provider_fields(
             payload,
             default_provider=self.provider,

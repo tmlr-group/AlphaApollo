@@ -47,7 +47,10 @@ from typing import Any
 from alphaapollo.common.execution.process_group import signal_process_group
 from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
 from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
-from alphaapollo.reasoning.robotics.methods.agentic import validate_evaluation_tool_ids
+from alphaapollo.reasoning.robotics.methods.agentic import (
+    PERCEPTION_TOOL_IDS,
+    validate_evaluation_tool_ids,
+)
 from alphaapollo.reasoning.robotics.profile import (
     PROFILE_OWNED_OPTION_KEYS as _PROFILE_OWNED_OPTION_KEYS,
 )
@@ -1697,7 +1700,7 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
         raise ConfigError("robotics evaluation driver.type must be fake, direct, or agent")
     driver_options = _closed_options(
         config.driver.options,
-        allowed={"runtime", "system_prompt", "max_vla_actions", "tool_timeout_s"},
+        allowed={"runtime", "system_prompt", "max_vla_actions", "tool_timeout_s", "perception"},
         required={"runtime", "system_prompt"},
         where="driver.options",
     )
@@ -1720,9 +1723,33 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     runtime_options = _thaw_json(runtime.options)
     tools = _configured_runtime_tools(runtime, where=f"runtime {runtime_name!r}")
     try:
-        validate_evaluation_tool_ids(tools)
+        granted = validate_evaluation_tool_ids(tools)
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"runtime {runtime_name!r}.options.tools is invalid: {exc}") from exc
+    # Perception is an Agent-method capability, not a shared evaluation
+    # service, so it is configured on the driver. Cross-check both directions
+    # here rather than at construction: a grant with no provider would
+    # otherwise fail at the first call, mid-episode.
+    perception = driver_options.get("perception")
+    granted_perception = sorted(set(granted) & frozenset(PERCEPTION_TOOL_IDS))
+    if granted_perception and perception is None:
+        raise ConfigError(
+            f"runtime {runtime_name!r}.options.tools grants {granted_perception}, which "
+            "requires driver.options.perception"
+        )
+    if perception is not None:
+        if not granted_perception:
+            raise ConfigError(
+                "driver.options.perception is configured but no perception tool is granted; "
+                f"add one of {sorted(frozenset(PERCEPTION_TOOL_IDS))} to runtime "
+                f"{runtime_name!r}.options.tools or remove the provider"
+            )
+        _validate_robotics_provider(
+            perception,
+            kind="perception",
+            where="driver.options.perception",
+            require_model=True,
+        )
     sampling = runtime_options.get("sampling", {})
     if isinstance(sampling, Mapping) and sampling.get("provider_options"):
         raise ConfigError(
@@ -2154,6 +2181,14 @@ def compose_robotics_evaluation_resources(
             granted_tools = validate_evaluation_tool_ids(
                 _configured_runtime_tools(runtime_resource, where=f"runtime {runtime_name!r}")
             )
+            # The provider owns a transport, so it is built before the runner
+            # and registered for shutdown with the rest of the run's resources.
+            perception_provider = None
+            if options.get("perception") is not None:
+                perception_provider = _robotics_perception_provider(
+                    options["perception"], where="driver.options.perception"
+                )
+                owned.append(perception_provider)
             bridge = RuntimeAgentEpisodeRunner(
                 adapter=fatal_adapter,
                 load_artifact=store.get,
@@ -2170,6 +2205,7 @@ def compose_robotics_evaluation_resources(
                 quarantine=fatal_adapter.quarantine,
                 memory=build_robotics_episode_memory(config, root=root),
                 tool_ids=granted_tools,
+                perception_provider=perception_provider,
             )
             # Same tuple the Environment publishes, so the schema the model is
             # given is the schema the handler enforces.
@@ -2242,6 +2278,13 @@ def compose_robotics_evaluation_resources(
             # is configured: before this route could reach memory at all, the
             # absent representation was no key, and every memory-off identity
             # has to keep it.
+            # Perception changes what the model can see, so two runs differing
+            # only in which service answered are not the same method. Recorded
+            # location- and credential-free: the endpoint says where the run
+            # happened, not what it was.
+            perception_identity = _robotics_perception_identity(options.get("perception"))
+            if perception_identity is not None:
+                method["perception"] = perception_identity
             memory_identity = _robotics_memory_identity(config.memory)
             if memory_identity is not None:
                 method["memory"] = memory_identity
@@ -2799,15 +2842,19 @@ def _fake_vla_provider(value: object) -> _ScriptedVLAProvider:
     )
 
 
-def _fake_perception_provider(value: object) -> _ScriptedPerceptionProvider:
-    resource = _nested_resource(value, where="environment.options.providers.perception")
+def _fake_perception_provider(
+    value: object,
+    *,
+    where: str = "environment.options.providers.perception",
+) -> _ScriptedPerceptionProvider:
+    resource = _nested_resource(value, where=where)
     if resource.type != "fake":
-        raise ConfigError("environment.options.providers.perception.type currently must be 'fake'")
+        raise ConfigError(f"{where}.type currently must be 'fake'")
     options = _closed_options(
         resource.options,
         allowed={"items", "provider", "model"},
         required=set(),
-        where="environment.options.providers.perception.options",
+        where=f"{where}.options",
     )
     return _ScriptedPerceptionProvider(
         options.get("items", ()),
@@ -2816,19 +2863,23 @@ def _fake_perception_provider(value: object) -> _ScriptedPerceptionProvider:
     )
 
 
-def _validate_robotics_provider(value: object, *, kind: str) -> None:
-    resource = _nested_resource(value, where=f"environment.options.providers.{kind}")
+def _validate_robotics_provider(
+    value: object,
+    *,
+    kind: str,
+    where: str | None = None,
+    require_model: bool = False,
+) -> None:
+    where = where or f"environment.options.providers.{kind}"
+    resource = _nested_resource(value, where=where)
     if resource.type == "fake":
         if kind == "vla":
             _fake_vla_provider(value)
         else:
-            _fake_perception_provider(value)
+            _fake_perception_provider(value, where=where)
         return
     if resource.type != "mcp":
-        raise ConfigError(
-            f"environment.options.providers.{kind}.type must be 'fake' or 'mcp', "
-            f"got {resource.type!r}"
-        )
+        raise ConfigError(f"{where}.type must be 'fake' or 'mcp', got {resource.type!r}")
     if kind == "vla":
         allowed = {"endpoint", "provider", "model", "tool_name", "timeout_s"}
         required = {"endpoint", "provider"}
@@ -2842,27 +2893,29 @@ def _validate_robotics_provider(value: object, *, kind: str) -> None:
             "timeout_s",
         }
         required = {"endpoint", "provider"}
+    if require_model:
+        required.add("model")
     options = _closed_options(
         resource.options,
         allowed=allowed,
         required=required,
-        where=f"environment.options.providers.{kind}.options",
+        where=f"{where}.options",
     )
     for name in ("endpoint", "provider"):
         _non_empty_string(
             options[name],
-            f"environment.options.providers.{kind}.options.{name}",
+            f"{where}.options.{name}",
         )
-    if options.get("model") is not None:
+    if require_model or options.get("model") is not None:
         _non_empty_string(
             options["model"],
-            f"environment.options.providers.{kind}.options.model",
+            f"{where}.options.model",
         )
     for name in ("tool_name", "segment_tool_name", "detect_tool_name"):
         if options.get(name) is not None:
             _non_empty_string(
                 options[name],
-                f"environment.options.providers.{kind}.options.{name}",
+                f"{where}.options.{name}",
             )
     timeout = options.get("timeout_s")
     if timeout is not None and (
@@ -2871,9 +2924,7 @@ def _validate_robotics_provider(value: object, *, kind: str) -> None:
         or not math.isfinite(timeout)
         or timeout <= 0
     ):
-        raise ConfigError(
-            f"environment.options.providers.{kind}.options.timeout_s must be finite and positive"
-        )
+        raise ConfigError(f"{where}.options.timeout_s must be finite and positive")
 
 
 def _mcp_vla_provider(value: object) -> object:
@@ -2907,15 +2958,19 @@ def _mcp_vla_provider(value: object) -> object:
         raise
 
 
-def _mcp_perception_provider(value: object) -> object:
+def _mcp_perception_provider(
+    value: object,
+    *,
+    where: str = "environment.options.providers.perception",
+) -> object:
     from alphaapollo.common.execution.tools.robotics.mcp import (
         MCPPerceptionProvider,
         StreamableHTTPMCPClient,
     )
 
-    resource = _nested_resource(value, where="environment.options.providers.perception")
+    resource = _nested_resource(value, where=where)
     if resource.type != "mcp":
-        raise ConfigError("environment.options.providers.perception.type must be 'mcp'")
+        raise ConfigError(f"{where}.type must be 'mcp'")
     options = _closed_options(
         resource.options,
         allowed={
@@ -2927,7 +2982,7 @@ def _mcp_perception_provider(value: object) -> object:
             "timeout_s",
         },
         required={"endpoint", "provider"},
-        where="environment.options.providers.perception.options",
+        where=f"{where}.options",
     )
     timeout = options.get("timeout_s")
     if timeout is None:
@@ -2955,12 +3010,16 @@ def _robotics_vla_provider(value: object) -> object:
     raise ConfigError(f"unsupported VLA provider type {resource.type!r}")
 
 
-def _robotics_perception_provider(value: object) -> object:
-    resource = _nested_resource(value, where="environment.options.providers.perception")
+def _robotics_perception_provider(
+    value: object,
+    *,
+    where: str = "environment.options.providers.perception",
+) -> object:
+    resource = _nested_resource(value, where=where)
     if resource.type == "fake":
-        return _fake_perception_provider(value)
+        return _fake_perception_provider(value, where=where)
     if resource.type == "mcp":
-        return _mcp_perception_provider(value)
+        return _mcp_perception_provider(value, where=where)
     raise ConfigError(f"unsupported perception provider type {resource.type!r}")
 
 
@@ -2975,6 +3034,52 @@ def _robotics_nonnegative_int(value: object, *, where: str) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ConfigError(f"{where} must be a non-negative int")
     return value
+
+
+def _robotics_perception_identity(perception: object) -> dict[str, Any] | None:
+    """Return the behavior-relevant perception identity for the run manifest.
+
+    ``None`` when the Agent was granted no perception, so a perception-off
+    method identity carries no perception key at all -- the absent
+    representation stays what it was before this route could reach perception.
+
+    Everything recorded here changes what the model is shown: which service
+    type answered, the operator's public name for it, the model it claims to
+    serve, the remote tool names actually called, and the deadline that decides
+    whether a slow answer arrives at all. The endpoint is deliberately absent:
+    it says where the run happened, not what it was, and the manifest is
+    published evidence. ``identity_verified`` is false because nothing here is
+    a content attestation of the served weights.
+    """
+
+    if perception is None:
+        return None
+    _validate_robotics_provider(
+        perception,
+        kind="perception",
+        where="driver.options.perception",
+        require_model=True,
+    )
+    resource = _nested_resource(perception, where="driver.options.perception")
+    options = _thaw_json(resource.options)
+    identity: dict[str, Any] = {
+        "type": resource.type,
+        "provider": options.get("provider"),
+        "model": options.get("model"),
+        "identity_verified": False,
+        "config": {
+            "segment_tool_name": options.get("segment_tool_name", "segment"),
+            "detect_tool_name": options.get("detect_tool_name", "detect_objects"),
+            "timeout_s": options.get("timeout_s"),
+        },
+    }
+    if resource.type == "fake":
+        # A fixture has no served model, so its identity is its content.
+        identity["config"]["fixture_sha256"] = hashlib.sha256(
+            json.dumps(options, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        identity["identity_verified"] = True
+    return identity
 
 
 def _robotics_memory_identity(memory: object) -> dict[str, Any] | None:
