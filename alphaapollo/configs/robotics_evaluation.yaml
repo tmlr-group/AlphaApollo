@@ -15,12 +15,16 @@ driver: ???
 
 execution:
   mode: robotics_evaluation
+  # Scope is an explicit claim. Runnable leaves must choose diagnostic or
+  # formal; the evaluator never upgrades or downgrades it implicitly.
+  scope: ???
   run_id: ???
   concurrency: 1
-  resume: true
+  resume: false
   coverage:
     suites: [libero_spatial, libero_object, libero_goal, libero_10]
     tasks: all
+    rollouts: all
 
 scoring:
   type: robotics_episode

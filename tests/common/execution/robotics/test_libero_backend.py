@@ -10,11 +10,8 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.execution.robotics import (
-    DriverDecision,
-    EpisodeFailureStage,
+    BackendRobotEpisode,
     EpisodeResetContext,
-    EpisodeSpec,
-    EpisodeValidity,
     RobotAction,
     RobotBackend,
     RobotEvidenceError,
@@ -22,7 +19,6 @@ from alphaapollo.common.execution.robotics import (
     RobotImageOrientation,
     RobotProtocolError,
     RobotTask,
-    run_robot_episode,
     to_public_robot_observation,
 )
 from alphaapollo.common.execution.robotics.backends import (
@@ -32,6 +28,13 @@ from alphaapollo.common.execution.robotics.backends import (
 from alphaapollo.common.execution.robotics.backends import libero as libero_backend
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.data_preprocess.robotics import prepare_libero, prepare_liberopro
+from alphaapollo.reasoning.robotics import (
+    DriverDecision,
+    EpisodeFailureStage,
+    EpisodeSpec,
+    EpisodeValidity,
+    run_robot_episode,
+)
 
 _INSTRUCTION = "pick up the black bowl and place it on the plate"
 _TASK_NAME = "pick_up_the_black_bowl_and_place_it_on_the_plate"
@@ -212,7 +215,9 @@ def _episode_spec(
         prediction_horizon=2,
         replan_steps=1,
         policy_horizon=2,
+        requested_scope="diagnostic",
         formal_scope=False,
+        run_manifest_digest="a" * 64,
         driver_identity="never-called-v1",
         task=task or _task(),
     )
@@ -514,6 +519,30 @@ def test_libero_back_project_maps_raw_camera_pixel_to_world_point(
         pixel_y=_GEOMETRY_RAW_PIXEL[1],
     )
 
+    assert point.depth_m == _GEOMETRY_DEPTH
+    assert point.world_xyz == pytest.approx(_GEOMETRY_WORLD)
+
+
+def test_public_back_project_maps_the_upright_pixel_to_libero_raw_depth(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The public episode owns the visible-to-stored coordinate boundary."""
+
+    episode = BackendRobotEpisode(
+        backend=_geometry_backend(tmp_path, monkeypatch),
+        task=_task(),
+        reset_context=_context(),
+    )
+    episode.reset()
+
+    point = episode.back_project(
+        camera="fixed_camera",
+        pixel_x=_GEOMETRY_UPRIGHT_PIXEL[0],
+        pixel_y=_GEOMETRY_UPRIGHT_PIXEL[1],
+    )
+
+    assert (point.pixel_x, point.pixel_y) == _GEOMETRY_UPRIGHT_PIXEL
     assert point.depth_m == _GEOMETRY_DEPTH
     assert point.world_xyz == pytest.approx(_GEOMETRY_WORLD)
 
@@ -1461,13 +1490,13 @@ def test_libero_backend_refuses_an_unknown_benchmark(tmp_path: Path) -> None:
     backend = _backend(_Env(), tmp_path / "artifacts")
     task = RobotTask(
         task_id="t",
-        benchmark="robocasa",
+        benchmark="othersim",
         instruction=_INSTRUCTION,
-        environment_version="robocasa@921c9a5",
+        environment_version="othersim@921c9a5",
         backend_metadata=dict(_task().backend_metadata),
     )
 
-    with pytest.raises(ValueError, match="cannot reset benchmark 'robocasa'"):
+    with pytest.raises(ValueError, match="cannot reset benchmark 'othersim'"):
         backend.reset(task, _context())
 
 
@@ -1927,3 +1956,100 @@ def test_default_official_runtime_rejects_prepared_runtime_revision_mismatch(
 
     with pytest.raises(RobotProtocolError, match="does not match the runtime checkout"):
         backend.reset(_task(), _context())
+
+
+def test_libero_backend_touches_its_environment_from_one_thread(tmp_path: Path) -> None:
+    """Pin the GL thread affinity the native environment needs.
+
+    MuJoCo binds an offscreen context to the thread that created it and, under
+    OSMesa, rendering from another thread returns a partially written buffer
+    rather than raising. One episode is driven from more than one thread: the
+    evaluation controller resets and settles it, and the Agent runtime steps it
+    from a slot worker. The Backend therefore owns the affinity so that neither
+    caller has to, and the environment sees exactly one thread.
+    """
+
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    seen: list[str] = []
+
+    class _ThreadRecordingEnv(_Env):
+        def reset(self) -> dict[str, Any]:
+            seen.append(threading.current_thread().name)
+            return super().reset()
+
+        def step(self, action: Any) -> tuple[Any, float, bool, dict[str, Any]]:
+            seen.append(threading.current_thread().name)
+            return super().step(action)
+
+        def close(self) -> None:
+            seen.append(threading.current_thread().name)
+            super().close()
+
+    env = _ThreadRecordingEnv()
+    backend = _backend(env, tmp_path / "artifacts")
+
+    # Reset on the caller's thread, then step from two unrelated workers, the
+    # way the controller hands one episode to the runtime.
+    backend.reset(_task(), _context())
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="caller") as pool:
+        for future in [pool.submit(backend.execute, _action()) for _ in range(2)]:
+            future.result()
+    backend.close()
+
+    assert len(seen) >= 4, seen
+    assert len(set(seen)) == 1, seen
+    assert seen[0].startswith("libero-gl"), seen
+
+
+def test_init_state_loading_keeps_torch_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    from alphaapollo.common.execution.robotics.backends.libero import (
+        _load_task_init_states,
+    )
+
+    suite = _Suite()
+    monkeypatch.setitem(sys.modules, "torch", None)
+
+    assert _load_task_init_states(suite, 0) == [[0.0, 0.0], [1.0, 2.0]]
+
+
+def test_init_state_loading_reports_a_broken_torch_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from alphaapollo.common.execution.robotics.backends.libero import (
+        _load_task_init_states,
+    )
+
+    def broken_torch_import(name: str):
+        assert name == "torch"
+        raise ModuleNotFoundError("missing torch runtime component", name="torch._C")
+
+    monkeypatch.setattr(libero_backend.importlib, "import_module", broken_torch_import)
+
+    with pytest.raises(ModuleNotFoundError) as exc_info:
+        _load_task_init_states(_Suite(), 0)
+
+    assert exc_info.value.name == "torch._C"
+
+
+def test_numpy_init_states_load_under_torch_defaults(tmp_path: Path) -> None:
+    import numpy
+
+    torch = pytest.importorskip("torch")
+    from alphaapollo.common.execution.robotics.backends.libero import (
+        _load_task_init_states,
+    )
+
+    states = numpy.zeros((50, 92), dtype=numpy.float64)
+    path = tmp_path / "task.pruned_init"
+    torch.save(states, path)
+
+    class _TorchSuite:
+        def get_task_init_states(self, task_index: int):
+            # Exactly what LIBERO does, including the default weights_only.
+            return torch.load(path)
+
+    loaded = _load_task_init_states(_TorchSuite(), 0)
+
+    assert loaded.shape == (50, 92)

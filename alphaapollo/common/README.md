@@ -10,7 +10,7 @@ Learning, and Evolving.
   from Issue #185 and the provider-neutral VLA subpackage from #294.
 - `environment/`: task action projection and Environment transitions.
 - `execution/`: typed tools, isolated backends, sessions, and workspaces.
-- `grader/`: policy-free answer normalization and deterministic grading.
+- `grader/`: policy-free answer grading plus protected domain ranking graders.
 - `prompts/`: canonical prompt resources and policy-free rendering shared by
   Learning and Reasoning.
 - `trajectory/`: complete episode capture, read-back, and persistence.
@@ -30,6 +30,14 @@ primitive. Their filenames are kept stable for import compatibility:
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.
+- `environment/model_content.py` owns the transport-neutral block and encoded
+  image ceilings shared by Environment projections and external bridges, so a
+  projection cannot return content that the next boundary is guaranteed to
+  reject.
+- `environment/circle_packing/` owns the OpenEvolve-compatible task prompt,
+  response projection, isolated candidate execution, and trusted packing
+  evaluation. Benchmark code does not enter the generic execution or Learning
+  layers.
 - `execution/sandbox/docker.py` owns the Docker CLI environment and backend.
   `sandbox/local.py` owns host-local subprocess execution,
   `sandbox/manager.py` selects a backend, and
@@ -48,12 +56,13 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/output.py` owns backend-neutral bounded output capture and rendering.
   Podman runners and shell tools depend on this lower-level primitive instead
   of sandbox backends importing tool builtins.
-- `execution/robotics/evaluation_episode.py` owns the profile-resolved evaluator
-  loop over a private `RobotBackend`. Its public names remain available from the
-  `execution.robotics` package facade. The distinct `execution/robotics/episode.py`
-  path is reserved by Issue #292 for the public `RobotEpisode` capability, so the
-  evaluator must not reclaim that filename or expose its private task through a
-  Driver request.
+- `execution/robotics/` owns only policy-free robot contracts and Backend
+  capabilities. `episode.py` adapts a private `RobotBackend` to the public
+  `RobotEpisode` interface; `orientation.py` owns stored-to-planner-visible
+  raster and pixel transforms; `protocol.py`, `schemas.py`, `geometry.py`, and
+  `backends/` define the remaining shared primitives. Evaluation controllers,
+  interactions, evaluation methods, Profiles, manifests, and metrics live under
+  `alphaapollo.reasoning.robotics` and are not re-exported from Common.
 - `execution/sandbox/local.py` bounds wall clock, CPU time and open files, and
   bounds address space where the platform enforces `RLIMIT_AS` (macOS does not,
   and says so). It does **not** bound process count at any setting: `RLIMIT_NPROC`
@@ -71,6 +80,14 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/tools/builtins/files.py` is the stable workspace-tool facade.
   Worker source, command construction, and host-side adapters live separately
   under `execution/tools/builtins/_files/`.
+- `grader/bio/` owns public Bio row identity, exact-index submissions,
+  PerturbHD metrics, Podman isolation, budgets, and the test-once bundle.
+  Protected labels do not cross this grading boundary. Bio grading code imports
+  this package directly; the former `execution/bio/evaluation/` compatibility
+  package has been removed.
+- `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
+  executor. `environment/bio/environment.py` binds that executor to the shared
+  `DefaultEnvironment` grant and budget policy.
 - `trajectory/recorder.py` is the stable recording facade. Episode assembly,
   capture contracts, sinks, bounded sanitization, and typed replay live in
   focused `trajectory/_recorder/` modules.

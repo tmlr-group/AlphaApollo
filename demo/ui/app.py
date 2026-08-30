@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import gzip
 import re
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from demo.adapters.bio import build_view, find_runs
+from demo.adapters.bio import build_view, find_baseline_runs, find_runs
 from demo.adapters.math_view import build_math_view
 from demo.adapters.vla_view import build_vla_view, resolve_vla_video
 from demo.ui import components
@@ -18,6 +19,7 @@ TITLE = "AlphaApollo Evolution Workbench"
 PAGES = frozenset({"bio", "vla", "math"})
 UI_ASSETS = {
     "/ui-assets/bio_evolution.css": ("bio_evolution.css", "text/css; charset=utf-8"),
+    "/ui-assets/bio_drug_replay.js": ("bio_drug_replay.js", "text/javascript; charset=utf-8"),
     "/ui-assets/bio_replay.js": ("bio_replay.js", "text/javascript; charset=utf-8"),
     "/ui-assets/math_replay.css": ("math_replay.css", "text/css; charset=utf-8"),
     "/ui-assets/math_replay.js": ("math_replay.js", "text/javascript; charset=utf-8"),
@@ -44,6 +46,7 @@ def render(
     query: str = "",
     *,
     math_data: Path | None = None,
+    math_runs: tuple[Path, ...] | None = None,
     vla_bundle: Path | None = None,
 ) -> str:
     """The whole page for one request. Pure, so a test can read it without a socket."""
@@ -55,14 +58,29 @@ def render(
 
     if page_name == "bio":
         assert selection.run is not None
-        view = build_view(selection.run)
+        view = build_view(selection.run, baseline_runs=find_baseline_runs(runs_dir))
         page_run_id = view["run_id"]
         left = components.bio_run_sidebar(runs, selection.run)
-        content = components.workbench_blocks(
-            overview=components.bio_task_summary(view) + components.demo_overview(view),
-            replay=components.bio_step_replay(view),
-            details=components.bio_step_details(view),
-        )
+        if view.get("kind") == "state_drug_perturbation_gpu_smoke":
+            content = components.workbench_blocks(
+                overview=(
+                    components.bio_drug_task_summary(view)
+                    + components.bio_drug_workflow(view)
+                    + components.bio_drug_run_summary(view)
+                ),
+                replay=components.bio_drug_replay(view),
+                details=components.bio_drug_details(view),
+            )
+        else:
+            content = components.workbench_blocks(
+                overview=(
+                    components.bio_task_summary(view)
+                    + components.bio_baseline_comparison(view)
+                    + components.demo_overview(view)
+                ),
+                replay=components.bio_step_replay(view),
+                details=components.bio_step_details(view),
+            )
     elif page_name == "vla":
         case_id = parse_qs(query).get("case", [None])[0]
         vla_view = build_vla_view(vla_bundle, case_id) if vla_bundle is not None else None
@@ -83,13 +101,21 @@ def render(
                 details=components.vla_step_details(vla_view),
             )
     else:
-        math_view = build_math_view(math_data) if math_data is not None else None
+        if math_data is not None and math_runs is not None:
+            raise ValueError("provide math_data or math_runs, not both")
+        math_paths = math_runs if math_runs is not None else ((math_data,) if math_data else ())
+        math_views = [build_math_view(path) for path in math_paths]
+        selected_task = parse_qs(query).get("task", [""])[0]
+        math_view = next(
+            (view for view in math_views if view["task_slug"] == selected_task),
+            math_views[0] if math_views else None,
+        )
         if math_view is None:
             left = components.empty_run_sidebar("MATH")
             content = components.math_evolution(None)
             page_run_id = "no-math-run"
         else:
-            left = components.math_run_sidebar(math_view)
+            left = components.math_run_sidebar(math_views, math_view)
             page_run_id = math_view["run_id"]
             content = components.workbench_blocks(
                 overview=(
@@ -113,11 +139,13 @@ class _Handler(BaseHTTPRequestHandler):
         *args,
         runs_dir: Path,
         math_data: Path | None,
+        math_runs: tuple[Path, ...] | None,
         vla_bundle: Path | None,
         **kwargs,
     ):
         self.runs_dir = runs_dir
         self.math_data = math_data
+        self.math_runs = math_runs
         self.vla_bundle = vla_bundle
         super().__init__(*args, **kwargs)
 
@@ -136,23 +164,30 @@ class _Handler(BaseHTTPRequestHandler):
             self.runs_dir,
             parsed.query,
             math_data=self.math_data,
+            math_runs=self.math_runs,
             vla_bundle=self.vla_bundle,
         ).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self._serve_bytes(body, "text/html; charset=utf-8")
 
     def _serve_ui_asset(self, request_path: str) -> None:
         filename, content_type = UI_ASSETS[request_path]
         body = (STATIC_ROOT / filename).read_bytes()
+        self._serve_bytes(body, content_type)
+
+    def _serve_bytes(self, body: bytes, content_type: str) -> None:
+        body, content_encoding = _compress_http_body(body, self.headers.get("Accept-Encoding"))
         self.send_response(200)
         self.send_header("Content-Type", content_type)
+        if content_encoding is not None:
+            self.send_header("Content-Encoding", content_encoding)
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            return
 
     def _serve_vla_media(self, request_path: str) -> None:
         if self.vla_bundle is None:
@@ -210,6 +245,7 @@ def serve(
     host: str = "127.0.0.1",
     *,
     math_data: Path | None = None,
+    math_runs: tuple[Path, ...] | None = None,
     vla_bundle: Path | None = None,
 ) -> None:
     """Serve the Workbench over the runs in ``runs_dir`` until interrupted.
@@ -224,6 +260,7 @@ def serve(
             _Handler,
             runs_dir=runs_dir,
             math_data=math_data,
+            math_runs=math_runs,
             vla_bundle=vla_bundle,
         ),
     )
@@ -256,3 +293,14 @@ def _parse_byte_range(header: str | None, size: int) -> tuple[int, int] | bool |
     if start >= size or start > end:
         return False
     return start, min(end, size - 1)
+
+
+def _compress_http_body(body: bytes, accept_encoding: str | None) -> tuple[bytes, str | None]:
+    """Compress large text responses when the browser advertises gzip support."""
+
+    encodings = {
+        choice.partition(";")[0].strip().lower() for choice in (accept_encoding or "").split(",")
+    }
+    if len(body) < 1_024 or "gzip" not in encodings:
+        return body, None
+    return gzip.compress(body, compresslevel=6, mtime=0), "gzip"

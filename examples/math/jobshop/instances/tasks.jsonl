@@ -1,0 +1,1 @@
+{"task_id":"flexible-job-shop-scheduling","question":"Given jobs made of ordered operations and eligible machines with processing times, implement a scalable scheduler that produces a valid assignment with minimum makespan.","task":"jobshop"}

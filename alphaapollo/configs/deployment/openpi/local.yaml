@@ -1,0 +1,17 @@
+# Run-owned local OpenPI deployment. The launcher is fixed by the composition
+# code; this recipe supplies only operator-owned process and endpoint inputs.
+type: openpi
+options:
+  lifecycle: managed
+  host: 127.0.0.1
+  port: 8000
+  checkpoint: ${oc.env:ALPHAAPOLLO_OPENPI_CHECKPOINT}
+  startup_timeout_s: 900
+  infer_timeout_s: 120
+  shutdown_timeout_s: 10
+  # Optional authentication is configured as api_key_env: ENV_VAR_NAME so a
+  # secret value never enters the serialized run config.
+  expected:
+    openpi_source_revision: 15a9616a00943ada6c20a0f158e3adb39df2ccac
+    policy_config: pi05_libero
+    checkpoint_identity: ${oc.env:ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY}

@@ -1,0 +1,19 @@
+{
+  "task_id": "flexible-job-shop-scheduling",
+  "statement": "Assign each ordered factory operation to an eligible machine and finish all jobs as early as possible across held-out cases.",
+  "generator_version": "released-flexible-factory-v2",
+  "cases": [
+    {"id": "jobshop-100-train", "operation_count": 100, "machine_count": 10, "seed": 6101, "split": "training", "display": false},
+    {"id": "jobshop-100-a", "operation_count": 100, "machine_count": 10, "seed": 6113, "split": "evaluation", "display": true},
+    {"id": "jobshop-100-b", "operation_count": 100, "machine_count": 10, "seed": 6121, "split": "evaluation", "display": false},
+    {"id": "jobshop-100-c", "operation_count": 100, "machine_count": 10, "seed": 6131, "split": "evaluation", "display": false},
+    {"id": "jobshop-300-train", "operation_count": 300, "machine_count": 20, "seed": 7103, "split": "training", "display": false},
+    {"id": "jobshop-300-a", "operation_count": 300, "machine_count": 20, "seed": 7121, "split": "evaluation", "display": true},
+    {"id": "jobshop-300-b", "operation_count": 300, "machine_count": 20, "seed": 7129, "split": "evaluation", "display": false},
+    {"id": "jobshop-300-c", "operation_count": 300, "machine_count": 20, "seed": 7151, "split": "evaluation", "display": false},
+    {"id": "jobshop-1000-train", "operation_count": 1000, "machine_count": 40, "seed": 9103, "split": "training", "display": false},
+    {"id": "jobshop-1000-a", "operation_count": 1000, "machine_count": 40, "seed": 9127, "split": "evaluation", "display": true},
+    {"id": "jobshop-1000-b", "operation_count": 1000, "machine_count": 40, "seed": 9151, "split": "evaluation", "display": false},
+    {"id": "jobshop-1000-c", "operation_count": 1000, "machine_count": 40, "seed": 9181, "split": "evaluation", "display": false}
+  ]
+}

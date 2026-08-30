@@ -7,6 +7,7 @@ one-request-one-response fan-out, and fail-loud on a span without logprobs.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,14 +48,20 @@ class _FakeTokenizer:
         return "text:" + ",".join(str(t) for t in token_ids)
 
 
-def _backend(client: _FakeClient) -> VerlLLMServerGenerationBackend:
+def _backend(
+    client: _FakeClient,
+    *,
+    tokenizer=None,
+    **options: Any,
+) -> VerlLLMServerGenerationBackend:
     return VerlLLMServerGenerationBackend(
         client,
-        _FakeTokenizer(),
+        tokenizer or _FakeTokenizer(),
         model_name="qwen3-0.6b",
         tokenizer_id="qwen-tok",
         weights_version="step-7",
         actor="solver",
+        **options,
     )
 
 
@@ -96,6 +103,94 @@ def test_backend_forces_logprobs_and_stamps_provenance() -> None:
     )
 
 
+def test_weights_version_changes_only_when_learning_publishes_a_sync() -> None:
+    backend = _backend(_FakeClient())
+
+    assert backend.current_provenance.weights_version == "step-7"
+    backend.update_weights_version("step-8")
+
+    response = backend.generate(_req("after-sync"))
+    assert response.provenance == backend.current_provenance
+    assert response.provenance.weights_version == "step-8"
+
+    with pytest.raises(ValueError, match="non-empty"):
+        backend.update_weights_version("")
+
+
+@pytest.mark.parametrize(
+    ("policy", "expected"),
+    [
+        ("left", [2, 3, 4, 5]),
+        ("right", [1, 2, 3, 4]),
+        ("middle", [1, 2, 4, 5]),
+    ],
+)
+def test_prompt_limit_is_applied_before_generation(policy, expected) -> None:
+    class _LongTokenizer(_FakeTokenizer):
+        def apply_chat_template(self, conversation, *, add_generation_prompt, tokenize):
+            return [1, 2, 3, 4, 5]
+
+    client = _FakeClient()
+    response = _backend(
+        client,
+        tokenizer=_LongTokenizer(),
+        max_prompt_tokens=4,
+        prompt_truncation=policy,
+    ).generate(_req("long"))
+
+    assert client.calls[0]["prompt_ids"] == expected
+    assert response.prompt_token_ids == tuple(expected)
+
+
+def test_prompt_error_policy_fails_before_generation() -> None:
+    class _LongTokenizer(_FakeTokenizer):
+        def apply_chat_template(self, conversation, *, add_generation_prompt, tokenize):
+            return [1, 2, 3, 4, 5]
+
+    client = _FakeClient()
+    backend = _backend(
+        client,
+        tokenizer=_LongTokenizer(),
+        max_prompt_tokens=4,
+        prompt_truncation="error",
+    )
+
+    with pytest.raises(GenerationError, match="exceeding the configured limit"):
+        backend.generate(_req("long"))
+    assert client.calls == []
+
+
+def test_prompt_limit_covers_accumulated_multi_turn_history() -> None:
+    class _HistoryTokenizer(_FakeTokenizer):
+        def apply_chat_template(self, conversation, *, add_generation_prompt, tokenize):
+            assert len(conversation) == 3
+            return [1, 2, 3, 4, 5, 6]
+
+    request = GenerationRequest(
+        request_id="multi-turn",
+        model="qwen3-0.6b",
+        messages=[
+            {"role": "user", "content": "first observation"},
+            {"role": "assistant", "content": "first action"},
+            {"role": "user", "content": "second observation"},
+        ],
+        sampling=SamplingOptions(temperature=0.6, max_tokens=16),
+        group_id="g",
+        sample_id=0,
+    )
+    client = _FakeClient()
+
+    response = _backend(
+        client,
+        tokenizer=_HistoryTokenizer(),
+        max_prompt_tokens=4,
+        prompt_truncation="left",
+    ).generate(request)
+
+    assert client.calls[0]["prompt_ids"] == [3, 4, 5, 6]
+    assert response.prompt_token_ids == (3, 4, 5, 6)
+
+
 def test_batch_fans_out_one_call_per_request_in_order() -> None:
     client = _FakeClient()
     reqs = [_req("a", sample_id=0), _req("b", sample_id=1), _req("c", sample_id=2)]
@@ -103,6 +198,54 @@ def test_batch_fans_out_one_call_per_request_in_order() -> None:
     assert len(client.calls) == 3
     assert [r.request_id for r in out] == ["a", "b", "c"]
     assert all(r.is_trainable for r in out)
+
+
+def test_batch_fans_out_concurrently() -> None:
+    class _BarrierClient(_FakeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = 0
+            self.release = asyncio.Event()
+
+        async def generate(self, request_id, *, prompt_ids, sampling_params, **kwargs):
+            self.started += 1
+            if self.started == 2:
+                self.release.set()
+            await asyncio.wait_for(self.release.wait(), timeout=1.0)
+            return await super().generate(
+                request_id,
+                prompt_ids=prompt_ids,
+                sampling_params=sampling_params,
+            )
+
+    client = _BarrierClient()
+    output = _backend(client).generate_batch([_req("a", sample_id=0), _req("b", sample_id=1)])
+    assert [item.request_id for item in output] == ["a", "b"]
+
+
+def test_provider_options_reach_verl_without_overriding_standard_keys() -> None:
+    client = _FakeClient()
+    request = _req("provider")
+    request = GenerationRequest(
+        request_id=request.request_id,
+        model=request.model,
+        messages=request.messages,
+        sampling=request.sampling,
+        group_id=request.group_id,
+        provider_options={"top_k": 20},
+    )
+    _backend(client).generate(request)
+    assert client.calls[0]["sampling"]["top_k"] == 20
+
+    conflicting = GenerationRequest(
+        request_id="conflict",
+        model=request.model,
+        messages=request.messages,
+        sampling=request.sampling,
+        provider_options={"temperature": 2.0},
+    )
+    with pytest.raises(GenerationError, match="cannot override standard keys"):
+        _backend(_FakeClient()).generate(conflicting)
 
 
 def test_extra_sampling_cannot_override_declared_sampling() -> None:

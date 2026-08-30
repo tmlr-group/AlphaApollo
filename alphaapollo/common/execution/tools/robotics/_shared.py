@@ -59,7 +59,9 @@ def public_observation_payload(observation: PublicRobotObservation) -> dict[str,
     """Serialize only the public semantic-provider contract.
 
     Image handles are consumed by the provider-side artifact resolver. The
-    actual model receives decoded RGB arrays, never this transport record.
+    resolver applies each stored view's declared orientation so the actual
+    model and all provider pixel results use the planner-visible frame. The
+    model receives decoded RGB arrays, never this transport record.
     """
 
     if not isinstance(observation, PublicRobotObservation):

@@ -32,6 +32,7 @@ test = [
     "pytest>=7.0",
     "pillow>=10",
     "pyarrow>=15,<26",
+    "scipy>=1.11,<2",
     "sympy>=1.12,<2",
     "pyyaml>=6.0",
     "hydra-core>=1.3",
@@ -44,6 +45,7 @@ dev = [
     "pytest>=7.0",
     "pillow>=10",
     "pyarrow>=15,<26",
+    "scipy>=1.11,<2",
     "sympy>=1.12,<2",
     "ruff==0.15.6",
     "pyyaml>=6.0",
@@ -68,7 +70,24 @@ learning = [
     "gepa==0.1.3",
     "skillopt @ git+https://github.com/microsoft/SkillOpt.git@e4ea6a6771e797ef820cdd8bfea64c57e0481065",
 ]
-environments = ["omegaconf>=2.3", "requests>=2.31"]
+# Pillow is load-bearing here, not incidental: the robotics projection decodes
+# every model-visible frame to put a raw render buffer the right way up. The
+# official LIBERO environment happens to pull it in transitively, but a Remote
+# or custom Backend that declares ``raw`` would otherwise fail on its first
+# frame with nothing installed to decode it.
+environments = ["omegaconf>=2.3", "requests>=2.31", "pillow>=10"]
+# Apollo-Bio preparation and runnable examples. anndata carries the .h5ad
+# expression matrices that preparation/calibration read and STATE writes;
+# scanpy joins at S2 for the mini-subset preparation scripts.
+bio = ["anndata>=0.10", "scanpy>=1.10"]
+# Optional deterministic persistent reasoning memory. The adapter always uses
+# infer=False and accepts a caller-owned Memory.from_config document, so model
+# and vector-store choices do not leak into the base runtime.
+memory = [
+    "mem0ai>=2.0.11,<2.1",
+    "chromadb>=1.5.9,<2",
+    "sentence-transformers>=5.6,<6",
+]
 # Dataset preparation is optional for runtime-only installations.
 #
 # Both upper bounds are the next major after the one the suite is run against,
@@ -92,21 +111,18 @@ data = ["datasets>=2.16,<6", "pyarrow>=15,<26"]
 # Symbolic answer grading; integer-answer benchmarks never need it.
 # Run against sympy 1.14.0; sympy 2 is unreleased and unmeasured.
 math = ["sympy>=1.12,<2"]
+# The runnable geometry examples use SciPy's triangulation and spatial
+# primitives. The other three Math Workflows still run with the base package.
+math-demo = ["scipy>=1.11,<2"]
 # Backward-compatible narrow extra for callers that only need local Parquet I/O.
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]
-# No `robocasa` extra: the snapshot generator's one new third-party import
-# is `robocasa` itself, which is a source install (see
-# alphaapollo/data_preprocess/robotics/UPSTREAM.md) that brings its own
-# robosuite/mujoco/numpy pins. An extra naming those transitive packages
-# would read as "this installs the generator's runtime" while installing
-# something that still cannot run it. Preparation needs none of it.
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
-# The real-model robotics MCP services in examples/robotics/services/. Nothing
-# in the library imports them; the deterministic fixture services need only
-# the "mcp" extra. RLinf is not published on PyPI, so ``pi05_vla_server.py``
-# additionally needs a local ``rlinf`` checkout on PYTHONPATH, and
-# ``sam3_hf_server.py`` needs a transformers release that ships SAM3.
+# The MCP robotics services in examples/robotics/services/ and the MCP provider
+# adapter in alphaapollo/common/execution/tools/robotics/mcp.py. Nothing in the
+# library imports the MCP SDK eagerly; it loads only when a config selects an
+# "mcp" provider. ``sam3_hf_server.py`` needs a transformers release that ships
+# SAM3.
 robotics-services = [
     "mcp>=1.27,<2",
     "torch>=2.1",
@@ -125,13 +141,13 @@ include-package-data = true
 
 [tool.setuptools.package-data]
 "alphaapollo.configs" = ["**/*.yaml"]
+"alphaloop.configs" = ["*.yaml", "*/*.yaml"]
 "alphaapollo.common.artifacts" = ["json/*.json"]
 "alphaapollo.common.execution.tools" = ["json/*.json"]
 "alphaapollo.common.trajectory" = ["json/*.json"]
 "alphaapollo.common.prompts" = ["README.md"]
 "alphaapollo.common.prompts.resources.roles" = ["*.yaml"]
 "alphaapollo.common.prompts.resources.environments" = ["*.yaml"]
-"alphaapollo.data_preprocess.robotics.snapshots" = ["*.jsonl", "*.json"]
 "alphaapollo.learning.adapters" = ["json/*.json"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
 "alphaapollo.reasoning.runtime.external.bridge" = ["*.ts"]
@@ -143,7 +159,7 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["alphaapollo*"]
+include = ["alphaapollo*", "alphaloop*"]
 
 [tool.pytest.ini_options]
 addopts = "--strict-markers"

@@ -53,6 +53,33 @@ def test_default_environment_uses_stable_common_package_export(
     assert isinstance(created[0]["tool_bridge"], TextOnlyToolBridge)  # type: ignore[index]
 
 
+def test_circle_packing_environment_is_validated_and_composed() -> None:
+    resource = ResourceConfig(
+        type="circle_packing",
+        options={"sandbox_image": "circle:test", "timeout_s": 17},
+    )
+
+    workflow_resources._validate_environment_resource(resource)
+    owned = workflow_resources._environment_factory(resource)(object())
+
+    assert type(owned._environment).__name__ == "CirclePackingEnvironment"
+    assert owned._environment._runner.timeout_s == 17
+    assert owned._environment._runner._runtime.sandbox_profile.image == "circle:test"
+    response = SimpleNamespace(content="<program>def run_packing(): return [], [], 0</program>")
+    assert owned.project_response(response) == response.content
+    owned.close()
+
+
+@pytest.mark.parametrize("timeout", [True, 0, -1, float("inf"), "600"])
+def test_circle_packing_environment_refuses_invalid_timeout(timeout: object) -> None:
+    with pytest.raises(
+        ConfigError,
+        match="must not contain NaN or infinity|timeout_s must be finite and positive",
+    ):
+        resource = ResourceConfig(type="circle_packing", options={"timeout_s": timeout})
+        workflow_resources._validate_environment_resource(resource)
+
+
 def _run_mapping(tmp_path: Path) -> dict[str, Any]:
     return {
         "version": 1,
@@ -110,6 +137,46 @@ def _run_mapping(tmp_path: Path) -> dict[str, Any]:
 
 def _config(tmp_path: Path) -> RunConfig:
     return parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
+
+
+def test_run_workflow_reuses_memory_run_id_when_resuming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["memory"] = {"mode": "working", "profile": "full"}
+    config = parse_run_config(raw, base_dir=tmp_path)
+    run_ids: list[str] = []
+    sessions: list[workflow_run.WorkflowMemorySession] = []
+    memory_session = workflow_run.WorkflowMemorySession
+
+    class RecordingMemorySession(memory_session):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            run_ids.append(str(kwargs["run_id"]))
+            super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+            sessions.append(self)
+
+    monkeypatch.setattr(workflow_run, "WorkflowMemorySession", RecordingMemorySession)
+    inputs = (WorkflowInput(input_id="aime-one", problem="Solve this problem."),)
+
+    workflow_run.run_workflow(config, inputs=inputs)
+    sessions[0].sync_scratchpad(
+        input_id="aime-one",
+        branch_index=0,
+        step_id="solve",
+        content="recover this note",
+    )
+    workflow_run.run_workflow(config, inputs=inputs)
+
+    assert len(run_ids) == 2
+    assert run_ids[0] == run_ids[1]
+    assert sessions[1].scratchpad_content(input_id="aime-one", branch_index=0) == (
+        "recover this note"
+    )
+    metadata = json.loads(
+        (config.output.directory / "workflow-memory-run.json").read_text(encoding="utf-8")
+    )
+    assert metadata["run_id"] == run_ids[0]
+    assert metadata["config_digest"] == workflow_run.config_digest(config)
 
 
 def _solver_then_verifier(raw: dict[str, Any]) -> dict[str, Any]:

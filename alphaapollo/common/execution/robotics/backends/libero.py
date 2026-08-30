@@ -28,11 +28,13 @@ distribution, and every reset resolves exactly one of its records.
 
 from __future__ import annotations
 
+import concurrent.futures
 import importlib
 import logging
 import math
 import os
 import subprocess
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -40,6 +42,9 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
+from alphaapollo.common.execution.robotics._libero_initial_states import (
+    libero_initial_state_load_context,
+)
 from alphaapollo.common.execution.robotics.backends.recording import (
     EpisodeRecorder,
     VideoSinkFactory,
@@ -717,6 +722,19 @@ def _task_spec(task: RobotTask) -> tuple[LiberoDistribution, dict[str, Any]]:
     return distribution, spec
 
 
+def validate_libero_task(task: RobotTask) -> None:
+    """Validate a prepared LIBERO task without acquiring simulator resources.
+
+    Episode planners use this boundary before starting a managed policy service
+    or constructing a Backend.  ``_task_spec`` remains the single schema and
+    package-identity authority used again by :meth:`LiberoBackend.reset`.
+    """
+
+    if not isinstance(task, RobotTask):
+        raise TypeError("task must be a RobotTask")
+    _task_spec(task)
+
+
 def _task_environment_key(
     task: RobotTask,
     distribution: LiberoDistribution,
@@ -736,6 +754,36 @@ def _task_environment_key(
         spec["init_states_file"],
         spec.get("source_revision"),
     )
+
+
+def _load_task_init_states(suite: Any, task_index: int) -> Any:
+    """Read one task's initial states from the pinned LIBERO checkout.
+
+    LIBERO reads its ``.pruned_init`` files with a bare ``torch.load``. PyTorch
+    2.6 changed that call's ``weights_only`` default from False to True, and the
+    files are numpy pickles, so on torch >= 2.6 every LIBERO episode fails during
+    reset with an ``UnpicklingError`` before the simulator starts. The submodule
+    is pinned by revision and this Backend verifies that revision, so it cannot
+    be edited to fix this.
+
+    Allowlisting the four numpy globals these files use keeps ``weights_only``
+    on, so an unexpected type in a tampered file is still refused. Turning
+    ``weights_only`` off would restore the load by disabling that check for
+    everything, which is a much wider change than the problem needs.
+
+    The shared compatibility context serializes this process-wide allowance
+    with the preparation path. Injected lightweight suites remain usable when
+    the optional PyTorch dependency is absent.
+    """
+
+    try:
+        torch_module = importlib.import_module("torch")
+    except ModuleNotFoundError as exc:
+        if exc.name != "torch":
+            raise
+        torch_module = None
+    with libero_initial_state_load_context(torch_module):
+        return suite.get_task_init_states(task_index)
 
 
 class LiberoBackend:
@@ -813,6 +861,35 @@ class LiberoBackend:
         self._termination_reason: str | None = None
         self._steps_used = 0
         self._closed = False
+        # The native environment owns an offscreen GL context, and MuJoCo binds
+        # that context to the thread it was created on: rendering it from any
+        # other thread returns a partially written buffer instead of raising.
+        # One episode is driven from more than one thread -- the evaluation
+        # controller resets and settles it, and the Agent runtime steps it from
+        # a slot worker -- so the affinity has to live with the resource rather
+        # than with every caller. Every entry point that can touch the context
+        # is marshalled onto this single worker; the pure-Python status
+        # properties are not, and stay direct reads.
+        self._gl_executor: concurrent.futures.ThreadPoolExecutor | None = None
+        self._gl_thread: threading.Thread | None = None
+        self._gl_lock = threading.Lock()
+
+    def _on_gl_thread(self, operation: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        """Run one context-touching operation on this Backend's own thread."""
+
+        # Re-entrant calls already hold the thread; submitting again would
+        # deadlock against the single worker that is running them.
+        if self._gl_thread is not None and threading.current_thread() is self._gl_thread:
+            return operation(*args, **kwargs)
+        with self._gl_lock:
+            if self._gl_executor is None:
+                self._gl_executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=1,
+                    thread_name_prefix="libero-gl",
+                )
+                self._gl_thread = self._gl_executor.submit(threading.current_thread).result()
+            executor = self._gl_executor
+        return executor.submit(operation, *args, **kwargs).result()
 
     @property
     def terminated(self) -> bool:
@@ -847,6 +924,15 @@ class LiberoBackend:
         )
 
     def reset(
+        self,
+        task: RobotTask,
+        context: EpisodeResetContext,
+    ) -> RobotResetResult:
+        # Creates the native environment and renders the first observation, so
+        # this is where the GL context gets bound. See ``_on_gl_thread``.
+        return self._on_gl_thread(self._reset_bound, task, context)
+
+    def _reset_bound(
         self,
         task: RobotTask,
         context: EpisodeResetContext,
@@ -895,7 +981,7 @@ class LiberoBackend:
             suite = self._suite_loader(spec["suite"], spec["task_order_index"])
             suite_task = suite.get_task(spec["task_index"])
             self._validate_suite_task(spec, suite_task, instruction=task.instruction)
-            init_states = suite.get_task_init_states(spec["task_index"])
+            init_states = _load_task_init_states(suite, spec["task_index"])
             if context.initial_state_index >= len(init_states):
                 raise _LiberoProtocolValueError(
                     f"LIBERO initial_state_index {context.initial_state_index} is out of "
@@ -1074,6 +1160,10 @@ class LiberoBackend:
         )
 
     def execute(self, action: RobotAction) -> RobotTransition:
+        # Steps the native environment and renders the next frames.
+        return self._on_gl_thread(self._execute_bound, action)
+
+    def _execute_bound(self, action: RobotAction) -> RobotTransition:
         self._require_active("execute")
         if not isinstance(action, RobotAction):
             raise TypeError("action must be a RobotAction")
@@ -1198,6 +1288,27 @@ class LiberoBackend:
         return transition
 
     def close(self) -> None:
+        if self._closed:
+            return
+        # A Backend closed before its first reset never bound a context, so it
+        # has no worker to release it on.
+        try:
+            if self._gl_executor is None:
+                self._close_bound()
+            else:
+                self._on_gl_thread(self._close_bound)
+        finally:
+            with self._gl_lock:
+                executor = self._gl_executor
+                worker = self._gl_thread
+                self._gl_executor = None
+                self._gl_thread = None
+            # A worker cannot join itself; a re-entrant close leaves the
+            # executor to be reclaimed when it goes out of scope.
+            if executor is not None and threading.current_thread() is not worker:
+                executor.shutdown(wait=True)
+
+    def _close_bound(self) -> None:
         if self._closed:
             return
         self._closed = True
@@ -1586,4 +1697,5 @@ __all__ = [
     "LiberoBackend",
     "LiberoConformanceError",
     "LiberoDistribution",
+    "validate_libero_task",
 ]

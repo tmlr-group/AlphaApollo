@@ -35,26 +35,46 @@ prompts unchanged so it stays the baseline the tool arms are measured against.
 `configs/external_*.yaml` are single-problem smoke recipes for the external agent
 runtimes (Claude Code, Codex, and a fake stand-in). They reuse one AIME problem
 from `data/aime2024_smoke1/` as their fixture, which is why they live here.
+`external_codex_terra_memory_smoke.yaml` additionally enables verifier-aware
+working memory and records exact writes and recalls in `workflow-memory.jsonl`;
+see `docs/design/reasoning-memory.md`.
 
 ## `robotics/`
 
-The robotics Workflow path: a planner model driving the in-process LIBERO or
-RoboCasa simulator through the robotics tools, with the VLA and perception
-policies served over MCP. Configuration, prepared demo rows, the MCP services,
-and the runner stay together under the example.
+The robotics evaluation path: the shared evaluator driving the in-process
+LIBERO simulator against the pinned official OpenPI policy server, either
+calling the policy directly or through an AlphaApollo Agent limited to
+`vla_act` and `finish`. The two run leaves live under
+`examples/robotics/configs/runs/`.
 
 ```bash
-python -m pip install -e ".[mcp]"
-./examples/robotics/services/serve_local.sh
-python examples/robotics/run_libero_demo.py
-./examples/robotics/services/stop_local.sh
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/libero_openpi_pi05_direct.yaml
 ```
 
-The bundled `serve_local.sh` services are protocol fixtures: they answer the
-wire contracts but never move the arm and never detect anything, so no episode
-can succeed with them. `examples/robotics/README.md` documents that boundary
-and the exact launch commands for the real Pi0.5 and SAM3 services, including
-which of their flags must mirror which config keys.
+The superseded demo recipes that drove the simulator through
+`environment.options.providers` have been removed. The unsupported RoboCasa
+Backend, data preparer, and bundled task snapshot have been retired with them;
+their last repository state is archived at `archive/robocasa` (`4a4bbdad`). The
+robotics tools, provider adapters, and the LIBERO, remote, and fake Backends
+remain. `examples/robotics/README.md` documents the current run leaves, OpenPI
+policy server, and SAM3 perception services.
+
+## `math/`
+
+Four iterative algorithm-design Workflows run Codex against stateful,
+programmatic Verifiers: 3D Steiner tree, robot routing, non-obtuse mesh repair,
+and flexible job-shop scheduling. Each recipe uses the native Workflow runner,
+retains the same per-input workspace across rounds, saves standard trajectories,
+and can publish replay data to the unified demo.
+
+```bash
+python -m pip install -e ".[math-demo]"
+python -m examples.math.main steiner --validate-only --no-publish
+```
+
+See `examples/math/README.md` for all task names, live-run commands, output
+artifacts, and the boundary between generic Workflow support and task code.
 
 ## Environment tasks
 
@@ -90,6 +110,13 @@ bash examples/webshop/run_webshop.sh \
 Use `--cfg job` to inspect a fully composed recipe without starting training.
 Search additionally requires `run_retrieval_server.sh`; each task's environment
 guide documents its optional dependencies and data preparation.
+
+### `circle_packing/`
+
+The OpenEvolve-compatible program-evaluation task includes a candidate image,
+a valid seed program, and a direct registry-backed runner. It is a single-step
+scientific-code Environment rather than a legacy vector training backend. See
+`circle_packing/README.md` for the Podman build and evaluation commands.
 
 The four entrypoints are:
 
