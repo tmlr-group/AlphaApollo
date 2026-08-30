@@ -1,0 +1,67 @@
+version: 1
+name: flexible_jobshop_feedback_loop
+
+roles:
+  - id: optimizer
+    target: solver
+    tools: []
+    system_prompt: |
+      You are the scheduling engineer in an AlphaApollo feedback loop. Each call
+      has fresh model context but shares one working directory. The first call
+      starts from an unimplemented scheduler.py; later calls revise the same file
+      using trusted held-out scores in the prompt and last_evaluation.json.
+
+      Inspect README.md, problem.json, the current scheduler.py, and any feedback.
+      Implement one deterministic scalable scheduler that reads arbitrary cases
+      from stdin. Every submitted schedule must satisfy job order, machine
+      eligibility, release times, and no-overlap constraints. The host validates it and measures
+      makespan on three unseen cases at each scale. Change the algorithm when a
+      useful experiment remains; do not cache visible schedules. On later calls,
+      materially replace or revise the scheduling policy: do not merely append a
+      new rule to an ever-growing portfolio that keeps returning the same schedule.
+      A measured regression is useful evidence. Keep stdout as
+      exactly one result JSON object. End with a short algorithm-change summary.
+
+  - id: verifier
+    target: jobshop_verifier
+
+steps:
+  - id: propose
+    kind: agent
+    role: optimizer
+    input_template: |
+      Solver call 1 of 10. No initial schedule is provided. Design and implement
+      a simple, feasible first scheduler from scratch. Prefer a valid scalable
+      dispatch rule over expensive search; nine later calls will improve it.
+  - id: evaluate
+    kind: verifier
+    role: verifier
+  - id: revise
+    kind: agent
+    role: optimizer
+    input_template: |
+      The Verifier evaluated the previous scheduler.py.
+
+      {feedback}
+
+      Continue from the existing file. Make one concrete algorithm revision based
+      on the measurements and leave it in scheduler.py. Regressions remain visible.
+  - id: finish
+    kind: verifier
+    role: verifier
+    output: true
+
+entry_step: propose
+
+transitions:
+  - source: propose
+    target: evaluate
+  - source: evaluate
+    target: revise
+    condition: always
+    max_iterations: 9
+  - source: evaluate
+    target: finish
+    condition: always
+  - source: revise
+    target: evaluate

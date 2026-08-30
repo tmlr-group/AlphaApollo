@@ -1,0 +1,11 @@
+task:
+  type: drug_discovery
+  rounds: 15
+  proposal_budget_fraction: 0.05
+model:
+  name: gpt-5.6-sol
+  reasoning_effort: high
+tools:
+  - compound_profile
+  - compound_similarity
+grading: bio_perturb_hd

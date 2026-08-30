@@ -51,6 +51,7 @@ from alphaapollo.common.environment.default.environment import ToolBridge
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
     ExecutionContext,
+    ToolSpec,
     get_tool_spec,
 )
 from alphaapollo.reasoning.runtime.external.bridge.content import mcp_content_blocks
@@ -66,11 +67,11 @@ _INSTRUCTIONS = (
 )
 
 
-def _resolve_tool_spec(tool_id: str, *, environment_owned: bool) -> Any:
+def _resolve_tool_spec(tool_id: str, *, environment_owned: bool) -> ToolSpec:
     """Resolve one bridged tool id, including tools an Environment owns.
 
     ``tools/base.py`` holds the fixed workspace catalog. An Environment may own
-    tools that are not in it: ``RobotEnvironment`` builds its own catalog from
+    tools that are not in it: ``RobotEnvironment`` executes
     ``ROBOTICS_EXECUTABLE_SPECS``, which is why the native runtime can call
     ``vla_act`` while this bridge could not. Without this an Environment-backed
     external agent can never be granted the tools its Environment exists to
@@ -82,19 +83,27 @@ def _resolve_tool_spec(tool_id: str, *, environment_owned: bool) -> Any:
 
     try:
         return get_tool_spec(tool_id)
-    except KeyError:
+    except KeyError as workspace_miss:
         if not environment_owned:
             raise
+        # Kept so the second miss can name the first. Without it the
+        # Environment-backed path -- the one that looked in *more* places --
+        # would report less than the workspace-only path does.
+        missed_in_workspace = workspace_miss
 
-    from alphaapollo.common.execution.tools.robotics import (
-        FINISH_SPEC,
-        ROBOTICS_EXECUTABLE_SPECS,
-    )
+    # ROBOTICS_TOOL_SPECS, not a hand-rebuilt union: workflows/resources.py
+    # resolves a robotics run against the same constant, and rebuilding it here
+    # would let the two layers disagree about which tools exist -- the same
+    # class of drift this function exists to fix.
+    from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
 
-    for spec in (*ROBOTICS_EXECUTABLE_SPECS, FINISH_SPEC):
+    for spec in ROBOTICS_TOOL_SPECS:
         if spec.tool_id == tool_id:
             return spec
-    raise KeyError(f"unknown tool id: {tool_id}")
+    raise KeyError(
+        f"unknown tool id: {tool_id}; it is in neither the workspace catalog nor "
+        "the Environment-owned catalog"
+    ) from missed_in_workspace
 
 
 def build_server(

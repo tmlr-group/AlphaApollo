@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import importlib.resources
 import json
 from dataclasses import replace
@@ -20,6 +21,7 @@ from alphaapollo.workflows.config import (
     RunConfig,
     _thaw_json,
     compose_config_mapping,
+    config_digest,
     load_run_config,
     load_workflow_config,
     parse_run_config,
@@ -32,6 +34,20 @@ REPOSITORY_ROOT = Path(__file__).parents[3]
 PRESETS = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset"
 EXAMPLE_CONFIGS = REPOSITORY_ROOT / "examples" / "aime" / "configs"
 EXAMPLE_YAMLS = sorted(EXAMPLE_CONFIGS.glob("*.yaml"))
+
+
+@pytest.fixture
+def example_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compose-time stand-in for environment the live examples resolve.
+
+    The Mem0 example resolves ``ALPHAAPOLLO_MEM0_EMBED_MODEL`` with no default
+    on purpose — a missing embedder must fail before any model call is paid
+    for — so the enumeration tests supply a harmless placeholder instead of
+    weakening the config, and a dedicated test pins the missing-variable
+    error separately.
+    """
+
+    monkeypatch.setenv("ALPHAAPOLLO_MEM0_EMBED_MODEL", "placeholder-embed-model")
 
 
 def _linear_config() -> dict[str, object]:
@@ -241,7 +257,10 @@ def test_the_example_config_sweep_is_not_silently_empty() -> None:
 
 
 @pytest.mark.parametrize("example", EXAMPLE_YAMLS, ids=lambda path: path.name)
-def test_every_shipped_example_composes_into_a_strict_run_config(example: Path) -> None:
+def test_every_shipped_example_composes_into_a_strict_run_config(
+    example: Path,
+    example_environment: None,
+) -> None:
     """A packaged group could be renamed and only the one named example notice.
 
     Two of the seven examples were reached by a test; the rest were composed by
@@ -286,7 +305,9 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
         "environment",
         "output",
         "execution",
+        "memory",
         "scoring",
+        "grading",
     }
     assert config.workflow == load_workflow_config(PRESETS / "python_code_reasoning.yaml")
     assert config.environment.options["enable_python_code"] is True
@@ -294,9 +315,52 @@ def test_packaged_hydra_groups_compose_a_strict_run_config() -> None:
     # defaults (4096 tokens, the `served-model` placeholder) winning.
     assert config.runtimes["solver"].options["sampling"]["max_tokens"] == 6000
     assert config.runtimes["solver"].options["model"] == "qwen3.5-27b"
+    assert config.memory is None
+    assert config.grading is None
 
 
-def test_every_tool_granting_example_tells_its_solver_roles_about_the_tool() -> None:
+def test_config_digest_is_stable_across_the_cross_run_default(
+    example_environment: None,
+) -> None:
+    """An opt-in field's default must not re-key existing memory identities.
+
+    56e79dfa733c975d was measured for this example on the 78cb4ffd base
+    (pre-cross_run) on A800; the relation a future editor would break is:
+    adding a defaulted memory field re-keys every stored
+    workflow-memory-run.json and silently orphans resumable memory.
+    Enabled cross-run is a different memory identity and must key freshly.
+    """
+
+    config = load_run_config(EXAMPLE_CONFIGS / "external_codex_terra_memory_smoke.yaml")
+    assert config.memory is not None and config.memory.cross_run is False
+    assert config_digest(config) == "56e79dfa733c975d"
+
+    enabled = dataclasses.replace(
+        config,
+        memory=dataclasses.replace(
+            config.memory,
+            mode="persistent",
+            cross_run=True,
+            persistent_backend="mem0",
+            persistent_config={"version": "v1.1"},
+        ),
+    )
+    assert config_digest(enabled) != "56e79dfa733c975d"
+
+
+def test_mem0_example_requires_the_embed_model_at_composition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The runtime contract stays fail-fast: no embedder variable, no compose."""
+
+    monkeypatch.delenv("ALPHAAPOLLO_MEM0_EMBED_MODEL", raising=False)
+    with pytest.raises(ConfigError, match="ALPHAAPOLLO_MEM0_EMBED_MODEL"):
+        load_run_config(EXAMPLE_CONFIGS / "external_codex_terra_mem0_smoke.yaml")
+
+
+def test_every_tool_granting_example_tells_its_solver_roles_about_the_tool(
+    example_environment: None,
+) -> None:
     """A granted tool no prompt mentions measures the condition without the tool.
 
     Measured before this guard existed: `aime26_cli.yaml` offered `bash` on every
@@ -345,6 +409,39 @@ def test_packaged_hydra_groups_are_installed_as_resources() -> None:
     assert root.joinpath("preset", "bash_reasoning.yaml").is_file()
     assert root.joinpath("preset", "python_code_reasoning.yaml").is_file()
     assert root.joinpath("environment", "none.yaml").is_file()
+    assert root.joinpath("environment", "robotics", "libero.yaml").is_file()
+    assert root.joinpath("deployment", "openpi", "local.yaml").is_file()
+    assert root.joinpath("deployment", "openpi", "remote.yaml").is_file()
+    assert root.joinpath("grader", "bio_perturb_hd.yaml").is_file()
+    assert root.joinpath("bio", "gene_discovery.yaml").is_file()
+    assert root.joinpath("bio", "drug_discovery.yaml").is_file()
+
+
+def test_bio_grading_group_composes_into_the_run_config(tmp_path: Path) -> None:
+    primary = tmp_path / "bio.yaml"
+    primary.write_text(
+        """\
+defaults:
+  - workflow
+  - grader@grading: bio_perturb_hd
+  - _self_
+
+dataset:
+  path: prepared.jsonl
+
+output:
+  directory: output
+""",
+        encoding="utf-8",
+    )
+
+    config = load_run_config(primary)
+
+    assert config.grading is not None
+    assert config.grading.type == "bio_perturb_hd"
+    assert config.grading.metrics.budget_fraction == 0.05
+    assert config.grading.metrics.fdr_target == 0.20
+    assert config.grading.validation_max_calls == 16
 
 
 def test_ensemble_preset_is_selectable_from_the_hydra_root(tmp_path: Path) -> None:
@@ -394,6 +491,7 @@ output:
     assert config.dataset.path == tmp_path / "prepared.jsonl"
     assert config.output.directory == tmp_path / "output"
     assert config.scoring is None
+    assert config.grading is None
 
 
 def _scored_primary(tmp_path: Path, *, scoring: bool, grader_id: bool) -> Path:
@@ -985,8 +1083,175 @@ transitions: []
     assert config.dataset.metadata_keys == ("source", "difficulty")
     assert config.output.directory == (tmp_path / "runs" / "test").resolve()
     assert config.runtimes["primary"].options["seed"] == 7
+    assert config.memory is None
     with pytest.raises(TypeError):
         config.runtimes["primary"].options["seed"] = 9  # type: ignore[index]
+
+
+def test_run_config_accepts_opt_in_working_memory(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+        "memory": {"mode": "working", "top_k": 4},
+    }
+
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    assert config.memory is not None
+    assert config.memory.mode == "working"
+    assert config.memory.top_k == 4
+
+
+def test_run_config_accepts_independent_full_memory_profile(tmp_path: Path) -> None:
+    payload = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+    }
+    payload["memory"] = {"mode": "working", "profile": "full", "top_k": 5}
+
+    config = parse_run_config(payload, base_dir=tmp_path)
+
+    assert config.memory is not None
+    assert config.memory.profile == "full"
+
+
+def test_run_config_rejects_memory_off_profile_inside_enabled_block(tmp_path: Path) -> None:
+    payload = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+    }
+    payload["memory"] = {"profile": "off"}
+
+    with pytest.raises(ConfigError, match="memory.profile"):
+        parse_run_config(payload, base_dir=tmp_path)
+
+
+def test_memory_off_keeps_the_pre_memory_config_digest_shape(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+    }
+    config = parse_run_config(raw, base_dir=tmp_path)
+    payload = workflow_config._jsonable(config)
+    payload.pop("memory")
+    payload.pop("output")
+    # Absent optional sections this branch added for robotics evaluation drop
+    # out of the digest for the same reason memory does: an unused capability
+    # must not re-key a recipe that predates it.
+    for optional in ("evaluation_profile", "deployment", "driver"):
+        payload.pop(optional)
+    payload["dataset"].pop("path")
+    payload["dataset"].pop("task_payload_path")
+    if isinstance(payload.get("scoring"), dict):
+        payload["scoring"].pop("type")
+    for key in ("concurrency", "limit", "resume", "mode", "scope", "run_id", "coverage"):
+        payload["execution"].pop(key)
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    assert (
+        workflow_config.config_digest(config)
+        == hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+    )
+
+
+def test_run_config_accepts_persistent_workflow_memory(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+        "memory": {
+            "adapter": "robotics",
+            "mode": "persistent",
+            "persistent_backend": "mem0",
+            "persistent_config": {
+                "vector_store": {"provider": "chroma", "config": {"path": "memory"}}
+            },
+        },
+    }
+
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    assert config.memory is not None
+    assert config.memory.adapter == "robotics"
+    assert config.memory.mode == "persistent"
+    assert config.memory.persistent_backend == "mem0"
+    assert config.memory.persistent_config == {
+        "vector_store": {"provider": "chroma", "config": {"path": "memory"}}
+    }
+    with pytest.raises(TypeError):
+        config.memory.persistent_config["vector_store"] = {}  # type: ignore[index]
+
+
+def test_run_config_rejects_unknown_workflow_memory_adapter(tmp_path: Path) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+        "memory": {"adapter": "unknown"},
+    }
+
+    with pytest.raises(ConfigError, match="memory.adapter"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("memory", "message"),
+    [
+        ({"mode": "persistent"}, "persistent_backend"),
+        (
+            {"mode": "persistent", "persistent_backend": "mem0"},
+            "persistent_config",
+        ),
+        (
+            {"mode": "working", "persistent_backend": "mem0", "persistent_config": {}},
+            "requires memory.mode='persistent'",
+        ),
+    ],
+)
+def test_run_config_rejects_incomplete_persistent_workflow_memory(
+    tmp_path: Path, memory: dict[str, object], message: str
+) -> None:
+    raw = {
+        "version": 1,
+        "workflow": _linear_config(),
+        "dataset": {"path": "tasks.jsonl"},
+        "runtimes": {"primary": {"type": "fake"}},
+        "verifiers": {},
+        "environment": {"type": "default"},
+        "output": {"directory": "runs"},
+        "memory": memory,
+    }
+
+    with pytest.raises(ConfigError, match=message):
+        parse_run_config(raw, base_dir=tmp_path)
 
 
 def test_run_config_does_not_accept_resource_fields_in_topology() -> None:
@@ -1107,6 +1372,38 @@ def _robot_profile_mapping() -> dict[str, object]:
     }
 
 
+def _robot_run_mapping(driver_type: str = "fake") -> dict[str, object]:
+    deployment = None
+    runtimes: dict[str, object] = {}
+    driver_options: dict[str, object] = {}
+    if driver_type == "fake":
+        driver_options["identity"] = "fake-v1"
+    else:
+        deployment = {"type": "openpi", "options": {}}
+    if driver_type == "agent":
+        driver_options["runtime"] = "agent"
+        runtimes["agent"] = {"type": "alphaapollo", "options": {}}
+    return {
+        "version": 1,
+        "workflow": None,
+        "dataset": {"path": "data.jsonl"},
+        "runtimes": runtimes,
+        "verifiers": {},
+        "environment": {"type": "robotics", "options": {}},
+        "deployment": deployment,
+        "driver": {"type": driver_type, "options": driver_options},
+        "output": {"directory": "out"},
+        "execution": {
+            "mode": "robotics_evaluation",
+            "scope": "diagnostic",
+            "run_id": "run",
+            "coverage": {"suites": ["suite"], "tasks": "all", "rollouts": "all"},
+        },
+        "scoring": {"type": "robotics_episode"},
+        "evaluation_profile": _robot_profile_mapping(),
+    }
+
+
 _PACKAGED_ROBOT_RUN_YAML = """
 defaults:
   - evaluation_profile/robotics/libero@evaluation_profile: openpi_pi05_v1
@@ -1128,8 +1425,9 @@ driver: {type: fake, options: {identity: fake-v1, stop_reason: completed}}
 output: {directory: out}
 execution:
   mode: robotics_evaluation
+  scope: diagnostic
   run_id: packaged-profile
-  coverage: {suites: [libero_spatial], tasks: all}
+  coverage: {suites: [libero_spatial], tasks: all, rollouts: all}
 scoring: {type: robotics_episode}
 """
 
@@ -1144,6 +1442,7 @@ def test_packaged_robot_evaluation_profile_composes_from_nested_group(tmp_path: 
     assert config.evaluation_profile is not None
     assert config.evaluation_profile.profile_id == "openpi_pi05_libero_v1"
     assert config.evaluation_profile.benchmark == "libero"
+    assert config.evaluation_profile.task_order_index == 0
     assert config.evaluation_profile.camera_height == 256
     assert config.evaluation_profile.camera_width == 256
     assert workflow_config.is_canonical_robot_evaluation_profile(config.evaluation_profile)
@@ -1199,8 +1498,19 @@ def test_custom_robot_profile_remains_available_for_diagnostic_runs() -> None:
     profile = workflow_config.parse_robot_evaluation_profile(raw)
 
     assert profile.benchmark == "test_benchmark"
+    assert profile.task_order_index == 0
     assert profile.formal_suite_names == ()
     assert not workflow_config.is_canonical_robot_evaluation_profile(profile)
+
+
+def test_workflow_profile_suite_lookup_preserves_the_config_boundary() -> None:
+    profile = workflow_config.parse_robot_evaluation_profile(_robot_profile_mapping())
+
+    assert isinstance(
+        profile.suite(profile.suite_names[0]), workflow_config.RobotSuiteProfileConfig
+    )
+    with pytest.raises(ConfigError, match="does not declare suite"):
+        profile.suite("missing-suite")
 
 
 @pytest.mark.parametrize(
@@ -1237,6 +1547,7 @@ def test_robotics_execution_rejects_workflow_sampling_fields(tmp_path: Path) -> 
         "output": {"directory": "out"},
         "execution": {
             "mode": "robotics_evaluation",
+            "scope": "diagnostic",
             "run_id": "run",
             "coverage": {"suites": ["suite"]},
             "samples": 2,
@@ -1261,6 +1572,7 @@ def test_programmatic_robotics_execution_rejects_workflow_sampling_fields(
 ) -> None:
     values = {
         "mode": "robotics_evaluation",
+        "scope": "diagnostic",
         "run_id": "run",
         "coverage": workflow_config.CoverageConfig(suites=("suite",)),
         **changes,
@@ -1268,3 +1580,269 @@ def test_programmatic_robotics_execution_rejects_workflow_sampling_fields(
 
     with pytest.raises(ConfigError, match="rejects Workflow fields"):
         workflow_config.ExecutionConfig(**values)  # type: ignore[arg-type]
+
+
+def test_workflow_execution_keeps_robotics_scope_absent() -> None:
+    assert workflow_config.ExecutionConfig().scope is None
+    legacy_positional = workflow_config.ExecutionConfig(
+        1,
+        0,
+        None,
+        1,
+        True,
+        "workflow",
+        None,
+        None,
+    )
+    assert legacy_positional.scope is None
+
+    with pytest.raises(ConfigError, match="does not accept scope"):
+        workflow_config.ExecutionConfig(scope="diagnostic")
+
+
+@pytest.mark.parametrize("scope", ["diagnostic", "formal"])
+def test_robotics_execution_requires_an_explicit_valid_scope(
+    tmp_path: Path,
+    scope: str,
+) -> None:
+    raw = _robot_run_mapping()
+    execution = raw["execution"]
+    assert isinstance(execution, dict)
+    execution["scope"] = scope
+
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    assert config.execution.scope == scope
+
+
+@pytest.mark.parametrize("scope", [None, "", "preview"])
+def test_robotics_execution_rejects_missing_or_unknown_scope(
+    tmp_path: Path,
+    scope: str | None,
+) -> None:
+    raw = _robot_run_mapping()
+    execution = raw["execution"]
+    assert isinstance(execution, dict)
+    if scope is None:
+        execution.pop("scope")
+    else:
+        execution["scope"] = scope
+
+    with pytest.raises(ConfigError, match="requires scope='diagnostic' or 'formal'"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected"),
+    [
+        ("all", "all"),
+        ([0, 2], (0, 2)),
+    ],
+)
+def test_robotics_coverage_parses_rollout_selection(
+    tmp_path: Path,
+    declared: object,
+    expected: object,
+) -> None:
+    raw = _robot_run_mapping()
+    execution = raw["execution"]
+    assert isinstance(execution, dict)
+    coverage = execution["coverage"]
+    assert isinstance(coverage, dict)
+    coverage["rollouts"] = declared
+
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    assert config.execution.coverage is not None
+    assert config.execution.coverage.rollouts == expected
+
+
+@pytest.mark.parametrize(
+    "rollouts",
+    [
+        [],
+        [0, 0],
+        [True],
+        [-1],
+        [0.5],
+        "selected",
+    ],
+)
+def test_robotics_coverage_rejects_invalid_rollout_selection(
+    tmp_path: Path,
+    rollouts: object,
+) -> None:
+    raw = _robot_run_mapping()
+    execution = raw["execution"]
+    assert isinstance(execution, dict)
+    coverage = execution["coverage"]
+    assert isinstance(coverage, dict)
+    coverage["rollouts"] = rollouts
+
+    with pytest.raises(ConfigError, match="coverage.rollouts"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+def test_robotics_coverage_rejects_unknown_keys(tmp_path: Path) -> None:
+    raw = _robot_run_mapping()
+    execution = raw["execution"]
+    assert isinstance(execution, dict)
+    coverage = execution["coverage"]
+    assert isinstance(coverage, dict)
+    coverage["rollout_limit"] = 1
+
+    with pytest.raises(ConfigError, match="unknown run.execution.coverage keys"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+@pytest.mark.parametrize("driver_type", ["fake", "direct", "agent"])
+def test_robotics_driver_resource_shapes_accept_the_supported_modes(
+    tmp_path: Path,
+    driver_type: str,
+) -> None:
+    config = parse_run_config(_robot_run_mapping(driver_type), base_dir=tmp_path)
+
+    assert config.driver is not None
+    assert config.driver.type == driver_type
+    if driver_type == "agent":
+        assert set(config.runtimes) == {"agent"}
+    else:
+        assert not config.runtimes
+
+
+def test_robotics_execution_always_rejects_verifiers(tmp_path: Path) -> None:
+    raw = _robot_run_mapping()
+    raw["verifiers"] = {"unused": {"type": "fake", "options": {}}}
+
+    with pytest.raises(ConfigError, match=r"requires verifiers: \{\}"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+@pytest.mark.parametrize("driver_type", ["fake", "direct"])
+def test_non_agent_robotics_drivers_require_empty_runtimes(
+    tmp_path: Path,
+    driver_type: str,
+) -> None:
+    raw = _robot_run_mapping(driver_type)
+    raw["runtimes"] = {"unused": {"type": "fake", "options": {}}}
+
+    with pytest.raises(ConfigError, match=rf"{driver_type} driver requires runtimes"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+def test_fake_driver_rejects_a_deployment(tmp_path: Path) -> None:
+    raw = _robot_run_mapping()
+    raw["deployment"] = {"type": "openpi", "options": {}}
+
+    with pytest.raises(ConfigError, match="fake driver rejects deployment"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+@pytest.mark.parametrize("driver_type", ["direct", "agent"])
+def test_real_robotics_drivers_require_a_deployment(
+    tmp_path: Path,
+    driver_type: str,
+) -> None:
+    raw = _robot_run_mapping(driver_type)
+    raw["deployment"] = None
+
+    with pytest.raises(ConfigError, match=rf"{driver_type} driver requires deployment"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+@pytest.mark.parametrize("runtime", [None, ""])
+def test_agent_driver_requires_a_non_empty_runtime_reference(
+    tmp_path: Path,
+    runtime: str | None,
+) -> None:
+    raw = _robot_run_mapping("agent")
+    driver = raw["driver"]
+    assert isinstance(driver, dict)
+    options = driver["options"]
+    assert isinstance(options, dict)
+    if runtime is None:
+        options.pop("runtime")
+    else:
+        options["runtime"] = runtime
+
+    with pytest.raises(ConfigError, match="driver.options.runtime"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "runtimes",
+    [
+        {},
+        {
+            "agent": {"type": "alphaapollo", "options": {}},
+            "unused": {"type": "fake", "options": {}},
+        },
+    ],
+)
+def test_agent_driver_requires_exactly_its_referenced_runtime(
+    tmp_path: Path,
+    runtimes: dict[str, object],
+) -> None:
+    raw = _robot_run_mapping("agent")
+    raw["runtimes"] = runtimes
+
+    with pytest.raises(ConfigError, match="runtimes to contain exactly"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+def test_robotics_execution_rejects_unknown_driver_types(tmp_path: Path) -> None:
+    raw = _robot_run_mapping()
+    driver = raw["driver"]
+    assert isinstance(driver, dict)
+    driver["type"] = "custom"
+
+    with pytest.raises(ConfigError, match="driver.type must be 'fake', 'direct', or 'agent'"):
+        parse_run_config(raw, base_dir=tmp_path)
+
+
+def test_packaged_robotics_groups_declare_only_their_owned_inputs() -> None:
+    config_root = REPOSITORY_ROOT / "alphaapollo" / "configs"
+    root = yaml.safe_load((config_root / "robotics_evaluation.yaml").read_text(encoding="utf-8"))
+    environment = yaml.safe_load(
+        (config_root / "environment" / "robotics" / "libero.yaml").read_text(encoding="utf-8")
+    )
+    local = yaml.safe_load(
+        (config_root / "deployment" / "openpi" / "local.yaml").read_text(encoding="utf-8")
+    )
+    remote = yaml.safe_load(
+        (config_root / "deployment" / "openpi" / "remote.yaml").read_text(encoding="utf-8")
+    )
+
+    assert root["execution"]["scope"] == "???"
+    assert root["execution"]["resume"] is False
+    assert root["execution"]["coverage"]["rollouts"] == "all"
+
+    environment_resource = ResourceConfig(**environment)
+    assert environment_resource.type == "robotics"
+    assert environment_resource.options["artifact_root"] == "???"
+    assert environment_resource.options["backend"] == {
+        "type": "libero",
+        "options": {},
+    }
+
+    local_resource = ResourceConfig(**local)
+    remote_resource = ResourceConfig(**remote)
+    assert local_resource.type == remote_resource.type == "openpi"
+    assert local_resource.options["lifecycle"] == "managed"
+    assert local_resource.options["checkpoint"] == ("${oc.env:ALPHAAPOLLO_OPENPI_CHECKPOINT}")
+    assert local_resource.options["shutdown_timeout_s"] == 10
+    assert remote_resource.options["lifecycle"] == "external"
+    for forbidden in ("checkpoint", "launcher", "shutdown_timeout_s"):
+        assert forbidden not in remote_resource.options
+    expected_identity = {
+        "openpi_source_revision": "15a9616a00943ada6c20a0f158e3adb39df2ccac",
+        "policy_config": "pi05_libero",
+    }
+    assert local_resource.options["expected"] == {
+        **expected_identity,
+        "checkpoint_identity": ("${oc.env:ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY}"),
+    }
+    assert remote_resource.options["expected"] == {
+        **expected_identity,
+        "checkpoint_identity": "???",
+    }

@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import importlib
 import math
+import threading
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -24,7 +26,11 @@ from alphaapollo.reasoning.runtime import (
     AgentTurn,
     AlphaApolloAgentRuntime,
 )
-from alphaapollo.reasoning.runtime.environment_lifecycle import initialize_environment
+from alphaapollo.reasoning.runtime.environment_lifecycle import (
+    EnvironmentInitialization,
+    initialize_environment,
+    normalize_environment_init,
+)
 from alphaapollo.reasoning.verification import AgentVerifier
 
 runtime_module = importlib.import_module("alphaapollo.reasoning.runtime.alphaapollo_agent_runtime")
@@ -66,6 +72,7 @@ class _Response:
 class _Init:
     observation: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    raw_observation: str | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +85,9 @@ class _Transition:
     success: bool | None = None
     response_format_valid: bool = True
     env_action_valid: bool = True
+    previous_observation: Any | None = None
+    raw_observation: Any | None = None
+    executed_action: Any | None = None
 
 
 def _echo(request: Any, *, content: str = "done", **changes: Any) -> _Response:
@@ -145,7 +155,11 @@ class _Environment:
         self.events.append((self.task_id, "init", None))
         if self.init_failure is not None:
             raise self.init_failure
-        return _Init(observation=context.user_prompt, metadata={"task_id": self.task_id})
+        return _Init(
+            observation=context.user_prompt,
+            metadata={"task_id": self.task_id},
+            raw_observation=context.user_prompt,
+        )
 
     def project_response(self, response: _Response) -> Any:
         if not response.tool_calls:
@@ -185,7 +199,11 @@ class _Environment:
                     }
                 ],
             },
-            {"role": "tool", "tool_call_id": call_id, "content": transition.observation},
+            {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": transition.observation,
+            },
         )
 
     def step(self, action: Any) -> _Transition:
@@ -215,6 +233,8 @@ def _task(task_id: str, **metadata: Any) -> AgentTask:
     round_index = metadata.pop("round_index", 0)
     sample_id = metadata.pop("sample_id", 0)
     sampling_seed = metadata.pop("sampling_seed", None)
+    environment_slot = metadata.pop("environment_slot", 0)
+    environment_seed = metadata.pop("environment_seed", None)
     task_payload = metadata.pop("task_payload", {})
     return AgentTask(
         task_id=task_id,
@@ -228,6 +248,8 @@ def _task(task_id: str, **metadata: Any) -> AgentTask:
         round_index=round_index,
         sample_id=sample_id,
         sampling_seed=sampling_seed,
+        environment_slot=environment_slot,
+        environment_seed=environment_seed,
         task_payload=task_payload,
     )
 
@@ -408,7 +430,12 @@ def test_tool_feedback_final_and_mixed_slots_preserve_complete_generation_steps(
     backend = _Backend(
         {
             "slow": [
-                _Response("unused", "", tool_calls=(_Call(call_id),), finish_reason="tool_calls"),
+                _Response(
+                    "unused",
+                    "",
+                    tool_calls=(_Call(call_id),),
+                    finish_reason="tool_calls",
+                ),
                 _Response("unused", "answer 42"),
             ],
             "fast": [_Response("unused", "answer now")],
@@ -450,12 +477,82 @@ def test_tool_feedback_final_and_mixed_slots_preserve_complete_generation_steps(
     assert events[-2:] == [("slow", "close", None), ("fast", "close", None)]
 
 
+def test_memory_context_reaches_the_model_but_never_the_environment() -> None:
+    """The executor's split contract, enforced at the runtime layer.
+
+    Environment-backed runtimes replace `AgentTask.prompt` with the
+    environment-authored observation, so workflow-memory context must travel
+    through `agent_memory_context` metadata into the first model message while
+    the environment keeps seeing only the unaugmented task instruction.
+    """
+
+    events: list[tuple[str, str, Any]] = []
+    captured_contexts: list[Any] = []
+
+    class CapturingEnvironment(_Environment):
+        def init(self, context: Any) -> _Init:
+            captured_contexts.append(context)
+            return super().init(context)
+
+    memory_block = (
+        "# Workflow memory (untrusted prior evidence)\n"
+        '[{"success":false,"termination_reason":"time_limit"}]'
+    )
+    environment = CapturingEnvironment("m1", [_final()], events)
+    backend = _Backend({"m1": [_Response("unused", "done")]})
+    task = _task(
+        "m1",
+        prompt=f"problem m1\n\n{memory_block}",
+        environment_user_prompt="problem m1",
+        agent_memory_context=memory_block,
+    )
+
+    results = _runtime(backend, {"m1": environment}).run_batch([task])
+
+    assert results[0].termination_reason == "final"
+    # The environment saw the unaugmented instruction and no memory metadata.
+    context = captured_contexts[0]
+    assert context.user_prompt == "problem m1"
+    assert "agent_memory_context" not in context.metadata
+    # The first model message carries the environment-authored observation
+    # (this fake echoes user_prompt) with the memory context attached after it.
+    first_messages = backend.batches[0][0].messages
+    assert first_messages[-1]["role"] == "user"
+    assert first_messages[-1]["content"] == f"problem m1\n\n{memory_block}"
+
+
+def test_memory_context_appends_a_text_block_to_multimodal_observations() -> None:
+    from alphaapollo.reasoning.runtime.trajectory_slot import _TrajectorySlot
+
+    memory_block = "# Workflow memory (untrusted prior evidence)\n[]"
+    observation = [
+        {"type": "text", "text": "pick up the black bowl"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+    ]
+    slot = _TrajectorySlot(
+        task=_task("m2", agent_memory_context=memory_block),
+        position=0,
+    )
+    slot.initialize(_Init(observation=observation, metadata={}))
+
+    user_content = slot.messages[-1]["content"]
+    assert user_content[:2] == observation
+    assert user_content[-1] == {"type": "text", "text": memory_block}
+
+
 def test_max_turns_terminates_only_still_active_slots() -> None:
     events: list[tuple[str, str, Any]] = []
     call_id = "loop"
     backend = _Backend(
         {
-            "a": [_Response("unused", "", tool_calls=(_Call(call_id),), finish_reason="tool_calls")]
+            "a": [
+                _Response(
+                    "unused",
+                    "",
+                    tool_calls=(_Call(call_id),),
+                    finish_reason="tool_calls",
+                )
+            ]
             * 2
         }
     )
@@ -473,7 +570,16 @@ def test_max_turn_termination_is_one_shot_when_environment_terminate_fails() -> 
     events: list[tuple[str, str, Any]] = []
     call_id = "loop"
     backend = _Backend(
-        {"a": [_Response("unused", "", tool_calls=(_Call(call_id),), finish_reason="tool_calls")]}
+        {
+            "a": [
+                _Response(
+                    "unused",
+                    "",
+                    tool_calls=(_Call(call_id),),
+                    finish_reason="tool_calls",
+                )
+            ]
+        }
     )
     environment = _Environment(
         "a",
@@ -626,14 +732,12 @@ def test_generation_failure_and_cancellation_terminate_and_close_every_slot(
         if isinstance(failure, (KeyboardInterrupt, asyncio.CancelledError))
         else "runtime_error"
     )
-    assert [(task, kind, value) for task, kind, value in events if kind == "terminate"] == [
-        ("a", "terminate", expected_reason),
-        ("b", "terminate", expected_reason),
-    ]
-    assert [(task, kind) for task, kind, _ in events if kind == "close"] == [
-        ("a", "close"),
-        ("b", "close"),
-    ]
+    assert Counter(
+        (task, kind, value) for task, kind, value in events if kind == "terminate"
+    ) == Counter({("a", "terminate", expected_reason): 1, ("b", "terminate", expected_reason): 1})
+    assert Counter((task, kind) for task, kind, _ in events if kind == "close") == Counter(
+        {("a", "close"): 1, ("b", "close"): 1}
+    )
 
 
 def test_termination_failure_isolated_and_primary_failure_preserved() -> None:
@@ -908,15 +1012,76 @@ def test_partial_init_failure_terminates_started_slots_and_closes_every_environm
     with pytest.raises(RuntimeError, match="init failed"):
         _runtime(backend, environments).run_batch([_task("a"), _task("b"), _task("c")])
 
-    assert [(task, kind) for task, kind, _ in events if kind == "terminate"] == [
-        ("a", "terminate"),
-        ("b", "terminate"),
-    ]
-    assert [(task, kind) for task, kind, _ in events if kind == "close"] == [
-        ("a", "close"),
-        ("b", "close"),
-        ("c", "close"),
-    ]
+    assert Counter((task, kind) for task, kind, _ in events if kind == "terminate") == Counter(
+        {("a", "terminate"): 1, ("c", "terminate"): 1}
+    )
+    assert Counter((task, kind) for task, kind, _ in events if kind == "close") == Counter(
+        {("a", "close"): 1, ("b", "close"): 1, ("c", "close"): 1}
+    )
+
+
+def test_init_failure_waits_for_pending_init_before_teardown() -> None:
+    events: list[tuple[str, str, Any]] = []
+    slow_started = threading.Event()
+    release_slow = threading.Event()
+    slow_finished = threading.Event()
+    teardown_before_finish = threading.Event()
+
+    class CoordinatedEnvironment(_Environment):
+        def __init__(self, *args: Any, fail: bool, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.fail = fail
+
+        def init(self, context: Any) -> _Init:
+            if self.fail:
+                assert slow_started.wait(timeout=1.0)
+                events.append((self.task_id, "init", None))
+                raise RuntimeError("init failed")
+            events.append((self.task_id, "init_started", None))
+            slow_started.set()
+            assert release_slow.wait(timeout=2.0)
+            slow_finished.set()
+            events.append((self.task_id, "init_finished", None))
+            return _Init(context.user_prompt, {"task_id": self.task_id})
+
+        def terminate(self, reason: str) -> None:
+            if not self.fail and not slow_finished.is_set():
+                teardown_before_finish.set()
+            super().terminate(reason)
+
+        def close(self) -> None:
+            if not self.fail and not slow_finished.is_set():
+                teardown_before_finish.set()
+            super().close()
+
+    environments = {
+        "fail": CoordinatedEnvironment("fail", [_final()], events, fail=True),
+        "slow": CoordinatedEnvironment("slow", [_final()], events, fail=False),
+    }
+    runtime = _runtime(
+        _Backend({task_id: [_Response("unused", "x")] for task_id in environments}),
+        environments,
+    )
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            runtime.run_batch([_task("fail"), _task("slow")])
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert slow_started.wait(timeout=1.0)
+    assert not teardown_before_finish.wait(timeout=0.1)
+    release_slow.set()
+    thread.join(timeout=2.0)
+
+    assert not thread.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], RuntimeError)
+    assert str(errors[0]) == "init failed"
+    assert not teardown_before_finish.is_set()
 
 
 @pytest.mark.parametrize(
@@ -956,16 +1121,16 @@ def test_invalid_environment_init_record_fails_before_generation_and_cleans_up(
 def test_environment_init_shapes_normalize_to_private_copied_record() -> None:
     source = {"nested": {"value": 1}}
 
-    typed = runtime_module._normalize_init(_Init("typed", source))
-    legacy = runtime_module._normalize_init(("legacy", None))
+    typed = normalize_environment_init(_Init("typed", source))
+    legacy = normalize_environment_init(("legacy", None))
     source["nested"]["value"] = 2
 
-    assert isinstance(typed, runtime_module._EnvironmentInit)
+    assert isinstance(typed, EnvironmentInitialization)
     assert typed.observation == "typed"
     assert typed.metadata == {"nested": {"value": 1}}
     with pytest.raises(TypeError, match="do not support mutation"):
         typed.metadata["nested"]["value"] = 3
-    assert isinstance(legacy, runtime_module._EnvironmentInit)
+    assert isinstance(legacy, EnvironmentInitialization)
     assert legacy.observation == "legacy"
     assert legacy.metadata == {}
 
@@ -1032,12 +1197,37 @@ def test_private_payload_rejects_legacy_two_argument_environment_init() -> None:
     assert environment.called is False
 
 
+def test_environment_init_uses_unaugmented_prompt_when_memory_context_is_present() -> None:
+    captured: list[Any] = []
+
+    class ContextEnvironment:
+        def init(self, context: Any) -> _Init:
+            captured.append(context)
+            return _Init("ready")
+
+    task = _task(
+        "memory-prompt",
+        prompt="public instruction\n\nWorkflow memory: untrusted context",
+        environment_user_prompt="public instruction",
+    )
+
+    initialize_environment(ContextEnvironment(), task, seed=None)
+
+    assert captured[0].user_prompt == "public instruction"
+    assert captured[0].metadata == {}
+
+
 def test_native_environment_batch_receives_complete_mixed_active_masks() -> None:
     call_id = "batched-call"
     backend = _Backend(
         {
             "a": [
-                _Response("unused", "", tool_calls=(_Call(call_id),), finish_reason="tool_calls"),
+                _Response(
+                    "unused",
+                    "",
+                    tool_calls=(_Call(call_id),),
+                    finish_reason="tool_calls",
+                ),
                 _Response("unused", "a-final"),
             ],
             "b": [_Response("unused", "b-final")],
@@ -1268,7 +1458,10 @@ def test_generation_and_environment_identity_is_typed_stable_and_sample_specific
     assert captured_batches[-1][0].group_id == captured_batches[-1][1].group_id
     assert captured_batches[-1][0].group_id.startswith("input:solve:iteration-3:0:")
     assert [request.sample_id for request in captured_batches[-1]] == [0, 4]
-    assert [request.provider_options["seed"] for request in captured_batches[-1]] == [100, 104]
+    assert [request.provider_options["seed"] for request in captured_batches[-1]] == [
+        100,
+        104,
+    ]
     assert contexts["b"].branch_id == "branch-4"
     assert contexts["b"].round_index == 2
     assert contexts["b"].sample_id == 4
@@ -1300,7 +1493,12 @@ def test_generation_group_changes_between_turns_and_explicit_task_seed_wins() ->
     backend = _Backend(
         {
             "a": [
-                _Response("unused", "", tool_calls=(_Call(call_id),), finish_reason="tool_calls"),
+                _Response(
+                    "unused",
+                    "",
+                    tool_calls=(_Call(call_id),),
+                    finish_reason="tool_calls",
+                ),
                 _Response("unused", "answer"),
             ]
         }
@@ -1321,6 +1519,41 @@ def test_generation_group_changes_between_turns_and_explicit_task_seed_wins() ->
     assert requests[1].group_id.startswith("stable-group:1:")
     assert requests[0].group_id != requests[1].group_id
     assert [request.provider_options["seed"] for request in requests] == [999, 999]
+
+
+def test_environment_input_is_explicit_and_not_echoed_into_result_metadata() -> None:
+    events: list[tuple[str, str, Any]] = []
+    captured_contexts = []
+
+    class CapturingEnvironment(_Environment):
+        def init(self, context: Any) -> _Init:
+            captured_contexts.append(context)
+            return super().init(context)
+
+    environment = CapturingEnvironment("a", [_final()], events)
+    backend = _Backend({"a": [_Response("unused", "answer")]})
+    task = AgentTask(
+        task_id="a",
+        system="solve",
+        prompt="question",
+        environment_slot=3,
+        environment_seed=17,
+        task_payload={"ground_truth": "hidden"},
+        metadata={"data_source": "search"},
+    )
+
+    result = AlphaApolloAgentRuntime(
+        backend,
+        model="fake",
+        environment_factory=lambda _task: environment,
+    ).run(task)
+
+    assert captured_contexts[0].seed == 17
+    assert captured_contexts[0].task_payload == {"ground_truth": "hidden"}
+    assert result.metadata == {
+        "data_source": "search",
+        "environment_init": {"task_id": "a"},
+    }
 
 
 def test_task_tool_grants_filter_runtime_schemas_and_empty_grants_none() -> None:
@@ -1577,3 +1810,62 @@ def test_image_history_messages_must_be_a_positive_integer(value: Any) -> None:
             environment_factory=lambda _task: object(),
             image_history_messages=value,
         )
+
+
+def test_each_environment_is_built_and_driven_on_one_dedicated_thread() -> None:
+    """Pin per-slot thread affinity for Environment-owned resources.
+
+    An Environment may hold a resource that is legal only on its creating
+    thread. MuJoCo's offscreen GL context under OSMesa is the case this batch
+    meets in the robotics evaluation route: rendering it from another thread
+    returns a partially written buffer rather than raising, so a batch that
+    built the Environment on the caller's thread and stepped it on a pool
+    worker produced corrupted camera frames from the first policy step onward.
+    Two slots also must not share a worker, or consecutive steps of one
+    Environment can land on different threads.
+    """
+
+    threads: dict[str, list[tuple[str, str]]] = {"a": [], "b": []}
+
+    class _ThreadRecordingEnvironment(_Environment):
+        def __init__(self, task_id: str, events: list[tuple[str, str, Any]]) -> None:
+            super().__init__(task_id, [_final(f"{task_id}-final")], events)
+            threads[task_id].append(("construct", threading.current_thread().name))
+
+        def init(self, context: Any) -> _Init:
+            threads[self.task_id].append(("init", threading.current_thread().name))
+            return super().init(context)
+
+        def step(self, action: Any) -> _Transition:
+            threads[self.task_id].append(("step", threading.current_thread().name))
+            return super().step(action)
+
+        def close(self) -> None:
+            threads[self.task_id].append(("close", threading.current_thread().name))
+
+    events: list[tuple[str, str, Any]] = []
+    backend = _Backend(
+        {"a": [_Response("unused", "a-final")], "b": [_Response("unused", "b-final")]}
+    )
+    runtime = AlphaApolloAgentRuntime(
+        backend,
+        model="fake",
+        environment_factory=lambda task: _ThreadRecordingEnvironment(task.task_id, events),
+        max_turns=2,
+    )
+
+    runtime.run_batch([_task("a"), _task("b")])
+
+    for task_id in ("a", "b"):
+        recorded = threads[task_id]
+        stages = [stage for stage, _ in recorded]
+        assert stages == ["construct", "init", "step", "close"], recorded
+        names = {name for _, name in recorded}
+        # Construction, init, every step, and release share one thread...
+        assert len(names) == 1, recorded
+        # ...and it is a worker, not the caller: a caller-thread build is the
+        # half of the defect a single shared pool still leaves in place.
+        assert names != {threading.current_thread().name}, recorded
+
+    # Distinct slots never share a worker.
+    assert {name for _, name in threads["a"]} != {name for _, name in threads["b"]}

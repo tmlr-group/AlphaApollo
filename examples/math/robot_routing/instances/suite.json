@@ -1,0 +1,23 @@
+[
+  {
+    "task_id": "warehouse-mapf-scale-suite",
+    "statement": "Implement a scalable multi-agent warehouse path planner from an unimplemented scaffold, then improve it over nine feedback-driven revisions. Each robot has a fixed start and goal on a warehouse grid. The planner must output explicit U/D/L/R/W move strings. The Verifier simultaneously replays every robot, counts illegal moves, unfinished robots, vertex collisions and head-on edge swaps, then minimizes makespan and total arrival time only after collision-free feasibility.",
+    "generator_version": "warehouse-aisles-lcg-v1",
+    "cases": [
+      {"id": "train-100", "width": 31, "height": 31, "agent_count": 100, "seed": 71, "max_steps": 160, "split": "training", "display": false},
+      {"id": "heldout-100-a", "width": 31, "height": 31, "agent_count": 100, "seed": 104729, "max_steps": 160, "split": "evaluation", "display": true},
+      {"id": "heldout-100-b", "width": 31, "height": 31, "agent_count": 100, "seed": 130363, "max_steps": 160, "split": "evaluation", "display": false},
+      {"id": "heldout-100-c", "width": 31, "height": 31, "agent_count": 100, "seed": 155921, "max_steps": 160, "split": "evaluation", "display": false},
+
+      {"id": "train-300", "width": 51, "height": 51, "agent_count": 300, "seed": 131, "max_steps": 240, "split": "training", "display": false},
+      {"id": "heldout-300-a", "width": 51, "height": 51, "agent_count": 300, "seed": 196613, "max_steps": 240, "split": "evaluation", "display": true},
+      {"id": "heldout-300-b", "width": 51, "height": 51, "agent_count": 300, "seed": 221057, "max_steps": 240, "split": "evaluation", "display": false},
+      {"id": "heldout-300-c", "width": 51, "height": 51, "agent_count": 300, "seed": 249017, "max_steps": 240, "split": "evaluation", "display": false},
+
+      {"id": "train-1000", "width": 89, "height": 89, "agent_count": 1000, "seed": 197, "max_steps": 400, "split": "training", "display": false},
+      {"id": "heldout-1000-a", "width": 89, "height": 89, "agent_count": 1000, "seed": 275015, "max_steps": 400, "split": "evaluation", "display": true},
+      {"id": "heldout-1000-b", "width": 89, "height": 89, "agent_count": 1000, "seed": 304223, "max_steps": 400, "split": "evaluation", "display": false},
+      {"id": "heldout-1000-c", "width": 89, "height": 89, "agent_count": 1000, "seed": 333667, "max_steps": 400, "split": "evaluation", "display": false}
+    ]
+  }
+]

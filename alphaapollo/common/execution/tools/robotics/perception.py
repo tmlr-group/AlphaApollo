@@ -66,7 +66,9 @@ SEGMENT_SPEC = ToolSpec(
                 "items": {"type": "number"},
                 "minItems": 2,
                 "maxItems": 2,
-                "description": "Optional normalized [x, y] point prompt.",
+                "description": (
+                    "Optional normalized [x, y] point in the planner-visible camera frame."
+                ),
             },
             "min_score": _MIN_SCORE,
         },
@@ -100,6 +102,13 @@ PerceptionOperation = Literal["segment", "detect_objects"]
 
 @dataclass(frozen=True, slots=True)
 class PerceptionRequest:
+    """Inspect stored observation handles in the planner-visible image frame.
+
+    A provider resolves each stored artifact and applies its declared
+    orientation before inference. ``point`` and every coordinate returned in a
+    :class:`PerceptionResult` use that same planner-visible frame.
+    """
+
     operation: PerceptionOperation
     observation: PublicRobotObservation
     query: str | None = None
@@ -155,6 +164,8 @@ class PerceptionRequest:
 
 @dataclass(frozen=True, slots=True)
 class PerceptionResult:
+    """Provider result whose pixel geometry uses the planner-visible frame."""
+
     items: tuple[Mapping[str, Any], ...]
     provider: str
     model: str | None = None
@@ -178,6 +189,8 @@ class PerceptionResult:
 
 @runtime_checkable
 class PerceptionProvider(Protocol):
+    """Resolve stored views and inspect them in planner-visible orientation."""
+
     def inspect(self, request: PerceptionRequest) -> PerceptionResult: ...
 
 

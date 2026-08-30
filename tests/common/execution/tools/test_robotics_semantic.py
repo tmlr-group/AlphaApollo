@@ -40,6 +40,7 @@ from alphaapollo.common.execution.tools.robotics import (
     FINISH_SPEC,
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_TOOL_SPECS,
+    VLA_ACT_SPEC,
     InspectionTools,
     MCPPerceptionProvider,
     MCPProviderError,
@@ -53,9 +54,23 @@ from alphaapollo.common.execution.tools.robotics import (
     VLARequest,
     VLAResult,
     build_robotics_tool_executors,
+    vla_act_spec,
 )
 from alphaapollo.common.execution.tools.robotics import mcp as mcp_adapters
 from alphaapollo.common.execution.tools.robotics._shared import runtime_failure
+from alphaapollo.common.execution.tools.robotics.vla import MAX_ACTIONS_LIMIT
+
+
+def _png_bytes() -> bytes:
+    """A real PNG, because model-visible frames are decoded to fix orientation."""
+
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2), (0, 0, 255)).save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 def _observation(*, frame: str = "frame-1") -> RobotObservation:
@@ -661,7 +676,7 @@ def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> Non
         benchmark="fake",
         tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
         catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
-        load_artifact=lambda _ref: b"camera-frame",
+        load_artifact=lambda _ref: _png_bytes(),
     )
     environment.init(
         EnvironmentContext(
@@ -1485,8 +1500,8 @@ def test_streamable_http_client_reports_why_a_started_session_ended(
 
 
 @dataclass
-class _RoboCasaStyleBackend(_ServoBackend):
-    """Servo fake publishing RoboCasa-style Backend-owned camera keys."""
+class _AliasedCameraBackend(_ServoBackend):
+    """Servo fake publishing multi-camera Backend-owned keys that need aliasing."""
 
     def observe(self) -> RobotObservation:
         digest_left = "a" * 64
@@ -1506,7 +1521,7 @@ class _RoboCasaStyleBackend(_ServoBackend):
                 {"id": digest_right, "type": "image/png", "created_by": "test"},
             ),
             backend_metadata={
-                "backend": "robocasa",
+                "backend": "aliased-cameras",
                 "artifact_roles": {
                     "robot0_agentview_left_image": digest_left,
                     "robot0_eye_in_hand_image": digest_hand,
@@ -1521,7 +1536,7 @@ class _RoboCasaStyleBackend(_ServoBackend):
         )
 
     def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
-        # The real RoboCasa backend only understands its own camera keys.
+        # A real Backend only understands its own camera keys.
         if camera not in (
             "robot0_agentview_left_image",
             "robot0_eye_in_hand_image",
@@ -1531,8 +1546,8 @@ class _RoboCasaStyleBackend(_ServoBackend):
         return super().back_project(camera=camera, pixel_x=pixel_x, pixel_y=pixel_y)
 
 
-def _robocasa_style_handlers() -> tuple[Mapping[str, ToolExecutor], _RoboCasaStyleBackend]:
-    backend = _RoboCasaStyleBackend()
+def _aliased_camera_handlers() -> tuple[Mapping[str, ToolExecutor], _AliasedCameraBackend]:
+    backend = _AliasedCameraBackend()
     handlers = build_robotics_tool_executors(
         vla_provider=_VLAProvider(),
         perception_provider=_PerceptionProvider(),
@@ -1541,8 +1556,8 @@ def _robocasa_style_handlers() -> tuple[Mapping[str, ToolExecutor], _RoboCasaSty
     return handlers, backend
 
 
-def test_robocasa_camera_aliases_round_trip_from_observation_to_back_project() -> None:
-    handlers, backend = _robocasa_style_handlers()
+def test_backend_camera_aliases_round_trip_from_observation_to_back_project() -> None:
+    handlers, backend = _aliased_camera_handlers()
 
     public = to_public_robot_observation(backend.observe())
     assert [(view.name, view.role.value) for view in public.rgb_views] == [
@@ -1595,7 +1610,7 @@ def test_robocasa_camera_aliases_round_trip_from_observation_to_back_project() -
 
 
 def test_segment_grounding_translates_public_camera_names() -> None:
-    handlers, backend = _robocasa_style_handlers()
+    handlers, backend = _aliased_camera_handlers()
     response = _invoke(
         handlers,
         ToolRequest(call_id="seg-rt-1", tool_id="segment", arguments={"query": "black bowl"}),
@@ -2033,3 +2048,222 @@ def test_environment_step_allowance_clamps_vla_end_to_end() -> None:
     assert len(inner_backend.calls) == 1
     assert transition.done is True
     assert transition.metadata["termination_reason"] == "max_episode_steps_exhausted"
+
+
+def test_vla_act_spec_advertises_a_narrowed_ceiling() -> None:
+    """Nothing validates arguments against the catalog, so the advertised
+    maximum has to match the ceiling the handler enforces."""
+
+    assert vla_act_spec() is VLA_ACT_SPEC
+    assert VLA_ACT_SPEC.parameters["properties"]["max_actions"]["maximum"] == MAX_ACTIONS_LIMIT
+
+    narrowed = vla_act_spec(max_actions_limit=25)
+
+    assert narrowed.tool_id == VLA_ACT_SPEC.tool_id
+    assert narrowed.parameters["properties"]["max_actions"]["maximum"] == 25
+    assert "maximum 25" in narrowed.parameters["properties"]["max_actions"]["description"]
+
+    with pytest.raises(ValueError, match="max_actions_limit must be <="):
+        vla_act_spec(max_actions_limit=MAX_ACTIONS_LIMIT + 1)
+
+
+def test_vla_act_rejects_a_request_above_the_configured_ceiling() -> None:
+    backend = _Backend()
+    tool = VLAActTool(
+        provider=_VLAProvider(),
+        episode=_episode(backend),
+        default_max_actions=25,
+        max_actions_limit=25,
+    )
+    arguments = {"instruction": "pick up the cup", "max_actions": 50}
+
+    response = tool.execute(
+        ToolRequest(call_id="vla-limit-1", tool_id="vla_act", arguments=arguments),
+        ExecutionContext(session_id="episode-1", timeout_s=12),
+    )
+
+    payload = _failure_payload(response)
+    assert payload["error"] == "bad arguments for vla_act: max_actions must be <= 25"
+    assert backend.calls == []
+
+
+def test_vla_act_ceiling_must_bound_its_own_default() -> None:
+    with pytest.raises(ValueError, match="default_max_actions must be <= max_actions_limit"):
+        VLAActTool(
+            provider=_VLAProvider(),
+            episode=_episode(_Backend()),
+            default_max_actions=50,
+            max_actions_limit=25,
+        )
+
+
+class _SlowServoBackend(_ServoBackend):
+    """A backend whose every native step outlives a short tool deadline."""
+
+    step_delay_s: float = 0.03
+
+    def execute(self, action: RobotAction) -> RobotTransition:
+        time.sleep(self.step_delay_s)
+        return super().execute(action)
+
+
+def _slow_handlers() -> tuple[Mapping[str, ToolExecutor], _SlowServoBackend]:
+    backend = _SlowServoBackend()
+    handlers = build_robotics_tool_executors(
+        vla_provider=_VLAProvider(),
+        perception_provider=_PerceptionProvider(),
+        episode=_episode(backend),
+    )
+    return handlers, backend
+
+
+def test_primitive_stops_at_the_tool_deadline_instead_of_spending_its_step_budget() -> None:
+    """`tool_timeout_s` is a hard policy bound; a primitive may not outrun it."""
+
+    handlers, backend = _slow_handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="gripper-timeout",
+            tool_id="set_gripper",
+            arguments={"open": False, "steps": 40},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=0.05),
+    )
+    payload = json.loads(response.stdout)
+
+    # One action is never abandoned mid-flight, so the deadline is observed at
+    # the next boundary: a couple of steps, not the requested forty.
+    assert response.exit_code == 0
+    assert payload["reached"] is False
+    assert 0 < payload["simulator_steps_executed"] < 40
+    assert len(backend.calls) == payload["simulator_steps_executed"]
+
+
+def test_primitive_without_any_progress_reports_the_deadline_as_a_failure() -> None:
+    handlers, backend = _slow_handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="gripper-immediate",
+            tool_id="set_gripper",
+            arguments={"open": False, "steps": 40},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=0.0000001),
+    )
+
+    payload = _failure_payload(response)
+    assert "timeout budget exhausted before any action executed" in payload["error"]
+    assert payload["simulator_steps_executed"] == 0
+    assert backend.calls == []
+
+
+def test_servo_primitive_also_honours_the_tool_deadline() -> None:
+    handlers, backend = _slow_handlers()
+
+    response = _invoke(
+        handlers,
+        ToolRequest(
+            call_id="move-timeout",
+            tool_id="move_to",
+            arguments={"x": 0.9, "y": 0.9, "z": 0.9, "max_steps": 60},
+        ),
+        ExecutionContext(session_id="episode-1", timeout_s=0.05),
+    )
+    payload = json.loads(response.stdout)
+
+    assert response.exit_code == 0
+    assert payload["reached"] is False
+    assert 0 < payload["simulator_steps_executed"] < 60
+    assert len(backend.calls) == payload["simulator_steps_executed"]
+
+
+def _raw_public_observation() -> PublicRobotObservation:
+    from alphaapollo.common.execution.robotics.schemas import (
+        ArtifactRef,
+        PublicRobotRGBView,
+        RobotCameraRole,
+    )
+
+    return PublicRobotObservation(
+        rgb_views=(
+            PublicRobotRGBView(
+                name="fixed_camera",
+                role=RobotCameraRole.FIXED,
+                artifact_ref=ArtifactRef(id="e" * 64, type="image/png", created_by="test"),
+                orientation="raw",
+            ),
+        )
+    )
+
+
+def test_mcp_perception_refuses_a_service_that_never_learned_orientation() -> None:
+    """Version skew must fail loudly, not return stored pixels labeled visible.
+
+    The orientation transform lives in the remote service -- the one part of
+    this path deployed independently of the client. A stale server ignores the
+    orientation it is sent and answers in the stored frame; everything
+    downstream would read those pixels as planner-visible with nothing failing.
+    A server that applies the transform stamps `metadata.pixel_frame`; when a
+    view declares a non-identity orientation, the stamp is mandatory.
+    """
+
+    client = _MCPClient(_MCPResult(structured_content={"items": [{"label": "cup", "score": 0.9}]}))
+    provider = MCPPerceptionProvider(client=client, provider="remote-perception")
+
+    with pytest.raises(MCPProviderError, match="pixel_frame"):
+        provider.inspect(
+            PerceptionRequest(
+                operation="segment",
+                observation=_raw_public_observation(),
+                query="cup",
+                timeout_s=5,
+            )
+        )
+
+
+def test_mcp_perception_accepts_a_service_that_acknowledges_the_frame() -> None:
+    client = _MCPClient(
+        _MCPResult(
+            structured_content={
+                "items": [{"label": "cup", "score": 0.9}],
+                "metadata": {"pixel_frame": "planner_visible"},
+            }
+        )
+    )
+    provider = MCPPerceptionProvider(client=client, provider="remote-perception")
+
+    result = provider.inspect(
+        PerceptionRequest(
+            operation="segment",
+            observation=_raw_public_observation(),
+            query="cup",
+            timeout_s=5,
+        )
+    )
+
+    assert result.items[0]["label"] == "cup"
+
+
+def test_mcp_perception_never_demands_the_stamp_for_identity_frames() -> None:
+    """An older server is still correct when the two frames coincide.
+
+    Identity orientations leave nothing to transform, so demanding the stamp
+    there would break every deployed service retroactively for no safety gain.
+    """
+
+    client = _MCPClient(_MCPResult(structured_content={"items": [{"label": "cup", "score": 0.9}]}))
+    provider = MCPPerceptionProvider(client=client, provider="remote-perception")
+
+    result = provider.inspect(
+        PerceptionRequest(
+            operation="segment",
+            observation=_public_observation(),
+            query="cup",
+            timeout_s=5,
+        )
+    )
+
+    assert result.items[0]["label"] == "cup"

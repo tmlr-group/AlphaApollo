@@ -21,6 +21,7 @@ __all__ = [
     "EnvironmentInitialization",
     "effective_task_seed",
     "initialize_environment",
+    "invoke_environment_init",
     "normalize_environment_init",
 ]
 
@@ -31,6 +32,7 @@ class EnvironmentInitialization:
 
     observation: Any
     metadata: Mapping[str, Any]
+    raw_observation: Any | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -57,6 +59,17 @@ def initialize_environment(
     seed: int | None,
 ) -> EnvironmentInitialization:
     """Initialize one Environment with the same context under every Runtime."""
+
+    return normalize_environment_init(invoke_environment_init(environment, task, seed=seed))
+
+
+def invoke_environment_init(
+    environment: Any,
+    task: AgentTask,
+    *,
+    seed: int | None,
+) -> Any:
+    """Invoke ``Environment.init`` without conflating startup with validation."""
 
     init = getattr(environment, "init", None)
     if not callable(init):
@@ -85,6 +98,12 @@ def initialize_environment(
     environment_config = metadata.pop("environment_config", {})
     if not isinstance(environment_config, Mapping):
         raise TypeError("environment_config metadata must be a mapping")
+    environment_user_prompt = metadata.pop("environment_user_prompt", task.prompt)
+    if not isinstance(environment_user_prompt, str) or not environment_user_prompt.strip():
+        raise TypeError("environment_user_prompt metadata must be a non-empty string")
+    # Agent-facing memory context: consumed by the trajectory slot when it
+    # builds the first model message, never part of the environment's view.
+    metadata.pop("agent_memory_context", None)
     result = init(
         EnvironmentContext(
             session_id=str(metadata.pop("session_id", task.task_id)),
@@ -93,16 +112,20 @@ def initialize_environment(
             branch_id=task.branch_id,
             round_index=task.round_index,
             sample_id=task.sample_id,
-            seed=effective_task_seed(task, seed),
+            seed=(
+                task.environment_seed
+                if task.environment_seed is not None
+                else effective_task_seed(task, seed)
+            ),
             routing_key=task.routing_key,
             system_prompt=task.system,
-            user_prompt=task.prompt,
+            user_prompt=environment_user_prompt,
             task_payload=copy.deepcopy(dict(task_payload)),
             environment_config=copy.deepcopy(dict(environment_config)),
             metadata=metadata,
         )
     )
-    return normalize_environment_init(result)
+    return result
 
 
 def normalize_environment_init(result: Any) -> EnvironmentInitialization:
@@ -110,6 +133,7 @@ def normalize_environment_init(result: Any) -> EnvironmentInitialization:
 
     if isinstance(result, tuple) and len(result) == 2:
         observation, metadata = result
+        raw_observation = None
     else:
         if isinstance(result, type) or not is_dataclass(result):
             raise TypeError(
@@ -120,7 +144,12 @@ def normalize_environment_init(result: Any) -> EnvironmentInitialization:
             raise TypeError("Environment init record is missing field(s): " + ", ".join(missing))
         observation = result.observation
         metadata = result.metadata
+        raw_observation = getattr(result, "raw_observation", None)
     metadata = {} if metadata is None else metadata
     if not isinstance(metadata, Mapping):
         raise TypeError("Environment init metadata must be a mapping")
-    return EnvironmentInitialization(observation, copy.deepcopy(dict(metadata)))
+    return EnvironmentInitialization(
+        observation,
+        copy.deepcopy(dict(metadata)),
+        copy.deepcopy(raw_observation),
+    )

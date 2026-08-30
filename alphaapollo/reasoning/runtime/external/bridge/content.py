@@ -27,12 +27,18 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from alphaapollo.common.environment.model_content import (
+    MAX_MODEL_CONTENT_BLOCKS,
+    MAX_MODEL_INLINE_IMAGE_DATA_CHARS,
+    MAX_MODEL_PROJECTED_CONTENT_CHARS,
+)
+
 __all__ = ["mcp_content_block", "mcp_content_blocks"]
 
 _IMAGE_MIME_PATTERN = re.compile(r"image/[A-Za-z0-9.+-]+")
-_MAX_INLINE_IMAGE_DATA_CHARS = 8 * 1024 * 1024
-_MAX_CONTENT_BLOCKS = 64
-_MAX_PROJECTED_CONTENT_CHARS = 8 * 1024 * 1024
+_MAX_INLINE_IMAGE_DATA_CHARS = MAX_MODEL_INLINE_IMAGE_DATA_CHARS
+_MAX_CONTENT_BLOCKS = MAX_MODEL_CONTENT_BLOCKS
+_MAX_PROJECTED_CONTENT_CHARS = MAX_MODEL_PROJECTED_CONTENT_CHARS
 
 
 def mcp_content_block(value: Any) -> dict[str, Any]:

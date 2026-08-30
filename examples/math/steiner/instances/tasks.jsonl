@@ -1,0 +1,1 @@
+{"task_id":"euclidean-steiner-scale-suite","question":"Given point sets in 2D and 3D, implement an algorithm that connects every point with a tree of minimum total Euclidean edge length. The algorithm may introduce additional Steiner points.","task":"steiner"}
