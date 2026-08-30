@@ -44,6 +44,7 @@ it is not a matched condition against agents whose native tools switch off.
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -140,14 +141,26 @@ class CodexSession:
         argv.extend(self._settings.extra_args)
         return argv
 
-    def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+    def run(
+        self,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: threading.Event | None = None,
+    ) -> ExternalRunOutcome:
         if self._closed:
             raise RuntimeError("CodexSession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
         # Codex has no --system-prompt, so the role's system text is prepended.
         prompt = f"{task.system}\n\n{task.prompt}" if task.system else task.prompt
-        run = run_cli(self.argv(), prompt=prompt, workspace=workspace, settings=self._settings)
+        run = run_cli(
+            self.argv(),
+            prompt=prompt,
+            workspace=workspace,
+            settings=self._settings,
+            cancel=cancel,
+        )
         return finalize_outcome(
             parse_exec_json(run.stdout),
             run,

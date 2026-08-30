@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +93,14 @@ class TestArgv:
         PiSession(runner=recorder).run(_task(), workspace=Path("/tmp"))
         assert "compute 9/3*60 + 24" not in recorder.argv
         assert recorder.kwargs["prompt"] == "compute 9/3*60 + 24"
+
+    def test_cancellation_is_forwarded_to_the_cli_runner(self, tmp_path: Path) -> None:
+        recorder = _Recorder(stdout="")
+        stop = threading.Event()
+
+        PiSession(runner=recorder).run(_task(), workspace=tmp_path, cancel=stop)
+
+        assert recorder.kwargs["cancel"] is stop
 
     def test_reserved_bridge_environment_is_rebuilt_for_each_session(self, tmp_path: Path) -> None:
         stale = {
@@ -776,6 +785,15 @@ def test_codex_via_pi_records_both_the_logical_agent_and_runner(
     assert outcome.provider_metadata["agent"] == "codex_via_pi"
     assert outcome.provider_metadata["runner"] == "pi"
     assert outcome.provider_metadata["provider"] == "openai-codex"
+
+
+def test_codex_via_pi_forwards_cancellation_to_its_pi_runner(tmp_path: Path) -> None:
+    recorder = _Recorder(stdout="")
+    stop = threading.Event()
+
+    CodexViaPiSession(runner=recorder).run(_task(), workspace=tmp_path, cancel=stop)
+
+    assert recorder.kwargs["cancel"] is stop
 
 
 @pytest.mark.skipif(

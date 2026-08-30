@@ -440,11 +440,11 @@ def test_oversized_image_response_is_an_explicit_bounded_error(
     assert result.content_blocks() == (
         {"type": "text", "text": json.dumps(payload, sort_keys=True)},
     )
-    assert retry.observation_payload()["error"] == {
-        "code": "environment_terminated",
-        "message": "Runtime-owned Environment has already terminated",
-        "termination_reason": "environment_bridge_response_too_large",
-    }
+    retry_error = retry.observation_payload()["error"]
+    assert retry_error["code"] == "environment_terminated"
+    assert retry_error["retryable"] is False
+    assert retry_error["termination_reason"] == "environment_bridge_response_too_large"
+    assert "Stop calling tools now" in retry_error["message"]
     assert len(owner.transitions) == 1
     assert owner.rejected_post_termination_calls == 1
     assert len(owner.errors) == 1
@@ -465,7 +465,8 @@ def test_post_step_projection_failure_seals_the_action_boundary(tmp_path: Path) 
 
     environment = _Environment()
     endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
-    owner = RuntimeEnvironmentSocket(environment, endpoint)
+    notified: list[str] = []
+    owner = RuntimeEnvironmentSocket(environment, endpoint, on_terminal=notified.append)
     bridge = EnvironmentSocketToolBridge(endpoint)
     try:
         failed = bridge.dispatch(
@@ -480,11 +481,12 @@ def test_post_step_projection_failure_seals_the_action_boundary(tmp_path: Path) 
         owner.close()
 
     assert failed.observation_payload()["error"]["code"] == "environment_bridge_failed"
-    assert retry.observation_payload()["error"] == {
-        "code": "environment_terminated",
-        "message": "Runtime-owned Environment has already terminated",
-        "termination_reason": "environment_bridge_failed",
-    }
+    retry_error = retry.observation_payload()["error"]
+    assert retry_error["code"] == "environment_terminated"
+    assert retry_error["retryable"] is False
+    assert retry_error["termination_reason"] == "environment_bridge_failed"
+    assert "Stop calling tools now" in retry_error["message"]
+    assert notified == ["environment_bridge_failed"]
     assert environment.steps == 1
     assert len(owner.transitions) == 1
     assert owner.rejected_post_termination_calls == 1
@@ -513,7 +515,8 @@ def test_terminal_environment_rejects_later_calls_without_stepping(tmp_path: Pat
 
     environment = _Environment()
     endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
-    owner = RuntimeEnvironmentSocket(environment, endpoint)
+    notified: list[str] = []
+    owner = RuntimeEnvironmentSocket(environment, endpoint, on_terminal=notified.append)
     bridge = EnvironmentSocketToolBridge(endpoint)
     try:
         first_result = bridge.dispatch(
@@ -529,7 +532,10 @@ def test_terminal_environment_rejects_later_calls_without_stepping(tmp_path: Pat
     second = second_result.observation_payload()
     assert first["ok"] is True
     assert second["error"]["code"] == "environment_terminated"
+    assert second["error"]["retryable"] is False
     assert second["error"]["termination_reason"] == "max_tool_calls"
+    assert "Stop calling tools now" in second["error"]["message"]
+    assert notified == ["max_tool_calls"]
     assert len(environment.actions) == 1
     assert len(owner.transitions) == 1
     assert owner.rejected_post_termination_calls == 1
@@ -537,6 +543,102 @@ def test_terminal_environment_rejects_later_calls_without_stepping(tmp_path: Pat
     assert first_result.content_blocks() == (
         {"type": "text", "text": json.dumps(first, sort_keys=True)},
     )
+
+
+def test_terminal_notification_follows_the_reply_and_runs_outside_the_state_lock(
+    tmp_path: Path,
+) -> None:
+    class _Environment:
+        def step(self, _action: object) -> EnvironmentTransition:
+            return EnvironmentTransition(
+                observation="done",
+                reward=1.0,
+                done=True,
+                success=True,
+                termination_reason="task_success",
+            )
+
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    order: list[str] = []
+    holder: dict[str, RuntimeEnvironmentSocket] = {}
+
+    def inspect_socket(_reason: str) -> None:
+        # Both properties take the socket state lock. Calling this callback
+        # under that lock would deadlock the bridge request.
+        assert len(holder["socket"].transitions) == 1
+        assert holder["socket"].rejected_post_termination_calls == 0
+        order.append("stop")
+
+    owner = RuntimeEnvironmentSocket(_Environment(), endpoint, on_terminal=inspect_socket)
+    holder["socket"] = owner
+    original_send = owner._send_response
+
+    def recording_send(*args: Any, **kwargs: Any) -> Any:
+        result = original_send(*args, **kwargs)
+        order.append("reply-sent")
+        return result
+
+    owner._send_response = recording_send  # type: ignore[method-assign]
+    try:
+        result = EnvironmentSocketToolBridge(endpoint).dispatch(
+            {"id": "one", "function": {"name": "bash", "arguments": {}}}, None
+        )
+    finally:
+        owner.close()
+
+    assert result.observation_payload()["ok"] is True
+    assert order == ["reply-sent", "stop"]
+
+
+def test_terminal_without_a_reason_notifies_once_as_completed(tmp_path: Path) -> None:
+    class _Environment:
+        def __init__(self) -> None:
+            self.steps = 0
+
+        def step(self, _action: object) -> dict[str, object]:
+            self.steps += 1
+            return {"observation": "done", "reward": 0.0, "done": True}
+
+    environment = _Environment()
+    notified: list[str] = []
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(environment, endpoint, on_terminal=notified.append)
+    bridge = EnvironmentSocketToolBridge(endpoint)
+    try:
+        bridge.dispatch({"id": "one", "function": {"name": "bash", "arguments": {}}}, None)
+        refused = bridge.dispatch(
+            {"id": "two", "function": {"name": "bash", "arguments": {}}}, None
+        )
+    finally:
+        owner.close()
+
+    assert notified == ["completed"]
+    assert environment.steps == 1
+    assert refused.observation_payload()["error"]["termination_reason"] == "completed"
+
+
+def test_terminal_notification_failure_is_retained(tmp_path: Path) -> None:
+    class _Environment:
+        def step(self, _action: object) -> EnvironmentTransition:
+            return EnvironmentTransition(
+                observation="done", reward=1.0, done=True, termination_reason="completed"
+            )
+
+    def fail_notification(reason: str) -> None:
+        raise RuntimeError(f"cannot stop agent after {reason}")
+
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(_Environment(), endpoint, on_terminal=fail_notification)
+    try:
+        result = EnvironmentSocketToolBridge(endpoint).dispatch(
+            {"id": "one", "function": {"name": "bash", "arguments": {}}}, None
+        )
+    finally:
+        owner.close()
+
+    assert result.observation_payload()["ok"] is True
+    assert len(owner.errors) == 1
+    assert "cannot stop agent after completed" in str(owner.errors[0])
 
 
 def test_rejected_local_peers_do_not_poison_the_owned_session(tmp_path: Path) -> None:

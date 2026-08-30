@@ -39,6 +39,7 @@ import os
 import signal
 import socket
 import subprocess
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -693,6 +694,7 @@ def _validate_external_runtime_resource(
             "workspace_root",
             "keep_workspaces",
             "reuse_workspace",
+            "post_termination_grace_s",
             "launcher",
             "session",
             "tools",
@@ -714,6 +716,17 @@ def _validate_external_runtime_resource(
         raise ConfigError(f"{where}.options.keep_workspaces must be a bool")
     if not isinstance(options.get("reuse_workspace", False), bool):
         raise ConfigError(f"{where}.options.reuse_workspace must be a bool")
+    grace = options.get("post_termination_grace_s", 30.0)
+    if (
+        isinstance(grace, bool)
+        or not isinstance(grace, (int, float))
+        or not 0 <= grace <= threading.TIMEOUT_MAX
+        or not math.isfinite(grace)
+    ):
+        raise ConfigError(
+            f"{where}.options.post_termination_grace_s must be a finite number "
+            f"between 0 and {threading.TIMEOUT_MAX}"
+        )
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
     runner = _build_external_cli_runner(
@@ -1343,6 +1356,7 @@ def _build_external_runtime(
         reuse_workspace=options.get("reuse_workspace", False),
         concurrency=options.get("concurrency", 1),
         environment_factory=environment_factory,
+        post_termination_grace_s=options.get("post_termination_grace_s", 30.0),
     )
 
 

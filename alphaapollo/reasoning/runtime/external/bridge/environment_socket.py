@@ -49,6 +49,11 @@ ENVIRONMENT_SOCKET_NAME = ".alphaapollo-environment.json"
 ENVIRONMENT_UNIX_SOCKET_NAME = ".alphaapollo-environment.sock"
 _MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 _CLOSE_TIMEOUT_S = 2.0
+_TERMINATED_GUIDANCE = (
+    "The episode has ended and this environment will not accept further tool calls. "
+    "Retrying will fail identically. Stop calling tools now and end your turn with "
+    "a brief final message."
+)
 
 
 class _MessageTooLargeError(ValueError):
@@ -58,11 +63,20 @@ class _MessageTooLargeError(ValueError):
 class RuntimeEnvironmentSocket:
     """Serve one initialized Environment and retain its real transitions."""
 
-    def __init__(self, environment: Any, path: Path) -> None:
+    def __init__(
+        self,
+        environment: Any,
+        path: Path,
+        *,
+        on_terminal: Callable[[str], None] | None = None,
+    ) -> None:
         if not callable(getattr(environment, "step", None)):
             raise TypeError("Environment must expose step()")
+        if on_terminal is not None and not callable(on_terminal):
+            raise TypeError("on_terminal must be callable when provided")
         self._environment = environment
         self._path = path
+        self._on_terminal = on_terminal
         self._token = secrets.token_urlsafe(32)
         self._transitions: list[EnvironmentTransition] = []
         self._errors: list[BaseException] = []
@@ -74,6 +88,7 @@ class RuntimeEnvironmentSocket:
         self._after_stopped: tuple[Callable[[], Any], Future[Any]] | None = None
         self._after_stopped_registered = False
         self._terminal_reason: str | None = None
+        self._pending_terminal_notification: str | None = None
         self._rejected_post_termination_calls = 0
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._unix_server: socket.socket | None = None
@@ -279,7 +294,8 @@ class RuntimeEnvironmentSocket:
                     connection,
                     _error_response(
                         "environment_terminated",
-                        "Runtime-owned Environment has already terminated",
+                        _TERMINATED_GUIDANCE,
+                        retryable=False,
                         termination_reason=terminal_reason,
                     ),
                 )
@@ -292,7 +308,7 @@ class RuntimeEnvironmentSocket:
             with self._state_lock:
                 self._transitions.append(transition)
                 if transition.done:
-                    self._terminal_reason = transition.termination_reason
+                    self._latch_terminal_locked(transition.termination_reason or "completed")
             payload = _tool_payload(transition)
             response = {
                 "payload": payload,
@@ -314,6 +330,10 @@ class RuntimeEnvironmentSocket:
                 "Runtime-owned Environment failed to step the tool call",
             )
         self._send_response(connection, response, after_action=action_attempted)
+        # A zero grace period must still let the agent receive the transition
+        # that ended its episode. Notify only after the response is on the wire,
+        # and never while the state lock is held.
+        self._notify_terminal()
 
     def _send_response(
         self,
@@ -364,8 +384,31 @@ class RuntimeEnvironmentSocket:
 
         with self._state_lock:
             self._errors.append(exc)
-            if self._terminal_reason is None:
-                self._terminal_reason = reason
+            self._latch_terminal_locked(reason)
+
+    def _latch_terminal_locked(self, reason: str) -> None:
+        """Record the first terminal reason while ``_state_lock`` is held."""
+
+        if self._terminal_reason is not None:
+            return
+        self._terminal_reason = reason
+        if self._on_terminal is not None:
+            self._pending_terminal_notification = reason
+
+    def _notify_terminal(self) -> None:
+        """Deliver one terminal notification outside the socket state lock."""
+
+        with self._state_lock:
+            reason = self._pending_terminal_notification
+            self._pending_terminal_notification = None
+        if reason is None:
+            return
+        assert self._on_terminal is not None
+        try:
+            self._on_terminal(reason)
+        except BaseException as exc:  # noqa: BLE001 - surfaced by the owning Runtime
+            with self._state_lock:
+                self._errors.append(exc)
 
 
 class EnvironmentSocketToolBridge:

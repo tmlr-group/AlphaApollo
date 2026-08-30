@@ -11,6 +11,7 @@ import json
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -358,6 +359,43 @@ class TestHonestLabelling:
         assert result.final_text == "answer after the limit"
         assert result.metadata["environment"]["discarded_post_termination_turns"] == 1
         assert result.metadata["environment"]["bounded_after_termination"] is True
+
+    @pytest.mark.parametrize(
+        ("process_reason", "expected"),
+        [
+            ("cancelled", "task_success"),
+            ("timeout", "timeout"),
+            ("external_error", "external_error"),
+        ],
+    )
+    def test_cancelled_process_defers_to_the_environment_episode_reason(
+        self, process_reason: str, expected: str
+    ) -> None:
+        outcome = ExternalRunOutcome(
+            final_text="done",
+            events=(
+                ExternalEvent(kind="tool_call", tool_call=_tool_call()),
+                ExternalEvent(kind="tool_result", content="done", call_id="call-0"),
+            ),
+            termination_reason=process_reason,
+            provider_metadata={"cancelled_by_runtime": process_reason == "cancelled"},
+        )
+
+        result = project_outcome(
+            _task(),
+            outcome,
+            agent="fake",
+            model="m",
+            sampling=SAMPLING,
+            environment_transitions=(
+                _real_transition(tool_id="bash", done=True, reason="task_success"),
+            ),
+        )
+
+        assert result.termination_reason == expected
+        assert result.metadata["external"]["cancelled_by_runtime"] is (
+            process_reason == "cancelled"
+        )
 
     def test_terminal_parallel_step_retains_answer_and_accounts_for_rejected_call(self) -> None:
         events = (
@@ -799,6 +837,133 @@ class TestRunBatchContract:
         assert result.metadata["environment"]["rejected_post_termination_tool_calls"] == 1
         assert result.metadata["environment"]["bounded_after_termination"] is True
 
+    def test_terminal_environment_cancels_the_session_after_its_reply(self) -> None:
+        received: list[threading.Event] = []
+
+        class TerminalEnvironment(_RecordingEnvironment):
+            def step(self, action: object) -> EnvironmentTransition:
+                self.actions.append(action)
+                return EnvironmentTransition(
+                    observation="done",
+                    reward=1.0,
+                    done=True,
+                    success=True,
+                    termination_reason="task_success",
+                    metadata={"tool_request": {"tool_id": "bash"}},
+                )
+
+        class StopWatchingSession:
+            def run(
+                self,
+                task: AgentTask,
+                *,
+                workspace: Path,
+                cancel: threading.Event | None = None,
+            ) -> ExternalRunOutcome:
+                del task
+                assert cancel is not None
+                received.append(cancel)
+                call = _tool_call()
+                result = EnvironmentSocketToolBridge(workspace / ENVIRONMENT_SOCKET_NAME).dispatch(
+                    {"id": call.id, "function": {"name": call.name, "arguments": {}}},
+                    None,
+                )
+                # With zero grace, returning from dispatch means the reply was
+                # delivered and the Runtime stop has already been armed.
+                assert cancel.wait(2.0)
+                return ExternalRunOutcome(
+                    final_text="done",
+                    events=(
+                        ExternalEvent(kind="tool_call", tool_call=call),
+                        ExternalEvent(
+                            kind="tool_result",
+                            content=json.dumps(result.observation_payload()),
+                            call_id=call.id,
+                            tool_id=call.name,
+                        ),
+                    ),
+                    termination_reason="cancelled",
+                    provider_metadata={"cancelled_by_runtime": True},
+                )
+
+            def close(self) -> None:
+                return None
+
+        result = ExternalAgentRuntime(
+            StopWatchingSession,
+            agent="fake",
+            model="m",
+            environment_factory=lambda _task: TerminalEnvironment(),
+            post_termination_grace_s=0,
+        ).run(_task(tools=("bash",)))
+
+        assert len(received) == 1
+        assert result.termination_reason == "task_success"
+        assert result.metadata["external"]["cancelled_by_runtime"] is True
+
+    def test_completed_session_cancels_its_pending_stop_timer(self) -> None:
+        received: list[threading.Event] = []
+
+        class TerminalEnvironment(_RecordingEnvironment):
+            def step(self, action: object) -> EnvironmentTransition:
+                self.actions.append(action)
+                return EnvironmentTransition(
+                    observation="done",
+                    reward=1.0,
+                    done=True,
+                    success=True,
+                    termination_reason="task_success",
+                    metadata={"tool_request": {"tool_id": "bash"}},
+                )
+
+        class FastSession:
+            def run(
+                self,
+                task: AgentTask,
+                *,
+                workspace: Path,
+                cancel: threading.Event | None = None,
+            ) -> ExternalRunOutcome:
+                del task
+                assert cancel is not None
+                received.append(cancel)
+                call = _tool_call()
+                payload = (
+                    EnvironmentSocketToolBridge(workspace / ENVIRONMENT_SOCKET_NAME)
+                    .dispatch(
+                        {"id": call.id, "function": {"name": call.name, "arguments": {}}},
+                        None,
+                    )
+                    .observation_payload()
+                )
+                return ExternalRunOutcome(
+                    final_text="done",
+                    events=(
+                        ExternalEvent(kind="tool_call", tool_call=call),
+                        ExternalEvent(
+                            kind="tool_result",
+                            content=json.dumps(payload),
+                            call_id=call.id,
+                            tool_id=call.name,
+                        ),
+                    ),
+                )
+
+            def close(self) -> None:
+                return None
+
+        ExternalAgentRuntime(
+            FastSession,
+            agent="fake",
+            model="m",
+            environment_factory=lambda _task: TerminalEnvironment(),
+            post_termination_grace_s=0.05,
+        ).run(_task(tools=("bash",)))
+        time.sleep(0.1)
+
+        assert len(received) == 1
+        assert received[0].is_set() is False
+
     def test_preserves_order_and_identity(self) -> None:
         runtime = ExternalAgentRuntime(
             session_factory("fake", {"echo_prompt": True}), agent="fake", model="m"
@@ -1208,6 +1373,28 @@ class TestConstruction:
                 reuse_workspace="yes",  # type: ignore[arg-type]
             )
 
+    @pytest.mark.parametrize(
+        "grace",
+        [-1, True, float("nan"), float("inf"), threading.TIMEOUT_MAX + 1, 10**1000],
+    )
+    def test_rejects_an_unusable_post_termination_grace(self, grace: object) -> None:
+        with pytest.raises(ValueError, match="post_termination_grace_s"):
+            ExternalAgentRuntime(
+                session_factory("fake"),
+                agent="fake",
+                model="m",
+                post_termination_grace_s=grace,  # type: ignore[arg-type]
+            )
+
+    def test_accepts_the_timer_boundary_for_post_termination_grace(self) -> None:
+        runtime = ExternalAgentRuntime(
+            session_factory("fake"),
+            agent="fake",
+            model="m",
+            post_termination_grace_s=threading.TIMEOUT_MAX,
+        )
+        runtime.close()
+
     def test_registry_rejects_an_unknown_agent(self) -> None:
         with pytest.raises(ValueError, match="unknown external agent"):
             session_factory("gpt-cli")
@@ -1616,8 +1803,14 @@ class TestEnvironmentThreadConfinement:
         original_socket = environment_socket.RuntimeEnvironmentSocket
 
         class _RecordingSocket(original_socket):
-            def __init__(self, environment: object, path: Path) -> None:
-                super().__init__(environment, path)
+            def __init__(
+                self,
+                environment: object,
+                path: Path,
+                *,
+                on_terminal: Callable[[str], None] | None = None,
+            ) -> None:
+                super().__init__(environment, path, on_terminal=on_terminal)
                 sockets.append(self)
 
         class _ReturningWhileToolRuns:
