@@ -40,6 +40,8 @@ data-parquet = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anndata", marker = "extra == 'bio'", specifier = ">=0.10" },
+    { name = "chromadb", marker = "extra == 'memory'", specifier = ">=1.5.9,<2" },
     { name = "datasets", marker = "extra == 'data'", specifier = ">=2.16,<6" },
     { name = "datasets", marker = "extra == 'learning'", specifier = ">=2.16,<6" },
     { name = "faiss-cpu", marker = "extra == 'search-retriever'", specifier = ">=1.8,<2" },
@@ -56,6 +58,7 @@ requires-dist = [
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.27,<2" },
     { name = "mcp", marker = "extra == 'robotics-services'", specifier = ">=1.27,<2" },
     { name = "mcp", marker = "extra == 'test'", specifier = ">=1.27,<2" },
+    { name = "mem0ai", marker = "extra == 'memory'", specifier = ">=2.0.11,<2.1" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "numpy", marker = "extra == 'robotics-services'", specifier = ">=1.24" },
     { name = "omegaconf", specifier = ">=2.3" },
@@ -68,6 +71,7 @@ requires-dist = [
     { name = "openai", marker = "extra == 'dev'", specifier = ">=1.0" },
     { name = "openai", marker = "extra == 'learning'", specifier = ">=1.23.6" },
     { name = "pillow", marker = "extra == 'dev'", specifier = ">=10" },
+    { name = "pillow", marker = "extra == 'environments'", specifier = ">=10" },
     { name = "pillow", marker = "extra == 'learning'", specifier = ">=10" },
     { name = "pillow", marker = "extra == 'test'", specifier = ">=10" },
     { name = "pyarrow", marker = "extra == 'data'", specifier = ">=15,<26" },
@@ -87,6 +91,11 @@ requires-dist = [
     { name = "requests", marker = "extra == 'learning'", specifier = ">=2.31" },
     { name = "requests", marker = "extra == 'test'", specifier = ">=2.31" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.15.6" },
+    { name = "scanpy", marker = "extra == 'bio'", specifier = ">=1.10" },
+    { name = "scipy", marker = "extra == 'dev'", specifier = ">=1.11,<2" },
+    { name = "scipy", marker = "extra == 'math-demo'", specifier = ">=1.11,<2" },
+    { name = "scipy", marker = "extra == 'test'", specifier = ">=1.11,<2" },
+    { name = "sentence-transformers", marker = "extra == 'memory'", specifier = ">=5.6,<6" },
     { name = "setuptools", marker = "extra == 'sokoban'", specifier = "<81" },
     { name = "skillopt", marker = "extra == 'learning'", git = "https://github.com/microsoft/SkillOpt.git?rev=e4ea6a6771e797ef820cdd8bfea64c57e0481065" },
     { name = "sympy", marker = "extra == 'dev'", specifier = ">=1.12,<2" },
@@ -100,7 +109,7 @@ requires-dist = [
     { name = "transformers", marker = "extra == 'robotics-services'", specifier = ">=5.0,<6" },
     { name = "uvicorn", marker = "extra == 'search-retriever'", specifier = ">=0.30" },
 ]
-provides-extras = ["api", "mcp", "test", "dev", "learning", "environments", "data", "math", "data-parquet", "search-retriever", "robotics-services", "sokoban"]
+provides-extras = ["api", "mcp", "test", "dev", "learning", "environments", "bio", "memory", "data", "math", "math-demo", "data-parquet", "search-retriever", "robotics-services", "sokoban"]
 
 [[package]]
 name = "alphaapollo-robotics-environment"

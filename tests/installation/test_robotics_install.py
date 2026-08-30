@@ -17,6 +17,15 @@ DISPATCHER = REPOSITORY_ROOT / "requirements" / "install.sh"
 ROBOTICS_INSTALLER = REPOSITORY_ROOT / "requirements" / "robotics" / "install.sh"
 
 
+def test_environments_extra_declares_the_planner_image_decoder() -> None:
+    """Raw Remote/custom backends must not rely on LIBERO's transitive Pillow."""
+
+    tomllib = pytest.importorskip("tomllib")
+    metadata = tomllib.loads((REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+    assert "pillow>=10" in metadata["project"]["optional-dependencies"]["environments"]
+
+
 def _run(*arguments: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ("bash", str(DISPATCHER), *arguments),

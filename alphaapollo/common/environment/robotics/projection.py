@@ -28,9 +28,18 @@ from alphaapollo.common.environment.default.projection import (
     normalize,
     tool_response_payload,
 )
+from alphaapollo.common.environment.model_content import (
+    MAX_MODEL_CONTENT_BLOCKS,
+    MAX_MODEL_INLINE_IMAGE_DATA_CHARS,
+    MAX_MODEL_PROJECTED_CONTENT_CHARS,
+)
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
-from alphaapollo.common.execution.robotics import PublicRobotObservation
-from alphaapollo.common.execution.robotics.schemas import RobotImageOrientation
+from alphaapollo.common.execution.robotics import (
+    PlannerImageTransform,
+    PublicRobotObservation,
+    RobotImageOrientation,
+    planner_image_transform,
+)
 
 __all__ = [
     "agent_observation_payload",
@@ -226,6 +235,8 @@ def load_observation_image_blocks(
     Artifact loading is intentionally separate from continuation assembly. A
     missing mid-episode frame must fail the owning environment step instead of
     escaping later from the Runtime's batch-wide transcript projection.
+    Final encoded blocks are checked against the shared model-content budget,
+    including the aggregate across every camera view.
     """
 
     if not isinstance(observation, PublicRobotObservation):
@@ -325,14 +336,8 @@ def _upright_png(
     Pillow would write it back with lossy defaults.
     """
 
-    # A Backend that declares nothing has not claimed its frames are raw, and
-    # correcting on a guess is the failure this function exists to remove. The
-    # shipped MuJoCo Backends all declare ``raw``; the fake one produces
-    # synthetic frames with no true orientation, and they are left alone.
-    if orientation is None:
-        return None
-    resolved = RobotImageOrientation(orientation)
-    if resolved is RobotImageOrientation.UPRIGHT:
+    transform = planner_image_transform(orientation)
+    if transform is PlannerImageTransform.IDENTITY:
         return None
     try:
         import io
@@ -343,9 +348,9 @@ def _upright_png(
     _reject_oversized_frame(data)
     with Image.open(io.BytesIO(data)) as image:
         _reject_oversized_frame(data, size=image.size)
-        if resolved is RobotImageOrientation.RAW:
+        if transform is PlannerImageTransform.FLIP_TOP_BOTTOM:
             corrected = image.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
-        else:  # ROTATE_180
+        else:  # FLIP_LEFT_RIGHT
             corrected = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
         buffer = io.BytesIO()
         corrected.convert("RGB").save(buffer, format="PNG")
@@ -356,7 +361,14 @@ def _image_blocks(
     observation: PublicRobotObservation,
     load_artifact: Callable[[Any], bytes],
 ) -> list[dict[str, Any]]:
+    block_count = 2 * len(observation.rgb_views)
+    if block_count > MAX_MODEL_CONTENT_BLOCKS:
+        raise ValueError(
+            f"model-visible image content requires {block_count} blocks, over the "
+            f"{MAX_MODEL_CONTENT_BLOCKS} block limit"
+        )
     blocks: list[dict[str, Any]] = []
+    projected_chars = 0
     for view in observation.rgb_views:
         ref = view.artifact_ref
         role = view.name
@@ -371,8 +383,19 @@ def _image_blocks(
             # The corrected copy is a PNG regardless of what was stored, so the
             # data URL has to say so rather than repeat the artifact's type.
             data, media_type = corrected, "image/png"
-        blocks.append({"type": "text", "text": role.upper()})
+        role_label = role.upper()
         encoded = base64.b64encode(data).decode("ascii")
+        if len(encoded) > MAX_MODEL_INLINE_IMAGE_DATA_CHARS:
+            raise ValueError(
+                f"model-visible frame {role!r} is {len(encoded)} base64 characters after "
+                "orientation correction, over the inline size limit"
+            )
+        projected_chars += len(role_label) + len(encoded)
+        if projected_chars > MAX_MODEL_PROJECTED_CONTENT_CHARS:
+            raise ValueError(
+                "model-visible image blocks exceed the aggregate size limit after encoding"
+            )
+        blocks.append({"type": "text", "text": role_label})
         blocks.append(
             {
                 "type": "image_url",

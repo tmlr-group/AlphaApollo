@@ -1870,13 +1870,13 @@ def test_agent_failure_counters_are_validated_and_bounded() -> None:
 
 
 class TestModelVisibleImageOrientation:
-    """The planner must see the scene the same way up as the policy does.
+    """The planner must see the physical scene upright.
 
     A MuJoCo Backend stores the raw render buffer, which is upside down. The
-    VLA adapter turns it back before the policy sees it. The planner reads the
-    same stored bytes, so without the same step it was asked spatial questions
-    -- which bowl is *between* the plate and the ramekin -- about an upside-down
-    picture. Nothing failed; the answers were just worse.
+    VLA adapter applies its own training-pinned orientation, while a planner
+    reading the same stored bytes needs the true upright scene for spatial
+    questions such as which bowl is between two others. Without that projection
+    nothing failed; the answers were just worse.
     """
 
     @staticmethod
@@ -1994,6 +1994,109 @@ class TestModelVisibleImageOrientation:
         assert raw_block["image_url"]["url"].startswith("data:image/png;base64,")
         # An untouched frame keeps whatever the artifact declared.
         assert untouched_block["image_url"]["url"].startswith("data:image/png;base64,")
+
+    @staticmethod
+    def _high_entropy_jpeg() -> bytes:
+        import io
+
+        from PIL import Image
+
+        width = height = 96
+        pixels = bytes((index * 73 + index // 11 * 29) % 256 for index in range(width * height * 3))
+        buffer = io.BytesIO()
+        Image.frombytes("RGB", (width, height), pixels).save(buffer, format="JPEG", quality=85)
+        return buffer.getvalue()
+
+    def test_orientation_correction_checks_the_final_inline_image_budget(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A small JPEG may become a much larger lossless corrected frame."""
+
+        import base64
+
+        from alphaapollo.common.environment.robotics import projection
+        from alphaapollo.common.execution.robotics.schemas import (
+            ArtifactRef,
+            PublicRobotObservation,
+            PublicRobotRGBView,
+            RobotCameraRole,
+        )
+
+        stored = self._high_entropy_jpeg()
+        corrected = projection._upright_png(stored, "raw")
+        assert corrected is not None
+        stored_chars = len(base64.b64encode(stored))
+        corrected_chars = len(base64.b64encode(corrected))
+        assert stored_chars < corrected_chars
+        monkeypatch.setattr(
+            projection,
+            "MAX_MODEL_INLINE_IMAGE_DATA_CHARS",
+            corrected_chars - 1,
+        )
+        view = PublicRobotRGBView(
+            name="fixed_camera",
+            role=RobotCameraRole.FIXED,
+            artifact_ref=ArtifactRef(id="1" * 64, type="image/jpeg", created_by="test"),
+            orientation="raw",
+        )
+
+        with pytest.raises(ValueError, match="after orientation correction.*inline size limit"):
+            projection.load_observation_image_blocks(
+                PublicRobotObservation(rgb_views=(view,)),
+                lambda _ref: stored,
+            )
+
+    def test_all_corrected_views_share_one_final_aggregate_budget(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import base64
+
+        from alphaapollo.common.environment.robotics import projection
+        from alphaapollo.common.execution.robotics.schemas import (
+            ArtifactRef,
+            PublicRobotObservation,
+            PublicRobotRGBView,
+            RobotCameraRole,
+        )
+
+        stored = self._high_entropy_jpeg()
+        corrected = projection._upright_png(stored, "raw")
+        assert corrected is not None
+        encoded_chars = len(base64.b64encode(corrected))
+        names = ("fixed_camera", "wrist_camera")
+        total_chars = 2 * encoded_chars + sum(len(name.upper()) for name in names)
+        monkeypatch.setattr(
+            projection,
+            "MAX_MODEL_PROJECTED_CONTENT_CHARS",
+            total_chars - 1,
+        )
+        views = tuple(
+            PublicRobotRGBView(
+                name=name,
+                role=role,
+                artifact_ref=ArtifactRef(
+                    id=str(index) * 64,
+                    type="image/jpeg",
+                    created_by="test",
+                ),
+                orientation="raw",
+            )
+            for index, (name, role) in enumerate(
+                (
+                    (names[0], RobotCameraRole.FIXED),
+                    (names[1], RobotCameraRole.WRIST),
+                ),
+                start=1,
+            )
+        )
+
+        with pytest.raises(ValueError, match="aggregate size limit"):
+            projection.load_observation_image_blocks(
+                PublicRobotObservation(rgb_views=views),
+                lambda _ref: stored,
+            )
 
     def test_a_frame_too_large_to_decode_is_refused(self) -> None:
         """Decoding is the one step whose cost the file's contents set.

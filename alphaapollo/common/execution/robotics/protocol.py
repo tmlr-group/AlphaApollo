@@ -84,7 +84,14 @@ class RobotBackend(Protocol):
 
 @runtime_checkable
 class RobotGeometryBackend(Protocol):
-    """Optional live-scene pixel-to-world capability implemented by a backend."""
+    """Optional live-scene grounding in the backend's stored image frame.
+
+    A backend that declares a non-identity stored image orientation must also
+    publish positive integer camera ``width`` and ``height`` metadata for the
+    current observation, so the public Episode can map planner-visible pixels
+    without guessing. V1 backends with upright or undeclared orientation may
+    omit calibration metadata because their pixel coordinates are unchanged.
+    """
 
     def back_project(
         self,
@@ -118,7 +125,7 @@ class RobotEpisode(Protocol):
 
 
 class RobotInspectionEpisode(RobotEpisode, Protocol):
-    """Optional public scene-inspection capabilities for semantic tools."""
+    """Optional public inspection using planner-visible image coordinates."""
 
     def camera_metadata(self) -> Mapping[str, Any]: ...
 
