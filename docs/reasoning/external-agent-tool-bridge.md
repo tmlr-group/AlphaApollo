@@ -133,9 +133,10 @@ Networking has three deliberate states:
   entry because Podman 6 removed slirp4netns. Only then are explicit
   `localhost`/`127.0.0.1` HTTP, WebSocket, and Codex provider URLs projected
   to that hostname; otherwise such a declaration fails before spawn. The
-  mapping reaches only the host's IPv4 `127.0.0.1`, so IPv6 loopback (`::1`)
-  and any other IPv4 loopback address (for example `127.0.0.2`) fail before
-  spawn regardless of `host_loopback` — bind the service on `127.0.0.1`.
+  mapping reaches only the host's IPv4 `127.0.0.1`, so IPv6 loopback (`::1`),
+  IPv4-mapped IPv6 loopback, and any other IPv4 loopback address (for example
+  `127.0.0.2`) fail before spawn regardless of `host_loopback` — bind the
+  service on `127.0.0.1`.
 
 Environment control does not require network access. While the container is
 alive, its authenticated descriptor declares both the host TCP transport and

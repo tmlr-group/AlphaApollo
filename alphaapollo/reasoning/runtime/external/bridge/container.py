@@ -243,7 +243,12 @@ def _loopback_kind(hostname: str | None) -> str | None:
         address = ip_address(hostname)
     except ValueError:
         return None
-    if not address.is_loopback:
+    # Python 3.10 does not classify IPv4-mapped IPv6 loopback addresses as
+    # loopback, while newer Python releases do. Keep the launcher contract
+    # stable across every supported interpreter and reject the IPv6 spelling
+    # below rather than letting it target the container's own loopback.
+    mapped = getattr(address, "ipv4_mapped", None)
+    if not address.is_loopback and not (mapped is not None and mapped.is_loopback):
         return None
     return "projectable" if address in _PROJECTABLE_LOOPBACK_IPS else "unsupported"
 

@@ -155,13 +155,15 @@ def test_invocation_projects_explicit_loopback_http_urls(tmp_path: Path) -> None
 
 def test_non_canonical_loopback_endpoints_fail_before_spawn(tmp_path: Path) -> None:
     # The launcher maps only the host's IPv4 127.0.0.1. Another address in
-    # 127.0.0.0/8 and either spelling of IPv6 ::1 are unreachable through that
-    # mapping; enabling host_loopback must not turn them into a silent late
-    # failure.
+    # 127.0.0.0/8, IPv6 ::1, and IPv4-mapped IPv6 loopback are unreachable
+    # through that mapping; enabling host_loopback must not turn them into a
+    # silent late failure. The mapped form is explicit because Python 3.10 and
+    # newer interpreters disagree about its ``is_loopback`` classification.
     endpoints = (
         "http://127.0.0.2:8000/v1",
         "http://[::1]:8000/v1",
         "http://[0:0:0:0:0:0:0:1]:8000/v1",
+        "http://[::ffff:127.0.0.1]:8000/v1",
     )
     for endpoint in endpoints:
         for enabled in (False, True):
