@@ -1110,6 +1110,7 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
             "execution_mode",
             "feedback_mode",
             "enable_python_code",
+            "tool_executor",
         },
         required=set(),
         where="environment.options",
@@ -1140,6 +1141,13 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
     enable_python_code = options.get("enable_python_code", False)
     if not isinstance(enable_python_code, bool):
         raise ConfigError("environment.options.enable_python_code must be a bool")
+    tool_executor = options.get("tool_executor")
+    if tool_executor is not None and tool_executor != "regina":
+        raise ConfigError("environment.options.tool_executor must be 'regina' when set")
+    if tool_executor == "regina" and enable_python_code:
+        raise ConfigError(
+            "environment.options.enable_python_code cannot be combined with tool_executor='regina'"
+        )
 
 
 def _validate_verifier_resource(name: str, resource: ResourceConfig, config: RunConfig) -> None:
@@ -1354,7 +1362,12 @@ def _runtime_tool_schemas(
         MATLAB_EXECUTE_SPEC,
         SAGE_EXECUTE_SPEC,
     )
-    if config.environment.type == "robotics":
+    tool_executor = _thaw_json(config.environment.options).get("tool_executor")
+    if tool_executor == "regina":
+        from alphaapollo.common.execution.tools.math import REGINA_TOOL_SPECS
+
+        catalog = ToolCatalog(REGINA_TOOL_SPECS)
+    elif config.environment.type == "robotics":
         from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
 
         catalog = ToolCatalog((*common_specs, *ROBOTICS_TOOL_SPECS))
@@ -1398,6 +1411,17 @@ def _validate_tool_composition(
             if unsupported:
                 raise ConfigError(
                     f"runtime {name!r} grants non-robotics tools to RobotEnvironment: {unsupported}"
+                )
+    if _thaw_json(config.environment.options).get("tool_executor") == "regina":
+        from alphaapollo.common.execution.tools.math import REGINA_TOOL_SPECS
+
+        allowed = {spec.tool_id for spec in REGINA_TOOL_SPECS}
+        for name in runtime_names:
+            unsupported = sorted(set(_runtime_tool_ids(config, verifier_specs, name)) - allowed)
+            if unsupported:
+                raise ConfigError(
+                    f"runtime {name!r} grants tools unsupported by the Regina executor: "
+                    f"{unsupported}"
                 )
     for name in native_names:
         sampling = dict(_thaw_json(config.runtimes[name].options).get("sampling", {}))
@@ -1571,7 +1595,16 @@ def _environment_factory(resource: ResourceConfig) -> Any:
             if options.get("enable_python_code", False):
                 allowed_tools.append(INTERNAL_PYTHON_TOOL_ID)
             allowed_tools = list(dict.fromkeys(allowed_tools))
-            if allowed_tools:
+            if allowed_tools and options.get("tool_executor") == "regina":
+                from alphaapollo.common.environment.default import ExecutorToolBridge
+                from alphaapollo.common.execution.tools.math import ReginaToolExecutor
+
+                tool_bridge = ExecutorToolBridge(
+                    ReginaToolExecutor(),
+                    max_tool_calls=options.get("max_tool_calls"),
+                    allowed_tool_ids=allowed_tools,
+                )
+            elif allowed_tools:
                 from alphaapollo.common.environment.default import GatewayToolBridge
                 from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
 
