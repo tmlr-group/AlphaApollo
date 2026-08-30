@@ -615,7 +615,7 @@ class TestRunBatchContract:
         assert len(prepared) == 1
         assert prepared[0][0] == observation
         assert prepared[0][1] == "public problem"
-        assert prepared[0][2].name == "0000-multimodal-init"
+        assert prepared[0][2].name.startswith("0000-multimodal-init-")
         assert seen_prompts == ["Initial environment observation is attached."]
 
     def test_rich_initial_observation_fails_before_a_text_only_session_runs(self) -> None:

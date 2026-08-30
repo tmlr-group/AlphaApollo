@@ -44,7 +44,7 @@ it is not a matched condition against agents whose native tools switch off.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +54,12 @@ from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     codex_config_overrides,
     normalize_mcp_servers,
 )
-from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
+from alphaapollo.reasoning.runtime.external.cli import (
+    CliRunner,
+    CliSettings,
+    finalize_outcome,
+    run_cli,
+)
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
@@ -85,7 +90,7 @@ class CodexSession:
         ignore_user_config: bool = True,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
-        runner: Callable[..., Any] | None = None,
+        runner: CliRunner | None = None,
     ) -> None:
         if model is not None and (not isinstance(model, str) or not model.strip()):
             raise ValueError("model must be a non-empty string when provided")

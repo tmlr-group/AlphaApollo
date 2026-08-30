@@ -7,9 +7,10 @@
 
 The external CLI launches its MCP server in a child process.  The Environment
 must stay in the Runtime process so that its lifecycle, limits, and exact
-transitions remain authoritative.  A mode-0600 endpoint file gives that child a
-random bearer token and loopback port for this task.  This module adds no tool
-semantics of its own.
+transitions remain authoritative. A mode-0600 endpoint file gives a host child
+a random bearer token and loopback port; on native Podman, the same descriptor
+also names a mode-0600 Unix socket inside the task workspace. This module adds
+no tool semantics of its own.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import json
 import os
 import secrets
 import socket
+import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
@@ -26,6 +28,10 @@ from typing import Any
 
 from alphaapollo.common.environment.base import EnvironmentTransition
 from alphaapollo.common.generation.base import GenerationResponse, ToolCall
+from alphaapollo.reasoning.runtime.external.bridge.container import (
+    CONTAINER_ENVIRONMENT,
+    CONTAINER_ENVIRONMENT_SOCKET,
+)
 from alphaapollo.reasoning.runtime.external.bridge.content import (
     mcp_content_block,
     mcp_content_blocks,
@@ -33,12 +39,14 @@ from alphaapollo.reasoning.runtime.external.bridge.content import (
 
 __all__ = [
     "ENVIRONMENT_SOCKET_NAME",
+    "ENVIRONMENT_UNIX_SOCKET_NAME",
     "EnvironmentSocketToolBridge",
     "RuntimeEnvironmentSocket",
     "normalize_environment_transition",
 ]
 
 ENVIRONMENT_SOCKET_NAME = ".alphaapollo-environment.json"
+ENVIRONMENT_UNIX_SOCKET_NAME = ".alphaapollo-environment.sock"
 _MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 _CLOSE_TIMEOUT_S = 2.0
 
@@ -68,18 +76,25 @@ class RuntimeEnvironmentSocket:
         self._terminal_reason: str | None = None
         self._rejected_post_termination_calls = 0
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._unix_server: socket.socket | None = None
+        self._unix_path = path.with_name(ENVIRONMENT_UNIX_SOCKET_NAME)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.unlink(missing_ok=True)
+        self._unix_path.unlink(missing_ok=True)
         try:
             self._server.bind(("127.0.0.1", 0))
         except BaseException:
             self._server.close()
             raise
         self._server.listen()
-        self._server.settimeout(0.1)
+        self._server.settimeout(0.05)
         host, port = self._server.getsockname()
         try:
-            descriptor = json.dumps({"host": host, "port": port, "token": self._token})
+            unix_path = self._start_unix_server()
+            endpoint = {"host": host, "port": port, "token": self._token}
+            if unix_path is not None:
+                endpoint["container_unix_path"] = CONTAINER_ENVIRONMENT_SOCKET
+            descriptor = json.dumps(endpoint)
             file_descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(file_descriptor, "w", encoding="utf-8") as endpoint_file:
                 endpoint_file.write(descriptor)
@@ -91,7 +106,10 @@ class RuntimeEnvironmentSocket:
             self._thread.start()
         except BaseException:
             self._server.close()
+            if self._unix_server is not None:
+                self._unix_server.close()
             path.unlink(missing_ok=True)
+            self._unix_path.unlink(missing_ok=True)
             raise
 
     @property
@@ -117,8 +135,11 @@ class RuntimeEnvironmentSocket:
         with self._close_lock:
             self._closed.set()
             self._server.close()
+            if self._unix_server is not None:
+                self._unix_server.close()
             self._thread.join(timeout=_CLOSE_TIMEOUT_S)
             self._path.unlink(missing_ok=True)
+            self._unix_path.unlink(missing_ok=True)
             if self._thread.is_alive():
                 raise RuntimeError(
                     "Environment bridge did not finish its in-flight step before close"
@@ -147,20 +168,29 @@ class RuntimeEnvironmentSocket:
         return outcome
 
     def _serve(self) -> None:
+        servers = tuple(
+            server for server in (self._server, self._unix_server) if server is not None
+        )
         try:
             while not self._closed.is_set():
-                try:
-                    connection, _ = self._server.accept()
-                except TimeoutError:
-                    continue
-                except OSError:
-                    return
-                with connection:
-                    # A peer that has not authenticated must not be able to hold the
-                    # single Environment server past its close deadline.
-                    connection.settimeout(1.0)
-                    self._serve_one(connection)
+                for server in servers:
+                    try:
+                        connection, _ = server.accept()
+                    except TimeoutError:
+                        continue
+                    except OSError:
+                        # A listening socket cannot recover from an unexpected
+                        # accept failure. Avoid spinning forever if it is closed
+                        # or otherwise becomes unusable.
+                        return
+                    with connection:
+                        # A peer that has not authenticated must not be able to hold the
+                        # single Environment server past its close deadline.
+                        connection.settimeout(1.0)
+                        self._serve_one(connection)
         finally:
+            # Both exits -- close() and an unrecoverable accept failure -- must
+            # still hand a registered after-stopped cleanup to its owner.
             with self._stopped_lock:
                 self._stopped = True
                 after_stopped = self._after_stopped
@@ -176,6 +206,42 @@ class RuntimeEnvironmentSocket:
             outcome.set_exception(exc)
         else:
             outcome.set_result(result)
+
+    def _start_unix_server(self) -> Path | None:
+        """Add the native-Linux container transport without weakening host TCP."""
+
+        if not hasattr(socket, "AF_UNIX"):
+            return None
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        directory_fd: int | None = None
+        try:
+            bind_path = str(self._unix_path)
+            # Linux limits the AF_UNIX address itself to roughly 108 bytes.
+            # Resolve the workspace once through a short procfs dirfd path so
+            # long runtime-generated task names still create the socket inode
+            # inside the mounted workspace.
+            if sys.platform.startswith("linux") and Path("/proc/self/fd").is_dir():
+                directory_fd = os.open(
+                    self._unix_path.parent,
+                    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+                )
+                bind_path = f"/proc/self/fd/{directory_fd}/{self._unix_path.name}"
+            server.bind(bind_path)
+            os.chmod(self._unix_path, 0o600)
+            server.listen()
+            server.settimeout(0.05)
+        except OSError:
+            # Host execution remains valid if this optional transport is not
+            # available; Podman selection will fail explicitly when the
+            # descriptor has no container socket path.
+            server.close()
+            self._unix_path.unlink(missing_ok=True)
+            return None
+        finally:
+            if directory_fd is not None:
+                os.close(directory_fd)
+        self._unix_server = server
+        return self._unix_path
 
     def _serve_one(self, connection: socket.socket) -> None:
         try:
@@ -312,15 +378,25 @@ class EnvironmentSocketToolBridge:
         endpoint = json.loads(self._path.read_text(encoding="utf-8"))
         if not isinstance(endpoint, Mapping):
             raise TypeError("Environment bridge endpoint must be a JSON object")
-        host = endpoint.get("host")
-        port = endpoint.get("port")
         token = endpoint.get("token")
-        if host != "127.0.0.1" or isinstance(port, bool) or not isinstance(port, int):
-            raise ValueError("Environment bridge endpoint is invalid")
         if not isinstance(token, str) or not token:
             raise ValueError("Environment bridge endpoint has no token")
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
-            connection.connect((host, port))
+        containerized = os.environ.get(CONTAINER_ENVIRONMENT) == "podman"
+        if containerized:
+            unix_path = endpoint.get("container_unix_path")
+            if not isinstance(unix_path, str) or unix_path != CONTAINER_ENVIRONMENT_SOCKET:
+                raise ValueError("container Environment bridge endpoint is invalid")
+            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            address: Any = unix_path
+        else:
+            host = endpoint.get("host")
+            port = endpoint.get("port")
+            if host != "127.0.0.1" or isinstance(port, bool) or not isinstance(port, int):
+                raise ValueError("Environment bridge endpoint is invalid")
+            connection = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            address = (host, port)
+        with connection:
+            connection.connect(address)
             _send_json(connection, {"token": token, "action": action})
             response = _receive_json(connection)
         error = response.get("error")

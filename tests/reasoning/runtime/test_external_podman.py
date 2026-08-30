@@ -1,0 +1,779 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""Focused contracts for the rootless-Podman external-agent launcher."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import tempfile
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from alphaapollo.common.environment.base import EnvironmentTransition
+from alphaapollo.common.execution.sandbox.podman import PodmanResult
+from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+    ENVIRONMENT_SOCKET_NAME,
+    RuntimeEnvironmentSocket,
+)
+from alphaapollo.reasoning.runtime.external.cli import CliRun
+from alphaapollo.reasoning.runtime.external.launchers import podman as podman_module
+from alphaapollo.reasoning.runtime.external.launchers.podman import (
+    PodmanCliRunner,
+    PodmanLauncherError,
+)
+
+IMAGE = f"sha256:{'a' * 64}"
+
+
+class _ControlRunner:
+    """Record Podman lifecycle calls without starting Podman."""
+
+    def __init__(self, *, result: PodmanResult | None = None) -> None:
+        self.calls: list[tuple[list[str], float | None]] = []
+        self.result = result
+
+    def __call__(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout_seconds: float | None = None,
+    ) -> PodmanResult:
+        self.calls.append((list(argv), timeout_seconds))
+        if self.result is not None:
+            return self.result
+        return PodmanResult("", "", 0)
+
+
+class _CompletedProcess:
+    """The small ``Popen`` surface exercised by a successful launcher call."""
+
+    pid = 12345
+    returncode: int | None = 0
+
+    def __init__(self, stdout: str = "result\n", stderr: str = "diagnostic\n") -> None:
+        self.stdout = stdout
+        self.stderr = stderr
+        self.communicate_calls: list[tuple[str | None, float | None]] = []
+        self.killed = False
+
+    def communicate(
+        self,
+        input: str | None = None,
+        timeout: float | None = None,
+    ) -> tuple[str, str]:
+        self.communicate_calls.append((input, timeout))
+        return self.stdout, self.stderr
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
+
+
+class _HangingProcess(_CompletedProcess):
+    """Timeout once, then expose the partial streams during bounded drain."""
+
+    returncode = None
+
+    def __init__(
+        self,
+        *,
+        on_first_timeout: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__('{"type":"partial"}\n', "still running\n")
+        self.returncode = None
+        self._on_first_timeout = on_first_timeout
+        self._timed_out_once = False
+
+    def communicate(
+        self,
+        input: str | None = None,
+        timeout: float | None = None,
+    ) -> tuple[str, str]:
+        self.communicate_calls.append((input, timeout))
+        if not self._timed_out_once:
+            self._timed_out_once = True
+            if self._on_first_timeout is not None:
+                self._on_first_timeout()
+            raise subprocess.TimeoutExpired("podman run", timeout or 0)
+        return self.stdout, self.stderr
+
+
+class _ExplodingProcess(_CompletedProcess):
+    """Fail after Podman has started so cleanup has to arbitrate the outcome."""
+
+    def communicate(
+        self,
+        input: str | None = None,
+        timeout: float | None = None,
+    ) -> tuple[str, str]:
+        self.communicate_calls.append((input, timeout))
+        raise LookupError("attach stream failed")
+
+
+def _install_popen(
+    monkeypatch: pytest.MonkeyPatch,
+    process: _CompletedProcess,
+) -> list[tuple[list[str], dict[str, Any]]]:
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_popen(argv: Sequence[str], **kwargs: Any) -> _CompletedProcess:
+        calls.append((list(argv), kwargs))
+        return process
+
+    monkeypatch.setattr(podman_module.subprocess, "Popen", fake_popen)
+    return calls
+
+
+def _container_name(argv: Sequence[str]) -> str:
+    return argv[argv.index("--name") + 1]
+
+
+def _control_commands(control: _ControlRunner) -> list[list[str]]:
+    return [argv for argv, _timeout in control.calls]
+
+
+def test_launcher_uses_one_resolved_mount_and_preserves_the_cli_stream(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "actual-workspace"
+    workspace.mkdir()
+    alias = tmp_path / "workspace-alias"
+    alias.symlink_to(workspace, target_is_directory=True)
+    process = _CompletedProcess(stdout='{"answer":42}\n', stderr="agent warning\n")
+    popen_calls = _install_popen(monkeypatch, process)
+    control = _ControlRunner()
+    monkeypatch.setattr(
+        podman_module.uuid,
+        "uuid4",
+        lambda: SimpleNamespace(hex="1234567890abcdef" * 2),
+    )
+    secret = "not-visible-in-process-arguments"
+    runner = PodmanCliRunner(
+        image=IMAGE,
+        pass_env=("SAFE_EXTERNAL_AGENT_TOKEN",),
+        memory_bytes=64 * 1024 * 1024,
+        cpus=0.5,
+        pids_limit=32,
+        _control_runner=control,
+    )
+    result = runner(
+        ["codex", "exec", str(alias / "task.json"), "--json"],
+        prompt="solve exactly",
+        workspace=alias,
+        timeout_s=7,
+        env={
+            "SAFE_EXTERNAL_AGENT_TOKEN": secret,
+            "UNSAFE_EXTERNAL_AGENT_VALUE": "must-not-be-forwarded",
+        },
+    )
+
+    assert result == CliRun('{"answer":42}\n', "agent warning\n", 0, timed_out=False)
+    assert len(popen_calls) == 1
+    argv, kwargs = popen_calls[0]
+    assert argv == [
+        "podman",
+        "run",
+        "--interactive",
+        "--name",
+        "alphaapollo-ext-1234567890abcdef",
+        "--pull=never",
+        "--userns=keep-id",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,noexec,size=268435456,mode=1777",
+        "--image-volume=ignore",
+        "--cap-drop=all",
+        "--security-opt=no-new-privileges",
+        "--pids-limit",
+        "32",
+        "--http-proxy=false",
+        "--env",
+        "HOME=/tmp/alphaapollo-agent",
+        "--env",
+        "PATH=/usr/local/bin:/usr/bin:/bin",
+        "--env",
+        "LANG=C.UTF-8",
+        "--env",
+        "ALPHAAPOLLO_EXTERNAL_CONTAINER=podman",
+        "--network",
+        "none",
+        "--memory",
+        f"{64 * 1024 * 1024}b",
+        "--cpus",
+        "0.5",
+        "--mount",
+        f"type=bind,src={workspace.resolve()},dst=/workspace,rw,relabel=private",
+        "--workdir",
+        "/workspace",
+        "--env",
+        "SAFE_EXTERNAL_AGENT_TOKEN",
+        "--entrypoint",
+        "codex",
+        IMAGE,
+        "exec",
+        "/workspace/task.json",
+        "--json",
+    ]
+    assert argv.count("--mount") == 1
+    assert argv.count("--tmpfs") == 1
+    assert "solve exactly" not in argv
+    assert secret not in argv
+    assert "must-not-be-forwarded" not in argv
+    assert kwargs["stdin"] is subprocess.PIPE
+    assert kwargs["stdout"] is subprocess.PIPE
+    assert kwargs["stderr"] is subprocess.PIPE
+    assert kwargs["text"] is True
+    assert kwargs["encoding"] == "utf-8"
+    assert kwargs["errors"] == "replace"
+    assert kwargs["start_new_session"] is True
+    assert "shell" not in kwargs
+    assert "cwd" not in kwargs
+    assert kwargs["env"]["SAFE_EXTERNAL_AGENT_TOKEN"] == secret
+    assert process.communicate_calls == [("solve exactly", pytest.approx(0.1))]
+    assert _control_commands(control) == [
+        ["podman", "rm", "-f", "--ignore", "alphaapollo-ext-1234567890abcdef"]
+    ]
+
+
+def test_network_access_stays_in_a_private_container_namespace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _CompletedProcess()
+    popen_calls = _install_popen(monkeypatch, process)
+    monkeypatch.setenv("HOST_ONLY_AGENT_SECRET", "ambient-value-must-not-cross")
+    for bridge_name in (
+        "ALPHAAPOLLO_MCP_SERVERS",
+        "ALPHAAPOLLO_INITIAL_CONTENT_PATH",
+        "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES",
+    ):
+        monkeypatch.delenv(bridge_name, raising=False)
+    runner = PodmanCliRunner(image=IMAGE, network=True, _control_runner=_ControlRunner())
+
+    runner(["agent"], prompt="prompt", workspace=tmp_path, timeout_s=1, env=None)
+
+    argv = popen_calls[0][0]
+    network_index = argv.index("--network")
+    assert argv[network_index + 1] == "private"
+    assert "--network=host" not in argv
+    assert "allow_host_loopback" not in " ".join(argv)
+    container_env = [argv[index + 1] for index, value in enumerate(argv) if value == "--env"]
+    assert "HOST_ONLY_AGENT_SECRET" not in container_env
+    assert "ambient-value-must-not-cross" not in argv
+
+
+def test_host_loopback_requires_network_and_projects_only_when_enabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(ValueError, match="host_loopback requires network=true"):
+        PodmanCliRunner(image=IMAGE, host_loopback=True)
+
+    process = _CompletedProcess()
+    popen_calls = _install_popen(monkeypatch, process)
+    runner = PodmanCliRunner(
+        image=IMAGE,
+        network=True,
+        host_loopback=True,
+        pass_env=("LOCAL_MODEL_URL",),
+        _control_runner=_ControlRunner(),
+    )
+
+    runner(
+        ["agent", "http://localhost:8000/v1"],
+        prompt="prompt",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={"LOCAL_MODEL_URL": "ws://127.0.0.1:9000/events"},
+    )
+
+    argv, kwargs = popen_calls[0]
+    network_index = argv.index("--network")
+    assert argv[network_index + 1] == "slirp4netns:allow_host_loopback=true"
+    assert argv[-2:] == [IMAGE, "http://host.containers.internal:8000/v1"]
+    assert argv[argv.index("--entrypoint") + 1] == "agent"
+    assert "LOCAL_MODEL_URL" in argv
+    assert "ws://host.containers.internal:9000/events" not in argv
+    assert kwargs["env"]["LOCAL_MODEL_URL"] == ("ws://host.containers.internal:9000/events")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "CONTAINER_HOST",
+        "CONTAINERS_CONF",
+        "PODMAN_CONNECTIONS_CONF",
+        "STORAGE_DRIVER",
+        "XDG_RUNTIME_DIR",
+        "TMPDIR",
+    ],
+)
+def test_pass_env_cannot_change_the_podman_control_plane(name: str) -> None:
+    with pytest.raises(ValueError, match="Podman control variables"):
+        PodmanCliRunner(image=IMAGE, pass_env=(name,))
+
+
+def test_each_invocation_gets_a_unique_container_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    popen_calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_popen(argv: Sequence[str], **kwargs: Any) -> _CompletedProcess:
+        popen_calls.append((list(argv), kwargs))
+        return _CompletedProcess()
+
+    identities = iter(
+        [
+            SimpleNamespace(hex="1" * 32),
+            SimpleNamespace(hex="2" * 32),
+        ]
+    )
+    monkeypatch.setattr(podman_module.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(podman_module.uuid, "uuid4", lambda: next(identities))
+    runner = PodmanCliRunner(image=IMAGE, _control_runner=_ControlRunner())
+
+    runner(["agent"], prompt="one", workspace=tmp_path, timeout_s=1, env={})
+    runner(["agent"], prompt="two", workspace=tmp_path, timeout_s=1, env={})
+
+    names = [_container_name(argv) for argv, _kwargs in popen_calls]
+    assert names == ["alphaapollo-ext-1111111111111111", "alphaapollo-ext-2222222222222222"]
+
+
+def test_launcher_preserves_an_empty_non_executable_argument(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _CompletedProcess()
+    popen_calls = _install_popen(monkeypatch, process)
+    runner = PodmanCliRunner(image=IMAGE, _control_runner=_ControlRunner())
+
+    with pytest.raises(ValueError, match="executable must be a non-empty string"):
+        runner(
+            ["", "--setting-sources", ""],
+            prompt="prompt",
+            workspace=tmp_path,
+            timeout_s=1,
+            env={},
+        )
+
+    runner(
+        ["claude", "--setting-sources", ""],
+        prompt="prompt",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+    )
+
+    assert popen_calls[0][0][-4:] == ["claude", IMAGE, "--setting-sources", ""]
+
+
+def test_timeout_stops_kills_and_removes_the_named_container(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _HangingProcess()
+    popen_calls = _install_popen(monkeypatch, process)
+    control = _ControlRunner()
+    process_group_kills: list[int] = []
+    monotonic = iter((0.0, 0.0, 2.0))
+    monkeypatch.setattr(podman_module.time, "monotonic", lambda: next(monotonic))
+    monkeypatch.setattr(
+        podman_module,
+        "_kill_process_group",
+        lambda child: process_group_kills.append(child.pid),
+    )
+    monkeypatch.setattr(podman_module, "default_podman_runner", control)
+
+    result = PodmanCliRunner(image=IMAGE, _control_runner=control)(
+        ["agent"],
+        prompt="work",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+    )
+
+    name = _container_name(popen_calls[0][0])
+    assert result == CliRun(
+        '{"type":"partial"}\n',
+        "still running\n",
+        -1,
+        timed_out=True,
+    )
+    assert process.communicate_calls[0][0] == "work"
+    assert process.communicate_calls[1] == (None, 10.0)
+    assert process_group_kills == [process.pid]
+    assert _control_commands(control) == [
+        ["podman", "stop", "--time", "1", name],
+        ["podman", "kill", name],
+        ["podman", "rm", "-f", "--ignore", name],
+    ]
+    assert [timeout for _argv, timeout in control.calls] == [5.0, 5.0, 5.0]
+
+
+def test_cancellation_stops_kills_and_removes_the_named_container(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cancel = threading.Event()
+    process = _HangingProcess(on_first_timeout=cancel.set)
+    popen_calls = _install_popen(monkeypatch, process)
+    control = _ControlRunner()
+    process_group_kills: list[int] = []
+    monkeypatch.setattr(
+        podman_module,
+        "_kill_process_group",
+        lambda child: process_group_kills.append(child.pid),
+    )
+    monkeypatch.setattr(podman_module, "default_podman_runner", control)
+
+    result = PodmanCliRunner(image=IMAGE, _control_runner=control)(
+        ["agent"],
+        prompt="work",
+        workspace=tmp_path,
+        timeout_s=10,
+        env={},
+        cancel=cancel,
+    )
+
+    name = _container_name(popen_calls[0][0])
+    assert result == CliRun(
+        '{"type":"partial"}\n',
+        "still running\n",
+        -1,
+        timed_out=False,
+        cancelled=True,
+    )
+    assert process.communicate_calls[1] == (None, 10.0)
+    assert process_group_kills == [process.pid]
+    assert _control_commands(control) == [
+        ["podman", "stop", "--time", "1", name],
+        ["podman", "kill", name],
+        ["podman", "rm", "-f", "--ignore", name],
+    ]
+    assert [timeout for _argv, timeout in control.calls] == [5.0, 5.0, 5.0]
+
+
+def test_nonzero_container_cleanup_fails_loudly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _CompletedProcess()
+    popen_calls = _install_popen(monkeypatch, process)
+    control = _ControlRunner(
+        result=PodmanResult("", "permission denied", exit_code=125),
+    )
+
+    with pytest.raises(PodmanLauncherError, match="cleanup failed") as error:
+        PodmanCliRunner(image=IMAGE, _control_runner=control)(
+            ["agent"],
+            prompt="work",
+            workspace=tmp_path,
+            timeout_s=1,
+            env={},
+        )
+
+    name = _container_name(popen_calls[0][0])
+    assert _control_commands(control) == [
+        ["podman", "rm", "-f", "--ignore", name],
+        ["podman", "container", "exists", name],
+    ]
+    assert isinstance(error.value.__cause__, PodmanLauncherError)
+    assert "could not be removed" in str(error.value.__cause__)
+
+
+def test_cleanup_failure_is_not_hidden_by_an_invocation_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _ExplodingProcess()
+    _install_popen(monkeypatch, process)
+    control = _ControlRunner(
+        result=PodmanResult("", "permission denied", exit_code=125),
+    )
+
+    with pytest.raises(PodmanLauncherError, match="cleanup failed") as error:
+        PodmanCliRunner(image=IMAGE, _control_runner=control)(
+            ["agent"],
+            prompt="work",
+            workspace=tmp_path,
+            timeout_s=1,
+            env={},
+        )
+
+    removal_error = error.value.__cause__
+    assert isinstance(removal_error, PodmanLauncherError)
+    assert isinstance(removal_error.__context__, LookupError)
+    assert "while propagating LookupError" in str(error.value)
+
+
+class _SequencedControlRunner:
+    """Answer each control command from a per-verb script, recording calls."""
+
+    def __init__(self, results: Mapping[str, PodmanResult]) -> None:
+        self.calls: list[tuple[list[str], float | None]] = []
+        self._results = dict(results)
+
+    def __call__(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout_seconds: float | None = None,
+    ) -> PodmanResult:
+        self.calls.append((list(argv), timeout_seconds))
+        return self._results.get(argv[1], PodmanResult("", "", 0))
+
+
+def test_cleanup_race_after_the_container_is_gone_preserves_the_outcome(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `rm -f` can exceed its control deadline on a loaded host after the
+    # container already exited. The completed agent stream must survive that;
+    # `container exists` exit 1 is the proof the cleanup contract still holds.
+    process = _CompletedProcess()
+    _install_popen(monkeypatch, process)
+    control = _SequencedControlRunner(
+        {
+            "rm": PodmanResult("", "", exit_code=-1, timed_out=True),
+            "container": PodmanResult("", "", exit_code=1),
+        }
+    )
+
+    run = PodmanCliRunner(image=IMAGE, _control_runner=control)(
+        ["agent"],
+        prompt="work",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+    )
+
+    assert run == CliRun("result\n", "diagnostic\n", 0, timed_out=False)
+    assert [argv[1] for argv, _timeout in control.calls] == ["rm", "container"]
+
+
+def test_cleanup_still_fails_when_the_container_verifiably_survives(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _CompletedProcess()
+    _install_popen(monkeypatch, process)
+    control = _SequencedControlRunner(
+        {
+            "rm": PodmanResult("", "", exit_code=-1, timed_out=True),
+            "container": PodmanResult("", "", exit_code=0),
+        }
+    )
+
+    with pytest.raises(PodmanLauncherError, match="cleanup failed") as error:
+        PodmanCliRunner(image=IMAGE, _control_runner=control)(
+            ["agent"],
+            prompt="work",
+            workspace=tmp_path,
+            timeout_s=1,
+            env={},
+        )
+
+    assert "could not be removed" in str(error.value.__cause__)
+
+
+def test_control_timeout_is_validated_and_bounds_every_control_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(ValueError, match="control_timeout_s"):
+        PodmanCliRunner(image=IMAGE, control_timeout_s=0)
+
+    process = _CompletedProcess()
+    _install_popen(monkeypatch, process)
+    control = _SequencedControlRunner({})
+    monkeypatch.setattr(podman_module, "default_podman_runner", control)
+
+    PodmanCliRunner(image=IMAGE, control_timeout_s=30, _control_runner=control)(
+        ["agent"],
+        prompt="work",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+    )
+
+    assert [timeout for _argv, timeout in control.calls] == [30.0]
+
+
+def test_missing_podman_fails_loudly_without_a_host_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    def missing_podman(_argv: Sequence[str], **_kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        raise FileNotFoundError("podman")
+
+    monkeypatch.setattr(podman_module.subprocess, "Popen", missing_podman)
+
+    with pytest.raises(PodmanLauncherError, match="podman process could not start") as error:
+        PodmanCliRunner(image=IMAGE, _control_runner=_ControlRunner())(
+            ["agent"],
+            prompt="work",
+            workspace=tmp_path,
+            timeout_s=1,
+            env={},
+        )
+
+    assert calls == 1
+    assert isinstance(error.value.__cause__, FileNotFoundError)
+
+
+@pytest.mark.skipif(
+    os.environ.get("ALPHAAPOLLO_RUN_REAL_PODMAN") != "1",
+    reason="set ALPHAAPOLLO_RUN_REAL_PODMAN=1 on a rootless-Podman host",
+)
+def test_real_podman_runs_a_credential_free_jsonl_fixture(tmp_path: Path) -> None:
+    image = os.environ.get("ALPHAAPOLLO_EXTERNAL_AGENT_SMOKE_IMAGE")
+    if image is None:
+        pytest.fail(
+            "ALPHAAPOLLO_EXTERNAL_AGENT_SMOKE_IMAGE must name a local immutable image "
+            "when the real Podman smoke is enabled"
+        )
+    script = (
+        "import pathlib,sys\n"
+        "prompt=sys.stdin.read()\n"
+        "pathlib.Path('/workspace/prompt.txt').write_text(prompt, encoding='utf-8')\n"
+        'print(\'{"type":"thread.started","thread_id":"fake-container"}\')\n'
+        'print(\'{"type":"item.completed","item":{"id":"fake-message",'
+        '"type":"agent_message","text":"fake container ok"}}\')\n'
+        'print(\'{"type":"turn.completed","usage":{"input_tokens":0,'
+        '"cached_input_tokens":0,"output_tokens":0}}\')\n'
+    )
+
+    result = PodmanCliRunner(image=image)(
+        ["python3", "-c", script],
+        prompt="credential-free live smoke",
+        workspace=tmp_path,
+        timeout_s=30,
+        env={},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.timed_out is False
+    assert result.cancelled is False
+    assert result.stderr == ""
+    assert (tmp_path / "prompt.txt").read_text(encoding="utf-8") == ("credential-free live smoke")
+    assert result.stdout.splitlines() == [
+        '{"type":"thread.started","thread_id":"fake-container"}',
+        '{"type":"item.completed","item":{"id":"fake-message",'
+        '"type":"agent_message","text":"fake container ok"}}',
+        '{"type":"turn.completed","usage":{"input_tokens":0,'
+        '"cached_input_tokens":0,"output_tokens":0}}',
+    ]
+
+
+@pytest.mark.skipif(
+    os.environ.get("ALPHAAPOLLO_RUN_REAL_PODMAN") != "1",
+    reason="set ALPHAAPOLLO_RUN_REAL_PODMAN=1 on a rootless-Podman host",
+)
+def test_real_podman_round_trips_the_runtime_environment_workspace_uds() -> None:
+    image = os.environ.get("ALPHAAPOLLO_EXTERNAL_AGENT_SMOKE_IMAGE")
+    if image is None:
+        pytest.fail(
+            "ALPHAAPOLLO_EXTERNAL_AGENT_SMOKE_IMAGE must name a local immutable image "
+            "when the real Podman smoke is enabled"
+        )
+
+    class _Environment:
+        def __init__(self) -> None:
+            self.actions: list[object] = []
+
+        def step(self, action: object) -> EnvironmentTransition:
+            self.actions.append(action)
+            return EnvironmentTransition(
+                observation='<tool_response>\n{"ok": true, "content": "podman uds ok"}\n'
+                "</tool_response>",
+                reward=0.0,
+                done=False,
+                metadata={"tool_request": {"tool_id": "bash"}},
+            )
+
+    script = (
+        "import json,pathlib,socket\n"
+        "endpoint=pathlib.Path('/workspace/.alphaapollo-environment.json')\n"
+        "descriptor=json.loads(endpoint.read_text(encoding='utf-8'))\n"
+        "action={'id':'podman-uds-call','function':{'name':'bash','arguments':"
+        "{'command':'echo podman uds'}}}\n"
+        "request=json.dumps({'token':descriptor['token'],'action':action},"
+        "sort_keys=True,separators=(',',':')).encode()+b'\\n'\n"
+        "connection=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\n"
+        "connection.connect(descriptor['container_unix_path'])\n"
+        "connection.sendall(request)\n"
+        "data=b''\n"
+        "while b'\\n' not in data:\n"
+        "    chunk=connection.recv(65536)\n"
+        "    if not chunk: break\n"
+        "    data+=chunk\n"
+        "connection.close()\n"
+        "line,separator,trailing=data.partition(b'\\n')\n"
+        "if not separator or trailing: raise RuntimeError('invalid bridge frame')\n"
+        "response=json.loads(line)\n"
+        "record={'container_unix_path':descriptor['container_unix_path'],"
+        "'response':response}\n"
+        "pathlib.Path('/workspace/uds-response.json').write_text("
+        "json.dumps(record,sort_keys=True),encoding='utf-8')\n"
+        "print(json.dumps({'type':'bridge.completed','payload':response['payload']},"
+        "sort_keys=True,separators=(',',':')))\n"
+    )
+
+    with tempfile.TemporaryDirectory(prefix="aa-podman-uds-", dir="/tmp") as directory:
+        workspace = Path(directory, "robotics-agentic-eval-" + "x" * 120).resolve()
+        workspace.mkdir()
+        assert len(str(workspace / ".alphaapollo-environment.sock").encode()) > 108
+        endpoint = workspace / ENVIRONMENT_SOCKET_NAME
+        environment = _Environment()
+        owner = RuntimeEnvironmentSocket(environment, endpoint)
+        original = endpoint.read_bytes()
+        try:
+            descriptor = json.loads(original)
+            assert descriptor["container_unix_path"] == ("/workspace/.alphaapollo-environment.sock")
+            result = PodmanCliRunner(image=image)(
+                ["python3", "-c", script],
+                prompt="",
+                workspace=workspace,
+                timeout_s=30,
+                env={},
+            )
+
+            assert result.returncode == 0, result.stderr
+            assert endpoint.read_bytes() == original
+            record = json.loads((workspace / "uds-response.json").read_text(encoding="utf-8"))
+            assert record["container_unix_path"] == ("/workspace/.alphaapollo-environment.sock")
+            assert record["response"]["payload"] == {
+                "ok": True,
+                "content": "podman uds ok",
+            }
+            assert environment.actions == [
+                {
+                    "id": "podman-uds-call",
+                    "function": {
+                        "name": "bash",
+                        "arguments": {"command": "echo podman uds"},
+                    },
+                }
+            ]
+            assert len(owner.transitions) == 1
+        finally:
+            owner.close()

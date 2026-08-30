@@ -62,10 +62,11 @@ always reconstructed. The Environment half has two explicit modes:
   generations;
 - without an Environment, the canonical transition self-reports synthesis in
   `metadata["external"]` and carries zero reward;
-- with an Environment, MCP calls cross an authenticated per-task loopback
-  socket into the Runtime-owned Environment. Its real transitions, reward,
-  limits, timeout, and termination reason are retained; an unbridged/native
-  tool event makes the run fail instead of being mislabeled as Environment-owned;
+- with an Environment, MCP calls cross an authenticated per-task socket into
+  the Runtime-owned Environment: loopback TCP for a host child, or a workspace
+  Unix socket for a Podman child. Its real transitions, reward, limits, timeout,
+  and termination reason are retained; an unbridged/native tool event makes the
+  run fail instead of being mislabeled as Environment-owned;
 - native and external runtimes initialize through the same `EnvironmentContext`
   and seed resolver. A non-empty text observation becomes the external session's
   prompt. Rich observations use an explicit session attachment hook; pi and
