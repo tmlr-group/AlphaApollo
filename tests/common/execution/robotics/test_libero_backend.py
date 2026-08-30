@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.execution.robotics import (
+    BackendRobotEpisode,
     EpisodeResetContext,
     RobotAction,
     RobotBackend,
@@ -518,6 +519,30 @@ def test_libero_back_project_maps_raw_camera_pixel_to_world_point(
         pixel_y=_GEOMETRY_RAW_PIXEL[1],
     )
 
+    assert point.depth_m == _GEOMETRY_DEPTH
+    assert point.world_xyz == pytest.approx(_GEOMETRY_WORLD)
+
+
+def test_public_back_project_maps_the_upright_pixel_to_libero_raw_depth(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The public episode owns the visible-to-stored coordinate boundary."""
+
+    episode = BackendRobotEpisode(
+        backend=_geometry_backend(tmp_path, monkeypatch),
+        task=_task(),
+        reset_context=_context(),
+    )
+    episode.reset()
+
+    point = episode.back_project(
+        camera="fixed_camera",
+        pixel_x=_GEOMETRY_UPRIGHT_PIXEL[0],
+        pixel_y=_GEOMETRY_UPRIGHT_PIXEL[1],
+    )
+
+    assert (point.pixel_x, point.pixel_y) == _GEOMETRY_UPRIGHT_PIXEL
     assert point.depth_m == _GEOMETRY_DEPTH
     assert point.world_xyz == pytest.approx(_GEOMETRY_WORLD)
 
