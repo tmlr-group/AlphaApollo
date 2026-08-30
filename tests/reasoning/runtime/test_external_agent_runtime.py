@@ -1471,6 +1471,28 @@ class TestEnvironmentThreadConfinement:
         )
         assert outcome and outcome[0][0] == "RuntimeError", outcome
 
+    def test_close_is_idempotent_and_retires_the_owner_when_raw_close_fails(self) -> None:
+        """A cleanup error must not leave the owner alive or run cleanup twice."""
+
+        from alphaapollo.reasoning.runtime.external_agent_runtime import _ConfinedEnvironment
+
+        close_calls: list[str] = []
+
+        class _Environment:
+            def close(self) -> None:
+                close_calls.append(threading.current_thread().name)
+                raise RuntimeError("raw close failed")
+
+        confined = _ConfinedEnvironment(_Environment)
+        owner = confined._thread
+
+        with pytest.raises(RuntimeError, match="raw close failed"):
+            confined.close()
+        confined.close()
+
+        assert close_calls == [owner.name]
+        assert owner.is_alive() is False
+
     def test_the_runtime_builds_and_steps_the_environment_on_one_thread(self) -> None:
         """The Runtime must actually route the Environment through the proxy.
 
@@ -1518,6 +1540,143 @@ class TestEnvironmentThreadConfinement:
         owner = observed.pop()
         assert owner != threading.current_thread().name
         assert "socket" not in owner
+
+    def test_the_runtime_preserves_the_legacy_environment_init_contract(self) -> None:
+        """Confinement must not hide the legacy ``init(system, prompt)`` signature."""
+
+        calls: list[tuple[str, str, str]] = []
+
+        class _LegacyEnvironment(_RecordingEnvironment):
+            def init(self, system: str, prompt: str) -> tuple[None, dict[str, object]]:
+                self.initialized = True
+                calls.append((system, prompt, threading.current_thread().name))
+                return None, {}
+
+        environment = _LegacyEnvironment()
+        runtime = ExternalAgentRuntime(
+            _EnvironmentCallingSession,
+            agent="fake",
+            model="m",
+            environment_factory=lambda _task: environment,
+        )
+
+        runtime.run(_task(system="legacy system", prompt="legacy prompt", tools=("bash",)))
+
+        assert [(system, prompt) for system, prompt, _thread in calls] == [
+            ("legacy system", "legacy prompt")
+        ]
+        assert calls[0][2].startswith("alphaapollo-environment-")
+        assert environment.closed is True
+
+    def test_a_timed_out_bridge_retires_the_environment_after_its_step_finishes(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """A late in-flight step must not permanently anchor its owner thread."""
+
+        from alphaapollo.reasoning.runtime.external.bridge import environment_socket
+
+        step_started = threading.Event()
+        release_step = threading.Event()
+        environment_closed = threading.Event()
+        owner_names: list[str] = []
+        dispatch_threads: list[threading.Thread] = []
+        lifecycle: list[str] = []
+        sockets: list[environment_socket.RuntimeEnvironmentSocket] = []
+
+        class _BlockingEnvironment(_RecordingEnvironment):
+            def __init__(self) -> None:
+                super().__init__()
+                owner_names.append(threading.current_thread().name)
+
+            def step(self, action: object) -> EnvironmentTransition:
+                if isinstance(action, dict):
+                    lifecycle.append("step_start")
+                    step_started.set()
+                    assert release_step.wait(timeout=10.0)
+                    lifecycle.append("step_end")
+                return super().step(action)
+
+            def continuation_messages(
+                self,
+                _response: object,
+                _transition: object,
+            ) -> tuple[()]:
+                lifecycle.append("continuation")
+                return ()
+
+            def close(self) -> None:
+                lifecycle.append("raw_close")
+                super().close()
+                environment_closed.set()
+                raise RuntimeError("deferred raw close failed")
+
+        original_socket = environment_socket.RuntimeEnvironmentSocket
+
+        class _RecordingSocket(original_socket):
+            def __init__(self, environment: object, path: Path) -> None:
+                super().__init__(environment, path)
+                sockets.append(self)
+
+        class _ReturningWhileToolRuns:
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del task
+                bridge = EnvironmentSocketToolBridge(workspace / ENVIRONMENT_SOCKET_NAME)
+
+                def dispatch() -> None:
+                    bridge.dispatch(
+                        {
+                            "id": "slow",
+                            "function": {
+                                "name": "bash",
+                                "arguments": {"command": "echo slow"},
+                            },
+                        },
+                        None,
+                    )
+
+                worker = threading.Thread(target=dispatch, name="slow-environment-call")
+                dispatch_threads.append(worker)
+                worker.start()
+                assert step_started.wait(timeout=2.0)
+                return ExternalRunOutcome(final_text="session returned while the tool ran")
+
+            def close(self) -> None:
+                return None
+
+        monkeypatch.setattr(environment_socket, "_CLOSE_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(environment_socket, "RuntimeEnvironmentSocket", _RecordingSocket)
+        runtime = ExternalAgentRuntime(
+            _ReturningWhileToolRuns,
+            agent="fake",
+            model="m",
+            workspace_root=tmp_path,
+            environment_factory=lambda _task: _BlockingEnvironment(),
+        )
+
+        try:
+            with pytest.raises(RuntimeError, match="in-flight step"):
+                runtime.run(_task(tools=("bash",)))
+        finally:
+            release_step.set()
+            for worker in dispatch_threads:
+                worker.join(timeout=2.0)
+
+        assert environment_closed.wait(timeout=2.0)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and (
+            any(thread.name in owner_names for thread in threading.enumerate())
+            or any(socket_owner.is_alive for socket_owner in sockets)
+            or "deferred Environment cleanup failed after bridge close timeout" not in caplog.text
+        ):
+            time.sleep(0.01)
+        assert lifecycle == ["step_start", "step_end", "continuation", "raw_close"]
+        assert sockets and sockets[0].is_alive is False
+        assert not any(thread.name in owner_names for thread in threading.enumerate())
+        assert "deferred Environment cleanup failed after bridge close timeout" in caplog.text
+        assert "deferred raw close failed" in caplog.text
 
 
 def test_each_environment_thread_is_named_apart_from_the_others() -> None:

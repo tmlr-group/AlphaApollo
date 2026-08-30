@@ -19,7 +19,8 @@ import os
 import secrets
 import socket
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,10 @@ class RuntimeEnvironmentSocket:
         self._state_lock = threading.Lock()
         self._close_lock = threading.Lock()
         self._closed = threading.Event()
+        self._stopped_lock = threading.Lock()
+        self._stopped = False
+        self._after_stopped: tuple[Callable[[], Any], Future[Any]] | None = None
+        self._after_stopped_registered = False
         self._terminal_reason: str | None = None
         self._rejected_post_termination_calls = 0
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -119,19 +124,58 @@ class RuntimeEnvironmentSocket:
                     "Environment bridge did not finish its in-flight step before close"
                 )
 
+    def run_after_stopped(self, callback: Callable[[], Any]) -> Future[Any]:
+        """Run one cleanup callback after the socket serves its final call.
+
+        Registering after the worker has stopped runs the callback immediately.
+        Otherwise the socket worker becomes responsible for it, so a close
+        timeout cannot orphan a resource still serving an in-flight request.
+        """
+
+        if not callable(callback):
+            raise TypeError("callback must be callable")
+        outcome: Future[Any] = Future()
+        with self._stopped_lock:
+            if self._after_stopped_registered:
+                raise RuntimeError("an after-stopped callback is already registered")
+            self._after_stopped_registered = True
+            run_now = self._stopped
+            if not run_now:
+                self._after_stopped = (callback, outcome)
+        if run_now:
+            self._run_after_stopped(callback, outcome)
+        return outcome
+
     def _serve(self) -> None:
-        while not self._closed.is_set():
-            try:
-                connection, _ = self._server.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                return
-            with connection:
-                # A peer that has not authenticated must not be able to hold the
-                # single Environment server past its close deadline.
-                connection.settimeout(1.0)
-                self._serve_one(connection)
+        try:
+            while not self._closed.is_set():
+                try:
+                    connection, _ = self._server.accept()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    return
+                with connection:
+                    # A peer that has not authenticated must not be able to hold the
+                    # single Environment server past its close deadline.
+                    connection.settimeout(1.0)
+                    self._serve_one(connection)
+        finally:
+            with self._stopped_lock:
+                self._stopped = True
+                after_stopped = self._after_stopped
+                self._after_stopped = None
+            if after_stopped is not None:
+                self._run_after_stopped(*after_stopped)
+
+    @staticmethod
+    def _run_after_stopped(callback: Callable[[], Any], outcome: Future[Any]) -> None:
+        try:
+            result = callback()
+        except BaseException as exc:  # noqa: BLE001 - retained by the cleanup Future
+            outcome.set_exception(exc)
+        else:
+            outcome.set_result(result)
 
     def _serve_one(self, connection: socket.socket) -> None:
         try:

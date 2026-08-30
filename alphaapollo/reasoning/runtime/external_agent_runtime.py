@@ -36,6 +36,7 @@ import copy
 import hashlib
 import itertools
 import json
+import logging
 import queue
 import shutil
 import tempfile
@@ -43,7 +44,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -91,6 +92,17 @@ EVENT_KINDS = frozenset({"message", "reasoning", "tool_call", "tool_result", "er
 TERMINATION_REASONS = frozenset({"final", "truncated", "external_error", "cancelled", "timeout"})
 
 _GENERATION_KINDS = frozenset({"message", "reasoning", "tool_call"})
+
+logger = logging.getLogger(__name__)
+
+
+def _report_deferred_environment_close(outcome: Future[Any]) -> None:
+    """Make a late cleanup failure visible after the caller has already left."""
+
+    try:
+        outcome.result()
+    except BaseException:  # noqa: BLE001 - report cleanup even after a primary failure
+        logger.exception("deferred Environment cleanup failed after bridge close timeout")
 
 
 def _plain_json_mapping(value: Any, *, name: str) -> dict[str, Any]:
@@ -642,6 +654,10 @@ class _ConfinedEnvironment:
         self._environment: Any = None
         self._factory = factory
         self._retiring = threading.Event()
+        self._lifecycle_lock = threading.Lock()
+        self._close_lock = threading.Lock()
+        self._close_started = False
+        self._close_done = threading.Event()
         self._thread = threading.Thread(
             target=self._own,
             name=f"alphaapollo-environment-{next(_ENVIRONMENT_THREAD_SEQUENCE)}",
@@ -679,6 +695,21 @@ class _ConfinedEnvironment:
 
         return self._environment
 
+    def initialize(
+        self,
+        task: AgentTask,
+        *,
+        seed: int | None,
+    ) -> EnvironmentInitialization:
+        """Initialize the raw Environment on the thread that owns it.
+
+        The shared initializer inspects ``Environment.init`` to preserve the
+        legacy ``init(system, prompt)`` contract. It must therefore inspect the
+        raw bound method, not this proxy's generic forwarding callable.
+        """
+
+        return self.submit(lambda environment: initialize_environment(environment, task, seed=seed))
+
     def submit(self, call: Callable[[Any], Any]) -> Any:
         """Run ``call`` against the Environment on its owning thread."""
 
@@ -688,11 +719,15 @@ class _ConfinedEnvironment:
         # confined, which is the only property this proxy has to preserve.
         if threading.current_thread() is self._thread:
             return call(self._environment)
-        if self._retiring.is_set() or not self._thread.is_alive():
-            raise RuntimeError("the Environment thread is no longer running")
         box: dict[str, Any] = {}
         done = threading.Event()
-        self._requests.put((call, box, done))
+        # Admission and retirement share one lock. A request is therefore
+        # either queued before the sentinel or refused; it cannot slip behind
+        # the sentinel after a separate liveness check.
+        with self._lifecycle_lock:
+            if self._retiring.is_set() or not self._thread.is_alive():
+                raise RuntimeError("the Environment thread is no longer running")
+            self._requests.put((call, box, done))
         # Waiting without a liveness check is waiting forever: a request queued
         # behind the retirement sentinel is never served, and the caller has no
         # other signal that its result is not coming.
@@ -706,13 +741,41 @@ class _ConfinedEnvironment:
     def shutdown(self) -> None:
         """Stop the owning thread once the Environment itself is closed."""
 
-        if not self._thread.is_alive():
-            return
-        self._requests.put(None)
+        with self._lifecycle_lock:
+            if not self._retiring.is_set():
+                self._retiring.set()
+                if self._thread.is_alive():
+                    self._requests.put(None)
         # A thread cannot join itself; shutdown() reached from a call running on
         # the owning thread only has to post the sentinel.
         if threading.current_thread() is not self._thread:
             self._thread.join(timeout=_ENVIRONMENT_THREAD_JOIN_S)
+
+    def close(self) -> None:
+        """Close the raw Environment and retire its owning thread."""
+
+        def close_owned(environment: Any) -> None:
+            close = getattr(environment, "close", None)
+            if callable(close):
+                close()
+
+        with self._close_lock:
+            owns_close = not self._close_started
+            self._close_started = True
+        if not owns_close:
+            # A raw close may itself reach back through the proxy. It is already
+            # on the owner thread and must not wait for the outer close that it
+            # is currently serving. Other callers wait for cleanup to finish.
+            if threading.current_thread() is not self._thread:
+                self._close_done.wait()
+            return
+        try:
+            self.submit(close_owned)
+        finally:
+            try:
+                self.shutdown()
+            finally:
+                self._close_done.set()
 
     def __getattr__(self, name: str) -> Any:
         # Only reached for names this proxy does not define itself. Private
@@ -939,7 +1002,7 @@ class ExternalAgentRuntime(AgentRuntime):
                                     "for each task"
                                 )
                             environments.append(environment.raw)
-                        environment_init = initialize_environment(environment, task, seed=None)
+                        environment_init = environment.initialize(task, seed=None)
                         initial_observation = environment_init.observation
                         if initial_observation not in (None, ""):
                             session_task = replace(
@@ -1020,20 +1083,25 @@ class ExternalAgentRuntime(AgentRuntime):
                             environment_socket.close()
                         except BaseException as exc:  # noqa: BLE001 - preserve primary error
                             cleanup_errors.append(exc)
-                    bridge_stopped = environment_socket is None or not environment_socket.is_alive
-                    if environment is not None and bridge_stopped:
-                        close = getattr(environment, "close", None)
-                        if callable(close):
-                            try:
-                                close()
-                            except BaseException as exc:  # noqa: BLE001 - preserve primary error
-                                cleanup_errors.append(exc)
-                        shutdown = getattr(environment, "shutdown", None)
-                        if callable(shutdown):
-                            try:
-                                shutdown()
-                            except BaseException as exc:  # noqa: BLE001 - preserve primary error
-                                cleanup_errors.append(exc)
+                    if environment is not None:
+                        try:
+                            if environment_socket is None:
+                                environment.close()
+                            else:
+                                environment_close = environment_socket.run_after_stopped(
+                                    environment.close
+                                )
+                                # A stopped bridge runs the callback synchronously. An
+                                # in-flight bridge owns the callback from here and will
+                                # close the Environment after its last call returns.
+                                if not environment_socket.is_alive:
+                                    environment_close.result()
+                                else:
+                                    environment_close.add_done_callback(
+                                        _report_deferred_environment_close
+                                    )
+                        except BaseException as exc:  # noqa: BLE001 - preserve primary error
+                            cleanup_errors.append(exc)
                     if cleanup_errors and execution_error is None:
                         raise cleanup_errors[0]
 
