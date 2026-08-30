@@ -49,6 +49,20 @@ from alphaapollo.common.generation import ToolCall
 from alphaapollo.common.trajectory.recorder import EnvironmentEventKind
 
 
+def _png_bytes(top_left: tuple[int, int, int] = (255, 0, 0)) -> bytes:
+    """A real 2x2 PNG whose corners differ, so a rotation is detectable."""
+
+    import io
+
+    from PIL import Image
+
+    image = Image.new("RGB", (2, 2), (0, 0, 255))
+    image.putpixel((0, 0), top_left)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 def _observation() -> RobotObservation:
     return RobotObservation(state=[0.0, 0.0, 0.0], artifact_refs=())
 
@@ -1000,7 +1014,7 @@ def test_init_projects_public_images_without_reset_provenance() -> None:
 
     def load_artifact(ref: ArtifactRef) -> bytes:
         loaded.append(ref.id)
-        return b"robot-camera-frame"
+        return _png_bytes()
 
     env = _environment(
         backend=backend,
@@ -1374,7 +1388,7 @@ def test_continuation_uses_images_preloaded_during_the_environment_step() -> Non
 
     def load_artifact(ref: Any) -> bytes:
         loaded.append(ref)
-        return b"frame"
+        return _png_bytes()
 
     env = _environment(
         backend=backend,
@@ -1853,3 +1867,296 @@ def test_agent_failure_counters_are_validated_and_bounded() -> None:
     assert len(json.dumps(fail_closed, sort_keys=True).encode("utf-8")) <= (
         MAX_OBSERVATION_STREAM_BYTES + 512
     )
+
+
+class TestModelVisibleImageOrientation:
+    """The planner must see the physical scene upright.
+
+    A MuJoCo Backend stores the raw render buffer, which is upside down. The
+    VLA adapter applies its own training-pinned orientation, while a planner
+    reading the same stored bytes needs the true upright scene for spatial
+    questions such as which bowl is between two others. Without that projection
+    nothing failed; the answers were just worse.
+    """
+
+    @staticmethod
+    def _decode(block):
+        import base64
+        import io
+
+        from PIL import Image
+
+        url = block["image_url"]["url"]
+        data = base64.b64decode(url.split(",", 1)[1])
+        return Image.open(io.BytesIO(data)).convert("RGB")
+
+    def _decode_bytes(self, data):
+        import io
+
+        from PIL import Image
+
+        return Image.open(io.BytesIO(data)).convert("RGB")
+
+    def _blocks(self, stored_orientation):
+        from alphaapollo.common.environment.robotics.projection import (
+            load_observation_image_blocks,
+        )
+        from alphaapollo.common.execution.robotics.schemas import (
+            ArtifactRef,
+            PublicRobotObservation,
+            PublicRobotRGBView,
+            RobotCameraRole,
+        )
+
+        # The orientation is read from the view the Backend published, not
+        # supplied by the caller: the Backend is the only party that knows how
+        # it stored the frame.
+        view = PublicRobotRGBView(
+            name="fixed_camera",
+            role=RobotCameraRole.FIXED,
+            artifact_ref=ArtifactRef(id="1" * 64, type="image/png", created_by="test"),
+            orientation=stored_orientation,
+        )
+        observation = PublicRobotObservation(rgb_views=(view,))
+        return load_observation_image_blocks(observation, lambda ref: _png_bytes())
+
+    def test_raw_frames_are_turned_the_right_way_up(self) -> None:
+        blocks = self._blocks("raw")
+
+        image = self._decode(blocks[1])
+
+        # _png_bytes marks the top-left corner. The raw buffer differs from the
+        # scene by its row order alone, so the mark lands bottom-LEFT. Landing
+        # bottom-right would mean the frame was turned 180 degrees, which also
+        # mirrors it -- see the dedicated test below.
+        assert image.getpixel((0, 1)) == (255, 0, 0)
+        assert image.getpixel((0, 0)) == (0, 0, 255)
+
+    def test_correcting_a_raw_frame_never_mirrors_it(self) -> None:
+        """Guard the axis, not just the result.
+
+        A top-to-bottom flip and a 180-degree turn both put an upside-down scene
+        the right way up, and only the turn also swaps left for right. That is
+        the worse failure: the picture then looks correct while every left-right
+        relation in it is reversed, and the planner is asked exactly those
+        questions -- which object is between two others, which is on the left.
+        """
+
+        import numpy
+        from PIL import Image
+
+        blocks = self._blocks("raw")
+        corrected = numpy.array(self._decode(blocks[1]))
+        source = self._decode_bytes(_png_bytes())
+
+        flipped = numpy.array(source.transpose(Image.Transpose.FLIP_TOP_BOTTOM))
+        turned = numpy.array(source.rotate(180))
+        # The two differ only in whether left and right survive, and the marked
+        # corner alone cannot tell them apart on a symmetric image.
+        assert not numpy.array_equal(flipped, turned)
+
+        assert numpy.array_equal(corrected, flipped)
+        assert not numpy.array_equal(corrected, turned)
+
+    @pytest.mark.parametrize(
+        ("stored", "corner"),
+        [
+            # raw differs from the scene by row order alone, so the mark that
+            # starts top-left lands bottom-left.
+            ("raw", (0, 1)),
+            # rotate_180 is the raw buffer already turned, which cancels the
+            # flip and leaves the scene mirrored: undoing it is a left-right
+            # flip, and the mark lands top-right. Turning it again would only
+            # put it back to raw, still upside down.
+            ("rotate_180", (1, 0)),
+            ("upright", (0, 0)),
+        ],
+    )
+    def test_every_declared_orientation_lands_the_scene_upright(self, stored, corner) -> None:
+        blocks = self._blocks(stored)
+
+        image = self._decode(blocks[1])
+
+        assert image.getpixel(corner) == (255, 0, 0)
+
+    def test_the_corrected_copy_is_announced_as_png(self) -> None:
+        """Re-encoding changes the format, so the data URL has to change too.
+
+        The view contract admits any ``image/*``. Re-saving in the source format
+        would put a lossy codec in the middle of a model-visible frame, so the
+        corrected copy is always PNG -- and a data URL that still claimed the
+        stored type would be describing bytes that are no longer that type.
+        """
+
+        raw_block = self._blocks("raw")[1]
+        untouched_block = self._blocks("upright")[1]
+
+        assert raw_block["image_url"]["url"].startswith("data:image/png;base64,")
+        # An untouched frame keeps whatever the artifact declared.
+        assert untouched_block["image_url"]["url"].startswith("data:image/png;base64,")
+
+    @staticmethod
+    def _high_entropy_jpeg() -> bytes:
+        import io
+
+        from PIL import Image
+
+        width = height = 96
+        pixels = bytes((index * 73 + index // 11 * 29) % 256 for index in range(width * height * 3))
+        buffer = io.BytesIO()
+        Image.frombytes("RGB", (width, height), pixels).save(buffer, format="JPEG", quality=85)
+        return buffer.getvalue()
+
+    def test_orientation_correction_checks_the_final_inline_image_budget(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A small JPEG may become a much larger lossless corrected frame."""
+
+        import base64
+
+        from alphaapollo.common.environment.robotics import projection
+        from alphaapollo.common.execution.robotics.schemas import (
+            ArtifactRef,
+            PublicRobotObservation,
+            PublicRobotRGBView,
+            RobotCameraRole,
+        )
+
+        stored = self._high_entropy_jpeg()
+        corrected = projection._upright_png(stored, "raw")
+        assert corrected is not None
+        stored_chars = len(base64.b64encode(stored))
+        corrected_chars = len(base64.b64encode(corrected))
+        assert stored_chars < corrected_chars
+        monkeypatch.setattr(
+            projection,
+            "MAX_MODEL_INLINE_IMAGE_DATA_CHARS",
+            corrected_chars - 1,
+        )
+        view = PublicRobotRGBView(
+            name="fixed_camera",
+            role=RobotCameraRole.FIXED,
+            artifact_ref=ArtifactRef(id="1" * 64, type="image/jpeg", created_by="test"),
+            orientation="raw",
+        )
+
+        with pytest.raises(ValueError, match="after orientation correction.*inline size limit"):
+            projection.load_observation_image_blocks(
+                PublicRobotObservation(rgb_views=(view,)),
+                lambda _ref: stored,
+            )
+
+    def test_all_corrected_views_share_one_final_aggregate_budget(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import base64
+
+        from alphaapollo.common.environment.robotics import projection
+        from alphaapollo.common.execution.robotics.schemas import (
+            ArtifactRef,
+            PublicRobotObservation,
+            PublicRobotRGBView,
+            RobotCameraRole,
+        )
+
+        stored = self._high_entropy_jpeg()
+        corrected = projection._upright_png(stored, "raw")
+        assert corrected is not None
+        encoded_chars = len(base64.b64encode(corrected))
+        names = ("fixed_camera", "wrist_camera")
+        total_chars = 2 * encoded_chars + sum(len(name.upper()) for name in names)
+        monkeypatch.setattr(
+            projection,
+            "MAX_MODEL_PROJECTED_CONTENT_CHARS",
+            total_chars - 1,
+        )
+        views = tuple(
+            PublicRobotRGBView(
+                name=name,
+                role=role,
+                artifact_ref=ArtifactRef(
+                    id=str(index) * 64,
+                    type="image/jpeg",
+                    created_by="test",
+                ),
+                orientation="raw",
+            )
+            for index, (name, role) in enumerate(
+                (
+                    (names[0], RobotCameraRole.FIXED),
+                    (names[1], RobotCameraRole.WRIST),
+                ),
+                start=1,
+            )
+        )
+
+        with pytest.raises(ValueError, match="aggregate size limit"):
+            projection.load_observation_image_blocks(
+                PublicRobotObservation(rgb_views=views),
+                lambda _ref: stored,
+            )
+
+    def test_a_frame_too_large_to_decode_is_refused(self) -> None:
+        """Decoding is the one step whose cost the file's contents set.
+
+        A solid 8000x8000 PNG is under 200 KB encoded and over 350 MB once
+        decoded and transposed, so the bound is checked before materializing it.
+        """
+
+        import io
+
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (8192, 8192), (0, 0, 255)).save(buffer, format="PNG")
+        oversized = buffer.getvalue()
+
+        from alphaapollo.common.environment.robotics.projection import (
+            load_observation_image_blocks,
+        )
+        from alphaapollo.common.execution.robotics.schemas import (
+            ArtifactRef,
+            PublicRobotObservation,
+            PublicRobotRGBView,
+            RobotCameraRole,
+        )
+
+        view = PublicRobotRGBView(
+            name="fixed_camera",
+            role=RobotCameraRole.FIXED,
+            artifact_ref=ArtifactRef(id="1" * 64, type="image/png", created_by="test"),
+            orientation="raw",
+        )
+
+        with pytest.raises(ValueError, match="over the"):
+            load_observation_image_blocks(
+                PublicRobotObservation(rgb_views=(view,)),
+                lambda ref: oversized,
+            )
+
+    def test_upright_frames_are_passed_through_untouched(self) -> None:
+        blocks = self._blocks("upright")
+
+        image = self._decode(blocks[1])
+
+        assert image.getpixel((0, 0)) == (255, 0, 0)
+
+    def test_an_undeclared_orientation_is_left_alone(self) -> None:
+        """Correcting on a guess is the failure this whole path removes.
+
+        A Backend that declares nothing has not claimed its frames are raw. The
+        shipped MuJoCo Backends all declare it; the fake one renders synthetic
+        frames with no true orientation.
+        """
+
+        blocks = self._blocks(None)
+
+        image = self._decode(blocks[1])
+
+        assert image.getpixel((0, 0)) == (255, 0, 0)
+
+    def test_an_unknown_orientation_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="orientation is unsupported"):
+            self._blocks("sideways")

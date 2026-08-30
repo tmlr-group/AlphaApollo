@@ -30,6 +30,10 @@ primitive. Their filenames are kept stable for import compatibility:
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.
+- `environment/model_content.py` owns the transport-neutral block and encoded
+  image ceilings shared by Environment projections and external bridges, so a
+  projection cannot return content that the next boundary is guaranteed to
+  reject.
 - `environment/circle_packing/` owns the OpenEvolve-compatible task prompt,
   response projection, isolated candidate execution, and trusted packing
   evaluation. Benchmark code does not enter the generic execution or Learning
@@ -54,7 +58,8 @@ primitive. Their filenames are kept stable for import compatibility:
   of sandbox backends importing tool builtins.
 - `execution/robotics/` owns only policy-free robot contracts and Backend
   capabilities. `episode.py` adapts a private `RobotBackend` to the public
-  `RobotEpisode` interface; `protocol.py`, `schemas.py`, `geometry.py`, and
+  `RobotEpisode` interface; `orientation.py` owns stored-to-planner-visible
+  raster and pixel transforms; `protocol.py`, `schemas.py`, `geometry.py`, and
   `backends/` define the remaining shared primitives. Evaluation controllers,
   interactions, evaluation methods, Profiles, manifests, and metrics live under
   `alphaapollo.reasoning.robotics` and are not re-exported from Common.

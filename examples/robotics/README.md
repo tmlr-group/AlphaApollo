@@ -13,14 +13,24 @@ one canonical CLI:
 
 The Agent's tool grant is `runtimes.<name>.options.tools`. Both shipped leaves
 grant `[vla_act, finish]`; an evaluation Agent may additionally be granted
-`move_to`, `set_gripper`, `retreat`, `rotate_wrist`, and `view_env_state`.
-`vla_act` and `finish` are mandatory — the run measures a policy, and the
-method needs a typed STOP. Note that the primitives execute through the same
-controller ledger as `vla_act`, so their steps count against the Profile's
-`policy_horizon`; `view_env_state` is read-only and consumes no step. The
-perception tools and the depth-based inspection tools are rejected: evaluation
-resolves no perception provider, and the controller's attach-only Backend view
-does not expose the inspection capability.
+`move_to`, `set_gripper`, `retreat`, `rotate_wrist`, `view_env_state`,
+`segment`, and `detect_objects`. `vla_act` and `finish` are mandatory — the run
+measures a policy, and the method needs a typed STOP. Note that the primitives
+execute through the same controller ledger as `vla_act`, so their steps count
+against the Profile's `policy_horizon`; `view_env_state` is read-only and
+consumes no step.
+
+`segment` and `detect_objects` additionally need a perception provider, which
+is configured as `driver.options.perception` because perception is a capability
+of the Agent method rather than a shared evaluation service — Direct has none.
+Granting either without a provider, or configuring a provider without granting
+either, is a preflight error rather than a mid-Episode failure or a service
+nobody can reach. Because it widens the method difference beyond the prompt, a
+matched Direct-vs-Agent comparison should leave perception out of the grant.
+
+The depth-based inspection tools (`view_camera_meta`, `back_project`) remain
+rejected: the controller's attach-only Backend view does not expose the
+inspection capability they need.
 
 Configuration has three owners. The packaged evaluation Profile owns benchmark
 semantics (suite sizes, seeds, camera shape, settling, horizons, and retry
@@ -180,6 +190,30 @@ controller still owns the Episode.
 removes it when the run ends. `--dataset-format jsonl` adds the three dataset
 overrides shown above. The API key is read from `ALPHAAPOLLO_AGENT_API_KEY`
 rather than an option, so its value never reaches `argv` on a shared host.
+
+`--tools` selects what the Agent may reach. `vla_act` and `finish` are
+mandatory and are added when omitted; the primitives and `view_env_state` need
+nothing further, while `segment` and `detect_objects` need a perception
+service:
+
+```bash
+# Start SAM3 first; see the perception tier below
+./examples/robotics/run_libero.sh \
+  --tools view_env_state,segment,detect_objects \
+  --perception-endpoint http://127.0.0.1:8003/mcp \
+  --perception-model facebook/sam3
+```
+
+Perception is a capability of the Agent method, not a shared evaluation
+service — Direct has none — so it is configured on the driver and is off by
+default. A matched Direct-vs-Agent comparison should leave it off, since it
+widens the method difference beyond the prompt.
+
+`--perception-model` is required with `--perception-endpoint`. It is the public
+model identity recorded in the run manifest, not an attestation derived from
+the served weights. `--perception-provider` similarly records the operator's
+public service name and defaults to `sam3`; provide both explicitly when a more
+specific identity such as `sam3-hf` is needed.
 
 ### Against an OpenPI server you already run
 
@@ -354,7 +388,11 @@ the config:
 
 | Flag | Config key it must match | Symptom of a mismatch |
 | --- | --- | --- |
-| `--port` | `environment.options.providers.perception.options.endpoint` | the provider cannot connect |
+| `--port` | the configured perception `endpoint` | the provider cannot connect |
+
+Which key holds that endpoint depends on the route. A robotics evaluation reads
+`driver.options.perception`; the `RobotEnvironment` route reads
+`environment.options.providers.perception`. Each rejects the other's key.
 
 ### `sam3_hf_server.py` — real `facebook/sam3` service
 
@@ -376,14 +414,17 @@ Two flags must mirror the config that selects the provider:
 
 | Flag | Config key it must match | Symptom of a mismatch |
 | --- | --- | --- |
-| `--port` | `environment.options.providers.perception.options.endpoint` | the provider cannot connect |
+| `--port` | the configured perception `endpoint`, as above | the provider cannot connect |
 | `--artifact-root` | `environment.options.artifact_root` | `artifact <id> not found under <root>` |
 
 This service runs on the same host as the workflow and reads frames straight
 out of the shared artifact store (`root/<digest[:2]>/<digest>`), so
 `--artifact-root` and `artifact_root` must resolve to the same directory; run
 both sides from the repository root or pass absolute paths on both sides. It
-does not authenticate its callers: keep `--host` on the loopback interface.
+uses each public view's stored-orientation declaration to present SAM3 with the
+same upright pixels shown to the planner; returned boxes and centroids are in
+that planner-visible frame. It does not authenticate its callers: keep `--host`
+on the loopback interface.
 Requested artifact ids are accepted only in the store's own form, a lowercase
 64-character sha256 digest, so a request body cannot address a file outside the
 root.

@@ -28,8 +28,18 @@ from alphaapollo.common.environment.default.projection import (
     normalize,
     tool_response_payload,
 )
+from alphaapollo.common.environment.model_content import (
+    MAX_MODEL_CONTENT_BLOCKS,
+    MAX_MODEL_INLINE_IMAGE_DATA_CHARS,
+    MAX_MODEL_PROJECTED_CONTENT_CHARS,
+)
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
-from alphaapollo.common.execution.robotics import PublicRobotObservation
+from alphaapollo.common.execution.robotics import (
+    PlannerImageTransform,
+    PublicRobotObservation,
+    RobotImageOrientation,
+    planner_image_transform,
+)
 
 __all__ = [
     "agent_observation_payload",
@@ -47,6 +57,7 @@ __all__ = [
 _VLA_TOOL_ID = "vla_act"
 _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 _PRIMITIVE_TOOL_IDS = frozenset({"set_gripper", "retreat", "move_to", "rotate_wrist"})
+
 _PUBLIC_PROPRIO_FIELDS = frozenset(
     {
         "joint_positions_rad",
@@ -224,6 +235,8 @@ def load_observation_image_blocks(
     Artifact loading is intentionally separate from continuation assembly. A
     missing mid-episode frame must fail the owning environment step instead of
     escaping later from the Runtime's batch-wide transcript projection.
+    Final encoded blocks are checked against the shared model-content budget,
+    including the aggregate across every camera view.
     """
 
     if not isinstance(observation, PublicRobotObservation):
@@ -255,11 +268,107 @@ def robot_continuation_messages(
     return tuple(messages)
 
 
+#: Bounds on a model-visible frame this projection will decode. A camera frame
+#: is small; these exist because decoding is the one step whose cost is set by
+#: the file's contents rather than its size. A solid 8000x8000 PNG is under
+#: 200 KB encoded and over 350 MB decoded and transposed.
+_MAX_FRAME_BYTES = 32 * 1024 * 1024
+_MAX_FRAME_PIXELS = 8 * 1024 * 1024
+_MAX_FRAME_EDGE = 8192
+
+
+def _reject_oversized_frame(data: bytes, *, size: tuple[int, int] | None = None) -> None:
+    """Bound a frame before it is materialized, by bytes and then by pixels."""
+
+    if size is None:
+        if len(data) > _MAX_FRAME_BYTES:
+            raise ValueError(
+                f"model-visible frame is {len(data)} bytes, over the {_MAX_FRAME_BYTES} byte limit"
+            )
+        return
+    width, height = size
+    if width > _MAX_FRAME_EDGE or height > _MAX_FRAME_EDGE:
+        raise ValueError(
+            f"model-visible frame is {width}x{height}, over the {_MAX_FRAME_EDGE} pixel edge limit"
+        )
+    if width * height > _MAX_FRAME_PIXELS:
+        raise ValueError(
+            f"model-visible frame is {width * height} pixels, over the "
+            f"{_MAX_FRAME_PIXELS} pixel limit"
+        )
+
+
+def _upright_png(
+    data: bytes,
+    orientation: RobotImageOrientation | str | None,
+) -> bytes | None:
+    """Turn a stored frame the right way up for a model that reads images.
+
+    A MuJoCo backend stores the raw render buffer and says so, and the planner
+    read those bytes unchanged: it was shown an upside-down scene while being
+    asked spatial questions about it -- which object is *between* two others,
+    which is *on* the cabinet. Nothing failed; the answers were just worse than
+    they should have been.
+
+    ``raw`` is corrected by flipping top to bottom, and only that. The buffer is
+    OpenGL's, whose rows run bottom-up while columns are untouched, so a flip is
+    the whole difference; robosuite converts the same buffer for human display
+    with a single-axis ``img[::-1]`` (``IMAGE_CONVENTION_MAPPING``). Turning it
+    180 degrees instead would land the scene right way up and mirrored, which is
+    worse than leaving it alone: the picture then looks correct while every
+    left-right relation in it is reversed, and left-right relations are what
+    these questions are about.
+
+    ``rotate_180`` names a frame already stored as the raw buffer turned 180
+    degrees, which is the scene mirrored left to right and nothing else -- the
+    turn cancels the raw flip. Undoing that is a left-right flip, not another
+    turn; turning it again would only put it back to raw, still upside down.
+
+    This is deliberately not the transform the VLA adapter applies. That one is
+    pinned to ``rotate_180`` because it reproduces how the OpenPI policy was
+    trained; the policy is self-consistent on mirrored-looking frames and breaks
+    if that changes. A model that reads a picture has no such training pin, so
+    the two consumers correct differently on purpose.
+
+    The corrected copy is always re-encoded as PNG. Re-saving in the source
+    format would put a lossy codec in the middle of a model-visible frame: the
+    view contract admits any ``image/*``, so a lossless WebP is legal input and
+    Pillow would write it back with lossy defaults.
+    """
+
+    transform = planner_image_transform(orientation)
+    if transform is PlannerImageTransform.IDENTITY:
+        return None
+    try:
+        import io
+
+        from PIL import Image
+    except ImportError as exc:  # pragma: no cover - Pillow ships with the image path
+        raise RuntimeError("model-visible image orientation requires Pillow") from exc
+    _reject_oversized_frame(data)
+    with Image.open(io.BytesIO(data)) as image:
+        _reject_oversized_frame(data, size=image.size)
+        if transform is PlannerImageTransform.FLIP_TOP_BOTTOM:
+            corrected = image.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        else:  # FLIP_LEFT_RIGHT
+            corrected = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        buffer = io.BytesIO()
+        corrected.convert("RGB").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 def _image_blocks(
     observation: PublicRobotObservation,
     load_artifact: Callable[[Any], bytes],
 ) -> list[dict[str, Any]]:
+    block_count = 2 * len(observation.rgb_views)
+    if block_count > MAX_MODEL_CONTENT_BLOCKS:
+        raise ValueError(
+            f"model-visible image content requires {block_count} blocks, over the "
+            f"{MAX_MODEL_CONTENT_BLOCKS} block limit"
+        )
     blocks: list[dict[str, Any]] = []
+    projected_chars = 0
     for view in observation.rgb_views:
         ref = view.artifact_ref
         role = view.name
@@ -269,8 +378,24 @@ def _image_blocks(
             raise TypeError(f"image artifact {ref.id!r} loader must return bytes")
         if not data:
             raise ValueError(f"image artifact {ref.id!r} is empty")
-        blocks.append({"type": "text", "text": role.upper()})
+        corrected = _upright_png(data, view.orientation)
+        if corrected is not None:
+            # The corrected copy is a PNG regardless of what was stored, so the
+            # data URL has to say so rather than repeat the artifact's type.
+            data, media_type = corrected, "image/png"
+        role_label = role.upper()
         encoded = base64.b64encode(data).decode("ascii")
+        if len(encoded) > MAX_MODEL_INLINE_IMAGE_DATA_CHARS:
+            raise ValueError(
+                f"model-visible frame {role!r} is {len(encoded)} base64 characters after "
+                "orientation correction, over the inline size limit"
+            )
+        projected_chars += len(role_label) + len(encoded)
+        if projected_chars > MAX_MODEL_PROJECTED_CONTENT_CHARS:
+            raise ValueError(
+                "model-visible image blocks exceed the aggregate size limit after encoding"
+            )
+        blocks.append({"type": "text", "text": role_label})
         blocks.append(
             {
                 "type": "image_url",

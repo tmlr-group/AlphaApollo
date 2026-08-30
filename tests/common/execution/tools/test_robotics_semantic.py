@@ -61,6 +61,18 @@ from alphaapollo.common.execution.tools.robotics._shared import runtime_failure
 from alphaapollo.common.execution.tools.robotics.vla import MAX_ACTIONS_LIMIT
 
 
+def _png_bytes() -> bytes:
+    """A real PNG, because model-visible frames are decoded to fix orientation."""
+
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (2, 2), (0, 0, 255)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 def _observation(*, frame: str = "frame-1") -> RobotObservation:
     return RobotObservation(
         state={"camera": {"artifact_id": f"sha256:{frame}", "media_type": "image/png"}},
@@ -664,7 +676,7 @@ def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> Non
         benchmark="fake",
         tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
         catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
-        load_artifact=lambda _ref: b"camera-frame",
+        load_artifact=lambda _ref: _png_bytes(),
     )
     environment.init(
         EnvironmentContext(
@@ -2166,3 +2178,92 @@ def test_servo_primitive_also_honours_the_tool_deadline() -> None:
     assert payload["reached"] is False
     assert 0 < payload["simulator_steps_executed"] < 60
     assert len(backend.calls) == payload["simulator_steps_executed"]
+
+
+def _raw_public_observation() -> PublicRobotObservation:
+    from alphaapollo.common.execution.robotics.schemas import (
+        ArtifactRef,
+        PublicRobotRGBView,
+        RobotCameraRole,
+    )
+
+    return PublicRobotObservation(
+        rgb_views=(
+            PublicRobotRGBView(
+                name="fixed_camera",
+                role=RobotCameraRole.FIXED,
+                artifact_ref=ArtifactRef(id="e" * 64, type="image/png", created_by="test"),
+                orientation="raw",
+            ),
+        )
+    )
+
+
+def test_mcp_perception_refuses_a_service_that_never_learned_orientation() -> None:
+    """Version skew must fail loudly, not return stored pixels labeled visible.
+
+    The orientation transform lives in the remote service -- the one part of
+    this path deployed independently of the client. A stale server ignores the
+    orientation it is sent and answers in the stored frame; everything
+    downstream would read those pixels as planner-visible with nothing failing.
+    A server that applies the transform stamps `metadata.pixel_frame`; when a
+    view declares a non-identity orientation, the stamp is mandatory.
+    """
+
+    client = _MCPClient(_MCPResult(structured_content={"items": [{"label": "cup", "score": 0.9}]}))
+    provider = MCPPerceptionProvider(client=client, provider="remote-perception")
+
+    with pytest.raises(MCPProviderError, match="pixel_frame"):
+        provider.inspect(
+            PerceptionRequest(
+                operation="segment",
+                observation=_raw_public_observation(),
+                query="cup",
+                timeout_s=5,
+            )
+        )
+
+
+def test_mcp_perception_accepts_a_service_that_acknowledges_the_frame() -> None:
+    client = _MCPClient(
+        _MCPResult(
+            structured_content={
+                "items": [{"label": "cup", "score": 0.9}],
+                "metadata": {"pixel_frame": "planner_visible"},
+            }
+        )
+    )
+    provider = MCPPerceptionProvider(client=client, provider="remote-perception")
+
+    result = provider.inspect(
+        PerceptionRequest(
+            operation="segment",
+            observation=_raw_public_observation(),
+            query="cup",
+            timeout_s=5,
+        )
+    )
+
+    assert result.items[0]["label"] == "cup"
+
+
+def test_mcp_perception_never_demands_the_stamp_for_identity_frames() -> None:
+    """An older server is still correct when the two frames coincide.
+
+    Identity orientations leave nothing to transform, so demanding the stamp
+    there would break every deployed service retroactively for no safety gain.
+    """
+
+    client = _MCPClient(_MCPResult(structured_content={"items": [{"label": "cup", "score": 0.9}]}))
+    provider = MCPPerceptionProvider(client=client, provider="remote-perception")
+
+    result = provider.inspect(
+        PerceptionRequest(
+            operation="segment",
+            observation=_public_observation(),
+            query="cup",
+            timeout_s=5,
+        )
+    )
+
+    assert result.items[0]["label"] == "cup"
