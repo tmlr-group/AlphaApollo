@@ -1116,6 +1116,234 @@ def test_a_robotics_tool_call_reaches_the_runtime_owned_environment(tmp_path: Pa
     }
 
 
+# --- the model-visible boundary across the bridge (#292 method, #353 6b path) --
+
+
+_BRIDGE_CANARIES = (
+    "PRIVATE-BDDL-CANARY",
+    "PRIVATE-INITIAL-STATE-CANARY",
+    "PRIVATE-ORACLE-CANARY",
+    "PRIVATE-TIMESTAMP-CANARY",
+)
+
+
+def _canary_robot_environment() -> tuple[Any, Any]:
+    """A real RobotEnvironment whose Backend is full of private material.
+
+    The native path already proves its own projection drops this. The bridge
+    re-projects the same transition a second time in ``_tool_payload``, and that
+    surface has never been crossed by a canary.
+    """
+
+    from alphaapollo.common.environment.default.bridge import ToolBridgeResult
+    from alphaapollo.common.environment.robotics import RobotEnvironment
+    from alphaapollo.common.execution import ToolRequest, ToolResponse
+    from alphaapollo.common.execution.robotics import (
+        BackendRobotEpisode,
+        EpisodeResetContext,
+        RobotObservation,
+        RobotTask,
+        RobotTransition,
+    )
+    from alphaapollo.common.execution.robotics.backends.fake import FakeBackend
+    from alphaapollo.common.execution.tools import ToolCatalog
+    from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+
+    private = RobotObservation(
+        state={"oracle": "PRIVATE-ORACLE-CANARY"},
+        timestamp="PRIVATE-TIMESTAMP-CANARY",
+        backend_metadata={
+            "environment": {
+                "bddl_file": "PRIVATE-BDDL-CANARY",
+                "init_states_file": "PRIVATE-INITIAL-STATE-CANARY",
+            },
+            "oracle_state": "PRIVATE-ORACLE-CANARY",
+        },
+    )
+    backend = FakeBackend(
+        initial_observation=private,
+        transitions=[
+            RobotTransition(
+                observation=private,
+                steps_used=1,
+                terminated=False,
+                truncated=False,
+                success=None,
+            )
+        ],
+    )
+    episode = BackendRobotEpisode(
+        backend=backend,
+        task=RobotTask(
+            task_id="t1",
+            benchmark="fake",
+            instruction="pick up the cup",
+            environment_version="test-v1",
+            backend_metadata={},
+        ),
+        reset_context=EpisodeResetContext(episode_id="s1", initial_state_index=0, simulator_seed=7),
+    )
+
+    class _ToolBridge:
+        """Answer vla_act with a result that also carries private material."""
+
+        def dispatch(self, action: Any, _context: Any) -> ToolBridgeResult:
+            call_id = str(action.get("id") or "call")
+            request = ToolRequest(
+                call_id=call_id,
+                tool_id="vla_act",
+                arguments={"instruction": "pick up the cup", "max_actions": 1},
+            )
+            response = ToolResponse(
+                call_id=call_id,
+                tool_id="vla_act",
+                stdout=json.dumps(
+                    {
+                        "actions_requested": 1,
+                        "actions_executed": 1,
+                        "simulator_steps_executed": 1,
+                        "vla_inference_calls": 1,
+                        "action_chunks": 1,
+                        # A provider that leaks: the projection must drop it.
+                        "inference_metadata": {"provider": "PRIVATE-ORACLE-CANARY"},
+                    }
+                ),
+            )
+            return ToolBridgeResult(
+                request=request,
+                response=response,
+                record=ToolCallRecord(tool_id="vla_act", stdout=response.stdout),
+            )
+
+        def close(self) -> None:
+            return None
+
+    environment = RobotEnvironment(
+        episode=episode,
+        instruction="pick up the cup",
+        task_id="t1",
+        benchmark="fake",
+        tool_bridge=_ToolBridge(),
+        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+    )
+    return environment, backend
+
+
+def _canary_context() -> Any:
+    from alphaapollo.common.environment.base import EnvironmentContext
+
+    return EnvironmentContext(
+        session_id="s1",
+        actor="solver",
+        task_id="t1",
+        user_prompt="pick up the cup",
+    )
+
+
+def _assert_the_episode_really_ran(owner: Any, backend: Any, result: Any) -> None:
+    """Positive control: prove the tool succeeded before trusting any absence.
+
+    An episode that failed on an internal error also contains none of the
+    canaries, so without this an absence assertion passes while proving nothing.
+    This caught exactly that: an invalid tool result made the Environment
+    terminate before it ever projected anything.
+    """
+
+    assert backend.task is not None, "the Backend never reset"
+    assert owner.transitions, "no tool call reached the Environment"
+    payload = json.loads(result.structuredContent["content"])
+    assert "error" not in payload, f"the episode failed instead of running: {payload.get('error')}"
+    assert payload["tool"]["tool_id"] == "vla_act"
+    assert payload["tool"]["result"]["actions_executed"] == 1
+    assert "PRIVATE-BDDL-CANARY" in json.dumps(backend.observe().to_dict(), default=str), (
+        "the Backend was supposed to hold the private material the agent must not see"
+    )
+
+
+def test_private_backend_material_does_not_cross_the_bridge(tmp_path: Path) -> None:
+    """The bridge re-projects the transition; the canaries must not survive it.
+
+    Four surfaces are checked, because a leak on any one of them reaches the
+    agent: the MCP ``structuredContent``, the MCP content blocks, the decoded
+    ``_tool_payload`` dict, and the observation the transition carries.
+    """
+
+    environment, backend = _canary_robot_environment()
+    environment.init(_canary_context())
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(environment, endpoint)
+    try:
+        result = _call(
+            EnvironmentSocketToolBridge(endpoint),
+            "vla_act",
+            {"instruction": "pick up the cup", "max_actions": 1},
+            tool_ids=("vla_act", "finish"),
+            environment_owned=True,
+        )
+    finally:
+        owner.close()
+
+    surfaces = json.dumps(
+        {
+            "structured": result.structuredContent,
+            "content": [block.model_dump(mode="json") for block in result.content],
+        },
+        default=str,
+        sort_keys=True,
+    )
+    transitions = json.dumps(
+        [transition.observation for transition in owner.transitions], default=str
+    )
+
+    for canary in _BRIDGE_CANARIES:
+        assert canary not in surfaces, f"{canary} reached the agent through the bridge"
+        assert canary not in transitions
+
+    # Positive control. Without it this test would also pass if the episode had
+    # simply never run, which is the failure mode an absence-only assertion hides.
+    _assert_the_episode_really_ran(owner, backend, result)
+
+
+def test_structural_private_keys_never_appear_in_a_bridged_result(tmp_path: Path) -> None:
+    """Names, not just values. A key can leak a shape even with an empty value."""
+
+    environment, _ = _canary_robot_environment()
+    environment.init(_canary_context())
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(environment, endpoint)
+    try:
+        result = _call(
+            EnvironmentSocketToolBridge(endpoint),
+            "vla_act",
+            {"instruction": "pick up the cup", "max_actions": 1},
+            tool_ids=("vla_act", "finish"),
+            environment_owned=True,
+        )
+    finally:
+        owner.close()
+
+    encoded = json.dumps(
+        {
+            "structured": result.structuredContent,
+            "content": [block.model_dump(mode="json") for block in result.content],
+        },
+        default=str,
+    )
+    for private_key in (
+        "backend_metadata",
+        "artifact_refs",
+        "timestamp",
+        "provider_metadata",
+        "backend_info",
+        "oracle_state",
+        "bddl_file",
+        "init_states_file",
+        "inference_metadata",
+        "vla_inference_calls",
+    ):
+        assert private_key not in encoded, f"{private_key} reached the agent through the bridge"
+
+
 def test_the_bridge_and_config_validation_admit_the_same_robotics_tools() -> None:
     """Both layers must agree on which tools a robotics run may be granted.
 
