@@ -41,9 +41,11 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import subprocess
+import tempfile
 import threading
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -70,8 +72,11 @@ __all__ = [
     "INITIAL_CONTENT_ENV",
     "SERVERS_ENV",
     "CodexViaPiSession",
+    "PiConfiguredDefaultIdentity",
     "PiSession",
     "parse_mode_json",
+    "probe_pi_cli_version",
+    "probe_pi_configured_default",
 ]
 
 _TOOL_MODES = ("default", "none", "no_builtin", "allowlist")
@@ -91,6 +96,115 @@ INITIAL_CONTENT_ENV = "ALPHAAPOLLO_INITIAL_CONTENT_PATH"
 
 _INITIAL_CONTENT_VERSION = 1
 _MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024
+_PREFLIGHT_TIMEOUT_S = 10.0
+_STARTUP_STDERR_LIMIT = 2_000
+
+
+@dataclass(frozen=True, slots=True)
+class PiConfiguredDefaultIdentity:
+    """Provider/model selected by Pi without a CLI identity override."""
+
+    provider: str
+    model: str
+    thinking: str
+
+
+def probe_pi_cli_version(cli: str = "pi") -> str:
+    """Return the exact version reported by the Pi executable used for a run."""
+
+    try:
+        completed = subprocess.run(
+            [cli, "--version"],
+            capture_output=True,
+            check=False,
+            encoding="utf-8",
+            text=True,
+            timeout=_PREFLIGHT_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
+        raise RuntimeError("could not query the Pi CLI version") from exc
+    if completed.returncode != 0:
+        raise RuntimeError(f"Pi CLI version probe exited with code {completed.returncode}")
+    version = completed.stdout.strip()
+    if not version:
+        raise RuntimeError("Pi CLI version probe returned empty output")
+    return version
+
+
+def probe_pi_configured_default(cli: str = "pi") -> PiConfiguredDefaultIdentity:
+    """Resolve Pi's configured default with an RPC state query and no model request."""
+
+    request_id = "alphaapollo-configured-default"
+    request = json.dumps({"id": request_id, "type": "get_state"}) + "\n"
+    argv = [
+        cli,
+        "--mode",
+        "rpc",
+        "--no-session",
+        "--no-approve",
+        "--no-builtin-tools",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-context-files",
+    ]
+    try:
+        # Pi merges project settings with its global settings. Runtime tasks use
+        # fresh workspaces, so probe in one too instead of letting this checkout
+        # contribute a project-local default that the real Episode will not see.
+        with tempfile.TemporaryDirectory(prefix="alphaapollo-pi-default-") as workspace:
+            completed = subprocess.run(
+                argv,
+                input=request,
+                capture_output=True,
+                check=False,
+                cwd=workspace,
+                encoding="utf-8",
+                text=True,
+                timeout=_PREFLIGHT_TIMEOUT_S,
+            )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
+        raise RuntimeError("could not query Pi's configured default") from exc
+    if completed.returncode != 0:
+        raise RuntimeError(f"Pi configured-default probe exited with code {completed.returncode}")
+
+    response: Mapping[str, Any] | None = None
+    for _, line in _numbered_json_lines(completed.stdout):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("Pi configured-default probe returned invalid JSON") from exc
+        if not isinstance(record, Mapping):
+            raise RuntimeError("Pi configured-default probe returned a non-object record")
+        if record.get("id") == request_id and record.get("command") == "get_state":
+            response = record
+    if response is None or response.get("success") is not True:
+        raise RuntimeError("Pi configured-default probe returned no successful state response")
+    data = response.get("data")
+    if not isinstance(data, Mapping):
+        raise RuntimeError("Pi configured-default probe omitted session state")
+    if data.get("messageCount") != 0 or data.get("pendingMessageCount") != 0:
+        raise RuntimeError("Pi configured-default probe unexpectedly created model messages")
+    model = data.get("model")
+    if not isinstance(model, Mapping):
+        raise RuntimeError("Pi configured-default probe resolved no model")
+    provider = model.get("provider")
+    model_id = model.get("id")
+    thinking = data.get("thinkingLevel")
+    for name, value in (
+        ("provider", provider),
+        ("model", model_id),
+        ("thinking", thinking),
+    ):
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeError(f"Pi configured-default probe omitted {name}")
+    return PiConfiguredDefaultIdentity(
+        provider=provider.strip(),
+        model=model_id.strip(),
+        thinking=thinking.strip(),
+    )
 
 
 class PiSession:
@@ -107,6 +221,8 @@ class PiSession:
         tool_mode: str = "default",
         tools: Sequence[str] = (),
         mcp_servers: Mapping[str, Any] | None = None,
+        isolate_discovery: bool = False,
+        configured_default: bool = False,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: CliRunner | None = None,
@@ -114,6 +230,14 @@ class PiSession:
         for name, value in (("model", model), ("provider", provider), ("thinking", thinking)):
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError(f"{name} must be a non-empty string when provided")
+        if not isinstance(isolate_discovery, bool):
+            raise TypeError("isolate_discovery must be a bool")
+        if not isinstance(configured_default, bool):
+            raise TypeError("configured_default must be a bool")
+        if configured_default and any(value is not None for value in (model, provider, thinking)):
+            raise ValueError(
+                "configured_default cannot be combined with model, provider, or thinking"
+            )
         if tool_mode not in _TOOL_MODES:
             raise ValueError(f"tool_mode must be one of {list(_TOOL_MODES)}, got {tool_mode!r}")
         if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
@@ -154,6 +278,8 @@ class PiSession:
         self._model = model
         self._provider = provider
         self._thinking = thinking
+        self._isolate_discovery = isolate_discovery
+        self._configured_default = configured_default
         self._tool_mode = tool_mode
         self._tools = tool_names
         self._closed = False
@@ -163,6 +289,8 @@ class PiSession:
         """Build the exact command line, exposed so tests can assert isolation."""
 
         argv = [self._settings.cli, "-p", "--mode", "json", "--no-session", "--no-approve"]
+        if self._isolate_discovery:
+            argv.extend(("--no-skills", "--no-prompt-templates", "--no-context-files"))
         if task.system:
             argv.extend(("--system-prompt", task.system))
         if self._provider is not None:
@@ -181,6 +309,8 @@ class PiSession:
             # Keep robot runs deterministic: explicit extensions still load
             # with this flag, while user/project auto-discovery is disabled.
             argv.extend(("--no-extensions", "-e", str(EXTENSION_PATH)))
+        elif self._isolate_discovery:
+            argv.append("--no-extensions")
         argv.extend(self._settings.extra_args)
         return argv
 
@@ -220,25 +350,47 @@ class PiSession:
                 initial_content_path.unlink(missing_ok=True)
                 self._initial_content_path = None
             raise
+        consumed_initial_content: bool | None = None
         if initial_content_path is not None:
-            consumed = not os.path.lexists(initial_content_path)
+            consumed_initial_content = not os.path.lexists(initial_content_path)
             initial_content_path.unlink(missing_ok=True)
             self._initial_content_path = None
-            if not consumed:
-                raise RuntimeError(
-                    "pi extension did not consume the initial multimodal observation"
-                )
+        if consumed_initial_content is False and (
+            run.cancelled or run.timed_out or run.returncode != 0
+        ):
+            if run.cancelled:
+                process_failure = "pi process was cancelled"
+            elif run.timed_out:
+                process_failure = "pi process timed out"
+            else:
+                process_failure = f"pi process exited with code {run.returncode}"
+            stderr = run.stderr[-_STARTUP_STDERR_LIMIT:].strip()
+            detail = f": {stderr}" if stderr else ""
+            raise RuntimeError(
+                f"{process_failure} before the extension consumed the initial "
+                f"multimodal observation{detail}"
+            )
         outcome = parse_mode_json(run.stdout)
+        if self._configured_default:
+            outcome = _verify_configured_default_identity(outcome)
+        if initial_content_path is not None and _initial_observation_extension_failed(
+            outcome.provider_metadata
+        ):
+            extension_error = outcome.provider_metadata.get("extension_error")
+            detail = (
+                f": {extension_error.strip()}"
+                if isinstance(extension_error, str) and extension_error.strip()
+                else ""
+            )
+            raise RuntimeError(
+                f"pi extension failed while attaching the initial multimodal observation{detail}"
+            )
+        if consumed_initial_content is False:
+            raise RuntimeError("pi extension did not consume the initial multimodal observation")
         # Parsed tool events have already replaced inline pixels with bounded
         # placeholders. Do not retain the original JSONL-sized image copies
         # through outcome finalization.
         run = replace(run, stdout="")
-        if initial_content_path is not None and _initial_observation_extension_failed(
-            outcome.provider_metadata
-        ):
-            raise RuntimeError(
-                "pi extension failed while attaching the initial multimodal observation"
-            )
         return finalize_outcome(outcome, run, timeout_s=self._settings.timeout_s)
 
     def prepare_initial_observation(
@@ -346,6 +498,8 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     seen_call_ids: set[str] = set()
     final_text = ""
     settled = False
+    assistant_identities: list[tuple[str, str]] = []
+    identity_errors: list[str] = []
 
     for number, line in _numbered_json_lines(stdout):
         stripped = line.strip()
@@ -370,8 +524,24 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
                 if text:
                     final_text = text
                 usage = _usage(message) or usage
-                metadata.setdefault("model", message.get("model"))
-                metadata.setdefault("provider", message.get("provider"))
+                provider = message.get("provider")
+                model = message.get("model")
+                if (
+                    not isinstance(provider, str)
+                    or not provider.strip()
+                    or not isinstance(model, str)
+                    or not model.strip()
+                ):
+                    identity_errors.append(
+                        f"assistant message_end at JSONL line {number} omitted provider/model"
+                    )
+                else:
+                    identity = (provider.strip(), model.strip())
+                    assistant_identities.append(identity)
+                    if assistant_identities[0] != identity:
+                        identity_errors.append(
+                            "assistant message_end provider/model changed within the session"
+                        )
         elif record_type == "tool_execution_start":
             event = _tool_call_event(record)
             assert event.tool_call is not None  # guaranteed by ExternalEvent
@@ -410,6 +580,14 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
         metadata["unhandled_event_types"] = sorted(set(unhandled))
     if extension_errors:
         metadata["extension_errors"] = extension_errors
+    if assistant_identities:
+        metadata["provider"], metadata["model"] = assistant_identities[0]
+        metadata["assistant_message_end_count"] = len(assistant_identities)
+    if identity_errors:
+        metadata["identity_error"] = "; ".join(dict.fromkeys(identity_errors))
+        metadata["identity_consistent"] = False
+    elif assistant_identities:
+        metadata["identity_consistent"] = True
     if not has_content:
         # pi exits zero on provider rejection with an empty assistant message;
         # reporting that as a successful empty answer would hide the failure.
@@ -426,6 +604,35 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
         events=tuple(events),
         termination_reason="final" if settled else "external_error",
         usage=usage,
+        provider_metadata=metadata,
+    )
+
+
+def _verify_configured_default_identity(outcome: ExternalRunOutcome) -> ExternalRunOutcome:
+    """Reject a configured-default stream that does not prove one non-Codex identity."""
+
+    metadata = dict(outcome.provider_metadata)
+    errors: list[str] = []
+    parser_error = metadata.get("identity_error")
+    if isinstance(parser_error, str) and parser_error:
+        errors.append(parser_error)
+    provider = metadata.get("provider")
+    model = metadata.get("model")
+    if not (isinstance(provider, str) and provider and isinstance(model, str) and model):
+        errors.append("Pi reported no provider/model identity")
+    if provider == "openai-codex":
+        errors.append("Pi reported forbidden provider 'openai-codex'")
+
+    # The JSONL proves what actually ran, not that Pi's mutable host default is
+    # cryptographically tied to a requested model. Keep that distinction visible.
+    metadata["identity_verified"] = False
+    if errors:
+        metadata["identity_error"] = "; ".join(dict.fromkeys(errors))
+    return ExternalRunOutcome(
+        final_text=outcome.final_text,
+        events=outcome.events,
+        termination_reason="external_error" if errors else outcome.termination_reason,
+        usage=outcome.usage,
         provider_metadata=metadata,
     )
 

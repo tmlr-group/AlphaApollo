@@ -624,7 +624,7 @@ class RuntimeAgentEpisodeRunner:
         replan_steps: int,
         max_vla_actions: int,
         tool_timeout_s: float | None,
-        runtime_max_turns: int,
+        runtime_max_turns: int | None,
         quarantine: Callable[[BaseException], None],
         memory: EpisodeMemory | None = None,
         tool_ids: Sequence[str] = _DEFAULT_TOOL_IDS,
@@ -672,9 +672,10 @@ class RuntimeAgentEpisodeRunner:
             raise ValueError("replan_steps cannot exceed prediction_horizon")
         self._max_vla_actions = _positive_int(max_vla_actions, name="max_vla_actions")
         self._tool_timeout_s = tool_timeout_s
-        self._runtime_max_turns = _positive_int(
-            runtime_max_turns,
-            name="runtime_max_turns",
+        self._runtime_max_turns = (
+            None
+            if runtime_max_turns is None
+            else _positive_int(runtime_max_turns, name="runtime_max_turns")
         )
         if not callable(quarantine):
             raise TypeError("quarantine must be callable")
@@ -926,7 +927,7 @@ class RuntimeAgentEpisodeRunner:
                     result=result,
                 )
             termination_reason = getattr(result, "termination_reason", None)
-            if termination_reason == "max_turns":
+            if termination_reason == "max_turns" and self._runtime_max_turns is not None:
                 evidence["method_budget"] = {
                     "kind": "agent_turns",
                     "limit": self._runtime_max_turns,

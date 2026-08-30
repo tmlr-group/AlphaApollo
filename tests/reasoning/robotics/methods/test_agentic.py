@@ -344,6 +344,56 @@ def test_runtime_agent_runner_composes_the_controller_owned_episode() -> None:
     assert interaction.fatal_error is None
 
 
+def test_runtime_agent_runner_allows_an_external_runtime_without_a_turn_budget() -> None:
+    interaction = _interaction()
+    runner_ref: dict[str, RuntimeAgentEpisodeRunner] = {}
+
+    class UnboundedExternalRuntime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            task = tasks[0]
+            environment = runner_ref["runner"].environment_factory(task)
+            try:
+                environment.init(
+                    EnvironmentContext(
+                        session_id=str(task.metadata["session_id"]),
+                        actor=str(task.metadata["actor"]),
+                        task_id=task.task_id,
+                        seed=task.sampling_seed,
+                        system_prompt=task.system,
+                        user_prompt=task.prompt,
+                        task_payload=dict(task.task_payload),
+                    )
+                )
+            finally:
+                environment.close()
+            return [
+                AgentResult(
+                    task_id=task.task_id,
+                    final_text="external runtime stopped",
+                    termination_reason="max_turns",
+                )
+            ]
+
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=None,
+        quarantine=lambda _error: None,
+    )
+    runner_ref["runner"] = runner
+    runner.bind_runtime(UnboundedExternalRuntime())
+
+    outcome = runner(interaction)
+
+    assert outcome.termination_reason == "max_turns"
+    assert "method_budget" not in outcome.evidence
+
+
 def test_runtime_agent_finish_stops_the_canonical_runtime_before_further_work() -> None:
     interaction = _interaction()
     adapter = _Adapter()

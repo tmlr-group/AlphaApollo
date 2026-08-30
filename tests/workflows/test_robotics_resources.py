@@ -20,6 +20,7 @@ from alphaapollo.reasoning.robotics import (
     AgenticVLAProvider,
     RunScopedVLAAdapter,
 )
+from alphaapollo.reasoning.runtime.external.agents.pi import PiConfiguredDefaultIdentity
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.records import RoboticsRunManifest
 from alphaapollo.workflows.resources import compose_robotics_evaluation_resources
@@ -870,6 +871,287 @@ def _agent_raw_config(
         }
     }
     return raw
+
+
+def _configured_default_pi_raw_config(tmp_path: Path) -> dict[str, Any]:
+    raw = _agent_raw_config(tmp_path, ["vla_act", "finish"])
+    raw["driver"]["options"]["max_vla_actions"] = 25
+    raw["runtimes"]["robot_agent"] = {
+        "type": "external",
+        "options": {
+            "agent": "pi",
+            "model": "pi-configured-default",
+            "concurrency": 1,
+            "tools": ["vla_act", "finish"],
+            "session": {
+                "configured_default": True,
+                "timeout_s": 900,
+            },
+        },
+    }
+    raw["execution"]["coverage"].update(
+        tasks=["suite_a:0:task_0"],
+        rollouts=[0],
+    )
+    return raw
+
+
+def test_external_pi_driver_composes_the_issue_374_configured_default(
+    tmp_path: Path,
+) -> None:
+    raw = _configured_default_pi_raw_config(tmp_path)
+    config = parse_run_config(raw)
+
+    resources_module.validate_composition_config(config)
+
+    runtime = config.runtimes["robot_agent"]
+    options = resources_module._external_session_options(
+        runtime,
+        ("vla_act", "finish"),
+        where="runtimes.robot_agent",
+        environment_backed=True,
+    )
+    assert options["configured_default"] is True
+    assert options["timeout_s"] == 900
+    assert options["tool_mode"] == "no_builtin"
+    assert options["isolate_discovery"] is True
+    assert tuple(options["mcp_servers"]) == ("alphaapollo",)
+    assert "provider" not in options
+    assert "model" not in options
+    assert "thinking" not in options
+
+
+def test_external_pi_manifest_keeps_logical_identity_and_no_turn_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import alphaapollo.reasoning.runtime.external.agents.pi as pi_module
+
+    _install_healthy_policy(monkeypatch)
+    monkeypatch.setattr(pi_module, "probe_pi_cli_version", lambda: "pi 0.80.10")
+    monkeypatch.setattr(
+        pi_module,
+        "probe_pi_configured_default",
+        lambda: PiConfiguredDefaultIdentity(
+            provider="deepseek",
+            model="deepseek-v4-flash-vision-exp",
+            thinking="high",
+        ),
+    )
+
+    with compose_robotics_evaluation_resources(
+        parse_run_config(_configured_default_pi_raw_config(tmp_path))
+    ) as resources:
+        method = resources.method
+        assert method["runtime_type"] == "external"
+        assert method["agent"] == "pi"
+        assert method["runner"] == "pi"
+        assert method["model"] == "pi-configured-default"
+        assert method["model_selection"] == "pi_configured_default"
+        assert method["requested_model_label"] == "pi-configured-default"
+        assert method["identity_verified"] is False
+        assert method["max_turns"] is None
+        assert method["tools"] == ["vla_act", "finish"]
+        assert method["sampling"] == {
+            "temperature": None,
+            "max_tokens": None,
+            "top_p": None,
+            "seed": None,
+            "tool_choice": None,
+            "reasoning": "provider_default",
+        }
+        assert method["generation_backend"] == {
+            "type": "external",
+            "agent": "pi",
+            "runner": "pi",
+            "runner_version": "pi 0.80.10",
+            "identity_verified": False,
+            "model_selection": "pi_configured_default",
+            "requested_model_label": "pi-configured-default",
+            "config": {
+                "session_timeout_s": 900,
+                "post_termination_grace_s": 30,
+                "reasoning": "provider_default",
+            },
+        }
+
+
+@pytest.mark.parametrize(
+    ("mutation", "match"),
+    [
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(
+                model="deepseek-v4-flash-vision-exp"
+            ),
+            "requires model 'pi-configured-default'",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(concurrency=2),
+            "runtime concurrency must be 1",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(
+                tools=["vla_act", "move_to", "finish"]
+            ),
+            "requires exactly the tools",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(
+                workspace_root="custom-workspace"
+            ),
+            "cannot set a custom workspace_root",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(keep_workspaces=True),
+            "cannot keep task workspaces",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(reuse_workspace=True),
+            "cannot reuse task workspaces",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(
+                launcher={
+                    "type": "podman",
+                    "options": {"image": f"alphaapollo-pi@sha256:{'a' * 64}"},
+                }
+            ),
+            "requires the host launcher",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"]["session"].update(
+                thinking="high"
+            ),
+            "unknown keys",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"]["session"].update(
+                configured_default=False
+            ),
+            "requires session.configured_default=true",
+        ),
+        (
+            lambda raw: raw["execution"]["coverage"].update(tasks="all"),
+            "exactly one task and one rollout",
+        ),
+        (
+            lambda raw: raw["execution"]["coverage"].update(rollouts="all"),
+            "exactly one task and one rollout",
+        ),
+        (
+            lambda raw: raw.update(memory={"adapter": "robotics", "profile": "full"}),
+            "cannot configure Agent memory",
+        ),
+        (
+            lambda raw: (
+                raw["execution"].update(scope="formal"),
+                raw["execution"]["coverage"].update(tasks="all", rollouts="all"),
+            ),
+            "diagnostic-only",
+        ),
+    ],
+)
+def test_external_pi_driver_fails_closed_on_issue_374_setting_drift(
+    tmp_path: Path,
+    mutation: Any,
+    match: str,
+) -> None:
+    raw = _configured_default_pi_raw_config(tmp_path)
+    mutation(raw)
+
+    with pytest.raises(ConfigError, match=match):
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+
+@pytest.mark.parametrize(
+    "probe_result",
+    [
+        RuntimeError("Pi RPC failed"),
+        PiConfiguredDefaultIdentity(
+            provider="openai-codex",
+            model="gpt-5.4-mini",
+            thinking="high",
+        ),
+    ],
+)
+def test_configured_default_preflight_fails_before_openpi_start(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_result: RuntimeError | PiConfiguredDefaultIdentity,
+) -> None:
+    import alphaapollo.reasoning.runtime.external.agents.pi as pi_module
+
+    started = False
+
+    def probe_default() -> PiConfiguredDefaultIdentity:
+        if isinstance(probe_result, RuntimeError):
+            raise probe_result
+        return probe_result
+
+    def start_openpi(_deployment: object) -> object:
+        nonlocal started
+        started = True
+        raise AssertionError("OpenPI must not start before configured-default preflight")
+
+    monkeypatch.setattr(pi_module, "probe_pi_cli_version", lambda: "pi 0.80.10")
+    monkeypatch.setattr(pi_module, "probe_pi_configured_default", probe_default)
+    monkeypatch.setattr(resources_module, "_start_managed_openpi", start_openpi)
+
+    raw = _configured_default_pi_raw_config(tmp_path)
+    checkpoint = tmp_path / "configured-default-checkpoint"
+    checkpoint.mkdir()
+    raw["deployment"]["options"].update(
+        lifecycle="managed",
+        checkpoint=str(checkpoint),
+        shutdown_timeout_s=1,
+    )
+
+    with pytest.raises(ConfigError, match="could not validate Pi's configured default"):
+        compose_robotics_evaluation_resources(parse_run_config(raw))
+
+    assert started is False
+
+
+@pytest.mark.parametrize("version", [None, "file:///tmp/pi"])
+def test_pi_version_preflight_fails_before_openpi_start(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str | None,
+) -> None:
+    import alphaapollo.reasoning.runtime.external.agents.pi as pi_module
+
+    started = False
+
+    def probe_version() -> str:
+        if version is None:
+            raise RuntimeError("pi is missing")
+        return version
+
+    def probe_default() -> PiConfiguredDefaultIdentity:
+        raise AssertionError("default probe must run after version")
+
+    def start_openpi(_deployment: object) -> object:
+        nonlocal started
+        started = True
+        raise AssertionError("OpenPI must not start before Pi version preflight")
+
+    monkeypatch.setattr(pi_module, "probe_pi_cli_version", probe_version)
+    monkeypatch.setattr(pi_module, "probe_pi_configured_default", probe_default)
+    monkeypatch.setattr(resources_module, "_start_managed_openpi", start_openpi)
+
+    raw = _configured_default_pi_raw_config(tmp_path)
+    checkpoint = tmp_path / "version-checkpoint"
+    checkpoint.mkdir()
+    raw["deployment"]["options"].update(
+        lifecycle="managed",
+        checkpoint=str(checkpoint),
+        shutdown_timeout_s=1,
+    )
+
+    with pytest.raises(ConfigError, match="could not validate Pi's configured default"):
+        compose_robotics_evaluation_resources(parse_run_config(raw))
+
+    assert started is False
 
 
 def test_agent_driver_accepts_a_widened_robotics_tool_grant(tmp_path: Path) -> None:

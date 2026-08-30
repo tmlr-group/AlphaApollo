@@ -3,7 +3,7 @@ name = "alphaapollo-robotics-environment"
 version = "0.1.0"
 requires-python = ">=3.11,<3.12"
 dependencies = [
-    "alphaapollo[api,data-parquet]",
+    "alphaapollo[api,data-parquet,mcp]",
     "bddl==1.0.1",
     "cloudpickle==2.1.0",
     "easydict==1.9",
