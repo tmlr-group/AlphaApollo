@@ -70,7 +70,12 @@ class CliRun:
 
 
 class CliRunner(Protocol):
-    """Execute one agent CLI invocation through a host or isolated launcher."""
+    """Minimum contract for a host or isolated CLI launcher.
+
+    Implementations may additionally accept the optional ``cancel`` keyword;
+    :func:`run_cli` discovers and forwards that capability without excluding
+    existing five-argument runners from this public seam.
+    """
 
     def __call__(
         self,
@@ -80,7 +85,6 @@ class CliRunner(Protocol):
         workspace: Path,
         timeout_s: float,
         env: Mapping[str, str] | None,
-        cancel: threading.Event | None = None,
     ) -> CliRun: ...
 
 
