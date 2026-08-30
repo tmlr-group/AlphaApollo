@@ -42,6 +42,9 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
+from alphaapollo.common.execution.robotics._libero_initial_states import (
+    libero_initial_state_load_context,
+)
 from alphaapollo.common.execution.robotics.backends.recording import (
     EpisodeRecorder,
     VideoSinkFactory,
@@ -753,41 +756,6 @@ def _task_environment_key(
     )
 
 
-#: Serializes the process-wide ``safe_globals`` allowlist these loads depend on.
-_INIT_STATE_ALLOWLIST_LOCK = threading.Lock()
-
-
-def _init_state_safe_globals() -> list[Any]:
-    """The numpy globals a LIBERO ``.pruned_init`` file unpickles through.
-
-    The list is deliberately explicit. Each entry is a plain numpy value type
-    that describes an array of initial states; none of them can execute code on
-    load, which is the property ``weights_only`` exists to protect.
-    """
-
-    import numpy
-
-    # numpy 2 renamed the private module, and each version keeps a stub of the
-    # other name: on numpy 2 ``numpy.core`` still resolves but warns on every
-    # access, and on numpy 1 ``numpy._core`` exists without ``multiarray``.
-    # Neither module can be tested for by name, so probe the attribute that is
-    # actually needed and take the first that has it -- new name first, which is
-    # what keeps numpy 2 free of the DeprecationWarning.
-    reconstruct = None
-    for name in ("_core", "core"):
-        multiarray = getattr(getattr(numpy, name, None), "multiarray", None)
-        reconstruct = getattr(multiarray, "_reconstruct", None)
-        if reconstruct is not None:
-            break
-    if reconstruct is None:  # pragma: no cover - no supported numpy lacks it
-        raise RuntimeError("numpy exposes no multiarray._reconstruct to allowlist")
-    allowed: list[Any] = [reconstruct, numpy.ndarray, numpy.dtype]
-    float64 = getattr(getattr(numpy, "dtypes", None), "Float64DType", None)
-    if float64 is not None:  # numpy < 1.25 has no numpy.dtypes module.
-        allowed.append(float64)
-    return allowed
-
-
 def _load_task_init_states(suite: Any, task_index: int) -> Any:
     """Read one task's initial states from the pinned LIBERO checkout.
 
@@ -803,24 +771,18 @@ def _load_task_init_states(suite: Any, task_index: int) -> Any:
     ``weights_only`` off would restore the load by disabling that check for
     everything, which is a much wider change than the problem needs.
 
-    The allowlist ``safe_globals`` maintains is process-wide, and its context
-    manager adds on entry and removes on exit with no lock and no reference
-    count. Two Backends resetting at once would therefore have one of them
-    remove the allowlist while the other is still reading, failing a load that
-    is perfectly valid. Each Backend owns its own thread, so that is reachable
-    as soon as a batch runs more than one slot; the lock keeps these loads
-    serial, which costs nothing for a handful of small files read once per
-    episode.
+    The shared compatibility context serializes this process-wide allowance
+    with the preparation path. Injected lightweight suites remain usable when
+    the optional PyTorch dependency is absent.
     """
 
-    import torch
-
-    safe_globals = getattr(torch.serialization, "safe_globals", None)
-    if safe_globals is None:
-        # torch < 2.6: ``weights_only`` still defaults to False, so these files
-        # load without an allowlist and there is nothing to relax.
-        return suite.get_task_init_states(task_index)
-    with _INIT_STATE_ALLOWLIST_LOCK, safe_globals(_init_state_safe_globals()):
+    try:
+        torch_module = importlib.import_module("torch")
+    except ModuleNotFoundError as exc:
+        if exc.name != "torch":
+            raise
+        torch_module = None
+    with libero_initial_state_load_context(torch_module):
         return suite.get_task_init_states(task_index)
 
 

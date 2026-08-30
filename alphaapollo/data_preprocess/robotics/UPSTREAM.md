@@ -72,8 +72,10 @@ git submodule update --init --depth 1 third_party/libero
 The pinned checkout calls `torch.load()` without `weights_only`. PyTorch 2.6+
 changed that default while the committed Initial-State files contain NumPy
 arrays. AlphaApollo keeps the safer loader enabled and scopes a NumPy-only
-`safe_globals` allowance to the serialized LIBERO import session; it neither
-sets `weights_only=False` globally nor modifies the official checkout.
+`safe_globals` allowance through one compatibility context shared by dataset
+preparation and runtime reset. A shared lock serializes that process-wide
+allowance; AlphaApollo neither sets `weights_only=False` globally nor modifies
+the official checkout.
 
 ## LIBERO-Pro distribution boundary
 

@@ -1978,117 +1978,53 @@ def test_libero_backend_touches_its_environment_from_one_thread(tmp_path: Path) 
     assert seen[0].startswith("libero-gl"), seen
 
 
-class TestInitStateLoading:
-    """LIBERO's `.pruned_init` files vs PyTorch 2.6's `weights_only` default.
+def test_init_state_loading_keeps_torch_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    from alphaapollo.common.execution.robotics.backends.libero import (
+        _load_task_init_states,
+    )
 
-    LIBERO reads these files with a bare `torch.load`. Since PyTorch 2.6 that
-    call refuses numpy pickles by default, which breaks every episode at reset.
+    suite = _Suite()
+    monkeypatch.setitem(sys.modules, "torch", None)
 
-    torch is a robotics extra, so these skip where it is absent rather than
-    failing a suite that is not exercising this path at all.
-    """
+    assert _load_task_init_states(suite, 0) == [[0.0, 0.0], [1.0, 2.0]]
 
-    @pytest.fixture(autouse=True)
-    def _requires_torch(self):
-        pytest.importorskip("torch")
 
-    @staticmethod
-    def _suite(path):
-        import torch
+def test_init_state_loading_reports_a_broken_torch_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from alphaapollo.common.execution.robotics.backends.libero import (
+        _load_task_init_states,
+    )
 
-        class _Suite:
-            def get_task_init_states(self, task_index: int):
-                # Exactly what LIBERO does, including the default weights_only.
-                return torch.load(path)
+    def broken_torch_import(name: str):
+        assert name == "torch"
+        raise ModuleNotFoundError("missing torch runtime component", name="torch._C")
 
-        return _Suite()
+    monkeypatch.setattr(libero_backend.importlib, "import_module", broken_torch_import)
 
-    def test_numpy_init_states_load_under_torch_defaults(self, tmp_path) -> None:
-        import numpy
-        import torch
+    with pytest.raises(ModuleNotFoundError) as exc_info:
+        _load_task_init_states(_Suite(), 0)
 
-        from alphaapollo.common.execution.robotics.backends.libero import (
-            _load_task_init_states,
-        )
+    assert exc_info.value.name == "torch._C"
 
-        states = numpy.zeros((50, 92), dtype=numpy.float64)
-        path = tmp_path / "task.pruned_init"
-        torch.save(states, path)
 
-        loaded = _load_task_init_states(self._suite(path), 0)
+def test_numpy_init_states_load_under_torch_defaults(tmp_path: Path) -> None:
+    import numpy
 
-        assert loaded.shape == (50, 92)
+    torch = pytest.importorskip("torch")
+    from alphaapollo.common.execution.robotics.backends.libero import (
+        _load_task_init_states,
+    )
 
-    def test_concurrent_loads_are_serialized(self, tmp_path) -> None:
-        """The allowlist `safe_globals` maintains is process-wide.
+    states = numpy.zeros((50, 92), dtype=numpy.float64)
+    path = tmp_path / "task.pruned_init"
+    torch.save(states, path)
 
-        Its context manager adds on entry and removes on exit with no lock and
-        no reference count, so one Backend leaving the context strips the
-        allowlist out from under another that is still reading, failing a load
-        that is perfectly valid. Each Backend owns its own thread, so this is
-        reachable as soon as a batch runs more than one slot. Serializing the
-        loads is what closes the window; the property asserted here is that no
-        two of them are ever inside the context at once.
-        """
+    class _TorchSuite:
+        def get_task_init_states(self, task_index: int):
+            # Exactly what LIBERO does, including the default weights_only.
+            return torch.load(path)
 
-        import threading
-        import time
+    loaded = _load_task_init_states(_TorchSuite(), 0)
 
-        import numpy
-        import torch
-
-        from alphaapollo.common.execution.robotics.backends.libero import (
-            _load_task_init_states,
-        )
-
-        path = tmp_path / "task.pruned_init"
-        torch.save(numpy.zeros((4, 7), dtype=numpy.float64), path)
-
-        counter_lock = threading.Lock()
-        inside = 0
-        peak = 0
-
-        class _ObservedSuite:
-            def get_task_init_states(self, task_index: int):
-                nonlocal inside, peak
-                with counter_lock:
-                    inside += 1
-                    peak = max(peak, inside)
-                # Long enough that an unserialized second loader would be here
-                # too, and would then be exposed to the first one's exit.
-                time.sleep(0.05)
-                loaded = torch.load(path)
-                with counter_lock:
-                    inside -= 1
-                return loaded
-
-        errors: list[BaseException] = []
-
-        def load() -> None:
-            try:
-                _load_task_init_states(_ObservedSuite(), 0)
-            except BaseException as exc:  # noqa: BLE001 - reported on the main thread
-                errors.append(exc)
-
-        threads = [threading.Thread(target=load) for _ in range(4)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(timeout=30.0)
-
-        assert not errors, errors
-        assert peak == 1, f"{peak} loads shared the process-wide allowlist"
-
-    def test_allowlist_names_only_inert_numpy_types(self) -> None:
-        """The allowlist must not smuggle in anything that can execute on load."""
-
-        import numpy
-
-        from alphaapollo.common.execution.robotics.backends.libero import (
-            _init_state_safe_globals,
-        )
-
-        allowed = _init_state_safe_globals()
-
-        assert numpy.ndarray in allowed
-        assert all(getattr(entry, "__module__", "").startswith("numpy") for entry in allowed)
+    assert loaded.shape == (50, 92)
