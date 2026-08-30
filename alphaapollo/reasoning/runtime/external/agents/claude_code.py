@@ -38,6 +38,7 @@ isolation as the CLI will still give back.
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -157,13 +158,23 @@ class ClaudeCodeSession:
             argv.extend(("--tools", ",".join(self._tools)))
         return argv
 
-    def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+    def run(
+        self,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: threading.Event | None = None,
+    ) -> ExternalRunOutcome:
         if self._closed:
             raise RuntimeError("ClaudeCodeSession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
         run = run_cli(
-            self.argv(task), prompt=task.prompt, workspace=workspace, settings=self._settings
+            self.argv(task),
+            prompt=task.prompt,
+            workspace=workspace,
+            settings=self._settings,
+            cancel=cancel,
         )
         return finalize_outcome(
             parse_stream_json(run.stdout), run, timeout_s=self._settings.timeout_s
@@ -192,6 +203,7 @@ def parse_stream_json(stdout: str) -> ExternalRunOutcome:
     usage: dict[str, Any] = {}
     termination_reason = "external_error"
     saw_result = False
+    last_assistant_text = ""
 
     for number, line in enumerate(stdout.splitlines(), start=1):
         stripped = line.strip()
@@ -215,7 +227,13 @@ def parse_stream_json(stdout: str) -> ExternalRunOutcome:
                     available_tools=list(record.get("tools") or ()),
                 )
         elif record_type == "assistant":
-            events.extend(_assistant_events(record, unhandled))
+            assistant_events = _assistant_events(record, unhandled)
+            events.extend(assistant_events)
+            assistant_text = "".join(
+                event.content for event in assistant_events if event.kind == "message"
+            )
+            if assistant_text.strip():
+                last_assistant_text = assistant_text
         elif record_type == "user":
             events.extend(_user_events(record, unhandled))
         elif record_type == "result":
@@ -240,6 +258,7 @@ def parse_stream_json(stdout: str) -> ExternalRunOutcome:
 
     if not saw_result:
         metadata["missing_result_event"] = True
+        final_text = last_assistant_text
     if unhandled:
         metadata["unhandled_event_types"] = sorted(set(unhandled))
     return ExternalRunOutcome(

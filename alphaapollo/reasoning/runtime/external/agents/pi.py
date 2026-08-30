@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import threading
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -183,7 +184,13 @@ class PiSession:
         argv.extend(self._settings.extra_args)
         return argv
 
-    def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+    def run(
+        self,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: threading.Event | None = None,
+    ) -> ExternalRunOutcome:
         if self._closed:
             raise RuntimeError("PiSession is closed")
         if not isinstance(task, AgentTask):
@@ -202,7 +209,11 @@ class PiSession:
             settings = replace(settings, env=run_env)
         try:
             run = run_cli(
-                self.argv(task), prompt=task.prompt, workspace=workspace, settings=settings
+                self.argv(task),
+                prompt=task.prompt,
+                workspace=workspace,
+                settings=settings,
+                cancel=cancel,
             )
         except BaseException:
             if initial_content_path is not None:
@@ -290,8 +301,14 @@ class CodexViaPiSession(PiSession):
             raise ValueError("CodexViaPiSession provider is fixed to 'openai-codex'")
         super().__init__(provider=provider, **options)
 
-    def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
-        outcome = super().run(task, workspace=workspace)
+    def run(
+        self,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: threading.Event | None = None,
+    ) -> ExternalRunOutcome:
+        outcome = super().run(task, workspace=workspace, cancel=cancel)
         return ExternalRunOutcome(
             final_text=outcome.final_text,
             events=outcome.events,

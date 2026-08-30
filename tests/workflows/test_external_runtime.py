@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -261,6 +262,30 @@ class TestRuntimeResourceValidation:
         mapping["runtimes"]["solver"]["options"]["reuse_workspace"] = "yes"
 
         with pytest.raises(ConfigError, match="reuse_workspace must be a bool"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
+
+    def test_post_termination_grace_is_composed_into_the_runtime(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"]["post_termination_grace_s"] = 2.5
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        with workflow_resources.compose_resources(config) as resources:
+            runtime = resources.runtimes["solver"]
+            assert runtime._post_termination_grace_s == 2.5  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize(
+        "grace",
+        [-1, True, float("nan"), float("inf"), threading.TIMEOUT_MAX + 1, 10**1000],
+    )
+    def test_unusable_post_termination_grace_is_rejected(
+        self, tmp_path: Path, grace: object
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"]["post_termination_grace_s"] = grace
+
+        with pytest.raises(ConfigError, match="post_termination_grace_s"):
             workflow_resources._validate_composition_config(
                 parse_run_config(mapping, base_dir=tmp_path)
             )

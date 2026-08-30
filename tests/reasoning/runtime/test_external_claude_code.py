@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -106,6 +107,14 @@ class TestArgv:
         ClaudeCodeSession(runner=recorder).run(_task(), workspace=tmp_path)
         assert recorder.kwargs["workspace"] == tmp_path
 
+    def test_cancellation_is_forwarded_to_the_cli_runner(self, tmp_path: Path) -> None:
+        recorder = _Recorder(stdout='{"type":"result","subtype":"success","result":"ok"}')
+        stop = threading.Event()
+
+        ClaudeCodeSession(runner=recorder).run(_task(), workspace=tmp_path, cancel=stop)
+
+        assert recorder.kwargs["cancel"] is stop
+
 
 class TestConstruction:
     @pytest.mark.parametrize(
@@ -182,6 +191,47 @@ class TestParseEdgeCases:
         outcome = parse_stream_json('{"type":"assistant","message":{"content":[]}}')
         assert outcome.termination_reason == "external_error"
         assert outcome.provider_metadata["missing_result_event"] is True
+
+    def test_missing_result_keeps_the_last_non_empty_assistant_text(self) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {"content": [{"type": "text", "text": "completed answer"}]},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": "toolu_1",
+                                    "name": "Bash",
+                                    "input": {"command": "echo done"},
+                                }
+                            ]
+                        },
+                    }
+                ),
+            ]
+        )
+
+        outcome = parse_stream_json(stream)
+
+        assert outcome.final_text == "completed answer"
+        assert outcome.termination_reason == "external_error"
+
+    def test_result_record_still_wins_over_assistant_text(self) -> None:
+        stream = "\n".join(
+            [
+                '{"type":"assistant","message":{"content":"draft"}}',
+                '{"type":"result","subtype":"success","result":"final"}',
+            ]
+        )
+        assert parse_stream_json(stream).final_text == "final"
 
     def test_max_turns_stop_is_truncation_not_failure(self) -> None:
         stream = '{"type":"result","subtype":"error_max_turns","is_error":true,"result":"partial"}'
@@ -276,6 +326,18 @@ class TestProcessFailures:
             _task(), workspace=Path("/tmp")
         )
         assert outcome.termination_reason == "timeout"
+
+    def test_cancelled_stream_keeps_a_completed_assistant_answer(self) -> None:
+        stream = '{"type":"assistant","message":{"content":"answer before stop"}}\n'
+
+        def cancelled(argv: list[str], **kwargs: Any) -> CliRun:
+            del argv, kwargs
+            return CliRun(stream, "", -1, timed_out=False, cancelled=True)
+
+        outcome = ClaudeCodeSession(runner=cancelled).run(_task(), workspace=Path("/tmp"))
+
+        assert outcome.termination_reason == "cancelled"
+        assert outcome.final_text == "answer before stop"
 
 
 def test_runtime_drives_a_recorded_session_end_to_end(recorded_stream: str, tmp_path: Path) -> None:

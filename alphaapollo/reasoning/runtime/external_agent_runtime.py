@@ -34,9 +34,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import inspect
 import itertools
 import json
 import logging
+import math
 import queue
 import shutil
 import tempfile
@@ -183,6 +185,81 @@ class ExternalAgentSession(Protocol):
     def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome: ...
 
     def close(self) -> None: ...
+
+
+class _PostTerminationStop:
+    """Arm one per-run cancellation Event after a bounded grace period."""
+
+    def __init__(self, grace_s: float) -> None:
+        self.event = threading.Event()
+        self._grace_s = grace_s
+        self._lock = threading.Lock()
+        self._armed = False
+        self._closed = False
+        self._timer: threading.Timer | None = None
+
+    def arm(self, reason: str) -> None:
+        """Schedule cancellation once; the Environment reason stays elsewhere."""
+
+        del reason
+        with self._lock:
+            if self._armed or self._closed:
+                return
+            self._armed = True
+            if self._grace_s == 0:
+                self.event.set()
+                return
+            timer = threading.Timer(self._grace_s, self.event.set)
+            timer.daemon = True
+            self._timer = timer
+            try:
+                timer.start()
+            except BaseException:
+                # A failed Timer must not silently remove the only bound on a
+                # billable external process. Stop immediately and surface the
+                # callback failure through RuntimeEnvironmentSocket.errors.
+                self._timer = None
+                self.event.set()
+                raise
+
+    def close(self) -> None:
+        """Prevent a late socket callback or timer from outliving the run."""
+
+        with self._lock:
+            self._closed = True
+            timer = self._timer
+            self._timer = None
+        if timer is not None:
+            timer.cancel()
+            timer.join()
+
+
+def _run_external_session(
+    session: ExternalAgentSession,
+    task: AgentTask,
+    *,
+    workspace: Path,
+    cancel: threading.Event | None,
+) -> ExternalRunOutcome:
+    """Pass per-run cancellation only to sessions that declare the capability."""
+
+    run = session.run
+    if cancel is None or not _accepts_cancel(run):
+        return run(task, workspace=workspace)
+    return run(task, workspace=workspace, cancel=cancel)
+
+
+def _accepts_cancel(run: Callable[..., ExternalRunOutcome]) -> bool:
+    """Whether a session's ``run`` accepts ``cancel`` or arbitrary keywords."""
+
+    try:
+        parameters = inspect.signature(run).parameters
+    except (TypeError, ValueError):
+        return False
+    if any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
+        return True
+    cancel = parameters.get("cancel")
+    return cancel is not None and cancel.kind is not inspect.Parameter.POSITIONAL_ONLY
 
 
 def _external_initial_prompt(
@@ -519,7 +596,7 @@ def project_outcome(
     termination_reason = outcome.termination_reason
     final_text = outcome.final_text
     if bound_transitions and bound_transitions[-1].done:
-        if outcome.termination_reason == "final" or discarded_turns:
+        if outcome.termination_reason in {"final", "cancelled"} or discarded_turns:
             termination_reason = bound_transitions[-1].termination_reason or termination_reason
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": task.system},
@@ -870,6 +947,7 @@ class ExternalAgentRuntime(AgentRuntime):
         temperature: float = 1.0,
         max_tokens: int = 4096,
         top_p: float = 1.0,
+        post_termination_grace_s: float = 30.0,
         workspace_prepare: Callable[[AgentTask, Path], None] | None = None,
         workspace_observe: Callable[[AgentTask, Path], None] | None = None,
     ) -> None:
@@ -886,6 +964,16 @@ class ExternalAgentRuntime(AgentRuntime):
             raise TypeError("keep_workspaces must be a bool")
         if not isinstance(reuse_workspace, bool):
             raise TypeError("reuse_workspace must be a bool")
+        if (
+            isinstance(post_termination_grace_s, bool)
+            or not isinstance(post_termination_grace_s, (int, float))
+            or not 0 <= post_termination_grace_s <= threading.TIMEOUT_MAX
+            or not math.isfinite(post_termination_grace_s)
+        ):
+            raise ValueError(
+                "post_termination_grace_s must be a finite number between 0 and "
+                f"{threading.TIMEOUT_MAX}"
+            )
         for name, hook in (
             ("workspace_prepare", workspace_prepare),
             ("workspace_observe", workspace_observe),
@@ -902,6 +990,7 @@ class ExternalAgentRuntime(AgentRuntime):
         self._environment_factory = environment_factory
         self._workspace_prepare = workspace_prepare
         self._workspace_observe = workspace_observe
+        self._post_termination_grace_s = float(post_termination_grace_s)
         # Declared, not enforced: an external agent decides its own decoding, so
         # this records what AlphaApollo asked for, never what it guarantees.
         self._sampling = SamplingOptions(
@@ -980,6 +1069,7 @@ class ExternalAgentRuntime(AgentRuntime):
                 environment_init = None
                 rejected_post_termination_calls = 0
                 execution_error: BaseException | None = None
+                post_termination_stop: _PostTerminationStop | None = None
                 try:
                     if self._workspace_prepare is not None:
                         self._workspace_prepare(task, workspaces[index])
@@ -1018,13 +1108,29 @@ class ExternalAgentRuntime(AgentRuntime):
                             environment_socket as socket_bridge,
                         )
 
+                        post_termination_stop = _PostTerminationStop(self._post_termination_grace_s)
                         environment_socket = socket_bridge.RuntimeEnvironmentSocket(
                             environment,
                             workspaces[index] / socket_bridge.ENVIRONMENT_SOCKET_NAME,
+                            on_terminal=post_termination_stop.arm,
                         )
                     started = time.perf_counter()
-                    outcome = session.run(session_task, workspace=workspaces[index])
+                    outcome = _run_external_session(
+                        session,
+                        session_task,
+                        workspace=workspaces[index],
+                        cancel=(
+                            post_termination_stop.event
+                            if post_termination_stop is not None
+                            else None
+                        ),
+                    )
                     runtime_seconds = time.perf_counter() - started
+                    # The process has returned; a grace timer is no longer
+                    # useful and must not fire while the bridge is closing or
+                    # the outcome is being projected.
+                    if post_termination_stop is not None:
+                        post_termination_stop.close()
                     if not isinstance(outcome, ExternalRunOutcome):
                         raise TypeError(
                             f"session for task {task.task_id!r} returned "
@@ -1078,6 +1184,8 @@ class ExternalAgentRuntime(AgentRuntime):
                     raise
                 finally:
                     cleanup_errors: list[BaseException] = []
+                    if post_termination_stop is not None:
+                        post_termination_stop.close()
                     if environment_socket is not None:
                         try:
                             environment_socket.close()

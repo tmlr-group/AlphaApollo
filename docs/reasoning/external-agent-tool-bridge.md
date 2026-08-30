@@ -75,6 +75,7 @@ runtimes:
     options:
       agent: codex
       model: gpt-5.4
+      post_termination_grace_s: 30
       launcher:
         type: podman
         options:
@@ -157,13 +158,17 @@ Two consequences of the shared sandbox:
   Environment steps one action at a time.
 
 When an Environment transition is terminal, the Runtime endpoint stops calling
-`Environment.step` and rejects every later tool request with
-`environment_terminated`. The agent may still finish its vendor-owned model
-loop, but the trajectory records the rejected-call count and
-`bounded_after_termination`; its final answer remains the agent's answer rather
-than being replaced by a tool observation. A parallel-call aggregate is marked
-`synthesized: true` because its summed reward and last observation are a
-projection, while each component transition remains embedded unchanged.
+`Environment.step` and rejects every later tool request with the non-retryable
+`environment_terminated` result. After that terminal reply is sent, the Runtime
+starts `post_termination_grace_s` (default 30 seconds), then cancels the host
+process group or Podman container if the vendor-owned loop is still running.
+The trajectory records the rejected-call count and `bounded_after_termination`;
+its final answer remains the agent's answer rather than being replaced by a tool
+observation. Process cancellation remains visible in external metadata, while
+the result termination reason stays the Environment's episode outcome. A
+parallel-call aggregate is marked `synthesized: true` because its summed reward
+and last observation are a projection, while each component transition remains
+embedded unchanged.
 
 An Environment-backed run requires the external agent to expose only the
 bridge. Claude Code therefore uses `tools: []`, and pi uses

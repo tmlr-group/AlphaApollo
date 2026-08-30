@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +116,14 @@ class TestPromptHandling:
         recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
         CodexSession(runner=recorder).run(_task(), workspace=tmp_path)
         assert recorder.kwargs["workspace"] == tmp_path
+
+    def test_cancellation_is_forwarded_to_the_cli_runner(self, tmp_path: Path) -> None:
+        recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
+        stop = threading.Event()
+
+        CodexSession(runner=recorder).run(_task(), workspace=tmp_path, cancel=stop)
+
+        assert recorder.kwargs["cancel"] is stop
 
 
 class TestParseRecordedStream:
