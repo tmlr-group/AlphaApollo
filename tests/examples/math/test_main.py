@@ -600,18 +600,6 @@ def test_knot_publication_gate_rejects_six_model_revisions_without_improvement()
         _validate_knot_publication(payload, retained)
 
 
-@pytest.mark.parametrize(
-    ("task_name", "scaffold"),
-    (
-        ("steiner", "optimizer.py"),
-        ("robot-routing", "planner.py"),
-        ("non-obtuse-mesh", "optimizer.py"),
-        ("jobshop", "scheduler.py"),
-        ("knot-simplification", "candidate.json"),
-    ),
-)
-
-
 def test_math_verifier_config_rejects_unknown_keys() -> None:
     with pytest.raises(ValueError, match="unknown keys"):
         FeedbackVerifierConfig.from_mapping(

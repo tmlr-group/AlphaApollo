@@ -158,10 +158,9 @@ def configured_run(
         session_options = runtime_options.setdefault("session", {})
         if agent_timeout_s is not None:
             session_options["timeout_s"] = agent_timeout_s
-        if model is None:
-            session_options.pop("model", None)
-        else:
-            session_options["model"] = model
+        # Keep the external session and runtime identities synchronized,
+        # including when ALPHAAPOLLO_MODEL supplies the runtime override.
+        session_options["model"] = runtime_options["model"]
     else:
         backend_options = runtime_options["backend"]["options"]
         backend_options["base_url"] = os.environ.get(

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import gzip
 import json
+import shutil
+import subprocess
 from functools import partial
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
@@ -355,7 +357,7 @@ def test_drug_adapter_rejects_a_malformed_response_matrix(tmp_path: Path) -> Non
         build_drug_view(tmp_path)
 
 
-def test_math_registry_exposes_all_seven_task_owned_replays() -> None:
+def test_math_registry_exposes_all_eight_task_owned_replays() -> None:
     views = [build_math_view(path) for path in MATH_RUNS]
 
     assert [view["task_slug"] for view in views] == [
@@ -366,6 +368,7 @@ def test_math_registry_exposes_all_seven_task_owned_replays() -> None:
         "cgal-remeshing",
         "matlab-topology",
         "sage-spectral",
+        "knot-simplification",
     ]
     assert [view["task_type"] for view in views] == [
         "steiner",
@@ -375,9 +378,158 @@ def test_math_registry_exposes_all_seven_task_owned_replays() -> None:
         "cgal",
         "topology",
         "spectral",
+        "knot",
     ]
-    assert [len(view["steps"]) for view in views] == [10, 10, 12, 10, 8, 8, 8]
+    assert [len(view["steps"]) for view in views] == [10, 10, 12, 10, 8, 8, 8, 6]
     assert all(view["replay_cases"] for view in views)
+
+
+def test_knot_replay_projects_trusted_gauss_evidence_into_the_math_contract(
+    tmp_path: Path,
+) -> None:
+    state = {
+        "pd": [[1, 2, 2, 1]],
+        "zero_crossing_components": 0,
+        "crossing_count": 1,
+        "component_count": 1,
+        "digest": "fixture",
+    }
+    solution = {
+        "state": state,
+        "crossing_count": 1,
+        "component_count": 1,
+        "oriented_gauss": ["+<1", "->1"],
+        "pd_ambiguous": False,
+        "moves": [{"operation": "R1_REMOVE", "crossing_index": 0}],
+        "trace": [],
+        "peak_crossing_count": 1,
+        "regina_version": "7.4",
+    }
+    payload = {
+        "schema_version": 1,
+        "source": "test",
+        "suite": {
+            "task_id": "regina-monster-knot-simplification",
+            "objective": "crossing_count",
+        },
+        "run": {
+            "model": "fixture",
+            "tool_call_attempts": 2,
+            "executed_tool_calls": 1,
+            "refused_tool_calls": 1,
+            "submitted_certificate_steps": 1,
+            "matched_certificate_steps": 1,
+            "iterations": [
+                {
+                    "iteration": 1,
+                    "agent_summary": "remove one crossing",
+                    "algorithm": "R1 removal",
+                    "valid": True,
+                    "tool_call_attempts": 2,
+                    "executed_tool_calls": 1,
+                    "refused_tool_calls": 1,
+                    "submitted_certificate_steps": 1,
+                    "matched_certificate_steps": 1,
+                    "certificate_tool_trace_matched": True,
+                    "verifier_feedback": "Round 1 replayed successfully: matched-best.",
+                }
+            ],
+        },
+        "cases": [
+            {
+                "id": "monster",
+                "initial_crossing_count": 1,
+                "max_certificate_length": 2,
+                "max_temporary_crossing_increase": 2,
+                "solutions": [
+                    {"iteration": 0, "status": "unanswered", "candidate": None, "best": solution},
+                    {"iteration": 1, "status": "improved", "candidate": solution, "best": solution},
+                ],
+            }
+        ],
+    }
+    path = tmp_path / "run-data.js"
+    path.write_text(f"window.KNOT_SIMPLIFICATION_RUN={json.dumps(payload)};\n")
+
+    view = build_math_view(path)
+
+    assert view["task_type"] == "knot"
+    assert view["replay_cases"][0]["solutions"][-1]["best"]["oriented_gauss"] == [
+        "+<1",
+        "->1",
+    ]
+    assert view["replay_cases"][0]["benchmark"]["baseline_score"] == 1.0
+    assert view["tool_call_attempts"] == 2
+    assert view["executed_tool_calls"] == 1
+    assert view["refused_tool_calls"] == 1
+    assert view["submitted_certificate_steps"] == 1
+    assert view["matched_certificate_steps"] == 1
+    assert view["steps"][0]["executed_tool_calls"] == 1
+    assert view["steps"][0]["certificate_moves"] == [
+        {"operation": "R1_REMOVE", "crossing_index": 0}
+    ]
+    assert "matched-best" in view["steps"][0]["verifier_feedback"]
+    assert view["steps"][0]["certificate_tool_trace_matched"] is True
+
+    def project_gauss(tokens: list[str]) -> object:
+        malformed = json.loads(json.dumps(payload))
+        for key in ("candidate", "best"):
+            projected = malformed["cases"][0]["solutions"][-1][key]
+            projected["crossing_count"] = 2
+            projected["oriented_gauss"] = tokens
+        path.write_text(f"window.KNOT_SIMPLIFICATION_RUN={json.dumps(malformed)};\n")
+        projected_view = build_math_view(path)
+        return projected_view["replay_cases"][0]["solutions"][-1]["candidate"]["oriented_gauss"]
+
+    assert project_gauss(["+>1", "-<1", "+>1", "-<1"]) is None
+    assert project_gauss(["+>1", "+<1", "->2", "-<2"]) is None
+
+
+def test_knot_renderer_distinguishes_missing_gauss_data_from_zero_crossings() -> None:
+    script = (ROOT / "demo" / "ui" / "static" / "math_replay.js").read_text(encoding="utf-8")
+
+    assert (
+        "const tokens = completeGaussTokens(solution.oriented_gauss, solution.crossing_count);"
+    ) in script
+    assert "solution.crossing_count === 0" in script
+    assert '"GAUSS DATA UNAVAILABLE"' in script
+    assert '"ZERO-CROSSING RETAINED STATE"' in script
+
+
+def test_knot_gauss_helper_rejects_semantically_malformed_codes() -> None:
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to execute the browser's Gauss validator")
+
+    source = (ROOT / "demo" / "ui" / "static" / "math_replay.js").read_text(encoding="utf-8")
+    helper_source = source[
+        source.index("  function parseGaussToken") : source.index("\n  function drawKnot")
+    ]
+    cases = [
+        {"tokens": ["+>1", "-<1", "+>2", "-<2"], "crossings": 2},
+        {"tokens": ["+>1", "-<1", "+>1", "-<1"], "crossings": 2},
+        {"tokens": ["+>1", "+<1", "->2", "-<2"], "crossings": 2},
+    ]
+    program = (
+        f"{helper_source}\n"
+        f"const cases = {json.dumps(cases)};\n"
+        "console.log(JSON.stringify(cases.map("
+        "(item) => completeGaussTokens(item.tokens, item.crossings).length)));\n"
+    )
+
+    result = subprocess.run(
+        [node, "-e", program],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert json.loads(result.stdout) == [4, 0, 0]
+
+
 
 
 def test_math_baselines_are_derived_from_the_recorded_verifier_scores() -> None:
@@ -416,6 +568,51 @@ def test_math_baselines_are_derived_from_the_recorded_verifier_scores() -> None:
     assert cgal["best_score"] == 2203
     assert cgal["status"] == "BEAT INITIALIZED MESH"
     assert cgal["state"] == "improved"
+    knot = views["knot-simplification"]["replay_cases"][0]["benchmark"]
+    assert knot["baseline_name"] == "Original Monster diagram"
+    assert knot["baseline_score"] == 10.0
+    assert knot["best_score"] == 1.0
+    assert knot["state"] == "improved"
+    knot_view = views["knot-simplification"]
+    assert knot_view["round_budget"] == 6
+    assert knot_view["optimization_rounds"] == 6
+    assert knot_view["valid_replays"] == 5
+    assert knot_view["invalid_rounds"] == 1
+    assert knot_view["retained_improvements"] == 5
+    assert knot_view["tool_call_attempts"] == 26
+    assert knot_view["executed_tool_calls"] == 21
+    assert knot_view["successful_tool_calls"] == 21
+    assert knot_view["failed_tool_calls"] == 0
+    assert knot_view["refused_tool_calls"] == 5
+    assert knot_view["unmatched_tool_calls"] == 0
+    assert knot_view["submitted_certificate_steps"] == 8
+    assert knot_view["matched_certificate_steps"] == 8
+    assert [step["status"] for step in knot_view["steps"]] == [
+        "improved",
+        "improved",
+        "invalid",
+        "improved",
+        "improved",
+        "improved",
+    ]
+    assert [step["executed_tool_calls"] for step in knot_view["steps"]] == [4, 4, 4, 4, 3, 2]
+    assert all(step["agent_seconds"] is None for step in knot_view["steps"])
+    for iteration, step in enumerate(knot_view["steps"], start=1):
+        assert step["tool_call_attempts"] == (
+            step["executed_tool_calls"] + step["refused_tool_calls"] + step["unmatched_tool_calls"]
+        )
+        assert step["executed_tool_calls"] == (
+            step["successful_tool_calls"] + step["failed_tool_calls"]
+        )
+        assert step["verifier_feedback"].startswith(f"Round {iteration} ")
+    assert [step["certificate_tool_trace_matched"] for step in knot_view["steps"]] == [
+        True,
+        True,
+        None,
+        True,
+        True,
+        True,
+    ]
 
 
 def test_cgal_replay_shows_the_measured_monotonic_evolution() -> None:
@@ -648,6 +845,12 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
             "Schedule a flexible production line",
             "Sequential first-fit",
         ),
+        "knot-simplification": (
+            "knot",
+            "Untangle a knot with checked local moves",
+            "Reduce a knot diagram through certified local transformations",
+            "Original Monster diagram",
+        ),
         "cgal-remeshing": (
             "cgal",
             "Improve a 50,000-face surface mesh",
@@ -677,7 +880,7 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
         )
 
         assert page.count("data-workbench-block=") == 3
-        assert "Recorded optimization tasks · 7" in page
+        assert f"Recorded optimization tasks · {len(expected)}" in page
         assert f"data-math-task={task_type}" in page
         assert title in page
         assert mission in page
@@ -687,6 +890,20 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
         assert "ALPHAAPOLLO BEST" in page
         assert "data-math-field=baselineScore" in page
         assert f"task={slug}" in page
+        if slug == "knot-simplification":
+            assert "agent tool runs" in page
+            assert "tool attempts" in page
+            assert "policy refusals" in page
+            assert '<span>agent time</span><b class="">—</b>' in page
+            assert "trusted Verifier independently replays" in page
+            assert "AGENT-SUBMITTED CERTIFICATE" in page
+            assert "EXACT VERIFIER FEEDBACK" in page
+            assert "AGENT TOOL TRACE" in page
+            assert "2 / 2 matched" in page
+            assert "R2_REMOVE" in page
+            assert "+ OVER · − UNDER · › LEFT→RIGHT · ‹ RIGHT→LEFT" in page
+            assert 'aria-label="Previous replay round"' in page
+            assert "Use arrow keys to pan" in page
 
 
 def test_http_server_compresses_the_large_math_replay() -> None:

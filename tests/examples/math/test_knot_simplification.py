@@ -305,6 +305,12 @@ def test_verifier_alone_retains_improvement_and_rolls_workspace_forward(tmp_path
     assert evidence["run"]["invalid_rounds"] == 0
     assert evidence["cases"][0]["solutions"][-1]["best"]["state"] == after.to_dict()
     assert evidence["cases"][0]["solutions"][-1]["status"] == "improved"
+    assert evidence["suite"]["case_split"] == "public_demo"
+    assert evidence["suite"]["public_demo_case_count"] == 1
+    assert "training_case_count" not in evidence["suite"]
+    assert "evaluation_case_count" not in evidence["suite"]
+    assert evidence["run"]["iterations"][0]["candidate_changed"] is True
+    assert "code_changed" not in evidence["run"]["iterations"][0]
     feedback = evidence["run"]["iterations"][0]["verifier_feedback"]
     assert "replayed successfully: improved" in feedback
     assert after.digest in feedback

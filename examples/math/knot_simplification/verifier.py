@@ -145,7 +145,7 @@ class KnotFeedbackVerifier(Verifier):
         strategy = "unreadable submission"
         candidate_solution: dict[str, Any] | None = None
         submission_sha256 = hashlib.sha256(request.candidate.encode("utf-8")).hexdigest()
-        changed = submission_sha256 != self._previous_submission_sha256
+        candidate_changed = submission_sha256 != self._previous_submission_sha256
         self._previous_submission_sha256 = submission_sha256
         try:
             submission = parse_submission(request.candidate, self._task)
@@ -207,7 +207,7 @@ class KnotFeedbackVerifier(Verifier):
             "best": self._best_solution,
             "agent_summary": strategy,
             "algorithm": strategy,
-            "code_changed": changed,
+            "candidate_changed": candidate_changed,
             "agent_seconds": candidate_runtime_seconds(request),
             "evaluation_seconds": time.perf_counter() - started,
         }
@@ -276,8 +276,8 @@ class KnotFeedbackVerifier(Verifier):
                 "task_id": self._task.instance_id,
                 "generator_version": "regina-example-link-monster-v1",
                 "objective": "crossing_count",
-                "training_case_count": 1,
-                "evaluation_case_count": 1,
+                "case_split": "public_demo",
+                "public_demo_case_count": 1,
             },
             "run": {
                 "algorithm": self._rounds[-1]["algorithm"] if self._rounds else "no submission",
@@ -289,7 +289,7 @@ class KnotFeedbackVerifier(Verifier):
                             "iteration",
                             "agent_summary",
                             "algorithm",
-                            "code_changed",
+                            "candidate_changed",
                             "agent_seconds",
                             "evaluation_seconds",
                             "valid",
