@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "instance_id": "regina-monster-knot-simplification",
+  "statement": "Use bounded Regina Reidemeister moves to reduce the retained diagram's crossing count. Submit a complete final state and replayable move certificate after each round.",
+  "initial_state": {
+    "pd": [[1,12,2,13],[5,19,6,18],[7,17,8,16],[9,3,10,2],[11,20,12,1],[13,10,14,11],[14,3,15,4],[15,9,16,8],[17,5,18,4],[19,7,20,6]],
+    "zero_crossing_components": 0,
+    "crossing_count": 10,
+    "component_count": 1,
+    "digest": "sha256:d3e5ba80ce30ae3947b76d6064e6552148c9306a42f1eecb733c84fbc56db2c0"
+  },
+  "max_certificate_length": 2,
+  "max_temporary_crossing_increase": 2
+}
