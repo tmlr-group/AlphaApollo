@@ -860,3 +860,242 @@ def test_live_claude_code_solves_a_task_with_only_bridged_tools(tmp_path: Path) 
     called = [call.name for turn in result.turns for call in turn.generation_response.tool_calls]
     assert called == ["mcp__alphaapollo__bash"]
     assert all(turn.generation_response.is_trainable is False for turn in result.turns)
+
+
+# --- Environment-owned tools over the bridge (#353 section 6b) ---------------
+
+
+def _robotics_spec(tool_id: str) -> Any:
+    from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+
+    for spec in ROBOTICS_TOOL_SPECS:
+        if spec.tool_id == tool_id:
+            return spec
+    raise AssertionError(f"no robotics spec named {tool_id!r}")
+
+
+def test_a_workspace_bridge_still_refuses_environment_owned_tools() -> None:
+    """The fallback must not widen the ordinary coding-agent bridge.
+
+    Nothing outside a Runtime-owned Environment can execute `vla_act`, so a
+    bridge without one must keep failing loudly rather than advertise a tool it
+    cannot run.
+    """
+
+    with pytest.raises(KeyError, match="vla_act"):
+        tool_bridge.build_server(FakeToolBridge(()), CONTEXT, tool_ids=("vla_act",))
+
+
+def test_an_environment_backed_bridge_serves_the_environment_catalog() -> None:
+    """This is the failure that blocked every external-agent robotics run.
+
+    `build_server` resolved ids only through the seven-entry workspace catalog,
+    so the bridge child died at startup with KeyError before the agent ran.
+    """
+
+    server = tool_bridge.build_server(
+        FakeToolBridge(()),
+        CONTEXT,
+        tool_ids=("vla_act", "finish"),
+        environment_owned=True,
+    )
+
+    async def _run() -> Any:
+        async with memory.create_connected_server_and_client_session(
+            server, raise_exceptions=True
+        ) as client:
+            return await client.list_tools()
+
+    listed = anyio.run(_run)
+
+    def plain(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {key: plain(item) for key, item in value.items()}
+        return [plain(item) for item in value] if isinstance(value, (list, tuple)) else value
+
+    assert [tool.name for tool in listed.tools] == ["vla_act", "finish"]
+    # The agent must see the Environment's own schema, not a re-description.
+    for tool in listed.tools:
+        assert tool.inputSchema == plain(_robotics_spec(tool.name).parameters)
+
+
+def test_an_unknown_tool_still_fails_and_names_itself() -> None:
+    with pytest.raises(KeyError, match="not_a_tool"):
+        tool_bridge.build_server(
+            FakeToolBridge(()),
+            CONTEXT,
+            tool_ids=("not_a_tool",),
+            environment_owned=True,
+        )
+
+
+def test_an_internal_environment_tool_is_never_bridged() -> None:
+    """`model_visible=False` outranks the Environment fallback.
+
+    A tool the Environment keeps for itself must not become reachable just
+    because the run is Environment-backed.
+
+    Read this narrowly. It patches ``_resolve_tool_spec`` because no real
+    robotics spec is internal today, so what it proves is that ``build_server``
+    still applies its ``model_visible`` guard *after* resolution -- not that the
+    fallback itself refuses such a spec. If a robotics spec is ever marked
+    internal, replace the patch with that spec.
+    """
+
+    from dataclasses import replace as dataclass_replace
+
+    hidden = dataclass_replace(_robotics_spec("vla_act"), model_visible=False)
+
+    def _resolve(tool_id: str, *, environment_owned: bool) -> Any:
+        del environment_owned
+        assert tool_id == "vla_act"
+        return hidden
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tool_bridge, "_resolve_tool_spec", _resolve)
+        with pytest.raises(ValueError, match="internal"):
+            tool_bridge.build_server(
+                FakeToolBridge(()),
+                CONTEXT,
+                tool_ids=("vla_act",),
+                environment_owned=True,
+            )
+
+
+def test_a_robotics_tool_call_reaches_the_runtime_owned_environment(tmp_path: Path) -> None:
+    """End to end: the call the agent makes must step the real Environment.
+
+    Config validation already passed for such a run before this fix, so the
+    only thing that ever proved the path works is exercising it.
+    """
+
+    class _Environment:
+        def __init__(self) -> None:
+            self.actions: list[object] = []
+
+        def step(self, action: object) -> EnvironmentTransition:
+            self.actions.append(action)
+            return EnvironmentTransition(
+                observation=(
+                    "<tool_response>\n"
+                    '{"ok": true, "environment_success": null, "turns_used": 1}\n'
+                    "</tool_response>"
+                ),
+                reward=0.0,
+                done=False,
+                metadata={"tool_request": {"tool_id": "vla_act"}},
+            )
+
+    environment = _Environment()
+    endpoint = tmp_path / ENVIRONMENT_SOCKET_NAME
+    owner = RuntimeEnvironmentSocket(environment, endpoint)
+    try:
+        result = _call(
+            EnvironmentSocketToolBridge(endpoint),
+            "vla_act",
+            {"instruction": "pick up the bowl", "max_actions": 25},
+            tool_ids=("vla_act", "finish"),
+            environment_owned=True,
+        )
+    finally:
+        owner.close()
+
+    assert result.structuredContent == {
+        "ok": True,
+        "environment_success": None,
+        "turns_used": 1,
+    }
+    action = environment.actions[0]
+    assert isinstance(action, dict)
+    assert action["function"]["name"] == "vla_act"
+    assert action["function"]["arguments"] == {
+        "instruction": "pick up the bowl",
+        "max_actions": 25,
+    }
+
+
+def test_the_bridge_and_config_validation_admit_the_same_robotics_tools() -> None:
+    """Both layers must agree on which tools a robotics run may be granted.
+
+    Config validation resolves a robotics run against
+    ``list_tool_specs() + ROBOTICS_TOOL_SPECS`` while the bridge resolves each
+    id through its own fallback. When those two drift, validation accepts a
+    config whose bridge then dies at child spawn -- which is exactly the bug
+    this module's fallback was added to fix, so it is worth pinning rather than
+    re-discovering.
+    """
+
+    from alphaapollo.common.execution.tools import list_tool_specs
+    from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+
+    validation_ids = {
+        spec.tool_id for spec in (*list_tool_specs(include_internal=True), *ROBOTICS_TOOL_SPECS)
+    }
+    bridged_ids = {
+        tool_id for tool_id in validation_ids if _bridge_resolves(tool_id, environment_owned=True)
+    }
+
+    # Every id validation would accept for a robotics run resolves in the
+    # bridge. The internal python tool is the one exception, and it is refused
+    # later by build_server's model_visible guard rather than at resolution.
+    assert validation_ids - bridged_ids == set(), (
+        "config validation accepts tool ids the bridge cannot resolve: "
+        f"{sorted(validation_ids - bridged_ids)}"
+    )
+
+
+def _bridge_resolves(tool_id: str, *, environment_owned: bool) -> bool:
+    try:
+        tool_bridge._resolve_tool_spec(tool_id, environment_owned=environment_owned)
+    except KeyError:
+        return False
+    return True
+
+
+def test_the_environment_fallback_invents_no_tool_of_its_own() -> None:
+    """The widening direction the agreement test cannot see.
+
+    `test_the_bridge_and_config_validation_admit_the_same_robotics_tools`
+    derives the bridged set by filtering the validated set, so by construction
+    it can only catch the bridge admitting too *few*. Nothing checks the other
+    way, and the two layers are not in fact symmetric: a robotics run may be
+    granted only the eleven `ROBOTICS_TOOL_SPECS` -- `resources.py` refuses the
+    rest with "grants non-robotics tools to RobotEnvironment" -- while the
+    bridge's fallback still resolves the workspace catalog underneath it.
+
+    That is not reachable through a validated config today, and the executor
+    enforces the grant again downstream. It is pinned because the fallback is
+    the piece most likely to be widened by hand later, and a tool it resolved
+    from nowhere would be published to a live agent before anything refused it.
+    """
+
+    from alphaapollo.common.execution.tools import list_tool_specs
+    from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+
+    known = {spec.tool_id for spec in list_tool_specs(include_internal=True)} | {
+        spec.tool_id for spec in ROBOTICS_TOOL_SPECS
+    }
+
+    for tool_id in ("not_a_tool", "vla_act_", "", "robotics", "__init__"):
+        assert not _bridge_resolves(tool_id, environment_owned=True), tool_id
+        assert tool_id not in known
+
+
+def test_an_unresolvable_id_says_both_catalogs_were_consulted() -> None:
+    """The path that looked in more places must not report less.
+
+    Without the chain the Environment-backed failure arrives bare while the
+    workspace-only one still carries the original `KeyError`, so the operator
+    reading it cannot tell whether the Environment catalog was searched at all.
+    """
+
+    from alphaapollo.reasoning.runtime.external.bridge.mcp_server import _resolve_tool_spec
+
+    with pytest.raises(KeyError) as workspace_only:
+        _resolve_tool_spec("not_a_tool", environment_owned=False)
+    with pytest.raises(KeyError) as environment_backed:
+        _resolve_tool_spec("not_a_tool", environment_owned=True)
+
+    assert workspace_only.value.__cause__ is not None
+    assert environment_backed.value.__cause__ is not None
+    assert "neither the workspace catalog" in str(environment_backed.value)
