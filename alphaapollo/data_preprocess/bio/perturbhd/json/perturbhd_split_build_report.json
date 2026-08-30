@@ -6,7 +6,8 @@
         "evidence_source": {
           "enum": [
             "official",
-            "artifact-derived"
+            "artifact-derived",
+            "imported"
           ],
           "title": "Evidence Source",
           "type": "string"
@@ -156,6 +157,19 @@
       ],
       "default": null,
       "title": "Source Verification Report Digest"
+    },
+    "split_generation_receipt_digest": {
+      "anyOf": [
+        {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Split Generation Receipt Digest"
     },
     "status": {
       "enum": [

@@ -19,6 +19,8 @@ sources by benchmark:
 - `io.py` owns source loading, Parquet/JSON/JSONL I/O, manifests, and atomic commits.
 - `bio/task_package.py` owns the frozen public discovery index and STATE
   compatibility report.
+- `bio/perturbhd/` owns canonical PerturbHD source/split evidence, public and
+  protected unit contracts, evaluator images, and the Ready-only freeze handoff.
 - `bio/prepare_gene_discovery.py` owns Replogle/PerturbHD normalization and
   post-inference calibration; it does not start STATE, run an Agent workflow,
   or render results. Frozen STATE process execution lives in

@@ -16,7 +16,7 @@ from .freeze import freeze_perturbhd
 from .reconstruct import (
     acquire_source,
     build_artifact_split_manifests,
-    build_official_split_manifests,
+    build_imported_split_manifests,
     verify_sources,
     write_json_atomic,
 )
@@ -130,7 +130,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 or args.environment_digest is None
             ):
                 parser.error("--split-root requires source, reference, and environment evidence")
-            report = build_official_split_manifests(
+            report = build_imported_split_manifests(
                 args.split_root,
                 args.source_verification_report,
                 args.reference_split_build,

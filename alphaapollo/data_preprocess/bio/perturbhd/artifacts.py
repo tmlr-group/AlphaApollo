@@ -22,10 +22,12 @@ from alphaapollo.common.grader.bio.metrics import evaluate_perturb_hd_details
 from alphaapollo.common.grader.bio.models import RankingRow, RankingSubmission
 
 from .contracts import (
+    CANONICAL_METRIC_IMPLEMENTATION_DIGEST,
     DATASET_IDS,
     DISPLAY_METHODS,
     OFFICIAL_EVALUATED_STREAMS,
     PerturbHDConformanceCell,
+    PerturbHDConformanceEnvironment,
     PerturbHDConformanceReport,
     PerturbHDConformanceUnit,
     unit_id,
@@ -143,11 +145,16 @@ def load_official_unit(analysis_dir: Path, dataset_id: str, seed: int) -> Offici
     return OfficialUnit(dataset_id, seed, labels, aligned)
 
 
-def run_official_conformance(
+def _run_official_conformance(
     analysis_dir: Path,
     *,
-    analysis_archive_digest: str = ANALYSIS_ARCHIVE_DIGEST,
+    analysis_archive_digest: str,
 ) -> PerturbHDConformanceReport:
+    metric_digest = _metric_implementation_digest()
+    if metric_digest != CANONICAL_METRIC_IMPLEMENTATION_DIGEST:
+        raise RuntimeError(
+            "canonical Bio metric implementation changed; review it and update the Gate A pin"
+        )
     pd, np = _data_modules()
     analysis_dir = Path(analysis_dir).expanduser().resolve()
     require_analysis_layout(analysis_dir)
@@ -229,7 +236,6 @@ def run_official_conformance(
                         official=official_budget,
                         tolerance=BUDGET_TOLERANCE,
                         tie_path=tie_path,
-                        allow_display_match=True,
                     ),
                     _cell(
                         metric="recall_at_fdr",
@@ -240,7 +246,6 @@ def run_official_conformance(
                         tolerance=FDR_TIE_TOLERANCE if tie_path else FDR_NO_TIE_TOLERANCE,
                         tie_path=tie_path,
                         monte_carlo_standard_error=monte_carlo_standard_error,
-                        allow_display_match=False,
                     ),
                 )
             )
@@ -258,14 +263,8 @@ def run_official_conformance(
         upstream_revision=UPSTREAM_REVISION,
         analysis_archive_digest=analysis_archive_digest,
         adapter_revision="alphaapollo-perturbhd-conformance-v1",
-        metric_implementation_digest=_metric_implementation_digest(),
-        environment={
-            "python": platform.python_version(),
-            "numpy": np.__version__,
-            "pandas": pd.__version__,
-            "pyarrow": _package_version("pyarrow"),
-            "monte_carlo_error_repeats": str(MONTE_CARLO_ERROR_REPEATS),
-        },
+        metric_implementation_digest=metric_digest,
+        environment=_conformance_environment(pd, np),
         units=tuple(units),
         cells=tuple(cells),
         errors=tuple(errors),
@@ -289,8 +288,10 @@ def verified_analysis_directory(archive: Path) -> Iterator[tuple[Path, str]]:
 
 
 def run_official_archive_conformance(archive: Path) -> PerturbHDConformanceReport:
+    pd, np = _data_modules()
+    _conformance_environment(pd, np)
     with verified_analysis_directory(archive) as (analysis_dir, digest):
-        return run_official_conformance(analysis_dir, analysis_archive_digest=digest)
+        return _run_official_conformance(analysis_dir, analysis_archive_digest=digest)
 
 
 def write_conformance_report(report: PerturbHDConformanceReport, path: Path) -> Path:
@@ -324,7 +325,7 @@ def _aggregate_standard_error(seed_repeats: tuple[tuple[float, ...], ...]) -> fl
         sum(seed[repeat] for seed in seed_repeats) / len(seed_repeats)
         for repeat in range(repeat_count)
     )
-    return statistics.stdev(repeated_aggregates) / math.sqrt(repeat_count)
+    return statistics.stdev(repeated_aggregates)
 
 
 def _direct_replicate(analysis_dir: Path, dataset_id: str, seed: int) -> Any:
@@ -459,11 +460,10 @@ def _cell(
     tolerance: float,
     tie_path: bool,
     monte_carlo_standard_error: float | None = None,
-    allow_display_match: bool,
 ) -> PerturbHDConformanceCell:
     error = abs(actual - official)
     displayed_match = round(actual, 3) == round(official, 3)
-    passed = error <= tolerance or (allow_display_match and displayed_match)
+    passed = error <= tolerance
     return PerturbHDConformanceCell(
         metric=metric,
         dataset_id=dataset_id,
@@ -499,7 +499,7 @@ def _verified_archive(path: Path) -> Iterator[tuple[zipfile.ZipFile, str]]:
         raise FileNotFoundError("official analysis archive is missing") from exc
     if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
         raise FileNotFoundError("official analysis archive is missing or a symlink")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(path, flags)
     except OSError as exc:
@@ -589,6 +589,16 @@ def _package_version(name: str) -> str:
     return version(name)
 
 
+def _conformance_environment(pd: Any, np: Any) -> PerturbHDConformanceEnvironment:
+    return PerturbHDConformanceEnvironment(
+        python=platform.python_version(),
+        numpy=np.__version__,
+        pandas=pd.__version__,
+        pyarrow=_package_version("pyarrow"),
+        monte_carlo_error_repeats=str(MONTE_CARLO_ERROR_REPEATS),
+    )
+
+
 def _metric_implementation_digest() -> str:
     import hashlib
 
@@ -614,7 +624,6 @@ __all__ = [
     "OfficialUnit",
     "require_analysis_layout",
     "run_official_archive_conformance",
-    "run_official_conformance",
     "verify_analysis_archive",
     "verified_analysis_directory",
     "write_conformance_report",

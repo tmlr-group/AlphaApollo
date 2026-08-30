@@ -192,11 +192,10 @@
       "type": "string"
     },
     "cells": {
+      "default": [],
       "items": {
         "$ref": "#/$defs/PerturbHDConformanceCell"
       },
-      "maxItems": 56,
-      "minItems": 56,
       "title": "Cells",
       "type": "array"
     },
@@ -213,7 +212,7 @@
       "type": "array"
     },
     "metric_implementation_digest": {
-      "pattern": "^sha256:[0-9a-f]{64}$",
+      "const": "sha256:543e0a971bf68627be22013d3e1686e65136133455a88ab277ae5b75dd7332c0",
       "title": "Metric Implementation Digest",
       "type": "string"
     },
@@ -238,11 +237,10 @@
       "type": "string"
     },
     "units": {
+      "default": [],
       "items": {
         "$ref": "#/$defs/PerturbHDConformanceUnit"
       },
-      "maxItems": 12,
-      "minItems": 12,
       "title": "Units",
       "type": "array"
     },
@@ -258,9 +256,7 @@
     "analysis_archive_digest",
     "adapter_revision",
     "metric_implementation_digest",
-    "environment",
-    "units",
-    "cells"
+    "environment"
   ],
   "title": "PerturbHDConformanceReport",
   "type": "object"

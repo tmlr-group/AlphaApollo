@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,8 +11,11 @@ import pytest
 from alphaapollo.data_preprocess.bio.perturbhd import (
     ANALYSIS_ARCHIVE_DIGEST,
     DATASET_IDS,
+    GATE_B_SOURCE_IDS,
     PerturbHDReconstructionComparison,
+    PerturbHDReconstructionEnvironment,
     PerturbHDReconstructionReport,
+    PerturbHDResourceUsage,
     PerturbHDSourceVerificationReport,
     PerturbHDSplitBuildReport,
     PerturbHDSplitManifest,
@@ -29,6 +33,7 @@ from alphaapollo.data_preprocess.bio.perturbhd.reconstruction import (
     _candidate_index,
     _effects_are_finite,
     _insert_hits,
+    _verified_source_path,
     run_all_unit_reconstruction,
     run_representative_reconstruction,
 )
@@ -90,6 +95,21 @@ def test_invalid_gate_a_publishes_failed_report(tmp_path: Path) -> None:
     assert report.status == "failed"
     assert report.classification == "reconstruction-error"
     assert report.errors == ("Gate A report is invalid: ValueError",)
+
+
+def test_missing_gate_a_and_split_reports_are_inconclusive(tmp_path: Path) -> None:
+    report = run_representative_reconstruction(
+        cache_root=tmp_path / "cache",
+        split_build=tmp_path / "missing-splits",
+        conformance_report=tmp_path / "missing-conformance.json",
+        archive=tmp_path / "analysis.zip",
+        output_root=tmp_path / "output",
+    )
+
+    assert report.status == "inconclusive"
+    assert report.classification == "insufficient-evidence"
+    assert set(report.missing_evidence) >= {"Gate A conformance report", "split build report"}
+    assert not report.errors
 
 
 def test_raw_failure_redacts_protected_exception_message(tmp_path: Path) -> None:
@@ -216,6 +236,90 @@ def test_all_unit_build_with_missing_raw_evidence_is_report_only(tmp_path: Path)
     assert not (generation / "units").exists()
 
 
+def test_all_unit_build_with_missing_prerequisite_reports_is_inconclusive(
+    tmp_path: Path,
+) -> None:
+    report = run_all_unit_reconstruction(
+        cache_root=tmp_path / "cache",
+        split_build=tmp_path / "missing-splits",
+        conformance_report=tmp_path / "missing-conformance.json",
+        archive=tmp_path / "analysis.zip",
+        output_root=tmp_path / "output",
+    )
+
+    assert report.status == "inconclusive"
+    assert set(report.missing_evidence) >= {"Gate A conformance report", "split build report"}
+    assert not report.errors
+
+
+def test_all_unit_build_cleans_staging_after_interrupted_unit_write(tmp_path: Path) -> None:
+    registry = load_source_registry()
+    source_report = PerturbHDSourceVerificationReport(
+        scope="gate-b",
+        status="passed",
+        source_registry_digest=registry.digest,
+        entries=tuple(
+            SourceVerificationEntry(
+                source_id=source_id,
+                status="verified",
+                observed_size=1,
+                observed_sha256=f"sha256:{index:064x}",
+                license_id="test",
+            )
+            for index, source_id in enumerate(GATE_B_SOURCE_IDS, start=1)
+        ),
+    )
+    split_report = SimpleNamespace(
+        status="passed",
+        missing_evidence=(),
+        digest=f"sha256:{'d' * 64}",
+    )
+    gate_a = SimpleNamespace(
+        status="passed",
+        analysis_archive_digest=ANALYSIS_ARCHIVE_DIGEST,
+        digest=f"sha256:{'c' * 64}",
+    )
+    output_root = tmp_path / "output"
+
+    def interrupt_after_protected_write(**kwargs: object) -> None:
+        staging = kwargs["staging"]
+        assert isinstance(staging, Path)
+        protected = staging / "units" / "partial" / "private"
+        protected.mkdir(parents=True)
+        (protected / "labels.parquet").write_bytes(b"secret")
+        raise KeyboardInterrupt
+
+    with (
+        patch(
+            "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.verify_sources",
+            return_value=source_report,
+        ),
+        patch(
+            "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.load_contract",
+            return_value=split_report,
+        ),
+        patch(
+            "alphaapollo.data_preprocess.bio.perturbhd.reconstruction.load_conformance_report",
+            return_value=gate_a,
+        ),
+        patch(
+            "alphaapollo.data_preprocess.bio.perturbhd.reconstruction._run_raw_gate",
+            side_effect=interrupt_after_protected_write,
+        ),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        run_all_unit_reconstruction(
+            cache_root=tmp_path / "cache",
+            split_build=tmp_path / "split-build",
+            conformance_report=tmp_path / "conformance.json",
+            archive=tmp_path / "analysis.zip",
+            output_root=output_root,
+        )
+
+    assert not tuple(output_root.glob(".perturbhd-scale-*"))
+    assert not (output_root / "scale").exists()
+
+
 def test_candidate_index_is_test_perturbations_cross_lexical_phenotypes() -> None:
     split = PerturbHDSplitManifest(
         unit_id=REPRESENTATIVE_UNIT,
@@ -240,6 +344,27 @@ def test_candidate_index_is_test_perturbations_cross_lexical_phenotypes() -> Non
         (2, "D", "H1"),
         (3, "D", "H2"),
     ]
+
+
+def test_verified_source_path_keeps_the_verified_inode_after_path_replacement(
+    tmp_path: Path,
+) -> None:
+    original = b"reviewed source bytes"
+    source = tmp_path / "source.h5ad"
+    source.write_bytes(original)
+    digest = f"sha256:{hashlib.sha256(original).hexdigest()}"
+
+    with _verified_source_path(
+        source,
+        expected_size=len(original),
+        expected_digest=digest,
+    ) as verified:
+        replacement = tmp_path / "replacement.h5ad"
+        replacement.write_bytes(b"substituted bytes")
+        replacement.replace(source)
+        assert verified.read_bytes() == original
+
+    assert source.read_bytes() == b"substituted bytes"
 
 
 def test_hit_construction_preserves_boundary_ties() -> None:
@@ -278,6 +403,12 @@ def test_reconstruction_comparison_derives_all_match_fields() -> None:
         observed_pathway_rows=100,
         expected_pathway_keys_digest=f"sha256:{'a' * 64}",
         observed_pathway_keys_digest=f"sha256:{'a' * 64}",
+        expected_split_membership_digest=f"sha256:{'b' * 64}",
+        observed_split_membership_digest=f"sha256:{'b' * 64}",
+        expected_candidate_index_digest=f"sha256:{'c' * 64}",
+        observed_candidate_index_digest=f"sha256:{'c' * 64}",
+        expected_hit_assignments_digest=f"sha256:{'d' * 64}",
+        observed_hit_assignments_digest=f"sha256:{'d' * 64}",
         formal_candidate_rows=100,
         official_replay_rows=95,
         expected_hit_count=4,
@@ -297,6 +428,43 @@ def test_reconstruction_comparison_derives_all_match_fields() -> None:
         comparison.model_copy(update={"effects_match": False}).model_validate(
             comparison.model_copy(update={"effects_match": False}).model_dump()
         )
+    incomplete = comparison.model_copy(update={"formal_candidate_rows": 101})
+    with pytest.raises(ValueError, match="complete formal index"):
+        PerturbHDReconstructionComparison.model_validate(incomplete.model_dump())
+
+    report = PerturbHDReconstructionReport(
+        status="passed",
+        classification="none",
+        unit_id=REPRESENTATIVE_UNIT,
+        source_registry_digest=f"sha256:{'e' * 64}",
+        source_verification_report_digest=f"sha256:{'f' * 64}",
+        split_build_report_digest=f"sha256:{'1' * 64}",
+        conformance_report_digest=f"sha256:{'2' * 64}",
+        environment=PerturbHDReconstructionEnvironment(
+            python="3.12",
+            numpy="2",
+            pandas="3",
+            anndata="1",
+            scanpy="1",
+            scikit_learn="1",
+            pyscenic="1",
+            ctxcore="1",
+            dtype="float64",
+        ),
+        resources=PerturbHDResourceUsage(
+            elapsed_seconds=1,
+            peak_rss_bytes=1,
+            output_bytes=1,
+            cpu_count=1,
+        ),
+        comparison=comparison,
+        task_contract_digest=f"sha256:{'3' * 64}",
+        candidate_index_digest=comparison.observed_candidate_index_digest,
+        evaluator_build_manifest_digest=f"sha256:{'4' * 64}",
+    )
+    mutated = report.model_copy(update={"candidate_index_digest": f"sha256:{'5' * 64}"})
+    with pytest.raises(ValueError, match="complete matching evidence"):
+        PerturbHDReconstructionReport.model_validate(mutated.model_dump())
 
 
 def _provisional_split_build(tmp_path: Path) -> Path:

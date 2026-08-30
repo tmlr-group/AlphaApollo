@@ -152,7 +152,7 @@ class TaskPackage:
         payload = json.dumps(
             self.manifest(), sort_keys=True, separators=(",", ":"), ensure_ascii=True
         ).encode()
-        return hashlib.sha256(payload).hexdigest()
+        return f"sha256:{hashlib.sha256(payload).hexdigest()}"
 
 
 def _manifest_string(manifest: Mapping[str, object], field: str) -> str:
@@ -177,19 +177,35 @@ class StateCompatibilityReport:
     checkpoint_revision: str
     missing_perturbations: tuple[str, ...]
     unused_checkpoint_perturbations: tuple[str, ...]
+    training_overlap_perturbations: tuple[str, ...] | None = None
 
     @property
     def compatible(self) -> bool:
-        return not self.missing_perturbations
+        return (
+            not self.missing_perturbations
+            and self.training_overlap_perturbations is not None
+            and not self.training_overlap_perturbations
+        )
 
     def require_compatible(self) -> None:
         if self.compatible:
             return
-        preview = ", ".join(self.missing_perturbations[:5])
-        suffix = "..." if len(self.missing_perturbations) > 5 else ""
-        raise ValueError(
-            f"STATE checkpoint does not cover the frozen evaluation index: {preview}{suffix}"
-        )
+        if self.missing_perturbations:
+            preview = ", ".join(self.missing_perturbations[:5])
+            suffix = "..." if len(self.missing_perturbations) > 5 else ""
+            raise ValueError(
+                f"STATE checkpoint does not cover the frozen evaluation index: {preview}{suffix}"
+            )
+        if self.training_overlap_perturbations is None:
+            raise ValueError("STATE checkpoint training-set provenance was not supplied")
+        if self.training_overlap_perturbations:
+            preview = ", ".join(self.training_overlap_perturbations[:5])
+            suffix = "..." if len(self.training_overlap_perturbations) > 5 else ""
+            raise ValueError(
+                "STATE checkpoint training data overlaps the frozen evaluation index: "
+                f"{preview}{suffix}"
+            )
+        raise AssertionError("incompatible STATE report has no classified reason")
 
 
 def check_state_compatibility(
@@ -197,6 +213,7 @@ def check_state_compatibility(
     supported_perturbations: Iterable[str],
     *,
     checkpoint_revision: str,
+    checkpoint_training_perturbations: Iterable[str] | None = None,
 ) -> StateCompatibilityReport:
     """Compare without filtering either the benchmark or checkpoint vocabulary."""
 
@@ -204,15 +221,29 @@ def check_state_compatibility(
         raise TypeError("package must be a TaskPackage")
     if not isinstance(checkpoint_revision, str) or not checkpoint_revision.strip():
         raise ValueError("checkpoint_revision must be a non-empty string")
+    if isinstance(supported_perturbations, (str, bytes)):
+        raise TypeError("supported_perturbations must be an iterable of strings")
     supported = frozenset(supported_perturbations)
     if any(not isinstance(item, str) or not item.strip() for item in supported):
         raise ValueError("supported_perturbations must contain non-empty strings")
+    if isinstance(checkpoint_training_perturbations, (str, bytes)):
+        raise TypeError("checkpoint_training_perturbations must be an iterable of strings")
+    training = None
+    if checkpoint_training_perturbations is not None:
+        training = frozenset(checkpoint_training_perturbations)
+    if training is not None and any(
+        not isinstance(item, str) or not item.strip() for item in training
+    ):
+        raise ValueError("checkpoint_training_perturbations must contain non-empty strings")
     required = frozenset(item.pert for item in package.evaluation_index)
     return StateCompatibilityReport(
         task_package_digest=package.digest,
         checkpoint_revision=checkpoint_revision,
         missing_perturbations=tuple(sorted(required - supported)),
         unused_checkpoint_perturbations=tuple(sorted(supported - required)),
+        training_overlap_perturbations=(
+            None if training is None else tuple(sorted(required & training))
+        ),
     )
 
 

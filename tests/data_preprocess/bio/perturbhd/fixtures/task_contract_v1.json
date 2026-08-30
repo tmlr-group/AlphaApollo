@@ -1,6 +1,6 @@
 {
   "budget_fraction": 0.05,
-  "candidate_index_digest": "sha256:6c85d87271da2c39e82d9117f6702a0ef421d5414d6800b4edd0d1baa018c064",
+  "candidate_index_digest": "sha256:18653bc3170319e9729095716104c2be12e6a447c3f90f0e91235bb4528e13e7",
   "candidate_index_rows": 2,
   "candidate_order": "position",
   "cell_line": "HepG2",
@@ -9,6 +9,7 @@
   "fdr_target": 0.2,
   "perturbation_id_normalization": "gene-symbol-exact",
   "phenotype_collection": "MSigDB-2026.1.Hs-h.all",
+  "phenotype_ids": ["HALLMARK_INTERFERON_GAMMA"],
   "protected_field_list": ["mean_effect", "hit", "hit_threshold"],
   "public_field_allowlist": ["row_id", "pert", "pheno"],
   "replicate_mode": "technical",
@@ -16,7 +17,7 @@
   "source_registry_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "split_manifest_digest": "sha256:eec082dd7fc756514e70d49f80314c23bdcc8164707c322fde0e11d7c1404c2d",
   "split_seed": 1,
-  "task_package_digest": "sha256:76bee113d10caefd291cbbdc0f7a82c3198e515e5ed682f2d0889b9ab81c1b3e",
+  "task_package_digest": "sha256:93562c07fd4ae703095264965b80b2ebe25bb1f01d59de3ce51309863dce3f7a",
   "test_perturbation_ids": ["IRF1", "STAT1"],
   "unit_id": "nadig_hepg2_essential_full-seed1",
   "upstream_revision": "36620ca45f18fb088dd894cea5336744524dff0a"

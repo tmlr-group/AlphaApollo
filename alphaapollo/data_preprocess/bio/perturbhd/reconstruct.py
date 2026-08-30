@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import hashlib
 import importlib.resources
 import io
@@ -13,7 +14,9 @@ import platform
 import re
 import stat
 import subprocess
+import sys
 import tempfile
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Mapping
@@ -45,12 +48,25 @@ from .contracts import (
 
 _REGISTRY_RESOURCE = "source_registry_v1.json"
 _ARTIFACT_SPLIT_REVISION = "alphaapollo-perturbhd-artifact-splits-v1"
-_OFFICIAL_SPLIT_REVISION = "cell-gears-0.1.2-simulation-0.75-v1"
+_IMPORTED_SPLIT_REVISION = "imported-cell-gears-split-pickle-v1"
+_MAX_SPLIT_PICKLE_BYTES = 16 * 1024 * 1024
+_ALLOWED_DOWNLOAD_HOST_SUFFIXES = ("figshare.com", "amazonaws.com", "nih.gov")
+
+
+class _RestrictedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _require_allowed_download_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def load_source_registry() -> PerturbHDSourceRegistry:
     resource = importlib.resources.files(__package__).joinpath(_REGISTRY_RESOURCE)
-    return PerturbHDSourceRegistry.model_validate_json(resource.read_bytes())
+    payload = resource.read_bytes()
+    try:
+        json.loads(payload, object_pairs_hook=_reject_duplicate_json_pairs)
+        return PerturbHDSourceRegistry.model_validate_json(payload)
+    except ValueError as exc:
+        raise ValueError(f"cannot read PerturbHD source registry: {exc}") from exc
 
 
 def source_path(entry: PerturbHDSourceEntry, cache_root: Path) -> Path:
@@ -73,53 +89,109 @@ def acquire_source(source_id: str, cache_root: Path) -> Path:
         raise ValueError(f"source {source_id} cannot be acquired automatically under its policy")
     destination = source_path(entry, cache_root)
     with _source_directory(cache_root, entry.source_id, create=True) as directory:
+        with _source_acquisition_lock(directory):
+            _acquire_source_at(entry, source_id, directory)
+    return destination
+
+
+def _acquire_source_at(entry: PerturbHDSourceEntry, source_id: str, directory: int) -> None:
+    assert entry.filename is not None
+    assert entry.expected_size is not None and entry.sha256 is not None
+    try:
+        size, digest = _observe_file_at(directory, entry.filename)
+    except FileNotFoundError:
+        pass
+    else:
+        _verify_observation(entry, size, digest)
+        return
+    temporary = f".{entry.filename}.{uuid.uuid4().hex}.part"
+    descriptor = os.open(
+        temporary,
+        os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+        dir_fd=directory,
+    )
+    published = False
+    validated = False
+    opened: os.stat_result | None = None
+    try:
+        _require_allowed_download_url(entry.uri)
+        request = urllib.request.Request(
+            entry.uri,
+            headers={"User-Agent": "AlphaApollo-PerturbHD/1.0"},
+        )
+        opener = urllib.request.build_opener(_RestrictedRedirectHandler())
+        with (
+            opener.open(request, timeout=120) as response,
+            os.fdopen(descriptor, "wb", closefd=False) as out,
+        ):
+            _require_allowed_download_url(response.geturl())
+            content_length = response.headers.get("Content-Length")
+            if content_length is not None and int(content_length) != entry.expected_size:
+                raise ValueError(f"source {source_id} Content-Length does not match its pin")
+            downloaded = 0
+            while chunk := response.read(1024 * 1024):
+                downloaded += len(chunk)
+                if downloaded > entry.expected_size:
+                    raise ValueError(f"source {source_id} exceeds its pinned size")
+                out.write(chunk)
+        os.fsync(descriptor)
+        size, digest, opened = _observe_open_file(descriptor)
+        _verify_observation(entry, size, digest)
+        named = os.stat(temporary, dir_fd=directory, follow_symlinks=False)
+        if (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino):
+            raise RuntimeError(f"source {source_id} changed before publication")
+        os.replace(
+            temporary,
+            entry.filename,
+            src_dir_fd=directory,
+            dst_dir_fd=directory,
+        )
+        published = True
+        named = os.stat(entry.filename, dir_fd=directory, follow_symlinks=False)
+        if (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino):
+            raise RuntimeError(f"source {source_id} changed during publication")
+        published_size, published_digest = _observe_file_at(directory, entry.filename)
+        _verify_observation(entry, published_size, published_digest)
+        validated = True
+    finally:
+        os.close(descriptor)
         try:
-            size, digest = _observe_file_at(directory, entry.filename)
+            os.unlink(temporary, dir_fd=directory)
         except FileNotFoundError:
             pass
-        else:
-            _verify_observation(entry, size, digest)
-            return destination
-        temporary = f".{entry.filename}.{uuid.uuid4().hex}.part"
+        if published and not validated and opened is not None:
+            _unlink_if_inode(directory, entry.filename, opened)
+
+
+@contextmanager
+def _source_acquisition_lock(directory: int):
+    flags = os.O_RDWR | os.O_CREAT | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(".acquire.lock", flags, 0o600, dir_fd=directory)
+    except FileNotFoundError:
         descriptor = os.open(
-            temporary,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-            0o600,
+            ".acquire.lock",
+            os.O_RDWR | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0),
             dir_fd=directory,
         )
-        try:
-            request = urllib.request.Request(
-                entry.uri,
-                headers={"User-Agent": "AlphaApollo-PerturbHD/1.0"},
-            )
-            with (
-                urllib.request.urlopen(request, timeout=120) as response,
-                os.fdopen(descriptor, "wb", closefd=False) as out,
-            ):
-                content_length = response.headers.get("Content-Length")
-                if content_length is not None and int(content_length) != entry.expected_size:
-                    raise ValueError(f"source {source_id} Content-Length does not match its pin")
-                downloaded = 0
-                while chunk := response.read(1024 * 1024):
-                    downloaded += len(chunk)
-                    if downloaded > entry.expected_size:
-                        raise ValueError(f"source {source_id} exceeds its pinned size")
-                    out.write(chunk)
-            size, digest = _observe_file_at(directory, temporary)
-            _verify_observation(entry, size, digest)
-            os.replace(
-                temporary,
-                entry.filename,
-                src_dir_fd=directory,
-                dst_dir_fd=directory,
-            )
-        finally:
-            os.close(descriptor)
-            try:
-                os.unlink(temporary, dir_fd=directory)
-            except FileNotFoundError:
-                pass
-    return destination
+    try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ValueError("source acquisition lock is not a regular file")
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def _unlink_if_inode(directory: int, name: str, expected: os.stat_result) -> None:
+    try:
+        observed = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if (observed.st_dev, observed.st_ino) == (expected.st_dev, expected.st_ino):
+        os.unlink(name, dir_fd=directory)
 
 
 def verify_sources(
@@ -151,13 +223,29 @@ def verify_sources(
         if entry.filename is None:
             try:
                 revision = _observe_revision(entry, cache_root)
-            except (FileNotFoundError, ValueError):
-                revision = None
+            except FileNotFoundError:
+                evidence.append(
+                    SourceVerificationEntry(
+                        source_id=entry.source_id,
+                        status="missing",
+                        license_id=entry.license_id,
+                        reason_code="checkout_missing",
+                    )
+                )
+                continue
+            except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+                evidence.append(
+                    SourceVerificationEntry(
+                        source_id=entry.source_id,
+                        status="mismatch",
+                        license_id=entry.license_id,
+                        reason_code="checkout_invalid",
+                    )
+                )
+                continue
             status = "verified"
             reason = None
-            if revision is None:
-                status, reason = "missing", "checkout_missing"
-            elif revision != entry.revision or entry.identity_status != "verified":
+            if revision != entry.revision or entry.identity_status != "verified":
                 status, reason = "mismatch", "revision_mismatch"
             elif entry.license_status != "known":
                 status, reason = "unverified", "license_unknown"
@@ -287,8 +375,7 @@ def build_artifact_split_manifests(
                             )
                         )
                 except Exception as exc:
-                    detail = " ".join(str(exc).splitlines()).strip()
-                    errors.append(f"{dataset_id}: {type(exc).__name__}: {detail}")
+                    errors.append(f"{dataset_id}: {_public_error_code(exc)}")
             status = "inconclusive" if len(evidence) == 12 and not errors else "failed"
             report = PerturbHDSplitBuildReport(
                 status=status,
@@ -310,7 +397,7 @@ def build_artifact_split_manifests(
         raise
 
 
-def build_official_split_manifests(
+def build_imported_split_manifests(
     split_root: Path,
     source_verification_report: Path,
     reference_split_build: Path,
@@ -349,11 +436,15 @@ def build_official_split_manifests(
     errors: list[str] = []
     missing: list[str] = []
     try:
-        if verification_failure is not None:
-            if verification.status == "failed":
-                errors.append(verification_failure)
-            else:
-                missing.append(verification_failure)
+        verification_contradiction = _source_verification_contradiction(
+            registry,
+            verification,
+            GATE_B_SOURCE_IDS,
+        )
+        if verification_contradiction is not None:
+            errors.append(verification_contradiction)
+        elif verification_failure is not None:
+            missing.append(verification_failure)
         elif verification.status != "passed":
             missing.append("a passed source verification report for the raw split inputs")
         else:
@@ -367,7 +458,7 @@ def build_official_split_manifests(
                     )
                     try:
                         assignments = _read_official_split_pickle(split_path)
-                        manifest = _official_split_manifest(
+                        manifest = _imported_split_manifest(
                             assignments,
                             dataset_id=dataset_id,
                             seed=seed,
@@ -413,17 +504,14 @@ def build_official_split_manifests(
                                 train_count=counts["train"],
                                 val_count=counts["val"],
                                 test_count=counts["test"],
-                                evidence_source="official",
-                                reference_manifest_digest=reference.digest,
-                                membership_match=True,
+                                evidence_source="imported",
                             )
                         )
                     except Exception as exc:
-                        detail = " ".join(str(exc).splitlines()).strip()
-                        errors.append(
-                            f"{unit_id(dataset_id, seed)}: {type(exc).__name__}: {detail}"
-                        )
-        status = "failed" if errors else "passed" if len(evidence) == 12 else "inconclusive"
+                        errors.append(f"{unit_id(dataset_id, seed)}: {_public_error_code(exc)}")
+        if len(evidence) == 12 and not errors:
+            missing.append("owned cell-gears 0.1.2 split-generation receipt")
+        status = "failed" if errors else "inconclusive"
         report = PerturbHDSplitBuildReport(
             status=status,
             source_registry_digest=registry.digest,
@@ -446,11 +534,41 @@ def gate_b_verification_failure(
     registry: PerturbHDSourceRegistry,
     verification: PerturbHDSourceVerificationReport,
 ) -> str | None:
-    if verification.scope not in {"gate-b", "all"}:
-        return "source verification scope does not cover Gate B"
+    return _source_verification_failure(
+        registry,
+        verification,
+        source_ids=GATE_B_SOURCE_IDS,
+        accepted_scopes={"gate-b", "all"},
+        scope_name="Gate B",
+    )
+
+
+def representative_verification_failure(
+    registry: PerturbHDSourceRegistry,
+    verification: PerturbHDSourceVerificationReport,
+) -> str | None:
+    return _source_verification_failure(
+        registry,
+        verification,
+        source_ids=REPRESENTATIVE_SOURCE_IDS,
+        accepted_scopes={"representative", "all"},
+        scope_name="representative Gate B",
+    )
+
+
+def _source_verification_failure(
+    registry: PerturbHDSourceRegistry,
+    verification: PerturbHDSourceVerificationReport,
+    *,
+    source_ids: tuple[str, ...],
+    accepted_scopes: set[str],
+    scope_name: str,
+) -> str | None:
+    if verification.scope not in accepted_scopes:
+        return f"source verification scope does not cover {scope_name}"
     registry_entries = {entry.source_id: entry for entry in registry.entries}
     observations = {entry.source_id: entry for entry in verification.entries}
-    for source_id in GATE_B_SOURCE_IDS:
+    for source_id in source_ids:
         source = registry_entries[source_id]
         observed = observations.get(source_id)
         if source.identity_status != "verified" or source.license_status != "known":
@@ -466,6 +584,35 @@ def gate_b_verification_failure(
             observed.observed_size != source.expected_size
             or observed.observed_sha256 != source.sha256
         ):
+            return f"source verification bytes do not match {source_id}"
+    return None
+
+
+def _source_verification_contradiction(
+    registry: PerturbHDSourceRegistry,
+    verification: PerturbHDSourceVerificationReport,
+    source_ids: tuple[str, ...],
+) -> str | None:
+    registry_entries = {entry.source_id: entry for entry in registry.entries}
+    observations = {entry.source_id: entry for entry in verification.entries}
+    for source_id in source_ids:
+        source = registry_entries[source_id]
+        observed = observations.get(source_id)
+        if observed is None:
+            continue
+        if observed.status in {"mismatch", "incompatible"}:
+            return f"source verification reports a contradiction for {source_id}"
+        if observed.license_id is not None and observed.license_id != source.license_id:
+            return f"source verification license does not match {source_id}"
+        if source.filename is None:
+            if (
+                observed.observed_revision is not None
+                and observed.observed_revision != source.revision
+            ):
+                return f"source verification revision does not match {source_id}"
+        elif (
+            observed.observed_size is not None and observed.observed_size != source.expected_size
+        ) or (observed.observed_sha256 is not None and observed.observed_sha256 != source.sha256):
             return f"source verification bytes do not match {source_id}"
     return None
 
@@ -519,7 +666,7 @@ def _split_manifest(
     )
 
 
-def _official_split_manifest(
+def _imported_split_manifest(
     assignments: Mapping[str, tuple[str, ...]],
     *,
     dataset_id: str,
@@ -537,15 +684,15 @@ def _official_split_manifest(
         unit_id=unit_id(dataset_id, seed),
         dataset_id=dataset_id,
         seed=seed,
-        evidence_source="official",
-        generator_revision=_OFFICIAL_SPLIT_REVISION,
+        evidence_source="imported",
+        generator_revision=_IMPORTED_SPLIT_REVISION,
         environment_digest=environment_digest,
         members=tuple(sorted(members, key=lambda item: item.perturbation)),
     )
 
 
 def _read_official_split_pickle(path: Path) -> dict[str, tuple[str, ...]]:
-    payload = _read_regular_payload(path)
+    payload = _read_regular_payload(path, max_bytes=_MAX_SPLIT_PICKLE_BYTES)
     stream = io.BytesIO(payload)
     value = _RestrictedUnpickler(stream).load()
     if stream.tell() != len(payload):
@@ -658,9 +805,44 @@ def _observe_file_at(directory: int, name: str) -> tuple[int, str]:
         with os.fdopen(descriptor, "rb", closefd=False) as handle:
             while chunk := handle.read(1024 * 1024):
                 digest.update(chunk)
+        after = os.fstat(descriptor)
+        if (
+            after.st_dev,
+            after.st_ino,
+            after.st_size,
+            after.st_mtime_ns,
+            after.st_ctime_ns,
+        ) != (
+            opened.st_dev,
+            opened.st_ino,
+            opened.st_size,
+            opened.st_mtime_ns,
+            opened.st_ctime_ns,
+        ):
+            raise RuntimeError(f"source cache leaf changed while reading: {name}")
         return opened.st_size, f"sha256:{digest.hexdigest()}"
     finally:
         os.close(descriptor)
+
+
+def _observe_open_file(descriptor: int) -> tuple[int, str, os.stat_result]:
+    opened = os.fstat(descriptor)
+    if not stat.S_ISREG(opened.st_mode):
+        raise ValueError("download target is not a regular file")
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    digest = hashlib.sha256()
+    while chunk := os.read(descriptor, 1024 * 1024):
+        digest.update(chunk)
+    after = os.fstat(descriptor)
+    if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
+        opened.st_dev,
+        opened.st_ino,
+        opened.st_size,
+        opened.st_mtime_ns,
+        opened.st_ctime_ns,
+    ):
+        raise RuntimeError("download target changed while verifying")
+    return opened.st_size, f"sha256:{digest.hexdigest()}", opened
 
 
 def _observe_revision(entry: PerturbHDSourceEntry, cache_root: Path) -> str:
@@ -674,45 +856,64 @@ def _observe_revision(entry: PerturbHDSourceEntry, cache_root: Path) -> str:
         raise FileNotFoundError(checkout) from exc
     if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
         raise ValueError("source checkout must be a real directory")
-    top_level = subprocess.run(
-        ["git", "-C", str(checkout), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    if top_level.returncode != 0 or Path(top_level.stdout.strip()).resolve() != checkout.resolve():
-        raise ValueError("source checkout is not a Git worktree root")
-    completed = subprocess.run(
-        ["git", "-C", str(checkout), "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    revision = completed.stdout.strip()
-    if completed.returncode != 0 or re.fullmatch(r"[0-9a-f]{40}", revision) is None:
-        raise ValueError("source checkout has no valid HEAD revision")
-    dirty = subprocess.run(
-        ["git", "-C", str(checkout), "status", "--porcelain", "--untracked-files=all"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    if dirty.returncode != 0 or dirty.stdout:
-        raise ValueError("source checkout has tracked modifications")
-    return revision
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(checkout, flags)
+    except OSError as exc:
+        raise RuntimeError("source checkout changed while opening") from exc
+    try:
+        opened = os.fstat(descriptor)
+        if (opened.st_dev, opened.st_ino) != (metadata.st_dev, metadata.st_ino):
+            raise RuntimeError("source checkout changed while opening")
+        prefix = _run_git_at(descriptor, "rev-parse", "--show-prefix")
+        if prefix.returncode != 0 or prefix.stdout.strip():
+            raise ValueError("source checkout is not a Git worktree root")
+        completed = _run_git_at(descriptor, "rev-parse", "HEAD")
+        revision = completed.stdout.strip()
+        if completed.returncode != 0 or re.fullmatch(r"[0-9a-f]{40}", revision) is None:
+            raise ValueError("source checkout has no valid HEAD revision")
+        dirty = _run_git_at(descriptor, "status", "--porcelain", "--untracked-files=all")
+        if dirty.returncode != 0 or dirty.stdout:
+            raise ValueError("source checkout has tracked modifications")
+        repeated = _run_git_at(descriptor, "rev-parse", "HEAD")
+        if repeated.returncode != 0 or repeated.stdout.strip() != revision:
+            raise ValueError("source checkout changed during verification")
+        repeated_dirty = _run_git_at(
+            descriptor,
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        )
+        if repeated_dirty.returncode != 0 or repeated_dirty.stdout:
+            raise ValueError("source checkout changed during verification")
+        after = os.lstat(checkout)
+        if (after.st_dev, after.st_ino) != (opened.st_dev, opened.st_ino):
+            raise ValueError("source checkout changed during verification")
+        return revision
+    finally:
+        os.close(descriptor)
 
 
-def _read_regular_payload(path: Path) -> bytes:
+def _run_git_at(descriptor: int, *arguments: str) -> subprocess.CompletedProcess[str]:
+    runner = "import os, sys; os.fchdir(int(sys.argv[1])); os.execvp('git', ['git', *sys.argv[2:]])"
+    return subprocess.run(  # noqa: S603 - fixed interpreter and git executable
+        [sys.executable, "-c", runner, str(descriptor), *arguments],
+        pass_fds=(descriptor,),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def _read_regular_payload(path: Path, *, max_bytes: int | None = None) -> bytes:
     try:
         before = os.lstat(path)
     except OSError as exc:
         raise FileNotFoundError(path) from exc
     if not stat.S_ISREG(before.st_mode) or stat.S_ISLNK(before.st_mode):
         raise FileNotFoundError(path)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(path, flags)
     except OSError as exc:
@@ -723,8 +924,21 @@ def _read_regular_payload(path: Path) -> bytes:
             raise FileNotFoundError(path)
         if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
             raise RuntimeError(f"source changed while opening: {path.name}")
+        if max_bytes is not None and opened.st_size > max_bytes:
+            raise ValueError(f"input exceeds the {max_bytes}-byte limit")
         with os.fdopen(descriptor, "rb", closefd=False) as handle:
-            return handle.read()
+            payload = handle.read(max_bytes + 1) if max_bytes is not None else handle.read()
+        after = os.fstat(descriptor)
+        if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (
+            opened.st_dev,
+            opened.st_ino,
+            opened.st_size,
+            opened.st_mtime_ns,
+        ):
+            raise RuntimeError(f"source changed while reading: {path.name}")
+        if max_bytes is not None and len(payload) > max_bytes:
+            raise ValueError(f"input exceeds the {max_bytes}-byte limit")
+        return payload
     finally:
         os.close(descriptor)
 
@@ -753,10 +967,32 @@ def _package_version(name: str) -> str:
     return version(name)
 
 
+def _require_allowed_download_url(url: str) -> None:
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not any(
+        host == suffix or host.endswith(f".{suffix}") for suffix in _ALLOWED_DOWNLOAD_HOST_SUFFIXES
+    ):
+        raise ValueError("source redirect is outside the approved HTTPS hosts")
+
+
+def _public_error_code(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: split_input_invalid"
+
+
+def _reject_duplicate_json_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"JSON object contains duplicate key {key!r}")
+        result[key] = value
+    return result
+
+
 __all__ = [
     "acquire_source",
     "build_artifact_split_manifests",
-    "build_official_split_manifests",
+    "build_imported_split_manifests",
     "gate_b_verification_failure",
     "load_source_registry",
     "source_path",

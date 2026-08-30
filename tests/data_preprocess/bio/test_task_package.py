@@ -150,8 +150,18 @@ def test_compatibility_reports_missing_without_shrinking_index() -> None:
 def test_checkpoint_identity_belongs_only_to_the_compatibility_report() -> None:
     package = _package(CandidateKey("STAT1", "IFN_GAMMA_RESPONSE"))
 
-    first = check_state_compatibility(package, {"STAT1"}, checkpoint_revision="checkpoint-a")
-    second = check_state_compatibility(package, {"STAT1"}, checkpoint_revision="checkpoint-b")
+    first = check_state_compatibility(
+        package,
+        {"STAT1"},
+        checkpoint_revision="checkpoint-a",
+        checkpoint_training_perturbations=(),
+    )
+    second = check_state_compatibility(
+        package,
+        {"STAT1"},
+        checkpoint_revision="checkpoint-b",
+        checkpoint_training_perturbations=(),
+    )
 
     assert first.task_package_digest == second.task_package_digest == package.digest
     assert first.checkpoint_revision == "checkpoint-a"
@@ -160,7 +170,60 @@ def test_checkpoint_identity_belongs_only_to_the_compatibility_report() -> None:
 
 def test_compatible_report_passes() -> None:
     package = _package(CandidateKey("STAT1", "IFN_GAMMA_RESPONSE"))
-    report = check_state_compatibility(package, {"STAT1"}, checkpoint_revision="state-revision")
+    report = check_state_compatibility(
+        package,
+        {"STAT1"},
+        checkpoint_revision="state-revision",
+        checkpoint_training_perturbations=(),
+    )
 
     assert report.compatible
     report.require_compatible()
+
+
+def test_missing_training_provenance_is_incompatible() -> None:
+    package = _package(CandidateKey("STAT1", "IFN_GAMMA_RESPONSE"))
+    report = check_state_compatibility(
+        package,
+        {"STAT1"},
+        checkpoint_revision="state-revision",
+    )
+
+    assert report.training_overlap_perturbations is None
+    assert not report.compatible
+    with pytest.raises(ValueError, match="provenance was not supplied"):
+        report.require_compatible()
+
+
+def test_declared_training_overlap_is_incompatible() -> None:
+    package = _package(CandidateKey("STAT1", "IFN_GAMMA_RESPONSE"))
+    report = check_state_compatibility(
+        package,
+        {"STAT1"},
+        checkpoint_revision="state-revision",
+        checkpoint_training_perturbations={"STAT1"},
+    )
+
+    assert not report.compatible
+    with pytest.raises(ValueError, match="training data overlaps"):
+        report.require_compatible()
+
+
+@pytest.mark.parametrize("value", ["STAT1", b"STAT1"])
+def test_scalar_perturbation_collections_are_rejected(value: str | bytes) -> None:
+    package = _package(CandidateKey("STAT1", "IFN_GAMMA_RESPONSE"))
+
+    with pytest.raises(TypeError, match="iterable of strings"):
+        check_state_compatibility(
+            package,
+            value,
+            checkpoint_revision="state-revision",
+            checkpoint_training_perturbations=(),
+        )
+    with pytest.raises(TypeError, match="iterable of strings"):
+        check_state_compatibility(
+            package,
+            {"STAT1"},
+            checkpoint_revision="state-revision",
+            checkpoint_training_perturbations=value,
+        )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -16,6 +17,7 @@ import alphaapollo.common.grader.bio.image_entrypoint as image_entrypoint
 import alphaapollo.common.grader.bio.metrics as metrics
 import alphaapollo.common.grader.bio.models as models
 from alphaapollo.common.grader.bio import (
+    EvaluationSandboxUnavailable,
     PodmanEvaluationSandbox,
     RankingRow,
     RankingSubmission,
@@ -30,8 +32,7 @@ from .contracts import (
     PerturbHDEvaluatorBuildManifest,
     PerturbHDEvaluatorImageReport,
     PerturbHDTaskContract,
-    file_digest,
-    load_contract,
+    reviewed_license_identifier,
 )
 from .reconstruct import write_json_atomic
 
@@ -43,6 +44,7 @@ _LABELS = {
     "org.alphaapollo.perturbhd.evaluator-build-manifest-digest",
     "org.alphaapollo.perturbhd.grader-bundle-digest",
 }
+_MAX_UNIT_INPUT_BYTES = 256 * 1024 * 1024
 
 
 def build_evaluator_image(
@@ -58,77 +60,144 @@ def build_evaluator_image(
 
     if _IMAGE_REFERENCE.fullmatch(base_image) is None:
         raise ValueError("base evaluator image must be pinned by sha256")
-    if not base_image_license_id.strip():
-        raise ValueError("base evaluator image license must be declared")
+    if not reviewed_license_identifier(base_image_license_id):
+        raise ValueError("base evaluator image license must be reviewed")
     if _IMAGE_NAME.fullmatch(image_name) is None or "@" in image_name:
         raise ValueError("evaluator image name is invalid")
-    unit_root = Path(unit_root).expanduser().resolve()
+    unit_root = Path(os.path.abspath(Path(unit_root).expanduser()))
     output_root = Path(output_root).expanduser().resolve()
     output_root.mkdir(parents=True, exist_ok=True)
-    contract = load_contract(unit_root / "public" / "task_contract.json", PerturbHDTaskContract)
-    index = load_contract(unit_root / "public" / "candidate_index.json", PerturbHDCandidateIndex)
-    build_manifest = load_contract(
-        unit_root / "private" / "evaluator_build_manifest.json",
+    contract = _read_unit_contract(
+        unit_root,
+        "public",
+        "task_contract.json",
+        PerturbHDTaskContract,
+    )
+    index = _read_unit_contract(
+        unit_root,
+        "public",
+        "candidate_index.json",
+        PerturbHDCandidateIndex,
+    )
+    build_manifest = _read_unit_contract(
+        unit_root,
+        "private",
+        "evaluator_build_manifest.json",
         PerturbHDEvaluatorBuildManifest,
     )
+    contract.to_task_package(index)
     if (
         contract.digest != build_manifest.task_contract_digest
         or index.digest != build_manifest.candidate_index_digest
         or contract.evaluator_contract_digest != build_manifest.evaluator_contract_digest
+        or contract.split_manifest_digest != build_manifest.split_manifest_digest
+        or contract.source_registry_digest != build_manifest.source_registry_digest
+        or len(index.rows) != build_manifest.row_count
         or contract.unit_id != index.unit_id
         or contract.unit_id != build_manifest.unit_id
     ):
         raise ValueError("evaluator build inputs do not agree")
-    labels_path = unit_root / "private" / "labels.parquet"
-    if file_digest(labels_path) != build_manifest.labels_digest:
-        raise ValueError("protected labels do not match the evaluator build manifest")
-    bundle = _protected_bundle(labels_path, contract, index)
     context = Path(tempfile.mkdtemp(prefix=".perturbhd-image-", dir=output_root))
     generation: Path | None = None
     binding: PerturbHDEvaluatorBinding | None = None
     try:
         generation = Path(tempfile.mkdtemp(prefix=".perturbhd-image-report-", dir=output_root))
         grader_bundle_digest = _stage_canonical_grader(context)
-        write_json_atomic(context / "evaluator-bundle.json", bundle)
-        (context / "evaluate").write_text(
-            "#!/usr/local/bin/python\n"
-            "from alphaapollo.common.grader.bio.image_entrypoint import main\n"
-            "raise SystemExit(main())\n",
-            encoding="utf-8",
-        )
-        (context / "Containerfile").write_text(
-            _containerfile(
-                base_image,
-                contract.unit_id,
-                contract.evaluator_contract_digest,
-                build_manifest.digest,
-                grader_bundle_digest,
-            ),
-            encoding="utf-8",
-        )
+        report: PerturbHDEvaluatorImageReport | None = None
+        bundle: dict[str, object] | None = None
         try:
-            _verify_base_image(podman, base_image, base_image_license_id)
-        except (OSError, subprocess.SubprocessError):
+            labels_payload = _read_unit_payload(
+                unit_root,
+                "private",
+                "labels.parquet",
+                expected_digest=build_manifest.labels_digest,
+            )
+        except FileNotFoundError:
             report = _image_failure(
                 contract,
                 build_manifest,
                 "inconclusive",
-                "runtime_unavailable",
+                "protected_labels_missing",
                 base_image=base_image,
                 base_image_license_id=base_image_license_id,
+                grader_bundle_digest=grader_bundle_digest,
             )
-        except ValueError:
+        except (RuntimeError, ValueError):
             report = _image_failure(
                 contract,
                 build_manifest,
                 "failed",
-                "base_image_unverified",
+                "protected_labels_invalid",
                 base_image=base_image,
                 base_image_license_id=base_image_license_id,
+                grader_bundle_digest=grader_bundle_digest,
             )
         else:
-            report = None
+            try:
+                bundle = _protected_bundle(labels_payload, contract, index)
+            except RuntimeError:
+                report = _image_failure(
+                    contract,
+                    build_manifest,
+                    "inconclusive",
+                    "protected_bundle_runtime_unavailable",
+                    base_image=base_image,
+                    base_image_license_id=base_image_license_id,
+                    grader_bundle_digest=grader_bundle_digest,
+                )
+            except ValueError:
+                report = _image_failure(
+                    contract,
+                    build_manifest,
+                    "failed",
+                    "protected_labels_invalid",
+                    base_image=base_image,
+                    base_image_license_id=base_image_license_id,
+                    grader_bundle_digest=grader_bundle_digest,
+                )
         if report is None:
+            assert bundle is not None
+            write_json_atomic(context / "evaluator-bundle.json", bundle)
+            (context / "evaluate").write_text(
+                "#!/usr/local/bin/python\n"
+                "from alphaapollo.common.grader.bio.image_entrypoint import main\n"
+                "raise SystemExit(main())\n",
+                encoding="utf-8",
+            )
+            (context / "Containerfile").write_text(
+                _containerfile(
+                    base_image,
+                    contract.unit_id,
+                    contract.evaluator_contract_digest,
+                    build_manifest.digest,
+                    grader_bundle_digest,
+                ),
+                encoding="utf-8",
+            )
+            try:
+                _verify_base_image(podman, base_image, base_image_license_id)
+            except (OSError, subprocess.SubprocessError):
+                report = _image_failure(
+                    contract,
+                    build_manifest,
+                    "inconclusive",
+                    "runtime_unavailable",
+                    base_image=base_image,
+                    base_image_license_id=base_image_license_id,
+                    grader_bundle_digest=grader_bundle_digest,
+                )
+            except ValueError:
+                report = _image_failure(
+                    contract,
+                    build_manifest,
+                    "failed",
+                    "base_image_unverified",
+                    base_image=base_image,
+                    base_image_license_id=base_image_license_id,
+                    grader_bundle_digest=grader_bundle_digest,
+                )
+        if report is None:
+            assert bundle is not None
             try:
                 built = subprocess.run(
                     [
@@ -155,9 +224,20 @@ def build_evaluator_image(
                     "runtime_unavailable",
                     base_image=base_image,
                     base_image_license_id=base_image_license_id,
+                    grader_bundle_digest=grader_bundle_digest,
                 )
             else:
-                if built.returncode != 0:
+                if built.returncode == 125:
+                    report = _image_failure(
+                        contract,
+                        build_manifest,
+                        "inconclusive",
+                        "runtime_unavailable",
+                        base_image=base_image,
+                        base_image_license_id=base_image_license_id,
+                        grader_bundle_digest=grader_bundle_digest,
+                    )
+                elif built.returncode != 0:
                     report = _image_failure(
                         contract,
                         build_manifest,
@@ -165,6 +245,7 @@ def build_evaluator_image(
                         "image_build_failed",
                         base_image=base_image,
                         base_image_license_id=base_image_license_id,
+                        grader_bundle_digest=grader_bundle_digest,
                     )
                 else:
                     report, binding = _inspect_and_smoke(
@@ -198,25 +279,37 @@ def build_evaluator_image(
 
 
 def _protected_bundle(
-    labels_path: Path,
+    labels_payload: bytes,
     contract: PerturbHDTaskContract,
     index: PerturbHDCandidateIndex,
 ) -> dict[str, object]:
     try:
-        import pandas as pd
+        import pyarrow as pa
+        import pyarrow.parquet as parquet
     except ImportError as exc:
-        raise RuntimeError("evaluator image construction requires pandas and pyarrow") from exc
-    labels = pd.read_parquet(labels_path)
-    if not {"pert", "pheno", "hit"}.issubset(labels.columns):
+        raise RuntimeError("evaluator image construction requires pyarrow") from exc
+    try:
+        labels = parquet.read_table(io.BytesIO(labels_payload))
+    except ImportError as exc:
+        raise RuntimeError("evaluator image construction requires pyarrow") from exc
+    except Exception as exc:
+        raise ValueError("protected labels are not a valid Parquet table") from exc
+    if not {"pert", "pheno", "hit"}.issubset(labels.column_names):
         raise ValueError("protected labels lack required columns")
-    if not pd.api.types.is_bool_dtype(labels["hit"].dtype):
+    if not pa.types.is_boolean(labels.schema.field("hit").type):
         raise ValueError("protected hits must use a boolean dtype")
     records: dict[tuple[str, str], bool] = {}
-    for row in labels[["pert", "pheno", "hit"]].itertuples(index=False):
-        key = (str(row.pert), str(row.pheno))
+    for row in labels.select(["pert", "pheno", "hit"]).to_pylist():
+        if (
+            not isinstance(row["pert"], str)
+            or not isinstance(row["pheno"], str)
+            or not isinstance(row["hit"], bool)
+        ):
+            raise ValueError("protected label rows have invalid value types")
+        key = (row["pert"], row["pheno"])
         if key in records:
             raise ValueError("protected labels contain duplicate rows")
-        records[key] = bool(row.hit)
+        records[key] = row["hit"]
     ordered = []
     for row in index.rows:
         try:
@@ -289,6 +382,20 @@ def _inspect_and_smoke(
                 "inspect_unavailable",
                 base_image=base_image,
                 base_image_license_id=base_image_license_id,
+                grader_bundle_digest=grader_bundle_digest,
+            ),
+            None,
+        )
+    if inspected.returncode == 125:
+        return (
+            _image_failure(
+                contract,
+                build_manifest,
+                "inconclusive",
+                "inspect_unavailable",
+                base_image=base_image,
+                base_image_license_id=base_image_license_id,
+                grader_bundle_digest=grader_bundle_digest,
             ),
             None,
         )
@@ -306,6 +413,7 @@ def _inspect_and_smoke(
                 "invalid_image_inspection",
                 base_image=base_image,
                 base_image_license_id=base_image_license_id,
+                grader_bundle_digest=grader_bundle_digest,
             ),
             None,
         )
@@ -330,6 +438,7 @@ def _inspect_and_smoke(
                 "invalid_image_digest",
                 base_image=base_image,
                 base_image_license_id=base_image_license_id,
+                grader_bundle_digest=grader_bundle_digest,
             ),
             None,
         )
@@ -339,7 +448,15 @@ def _inspect_and_smoke(
     )
     smoke_passed = False
     if labels_verified:
-        rows = tuple(RankingRow(row.pert, row.pheno, float(-row.position)) for row in index.rows)
+        phenotype_count = len({row.pheno for row in index.rows})
+        rows = tuple(
+            RankingRow(
+                row.pert,
+                row.pheno,
+                float(-((row.position // phenotype_count) // 2)),
+            )
+            for row in index.rows
+        )
         submission = RankingSubmission.validate(rows, (row.key for row in index.rows))
         try:
             expected = evaluate_request(
@@ -355,6 +472,19 @@ def _inspect_and_smoke(
                     "protected evaluator smoke result differs from the canonical grader"
                 )
             smoke_passed = True
+        except EvaluationSandboxUnavailable:
+            return (
+                _image_failure(
+                    contract,
+                    build_manifest,
+                    "inconclusive",
+                    "smoke_runtime_unavailable",
+                    base_image=base_image,
+                    base_image_license_id=base_image_license_id,
+                    grader_bundle_digest=grader_bundle_digest,
+                ),
+                None,
+            )
         except Exception:
             smoke_passed = False
     if not labels_verified or not smoke_passed:
@@ -407,14 +537,14 @@ def _image_failure(
     reason_code: str,
     base_image: str,
     base_image_license_id: str,
-    grader_bundle_digest: str | None = None,
+    grader_bundle_digest: str,
 ) -> PerturbHDEvaluatorImageReport:
     return PerturbHDEvaluatorImageReport(
         status=status,
         unit_id=contract.unit_id,
         evaluator_contract_digest=contract.evaluator_contract_digest,
         evaluator_build_manifest_digest=build_manifest.digest,
-        grader_bundle_digest=grader_bundle_digest or canonical_grader_bundle_digest(),
+        grader_bundle_digest=grader_bundle_digest,
         base_image_reference=base_image,
         base_image_digest=base_image.rsplit("@", 1)[1],
         base_image_license_id=base_image_license_id,
@@ -433,13 +563,15 @@ def _verify_base_image(podman: str, reference: str, expected_license: str) -> No
         timeout=30,
         check=False,
     )
+    if inspected.returncode != 0:
+        raise subprocess.CalledProcessError(inspected.returncode, inspected.args)
     try:
         value = json.loads(inspected.stdout)[0]
         digest = value["Digest"]
         labels = value["Config"]["Labels"] or {}
     except (IndexError, KeyError, TypeError, json.JSONDecodeError) as exc:
         raise ValueError("base image inspection is invalid") from exc
-    if inspected.returncode != 0 or digest != reference.rsplit("@", 1)[1]:
+    if digest != reference.rsplit("@", 1)[1]:
         raise ValueError("base image digest does not match its reference")
     if labels.get("org.opencontainers.image.licenses") != expected_license:
         raise ValueError("base image license label does not match its declaration")
@@ -456,15 +588,21 @@ def _stage_canonical_grader(context: Path) -> str:
         (package / "__init__.py").write_text("", encoding="utf-8")
     for module in (models, metrics, image_entrypoint):
         source = Path(module.__file__).resolve()
-        shutil.copyfile(source, destination / source.name)
+        (destination / source.name).write_bytes(source.read_bytes())
     (destination / "__init__.py").write_text("", encoding="utf-8")
-    return canonical_grader_bundle_digest()
+    return _grader_bundle_digest(destination)
 
 
 def canonical_grader_bundle_digest() -> str:
+    return _grader_bundle_digest(
+        Path(image_entrypoint.__file__).resolve().parent,
+    )
+
+
+def _grader_bundle_digest(directory: Path) -> str:
     digest = hashlib.sha256()
     for module in (models, metrics, image_entrypoint):
-        source = Path(module.__file__).resolve()
+        source = directory / Path(module.__file__).name
         digest.update(source.name.encode())
         digest.update(b"\0")
         digest.update(source.read_bytes())
@@ -499,6 +637,110 @@ def _remove_protected_context(context: Path) -> None:
     except FileNotFoundError:
         return
     raise RuntimeError("protected evaluator image context could not be removed")
+
+
+def _read_unit_contract(unit_root: Path, directory: str, filename: str, model):
+    payload = _read_unit_payload(unit_root, directory, filename)
+    try:
+        json.loads(payload, object_pairs_hook=_reject_duplicate_pairs)
+        return model.model_validate_json(payload)
+    except ValueError as exc:
+        raise ValueError(f"evaluator {directory} contract is invalid: {filename}") from exc
+
+
+def _read_unit_payload(
+    unit_root: Path,
+    directory: str,
+    filename: str,
+    *,
+    expected_digest: str | None = None,
+) -> bytes:
+    root_descriptor = _open_directory_tree(unit_root)
+    directory_descriptor = -1
+    descriptor = -1
+    try:
+        try:
+            directory_descriptor = os.open(
+                directory,
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
+                dir_fd=root_descriptor,
+            )
+        except OSError:
+            raise FileNotFoundError("evaluator unit directory is missing or unsafe") from None
+        try:
+            metadata = os.stat(filename, dir_fd=directory_descriptor, follow_symlinks=False)
+        except FileNotFoundError:
+            raise FileNotFoundError("evaluator unit input is missing") from None
+        except OSError:
+            raise RuntimeError("evaluator unit input cannot be inspected safely") from None
+        if not stat.S_ISREG(metadata.st_mode):
+            raise RuntimeError("evaluator unit input is not a regular file")
+        try:
+            descriptor = os.open(
+                filename,
+                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+                dir_fd=directory_descriptor,
+            )
+        except FileNotFoundError:
+            raise FileNotFoundError("evaluator unit input is missing") from None
+        except OSError:
+            raise RuntimeError("evaluator unit input cannot be opened safely") from None
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode):
+            raise RuntimeError("evaluator unit input is not a regular file")
+        if opened.st_size > _MAX_UNIT_INPUT_BYTES:
+            raise ValueError("evaluator unit input exceeds its size limit")
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            payload = handle.read(_MAX_UNIT_INPUT_BYTES + 1)
+        after = os.fstat(descriptor)
+        if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (
+            opened.st_dev,
+            opened.st_ino,
+            opened.st_size,
+            opened.st_mtime_ns,
+        ):
+            raise RuntimeError("evaluator unit input changed while reading")
+        if len(payload) > _MAX_UNIT_INPUT_BYTES:
+            raise ValueError("evaluator unit input exceeds its size limit")
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise RuntimeError("evaluator unit input cannot be read safely") from None
+    finally:
+        for opened_descriptor in (descriptor, directory_descriptor, root_descriptor):
+            if opened_descriptor >= 0:
+                os.close(opened_descriptor)
+    if expected_digest is not None:
+        digest = f"sha256:{hashlib.sha256(payload).hexdigest()}"
+        if digest != expected_digest:
+            raise ValueError("protected evaluator input does not match its build manifest")
+    return payload
+
+
+def _open_directory_tree(path: Path) -> int:
+    path = Path(path)
+    if not path.is_absolute():
+        raise ValueError("evaluator unit root must be absolute")
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path.anchor, flags)
+    try:
+        for part in path.parts[1:]:
+            child = os.open(part, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+    except OSError:
+        os.close(descriptor)
+        raise FileNotFoundError("evaluator unit directory is missing or unsafe") from None
+    return descriptor
+
+
+def _reject_duplicate_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
 
 
 __all__ = [

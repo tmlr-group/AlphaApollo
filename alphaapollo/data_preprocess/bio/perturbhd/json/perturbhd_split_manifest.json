@@ -46,7 +46,8 @@
     "evidence_source": {
       "enum": [
         "official",
-        "artifact-derived"
+        "artifact-derived",
+        "imported"
       ],
       "title": "Evidence Source",
       "type": "string"

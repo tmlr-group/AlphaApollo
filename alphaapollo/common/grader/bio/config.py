@@ -120,9 +120,16 @@ class BioSandboxConfig:
     def build(self, *, image: str) -> PodmanEvaluationSandbox:
         """Bind runtime-built protected contents to the declared limits."""
 
-        available = os.sched_getaffinity(0)
-        if not available:
-            raise RuntimeError("no CPU is available for protected Bio grading")
+        affinity = getattr(os, "sched_getaffinity", None)
+        if affinity is None:
+            cpus = 1.0
+            cpu_affinity = None
+        else:
+            available = affinity(0)
+            if not available:
+                raise RuntimeError("no CPU is available for protected Bio grading")
+            cpus = None
+            cpu_affinity = str(min(available))
         return PodmanEvaluationSandbox(
             image=image,
             entrypoint=self.entrypoint,
@@ -130,8 +137,8 @@ class BioSandboxConfig:
             max_input_bytes=self.max_input_bytes,
             max_output_bytes=self.max_output_bytes,
             memory=self.memory,
-            cpus=None,
-            cpu_affinity=str(min(available)),
+            cpus=cpus,
+            cpu_affinity=cpu_affinity,
             pids_limit=self.pids_limit,
         )
 

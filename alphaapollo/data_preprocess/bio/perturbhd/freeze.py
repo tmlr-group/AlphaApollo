@@ -24,19 +24,34 @@ from .contracts import (
     PerturbHDFreezeDecision,
     PerturbHDFreezeManifest,
     PerturbHDFreezeUnit,
+    PerturbHDPinnedFile,
     PerturbHDReconstructionReport,
     PerturbHDScaleReport,
     PerturbHDSourceVerificationReport,
     PerturbHDSplitBuildReport,
+    PerturbHDSplitGenerationReceipt,
     PerturbHDSplitManifest,
+    PerturbHDTaskBinding,
     PerturbHDTaskContract,
+    _read_pinned_bytes,
     file_digest,
     load_contract,
+    resolve_ready_task_handoff,
+    resolve_task_handoff,
     unit_id,
 )
 from .evaluator_image import canonical_grader_bundle_digest, canonical_metrics_digest
-from .reconstruct import gate_b_verification_failure, load_source_registry, write_json_atomic
-from .reconstruction import PERTURBHD_EVALUATOR_CONTRACT_DIGEST
+from .reconstruct import (
+    gate_b_verification_failure,
+    load_source_registry,
+    representative_verification_failure,
+    write_json_atomic,
+)
+from .reconstruction import (
+    PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
+    REPRESENTATIVE_UNIT,
+    SOURCE_BY_DATASET,
+)
 
 
 def freeze_perturbhd(
@@ -68,6 +83,15 @@ def freeze_perturbhd(
         failures,
         missing,
     )
+    split_receipt = None
+    if split_report is not None and split_report.status == "passed":
+        split_receipt = _load_evidence(
+            Path(split_build) / "reports" / "split-generation-receipt.json",
+            PerturbHDSplitGenerationReceipt,
+            "split_generation_receipt",
+            failures,
+            missing,
+        )
     gate_b = _load_evidence(
         reconstruction_report,
         PerturbHDReconstructionReport,
@@ -123,6 +147,7 @@ def freeze_perturbhd(
             )
         ):
             failures.add("scale_source_lineage_mismatch")
+    split_source = None
     if split_report is not None:
         split_source = _load_evidence(
             Path(split_build) / "reports" / "source-verification.json",
@@ -141,6 +166,18 @@ def freeze_perturbhd(
             )
         ):
             failures.add("split_source_lineage_mismatch")
+        if (
+            split_report.status == "passed"
+            and split_receipt is not None
+            and (
+                split_report.split_generation_receipt_digest != split_receipt.digest
+                or split_report.reference_split_build_digest
+                != split_receipt.reference_split_build_digest
+                or split_source is None
+                or split_receipt.source_verification_report_digest != split_source.digest
+            )
+        ):
+            failures.add("split_receipt_lineage_mismatch")
     if gate_b is not None:
         gate_b_source = _load_evidence(
             Path(reconstruction_report).parent / "source-verification.json",
@@ -153,6 +190,10 @@ def freeze_perturbhd(
             gate_b.source_verification_report_digest != gate_b_source.digest
             or (gate_b.status == "passed" and gate_b_source.status != "passed")
             or gate_b_source.source_registry_digest != registry.digest
+            or (
+                gate_b.status == "passed"
+                and representative_verification_failure(registry, gate_b_source) is not None
+            )
         ):
             failures.add("gate_b_source_lineage_mismatch")
     freeze_sources = tuple(
@@ -171,20 +212,20 @@ def freeze_perturbhd(
     units: list[PerturbHDFreezeUnit] = []
     if not failures and not missing:
         assert scale is not None
+        assert split_report is not None and split_receipt is not None and split_source is not None
         scale_units = {item.unit_id: item for item in scale.units}
         for dataset_id in DATASET_IDS:
             for seed in (1, 2, 3):
                 identity = unit_id(dataset_id, seed)
                 try:
-                    units.append(
-                        _load_freeze_unit(
-                            Path(units_root) / identity,
-                            expected_unit_id=identity,
-                            source_registry_digest=registry.digest,
-                            split_report=split_report,
-                        )
+                    accepted = _load_freeze_unit(
+                        Path(units_root) / identity,
+                        expected_unit_id=identity,
+                        source_registry_digest=registry.digest,
+                        split_report=split_report,
+                        split_receipt=split_receipt,
+                        split_source=split_source,
                     )
-                    accepted = units[-1]
                     scaled = scale_units.get(identity)
                     if (
                         scaled is None
@@ -207,12 +248,16 @@ def freeze_perturbhd(
                         != scale.source_verification_report_digest
                         or unit_report.conformance_report_digest != scale.conformance_report_digest
                         or unit_report.split_build_report_digest != scale.split_build_report_digest
+                        or unit_report.comparison is None
+                        or unit_report.comparison.formal_candidate_rows
+                        != accepted.candidate_index_rows
                         or unit_report.task_contract_digest != accepted.task_contract_digest
                         or unit_report.candidate_index_digest != accepted.candidate_index_digest
                         or unit_report.evaluator_build_manifest_digest
                         != accepted.evaluator_build_manifest_digest
                     ):
                         raise ValueError("scale unit reconstruction lineage mismatch")
+                    units.append(accepted)
                 except FileNotFoundError:
                     missing.add("unit_artifacts_missing")
                 except (RuntimeError, TypeError, ValueError):
@@ -226,7 +271,10 @@ def freeze_perturbhd(
             unit for unit in units if unit.unit_id == "nadig_hepg2_essential_full-seed1"
         )
         if (
-            gate_b.task_contract_digest != representative.task_contract_digest
+            gate_b.unit_id != REPRESENTATIVE_UNIT
+            or gate_b.comparison is None
+            or gate_b.comparison.formal_candidate_rows != representative.candidate_index_rows
+            or gate_b.task_contract_digest != representative.task_contract_digest
             or gate_b.candidate_index_digest != representative.candidate_index_digest
             or gate_b.evaluator_build_manifest_digest
             != representative.evaluator_build_manifest_digest
@@ -284,6 +332,12 @@ def freeze_perturbhd(
         write_json_atomic(staging / "reports" / "freeze-decision.json", decision)
         if manifest is not None:
             write_json_atomic(staging / "reports" / "freeze-manifest.json", manifest)
+            _stage_ready_handoff(
+                staging,
+                output_root / "freeze",
+                Path(units_root),
+                manifest,
+            )
         _publish_generation(staging, output_root / "freeze")
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
@@ -320,21 +374,35 @@ def _load_freeze_unit(
     expected_unit_id: str,
     source_registry_digest: str,
     split_report: PerturbHDSplitBuildReport,
+    split_receipt: PerturbHDSplitGenerationReceipt,
+    split_source: PerturbHDSourceVerificationReport,
 ) -> PerturbHDFreezeUnit:
     contract = load_contract(root / "public" / "task_contract.json", PerturbHDTaskContract)
     index = load_contract(root / "public" / "candidate_index.json", PerturbHDCandidateIndex)
     split = load_contract(root / "public" / "split_manifest.json", PerturbHDSplitManifest)
+    task_binding = PerturbHDTaskBinding(
+        unit_id=expected_unit_id,
+        task_contract=_pin_file(root / "public" / "task_contract.json"),
+        candidate_index=_pin_file(root / "public" / "candidate_index.json"),
+        split_manifest=_pin_file(root / "public" / "split_manifest.json"),
+        public_tasks=_pin_file(root / "public" / "public_tasks.jsonl"),
+    )
+    resolve_task_handoff(task_binding)
     build = load_contract(
         root / "private" / "evaluator_build_manifest.json",
         PerturbHDEvaluatorBuildManifest,
     )
-    binding = load_contract(
-        root / "private" / "evaluator-image" / "evaluator_binding.json",
-        PerturbHDEvaluatorBinding,
-    )
     image_report = load_contract(
         root / "private" / "evaluator-image" / "evaluator_image_report.json",
         PerturbHDEvaluatorImageReport,
+    )
+    if image_report.status == "inconclusive":
+        raise FileNotFoundError("evaluator image evidence is inconclusive")
+    if image_report.status == "failed":
+        raise ValueError("evaluator image evidence failed")
+    binding = load_contract(
+        root / "private" / "evaluator-image" / "evaluator_binding.json",
+        PerturbHDEvaluatorBinding,
     )
     if (
         contract.unit_id != expected_unit_id
@@ -353,6 +421,10 @@ def _load_freeze_unit(
     )
     actual_index = tuple((row.pert, row.pheno) for row in index.rows)
     split_evidence = {item.unit_id: item for item in split_report.manifests}.get(expected_unit_id)
+    receipt_unit = {item.unit_id: item for item in split_receipt.units}.get(expected_unit_id)
+    source_entry = {item.source_id: item for item in split_source.entries}.get(
+        SOURCE_BY_DATASET[contract.dataset_id]
+    )
     if (
         contract.source_registry_digest != source_registry_digest
         or contract.split_manifest_digest != split.digest
@@ -361,6 +433,13 @@ def _load_freeze_unit(
         or actual_index != expected_index
         or split_evidence is None
         or split_evidence.manifest_digest != split.digest
+        or receipt_unit is None
+        or receipt_unit.output_manifest_digest != split.digest
+        or source_entry is None
+        or source_entry.observed_sha256 is None
+        or receipt_unit.input_dataset_digest != source_entry.observed_sha256
+        or split.generator_revision != split_receipt.generator_revision
+        or split.environment_digest != split_receipt.environment_digest
         or build.task_contract_digest != contract.digest
         or build.candidate_index_digest != index.digest
         or build.split_manifest_digest != split.digest
@@ -389,12 +468,85 @@ def _load_freeze_unit(
     return PerturbHDFreezeUnit(
         unit_id=expected_unit_id,
         phenotype_ids=phenotypes,
+        candidate_index_rows=len(index.rows),
         task_contract_digest=contract.digest,
         candidate_index_digest=index.digest,
         split_manifest_digest=split.digest,
+        public_tasks_digest=task_binding.public_tasks.sha256,
         evaluator_build_manifest_digest=build.digest,
         evaluator_binding_digest=binding.digest,
         evaluator_image_report_digest=image_report.digest,
+    )
+
+
+def _pin_file(path: Path) -> PerturbHDPinnedFile:
+    try:
+        metadata = os.lstat(path)
+    except OSError as exc:
+        raise FileNotFoundError("freeze handoff file is missing") from exc
+    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
+        raise FileNotFoundError("freeze handoff file is missing or unsafe")
+    return PerturbHDPinnedFile(
+        path=path.absolute(),
+        size_bytes=metadata.st_size,
+        sha256=file_digest(path),
+    )
+
+
+def _stage_ready_handoff(
+    staging: Path,
+    destination: Path,
+    units_root: Path,
+    manifest: PerturbHDFreezeManifest,
+) -> None:
+    for frozen in manifest.units:
+        source_root = units_root / frozen.unit_id / "public"
+        source_binding = PerturbHDTaskBinding(
+            unit_id=frozen.unit_id,
+            task_contract=_pin_file(source_root / "task_contract.json"),
+            candidate_index=_pin_file(source_root / "candidate_index.json"),
+            split_manifest=_pin_file(source_root / "split_manifest.json"),
+            public_tasks=_pin_file(source_root / "public_tasks.jsonl"),
+        )
+        resolve_ready_task_handoff(manifest, source_binding)
+        staged_public = staging / "units" / frozen.unit_id / "public"
+        for filename, model in (
+            ("task_contract.json", PerturbHDTaskContract),
+            ("candidate_index.json", PerturbHDCandidateIndex),
+            ("split_manifest.json", PerturbHDSplitManifest),
+        ):
+            write_json_atomic(
+                staged_public / filename,
+                load_contract(source_root / filename, model),
+            )
+        staged_public.mkdir(parents=True, exist_ok=True)
+        (staged_public / "public_tasks.jsonl").write_bytes(
+            _read_pinned_bytes(source_binding.public_tasks)
+        )
+        staged_binding = PerturbHDTaskBinding(
+            unit_id=frozen.unit_id,
+            task_contract=_pin_file(staged_public / "task_contract.json"),
+            candidate_index=_pin_file(staged_public / "candidate_index.json"),
+            split_manifest=_pin_file(staged_public / "split_manifest.json"),
+            public_tasks=_pin_file(staged_public / "public_tasks.jsonl"),
+        )
+        resolve_ready_task_handoff(manifest, staged_binding)
+        final_public = destination / "units" / frozen.unit_id / "public"
+        final_binding = PerturbHDTaskBinding(
+            unit_id=frozen.unit_id,
+            task_contract=_relocate_pin(staged_binding.task_contract, final_public),
+            candidate_index=_relocate_pin(staged_binding.candidate_index, final_public),
+            split_manifest=_relocate_pin(staged_binding.split_manifest, final_public),
+            public_tasks=_relocate_pin(staged_binding.public_tasks, final_public),
+        )
+        write_json_atomic(staged_public.parent / "task_binding.json", final_binding)
+
+
+def _relocate_pin(binding: PerturbHDPinnedFile, directory: Path) -> PerturbHDPinnedFile:
+    return PerturbHDPinnedFile(
+        path=(directory / binding.path.name).absolute(),
+        size_bytes=binding.size_bytes,
+        sha256=binding.sha256,
     )
 
 

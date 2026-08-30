@@ -1,9 +1,0 @@
-# Public PerturbHD candidate rows only. Task identity and digests live in the
-# versioned PerturbHDTaskContract; protected outcomes live in the evaluator image.
-path: ???
-format: jsonl
-split: null
-input_key: pert
-id_key: row_id
-metadata_keys:
-  - pheno

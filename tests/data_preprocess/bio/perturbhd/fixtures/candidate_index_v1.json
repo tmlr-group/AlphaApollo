@@ -1,12 +1,12 @@
 {
   "rows": [
     {
-      "pert": "STAT1",
+      "pert": "IRF1",
       "pheno": "HALLMARK_INTERFERON_GAMMA",
       "position": 0
     },
     {
-      "pert": "IRF1",
+      "pert": "STAT1",
       "pheno": "HALLMARK_INTERFERON_GAMMA",
       "position": 1
     }

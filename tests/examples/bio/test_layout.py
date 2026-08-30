@@ -34,7 +34,6 @@ _CURRENT_LAYOUT = {
     "alphaapollo/common/grader/bio/sandbox.py",
     "alphaapollo/common/grader/bio/validator.py",
     "alphaapollo/configs/grader/bio_perturb_hd.yaml",
-    "alphaapollo/configs/dataset/perturbhd.yaml",
     "alphaapollo/configs/bio/gene_discovery.yaml",
     "alphaapollo/configs/bio/drug_discovery.yaml",
     "alphaapollo/common/execution/tools/bio/__init__.py",

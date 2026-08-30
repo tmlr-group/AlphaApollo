@@ -8,6 +8,11 @@
           "title": "Candidate Index Digest",
           "type": "string"
         },
+        "candidate_index_rows": {
+          "exclusiveMinimum": 0,
+          "title": "Candidate Index Rows",
+          "type": "integer"
+        },
         "evaluator_binding_digest": {
           "pattern": "^sha256:[0-9a-f]{64}$",
           "title": "Evaluator Binding Digest",
@@ -33,6 +38,11 @@
           "title": "Phenotype Ids",
           "type": "array"
         },
+        "public_tasks_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Public Tasks Digest",
+          "type": "string"
+        },
         "split_manifest_digest": {
           "pattern": "^sha256:[0-9a-f]{64}$",
           "title": "Split Manifest Digest",
@@ -52,9 +62,11 @@
       "required": [
         "unit_id",
         "phenotype_ids",
+        "candidate_index_rows",
         "task_contract_digest",
         "candidate_index_digest",
         "split_manifest_digest",
+        "public_tasks_digest",
         "evaluator_build_manifest_digest",
         "evaluator_binding_digest",
         "evaluator_image_report_digest"

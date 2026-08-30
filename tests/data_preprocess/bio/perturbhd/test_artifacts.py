@@ -26,6 +26,7 @@ from alphaapollo.data_preprocess.bio.perturbhd.artifacts import (
     write_conformance_report,
 )
 from alphaapollo.data_preprocess.bio.perturbhd.contracts import (
+    CANONICAL_METRIC_IMPLEMENTATION_DIGEST,
     DATASET_IDS,
     DISPLAY_METHODS,
     OFFICIAL_EVALUATED_STREAMS,
@@ -49,7 +50,7 @@ def test_rank_hits_uses_floor_clamp_and_keeps_boundary_ties() -> None:
     assert hits.iloc[:3].all()
 
 
-def test_budget_display_match_is_allowed_but_fdr_uses_unrounded_tolerance() -> None:
+def test_display_match_is_diagnostic_and_both_metrics_use_unrounded_tolerance() -> None:
     budget = _cell(
         metric="recall_at_budget",
         dataset_id="nadig_jurkat_essential_full",
@@ -58,7 +59,6 @@ def test_budget_display_match_is_allowed_but_fdr_uses_unrounded_tolerance() -> N
         official=0.10049,
         tolerance=1e-6,
         tie_path=False,
-        allow_display_match=True,
     )
     fdr = _cell(
         metric="recall_at_fdr",
@@ -68,10 +68,9 @@ def test_budget_display_match_is_allowed_but_fdr_uses_unrounded_tolerance() -> N
         official=0.10049,
         tolerance=1e-6,
         tie_path=False,
-        allow_display_match=False,
     )
 
-    assert budget.displayed_match and budget.passed
+    assert budget.displayed_match and not budget.passed
     assert fdr.displayed_match and not fdr.passed
 
 
@@ -176,7 +175,7 @@ def _passed_report() -> PerturbHDConformanceReport:
         upstream_revision="36620ca45f18fb088dd894cea5336744524dff0a",
         analysis_archive_digest=ANALYSIS_ARCHIVE_DIGEST,
         adapter_revision="alphaapollo-perturbhd-conformance-v1",
-        metric_implementation_digest=SHA_A,
+        metric_implementation_digest=CANONICAL_METRIC_IMPLEMENTATION_DIGEST,
         environment={
             "python": "3.12.12",
             "numpy": "2.5.1",
@@ -194,6 +193,11 @@ def test_passed_report_requires_exact_unique_units_cells_and_derived_evidence() 
     payload = report.model_dump(mode="json")
     payload["cells"][-1] = payload["cells"][0]
     with pytest.raises(ValueError, match="duplicate cells"):
+        PerturbHDConformanceReport.model_validate_json(json.dumps(payload))
+
+    payload = report.model_dump(mode="json")
+    payload["metric_implementation_digest"] = SHA_A
+    with pytest.raises(ValueError, match="metric_implementation_digest"):
         PerturbHDConformanceReport.model_validate_json(json.dumps(payload))
 
     payload = report.model_dump(mode="json")
@@ -227,7 +231,7 @@ def test_passed_report_requires_exact_unique_units_cells_and_derived_evidence() 
 def test_monte_carlo_standard_error_uses_aggregate_repeat_distribution() -> None:
     value = _aggregate_standard_error(((0.0, 1.0), (0.0, 1.0), (0.0, 1.0)))
 
-    assert value == pytest.approx(0.5)
+    assert value == pytest.approx(2**-0.5)
     with pytest.raises(ValueError, match="rectangular"):
         _aggregate_standard_error(((0.0,), (0.0, 1.0)))
 

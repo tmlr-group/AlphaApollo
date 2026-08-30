@@ -17,6 +17,10 @@ from alphaapollo.common.grader.bio.models import CandidateKey
 from alphaapollo.data_preprocess.bio.task_package import TaskPackage
 
 SCHEMA_VERSION = 1
+_MAX_CONTRACT_INPUT_BYTES = 64 * 1024 * 1024
+CANONICAL_METRIC_IMPLEMENTATION_DIGEST = (
+    "sha256:543e0a971bf68627be22013d3e1686e65136133455a88ab277ae5b75dd7332c0"
+)
 DATASET_IDS = (
     "replogle_k562_essential_full",
     "replogle_rpe1_essential_full",
@@ -88,6 +92,13 @@ Digest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 NonEmpty = Annotated[str, Field(pattern=r"^\S(?:.*\S)?$")]
 Identifier = Annotated[str, Field(pattern=r"^\S+$")]
 ContractModel = TypeVar("ContractModel", bound=BaseModel)
+_LICENSE_PLACEHOLDERS = frozenset(
+    {"", "unknown", "none", "noassertion", "unlicensed", "n/a", "na", "tbd"}
+)
+
+
+def reviewed_license_identifier(value: str | None) -> bool:
+    return value is not None and value.strip().casefold() not in _LICENSE_PLACEHOLDERS
 
 
 def canonical_digest(value: object) -> str:
@@ -102,7 +113,35 @@ def canonical_digest(value: object) -> str:
 
 
 def file_digest(path: Path) -> str:
-    return _bytes_digest(_read_regular_bytes(path))
+    try:
+        before = os.lstat(path)
+    except OSError as exc:
+        raise FileNotFoundError(f"digest input is missing: {path.name}") from exc
+    if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
+        raise FileNotFoundError(f"digest input is not a regular file: {path.name}")
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise FileNotFoundError(f"digest input is missing or unsafe: {path.name}") from exc
+    try:
+        opened = os.fstat(descriptor)
+        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise RuntimeError(f"digest input changed while opening: {path.name}")
+        digest = hashlib.sha256()
+        while chunk := os.read(descriptor, 1024 * 1024):
+            digest.update(chunk)
+        after = os.fstat(descriptor)
+        if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (
+            opened.st_dev,
+            opened.st_ino,
+            opened.st_size,
+            opened.st_mtime_ns,
+        ):
+            raise RuntimeError(f"digest input changed while reading: {path.name}")
+        return f"sha256:{digest.hexdigest()}"
+    finally:
+        os.close(descriptor)
 
 
 def unit_id(dataset_id: str, seed: int) -> str:
@@ -163,7 +202,7 @@ class PerturbHDSplitManifest(BaseModel):
     seed: int = Field(ge=1, le=3)
     split_type: Literal["simulation"] = "simulation"
     train_fraction: Literal[0.75] = 0.75
-    evidence_source: Literal["official", "artifact-derived"]
+    evidence_source: Literal["official", "artifact-derived", "imported"]
     generator_revision: NonEmpty
     environment_digest: Digest
     members: tuple[SplitMember, ...] = Field(min_length=1)
@@ -236,6 +275,8 @@ class PerturbHDSourceEntry(BaseModel):
             raise ValueError("file sources require a filename")
         if self.sha256 is not None and self.expected_size is None:
             raise ValueError("content-addressed sources require expected_size")
+        if self.license_status == "known" and not reviewed_license_identifier(self.license_id):
+            raise ValueError("known source licenses require a license identifier")
         if self.license_status != "known" and self.policy.redistribute:
             raise ValueError("unknown or incompatible licenses cannot allow redistribution")
         return self
@@ -333,7 +374,7 @@ class SplitManifestEvidence(BaseModel):
     train_count: int = Field(gt=0)
     val_count: int = Field(gt=0)
     test_count: int = Field(gt=0)
-    evidence_source: Literal["official", "artifact-derived"]
+    evidence_source: Literal["official", "artifact-derived", "imported"]
     reference_manifest_digest: Digest | None = None
     membership_match: bool | None = None
 
@@ -345,8 +386,43 @@ class SplitManifestEvidence(BaseModel):
             if self.reference_manifest_digest is None or self.membership_match is not True:
                 raise ValueError("official split evidence requires matching reference membership")
         elif self.reference_manifest_digest is not None or self.membership_match is not None:
-            raise ValueError("artifact-derived split evidence cannot claim official parity")
+            raise ValueError("non-official split evidence cannot claim official parity")
         return self
+
+
+class PerturbHDSplitGenerationUnit(BaseModel):
+    model_config = StrictModel
+
+    unit_id: NonEmpty
+    input_dataset_digest: Digest
+    output_manifest_digest: Digest
+
+
+class PerturbHDSplitGenerationReceipt(BaseModel):
+    model_config = StrictModel
+
+    schema_version: Literal[1] = SCHEMA_VERSION
+    status: Literal["passed"]
+    generator_revision: Literal["cell-gears==0.1.2"]
+    runner_revision: Digest
+    environment_digest: Digest
+    source_verification_report_digest: Digest
+    reference_split_build_digest: Digest
+    units: tuple[PerturbHDSplitGenerationUnit, ...]
+
+    @model_validator(mode="after")
+    def units_are_complete_and_unique(self) -> PerturbHDSplitGenerationReceipt:
+        expected = {unit_id(dataset, seed) for dataset in DATASET_IDS for seed in range(1, 4)}
+        observed = tuple(unit.unit_id for unit in self.units)
+        if len(observed) != len(set(observed)):
+            raise ValueError("split generation receipt contains duplicate units")
+        if set(observed) != expected or len(observed) != 12:
+            raise ValueError("split generation receipt must contain exactly twelve units")
+        return self
+
+    @property
+    def digest(self) -> str:
+        return canonical_digest(self.model_dump(mode="json"))
 
 
 class PerturbHDSplitBuildReport(BaseModel):
@@ -358,6 +434,7 @@ class PerturbHDSplitBuildReport(BaseModel):
     analysis_archive_digest: Digest | None = None
     source_verification_report_digest: Digest | None = None
     reference_split_build_digest: Digest | None = None
+    split_generation_receipt_digest: Digest | None = None
     manifests: tuple[SplitManifestEvidence, ...]
     errors: tuple[NonEmpty, ...] = ()
     missing_evidence: tuple[NonEmpty, ...] = ()
@@ -374,6 +451,12 @@ class PerturbHDSplitBuildReport(BaseModel):
             raise ValueError("official split manifests require source verification evidence")
         if complete and sources == {"official"} and self.reference_split_build_digest is None:
             raise ValueError("official split manifests require reference split-build evidence")
+        if complete and sources == {"official"} and self.split_generation_receipt_digest is None:
+            raise ValueError("official split manifests require an owned generation receipt")
+        if sources != {"official"} and self.split_generation_receipt_digest is not None:
+            raise ValueError(
+                "non-official split manifests cannot claim an owned generation receipt"
+            )
         if complete and sources == {"artifact-derived"} and self.analysis_archive_digest is None:
             raise ValueError("artifact-derived split manifests require an analysis archive digest")
         if self.errors:
@@ -420,6 +503,7 @@ class PerturbHDTaskContract(BaseModel):
     public_field_allowlist: tuple[NonEmpty, ...]
     protected_field_list: tuple[NonEmpty, ...]
     test_perturbation_ids: tuple[Identifier, ...] = Field(min_length=1)
+    phenotype_ids: tuple[Identifier, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
     def frozen_semantics_are_consistent(self) -> PerturbHDTaskContract:
@@ -438,6 +522,10 @@ class PerturbHDTaskContract(BaseModel):
             raise ValueError("task test_perturbation_ids contain duplicates")
         if tuple(sorted(self.test_perturbation_ids)) != self.test_perturbation_ids:
             raise ValueError("task test_perturbation_ids must be sorted")
+        if len(self.phenotype_ids) != len(set(self.phenotype_ids)):
+            raise ValueError("task phenotype_ids contain duplicates")
+        if tuple(sorted(self.phenotype_ids)) != self.phenotype_ids:
+            raise ValueError("task phenotype_ids must be sorted")
         return self
 
     def to_task_package(self, candidate_index: PerturbHDCandidateIndex) -> TaskPackage:
@@ -447,6 +535,14 @@ class PerturbHDTaskContract(BaseModel):
             raise ValueError("candidate index digest does not match task contract")
         if len(candidate_index.rows) != self.candidate_index_rows:
             raise ValueError("candidate index row count does not match task contract")
+        expected_index = tuple(
+            (perturbation, phenotype)
+            for perturbation in self.test_perturbation_ids
+            for phenotype in self.phenotype_ids
+        )
+        actual_index = tuple((row.pert, row.pheno) for row in candidate_index.rows)
+        if actual_index != expected_index:
+            raise ValueError("candidate index does not match the complete frozen task index")
         package = TaskPackage(
             task_id=self.unit_id,
             upstream_revision=self.upstream_revision,
@@ -457,7 +553,7 @@ class PerturbHDTaskContract(BaseModel):
             budget_fraction=self.budget_fraction,
             fdr_target=self.fdr_target,
         )
-        if f"sha256:{package.digest}" != self.task_package_digest:
+        if package.digest != self.task_package_digest:
             raise ValueError("TaskPackage digest does not match task contract")
         return package
 
@@ -466,28 +562,29 @@ class PerturbHDTaskContract(BaseModel):
         return canonical_digest(self.model_dump(mode="json"))
 
 
+class PerturbHDPinnedFile(BaseModel):
+    model_config = StrictModel
+
+    path: Path = Field(repr=False)
+    size_bytes: int = Field(gt=0)
+    sha256: Digest
+
+    @model_validator(mode="after")
+    def path_is_absolute(self) -> PerturbHDPinnedFile:
+        if not self.path.is_absolute():
+            raise ValueError("pinned file path must be absolute")
+        return self
+
+
 class PerturbHDTaskBinding(BaseModel):
     model_config = StrictModel
 
     schema_version: Literal[1] = SCHEMA_VERSION
     unit_id: NonEmpty
-    task_contract_path: Path = Field(repr=False)
-    candidate_index_path: Path = Field(repr=False)
-    split_manifest_path: Path = Field(repr=False)
-    public_tasks_path: Path = Field(repr=False)
-    public_tasks_digest: Digest
-
-    @model_validator(mode="after")
-    def paths_are_absolute(self) -> PerturbHDTaskBinding:
-        paths = (
-            self.task_contract_path,
-            self.candidate_index_path,
-            self.split_manifest_path,
-            self.public_tasks_path,
-        )
-        if any(not path.is_absolute() for path in paths):
-            raise ValueError("task binding paths must be absolute")
-        return self
+    task_contract: PerturbHDPinnedFile
+    candidate_index: PerturbHDPinnedFile
+    split_manifest: PerturbHDPinnedFile
+    public_tasks: PerturbHDPinnedFile
 
 
 class PerturbHDEvaluatorBinding(BaseModel):
@@ -562,6 +659,12 @@ class PerturbHDReconstructionComparison(BaseModel):
     observed_pathway_rows: int = Field(gt=0)
     expected_pathway_keys_digest: Digest
     observed_pathway_keys_digest: Digest
+    expected_split_membership_digest: Digest
+    observed_split_membership_digest: Digest
+    expected_candidate_index_digest: Digest
+    observed_candidate_index_digest: Digest
+    expected_hit_assignments_digest: Digest
+    observed_hit_assignments_digest: Digest
     formal_candidate_rows: int = Field(gt=0)
     official_replay_rows: int = Field(gt=0)
     expected_hit_count: int = Field(ge=0)
@@ -577,6 +680,10 @@ class PerturbHDReconstructionComparison(BaseModel):
 
     @model_validator(mode="after")
     def derived_matches_are_consistent(self) -> PerturbHDReconstructionComparison:
+        if self.split_membership_match != (
+            self.expected_split_membership_digest == self.observed_split_membership_digest
+        ):
+            raise ValueError("split membership match does not agree with its digests")
         expected_pathway_match = (
             self.expected_pathway_rows == self.observed_pathway_rows
             and self.expected_pathway_keys_digest == self.observed_pathway_keys_digest
@@ -590,6 +697,19 @@ class PerturbHDReconstructionComparison(BaseModel):
             raise ValueError("effect match does not agree with its tolerance")
         if self.hit_counts_match != (self.expected_hit_count == self.observed_hit_count):
             raise ValueError("hit-count match does not agree with hit counts")
+        if self.hit_assignments_match != (
+            self.expected_hit_assignments_digest == self.observed_hit_assignments_digest
+        ):
+            raise ValueError("hit-assignment match does not agree with its digests")
+        if self.candidate_index_match != (
+            self.expected_candidate_index_digest == self.observed_candidate_index_digest
+        ):
+            raise ValueError("candidate-index match does not agree with its digests")
+        if self.passed and (
+            self.expected_pathway_rows != self.formal_candidate_rows
+            or self.observed_pathway_rows != self.formal_candidate_rows
+        ):
+            raise ValueError("passing reconstruction must compare the complete formal index")
         return self
 
     @property
@@ -645,6 +765,7 @@ class PerturbHDReconstructionReport(BaseModel):
         passed = (
             self.comparison is not None
             and self.comparison.passed
+            and self.comparison.observed_candidate_index_digest == self.candidate_index_digest
             and all(value is not None for value in outputs)
             and self.environment is not None
             and self.conformance_report_digest is not None
@@ -664,6 +785,7 @@ class PerturbHDReconstructionReport(BaseModel):
                 raise ValueError("failed reconstruction requires a classified implementation error")
         elif (
             not self.missing_evidence
+            or self.errors
             or self.classification != "insufficient-evidence"
             or any(value is not None for value in outputs)
         ):
@@ -697,6 +819,8 @@ class PerturbHDEvaluatorImageReport(BaseModel):
 
     @model_validator(mode="after")
     def image_status_matches_evidence(self) -> PerturbHDEvaluatorImageReport:
+        if not reviewed_license_identifier(self.base_image_license_id):
+            raise ValueError("base evaluator image requires a reviewed license identifier")
         if _IMAGE_RE.fullmatch(self.base_image_reference) is None:
             raise ValueError("base evaluator image must be an OCI sha256 digest reference")
         if self.base_image_reference.rsplit("@", 1)[1] != self.base_image_digest:
@@ -762,7 +886,7 @@ class PerturbHDScaleReport(BaseModel):
         elif self.status == "failed":
             if not self.errors or self.units:
                 raise ValueError("failed scale report requires errors and no published units")
-        elif not self.missing_evidence or self.units:
+        elif not self.missing_evidence or self.errors or self.units:
             raise ValueError("inconclusive scale report requires missing evidence and no units")
         return self
 
@@ -776,9 +900,11 @@ class PerturbHDFreezeUnit(BaseModel):
 
     unit_id: NonEmpty
     phenotype_ids: tuple[Identifier, ...] = Field(min_length=50, max_length=50)
+    candidate_index_rows: int = Field(gt=0)
     task_contract_digest: Digest
     candidate_index_digest: Digest
     split_manifest_digest: Digest
+    public_tasks_digest: Digest
     evaluator_build_manifest_digest: Digest
     evaluator_binding_digest: Digest
     evaluator_image_report_digest: Digest
@@ -934,9 +1060,7 @@ class PerturbHDConformanceCell(BaseModel):
         displayed_match = round(self.actual, 3) == round(self.official, 3)
         if self.displayed_match != displayed_match:
             raise ValueError("conformance displayed_match is inconsistent")
-        expected_pass = error <= expected_tolerance or (
-            self.metric == "recall_at_budget" and displayed_match
-        )
+        expected_pass = error <= expected_tolerance
         if self.passed != expected_pass:
             raise ValueError("conformance passed flag is inconsistent")
         if self.metric == "recall_at_fdr" and self.tie_path:
@@ -983,11 +1107,13 @@ class PerturbHDConformanceReport(BaseModel):
         "sha256:0942c05115461f21d1bf2ced4eafa977c5ad43f8ac371c0345cdbfab7d882954"
     ]
     adapter_revision: Literal["alphaapollo-perturbhd-conformance-v1"]
-    metric_implementation_digest: Digest
+    metric_implementation_digest: Literal[
+        "sha256:543e0a971bf68627be22013d3e1686e65136133455a88ab277ae5b75dd7332c0"
+    ]
     strategy: Literal["tabpfn_100pcs"] = "tabpfn_100pcs"
     environment: PerturbHDConformanceEnvironment
-    units: tuple[PerturbHDConformanceUnit, ...] = Field(min_length=12, max_length=12)
-    cells: tuple[PerturbHDConformanceCell, ...] = Field(min_length=56, max_length=56)
+    units: tuple[PerturbHDConformanceUnit, ...] = ()
+    cells: tuple[PerturbHDConformanceCell, ...] = ()
     errors: tuple[NonEmpty, ...] = ()
 
     @model_validator(mode="after")
@@ -1019,6 +1145,8 @@ class PerturbHDConformanceReport(BaseModel):
         )
         if (self.status == "passed") != successful:
             raise ValueError("conformance status does not match units, cells, and errors")
+        if self.status == "failed" and not self.errors and all(cell.passed for cell in self.cells):
+            raise ValueError("failed conformance report requires errors or a failed cell")
         return self
 
     @property
@@ -1027,7 +1155,7 @@ class PerturbHDConformanceReport(BaseModel):
 
 
 def load_contract(path: Path, model: type[ContractModel]) -> ContractModel:
-    payload = _read_regular_bytes(path)
+    payload = _read_regular_bytes(path, max_bytes=_MAX_CONTRACT_INPUT_BYTES)
     try:
         json.loads(payload, object_pairs_hook=_reject_duplicate_pairs)
         return model.model_validate_json(payload)
@@ -1040,37 +1168,105 @@ def load_conformance_report(path: Path) -> PerturbHDConformanceReport:
 
 
 def resolve_task(binding: PerturbHDTaskBinding) -> TaskPackage:
-    contract = load_contract(binding.task_contract_path, PerturbHDTaskContract)
-    index = load_contract(binding.candidate_index_path, PerturbHDCandidateIndex)
-    split = load_contract(binding.split_manifest_path, PerturbHDSplitManifest)
+    package, _ = resolve_task_handoff(binding)
+    return package
+
+
+def resolve_task_handoff(
+    binding: PerturbHDTaskBinding,
+) -> tuple[TaskPackage, tuple[dict[str, str], ...]]:
+    contract = _load_pinned_contract(binding.task_contract, PerturbHDTaskContract)
+    index = _load_pinned_contract(binding.candidate_index, PerturbHDCandidateIndex)
+    split = _load_pinned_contract(binding.split_manifest, PerturbHDSplitManifest)
+    public_rows = _read_public_rows(_read_pinned_bytes(binding.public_tasks))
+    return _validate_task_handoff(binding, contract, index, split, public_rows)
+
+
+def resolve_ready_task_handoff(
+    manifest: PerturbHDFreezeManifest,
+    binding: PerturbHDTaskBinding,
+) -> tuple[TaskPackage, tuple[dict[str, str], ...]]:
+    """Resolve one public unit only when it matches the Ready freeze attestation."""
+
+    if not isinstance(manifest, PerturbHDFreezeManifest):
+        raise TypeError("manifest must be a PerturbHDFreezeManifest")
+    if not isinstance(binding, PerturbHDTaskBinding):
+        raise TypeError("binding must be a PerturbHDTaskBinding")
+    frozen = next((unit for unit in manifest.units if unit.unit_id == binding.unit_id), None)
+    if frozen is None:
+        raise ValueError("task binding unit is not present in the Ready freeze manifest")
+    contract = _load_pinned_contract(binding.task_contract, PerturbHDTaskContract)
+    index = _load_pinned_contract(binding.candidate_index, PerturbHDCandidateIndex)
+    split = _load_pinned_contract(binding.split_manifest, PerturbHDSplitManifest)
+    public_rows = _read_public_rows(_read_pinned_bytes(binding.public_tasks))
+    if (
+        contract.digest != frozen.task_contract_digest
+        or index.digest != frozen.candidate_index_digest
+        or len(index.rows) != frozen.candidate_index_rows
+        or split.digest != frozen.split_manifest_digest
+        or binding.public_tasks.sha256 != frozen.public_tasks_digest
+        or contract.phenotype_ids != frozen.phenotype_ids
+    ):
+        raise ValueError("task binding does not match the Ready freeze manifest")
+    return _validate_task_handoff(binding, contract, index, split, public_rows)
+
+
+def _validate_task_handoff(
+    binding: PerturbHDTaskBinding,
+    contract: PerturbHDTaskContract,
+    index: PerturbHDCandidateIndex,
+    split: PerturbHDSplitManifest,
+    public_rows: tuple[dict[str, str], ...],
+) -> tuple[TaskPackage, tuple[dict[str, str], ...]]:
     if binding.unit_id != contract.unit_id or binding.unit_id != split.unit_id:
         raise ValueError("task binding unit does not match its contracts")
     if split.digest != contract.split_manifest_digest:
         raise ValueError("split manifest digest does not match task contract")
     if split.test_perturbations != contract.test_perturbation_ids:
         raise ValueError("task test perturbations do not match the split manifest")
-    if any(row.pert not in set(split.test_perturbations) for row in index.rows):
-        raise ValueError("candidate index contains a non-test perturbation")
-    public_bytes = _read_regular_bytes(binding.public_tasks_path)
-    if _bytes_digest(public_bytes) != binding.public_tasks_digest:
-        raise ValueError("public tasks digest does not match task binding")
-    public_rows = _read_public_rows(public_bytes)
     expected_rows = tuple(
         {"row_id": str(row.position), "pert": row.pert, "pheno": row.pheno} for row in index.rows
     )
     if public_rows != expected_rows:
         raise ValueError("public tasks do not exactly match the frozen candidate index")
-    return contract.to_task_package(index)
+    return contract.to_task_package(index), public_rows
 
 
-def _read_regular_bytes(path: Path) -> bytes:
+def _load_pinned_contract(
+    binding: PerturbHDPinnedFile,
+    model: type[ContractModel],
+) -> ContractModel:
+    payload = _read_pinned_bytes(binding)
+    try:
+        json.loads(payload, object_pairs_hook=_reject_duplicate_pairs)
+        return model.model_validate_json(payload)
+    except ValueError as exc:
+        raise ValueError(f"cannot read contract {binding.path.name}: {exc}") from exc
+
+
+def _read_pinned_bytes(binding: PerturbHDPinnedFile) -> bytes:
+    return _read_regular_bytes(
+        binding.path,
+        expected_size=binding.size_bytes,
+        expected_digest=binding.sha256,
+        max_bytes=_MAX_CONTRACT_INPUT_BYTES,
+    )
+
+
+def _read_regular_bytes(
+    path: Path,
+    *,
+    expected_size: int | None = None,
+    expected_digest: str | None = None,
+    max_bytes: int | None = None,
+) -> bytes:
     try:
         before = os.lstat(path)
     except OSError as exc:
         raise FileNotFoundError(f"contract input is missing: {path.name}") from exc
     if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
         raise FileNotFoundError(f"contract input is missing or a symlink: {path.name}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(path, flags)
     except OSError as exc:
@@ -1081,8 +1277,25 @@ def _read_regular_bytes(path: Path) -> bytes:
             raise FileNotFoundError(f"contract input is not a regular file: {path.name}")
         if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
             raise RuntimeError(f"contract input changed while opening: {path.name}")
+        if max_bytes is not None and opened.st_size > max_bytes:
+            raise ValueError(f"contract input exceeds its size limit: {path.name}")
+        if expected_size is not None and opened.st_size != expected_size:
+            raise ValueError(f"contract input size does not match binding: {path.name}")
         with os.fdopen(descriptor, "rb", closefd=False) as handle:
-            return handle.read()
+            payload = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
+        after = os.fstat(descriptor)
+        if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (
+            opened.st_dev,
+            opened.st_ino,
+            opened.st_size,
+            opened.st_mtime_ns,
+        ):
+            raise RuntimeError(f"contract input changed while reading: {path.name}")
+        if max_bytes is not None and len(payload) > max_bytes:
+            raise ValueError(f"contract input exceeds its size limit: {path.name}")
+        if expected_digest is not None and _bytes_digest(payload) != expected_digest:
+            raise ValueError(f"contract input digest does not match binding: {path.name}")
+        return payload
     finally:
         os.close(descriptor)
 
@@ -1138,12 +1351,14 @@ SCHEMA_MODELS: dict[str, type[BaseModel]] = {
     "perturbhd_source_registry": PerturbHDSourceRegistry,
     "perturbhd_source_verification_report": PerturbHDSourceVerificationReport,
     "perturbhd_split_build_report": PerturbHDSplitBuildReport,
+    "perturbhd_split_generation_receipt": PerturbHDSplitGenerationReceipt,
     "perturbhd_split_manifest": PerturbHDSplitManifest,
     "perturbhd_task_binding": PerturbHDTaskBinding,
     "perturbhd_task_contract": PerturbHDTaskContract,
 }
 
 __all__ = [
+    "CANONICAL_METRIC_IMPLEMENTATION_DIGEST",
     "CELL_LINES",
     "DATASET_IDS",
     "DISPLAY_METHODS",
@@ -1174,8 +1389,11 @@ __all__ = [
     "PerturbHDResourceUsage",
     "PerturbHDScaleReport",
     "PerturbHDScaleUnit",
+    "PerturbHDPinnedFile",
     "PerturbHDSplitManifest",
     "PerturbHDSplitBuildReport",
+    "PerturbHDSplitGenerationReceipt",
+    "PerturbHDSplitGenerationUnit",
     "PerturbHDSourceEntry",
     "PerturbHDSourceRegistry",
     "PerturbHDSourceVerificationReport",
@@ -1190,5 +1408,6 @@ __all__ = [
     "load_contract",
     "load_conformance_report",
     "resolve_task",
+    "resolve_task_handoff",
     "unit_id",
 ]

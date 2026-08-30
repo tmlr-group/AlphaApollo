@@ -16,6 +16,16 @@
           "title": "Effects Match",
           "type": "boolean"
         },
+        "expected_candidate_index_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Expected Candidate Index Digest",
+          "type": "string"
+        },
+        "expected_hit_assignments_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Expected Hit Assignments Digest",
+          "type": "string"
+        },
         "expected_hit_count": {
           "minimum": 0,
           "title": "Expected Hit Count",
@@ -30,6 +40,11 @@
           "exclusiveMinimum": 0,
           "title": "Expected Pathway Rows",
           "type": "integer"
+        },
+        "expected_split_membership_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Expected Split Membership Digest",
+          "type": "string"
         },
         "formal_candidate_rows": {
           "exclusiveMinimum": 0,
@@ -57,6 +72,16 @@
           "default": null,
           "title": "Max Abs Effect Error"
         },
+        "observed_candidate_index_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Observed Candidate Index Digest",
+          "type": "string"
+        },
+        "observed_hit_assignments_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Observed Hit Assignments Digest",
+          "type": "string"
+        },
         "observed_hit_count": {
           "minimum": 0,
           "title": "Observed Hit Count",
@@ -71,6 +96,11 @@
           "exclusiveMinimum": 0,
           "title": "Observed Pathway Rows",
           "type": "integer"
+        },
+        "observed_split_membership_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Observed Split Membership Digest",
+          "type": "string"
         },
         "official_replay_rows": {
           "exclusiveMinimum": 0,
@@ -103,6 +133,12 @@
         "observed_pathway_rows",
         "expected_pathway_keys_digest",
         "observed_pathway_keys_digest",
+        "expected_split_membership_digest",
+        "observed_split_membership_digest",
+        "expected_candidate_index_digest",
+        "observed_candidate_index_digest",
+        "expected_hit_assignments_digest",
+        "observed_hit_assignments_digest",
         "formal_candidate_rows",
         "official_replay_rows",
         "expected_hit_count",

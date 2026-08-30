@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import pickle
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -20,15 +24,19 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     SourceVerificationEntry,
     acquire_source,
     build_artifact_split_manifests,
-    build_official_split_manifests,
+    build_imported_split_manifests,
     load_source_registry,
     verify_sources,
 )
 from alphaapollo.data_preprocess.bio.perturbhd.reconstruct import (
+    _MAX_SPLIT_PICKLE_BYTES,
+    _observe_file_at,
     _observe_revision,
     _read_official_split_pickle,
+    _run_git_at,
     _split_manifest,
     gate_b_verification_failure,
+    representative_verification_failure,
     write_json_atomic,
 )
 
@@ -46,9 +54,173 @@ def test_source_registry_separates_verified_identity_from_license_status() -> No
     assert entries["replogle-k562-gw"].source_id not in DATASET_IDS
 
 
+def test_source_registry_rejects_duplicate_json_keys() -> None:
+    payload = (
+        Path(__file__).parents[4]
+        / "alphaapollo"
+        / "data_preprocess"
+        / "bio"
+        / "perturbhd"
+        / "source_registry_v1.json"
+    ).read_bytes()
+    duplicated = payload.replace(
+        b'"schema_version": 1,',
+        b'"schema_version": 1, "schema_version": 1,',
+        1,
+    )
+    resource = SimpleNamespace(
+        joinpath=lambda _name: SimpleNamespace(read_bytes=lambda: duplicated)
+    )
+
+    with (
+        patch("importlib.resources.files", return_value=resource),
+        pytest.raises(ValueError, match="duplicate key 'schema_version'"),
+    ):
+        load_source_registry()
+
+
+@pytest.mark.parametrize("license_id", [None, "unknown", "NOASSERTION", "n/a", "tbd"])
+def test_source_registry_requires_a_reviewed_identifier_for_known_licenses(
+    license_id: str | None,
+) -> None:
+    registry = load_source_registry()
+    payload = registry.model_dump(mode="json")
+    source = next(entry for entry in payload["entries"] if entry["source_id"] == "analysis-data")
+    source["license_status"] = "known"
+    source["license_id"] = license_id
+    payload["entries"] = tuple(payload["entries"])
+
+    with pytest.raises(ValueError, match="license identifier"):
+        type(registry).model_validate(payload)
+
+
 def test_acquisition_refuses_sources_without_reviewed_content_pins(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="no reviewed content pin"):
         acquire_source("replogle-k562-essential", tmp_path)
+
+
+def test_acquisition_rejects_unapproved_initial_host_before_network(tmp_path: Path) -> None:
+    registry = load_source_registry()
+    payload = registry.model_dump(mode="json")
+    source = next(entry for entry in payload["entries"] if entry["source_id"] == "analysis-data")
+    source["uri"] = "https://unapproved.example/analysis_data.zip"
+    source["license_id"] = "test-license"
+    source["license_status"] = "known"
+    patched_registry = type(registry).model_validate_json(json.dumps(payload))
+
+    with (
+        patch(
+            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+            return_value=patched_registry,
+        ),
+        patch("urllib.request.build_opener") as opener,
+        pytest.raises(ValueError, match="approved HTTPS hosts"),
+    ):
+        acquire_source("analysis-data", tmp_path)
+
+    opener.assert_not_called()
+
+
+def test_acquisition_rejects_a_download_replaced_before_publication(tmp_path: Path) -> None:
+    registry = load_source_registry()
+    payload = registry.model_dump(mode="json")
+    source = next(entry for entry in payload["entries"] if entry["source_id"] == "analysis-data")
+    expected = b"good"
+    source["expected_size"] = len(expected)
+    source["sha256"] = f"sha256:{hashlib.sha256(expected).hexdigest()}"
+    source["license_id"] = "test-license"
+    source["license_status"] = "known"
+    payload["entries"] = tuple(payload["entries"])
+    patched_registry = type(registry).model_validate(payload)
+
+    class Response(io.BytesIO):
+        headers = {"Content-Length": str(len(expected))}
+
+        def geturl(self) -> str:
+            return source["uri"]
+
+    real_replace = os.replace
+
+    def replace_swapped(
+        source_name: str,
+        destination_name: str,
+        *,
+        src_dir_fd: int,
+        dst_dir_fd: int,
+    ) -> None:
+        os.unlink(source_name, dir_fd=src_dir_fd)
+        descriptor = os.open(
+            source_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o600,
+            dir_fd=src_dir_fd,
+        )
+        try:
+            os.write(descriptor, b"evil")
+        finally:
+            os.close(descriptor)
+        real_replace(
+            source_name,
+            destination_name,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+        )
+
+    opener = SimpleNamespace(open=lambda *_args, **_kwargs: Response(expected))
+    with (
+        patch(
+            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+            return_value=patched_registry,
+        ),
+        patch("urllib.request.build_opener", return_value=opener),
+        patch("os.replace", side_effect=replace_swapped),
+        pytest.raises(RuntimeError, match="changed during publication"),
+    ):
+        acquire_source("analysis-data", tmp_path)
+
+    assert (tmp_path / "downloads" / "analysis-data" / source["filename"]).read_bytes() == b"evil"
+
+
+def test_concurrent_acquisition_downloads_and_publishes_once(tmp_path: Path) -> None:
+    registry = load_source_registry()
+    payload = registry.model_dump(mode="json")
+    source = next(entry for entry in payload["entries"] if entry["source_id"] == "analysis-data")
+    expected = b"reviewed"
+    source["expected_size"] = len(expected)
+    source["sha256"] = f"sha256:{hashlib.sha256(expected).hexdigest()}"
+    source["license_id"] = "test-license"
+    source["license_status"] = "known"
+    payload["entries"] = tuple(payload["entries"])
+    patched_registry = type(registry).model_validate(payload)
+    calls = 0
+    calls_lock = threading.Lock()
+
+    class Response(io.BytesIO):
+        headers = {"Content-Length": str(len(expected))}
+
+        def geturl(self) -> str:
+            return source["uri"]
+
+    class Opener:
+        def open(self, *_args: object, **_kwargs: object) -> Response:
+            nonlocal calls
+            with calls_lock:
+                calls += 1
+            return Response(expected)
+
+    with (
+        patch(
+            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+            return_value=patched_registry,
+        ),
+        patch("urllib.request.build_opener", return_value=Opener()),
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        results = tuple(pool.map(lambda _: acquire_source("analysis-data", tmp_path), range(2)))
+
+    assert results[0] == results[1]
+    assert results[0].read_bytes() == expected
+    assert calls == 1
 
 
 def test_source_verification_is_inconclusive_when_required_files_or_licenses_are_missing(
@@ -64,12 +236,91 @@ def test_source_verification_is_inconclusive_when_required_files_or_licenses_are
     assert code.reason_code == "checkout_missing"
 
 
+def test_source_verification_classifies_a_dirty_checkout_as_mismatch(tmp_path: Path) -> None:
+    registry = load_source_registry()
+    payload = registry.model_dump(mode="json")
+    code = next(
+        entry for entry in payload["entries"] if entry["source_id"] == "perturb-hd-repository"
+    )
+    checkout = tmp_path / "checkouts" / code["checkout_path"]
+    code["revision"] = _initialize_git_repository(checkout)
+    code["license_id"] = "test-license"
+    code["license_status"] = "known"
+    (checkout / "untracked.py").write_text("pass\n", encoding="utf-8")
+    patched_registry = type(registry).model_validate_json(json.dumps(payload))
+
+    with patch(
+        "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+        return_value=patched_registry,
+    ):
+        report = verify_sources(tmp_path, scope="gate-a")
+
+    observed = next(entry for entry in report.entries if entry.source_id == "perturb-hd-repository")
+    assert observed.status == "mismatch"
+    assert observed.reason_code == "checkout_invalid"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    (RuntimeError("checkout raced"), subprocess.TimeoutExpired(["git"], 30)),
+)
+def test_source_verification_classifies_git_observation_failures(
+    tmp_path: Path,
+    failure: BaseException,
+) -> None:
+    registry = load_source_registry()
+    with (
+        patch(
+            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct._observe_revision",
+            side_effect=failure,
+        ),
+        patch(
+            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+            return_value=registry,
+        ),
+    ):
+        report = verify_sources(tmp_path, scope="gate-a")
+
+    code = next(entry for entry in report.entries if entry.source_id == "perturb-hd-repository")
+    assert report.status == "failed"
+    assert code.status == "mismatch"
+    assert code.reason_code == "checkout_invalid"
+
+
 def test_gate_b_source_validator_rejects_wrong_scope(tmp_path: Path) -> None:
     registry = load_source_registry()
     report = verify_sources(tmp_path, scope="gate-a")
 
     assert gate_b_verification_failure(registry, report) == (
         "source verification scope does not cover Gate B"
+    )
+
+
+def test_representative_source_validator_rejects_wrong_scope_and_bytes() -> None:
+    registry = _reviewed_test_registry()
+    gate_b = PerturbHDSourceVerificationReport(
+        scope="gate-b",
+        status="passed",
+        source_registry_digest=registry.digest,
+        entries=tuple(
+            _verified_source_evidence(registry, source_id) for source_id in GATE_B_SOURCE_IDS
+        ),
+    )
+    assert representative_verification_failure(registry, gate_b) == (
+        "source verification scope does not cover representative Gate B"
+    )
+
+    source_ids = ("perturb-hd-repository", "nadig-hepg2", "msigdb-h-all-2026-1-hs")
+    evidence = list(_verified_source_evidence(registry, source_id) for source_id in source_ids)
+    evidence[1] = evidence[1].model_copy(update={"observed_sha256": f"sha256:{'f' * 64}"})
+    representative = PerturbHDSourceVerificationReport(
+        scope="representative",
+        status="passed",
+        source_registry_digest=registry.digest,
+        entries=tuple(evidence),
+    )
+    assert representative_verification_failure(registry, representative) == (
+        "source verification bytes do not match nadig-hepg2"
     )
 
 
@@ -109,6 +360,32 @@ def test_source_verification_rejects_unsafe_cache_leaf(
     assert analysis.reason_code == "unsafe_cache_path"
 
 
+def test_cached_source_rejects_metadata_change_after_hashing(tmp_path: Path) -> None:
+    directory = os.open(tmp_path, os.O_RDONLY)
+    (tmp_path / "source.bin").write_bytes(b"source")
+    real_fstat = os.fstat
+    calls = 0
+
+    def changed_after_read(descriptor: int):
+        nonlocal calls
+        observed = real_fstat(descriptor)
+        calls += 1
+        if calls == 2:
+            values = list(observed)
+            values[8] += 1
+            return os.stat_result(values)
+        return observed
+
+    try:
+        with (
+            patch("os.fstat", side_effect=changed_after_read),
+            pytest.raises(RuntimeError, match="changed while reading"),
+        ):
+            _observe_file_at(directory, "source.bin")
+    finally:
+        os.close(directory)
+
+
 def test_revision_source_requires_exact_clean_checkout_root(tmp_path: Path) -> None:
     registry = load_source_registry()
     entry = next(item for item in registry.entries if item.source_id == "perturb-hd-repository")
@@ -120,6 +397,88 @@ def test_revision_source_requires_exact_clean_checkout_root(tmp_path: Path) -> N
     (checkout / "untracked.py").write_text("pass\n", encoding="utf-8")
     with pytest.raises(ValueError, match="tracked modifications"):
         _observe_revision(entry, tmp_path)
+
+
+def test_revision_source_rejects_head_change_during_verification(tmp_path: Path) -> None:
+    registry = load_source_registry()
+    entry = next(item for item in registry.entries if item.source_id == "perturb-hd-repository")
+    checkout = tmp_path / "checkouts" / entry.checkout_path
+    _initialize_git_repository(checkout)
+    real_run = subprocess.run
+    head_reads = 0
+
+    def changing_head(*args: object, **kwargs: object):
+        nonlocal head_reads
+        command = args[0]
+        if isinstance(command, list) and command[-2:] == ["rev-parse", "HEAD"]:
+            head_reads += 1
+            if head_reads == 2:
+                return subprocess.CompletedProcess(command, 0, stdout=f"{'f' * 40}\n", stderr="")
+        return real_run(*args, **kwargs)
+
+    with (
+        patch("subprocess.run", side_effect=changing_head),
+        pytest.raises(ValueError, match="changed during verification"),
+    ):
+        _observe_revision(entry, tmp_path)
+
+
+def test_revision_source_rejects_worktree_change_after_first_clean_check(
+    tmp_path: Path,
+) -> None:
+    registry = load_source_registry()
+    entry = next(item for item in registry.entries if item.source_id == "perturb-hd-repository")
+    checkout = tmp_path / "checkouts" / entry.checkout_path
+    _initialize_git_repository(checkout)
+    real_run = subprocess.run
+    status_reads = 0
+
+    def changing_worktree(*args: object, **kwargs: object):
+        nonlocal status_reads
+        command = args[0]
+        result = real_run(*args, **kwargs)
+        if isinstance(command, list) and "status" in command:
+            status_reads += 1
+            if status_reads == 1:
+                (checkout / "late-change.py").write_text("pass\n", encoding="utf-8")
+        return result
+
+    with (
+        patch("subprocess.run", side_effect=changing_worktree),
+        pytest.raises(ValueError, match="changed during verification"),
+    ):
+        _observe_revision(entry, tmp_path)
+
+
+def test_revision_source_uses_open_checkout_during_replace_and_restore(
+    tmp_path: Path,
+) -> None:
+    registry = load_source_registry()
+    entry = next(item for item in registry.entries if item.source_id == "perturb-hd-repository")
+    checkout = tmp_path / "checkouts" / entry.checkout_path
+    revision = _initialize_git_repository(checkout)
+    replacement = tmp_path / "replacement-checkout"
+    _initialize_git_repository(replacement)
+    held = tmp_path / "held-checkout"
+    calls = 0
+
+    def swap_path(descriptor: int, *arguments: str):
+        nonlocal calls
+        result = _run_git_at(descriptor, *arguments)
+        calls += 1
+        if calls == 1:
+            checkout.rename(held)
+            replacement.rename(checkout)
+        elif calls == 4:
+            checkout.rename(replacement)
+            held.rename(checkout)
+        return result
+
+    with patch(
+        "alphaapollo.data_preprocess.bio.perturbhd.reconstruct._run_git_at",
+        side_effect=swap_path,
+    ):
+        assert _observe_revision(entry, tmp_path) == revision
 
 
 def test_revision_source_rejects_directory_in_parent_worktree(tmp_path: Path) -> None:
@@ -267,7 +626,9 @@ def test_artifact_split_build_publishes_one_inconclusive_bundle(tmp_path: Path) 
     assert disk_report["status"] == "inconclusive"
 
 
-def test_official_split_build_normalizes_twelve_primitive_pickles(tmp_path: Path) -> None:
+def test_imported_split_build_stays_inconclusive_without_owned_gears_receipt(
+    tmp_path: Path,
+) -> None:
     registry = _reviewed_test_registry()
     verification = PerturbHDSourceVerificationReport(
         scope="gate-b",
@@ -298,7 +659,7 @@ def test_official_split_build_normalizes_twelve_primitive_pickles(tmp_path: Path
         return_value=registry,
     ):
         reference_build = _build_reference_split_bundle(tmp_path)
-        report = build_official_split_manifests(
+        report = build_imported_split_manifests(
             split_root,
             verification_path,
             reference_build,
@@ -306,8 +667,9 @@ def test_official_split_build_normalizes_twelve_primitive_pickles(tmp_path: Path
             environment_digest=f"sha256:{'b' * 64}",
         )
 
-    assert report.status == "passed"
+    assert report.status == "inconclusive"
     assert len(report.manifests) == 12
+    assert report.missing_evidence == ("owned cell-gears 0.1.2 split-generation receipt",)
     bundled_source = PerturbHDSourceVerificationReport.model_validate_json(
         (tmp_path / "output" / "split-build" / "reports" / "source-verification.json").read_bytes()
     )
@@ -315,6 +677,7 @@ def test_official_split_build_normalizes_twelve_primitive_pickles(tmp_path: Path
     paths = sorted((tmp_path / "output" / "split-build" / "splits").glob("*.json"))
     assert len(paths) == 12
     manifest = PerturbHDSplitManifest.model_validate_json(paths[0].read_bytes())
+    assert manifest.evidence_source == "imported"
     assert [(item.perturbation, item.split) for item in manifest.members] == [
         ("A", "train"),
         ("B", "val"),
@@ -322,12 +685,12 @@ def test_official_split_build_normalizes_twelve_primitive_pickles(tmp_path: Path
     ]
 
 
-def test_official_split_build_is_inconclusive_without_passed_sources(tmp_path: Path) -> None:
+def test_imported_split_build_is_inconclusive_without_passed_sources(tmp_path: Path) -> None:
     verification = verify_sources(tmp_path / "cache", scope="gate-b")
     verification_path = write_json_atomic(tmp_path / "source-report.json", verification)
     reference_build = _build_reference_split_bundle(tmp_path)
 
-    report = build_official_split_manifests(
+    report = build_imported_split_manifests(
         tmp_path / "missing",
         verification_path,
         reference_build,
@@ -341,11 +704,104 @@ def test_official_split_build_is_inconclusive_without_passed_sources(tmp_path: P
     assert not (tmp_path / "output" / "split-build" / "splits").exists()
 
 
+def test_imported_split_build_fails_on_contradictory_passed_source_evidence(
+    tmp_path: Path,
+) -> None:
+    registry = _reviewed_test_registry()
+    entries = list(
+        _verified_source_evidence(registry, source_id) for source_id in GATE_B_SOURCE_IDS
+    )
+    raw_index = next(
+        index for index, entry in enumerate(entries) if entry.observed_sha256 is not None
+    )
+    entries[raw_index] = entries[raw_index].model_copy(
+        update={"observed_sha256": f"sha256:{'f' * 64}"}
+    )
+    verification = PerturbHDSourceVerificationReport(
+        scope="gate-b",
+        status="passed",
+        source_registry_digest=registry.digest,
+        entries=tuple(entries),
+    )
+    verification_path = write_json_atomic(tmp_path / "source-report.json", verification)
+
+    with patch(
+        "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+        return_value=registry,
+    ):
+        reference_build = _build_reference_split_bundle(tmp_path)
+        report = build_imported_split_manifests(
+            tmp_path / "missing",
+            verification_path,
+            reference_build,
+            tmp_path / "output",
+            environment_digest=f"sha256:{'b' * 64}",
+        )
+
+    assert report.status == "failed"
+    assert report.errors
+    assert not report.missing_evidence
+    assert not report.manifests
+
+
+def test_imported_split_build_fails_on_mixed_missing_and_contradictory_evidence(
+    tmp_path: Path,
+) -> None:
+    registry = _reviewed_test_registry()
+    entries = list(
+        _verified_source_evidence(registry, source_id) for source_id in GATE_B_SOURCE_IDS
+    )
+    raw_indices = [
+        index for index, entry in enumerate(entries) if entry.observed_sha256 is not None
+    ]
+    entries[raw_indices[0]] = entries[raw_indices[0]].model_copy(
+        update={"observed_sha256": f"sha256:{'f' * 64}"}
+    )
+    entries[raw_indices[1]] = SourceVerificationEntry(
+        source_id=entries[raw_indices[1]].source_id,
+        status="missing",
+        reason_code="file_missing",
+    )
+    verification = PerturbHDSourceVerificationReport(
+        scope="gate-b",
+        status="inconclusive",
+        source_registry_digest=registry.digest,
+        entries=tuple(entries),
+    )
+    verification_path = write_json_atomic(tmp_path / "source-report.json", verification)
+
+    with patch(
+        "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+        return_value=registry,
+    ):
+        reference_build = _build_reference_split_bundle(tmp_path)
+        report = build_imported_split_manifests(
+            tmp_path / "missing",
+            verification_path,
+            reference_build,
+            tmp_path / "output",
+            environment_digest=f"sha256:{'b' * 64}",
+        )
+
+    assert report.status == "failed"
+    assert report.errors
+    assert not report.missing_evidence
+    assert not report.manifests
+
+
 def test_official_split_pickle_cannot_load_globals(tmp_path: Path) -> None:
     path = tmp_path / "malicious.pkl"
     path.write_bytes(pickle.dumps(os.system))
 
     with pytest.raises(pickle.UnpicklingError, match="global objects"):
+        _read_official_split_pickle(path)
+
+
+def test_official_split_pickle_is_size_bounded(tmp_path: Path) -> None:
+    path = tmp_path / "oversized.pkl"
+    path.write_bytes(b"x" * (_MAX_SPLIT_PICKLE_BYTES + 1))
+
+    with pytest.raises(ValueError, match="byte limit"):
         _read_official_split_pickle(path)
 
 

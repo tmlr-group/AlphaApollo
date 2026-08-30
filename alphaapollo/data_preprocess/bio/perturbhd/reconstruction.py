@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -11,6 +12,7 @@ import shutil
 import stat
 import tempfile
 import time
+from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,7 @@ from .contracts import (
     PerturbHDScaleUnit,
     PerturbHDSourceVerificationReport,
     PerturbHDSplitBuildReport,
+    PerturbHDSplitGenerationReceipt,
     PerturbHDSplitManifest,
     PerturbHDTaskContract,
     SourceVerificationEntry,
@@ -138,7 +141,9 @@ def run_representative_reconstruction(
                 Path(split_build) / "reports" / "split-build.json",
                 PerturbHDSplitBuildReport,
             )
-        except (FileNotFoundError, ValueError) as exc:
+        except FileNotFoundError:
+            missing.append("split build report")
+        except (RuntimeError, TypeError, ValueError) as exc:
             errors.append(f"split build is invalid: {type(exc).__name__}")
             classification = "reconstruction-error"
         else:
@@ -150,7 +155,9 @@ def run_representative_reconstruction(
 
         try:
             gate_a = load_conformance_report(conformance_report)
-        except (FileNotFoundError, ValueError) as exc:
+        except FileNotFoundError:
+            missing.append("Gate A conformance report")
+        except (RuntimeError, TypeError, ValueError) as exc:
             errors.append(f"Gate A report is invalid: {type(exc).__name__}")
             classification = "reconstruction-error"
         else:
@@ -250,6 +257,32 @@ def run_all_unit_reconstruction(
 ) -> PerturbHDScaleReport:
     """Build all twelve unit bundles, or atomically publish report-only evidence."""
 
+    output_root = Path(output_root).expanduser().resolve()
+    output_root.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".perturbhd-scale-", dir=output_root))
+    try:
+        return _run_all_unit_reconstruction(
+            cache_root=cache_root,
+            split_build=split_build,
+            conformance_report=conformance_report,
+            archive=archive,
+            output_root=output_root,
+            staging=staging,
+        )
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def _run_all_unit_reconstruction(
+    *,
+    cache_root: Path,
+    split_build: Path,
+    conformance_report: Path,
+    archive: Path,
+    output_root: Path,
+    staging: Path,
+) -> PerturbHDScaleReport:
     registry = load_source_registry()
     try:
         source_report = verify_sources(cache_root, scope="gate-b")
@@ -267,9 +300,6 @@ def run_all_unit_reconstruction(
                 for source_id in GATE_B_SOURCE_IDS
             ),
         )
-    output_root = Path(output_root).expanduser().resolve()
-    output_root.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".perturbhd-scale-", dir=output_root))
     write_json_atomic(staging / "reports" / "source-verification.json", source_report)
     errors: list[str] = []
     missing: list[str] = []
@@ -284,7 +314,9 @@ def run_all_unit_reconstruction(
             Path(split_build) / "reports" / "split-build.json",
             PerturbHDSplitBuildReport,
         )
-    except (FileNotFoundError, RuntimeError, TypeError, ValueError):
+    except FileNotFoundError:
+        missing.append("split build report")
+    except (RuntimeError, TypeError, ValueError):
         errors.append("split build is invalid")
     else:
         if split_report.status == "failed":
@@ -293,7 +325,9 @@ def run_all_unit_reconstruction(
             missing.extend(split_report.missing_evidence or ("official split evidence",))
     try:
         gate_a = load_conformance_report(conformance_report)
-    except (FileNotFoundError, RuntimeError, TypeError, ValueError):
+    except FileNotFoundError:
+        missing.append("Gate A conformance report")
+    except (RuntimeError, TypeError, ValueError):
         errors.append("Gate A report is invalid")
     else:
         if gate_a.status != "passed" or gate_a.analysis_archive_digest != ANALYSIS_ARCHIVE_DIGEST:
@@ -378,11 +412,7 @@ def run_all_unit_reconstruction(
         errors=tuple(sorted(set(errors))),
     )
     write_json_atomic(staging / "reports" / "scale-report.json", report)
-    try:
-        _publish_generation(staging, output_root / "scale")
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
+    _publish_generation(staging, output_root / "scale")
     return report
 
 
@@ -404,8 +434,8 @@ def _run_raw_gate(
 ) -> PerturbHDReconstructionReport:
     registry = load_source_registry()
     entries = {entry.source_id: entry for entry in registry.entries}
-    raw_path = source_path(entries[SOURCE_BY_DATASET[dataset_id]], cache_root)
-    gmt_path = source_path(entries["msigdb-h-all-2026-1-hs"], cache_root)
+    raw_entry = entries[SOURCE_BY_DATASET[dataset_id]]
+    gmt_entry = entries["msigdb-h-all-2026-1-hs"]
     split_manifest = load_contract(
         split_build / "splits" / f"{unit_identity}.json",
         PerturbHDSplitManifest,
@@ -416,6 +446,14 @@ def _run_raw_gate(
         split_build / "reports" / "source-verification.json",
         PerturbHDSourceVerificationReport,
     )
+    split_receipt = load_contract(
+        split_build / "reports" / "split-generation-receipt.json",
+        PerturbHDSplitGenerationReceipt,
+    )
+    receipt_units = {item.unit_id: item for item in split_receipt.units}
+    receipt_unit = receipt_units.get(unit_identity)
+    source_entries = {item.source_id: item for item in split_source_report.entries}
+    source_entry = source_entries.get(SOURCE_BY_DATASET[dataset_id])
     if (
         split_report.status != "passed"
         or split_report.source_registry_digest != registry.digest
@@ -423,25 +461,45 @@ def _run_raw_gate(
         or split_source_report.scope not in {"gate-b", "all"}
         or split_source_report.source_registry_digest != registry.digest
         or split_report.source_verification_report_digest != split_source_report.digest
+        or split_report.split_generation_receipt_digest != split_receipt.digest
+        or split_report.reference_split_build_digest != split_receipt.reference_split_build_digest
+        or split_receipt.source_verification_report_digest != split_source_report.digest
         or split_manifest.evidence_source != "official"
+        or split_manifest.generator_revision != split_receipt.generator_revision
+        or split_manifest.environment_digest != split_receipt.environment_digest
         or recorded_split is None
         or recorded_split.manifest_digest != split_manifest.digest
+        or receipt_unit is None
+        or receipt_unit.output_manifest_digest != split_manifest.digest
+        or source_entry is None
+        or source_entry.observed_sha256 is None
+        or receipt_unit.input_dataset_digest != source_entry.observed_sha256
     ):
         raise ValueError("representative split manifest is not accepted official evidence")
     if split_manifest.dataset_id != dataset_id or split_manifest.seed != seed:
         raise ValueError("representative split manifest has the wrong unit identity")
 
-    pathways = _read_gmt(gmt_path)
+    with _verified_source_path(
+        source_path(gmt_entry, cache_root),
+        expected_size=gmt_entry.expected_size,
+        expected_digest=gmt_entry.sha256,
+    ) as gmt_path:
+        pathways = _read_gmt(gmt_path)
     if len(pathways) != 50:
         raise ValueError("the pinned Hallmark GMT must contain exactly 50 pathways")
     if observed_cache is not None and dataset_id in observed_cache:
         observed, environment = observed_cache[dataset_id]
     else:
-        observed, environment = _reconstruct_pathway_effects(
-            raw_path,
-            pathways,
-            technical_replicate=dataset_id != "replogle_k562_essential_full",
-        )
+        with _verified_source_path(
+            source_path(raw_entry, cache_root),
+            expected_size=raw_entry.expected_size,
+            expected_digest=raw_entry.sha256,
+        ) as raw_path:
+            observed, environment = _reconstruct_pathway_effects(
+                raw_path,
+                pathways,
+                technical_replicate=dataset_id != "replogle_k562_essential_full",
+            )
         if observed_cache is not None:
             observed_cache[dataset_id] = (observed, environment)
     if revalidate_sources:
@@ -458,11 +516,15 @@ def _run_raw_gate(
         split_name = "all" if dataset_id == "replogle_k562_essential_full" else "gem_split_1"
         official_path = analysis_dir / "mean_effects_aucell" / f"{dataset_id}-h.all-{split_name}.pq"
         official = pd.read_parquet(official_path)
-        expected_assignments = _split_assignments(official, "split-1")
-        split_match = expected_assignments == {
+        split_column = f"split-{seed}"
+        expected_assignments = _split_assignments(official, split_column)
+        observed_assignments = {
             member.perturbation: member.split for member in split_manifest.members
         }
-        expected = official[official["split-1"] == "test"][
+        expected_split_digest = canonical_digest(expected_assignments)
+        observed_split_digest = canonical_digest(observed_assignments)
+        split_match = expected_split_digest == observed_split_digest
+        expected = official[official[split_column] == "test"][
             ["pert", "pheno", "mean", "mean_diff"]
         ].copy()
         expected = expected.sort_values(["pert", "pheno"]).reset_index(drop=True)
@@ -496,9 +558,29 @@ def _run_raw_gate(
     observed_labels = _insert_hits(observed)
     expected_hit_count = int(expected_labels["hit"].sum())
     observed_hit_count = int(observed_labels["hit"].sum())
-    hit_assignments_match = (
-        pathway_rows_match and expected_labels["hit"].tolist() == observed_labels["hit"].tolist()
+    expected_hit_digest = canonical_digest(
+        [
+            (str(perturbation), str(phenotype), bool(hit))
+            for perturbation, phenotype, hit in zip(
+                expected_labels["pert"],
+                expected_labels["pheno"],
+                expected_labels["hit"],
+                strict=True,
+            )
+        ]
     )
+    observed_hit_digest = canonical_digest(
+        [
+            (str(perturbation), str(phenotype), bool(hit))
+            for perturbation, phenotype, hit in zip(
+                observed_labels["pert"],
+                observed_labels["pheno"],
+                observed_labels["hit"],
+                strict=True,
+            )
+        ]
+    )
+    hit_assignments_match = expected_hit_digest == observed_hit_digest
 
     comparison = PerturbHDReconstructionComparison(
         split_members=len(split_manifest.members),
@@ -507,6 +589,12 @@ def _run_raw_gate(
         observed_pathway_rows=len(observed),
         expected_pathway_keys_digest=expected_keys_digest,
         observed_pathway_keys_digest=observed_keys_digest,
+        expected_split_membership_digest=expected_split_digest,
+        observed_split_membership_digest=observed_split_digest,
+        expected_candidate_index_digest=official_index.digest,
+        observed_candidate_index_digest=candidate_index.digest,
+        expected_hit_assignments_digest=expected_hit_digest,
+        observed_hit_assignments_digest=observed_hit_digest,
         formal_candidate_rows=len(candidate_index.rows),
         official_replay_rows=len(replay.labels),
         expected_hit_count=expected_hit_count,
@@ -585,10 +673,11 @@ def _run_raw_gate(
         candidate_index_digest=candidate_index.digest,
         candidate_index_rows=len(candidate_index.rows),
         evaluator_contract_digest=PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
-        task_package_digest=f"sha256:{package.digest}",
+        task_package_digest=package.digest,
         public_field_allowlist=PUBLIC_FIELDS,
         protected_field_list=PROTECTED_FIELDS,
         test_perturbation_ids=split_manifest.test_perturbations,
+        phenotype_ids=phenotypes,
     )
     write_json_atomic(public_root / "task_contract.json", task_contract)
     build_manifest = PerturbHDEvaluatorBuildManifest(
@@ -695,6 +784,54 @@ def _reconstruct_pathway_effects(
         dtype=str(expression.dtypes.iloc[0]),
     )
     return frame, environment
+
+
+@contextmanager
+def _verified_source_path(
+    path: Path,
+    *,
+    expected_size: int | None,
+    expected_digest: str | None,
+):
+    if expected_size is None or expected_digest is None:
+        raise ValueError("raw reconstruction source lacks a reviewed content pin")
+    try:
+        before = os.lstat(path)
+    except OSError as exc:
+        raise FileNotFoundError("raw reconstruction source is missing") from exc
+    if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
+        raise ValueError("raw reconstruction source is not a regular file")
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise RuntimeError("raw reconstruction source changed while opening") from exc
+    try:
+        opened = os.fstat(descriptor)
+        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise RuntimeError("raw reconstruction source changed while opening")
+        if opened.st_size != expected_size:
+            raise ValueError("raw reconstruction source size does not match its pin")
+        digest = hashlib.sha256()
+        while chunk := os.read(descriptor, 1024 * 1024):
+            digest.update(chunk)
+        if f"sha256:{digest.hexdigest()}" != expected_digest:
+            raise ValueError("raw reconstruction source digest does not match its pin")
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        descriptor_root = Path("/proc/self/fd")
+        if not descriptor_root.is_dir():
+            descriptor_root = Path("/dev/fd")
+        yield descriptor_root / str(descriptor)
+        after = os.fstat(descriptor)
+        if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (
+            opened.st_dev,
+            opened.st_ino,
+            opened.st_size,
+            opened.st_mtime_ns,
+        ):
+            raise RuntimeError("raw reconstruction source changed while in use")
+    finally:
+        os.close(descriptor)
 
 
 def _read_gmt(path: Path) -> dict[str, tuple[str, ...]]:

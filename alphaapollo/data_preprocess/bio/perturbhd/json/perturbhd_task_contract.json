@@ -65,6 +65,15 @@
       "title": "Phenotype Collection",
       "type": "string"
     },
+    "phenotype_ids": {
+      "items": {
+        "pattern": "^\\S+$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Phenotype Ids",
+      "type": "array"
+    },
     "protected_field_list": {
       "items": {
         "pattern": "^\\S(?:.*\\S)?$",
@@ -152,7 +161,8 @@
     "task_package_digest",
     "public_field_allowlist",
     "protected_field_list",
-    "test_perturbation_ids"
+    "test_perturbation_ids",
+    "phenotype_ids"
   ],
   "title": "PerturbHDTaskContract",
   "type": "object"

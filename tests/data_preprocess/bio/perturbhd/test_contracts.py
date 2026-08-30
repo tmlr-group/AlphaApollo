@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
 
 from alphaapollo.data_preprocess.bio.perturbhd import (
     DISPLAY_METHODS,
@@ -14,15 +13,25 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     CandidateIndexRow,
     PerturbHDCandidateIndex,
     PerturbHDEvaluatorBinding,
+    PerturbHDFreezeManifest,
+    PerturbHDFreezeUnit,
+    PerturbHDPinnedFile,
+    PerturbHDSplitBuildReport,
+    PerturbHDSplitGenerationReceipt,
+    PerturbHDSplitGenerationUnit,
     PerturbHDSplitManifest,
     PerturbHDTaskBinding,
     PerturbHDTaskContract,
+    SplitManifestEvidence,
     SplitMember,
     canonical_digest,
     file_digest,
+    load_contract,
+    resolve_ready_task_handoff,
     resolve_task,
 )
-from alphaapollo.data_preprocess.bio.task_package import TaskPackage
+from alphaapollo.data_preprocess.bio.perturbhd.contracts import _MAX_CONTRACT_INPUT_BYTES
+from alphaapollo.data_preprocess.bio.task_package import TaskPackage, check_state_compatibility
 
 ROOT = Path(__file__).resolve().parents[4]
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -33,12 +42,21 @@ UPSTREAM = "36620ca45f18fb088dd894cea5336744524dff0a"
 UNIT = "nadig_hepg2_essential_full-seed1"
 
 
+def test_contract_reader_rejects_oversized_input_before_json_parsing(tmp_path: Path) -> None:
+    path = tmp_path / "oversized.json"
+    with path.open("wb") as handle:
+        handle.truncate(_MAX_CONTRACT_INPUT_BYTES + 1)
+
+    with pytest.raises(ValueError, match="size limit"):
+        load_contract(path, PerturbHDTaskContract)
+
+
 def _index() -> PerturbHDCandidateIndex:
     return PerturbHDCandidateIndex(
         unit_id=UNIT,
         rows=(
-            CandidateIndexRow(position=0, pert="STAT1", pheno="HALLMARK_INTERFERON_GAMMA"),
-            CandidateIndexRow(position=1, pert="IRF1", pheno="HALLMARK_INTERFERON_GAMMA"),
+            CandidateIndexRow(position=0, pert="IRF1", pheno="HALLMARK_INTERFERON_GAMMA"),
+            CandidateIndexRow(position=1, pert="STAT1", pheno="HALLMARK_INTERFERON_GAMMA"),
         ),
     )
 
@@ -82,15 +100,45 @@ def _contract(index: PerturbHDCandidateIndex, split: PerturbHDSplitManifest):
         candidate_index_digest=index.digest,
         candidate_index_rows=len(index.rows),
         evaluator_contract_digest=SHA_C,
-        task_package_digest=f"sha256:{package.digest}",
+        task_package_digest=package.digest,
         public_field_allowlist=PUBLIC_FIELDS,
         protected_field_list=PROTECTED_FIELDS,
         test_perturbation_ids=split.test_perturbations,
+        phenotype_ids=("HALLMARK_INTERFERON_GAMMA",),
     )
 
 
 def _write_json(path: Path, value) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _pin(path: Path) -> PerturbHDPinnedFile:
+    return PerturbHDPinnedFile(
+        path=path.resolve(),
+        size_bytes=path.stat().st_size,
+        sha256=file_digest(path),
+    )
+
+
+def _synthetic_freeze_attestation(
+    binding: PerturbHDTaskBinding,
+) -> PerturbHDFreezeManifest:
+    contract = load_contract(binding.task_contract.path, PerturbHDTaskContract)
+    index = load_contract(binding.candidate_index.path, PerturbHDCandidateIndex)
+    split = load_contract(binding.split_manifest.path, PerturbHDSplitManifest)
+    frozen = PerturbHDFreezeUnit.model_construct(
+        unit_id=binding.unit_id,
+        phenotype_ids=contract.phenotype_ids,
+        candidate_index_rows=len(index.rows),
+        task_contract_digest=contract.digest,
+        candidate_index_digest=index.digest,
+        split_manifest_digest=split.digest,
+        public_tasks_digest=binding.public_tasks.sha256,
+        evaluator_build_manifest_digest=SHA_A,
+        evaluator_binding_digest=SHA_B,
+        evaluator_image_report_digest=SHA_C,
+    )
+    return PerturbHDFreezeManifest.model_construct(units=(frozen,))
 
 
 def test_public_contract_is_model_independent_and_round_trips_to_task_package() -> None:
@@ -101,7 +149,7 @@ def test_public_contract_is_model_independent_and_round_trips_to_task_package() 
     serialized = contract.model_dump_json()
 
     assert package.evaluation_index == tuple(row.key for row in index.rows)
-    assert package.digest == contract.task_package_digest.removeprefix("sha256:")
+    assert package.digest == contract.task_package_digest
     for forbidden in ("checkpoint", "model", "image", "path"):
         assert forbidden not in serialized.lower()
     assert contract.protected_field_list == PROTECTED_FIELDS
@@ -157,6 +205,66 @@ def test_split_manifest_requires_complete_disjoint_sorted_membership() -> None:
         )
 
 
+def test_official_split_build_requires_owned_generation_receipt() -> None:
+    units = tuple(
+        PerturbHDSplitGenerationUnit(
+            unit_id=f"{dataset}-seed{seed}",
+            input_dataset_digest=SHA_A,
+            output_manifest_digest=SHA_B,
+        )
+        for dataset in (
+            "replogle_k562_essential_full",
+            "replogle_rpe1_essential_full",
+            "nadig_hepg2_essential_full",
+            "nadig_jurkat_essential_full",
+        )
+        for seed in (1, 2, 3)
+    )
+    receipt = PerturbHDSplitGenerationReceipt(
+        status="passed",
+        generator_revision="cell-gears==0.1.2",
+        runner_revision=SHA_A,
+        environment_digest=SHA_B,
+        source_verification_report_digest=SHA_C,
+        reference_split_build_digest=SHA_A,
+        units=units,
+    )
+    evidence = tuple(
+        SplitManifestEvidence(
+            unit_id=unit.unit_id,
+            manifest_digest=unit.output_manifest_digest,
+            member_count=3,
+            train_count=1,
+            val_count=1,
+            test_count=1,
+            evidence_source="official",
+            reference_manifest_digest=SHA_C,
+            membership_match=True,
+        )
+        for unit in units
+    )
+
+    with pytest.raises(ValueError, match="owned generation receipt"):
+        PerturbHDSplitBuildReport(
+            status="passed",
+            source_registry_digest=SHA_A,
+            source_verification_report_digest=SHA_C,
+            reference_split_build_digest=SHA_A,
+            manifests=evidence,
+        )
+
+    report = PerturbHDSplitBuildReport(
+        status="passed",
+        source_registry_digest=SHA_A,
+        source_verification_report_digest=SHA_C,
+        reference_split_build_digest=SHA_A,
+        split_generation_receipt_digest=receipt.digest,
+        manifests=evidence,
+    )
+
+    assert report.status == "passed"
+
+
 def test_evaluator_binding_rejects_mutable_image_tags() -> None:
     with pytest.raises(ValueError, match="OCI sha256 digest"):
         PerturbHDEvaluatorBinding(
@@ -176,24 +284,54 @@ def test_resolver_checks_all_digests_and_never_filters_candidates(tmp_path: Path
     _write_json(index_path, index.model_dump(mode="json"))
     _write_json(split_path, split.model_dump(mode="json"))
     public_path.write_text(
-        '{"row_id":"0","pert":"STAT1","pheno":"HALLMARK_INTERFERON_GAMMA"}\n'
-        '{"row_id":"1","pert":"IRF1","pheno":"HALLMARK_INTERFERON_GAMMA"}\n',
+        '{"row_id":"0","pert":"IRF1","pheno":"HALLMARK_INTERFERON_GAMMA"}\n'
+        '{"row_id":"1","pert":"STAT1","pheno":"HALLMARK_INTERFERON_GAMMA"}\n',
         encoding="utf-8",
     )
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        task_contract_path=contract_path,
-        candidate_index_path=index_path,
-        split_manifest_path=split_path,
-        public_tasks_path=public_path,
-        public_tasks_digest=file_digest(public_path),
+        task_contract=_pin(contract_path),
+        candidate_index=_pin(index_path),
+        split_manifest=_pin(split_path),
+        public_tasks=_pin(public_path),
     )
 
     package = resolve_task(binding)
 
     assert len(package.evaluation_index) == 2
-    public_path.write_text("tampered\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="public tasks digest"):
+    public_path.write_text(public_path.read_text(encoding="utf-8").replace("IRF1", "IRF2"))
+    with pytest.raises(ValueError, match="contract input digest does not match binding"):
+        resolve_task(binding)
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["task_contract", "candidate_index", "split_manifest", "public_tasks"],
+)
+def test_resolver_pins_every_handoff_file(tmp_path: Path, field: str) -> None:
+    index, split = _index(), _split()
+    contract = _contract(index, split)
+    paths = {
+        "task_contract": tmp_path / "task-contract.json",
+        "candidate_index": tmp_path / "candidate-index.json",
+        "split_manifest": tmp_path / "split.json",
+        "public_tasks": tmp_path / "tasks.jsonl",
+    }
+    _write_json(paths["task_contract"], contract.model_dump(mode="json"))
+    _write_json(paths["candidate_index"], index.model_dump(mode="json"))
+    _write_json(paths["split_manifest"], split.model_dump(mode="json"))
+    paths["public_tasks"].write_text(
+        '{"row_id":"0","pert":"IRF1","pheno":"HALLMARK_INTERFERON_GAMMA"}\n'
+        '{"row_id":"1","pert":"STAT1","pheno":"HALLMARK_INTERFERON_GAMMA"}\n',
+        encoding="utf-8",
+    )
+    binding = PerturbHDTaskBinding(
+        unit_id=UNIT,
+        **{name: _pin(path) for name, path in paths.items()},
+    )
+    paths[field].write_bytes(paths[field].read_bytes() + b"\n")
+
+    with pytest.raises(ValueError, match="size does not match binding"):
         resolve_task(binding)
 
 
@@ -231,11 +369,10 @@ def test_resolver_rejects_public_rows_that_do_not_exactly_match_index(
     public_path.write_text("".join(rows), encoding="utf-8")
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        task_contract_path=contract_path,
-        candidate_index_path=index_path,
-        split_manifest_path=split_path,
-        public_tasks_path=public_path,
-        public_tasks_digest=file_digest(public_path),
+        task_contract=_pin(contract_path),
+        candidate_index=_pin(index_path),
+        split_manifest=_pin(split_path),
+        public_tasks=_pin(public_path),
     )
 
     with pytest.raises(ValueError, match="public task"):
@@ -252,11 +389,10 @@ def test_contract_loader_rejects_duplicate_json_keys(tmp_path: Path) -> None:
 
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        task_contract_path=contract_path,
-        candidate_index_path=FIXTURES / "candidate_index_v1.json",
-        split_manifest_path=FIXTURES / "split_manifest_v1.json",
-        public_tasks_path=FIXTURES / "public_tasks_v1.jsonl",
-        public_tasks_digest=file_digest(FIXTURES / "public_tasks_v1.jsonl"),
+        task_contract=_pin(contract_path),
+        candidate_index=_pin(FIXTURES / "candidate_index_v1.json"),
+        split_manifest=_pin(FIXTURES / "split_manifest_v1.json"),
+        public_tasks=_pin(FIXTURES / "public_tasks_v1.jsonl"),
     )
 
     with pytest.raises(ValueError, match="duplicate key 'schema_version'"):
@@ -270,25 +406,14 @@ def test_resolver_rejects_symlinked_contracts(tmp_path: Path) -> None:
     symlink.symlink_to(target)
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        task_contract_path=symlink,
-        candidate_index_path=target,
-        split_manifest_path=target,
-        public_tasks_path=target,
-        public_tasks_digest=SHA_A,
+        task_contract=PerturbHDPinnedFile(path=symlink, size_bytes=2, sha256=SHA_A),
+        candidate_index=_pin(target),
+        split_manifest=_pin(target),
+        public_tasks=_pin(target),
     )
 
     with pytest.raises(FileNotFoundError, match="symlink"):
         resolve_task(binding)
-
-
-def test_dataset_preset_is_standalone_and_public_only() -> None:
-    path = ROOT / "alphaapollo" / "configs" / "dataset" / "perturbhd.yaml"
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-
-    assert set(raw) == {"path", "format", "split", "input_key", "id_key", "metadata_keys"}
-    assert raw["format"] == "jsonl"
-    assert raw["metadata_keys"] == ["pheno"]
-    assert not any(key.startswith("task_payload") for key in raw)
 
 
 def test_committed_handoff_fixture_resolves_without_protected_outcomes() -> None:
@@ -298,11 +423,10 @@ def test_committed_handoff_fixture_resolves_without_protected_outcomes() -> None
     public_path = FIXTURES / "public_tasks_v1.jsonl"
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        task_contract_path=contract_path,
-        candidate_index_path=index_path,
-        split_manifest_path=split_path,
-        public_tasks_path=public_path,
-        public_tasks_digest=file_digest(public_path),
+        task_contract=_pin(contract_path),
+        candidate_index=_pin(index_path),
+        split_manifest=_pin(split_path),
+        public_tasks=_pin(public_path),
     )
 
     package = resolve_task(binding)
@@ -311,6 +435,47 @@ def test_committed_handoff_fixture_resolves_without_protected_outcomes() -> None
     assert len(package.evaluation_index) == 2
     public_bytes = public_path.read_text(encoding="utf-8").lower()
     assert not any(field in public_bytes for field in PROTECTED_FIELDS)
+
+
+def test_ready_resolver_returns_the_complete_verified_handoff() -> None:
+    binding = PerturbHDTaskBinding(
+        unit_id=UNIT,
+        task_contract=_pin(FIXTURES / "task_contract_v1.json"),
+        candidate_index=_pin(FIXTURES / "candidate_index_v1.json"),
+        split_manifest=_pin(FIXTURES / "split_manifest_v1.json"),
+        public_tasks=_pin(FIXTURES / "public_tasks_v1.jsonl"),
+    )
+
+    package, rows = resolve_ready_task_handoff(
+        _synthetic_freeze_attestation(binding),
+        binding,
+    )
+
+    assert package.task_id == UNIT
+    assert rows == (
+        {"row_id": "0", "pert": "IRF1", "pheno": "HALLMARK_INTERFERON_GAMMA"},
+        {"row_id": "1", "pert": "STAT1", "pheno": "HALLMARK_INTERFERON_GAMMA"},
+    )
+    assert tuple(item.to_dict() for item in package.evaluation_index) == (
+        {"pert": "IRF1", "pheno": "HALLMARK_INTERFERON_GAMMA"},
+        {"pert": "STAT1", "pheno": "HALLMARK_INTERFERON_GAMMA"},
+    )
+
+
+def test_ready_handoff_rejects_public_tasks_not_attested_by_freeze() -> None:
+    binding = PerturbHDTaskBinding(
+        unit_id=UNIT,
+        task_contract=_pin(FIXTURES / "task_contract_v1.json"),
+        candidate_index=_pin(FIXTURES / "candidate_index_v1.json"),
+        split_manifest=_pin(FIXTURES / "split_manifest_v1.json"),
+        public_tasks=_pin(FIXTURES / "public_tasks_v1.jsonl"),
+    )
+    manifest = _synthetic_freeze_attestation(binding)
+    frozen = manifest.units[0].model_copy(update={"public_tasks_digest": SHA_A})
+    mismatched = manifest.model_copy(update={"units": (frozen,)})
+
+    with pytest.raises(ValueError, match="Ready freeze manifest"):
+        resolve_ready_task_handoff(mismatched, binding)
 
 
 def test_checkpoint_consumer_computes_coverage_and_overlap_without_mutating_index() -> None:
@@ -324,12 +489,15 @@ def test_checkpoint_consumer_computes_coverage_and_overlap_without_mutating_inde
     checkpoint_supported = {"STAT1", "UNUSED"}
     checkpoint_training = {"CTRL", "IRF1"}
 
-    required = {row.pert for row in index.rows}
-    missing = tuple(sorted(required - checkpoint_supported))
-    overlap = tuple(sorted(set(contract.test_perturbation_ids) & checkpoint_training))
+    report = check_state_compatibility(
+        contract.to_task_package(index),
+        checkpoint_supported,
+        checkpoint_revision="state-checkpoint",
+        checkpoint_training_perturbations=checkpoint_training,
+    )
 
-    assert missing == ("IRF1",)
-    assert overlap == ("IRF1",)
+    assert report.missing_perturbations == ("IRF1",)
+    assert report.training_overlap_perturbations == ("IRF1",)
     assert index.model_dump_json() == original
 
 

@@ -1,20 +1,40 @@
 {
+  "$defs": {
+    "PerturbHDPinnedFile": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "format": "path",
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "size_bytes": {
+          "exclusiveMinimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "size_bytes",
+        "sha256"
+      ],
+      "title": "PerturbHDPinnedFile",
+      "type": "object"
+    }
+  },
   "additionalProperties": false,
   "properties": {
-    "candidate_index_path": {
-      "format": "path",
-      "title": "Candidate Index Path",
-      "type": "string"
+    "candidate_index": {
+      "$ref": "#/$defs/PerturbHDPinnedFile"
     },
-    "public_tasks_digest": {
-      "pattern": "^sha256:[0-9a-f]{64}$",
-      "title": "Public Tasks Digest",
-      "type": "string"
-    },
-    "public_tasks_path": {
-      "format": "path",
-      "title": "Public Tasks Path",
-      "type": "string"
+    "public_tasks": {
+      "$ref": "#/$defs/PerturbHDPinnedFile"
     },
     "schema_version": {
       "const": 1,
@@ -22,15 +42,11 @@
       "title": "Schema Version",
       "type": "integer"
     },
-    "split_manifest_path": {
-      "format": "path",
-      "title": "Split Manifest Path",
-      "type": "string"
+    "split_manifest": {
+      "$ref": "#/$defs/PerturbHDPinnedFile"
     },
-    "task_contract_path": {
-      "format": "path",
-      "title": "Task Contract Path",
-      "type": "string"
+    "task_contract": {
+      "$ref": "#/$defs/PerturbHDPinnedFile"
     },
     "unit_id": {
       "pattern": "^\\S(?:.*\\S)?$",
@@ -40,11 +56,10 @@
   },
   "required": [
     "unit_id",
-    "task_contract_path",
-    "candidate_index_path",
-    "split_manifest_path",
-    "public_tasks_path",
-    "public_tasks_digest"
+    "task_contract",
+    "candidate_index",
+    "split_manifest",
+    "public_tasks"
   ],
   "title": "PerturbHDTaskBinding",
   "type": "object"
