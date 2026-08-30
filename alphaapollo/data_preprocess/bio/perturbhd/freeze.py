@@ -117,7 +117,10 @@ def freeze_perturbhd(
             scale.source_verification_report_digest != scale_source.digest
             or (scale.status == "passed" and scale_source.status != "passed")
             or scale_source.source_registry_digest != registry.digest
-            or gate_b_verification_failure(registry, scale_source) is not None
+            or (
+                scale.status == "passed"
+                and gate_b_verification_failure(registry, scale_source) is not None
+            )
         ):
             failures.add("scale_source_lineage_mismatch")
     if split_report is not None:

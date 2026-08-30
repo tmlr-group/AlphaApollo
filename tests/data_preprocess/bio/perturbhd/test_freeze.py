@@ -70,6 +70,76 @@ def test_malformed_gate_evidence_emits_not_ready_decision(tmp_path: Path) -> Non
     assert decision.freeze_manifest_digest is None
 
 
+def test_inconclusive_scale_source_evidence_does_not_become_not_ready(
+    tmp_path: Path,
+) -> None:
+    registry = load_source_registry()
+    source = SimpleNamespace(
+        status="inconclusive",
+        digest=_digest("source"),
+        source_registry_digest=registry.digest,
+    )
+    reports = {
+        "gate_a": SimpleNamespace(
+            status="passed",
+            digest=_digest("gate-a"),
+            metric_implementation_digest=canonical_metrics_digest(),
+        ),
+        "split_build": SimpleNamespace(
+            status="inconclusive",
+            digest=_digest("splits"),
+            source_registry_digest=registry.digest,
+            source_verification_report_digest=None,
+        ),
+        "gate_b": SimpleNamespace(
+            status="inconclusive",
+            digest=_digest("gate-b"),
+            source_registry_digest=registry.digest,
+            source_verification_report_digest=source.digest,
+            conformance_report_digest=_digest("gate-a"),
+            split_build_report_digest=_digest("splits"),
+        ),
+        "scale": SimpleNamespace(
+            status="inconclusive",
+            digest=_digest("scale"),
+            source_registry_digest=registry.digest,
+            source_verification_report_digest=source.digest,
+            conformance_report_digest=_digest("gate-a"),
+            split_build_report_digest=_digest("splits"),
+        ),
+        "scale_source_verification": source,
+        "gate_b_source_verification": source,
+    }
+
+    def load_evidence(_path, _model, name, _failures, missing):
+        if name == "split_source_verification":
+            missing.add("split_source_verification_missing")
+            return None
+        return reports[name]
+
+    with (
+        patch(
+            "alphaapollo.data_preprocess.bio.perturbhd.freeze.load_source_registry",
+            return_value=registry,
+        ),
+        patch(
+            "alphaapollo.data_preprocess.bio.perturbhd.freeze._load_evidence",
+            side_effect=load_evidence,
+        ),
+    ):
+        decision = freeze_perturbhd(
+            conformance_report=tmp_path / "gate-a.json",
+            split_build=tmp_path / "splits",
+            reconstruction_report=tmp_path / "gate-b.json",
+            scale_report=tmp_path / "scale.json",
+            units_root=tmp_path / "units",
+            output_root=tmp_path / "output",
+        )
+
+    assert decision.status == "Inconclusive"
+    assert decision.freeze_manifest_digest is None
+
+
 def test_ready_path_publishes_exact_twelve_unit_handoff(tmp_path: Path) -> None:
     registry = _reviewed_registry()
     phenotypes = tuple(f"HALLMARK_{index:02d}" for index in range(50))
