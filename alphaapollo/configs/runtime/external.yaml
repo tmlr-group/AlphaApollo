@@ -18,3 +18,4 @@ options:
   #     network: false
   #     host_loopback: false
   #     pass_env: [OPENAI_API_KEY]
+  #     control_timeout_s: 5  # bound for each stop/kill/rm/exists control call

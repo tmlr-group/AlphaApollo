@@ -12,7 +12,7 @@ import os
 import subprocess
 import tempfile
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -487,14 +487,10 @@ def test_nonzero_container_cleanup_fails_loudly(
             env={},
         )
 
+    name = _container_name(popen_calls[0][0])
     assert _control_commands(control) == [
-        [
-            "podman",
-            "rm",
-            "-f",
-            "--ignore",
-            _container_name(popen_calls[0][0]),
-        ]
+        ["podman", "rm", "-f", "--ignore", name],
+        ["podman", "container", "exists", name],
     ]
     assert isinstance(error.value.__cause__, PodmanLauncherError)
     assert "could not be removed" in str(error.value.__cause__)
@@ -523,6 +519,99 @@ def test_cleanup_failure_is_not_hidden_by_an_invocation_failure(
     assert isinstance(removal_error, PodmanLauncherError)
     assert isinstance(removal_error.__context__, LookupError)
     assert "while propagating LookupError" in str(error.value)
+
+
+class _SequencedControlRunner:
+    """Answer each control command from a per-verb script, recording calls."""
+
+    def __init__(self, results: Mapping[str, PodmanResult]) -> None:
+        self.calls: list[tuple[list[str], float | None]] = []
+        self._results = dict(results)
+
+    def __call__(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout_seconds: float | None = None,
+    ) -> PodmanResult:
+        self.calls.append((list(argv), timeout_seconds))
+        return self._results.get(argv[1], PodmanResult("", "", 0))
+
+
+def test_cleanup_race_after_the_container_is_gone_preserves_the_outcome(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `rm -f` can exceed its control deadline on a loaded host after the
+    # container already exited. The completed agent stream must survive that;
+    # `container exists` exit 1 is the proof the cleanup contract still holds.
+    process = _CompletedProcess()
+    _install_popen(monkeypatch, process)
+    control = _SequencedControlRunner(
+        {
+            "rm": PodmanResult("", "", exit_code=-1, timed_out=True),
+            "container": PodmanResult("", "", exit_code=1),
+        }
+    )
+
+    run = PodmanCliRunner(image=IMAGE, _control_runner=control)(
+        ["agent"],
+        prompt="work",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+    )
+
+    assert run == CliRun("result\n", "diagnostic\n", 0, timed_out=False)
+    assert [argv[1] for argv, _timeout in control.calls] == ["rm", "container"]
+
+
+def test_cleanup_still_fails_when_the_container_verifiably_survives(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _CompletedProcess()
+    _install_popen(monkeypatch, process)
+    control = _SequencedControlRunner(
+        {
+            "rm": PodmanResult("", "", exit_code=-1, timed_out=True),
+            "container": PodmanResult("", "", exit_code=0),
+        }
+    )
+
+    with pytest.raises(PodmanLauncherError, match="cleanup failed") as error:
+        PodmanCliRunner(image=IMAGE, _control_runner=control)(
+            ["agent"],
+            prompt="work",
+            workspace=tmp_path,
+            timeout_s=1,
+            env={},
+        )
+
+    assert "could not be removed" in str(error.value.__cause__)
+
+
+def test_control_timeout_is_validated_and_bounds_every_control_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(ValueError, match="control_timeout_s"):
+        PodmanCliRunner(image=IMAGE, control_timeout_s=0)
+
+    process = _CompletedProcess()
+    _install_popen(monkeypatch, process)
+    control = _SequencedControlRunner({})
+    monkeypatch.setattr(podman_module, "default_podman_runner", control)
+
+    PodmanCliRunner(image=IMAGE, control_timeout_s=30, _control_runner=control)(
+        ["agent"],
+        prompt="work",
+        workspace=tmp_path,
+        timeout_s=1,
+        env={},
+    )
+
+    assert [timeout for _argv, timeout in control.calls] == [30.0]
 
 
 def test_missing_podman_fails_loudly_without_a_host_fallback(

@@ -53,7 +53,6 @@ _PODMAN_CONTROL_ENV_PREFIXES = (
 )
 _PODMAN_CONTROL_ENV_NAMES = frozenset({"TMPDIR"})
 _POLL_INTERVAL_S = 0.1
-_CONTROL_TIMEOUT_S = 5.0
 _DRAIN_TIMEOUT_S = 10.0
 
 
@@ -81,6 +80,7 @@ class PodmanCliRunner:
     memory_bytes: int | None = None
     cpus: float | None = None
     pids_limit: int = 256
+    control_timeout_s: float = 5.0
     _control_runner: PodmanControlRunner = field(
         default=default_podman_runner,
         repr=False,
@@ -134,11 +134,19 @@ class PodmanCliRunner:
             or self.pids_limit <= 0
         ):
             raise ValueError("podman pids_limit must be a positive integer")
+        if (
+            isinstance(self.control_timeout_s, bool)
+            or not isinstance(self.control_timeout_s, (int, float))
+            or not math.isfinite(float(self.control_timeout_s))
+            or self.control_timeout_s <= 0
+        ):
+            raise ValueError("podman control_timeout_s must be a finite positive number")
         if not callable(self._control_runner):
             raise TypeError("podman control runner must be callable")
         object.__setattr__(self, "pass_env", names)
         if self.cpus is not None:
             object.__setattr__(self, "cpus", float(self.cpus))
+        object.__setattr__(self, "control_timeout_s", float(self.control_timeout_s))
 
     def __call__(
         self,
@@ -221,11 +229,7 @@ class PodmanCliRunner:
         finally:
             if process is not None:
                 try:
-                    cleanup = self._control(
-                        ["podman", "rm", "-f", "--ignore", container_name],
-                        timeout_seconds=_CONTROL_TIMEOUT_S,
-                    )
-                    if cleanup.timed_out or cleanup.exit_code != 0:
+                    if not self._remove_container(container_name):
                         raise PodmanLauncherError(
                             f"Podman container {container_name!r} could not be removed"
                         )
@@ -301,8 +305,8 @@ class PodmanCliRunner:
                 CONTAINER_WORKSPACE,
             )
         )
-        for name in forwarded_env:
-            argv.extend(("--env", name))
+        for env_name in forwarded_env:
+            argv.extend(("--env", env_name))
         # CliRunner owns the complete invocation. An image-level ENTRYPOINT
         # must not prefix it (for example, turning ``codex exec`` into
         # ``codex codex exec``).
@@ -341,6 +345,27 @@ class PodmanCliRunner:
                 # continue draining but must not write stdin a second time.
                 pending_input = None
 
+    def _remove_container(self, name: str) -> bool:
+        """Force-remove the container and report whether it is truly gone.
+
+        ``rm`` can exceed its control deadline or lose a race on a loaded host
+        after the container has already exited and been reaped. A completed
+        agent outcome must not be discarded over that: only a container that
+        verifiably still exists breaks the cleanup contract.
+        """
+
+        removal = self._control(
+            ["podman", "rm", "-f", "--ignore", name],
+            timeout_seconds=self.control_timeout_s,
+        )
+        if not removal.timed_out and removal.exit_code == 0:
+            return True
+        verdict = self._control(
+            ["podman", "container", "exists", name],
+            timeout_seconds=self.control_timeout_s,
+        )
+        return not verdict.timed_out and verdict.exit_code == 1
+
     def _stop_container(self, name: str) -> None:
         # Both commands are best-effort here: the attach process is still killed
         # below and the finally block owns the authoritative force-remove. The
@@ -350,7 +375,7 @@ class PodmanCliRunner:
             ["podman", "kill", name],
         ):
             try:
-                self._control(argv, timeout_seconds=_CONTROL_TIMEOUT_S)
+                self._control(argv, timeout_seconds=self.control_timeout_s)
             except BaseException:  # noqa: BLE001 - force-remove remains authoritative
                 continue
 
