@@ -1,4 +1,4 @@
-"""Register the four Math Verifiers used by the runnable examples."""
+"""Register the Math Verifiers owned by examples and benchmark adapters."""
 
 from __future__ import annotations
 
@@ -39,11 +39,32 @@ def _jobshop(config: Mapping[str, Any]) -> Verifier:
     return create_verifier(dict(config))
 
 
+def _horizon_math(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.horizon_math.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
+def _ale_bench(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.ale_bench.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
+def _algotune(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.algotune.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
 MATH_VERIFIERS: dict[str, MathVerifierFactory] = {
     "math.steiner": _steiner,
     "math.robot_routing": _robot_routing,
     "math.non_obtuse_mesh": _non_obtuse_mesh,
     "math.jobshop": _jobshop,
+    "math.horizon_math": _horizon_math,
+    "math.ale_bench": _ale_bench,
+    "math.algotune": _algotune,
 }
 
 

@@ -45,7 +45,7 @@ For a Git checkout, the adapter verifies the commit and rejects changes under
 the catalog, baseline, and evaluator paths. Source archives without Git metadata
 retain catalog and baseline hashes but cannot attest the named commit.
 
-HorizonMath's upstream evaluator executes construction code as a host process.
+HorizonMath's upstream evaluator executes candidate Python as a host process.
 Credential filtering, a temporary working directory, and a timeout do not
 provide filesystem or network isolation. Use trusted candidate responses only,
 or run the complete evaluator command inside an external sandbox.
