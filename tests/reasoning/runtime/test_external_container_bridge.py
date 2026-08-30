@@ -154,28 +154,27 @@ def test_invocation_projects_explicit_loopback_http_urls(tmp_path: Path) -> None
 
 
 def test_non_canonical_loopback_endpoints_fail_before_spawn(tmp_path: Path) -> None:
-    # slirp4netns maps the gateway to the host's 127.0.0.1 only, so a service
-    # bound elsewhere in 127.0.0.0/8 can never be reached from the container;
-    # enabling host_loopback must not turn that into a silent late failure.
-    for enabled in (False, True):
-        with pytest.raises(ValueError, match="bind the service on 127.0.0.1"):
-            project_container_invocation(
-                ["agent", "http://127.0.0.2:8000/v1"],
-                {},
-                workspace=tmp_path,
-                pass_env=(),
-                host_loopback=enabled,
-            )
-
-    # A long-form IPv6 loopback literal is still the canonical address.
-    invocation = project_container_invocation(
-        ["agent", "http://[0:0:0:0:0:0:0:1]:8000/v1"],
-        {},
-        workspace=tmp_path,
-        pass_env=(),
-        host_loopback=True,
+    # The launcher maps only the host's IPv4 127.0.0.1. Another address in
+    # 127.0.0.0/8, IPv6 ::1, and IPv4-mapped IPv6 loopback are unreachable
+    # through that mapping; enabling host_loopback must not turn them into a
+    # silent late failure. The mapped form is explicit because Python 3.10 and
+    # newer interpreters disagree about its ``is_loopback`` classification.
+    endpoints = (
+        "http://127.0.0.2:8000/v1",
+        "http://[::1]:8000/v1",
+        "http://[0:0:0:0:0:0:0:1]:8000/v1",
+        "http://[::ffff:127.0.0.1]:8000/v1",
     )
-    assert invocation.argv == ("agent", f"http://{CONTAINER_HOST}:8000/v1")
+    for endpoint in endpoints:
+        for enabled in (False, True):
+            with pytest.raises(ValueError, match="bind the service on 127.0.0.1"):
+                project_container_invocation(
+                    ["agent", endpoint],
+                    {},
+                    workspace=tmp_path,
+                    pass_env=(),
+                    host_loopback=enabled,
+                )
 
 
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="AF_UNIX is unavailable")

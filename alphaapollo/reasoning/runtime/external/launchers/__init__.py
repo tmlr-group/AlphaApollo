@@ -26,6 +26,7 @@ _PODMAN_OPTIONS = frozenset(
         "cpus",
         "pids_limit",
         "control_timeout_s",
+        "max_output_bytes",
     }
 )
 
@@ -79,4 +80,5 @@ def build_cli_runner(value: Mapping[str, Any] | None) -> CliRunner | None:
         cpus=options.get("cpus"),
         pids_limit=options.get("pids_limit", 256),
         control_timeout_s=options.get("control_timeout_s", 5.0),
+        max_output_bytes=options.get("max_output_bytes", 64 * 1024 * 1024),
     )

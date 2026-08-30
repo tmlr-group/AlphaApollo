@@ -86,6 +86,7 @@ runtimes:
           cpus: 4
           pids_limit: 256
           control_timeout_s: 5
+          max_output_bytes: 67108864
 ```
 
 The image is always selected by a local image ID or a repository digest and
@@ -108,10 +109,14 @@ a bounded tmpfs mounted `noexec`, and `HOME` points inside it: an agent CLI
 that writes a program under its home or temp directory and executes it will
 fail, deliberately. Image builders must place anything executable on the
 read-only image paths instead. Prompt and JSONL data remain on stdin/stdout.
+The launcher retains at most `max_output_bytes` of combined stdout and stderr
+(default 64 MiB). Exceeding the limit stops the container, discards the partial
+JSONL stream, and reports a nonzero run instead of parsing truncated records.
 Timeout and cancellation use bounded `stop`/`kill`; every path ends with
 bounded `rm --ignore` cleanup (`control_timeout_s`, default 5 seconds, bounds
-each control call). If removal misses that deadline but `podman container
-exists` confirms the container is gone, the completed outcome is preserved;
+each control call and the host-loopback Podman version probe). If removal
+misses that deadline but `podman container exists` confirms the container is
+gone, the completed outcome is preserved;
 only a container that verifiably still exists fails the call. Selecting Podman
 never falls back to the host if Podman, the image, a bridge asset, or cleanup
 is unavailable.
@@ -121,13 +126,17 @@ Networking has three deliberate states:
 - `network: false` (default) uses `--network none`.
 - `network: true` uses a private namespace with outbound access, but cannot
   reach host loopback.
-- `network: true` plus `host_loopback: true` opts into rootless Podman's
-  `slirp4netns:allow_host_loopback=true`. Only then are explicit
-  `localhost`/`127.0.0.1`/`::1` HTTP, WebSocket, and Codex provider URLs
-  projected to `host.containers.internal`; otherwise such a declaration fails
-  before spawn. The gateway maps to the host's canonical loopback address only,
-  so an endpoint on any other loopback address (for example `127.0.0.2`) fails
-  before spawn regardless of `host_loopback` — bind the service on `127.0.0.1`.
+- `network: true` plus `host_loopback: true` probes the bounded Podman client
+  version before spawn. Podman 3.x-5.x uses
+  `slirp4netns:allow_host_loopback=true`; Podman 6+ uses a dedicated pasta
+  `--map-host-loopback` address and an explicit `host.containers.internal`
+  entry because Podman 6 removed slirp4netns. Only then are explicit
+  `localhost`/`127.0.0.1` HTTP, WebSocket, and Codex provider URLs projected
+  to that hostname; otherwise such a declaration fails before spawn. The
+  mapping reaches only the host's IPv4 `127.0.0.1`, so IPv6 loopback (`::1`),
+  IPv4-mapped IPv6 loopback, and any other IPv4 loopback address (for example
+  `127.0.0.2`) fail before spawn regardless of `host_loopback` — bind the
+  service on `127.0.0.1`.
 
 Environment control does not require network access. While the container is
 alive, its authenticated descriptor declares both the host TCP transport and

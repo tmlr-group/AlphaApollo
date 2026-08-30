@@ -53,9 +53,10 @@ _BRIDGE_ENV_NAMES = frozenset(
 )
 _ENDPOINT_FILE = ".alphaapollo-environment.json"
 _PI_EXTENSION = Path(__file__).with_name("pi_extension.ts").resolve()
-# The rootless gateway maps exactly to the host's canonical loopback address.
-# Other 127.0.0.0/8 addresses are still loopback but unreachable through it.
-_CANONICAL_LOOPBACK_IPS = frozenset({ip_address("127.0.0.1"), ip_address("::1")})
+# The container projection targets the host's IPv4 loopback gateway. Other
+# loopback addresses, including IPv6 ::1, are not reachable through that
+# contract and must fail before the launcher starts a container.
+_PROJECTABLE_LOOPBACK_IPS = frozenset({ip_address("127.0.0.1")})
 _ENDPOINT_SCHEMES = frozenset({"http", "https", "ws", "wss"})
 
 
@@ -232,19 +233,24 @@ def _project_value(value: Any, *, workspace: Path, host_loopback: bool) -> Any:
 
 
 def _loopback_kind(hostname: str | None) -> str | None:
-    """Classify a URL host: ``None``, canonical loopback, or other loopback."""
+    """Classify a URL host: ``None``, projectable, or unsupported loopback."""
 
     if hostname is None:
         return None
     if hostname == "localhost":
-        return "canonical"
+        return "projectable"
     try:
         address = ip_address(hostname)
     except ValueError:
         return None
-    if not address.is_loopback:
+    # Python 3.10 does not classify IPv4-mapped IPv6 loopback addresses as
+    # loopback, while newer Python releases do. Keep the launcher contract
+    # stable across every supported interpreter and reject the IPv6 spelling
+    # below rather than letting it target the container's own loopback.
+    mapped = getattr(address, "ipv4_mapped", None)
+    if not address.is_loopback and not (mapped is not None and mapped.is_loopback):
         return None
-    return "canonical" if address in _CANONICAL_LOOPBACK_IPS else "other"
+    return "projectable" if address in _PROJECTABLE_LOOPBACK_IPS else "unsupported"
 
 
 def _project_endpoint(value: str, *, host_loopback: bool) -> str:
@@ -257,9 +263,9 @@ def _project_endpoint(value: str, *, host_loopback: bool) -> str:
     loopback = _loopback_kind(endpoint.hostname)
     if loopback is None:
         return value
-    if loopback == "other":
-        # slirp4netns maps the gateway to the host's canonical loopback address
-        # only; enabling host_loopback would not make this endpoint reachable.
+    if loopback == "unsupported":
+        # The launcher projects only the host's IPv4 127.0.0.1 gateway;
+        # enabling host_loopback cannot make another loopback address reachable.
         raise ValueError(
             f"loopback endpoint host {endpoint.hostname!r} is not reachable from a "
             "container; bind the service on 127.0.0.1"

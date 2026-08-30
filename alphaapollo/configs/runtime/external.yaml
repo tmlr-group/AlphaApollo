@@ -19,3 +19,4 @@ options:
   #     host_loopback: false
   #     pass_env: [OPENAI_API_KEY]
   #     control_timeout_s: 5  # bound for each stop/kill/rm/exists control call
+  #     max_output_bytes: 67108864  # combined stdout/stderr hard limit
