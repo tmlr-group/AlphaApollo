@@ -447,15 +447,52 @@ def test_evaluation_tool_grant_normalizes_and_requires_the_mandatory_tools() -> 
 
 
 def test_evaluation_tool_grant_rejects_tools_the_composition_cannot_serve() -> None:
-    """Perception and depth inspection have no provider or capability here."""
+    """Depth inspection needs a capability the attach-only Backend view lacks."""
 
-    for unsupported in ("segment", "detect_objects", "view_camera_meta", "back_project"):
+    for unsupported in ("view_camera_meta", "back_project"):
         with pytest.raises(ValueError, match=f"cannot grant \\['{unsupported}'\\]"):
             validate_evaluation_tool_ids(["vla_act", unsupported, "finish"])
 
 
+def test_perception_tools_are_grantable_and_ordered() -> None:
+    """Perception is supported now that a provider can be configured."""
+
+    assert validate_evaluation_tool_ids(["finish", "detect_objects", "segment", "vla_act"]) == (
+        "vla_act",
+        "segment",
+        "detect_objects",
+        "finish",
+    )
+
+
+class _PerceptionProvider:
+    def inspect(self, request: object) -> object:  # pragma: no cover - never called here
+        raise AssertionError("perception is not exercised by tool-registration tests")
+
+
+def test_runtime_agent_runner_rejects_an_invalid_perception_provider() -> None:
+    """A bad run-scoped provider must fail before any Episode starts."""
+
+    with pytest.raises(TypeError, match="perception_provider must implement PerceptionProvider"):
+        RuntimeAgentEpisodeRunner(
+            adapter=_Adapter(),
+            load_artifact=lambda _ref: b"",
+            system_prompt="Control the robot.",
+            prediction_horizon=10,
+            replan_steps=5,
+            max_vla_actions=5,
+            tool_timeout_s=None,
+            runtime_max_turns=4,
+            quarantine=lambda _error: None,
+            tool_ids=("vla_act", "segment", "finish"),
+            perception_provider=object(),
+        )
+
+
 def _tool_runner(tool_ids: Sequence[str]) -> RuntimeAgentEpisodeRunner:
+    needs_perception = bool({"segment", "detect_objects"} & set(tool_ids))
     return RuntimeAgentEpisodeRunner(
+        perception_provider=_PerceptionProvider() if needs_perception else None,
         adapter=_Adapter(),
         load_artifact=lambda _ref: b"",
         system_prompt="Control the robot.",
@@ -713,3 +750,113 @@ def test_runner_without_memory_sends_no_memory_metadata() -> None:
     runner(interaction)
 
     assert "agent_memory_context" not in seen["task"].metadata
+
+
+class _CountingPerceptionProvider:
+    """Records close attempts so an Episode cannot silently end the run's."""
+
+    def __init__(self) -> None:
+        self.close_calls = 0
+
+    @property
+    def closed(self) -> bool:
+        return self.close_calls > 0
+
+    def inspect(self, request: object) -> object:  # pragma: no cover - not called
+        raise AssertionError("perception is not exercised by lifetime tests")
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+def test_episode_teardown_leaves_the_run_scoped_perception_provider_open() -> None:
+    """Workflows owns one provider for the whole run; an Episode only borrows it.
+
+    PerceptionTools closes its provider and Episode teardown closes every tool,
+    so handing the shared provider straight to each Episode would close it after
+    the first one and leave every later segment call reporting a recoverable
+    failure against a dead transport.
+    """
+
+    provider = _CountingPerceptionProvider()
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        quarantine=lambda _error: None,
+        tool_ids=("vla_act", "segment", "detect_objects", "finish"),
+        perception_provider=provider,
+    )
+
+    for _episode in range(2):
+        runner._interaction = _interaction()
+        environment = runner.environment_factory(None)
+        environment.close()
+        assert provider.close_calls == 0, "an Episode closed the run's provider"
+
+    # The run, not the Episode, is what finally closes it.
+    provider.close()
+    assert provider.close_calls == 1
+
+
+@pytest.mark.parametrize("orientation", ["raw", "rotate_180", "upright", None])
+def test_perception_pixels_and_model_visible_frames_share_one_orientation(
+    orientation: str | None,
+) -> None:
+    """The planner projection and provider inference must see the same scene.
+
+    Perception results and any supported point prompts are planner-visible
+    coordinates. The shipped provider therefore orients the decoded stored
+    artifact before inference instead of translating every result afterward.
+    This checks the actual projection and provider preprocessing boundaries for
+    every declared storage convention and the compatibility default.
+    """
+
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from alphaapollo.common.environment.robotics.projection import (
+        load_observation_image_blocks,
+    )
+    from alphaapollo.common.execution.robotics.schemas import (
+        ArtifactRef,
+        PublicRobotObservation,
+        PublicRobotRGBView,
+        RobotCameraRole,
+    )
+    from examples.robotics.services.sam3_hf_server import _planner_visible_frame
+
+    # Asymmetric in both axes, so any correction changes the bytes.
+    source = Image.new("RGB", (4, 4), (0, 0, 255))
+    source.putpixel((0, 0), (255, 0, 0))
+    source.putpixel((3, 0), (0, 255, 0))
+    buffer = io.BytesIO()
+    source.save(buffer, format="PNG")
+    stored = buffer.getvalue()
+
+    view = PublicRobotRGBView(
+        name="fixed_camera",
+        role=RobotCameraRole.FIXED,
+        artifact_ref=ArtifactRef(id="1" * 64, type="image/png", created_by="test"),
+        orientation=orientation,
+    )
+    blocks = load_observation_image_blocks(
+        PublicRobotObservation(rgb_views=(view,)),
+        lambda _ref: stored,
+    )
+
+    url = blocks[1]["image_url"]["url"]
+    model_visible_bytes = base64.b64decode(url.split(",", 1)[1])
+    with Image.open(io.BytesIO(model_visible_bytes)) as image:
+        model_visible = np.asarray(image.convert("RGB"))
+    provider_visible = _planner_visible_frame(np.asarray(source), orientation)
+
+    np.testing.assert_array_equal(provider_visible, model_visible)

@@ -42,6 +42,9 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
+from alphaapollo.common.execution.robotics._libero_initial_states import (
+    libero_initial_state_load_context,
+)
 from alphaapollo.common.execution.robotics.backends.recording import (
     EpisodeRecorder,
     VideoSinkFactory,
@@ -753,6 +756,36 @@ def _task_environment_key(
     )
 
 
+def _load_task_init_states(suite: Any, task_index: int) -> Any:
+    """Read one task's initial states from the pinned LIBERO checkout.
+
+    LIBERO reads its ``.pruned_init`` files with a bare ``torch.load``. PyTorch
+    2.6 changed that call's ``weights_only`` default from False to True, and the
+    files are numpy pickles, so on torch >= 2.6 every LIBERO episode fails during
+    reset with an ``UnpicklingError`` before the simulator starts. The submodule
+    is pinned by revision and this Backend verifies that revision, so it cannot
+    be edited to fix this.
+
+    Allowlisting the four numpy globals these files use keeps ``weights_only``
+    on, so an unexpected type in a tampered file is still refused. Turning
+    ``weights_only`` off would restore the load by disabling that check for
+    everything, which is a much wider change than the problem needs.
+
+    The shared compatibility context serializes this process-wide allowance
+    with the preparation path. Injected lightweight suites remain usable when
+    the optional PyTorch dependency is absent.
+    """
+
+    try:
+        torch_module = importlib.import_module("torch")
+    except ModuleNotFoundError as exc:
+        if exc.name != "torch":
+            raise
+        torch_module = None
+    with libero_initial_state_load_context(torch_module):
+        return suite.get_task_init_states(task_index)
+
+
 class LiberoBackend:
     """Execute prepared LIBERO tasks in-process with environment-owned success."""
 
@@ -948,7 +981,7 @@ class LiberoBackend:
             suite = self._suite_loader(spec["suite"], spec["task_order_index"])
             suite_task = suite.get_task(spec["task_index"])
             self._validate_suite_task(spec, suite_task, instruction=task.instruction)
-            init_states = suite.get_task_init_states(spec["task_index"])
+            init_states = _load_task_init_states(suite, spec["task_index"])
             if context.initial_state_index >= len(init_states):
                 raise _LiberoProtocolValueError(
                     f"LIBERO initial_state_index {context.initial_state_index} is out of "

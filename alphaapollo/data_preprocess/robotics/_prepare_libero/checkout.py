@@ -14,6 +14,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from alphaapollo.common.execution.robotics._libero_initial_states import (
+    libero_initial_state_load_context,
+)
 from alphaapollo.data_preprocess.core import canonical_json
 
 _LIBERO_IMPORT_LOCK = threading.Lock()
@@ -62,47 +65,9 @@ def _checkout_config(import_root: Path) -> Iterator[None]:
 
 @contextmanager
 def _initial_state_load_compat(benchmark_module: Any) -> Iterator[None]:
-    """Allow the pinned official NumPy state files under PyTorch 2.6+.
+    """Apply the shared compatibility scope to one benchmark module."""
 
-    LIBERO's benchmark API calls ``torch.load(path)`` without an explicit
-    ``weights_only`` argument. PyTorch 2.6 changed that default to ``True``,
-    while LIBERO's committed ``*.pruned_init`` files contain plain NumPy
-    arrays. Keep the safer loader enabled and allow only the NumPy globals
-    needed to reconstruct those arrays. The allowance is scoped to the
-    serialized LIBERO import session and is restored before returning.
-
-    Older PyTorch versions and lightweight benchmark stubs may expose no
-    ``safe_globals`` context manager. Their historical loader behavior is
-    left untouched.
-    """
-
-    torch_module = getattr(benchmark_module, "torch", None)
-    serialization = getattr(torch_module, "serialization", None)
-    safe_globals = getattr(serialization, "safe_globals", None)
-    if not callable(safe_globals):
-        yield
-        return
-
-    import numpy as np
-
-    try:
-        numpy_multiarray = importlib.import_module("numpy._core.multiarray")
-    except ImportError:  # NumPy 1.x
-        numpy_multiarray = importlib.import_module("numpy.core.multiarray")
-    reconstruct = numpy_multiarray._reconstruct
-    reconstruct_entry: Any = reconstruct
-    if getattr(reconstruct, "__module__", None) != "numpy.core.multiarray":
-        # NumPy 2 moved the implementation to numpy._core, but the pinned
-        # checkpoint records the historical module name. PyTorch accepts an
-        # explicit serialized name for exactly this compatibility case.
-        reconstruct_entry = (reconstruct, "numpy.core.multiarray._reconstruct")
-    allowed = [
-        reconstruct_entry,
-        np.ndarray,
-        np.dtype,
-        type(np.dtype(np.float64)),
-    ]
-    with safe_globals(allowed):
+    with libero_initial_state_load_context(getattr(benchmark_module, "torch", None)):
         yield
 
 

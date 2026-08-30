@@ -14,6 +14,11 @@ from types import MappingProxyType
 from typing import Any, ClassVar, Literal
 
 from alphaapollo.common.artifacts.schemas import require_json_value
+from alphaapollo.common.execution.robotics.orientation import (
+    PlannerImageTransform,
+    planner_image_transform,
+    transform_stored_visible_pixel,
+)
 from alphaapollo.common.execution.robotics.protocol import (
     ROBOT_EPISODE_CAPABILITY,
     RobotBackend,
@@ -120,10 +125,10 @@ def _public_camera_matrix(
     return matrix
 
 
-def _public_camera_calibration(record: object, *, camera: str) -> dict[str, Any]:
+def _public_camera_dimensions(record: object, *, camera: str) -> dict[str, int]:
     if not isinstance(record, Mapping):
         raise ValueError(f"camera calibration for public camera {camera!r} must be a mapping")
-    required = ("width", "height", "intrinsics", "extrinsics")
+    required = ("width", "height")
     missing = [field for field in required if field not in record]
     if missing:
         raise ValueError(
@@ -140,6 +145,19 @@ def _public_camera_calibration(record: object, *, camera: str) -> dict[str, Any]
                 "must be a positive integer"
             )
         dimensions[field] = value
+    return dimensions
+
+
+def _public_camera_calibration(record: object, *, camera: str) -> dict[str, Any]:
+    if not isinstance(record, Mapping):
+        raise ValueError(f"camera calibration for public camera {camera!r} must be a mapping")
+    required = ("width", "height", "intrinsics", "extrinsics")
+    missing = [field for field in required if field not in record]
+    if missing:
+        raise ValueError(
+            f"camera calibration for public camera {camera!r} is missing required fields: {missing}"
+        )
+    dimensions = _public_camera_dimensions(record, camera=camera)
     return {
         **dimensions,
         "intrinsics": _public_camera_matrix(
@@ -410,11 +428,14 @@ class BackendRobotEpisode:
         pixel_x: int,
         pixel_y: int,
     ) -> RobotGroundedPoint:
+        """Ground one planner-visible pixel against the current stored frame."""
+
         self._require_active("back project")
         if not isinstance(self._backend, RobotGeometryBackend):
             raise RuntimeError("this episode does not expose live metric depth")
         try:
-            registry = self._camera_registry(self._backend.observe())
+            observation = self._backend.observe()
+            registry = self._camera_registry(observation)
         except Exception:  # noqa: BLE001 - Backend details must stay private
             failure = _public_camera_failure("back_project", camera=camera)
         else:
@@ -425,11 +446,69 @@ class BackendRobotEpisode:
         if backend_camera is None:
             raise ValueError(f"unknown camera {camera!r}; available: {sorted(registry)}")
         try:
+            public_observation = to_public_robot_observation(
+                observation,
+                camera_name_map=registry,
+            )
+            current_view = next(
+                (view for view in public_observation.rgb_views if view.name == camera),
+                None,
+            )
+            if current_view is not None:
+                orientation = current_view.orientation
+            else:
+                # The stored orientation is currently declared once for every
+                # view. Preserve it even when a v1 Backend advertises a camera
+                # without a resolvable image artifact: RAW must never enter the
+                # identity fallback merely because the public view is absent.
+                environment = observation.backend_metadata.get("environment")
+                orientation = (
+                    environment.get("image_orientation")
+                    if isinstance(environment, Mapping)
+                    else None
+                )
+            transform = planner_image_transform(orientation)
+            cameras = _public_camera_metadata(observation.backend_metadata)
+            camera_record = cameras.get(backend_camera, _MISSING)
+            dimensions = (
+                _public_camera_dimensions(
+                    camera_record,
+                    camera=camera,
+                )
+                if camera_record is not _MISSING
+                else None
+            )
+            if dimensions is None:
+                if transform is not PlannerImageTransform.IDENTITY:
+                    raise ValueError(
+                        "stored-to-visible pixel conversion requires trusted camera dimensions"
+                    )
+                # RobotGeometryBackend v1 did not require calibration metadata.
+                # Identity orientations need no conversion, so preserve that
+                # contract and validate the backend-returned dimensions below.
+                backend_pixel_x, backend_pixel_y = pixel_x, pixel_y
+            else:
+                backend_pixel_x, backend_pixel_y = transform_stored_visible_pixel(
+                    pixel_x=pixel_x,
+                    pixel_y=pixel_y,
+                    image_width=dimensions["width"],
+                    image_height=dimensions["height"],
+                    orientation=orientation,
+                )
             point = self._backend.back_project(
                 camera=backend_camera,
-                pixel_x=pixel_x,
-                pixel_y=pixel_y,
+                pixel_x=backend_pixel_x,
+                pixel_y=backend_pixel_y,
             )
+            if point.camera != backend_camera:
+                raise ValueError("grounded point camera disagrees with the requested camera")
+            if (point.pixel_x, point.pixel_y) != (backend_pixel_x, backend_pixel_y):
+                raise ValueError("grounded point pixel disagrees with the requested stored pixel")
+            if dimensions is not None and (point.image_width, point.image_height) != (
+                dimensions["width"],
+                dimensions["height"],
+            ):
+                raise ValueError("grounded point image size disagrees with camera metadata")
             # ``episode_steps_used`` is an atomic Backend status field. Do not
             # let a stale or malformed geometry result create a conflicting
             # counter in the public inspection payload.
@@ -437,10 +516,13 @@ class BackendRobotEpisode:
                 raise ValueError("grounded point step count disagrees with episode status")
             public_point = RobotGroundedPoint(
                 camera=camera,
-                pixel_x=point.pixel_x,
-                pixel_y=point.pixel_y,
-                image_width=point.image_width,
-                image_height=point.image_height,
+                # The private Backend reports the stored pixel it grounded;
+                # callers must continue to receive the point they selected in
+                # the planner-visible frame.
+                pixel_x=pixel_x,
+                pixel_y=pixel_y,
+                image_width=(point.image_width if dimensions is None else dimensions["width"]),
+                image_height=(point.image_height if dimensions is None else dimensions["height"]),
                 depth_m=point.depth_m,
                 world_xyz=point.world_xyz,
                 steps_used=point.steps_used,
