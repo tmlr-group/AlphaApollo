@@ -55,9 +55,7 @@ _PODMAN_CONTROL_ENV_PREFIXES = (
 )
 _PODMAN_CONTROL_ENV_NAMES = frozenset({"TMPDIR"})
 _PODMAN_CLIENT_VERSION_FORMAT = "{{.Client.Version}}"
-_PODMAN_VERSION = re.compile(
-    r"(?P<major>[0-9]+)(?:\.[0-9]+)+(?:[-+][0-9A-Za-z.-]+)?\Z"
-)
+_PODMAN_VERSION = re.compile(r"(?P<major>[0-9]+)(?:\.[0-9]+)+(?:[-+][0-9A-Za-z.-]+)?\Z")
 _PASTA_HOST_LOOPBACK_IP = "169.254.1.3"
 _POLL_INTERVAL_S = 0.1
 _DRAIN_TIMEOUT_S = 10.0
@@ -514,19 +512,14 @@ class PodmanCliRunner:
                     pipe.close()
 
         if output_limited:
-            stderr = (
-                "external agent output exceeded "
-                f"max_output_bytes={self.max_output_bytes}"
-            )
+            stderr = f"external agent output exceeded max_output_bytes={self.max_output_bytes}"
         else:
             stderr = bytes(buffers["stderr"]).decode("utf-8", errors="replace")
         if drain_diagnostic:
             stderr = f"{stderr}\n{drain_diagnostic}".lstrip()
         return _CommunicationResult(
             stdout=(
-                ""
-                if output_limited
-                else bytes(buffers["stdout"]).decode("utf-8", errors="replace")
+                "" if output_limited else bytes(buffers["stdout"]).decode("utf-8", errors="replace")
             ),
             stderr=stderr,
             timed_out=termination == "timed_out",

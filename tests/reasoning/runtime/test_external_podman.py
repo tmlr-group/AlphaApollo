@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -308,9 +309,7 @@ def test_network_access_stays_in_a_private_container_namespace(
     container_env = [argv[index + 1] for index, value in enumerate(argv) if value == "--env"]
     assert "HOST_ONLY_AGENT_SECRET" not in container_env
     assert "ambient-value-must-not-cross" not in argv
-    assert _control_commands(control) == [
-        ["podman", "rm", "-f", "--ignore", _container_name(argv)]
-    ]
+    assert _control_commands(control) == [["podman", "rm", "-f", "--ignore", _container_name(argv)]]
 
 
 @pytest.mark.parametrize("podman_version", ["3.4.4", "5.7.0-dev"])
@@ -430,9 +429,7 @@ def test_host_loopback_version_probe_fails_before_spawn(
         )
 
     assert popen_calls == []
-    assert _control_commands(control) == [
-        ["podman", "version", "--format", "{{.Client.Version}}"]
-    ]
+    assert _control_commands(control) == [["podman", "version", "--format", "{{.Client.Version}}"]]
 
 
 def test_host_loopback_wraps_a_version_probe_transport_failure(
@@ -952,6 +949,86 @@ def test_real_podman_runs_a_credential_free_jsonl_fixture(tmp_path: Path) -> Non
         '{"type":"turn.completed","usage":{"input_tokens":0,'
         '"cached_input_tokens":0,"output_tokens":0}}',
     ]
+
+
+@pytest.mark.skipif(
+    os.environ.get("ALPHAAPOLLO_RUN_REAL_PODMAN") != "1",
+    reason="set ALPHAAPOLLO_RUN_REAL_PODMAN=1 on a rootless-Podman host",
+)
+def test_real_podman_rejects_output_above_the_configured_limit(tmp_path: Path) -> None:
+    image = os.environ.get("ALPHAAPOLLO_EXTERNAL_AGENT_SMOKE_IMAGE")
+    if image is None:
+        pytest.fail(
+            "ALPHAAPOLLO_EXTERNAL_AGENT_SMOKE_IMAGE must name a local immutable image "
+            "when the real Podman smoke is enabled"
+        )
+
+    result = PodmanCliRunner(image=image, max_output_bytes=8)(
+        ["python3", "-c", "import sys;sys.stdout.write('x'*9)"],
+        prompt="",
+        workspace=tmp_path,
+        timeout_s=30,
+        env={},
+    )
+
+    assert result == CliRun(
+        "",
+        "external agent output exceeded max_output_bytes=8",
+        -1,
+        timed_out=False,
+    )
+
+
+@pytest.mark.skipif(
+    os.environ.get("ALPHAAPOLLO_RUN_REAL_PODMAN") != "1",
+    reason="set ALPHAAPOLLO_RUN_REAL_PODMAN=1 on a rootless-Podman host",
+)
+def test_real_podman_reaches_projected_ipv4_loopback(tmp_path: Path) -> None:
+    image = os.environ.get("ALPHAAPOLLO_EXTERNAL_AGENT_SMOKE_IMAGE")
+    if image is None:
+        pytest.fail(
+            "ALPHAAPOLLO_EXTERNAL_AGENT_SMOKE_IMAGE must name a local immutable image "
+            "when the real Podman smoke is enabled"
+        )
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - stdlib handler contract
+            body = b"loopback ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _format: str, *args: object) -> None:
+            del args
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address
+        result = PodmanCliRunner(
+            image=image,
+            network=True,
+            host_loopback=True,
+        )(
+            [
+                "python3",
+                "-c",
+                "import sys,urllib.request;print(urllib.request.urlopen(sys.argv[1]).read().decode())",
+                f"http://{host}:{port}/health",
+            ],
+            prompt="",
+            workspace=tmp_path,
+            timeout_s=30,
+            env={},
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+    assert result == CliRun("loopback ok\n", "", 0, timed_out=False)
 
 
 @pytest.mark.skipif(
