@@ -21,6 +21,9 @@ sources by benchmark:
   compatibility report.
 - `bio/perturbhd/` owns canonical PerturbHD source/split evidence, public and
   protected unit contracts, evaluator images, and the Ready-only freeze handoff.
+  `conformance.py`, `source_and_splits.py`, `reconstruction.py`,
+  `evaluator_image.py`, and `freeze.py` read as the offline pipeline;
+  `dataloader.py` and `evaluator.py` own the narrow runtime handoff.
 - `bio/prepare_gene_discovery.py` owns Replogle/PerturbHD normalization and
   post-inference calibration; it does not start STATE, run an Agent workflow,
   or render results. Frozen STATE process execution lives in

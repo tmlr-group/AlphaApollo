@@ -1,4 +1,4 @@
-"""Source verification and split reconstruction for canonical PerturbHD units."""
+"""Verify PerturbHD sources and build split evidence from those attestations."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 from alphaapollo.data_preprocess.io import commit_directory
 
-from .artifacts import ANALYSIS_ARCHIVE_DIGEST, verified_analysis_directory
+from .conformance import ANALYSIS_ARCHIVE_DIGEST, verified_analysis_directory
 from .contracts import (
     DATASET_IDS,
     GATE_A_SOURCE_IDS,

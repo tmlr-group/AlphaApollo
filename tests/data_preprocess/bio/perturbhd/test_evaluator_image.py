@@ -9,7 +9,10 @@ from unittest.mock import patch
 
 import pytest
 
-from alphaapollo.common.grader.bio import EvaluationSandboxUnavailable
+from alphaapollo.common.grader.bio import (
+    EvaluationSandboxUnavailable,
+    load_packaged_bio_grading_config,
+)
 from alphaapollo.data_preprocess.bio.perturbhd import (
     PerturbHDCandidateIndex,
     PerturbHDEvaluatorBuildManifest,
@@ -18,7 +21,7 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     file_digest,
     load_contract,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.reconstruct import write_json_atomic
+from alphaapollo.data_preprocess.bio.perturbhd.source_and_splits import write_json_atomic
 
 FIXTURES = Path(__file__).with_name("fixtures")
 
@@ -207,6 +210,9 @@ def test_smoke_runtime_outage_is_inconclusive(tmp_path: Path) -> None:
                         ),
                         "org.alphaapollo.perturbhd.grader-bundle-digest": (
                             canonical_grader_bundle_digest()
+                        ),
+                        "org.alphaapollo.perturbhd.grading-config-digest": (
+                            load_packaged_bio_grading_config().digest
                         ),
                     }
                 },

@@ -18,10 +18,25 @@ def evaluate_request(bundle: object, request: object) -> dict[str, object]:
     """Evaluate complete rankings and return aggregate metrics only."""
 
     protected = _mapping(bundle, "protected evaluator bundle")
-    if set(protected) != {"schema_version", "unit_id", "budget", "fdr", "rows"}:
+    if set(protected) != {
+        "schema_version",
+        "unit_id",
+        "grading_config_digest",
+        "budget",
+        "fdr",
+        "rows",
+    }:
         raise ValueError("protected evaluator bundle has an unexpected schema")
     if protected["schema_version"] != 1 or not isinstance(protected["unit_id"], str):
         raise ValueError("protected evaluator bundle has invalid identity")
+    config_digest = protected["grading_config_digest"]
+    if (
+        not isinstance(config_digest, str)
+        or len(config_digest) != 71
+        or not config_digest.startswith("sha256:")
+        or any(character not in "0123456789abcdef" for character in config_digest[7:])
+    ):
+        raise ValueError("protected evaluator bundle has invalid grading config identity")
     budget = _fraction(protected["budget"], "budget")
     fdr = _fraction(protected["fdr"], "fdr")
     rows = protected["rows"]

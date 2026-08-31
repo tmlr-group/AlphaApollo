@@ -21,6 +21,7 @@ from alphaapollo.common.grader.bio import (
     PodmanEvaluationSandbox,
     RankingRow,
     RankingSubmission,
+    load_packaged_bio_grading_config,
     run_aggregate,
 )
 from alphaapollo.common.grader.bio.image_entrypoint import evaluate_request
@@ -34,7 +35,7 @@ from .contracts import (
     PerturbHDTaskContract,
     reviewed_license_identifier,
 )
-from .reconstruct import write_json_atomic
+from .source_and_splits import write_json_atomic
 
 _IMAGE_REFERENCE = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
 _IMAGE_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9./:_-]*$")
@@ -43,6 +44,7 @@ _LABELS = {
     "org.alphaapollo.perturbhd.evaluator-contract-digest",
     "org.alphaapollo.perturbhd.evaluator-build-manifest-digest",
     "org.alphaapollo.perturbhd.grader-bundle-digest",
+    "org.alphaapollo.perturbhd.grading-config-digest",
 }
 _MAX_UNIT_INPUT_BYTES = 256 * 1024 * 1024
 
@@ -85,6 +87,7 @@ def build_evaluator_image(
         "evaluator_build_manifest.json",
         PerturbHDEvaluatorBuildManifest,
     )
+    grading = load_packaged_bio_grading_config()
     contract.to_task_package(index)
     if (
         contract.digest != build_manifest.task_contract_digest
@@ -95,6 +98,8 @@ def build_evaluator_image(
         or len(index.rows) != build_manifest.row_count
         or contract.unit_id != index.unit_id
         or contract.unit_id != build_manifest.unit_id
+        or contract.budget_fraction != grading.metrics.budget_fraction
+        or contract.fdr_target != grading.metrics.fdr_target
     ):
         raise ValueError("evaluator build inputs do not agree")
     context = Path(tempfile.mkdtemp(prefix=".perturbhd-image-", dir=output_root))
@@ -134,7 +139,12 @@ def build_evaluator_image(
             )
         else:
             try:
-                bundle = _protected_bundle(labels_payload, contract, index)
+                bundle = _protected_bundle(
+                    labels_payload,
+                    contract,
+                    index,
+                    grading_config_digest=grading.digest,
+                )
             except RuntimeError:
                 report = _image_failure(
                     contract,
@@ -171,6 +181,7 @@ def build_evaluator_image(
                     contract.evaluator_contract_digest,
                     build_manifest.digest,
                     grader_bundle_digest,
+                    grading.digest,
                 ),
                 encoding="utf-8",
             )
@@ -282,6 +293,8 @@ def _protected_bundle(
     labels_payload: bytes,
     contract: PerturbHDTaskContract,
     index: PerturbHDCandidateIndex,
+    *,
+    grading_config_digest: str,
 ) -> dict[str, object]:
     try:
         import pyarrow as pa
@@ -322,6 +335,7 @@ def _protected_bundle(
     return {
         "schema_version": 1,
         "unit_id": contract.unit_id,
+        "grading_config_digest": grading_config_digest,
         "budget": contract.budget_fraction,
         "fdr": contract.fdr_target,
         "rows": ordered,
@@ -334,6 +348,7 @@ def _containerfile(
     evaluator_contract_digest: str,
     build_manifest_digest: str,
     grader_bundle_digest: str,
+    grading_config_digest: str,
 ) -> str:
     return (
         f"FROM {base_image}\n"
@@ -346,6 +361,8 @@ def _containerfile(
         f'"{build_manifest_digest}"\n'
         "LABEL org.alphaapollo.perturbhd.grader-bundle-digest="
         f'"{grader_bundle_digest}"\n'
+        "LABEL org.alphaapollo.perturbhd.grading-config-digest="
+        f'"{grading_config_digest}"\n'
         "COPY alphaapollo /opt/perturb-hd/alphaapollo\n"
         "COPY evaluator-bundle.json /opt/perturb-hd/evaluator-bundle.json\n"
         "COPY --chmod=0500 evaluate /opt/perturb-hd/bin/evaluate\n"
@@ -422,6 +439,7 @@ def _inspect_and_smoke(
         "org.alphaapollo.perturbhd.evaluator-contract-digest": contract.evaluator_contract_digest,
         "org.alphaapollo.perturbhd.evaluator-build-manifest-digest": build_manifest.digest,
         "org.alphaapollo.perturbhd.grader-bundle-digest": grader_bundle_digest,
+        "org.alphaapollo.perturbhd.grading-config-digest": bundle["grading_config_digest"],
     }
     labels_verified = (
         inspected.returncode == 0
@@ -444,6 +462,7 @@ def _inspect_and_smoke(
         )
     binding = PerturbHDEvaluatorBinding(
         evaluator_contract_digest=contract.evaluator_contract_digest,
+        grading_config_digest=str(bundle["grading_config_digest"]),
         image_reference=f"{image_name}@{digest}",
     )
     smoke_passed = False

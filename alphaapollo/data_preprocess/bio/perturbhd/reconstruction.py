@@ -20,7 +20,7 @@ from typing import Any
 from alphaapollo.data_preprocess.bio.task_package import TaskPackage
 from alphaapollo.data_preprocess.io import commit_directory
 
-from .artifacts import (
+from .conformance import (
     ANALYSIS_ARCHIVE_DIGEST,
     UPSTREAM_REVISION,
     load_official_unit,
@@ -54,7 +54,7 @@ from .contracts import (
     load_conformance_report,
     load_contract,
 )
-from .reconstruct import (
+from .source_and_splits import (
     load_source_registry,
     source_path,
     verify_sources,

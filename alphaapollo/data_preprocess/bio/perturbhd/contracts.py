@@ -1,4 +1,10 @@
-"""Versioned public and trusted contracts for canonical PerturbHD units."""
+"""Versioned public and trusted contracts for canonical PerturbHD units.
+
+The models stay together because their JSON Schema registry and digest lineage are
+one versioned contract. Read in pipeline order: shared primitives, candidate/split
+identity, source evidence, task/evaluator bindings, build/freeze evidence,
+conformance evidence, then safe readers.
+"""
 
 from __future__ import annotations
 
@@ -97,6 +103,9 @@ _LICENSE_PLACEHOLDERS = frozenset(
 )
 
 
+# ---- Shared digest and identity primitives ---------------------------------------
+
+
 def reviewed_license_identifier(value: str | None) -> bool:
     return value is not None and value.strip().casefold() not in _LICENSE_PLACEHOLDERS
 
@@ -146,6 +155,9 @@ def file_digest(path: Path) -> str:
 
 def unit_id(dataset_id: str, seed: int) -> str:
     return f"{dataset_id}-seed{seed}"
+
+
+# ---- Candidate and split identity ------------------------------------------------
 
 
 class CandidateIndexRow(BaseModel):
@@ -230,6 +242,9 @@ class PerturbHDSplitManifest(BaseModel):
     @property
     def test_perturbations(self) -> tuple[str, ...]:
         return tuple(member.perturbation for member in self.members if member.split == "test")
+
+
+# ---- Source identity, verification, and split evidence ---------------------------
 
 
 class SourcePolicy(BaseModel):
@@ -474,6 +489,9 @@ class PerturbHDSplitBuildReport(BaseModel):
         return canonical_digest(self.model_dump(mode="json"))
 
 
+# ---- Public task and protected evaluator bindings --------------------------------
+
+
 class PerturbHDTaskContract(BaseModel):
     model_config = StrictModel
 
@@ -597,6 +615,7 @@ class PerturbHDEvaluatorBinding(BaseModel):
 
     schema_version: Literal[1] = SCHEMA_VERSION
     evaluator_contract_digest: Digest
+    grading_config_digest: Digest
     image_reference: NonEmpty
 
     @model_validator(mode="after")
@@ -627,6 +646,9 @@ class PerturbHDEvaluatorBuildManifest(BaseModel):
     @property
     def digest(self) -> str:
         return canonical_digest(self.model_dump(mode="json"))
+
+
+# ---- Reconstruction, image, scale, and freeze evidence ---------------------------
 
 
 class PerturbHDReconstructionEnvironment(BaseModel):
@@ -1024,6 +1046,9 @@ class PerturbHDFreezeManifest(BaseModel):
         return canonical_digest(self.model_dump(mode="json"))
 
 
+# ---- Official-archive conformance evidence ---------------------------------------
+
+
 class PerturbHDConformanceCell(BaseModel):
     model_config = StrictModel
 
@@ -1157,6 +1182,9 @@ class PerturbHDConformanceReport(BaseModel):
     @property
     def digest(self) -> str:
         return canonical_digest(self.model_dump(mode="json"))
+
+
+# ---- Safe loading and public handoff resolution ----------------------------------
 
 
 def load_contract(path: Path, model: type[ContractModel]) -> ContractModel:

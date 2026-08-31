@@ -6,6 +6,11 @@
       "title": "Evaluator Contract Digest",
       "type": "string"
     },
+    "grading_config_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Grading Config Digest",
+      "type": "string"
+    },
     "image_reference": {
       "pattern": "^\\S(?:.*\\S)?$",
       "title": "Image Reference",
@@ -20,6 +25,7 @@
   },
   "required": [
     "evaluator_contract_digest",
+    "grading_config_digest",
     "image_reference"
   ],
   "title": "PerturbHDEvaluatorBinding",

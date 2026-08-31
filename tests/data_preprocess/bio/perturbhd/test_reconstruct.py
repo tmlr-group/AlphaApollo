@@ -28,7 +28,7 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     load_source_registry,
     verify_sources,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.reconstruct import (
+from alphaapollo.data_preprocess.bio.perturbhd.source_and_splits import (
     _MAX_SPLIT_PICKLE_BYTES,
     _observe_file_at,
     _observe_revision,
@@ -110,7 +110,7 @@ def test_acquisition_rejects_unapproved_initial_host_before_network(tmp_path: Pa
 
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+            "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits.load_source_registry",
             return_value=patched_registry,
         ),
         patch("urllib.request.build_opener") as opener,
@@ -169,7 +169,7 @@ def test_acquisition_rejects_a_download_replaced_before_publication(tmp_path: Pa
     opener = SimpleNamespace(open=lambda *_args, **_kwargs: Response(expected))
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+            "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits.load_source_registry",
             return_value=patched_registry,
         ),
         patch("urllib.request.build_opener", return_value=opener),
@@ -210,7 +210,7 @@ def test_concurrent_acquisition_downloads_and_publishes_once(tmp_path: Path) -> 
 
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+            "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits.load_source_registry",
             return_value=patched_registry,
         ),
         patch("urllib.request.build_opener", return_value=Opener()),
@@ -250,7 +250,7 @@ def test_source_verification_classifies_a_dirty_checkout_as_mismatch(tmp_path: P
     patched_registry = type(registry).model_validate_json(json.dumps(payload))
 
     with patch(
-        "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+        "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits.load_source_registry",
         return_value=patched_registry,
     ):
         report = verify_sources(tmp_path, scope="gate-a")
@@ -271,11 +271,11 @@ def test_source_verification_classifies_git_observation_failures(
     registry = load_source_registry()
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct._observe_revision",
+            "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits._observe_revision",
             side_effect=failure,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+            "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits.load_source_registry",
             return_value=registry,
         ),
     ):
@@ -475,7 +475,7 @@ def test_revision_source_uses_open_checkout_during_replace_and_restore(
         return result
 
     with patch(
-        "alphaapollo.data_preprocess.bio.perturbhd.reconstruct._run_git_at",
+        "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits._run_git_at",
         side_effect=swap_path,
     ):
         assert _observe_revision(entry, tmp_path) == revision
@@ -601,15 +601,15 @@ def test_artifact_split_build_publishes_one_inconclusive_bundle(tmp_path: Path) 
     (stale / "stale").write_text("old", encoding="utf-8")
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.verified_analysis_directory",
+            "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits.verified_analysis_directory",
             verified,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct._read_split_frame",
+            "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits._read_split_frame",
             return_value=frame,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct._package_version",
+            "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits._package_version",
             return_value="test",
         ),
     ):
@@ -655,7 +655,7 @@ def test_imported_split_build_stays_inconclusive_without_owned_gears_receipt(
             )
 
     with patch(
-        "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+        "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits.load_source_registry",
         return_value=registry,
     ):
         reference_build = _build_reference_split_bundle(tmp_path)
@@ -726,7 +726,7 @@ def test_imported_split_build_fails_on_contradictory_passed_source_evidence(
     verification_path = write_json_atomic(tmp_path / "source-report.json", verification)
 
     with patch(
-        "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+        "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits.load_source_registry",
         return_value=registry,
     ):
         reference_build = _build_reference_split_bundle(tmp_path)
@@ -771,7 +771,7 @@ def test_imported_split_build_fails_on_mixed_missing_and_contradictory_evidence(
     verification_path = write_json_atomic(tmp_path / "source-report.json", verification)
 
     with patch(
-        "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+        "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits.load_source_registry",
         return_value=registry,
     ):
         reference_build = _build_reference_split_bundle(tmp_path)
@@ -825,7 +825,7 @@ def test_imported_split_build_keeps_present_unreviewed_bytes_inconclusive(
     verification_path = write_json_atomic(tmp_path / "source-report.json", verification)
 
     with patch(
-        "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+        "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits.load_source_registry",
         return_value=registry,
     ):
         reference_build = _build_reference_split_bundle(tmp_path)
@@ -876,15 +876,15 @@ def _build_reference_split_bundle(tmp_path: Path) -> Path:
     output = tmp_path / "reference"
     with (
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.verified_analysis_directory",
+            "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits.verified_analysis_directory",
             verified,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct._read_split_frame",
+            "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits._read_split_frame",
             return_value=frame,
         ),
         patch(
-            "alphaapollo.data_preprocess.bio.perturbhd.reconstruct._package_version",
+            "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits._package_version",
             return_value="test",
         ),
     ):

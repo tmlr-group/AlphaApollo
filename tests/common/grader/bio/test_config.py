@@ -16,6 +16,7 @@ def test_packaged_config_builds_budget_and_digest_pinned_sandbox() -> None:
     config = load_packaged_bio_grading_config()
 
     assert config.validation_budget().remaining == 16
+    assert config.digest.startswith("sha256:") and len(config.digest) == 71
     sandbox = config.sandbox.build(image=f"local/evaluator@sha256:{'a' * 64}")
     command = sandbox.command()
 

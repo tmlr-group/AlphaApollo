@@ -271,6 +271,7 @@ def test_evaluator_binding_rejects_mutable_image_tags() -> None:
     with pytest.raises(ValueError, match="OCI sha256 digest"):
         PerturbHDEvaluatorBinding(
             evaluator_contract_digest=SHA_A,
+            grading_config_digest=SHA_B,
             image_reference="localhost/perturbhd:v1",
         )
 

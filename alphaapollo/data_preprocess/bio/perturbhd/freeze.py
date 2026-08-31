@@ -10,7 +10,7 @@ from pathlib import Path
 
 from alphaapollo.data_preprocess.io import commit_directory
 
-from .artifacts import UPSTREAM_REVISION
+from .conformance import UPSTREAM_REVISION
 from .contracts import (
     DATASET_IDS,
     DISPLAY_METHODS,
@@ -41,16 +41,16 @@ from .contracts import (
     unit_id,
 )
 from .evaluator_image import canonical_grader_bundle_digest, canonical_metrics_digest
-from .reconstruct import (
-    gate_b_verification_failure,
-    load_source_registry,
-    representative_verification_failure,
-    write_json_atomic,
-)
 from .reconstruction import (
     PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
     REPRESENTATIVE_UNIT,
     SOURCE_BY_DATASET,
+)
+from .source_and_splits import (
+    gate_b_verification_failure,
+    load_source_registry,
+    representative_verification_failure,
+    write_json_atomic,
 )
 
 

@@ -13,6 +13,7 @@ def _bundle() -> dict[str, object]:
     return {
         "schema_version": 1,
         "unit_id": "dataset-seed1",
+        "grading_config_digest": f"sha256:{'a' * 64}",
         "budget": 0.5,
         "fdr": 0.2,
         "rows": [

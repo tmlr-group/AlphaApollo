@@ -26,7 +26,6 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     load_source_registry,
     unit_id,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.reconstruct import write_json_atomic
 from alphaapollo.data_preprocess.bio.perturbhd.reconstruction import (
     EFFECT_TOLERANCE,
     REPRESENTATIVE_UNIT,
@@ -37,6 +36,7 @@ from alphaapollo.data_preprocess.bio.perturbhd.reconstruction import (
     run_all_unit_reconstruction,
     run_representative_reconstruction,
 )
+from alphaapollo.data_preprocess.bio.perturbhd.source_and_splits import write_json_atomic
 
 
 def test_missing_raw_evidence_publishes_inconclusive_report_and_no_unit(tmp_path: Path) -> None:

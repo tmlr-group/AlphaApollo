@@ -1,6 +1,6 @@
 """Canonical PerturbHD preparation, conformance, and freeze contracts."""
 
-from .artifacts import (
+from .conformance import (
     ANALYSIS_ARCHIVE_DIGEST,
     ANALYSIS_ARCHIVE_SIZE,
     run_official_archive_conformance,
@@ -62,21 +62,28 @@ from .contracts import (
     resolve_task_handoff,
     unit_id,
 )
+from .dataloader import (
+    PerturbHDDatasetConfig,
+    PerturbHDTask,
+    load_perturbhd_dataset_config,
+    load_perturbhd_tasks,
+)
+from .evaluator import build_final_evaluator, build_validation_evaluator
 from .evaluator_image import build_evaluator_image
 from .freeze import freeze_perturbhd, load_ready_freeze
-from .reconstruct import (
-    acquire_source,
-    build_artifact_split_manifests,
-    build_imported_split_manifests,
-    load_source_registry,
-    verify_sources,
-)
 from .reconstruction import (
     EFFECT_TOLERANCE,
     PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
     REPRESENTATIVE_UNIT,
     run_all_unit_reconstruction,
     run_representative_reconstruction,
+)
+from .source_and_splits import (
+    acquire_source,
+    build_artifact_split_manifests,
+    build_imported_split_manifests,
+    load_source_registry,
+    verify_sources,
 )
 
 __all__ = [
@@ -134,6 +141,8 @@ __all__ = [
     "build_artifact_split_manifests",
     "build_imported_split_manifests",
     "build_evaluator_image",
+    "build_final_evaluator",
+    "build_validation_evaluator",
     "canonical_digest",
     "file_digest",
     "freeze_perturbhd",
@@ -141,6 +150,8 @@ __all__ = [
     "load_contract",
     "load_source_registry",
     "load_ready_freeze",
+    "load_perturbhd_tasks",
+    "load_perturbhd_dataset_config",
     "resolve_task",
     "resolve_task_handoff",
     "resolve_ready_task_handoff",
@@ -151,4 +162,6 @@ __all__ = [
     "verify_analysis_archive",
     "verify_sources",
     "write_conformance_report",
+    "PerturbHDDatasetConfig",
+    "PerturbHDTask",
 ]

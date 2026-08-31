@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.resources
+import json
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import yaml
@@ -172,6 +174,18 @@ class BioGradingConfig:
 
     def validation_budget(self) -> ValidationBudget:
         return ValidationBudget(self.validation_max_calls)
+
+    @property
+    def digest(self) -> str:
+        """Identify every result-affecting value in the packaged grading recipe."""
+
+        payload = json.dumps(
+            asdict(self),
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode()
+        return f"sha256:{hashlib.sha256(payload).hexdigest()}"
 
 
 def load_packaged_bio_grading_config() -> BioGradingConfig:
