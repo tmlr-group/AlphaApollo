@@ -445,6 +445,54 @@ class TestHonestLabelling:
         assert result.turns[0].generation_response.usage == {}
         assert result.turns[-1].generation_response.usage == {"output_tokens": 7}
 
+    def test_a_text_only_answer_is_submitted_instead_of_being_dropped(self) -> None:
+        """An agent that only spoke must still have its answer graded.
+
+        An Environment-backed agent can finish without emitting a single event
+        the parser recognises, while still returning final text. The gate that
+        decides whether to submit that text asks whether the stream ends with
+        generation no observation closed. An empty stream produces no turns at
+        all, so the gate reads False and the answer is never stepped into the
+        Environment.
+
+        The episode then reaches projection with an answer but no transition.
+        Projection synthesizes a turn from the text, binding demands one
+        transition for it, finds none, and raises
+        `RuntimeError("external agent reported tool activity that did not step
+        the Runtime-owned Environment")` -- naming tool activity that never
+        happened, for a run whose only fault was answering in one breath.
+        """
+
+        class _SilentSession:
+            def run(self, _task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del workspace
+                return ExternalRunOutcome(final_text="the drawer is already closed", events=())
+
+            def close(self) -> None:
+                return None
+
+        environments: list[_RecordingEnvironment] = []
+
+        def environment_factory(_task: AgentTask) -> _RecordingEnvironment:
+            environment = _RecordingEnvironment()
+            environments.append(environment)
+            return environment
+
+        runtime = ExternalAgentRuntime(
+            _SilentSession,
+            agent="fake",
+            model="m",
+            environment_factory=environment_factory,
+        )
+
+        result = runtime.run(_task())
+
+        assert environments[0].actions == ["the drawer is already closed"]
+        assert result.final_text == "the drawer is already closed"
+        assert len(result.turns) == 1
+        assert result.turns[0].environment_transition.done is True
+        assert result.turns[0].environment_transition.success is True
+
 
 class TestRunBatchContract:
     def test_environment_backed_run_retains_real_transitions(self) -> None:

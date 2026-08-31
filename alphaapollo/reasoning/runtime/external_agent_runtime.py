@@ -342,11 +342,19 @@ def _split_turns(events: Sequence[ExternalEvent]) -> list[_TurnDraft]:
     return drafts
 
 
-def _has_unbound_generation(events: Sequence[ExternalEvent]) -> bool:
+def _has_unbound_generation(events: Sequence[ExternalEvent], *, final_text: str) -> bool:
     """Whether the stream ends with generation not closed by an observation."""
 
     drafts = _split_turns(events)
-    return bool(drafts and not drafts[-1].observations)
+    if not drafts:
+        # No recognised event at all. That is still unclosed generation when the
+        # agent produced an answer in one breath, and the answer must be
+        # submitted: dropping it makes projection synthesize a turn with no
+        # transition to bind, which is then reported as unbridged tool activity
+        # that never happened. A provider error that stops before any generation
+        # leaves no answer, and must not step the Environment.
+        return bool(final_text)
+    return not drafts[-1].observations
 
 
 def _observation(draft: _TurnDraft) -> EnvironmentObservation:
@@ -1155,7 +1163,9 @@ class ExternalAgentRuntime(AgentRuntime):
                         transitions = list(environment_socket.transitions)
                         if (
                             not transitions or not transitions[-1].done
-                        ) and _has_unbound_generation(outcome.events):
+                        ) and _has_unbound_generation(
+                            outcome.events, final_text=outcome.final_text
+                        ):
                             response = GenerationResponse(
                                 request_id=f"{session_task.task_id}:final",
                                 content=outcome.final_text,
