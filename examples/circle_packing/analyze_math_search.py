@@ -275,7 +275,7 @@ def _plot(summary_dir: Path, rows: list[dict[str, Any]]) -> None:
             rounds,
             best,
             marker=marker,
-            markevery=(len(rounds) - 1,),
+            markevery=[len(rounds) - 1],
             linewidth=1.8,
             label=LABELS[method],
         )
