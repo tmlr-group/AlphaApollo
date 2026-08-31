@@ -35,7 +35,13 @@ reasoning/
 │   ├── evaluator.py                # ordered run, retry, cache, and fatal semantics
 │   ├── methods/                    # implementations of the evaluation-method protocol
 │   │   ├── direct.py               # Direct VLA evaluation method
-│   │   └── agentic.py              # Agent runtime bridge and Agentic VLA method
+│   │   ├── agentic.py              # facade: the supported Agentic import surface
+│   │   └── _agentic/               # split Agentic implementation, one boundary per module
+│   │       ├── grants.py           # the tool vocabulary an evaluation Agent may be given
+│   │       ├── vla_provider.py     # episode-scoped inference, timeout, fatal quarantine
+│   │       ├── finish_environment.py  # the typed STOP boundary
+│   │       ├── outcome.py          # the run outcome contract and its validation
+│   │       └── runner.py           # the episode runner, its memory seam, tool wiring
 │   ├── manifests.py                # run manifests and Episode resume validation
 │   └── metrics.py                  # task/Suite/formal score aggregation
 └── verification/
