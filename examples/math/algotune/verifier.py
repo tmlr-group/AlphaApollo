@@ -405,7 +405,8 @@ def _generation_snapshot(path: Path) -> tuple[str, dict[str, Any]]:
 
 
 def _task_data_snapshot(data_dir: Path, task_id: str) -> dict[str, Any]:
-    jsonl_paths = _selected_dataset_files(data_dir, task_id)
+    jsonl_paths = _evaluator_visible_dataset_files(data_dir, task_id)
+    _selected_dataset_files(data_dir, task_id)
 
     records: dict[str, dict[str, Any]] = {}
     references: set[Path] = set()
@@ -443,8 +444,24 @@ def _task_data_snapshot(data_dir: Path, task_id: str) -> dict[str, Any]:
     }
 
 
+def _evaluator_visible_dataset_files(data_dir: Path, task_id: str) -> tuple[Path, ...]:
+    """Return every task JSONL reachable by the pinned evaluator."""
+
+    nested = data_dir / task_id
+    roots = (data_dir, nested) if nested.is_dir() else (data_dir,)
+    paths: set[Path] = set()
+    for root in roots:
+        for path in root.glob(f"{task_id}_T*ms_n*_size*_*.jsonl"):
+            match = _DATASET_FILENAME.fullmatch(path.name)
+            if path.is_file() and match is not None and match.group("task") == task_id:
+                paths.add(path)
+    if not paths:
+        raise RuntimeError(f"AlgoTune data has no JSONL inputs for task {task_id!r}")
+    return tuple(sorted(paths))
+
+
 def _selected_dataset_files(data_dir: Path, task_id: str) -> tuple[Path, ...]:
-    """Mirror the pinned evaluator's test-pair and warmup-file selection."""
+    """Validate the pinned evaluator's required test pair and warmup input."""
 
     nested = data_dir / task_id
     task_root = nested if nested.is_dir() else data_dir

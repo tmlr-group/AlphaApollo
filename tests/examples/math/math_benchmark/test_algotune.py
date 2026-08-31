@@ -248,10 +248,12 @@ def test_create_verifier_defers_official_command_until_verification(
     assert child_environment["PYTHONHASHSEED"] == "0"
 
 
-def test_official_verifier_rejects_task_data_changed_after_first_score(
+def test_official_verifier_rejects_root_baseline_data_changed_after_first_score(
     tmp_path: Path,
 ) -> None:
-    upstream_root, data_dir, _, _, test_file = _official_layout(tmp_path)
+    upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
+    root_baseline = data_dir / "toy_speed_T50ms_n2_size20_test.jsonl"
+    root_baseline.write_text('{"problem": {"value": 20}}\n', encoding="utf-8")
     verifier = create_verifier(
         {
             "upstream_root": str(upstream_root),
@@ -278,8 +280,12 @@ def test_official_verifier_rejects_task_data_changed_after_first_score(
             return subprocess.CompletedProcess(command, 0, "", "")
 
         run.side_effect = complete
-        assert verifier.verify(request).verdict == "pass"
-        test_file.write_text('{"problem": {"value": 999}}\n', encoding="utf-8")
+        first = verifier.verify(request)
+        assert first.verdict == "pass"
+        assert "toy_speed_T50ms_n2_size20_test.jsonl" in {
+            record["path"] for record in first.details["dataset_provenance"]["dataset_files"]
+        }
+        root_baseline.write_text('{"problem": {"value": 999}}\n', encoding="utf-8")
         changed = verifier.verify(request)
 
     assert changed.verdict == "inconclusive"
