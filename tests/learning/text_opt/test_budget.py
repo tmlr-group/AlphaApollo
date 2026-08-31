@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from alphaapollo.learning.text_opt.budget import (
@@ -115,6 +117,38 @@ def test_check_rejects_exhausted_budget_without_charging() -> None:
     assert meter.counts["verify"] == 0
 
 
+@pytest.mark.parametrize("kind", ["task", "reflection", "verify"])
+def test_concurrent_reservations_cannot_oversubscribe_cap(kind: str) -> None:
+    meter = Meter(Budget(**{f"{kind}_calls": 7}, wall_time_s=1e9))
+
+    def attempt() -> bool:
+        try:
+            meter.charge(kind)
+        except BudgetExceeded:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=20) as executor:
+        accepted = list(executor.map(lambda _: attempt(), range(100)))
+
+    assert sum(accepted) == 7
+    assert meter.counts[kind] == 7
+    assert meter.audit()["active_reservations"][kind] == 0
+
+
+def test_cancelled_reservation_is_audited_and_releases_capacity() -> None:
+    meter = Meter(Budget(verify_calls=1, wall_time_s=1e9))
+    reservation = meter.reserve("verify")
+    with pytest.raises(BudgetExceeded, match="verify"):
+        meter.reserve("verify")
+
+    reservation.cancel()
+    meter.charge("verify")
+
+    assert meter.counts["verify"] == 1
+    assert meter.audit()["outcomes"]["verify"]["undispatched"] == 1
+
+
 def test_metered_llm_counts_each_propose() -> None:
     meter = Meter(Budget(task_calls=3, wall_time_s=1e9))
     llm = MeteredLLM(_EchoLLM(), meter, "task")
@@ -161,6 +195,31 @@ def test_metered_llm_batch_falls_back_in_order_for_non_batch_llm() -> None:
     assert result == ["first", "second"]
     assert inner.seen == ["first", "second"]
     assert meter.counts["reflection"] == 2
+    accounting = meter.audit()["outcomes"]["reflection"]
+    assert accounting["completed"] == 2
+    assert accounting["calls_with_unknown_physical_attempts"] == 2
+
+
+def test_sequential_batch_failure_audits_undispatched_work() -> None:
+    class FailsSecond:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def propose(self, messages):  # noqa: ANN001, ANN201, ARG002
+            self.calls += 1
+            if self.calls == 2:
+                raise RuntimeError("provider failed")
+            return "ok"
+
+    meter = Meter(Budget(reflection_calls=3, wall_time_s=1e9))
+    with pytest.raises(RuntimeError, match="provider failed"):
+        MeteredLLM(FailsSecond(), meter, "reflection").propose_batch([[], [], []])
+
+    accounting = meter.audit()
+    assert accounting["logical_calls"]["reflection"] == 2
+    assert accounting["outcomes"]["reflection"]["completed"] == 1
+    assert accounting["outcomes"]["reflection"]["unknown"] == 1
+    assert accounting["outcomes"]["reflection"]["undispatched"] == 1
 
 
 def test_metered_llm_checks_complete_sequential_batch_before_dispatch() -> None:
@@ -202,6 +261,28 @@ def test_wall_time_deadline_enforced() -> None:
         meter.charge("task")
 
 
+@pytest.mark.parametrize("kind", ["single", "batch", "task"])
+def test_deadline_between_reservation_and_dispatch_releases_capacity(kind: str) -> None:
+    readings = iter((0.0, 0.0, 11.0))
+    meter = Meter(
+        Budget(task_calls=2, reflection_calls=2, wall_time_s=10.0), now=lambda: next(readings)
+    )
+
+    with pytest.raises(BudgetExceeded, match="wall-time"):
+        if kind == "single":
+            MeteredLLM(_EchoLLM(), meter, "reflection").propose([])
+        elif kind == "batch":
+            MeteredLLM(_BatchLLM(), meter, "reflection").propose_batch([[]])
+        else:
+            MeteredTaskSampler(_DeadlineAwareTaskSampler(), meter).sample("system", "problem")
+
+    accounting = meter.audit()
+    budget_kind = "task" if kind == "task" else "reflection"
+    assert accounting["logical_calls"][budget_kind] == 0
+    assert accounting["active_reservations"][budget_kind] == 0
+    assert accounting["outcomes"][budget_kind]["undispatched"] == 1
+
+
 def test_metered_llm_forwards_remaining_wall_time() -> None:
     clock = {"t": 3.0}
     meter = Meter(Budget(task_calls=1, wall_time_s=10.0), now=lambda: clock["t"])
@@ -222,6 +303,24 @@ def test_metered_llm_rejects_result_completed_after_deadline() -> None:
 
     with pytest.raises(BudgetExceeded, match="wall-time"):
         MeteredLLM(SlowLLM(), meter, "task").propose([])
+
+
+def test_sequential_batch_timeout_reports_deadline_and_releases_tail() -> None:
+    clock = {"t": 0.0}
+    meter = Meter(Budget(reflection_calls=2, wall_time_s=10.0), now=lambda: clock["t"])
+
+    class TimedOutLLM:
+        def propose(self, messages):  # noqa: ANN001, ANN201, ARG002
+            clock["t"] = 11.0
+            raise TimeoutError("provider timeout")
+
+    with pytest.raises(BudgetExceeded, match="wall-time"):
+        MeteredLLM(TimedOutLLM(), meter, "reflection").propose_batch([[], []])
+
+    accounting = meter.audit()
+    assert accounting["logical_calls"]["reflection"] == 1
+    assert accounting["outcomes"]["reflection"]["unknown"] == 1
+    assert accounting["outcomes"]["reflection"]["undispatched"] == 1
 
 
 def test_metered_task_sampler_forwards_remaining_wall_time() -> None:
@@ -248,6 +347,28 @@ def test_timed_out_task_retains_failure_trajectory_location() -> None:
     with pytest.raises(BudgetExceeded, match="wall-time"):
         sampler.sample("system", "problem")
     assert sampler.trajectory_locations == ["/tmp/failed-traj.jsonl"]
+
+
+def test_concurrent_task_trajectories_remain_bound_to_each_result() -> None:
+    class Sampler:
+        def sample(self, system_prompt: str, problem: str) -> TaskSample:  # noqa: ARG002
+            return TaskSample(
+                completion=f"completion-{problem}",
+                trajectory_location=f"/tmp/{problem}.jsonl",
+            )
+
+    metered = MeteredTaskSampler(
+        Sampler(),
+        Meter(Budget(task_calls=20, wall_time_s=1e9)),
+    )
+    problems = [f"problem-{index}" for index in range(20)]
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        results = list(executor.map(lambda problem: metered.sample("system", problem), problems))
+
+    assert [result.completion for result in results] == [
+        f"completion-{problem}" for problem in problems
+    ]
+    assert set(metered.trajectory_locations) == {f"/tmp/{problem}.jsonl" for problem in problems}
 
 
 def test_generation_message_llm_caps_per_request_timeout() -> None:
@@ -325,6 +446,66 @@ def test_generation_message_llm_uses_ordered_generation_batch() -> None:
         "second",
     ]
     assert all(request.provider_options["timeout"] == 7.5 for request in backend.requests)
+
+
+def test_generation_run_identity_binds_transport_concurrency() -> None:
+    from alphaapollo.common.generation import (
+        BATCH_EXECUTION_CLIENT_CONCURRENT,
+        POLICY_SOURCE_REMOTE_ENGINE,
+        BackendCapabilities,
+    )
+
+    class Backend:
+        def __init__(self, max_concurrency: int) -> None:
+            self.capabilities = BackendCapabilities(
+                token_native=False,
+                logprobs=False,
+                tool_calls=False,
+                policy_source=POLICY_SOURCE_REMOTE_ENGINE,
+                batch_execution=(
+                    BATCH_EXECUTION_CLIENT_CONCURRENT if max_concurrency > 1 else "sequential"
+                ),
+                max_concurrency=max_concurrency,
+            )
+
+    identities = [
+        GenerationMessageLLM(
+            Backend(max_concurrency),
+            model="reflection-model",
+            temperature=0.0,
+            max_tokens=100,
+        ).run_identity
+        for max_concurrency in (1, 4)
+    ]
+    assert identities[0]["backend_capabilities"]["max_concurrency"] == 1
+    assert identities[1]["backend_capabilities"]["max_concurrency"] == 4
+    assert identities[0] != identities[1]
+
+
+def test_generation_run_identity_binds_backend_and_provider_options() -> None:
+    class Backend:
+        capabilities = None
+
+        def __init__(self, endpoint: str) -> None:
+            self.run_identity = {"endpoint_sha256": endpoint}
+
+    first = GenerationMessageLLM(
+        Backend("endpoint-a"),
+        model="reflection-model",
+        temperature=0.0,
+        max_tokens=100,
+        provider_options={"reasoning_effort": "low"},
+    ).run_identity
+    second = GenerationMessageLLM(
+        Backend("endpoint-b"),
+        model="reflection-model",
+        temperature=0.0,
+        max_tokens=100,
+        provider_options={"reasoning_effort": "high"},
+    ).run_identity
+
+    assert first["backend"] != second["backend"]
+    assert first["provider_options_sha256"] != second["provider_options_sha256"]
 
 
 @pytest.mark.parametrize(

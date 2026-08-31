@@ -116,7 +116,7 @@ def build_run_manifest(
     if not run_identity:
         raise ValueError("resumable runs require a non-empty run_identity")
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "backend": backend,
         "backend_version": backend_version,
         "seed_text_sha256": _digest(seed_text),
@@ -128,6 +128,14 @@ def build_run_manifest(
         "optimizer_options_sha256": _digest(dict(optimizer_options)),
         "run_identity_sha256": _digest(dict(run_identity)),
         "batch_size": batch_size,
+        "budget": {
+            "task_calls": budget.task_calls,
+            "reflection_calls": budget.reflection_calls,
+            "verify_calls": budget.verify_calls,
+            "max_tokens": budget.max_tokens,
+            "wall_time_s": budget.wall_time_s,
+            "seed": budget.seed,
+        },
         "max_tokens": budget.max_tokens,
         "seed": budget.seed,
     }
