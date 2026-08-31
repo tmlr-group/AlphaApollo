@@ -253,15 +253,35 @@ def workflow_input(
 
 
 def _read_archive_text(archive: zipfile.ZipFile, task_id: str, filename: str) -> str:
-    members = set(archive.namelist())
-    candidates = (f"{task_id}/{filename}", filename)
-    member = next((candidate for candidate in candidates if candidate in members), None)
-    if member is None:
+    expected_paths = {(task_id, filename), (filename,)}
+    matches: list[zipfile.ZipInfo] = []
+    for member in archive.infolist():
+        normalized_path = _normalized_archive_path(member.filename)
+        if not member.is_dir() and normalized_path in expected_paths:
+            matches.append(member)
+    if not matches:
         raise AleBenchDataError(f"ALE-Bench archive for {task_id!r} is missing {filename!r}")
+    if len(matches) > 1:
+        names = ", ".join(repr(member.filename) for member in matches)
+        raise AleBenchDataError(
+            f"ALE-Bench archive for {task_id!r} has ambiguous {filename!r} members: {names}"
+        )
+    member = matches[0]
     try:
         return archive.read(member).decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise AleBenchDataError(f"ALE-Bench archive member {member!r} is not UTF-8 text") from exc
+        raise AleBenchDataError(
+            f"ALE-Bench archive member {member.filename!r} is not UTF-8 text"
+        ) from exc
+
+
+def _normalized_archive_path(member: str) -> tuple[str, ...]:
+    if member.startswith("/") or "\\" in member or "\x00" in member:
+        raise AleBenchDataError(f"ALE-Bench archive contains unsafe member path {member!r}")
+    parts = tuple(part for part in member.split("/") if part)
+    if any(part in {".", ".."} for part in parts):
+        raise AleBenchDataError(f"ALE-Bench archive contains unsafe member path {member!r}")
+    return parts
 
 
 def _validate_task_id(task_id: object) -> str:

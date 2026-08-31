@@ -133,9 +133,10 @@ def _write_task_archive(
         "private_marker": "must-not-enter-workflow-input",
     }
     with zipfile.ZipFile(root / f"{task_id}.zip", "w") as archive:
-        archive.writestr(f"{task_id}/data.json", json.dumps(data))
+        # Official ALE-Bench archives use a repeated separator after task_id.
+        archive.writestr(f"{task_id}//data.json", json.dumps(data))
         archive.writestr(
-            f"{task_id}/statement_en.md",
+            f"{task_id}//statement_en.md",
             STATEMENTS[task_id] if statement is None else statement,
         )
 
@@ -213,6 +214,27 @@ def test_load_tasks_rejects_duplicate_catalog_ids(tmp_path: Path) -> None:
     (tmp_path / "problem_ids.txt").write_text("ahc017\nahc017\n", encoding="utf-8")
 
     with pytest.raises(AleBenchDataError, match="duplicate task ids"):
+        load_tasks(tmp_path)
+
+
+def test_load_task_rejects_ambiguous_normalized_archive_members(tmp_path: Path) -> None:
+    (tmp_path / "problem_ids.txt").write_text("ahc017\n", encoding="utf-8")
+    with zipfile.ZipFile(tmp_path / "ahc017.zip", "w") as archive:
+        archive.writestr("ahc017/data.json", "{}")
+        archive.writestr("ahc017//data.json", "{}")
+        archive.writestr("ahc017//statement_en.md", STATEMENTS["ahc017"])
+
+    with pytest.raises(AleBenchDataError, match="ambiguous 'data.json' members"):
+        load_tasks(tmp_path)
+
+
+def test_load_task_rejects_archive_path_traversal(tmp_path: Path) -> None:
+    (tmp_path / "problem_ids.txt").write_text("ahc017\n", encoding="utf-8")
+    with zipfile.ZipFile(tmp_path / "ahc017.zip", "w") as archive:
+        archive.writestr("ahc017/../data.json", "{}")
+        archive.writestr("ahc017//statement_en.md", STATEMENTS["ahc017"])
+
+    with pytest.raises(AleBenchDataError, match="unsafe member path"):
         load_tasks(tmp_path)
 
 
