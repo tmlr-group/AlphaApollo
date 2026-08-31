@@ -885,6 +885,7 @@ def _configured_default_pi_raw_config(tmp_path: Path) -> dict[str, Any]:
             "tools": ["vla_act", "finish"],
             "session": {
                 "configured_default": True,
+                "image_history_messages": 2,
                 "timeout_s": 900,
             },
         },
@@ -912,6 +913,7 @@ def test_external_pi_driver_composes_the_issue_374_configured_default(
         environment_backed=True,
     )
     assert options["configured_default"] is True
+    assert options["image_history_messages"] == 2
     assert options["timeout_s"] == 900
     assert options["tool_mode"] == "no_builtin"
     assert options["isolate_discovery"] is True
@@ -952,6 +954,7 @@ def test_external_pi_manifest_keeps_logical_identity_and_no_turn_budget(
         assert method["identity_verified"] is False
         assert method["max_turns"] is None
         assert method["tools"] == ["vla_act", "finish"]
+        assert method["image_history_messages"] == 2
         assert method["sampling"] == {
             "temperature": None,
             "max_tokens": None,
@@ -1023,6 +1026,12 @@ def test_external_pi_manifest_keeps_logical_identity_and_no_turn_budget(
                 thinking="high"
             ),
             "unknown keys",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"]["session"].update(
+                image_history_messages=3
+            ),
+            "requires session.image_history_messages=2",
         ),
         (
             lambda raw: raw["runtimes"]["robot_agent"]["options"]["session"].update(

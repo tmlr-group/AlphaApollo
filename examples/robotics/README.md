@@ -179,7 +179,11 @@ an `openai-codex` default. The Episode then starts a fresh host workspace with
 Pi discovery disabled and verifies that every assistant `message_end` reports
 one non-empty, consistent, non-Codex provider/model pair. The logical
 `pi-configured-default` selection is stored in the RunManifest; the provider
-and model that actually ran remain Episode trajectory evidence.
+and model that actually ran remain Episode trajectory evidence. Provider
+requests retain only the newest two image-bearing messages (four LIBERO camera
+images: fixed and wrist views from two observations); older pixels are replaced
+with a text marker while the full action and observation evidence remains in
+the AlphaApollo trajectory.
 
 This route is intentionally fixed: `--tools` and every `--perception-*`
 override are rejected with `--agent-runtime pi`; custom, reused, or retained

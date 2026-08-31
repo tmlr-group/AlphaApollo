@@ -307,6 +307,7 @@ def test_issue_374_pi_config_composes_as_one_configured_default_episode(
     assert runtime.options["tools"] == ("vla_act", "finish")
     assert runtime.options["session"] == {
         "configured_default": True,
+        "image_history_messages": 2,
         "timeout_s": 900,
     }
     for excluded in ("sampling", "max_turns", "image_history_messages"):

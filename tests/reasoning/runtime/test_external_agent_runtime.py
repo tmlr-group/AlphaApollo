@@ -485,6 +485,91 @@ class TestRunBatchContract:
         assert marker == {"environment_stepped": True, "synthesized": False}
         assert result.termination_reason == "model_output"
 
+    def test_provider_error_after_tool_results_does_not_step_environment_again(self) -> None:
+        environments: list[_RecordingEnvironment] = []
+
+        class ProviderErrorAfterTools:
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del task
+                bridge = EnvironmentSocketToolBridge(workspace / ENVIRONMENT_SOCKET_NAME)
+                events: list[ExternalEvent] = []
+                for index in range(2):
+                    call = _tool_call(index)
+                    result = bridge.dispatch(
+                        {
+                            "id": call.id,
+                            "function": {"name": call.name, "arguments": {}},
+                        },
+                        None,
+                    )
+                    events.extend(
+                        [
+                            ExternalEvent(kind="tool_call", tool_call=call),
+                            ExternalEvent(
+                                kind="tool_result",
+                                content=json.dumps(result.observation_payload()),
+                                call_id=call.id,
+                                tool_id=call.name,
+                            ),
+                        ]
+                    )
+                return ExternalRunOutcome(
+                    final_text="",
+                    events=tuple(events),
+                    termination_reason="external_error",
+                    provider_metadata={"provider_error": "image limit"},
+                )
+
+            def close(self) -> None:
+                return None
+
+        def environment_factory(_task: AgentTask) -> _RecordingEnvironment:
+            environment = _RecordingEnvironment()
+            environments.append(environment)
+            return environment
+
+        result = ExternalAgentRuntime(
+            ProviderErrorAfterTools,
+            agent="pi",
+            model="pi-configured-default",
+            environment_factory=environment_factory,
+        ).run(_task(tools=("bash",)))
+
+        assert len(environments[0].actions) == 2
+        assert len(result.turns) == 2
+        assert result.final_text == ""
+        assert result.termination_reason == "external_error"
+        assert result.metadata["environment"]["transitions"] == 2
+        assert result.metadata["external"]["provider_error"] == "image limit"
+
+    def test_provider_error_before_any_generation_does_not_step_environment(self) -> None:
+        environments: list[_RecordingEnvironment] = []
+
+        class InitialProviderError:
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del task, workspace
+                return ExternalRunOutcome(final_text="", termination_reason="external_error")
+
+            def close(self) -> None:
+                return None
+
+        def environment_factory(_task: AgentTask) -> _RecordingEnvironment:
+            environment = _RecordingEnvironment()
+            environments.append(environment)
+            return environment
+
+        result = ExternalAgentRuntime(
+            InitialProviderError,
+            agent="pi",
+            model="pi-configured-default",
+            environment_factory=environment_factory,
+        ).run(_task())
+
+        assert environments[0].actions == []
+        assert result.turns == ()
+        assert result.termination_reason == "external_error"
+        assert result.metadata["environment"]["transitions"] == 0
+
     @pytest.mark.parametrize("concurrency", [1, 4])
     def test_fresh_environments_remain_distinct_across_a_large_batch(
         self, concurrency: int

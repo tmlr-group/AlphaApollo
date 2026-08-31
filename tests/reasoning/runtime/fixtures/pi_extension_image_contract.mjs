@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, link, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { access, link, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -58,12 +58,17 @@ if (process.argv[2] === "--server") {
   );
   const { default: loadExtension } = await import(pathToFileURL(extensionPath).href);
 
-  async function load(initialContentPath, servers = {}) {
+  async function load(initialContentPath, servers = {}, imageHistoryMessages) {
     process.env.ALPHAAPOLLO_MCP_SERVERS = JSON.stringify(servers);
     if (initialContentPath === undefined) {
       delete process.env.ALPHAAPOLLO_INITIAL_CONTENT_PATH;
     } else {
       process.env.ALPHAAPOLLO_INITIAL_CONTENT_PATH = initialContentPath;
+    }
+    if (imageHistoryMessages === undefined) {
+      delete process.env.ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES;
+    } else {
+      process.env.ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES = String(imageHistoryMessages);
     }
 
     const registered = new Map();
@@ -92,7 +97,9 @@ if (process.argv[2] === "--server") {
     }
   }
 
-  const cwd = await mkdtemp(join(tmpdir(), "alphaapollo-pi-extension-"));
+  // macOS exposes /var as a symlink to /private/var. Match the extension's
+  // canonical workspace check so a legitimate direct child remains in scope.
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "alphaapollo-pi-extension-")));
   const validSidecar = join(cwd, "initial-content-valid.json");
   const validContent = [
     { type: "text", text: '{"step":0}' },
@@ -166,6 +173,90 @@ if (process.argv[2] === "--server") {
       details: {},
       isError: true,
     });
+
+    const windowedSidecar = join(cwd, "initial-content-windowed.json");
+    await writeFile(windowedSidecar, JSON.stringify({ version: 1, content: validContent }));
+    const windowed = await load(
+      windowedSidecar,
+      { fixture: { command: process.execPath, args: [contractPath, "--server"] } },
+      2,
+    );
+    assert.deepEqual(await windowed.handlers.get("input")({}, { cwd }), {
+      action: "continue",
+    });
+    const windowedInitial = await windowed.handlers.get("before_agent_start")({}, { cwd });
+    assert.deepEqual(windowedInitial.message.content, [
+      { type: "text", text: '{"step":0}' },
+      { type: "text", text: "[earlier image content omitted]" },
+    ]);
+    assert.equal(windowedInitial.message.details.alphaapolloImageEvidence.images.length, 1);
+
+    const canonicalToolMessages = [];
+    for (const callId of ["window-1", "window-2", "window-3"]) {
+      const result = await windowed.registered.get("observe").execute(callId, {});
+      result.content.push({
+        type: "image",
+        data: "d3Jpc3QtY2FtZXJh",
+        mimeType: "image/png",
+      });
+      const replacement = await windowed.handlers.get("tool_result")(
+        {
+          toolName: "observe",
+          toolCallId: callId,
+          content: result.content,
+          details: result.details,
+          isError: false,
+        },
+        { abort: () => assert.fail("normal image window must not abort") },
+      );
+      assert.equal(replacement.content.some((block) => block.type === "image"), false);
+      assert.equal(replacement.details.alphaapolloImageEvidence.images.length, 2);
+      canonicalToolMessages.push({
+        role: "toolResult",
+        toolCallId: callId,
+        toolName: "observe",
+        content: replacement.content,
+        isError: false,
+      });
+    }
+    const providerContext = windowed.handlers.get("context")(
+      {
+        messages: [
+          {
+            role: "custom",
+            customType: "alphaapollo-initial-observation",
+            content: windowedInitial.message.content,
+          },
+          ...canonicalToolMessages,
+        ],
+      },
+      { abort: () => assert.fail("normal image window must not abort") },
+    );
+    assert.equal(
+      providerContext.messages[0].content.some((block) => block.type === "image"),
+      false,
+    );
+    assert.equal(
+      providerContext.messages[1].content.some((block) => block.type === "image"),
+      false,
+    );
+    assert.equal(
+      providerContext.messages[2].content.some((block) => block.type === "image"),
+      true,
+    );
+    assert.equal(
+      providerContext.messages[3].content.some((block) => block.type === "image"),
+      true,
+    );
+    assert.equal(
+      providerContext.messages.flatMap((message) => message.content).filter(
+        (block) => block.type === "image",
+      ).length,
+      4,
+    );
+    await windowed.handlers.get("session_shutdown")?.();
+
+    await assert.rejects(load(undefined, {}, 0), /must be a positive integer/);
 
     const malformedSidecar = join(cwd, "initial-content-malformed.json");
     await writeFile(

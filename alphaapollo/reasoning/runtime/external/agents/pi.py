@@ -69,6 +69,7 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import (
 
 __all__ = [
     "EXTENSION_PATH",
+    "IMAGE_HISTORY_ENV",
     "INITIAL_CONTENT_ENV",
     "SERVERS_ENV",
     "CodexViaPiSession",
@@ -94,10 +95,24 @@ SERVERS_ENV = "ALPHAAPOLLO_MCP_SERVERS"
 #: Per-task sidecar consumed by the bundled extension before Pi's first model call.
 INITIAL_CONTENT_ENV = "ALPHAAPOLLO_INITIAL_CONTENT_PATH"
 
+#: Model-request image window enforced by the bundled extension.
+IMAGE_HISTORY_ENV = "ALPHAAPOLLO_PI_IMAGE_HISTORY_MESSAGES"
+
 _INITIAL_CONTENT_VERSION = 1
 _MAX_INITIAL_CONTENT_BYTES = 8 * 1024 * 1024
 _PREFLIGHT_TIMEOUT_S = 10.0
 _STARTUP_STDERR_LIMIT = 2_000
+_PROVIDER_ERROR_LIMIT = 2_000
+_IMAGE_ISOLATION_ERROR_DETAILS_KEY = "alphaapolloImageIsolationError"
+_IMAGE_ISOLATION_STDERR_PREFIX = "ALPHAAPOLLO_PI_IMAGE_ISOLATION_FAILURE:"
+_SESSION_ENV_KEYS = (SERVERS_ENV, INITIAL_CONTENT_ENV, IMAGE_HISTORY_ENV)
+
+
+def _clean_session_environment(source: Mapping[str, str]) -> dict[str, str]:
+    cleaned = dict(source)
+    for name in _SESSION_ENV_KEYS:
+        cleaned.pop(name, None)
+    return cleaned
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +238,7 @@ class PiSession:
         mcp_servers: Mapping[str, Any] | None = None,
         isolate_discovery: bool = False,
         configured_default: bool = False,
+        image_history_messages: int | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: CliRunner | None = None,
@@ -238,6 +254,12 @@ class PiSession:
             raise ValueError(
                 "configured_default cannot be combined with model, provider, or thinking"
             )
+        if image_history_messages is not None and (
+            isinstance(image_history_messages, bool)
+            or not isinstance(image_history_messages, int)
+            or image_history_messages < 1
+        ):
+            raise ValueError("image_history_messages must be a positive integer when provided")
         if tool_mode not in _TOOL_MODES:
             raise ValueError(f"tool_mode must be one of {list(_TOOL_MODES)}, got {tool_mode!r}")
         if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
@@ -246,10 +268,7 @@ class PiSession:
         if tool_mode == "allowlist" and not tool_names:
             raise ValueError("tool_mode 'allowlist' requires at least one tool name")
         servers = normalize_mcp_servers(mcp_servers)
-        scoped_env = dict(env) if env is not None else None
-        if scoped_env is not None:
-            scoped_env.pop(SERVERS_ENV, None)
-            scoped_env.pop(INITIAL_CONTENT_ENV, None)
+        scoped_env = _clean_session_environment(env) if env is not None else None
         server_declaration: str | None = None
         if servers:
             remote = sorted(name for name, spec in servers.items() if "url" in spec)
@@ -261,11 +280,13 @@ class PiSession:
                     f"a bridged run must use one of {list(_BRIDGED_TOOL_MODES)}"
                 )
             if scoped_env is None:
-                scoped_env = dict(os.environ)
-                scoped_env.pop(SERVERS_ENV, None)
-                scoped_env.pop(INITIAL_CONTENT_ENV, None)
+                scoped_env = _clean_session_environment(os.environ)
             server_declaration = json.dumps(servers, sort_keys=True)
             scoped_env[SERVERS_ENV] = server_declaration
+        if image_history_messages is not None:
+            if scoped_env is None:
+                scoped_env = _clean_session_environment(os.environ)
+            scoped_env[IMAGE_HISTORY_ENV] = str(image_history_messages)
         self._settings = CliSettings(
             cli=cli,
             timeout_s=timeout_s,
@@ -280,6 +301,7 @@ class PiSession:
         self._thinking = thinking
         self._isolate_discovery = isolate_discovery
         self._configured_default = configured_default
+        self._image_history_messages = image_history_messages
         self._tool_mode = tool_mode
         self._tools = tool_names
         self._closed = False
@@ -305,7 +327,11 @@ class PiSession:
             argv.append("--no-builtin-tools")
         elif self._tool_mode == "allowlist":
             argv.extend(("--tools", ",".join(self._tools)))
-        if self._bridged or self._initial_content_path is not None:
+        if (
+            self._bridged
+            or self._initial_content_path is not None
+            or self._image_history_messages is not None
+        ):
             # Keep robot runs deterministic: explicit extensions still load
             # with this flag, while user/project auto-discovery is disabled.
             argv.extend(("--no-extensions", "-e", str(EXTENSION_PATH)))
@@ -330,7 +356,11 @@ class PiSession:
         if initial_content_path is not None:
             if initial_content_path.parent.resolve() != workspace.resolve():
                 raise RuntimeError("initial observation sidecar does not belong to this workspace")
-            run_env = dict(settings.env) if settings.env is not None else dict(os.environ)
+            run_env = (
+                dict(settings.env)
+                if settings.env is not None
+                else _clean_session_environment(os.environ)
+            )
             run_env.pop(SERVERS_ENV, None)
             run_env.pop(INITIAL_CONTENT_ENV, None)
             if self._server_declaration is not None:
@@ -373,6 +403,11 @@ class PiSession:
         outcome = parse_mode_json(run.stdout)
         if self._configured_default:
             outcome = _verify_configured_default_identity(outcome)
+        image_isolation_failure = _image_isolation_failure_reason(
+            outcome.provider_metadata
+        ) or _image_isolation_stderr_reason(run.stderr)
+        if image_isolation_failure is not None:
+            raise RuntimeError("pi extension image isolation failed: " + image_isolation_failure)
         if initial_content_path is not None and _initial_observation_extension_failed(
             outcome.provider_metadata
         ):
@@ -500,6 +535,9 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     settled = False
     assistant_identities: list[tuple[str, str]] = []
     identity_errors: list[str] = []
+    last_assistant_stop_reason: str | None = None
+    last_provider_error: str | None = None
+    image_isolation_errors: list[dict[str, Any]] = []
 
     for number, line in _numbered_json_lines(stdout):
         stripped = line.strip()
@@ -520,9 +558,25 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
             # `user` and `toolResult` roles repeat input we already have; only the
             # assistant record describes what the agent produced.
             if isinstance(message, Mapping) and message.get("role") == "assistant":
-                text = _project_assistant(message, events, seen_call_ids)
-                if text:
-                    final_text = text
+                stop_reason = message.get("stopReason")
+                last_assistant_stop_reason = (
+                    stop_reason.strip()
+                    if isinstance(stop_reason, str) and stop_reason.strip()
+                    else None
+                )
+                if last_assistant_stop_reason == "error":
+                    # Pi can exit zero after a provider rejection. Do not retain
+                    # text from the preceding tool-using turn as a final answer.
+                    final_text = ""
+                    error_message = message.get("errorMessage")
+                    last_provider_error = (
+                        error_message.strip()[:_PROVIDER_ERROR_LIMIT]
+                        if isinstance(error_message, str) and error_message.strip()
+                        else "Pi assistant stopped with an unspecified provider error"
+                    )
+                else:
+                    final_text = _project_assistant(message, events, seen_call_ids)
+                    last_provider_error = None
                 usage = _usage(message) or usage
                 provider = message.get("provider")
                 model = message.get("model")
@@ -550,6 +604,9 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
                 events.append(event)
         elif record_type == "tool_execution_end":
             events.append(_tool_result_event(record))
+            image_isolation_error = _image_isolation_error(record, jsonl_line=number)
+            if image_isolation_error is not None:
+                image_isolation_errors.append(image_isolation_error)
         elif record_type in {
             "agent_start",
             "turn_start",
@@ -580,6 +637,8 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
         metadata["unhandled_event_types"] = sorted(set(unhandled))
     if extension_errors:
         metadata["extension_errors"] = extension_errors
+    if image_isolation_errors:
+        metadata["image_isolation_errors"] = image_isolation_errors
     if assistant_identities:
         metadata["provider"], metadata["model"] = assistant_identities[0]
         metadata["assistant_message_end_count"] = len(assistant_identities)
@@ -588,6 +647,10 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
         metadata["identity_consistent"] = False
     elif assistant_identities:
         metadata["identity_consistent"] = True
+    if last_assistant_stop_reason is not None:
+        metadata["assistant_stop_reason"] = last_assistant_stop_reason
+    if last_provider_error is not None:
+        metadata["provider_error"] = last_provider_error
     if not has_content:
         # pi exits zero on provider rejection with an empty assistant message;
         # reporting that as a successful empty answer would hide the failure.
@@ -602,7 +665,11 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
     return ExternalRunOutcome(
         final_text=final_text,
         events=tuple(events),
-        termination_reason="final" if settled else "external_error",
+        termination_reason=(
+            "final"
+            if settled and last_assistant_stop_reason != "error" and not image_isolation_errors
+            else "external_error"
+        ),
         usage=usage,
         provider_metadata=metadata,
     )
@@ -676,6 +743,50 @@ def _initial_observation_extension_failed(metadata: Mapping[str, Any]) -> bool:
         if actual_path in expected_paths:
             return True
     return False
+
+
+def _image_isolation_error(record: Mapping[str, Any], *, jsonl_line: int) -> dict[str, Any] | None:
+    """Extract the bundled extension's fail-closed marker from its canonical event."""
+
+    result = record.get("result")
+    if not isinstance(result, Mapping):
+        return None
+    details = result.get("details")
+    if not isinstance(details, Mapping) or _IMAGE_ISOLATION_ERROR_DETAILS_KEY not in details:
+        return None
+    raw_reason = details[_IMAGE_ISOLATION_ERROR_DETAILS_KEY]
+    reason = raw_reason.strip() if isinstance(raw_reason, str) else ""
+    if not reason:
+        reason = "invalid_image_isolation_error_marker"
+    return {
+        "jsonl_line": jsonl_line,
+        "tool_call_id": str(record.get("toolCallId") or ""),
+        "tool_name": str(record.get("toolName") or ""),
+        "reason": reason,
+    }
+
+
+def _image_isolation_failure_reason(metadata: Mapping[str, Any]) -> str | None:
+    records = metadata.get("image_isolation_errors")
+    if not isinstance(records, Sequence) or isinstance(records, (str, bytes, bytearray)):
+        return None
+    for record in records:
+        if not isinstance(record, Mapping):
+            return "invalid_image_isolation_error_marker"
+        reason = record.get("reason")
+        if isinstance(reason, str) and reason:
+            return reason
+        return "invalid_image_isolation_error_marker"
+    return None
+
+
+def _image_isolation_stderr_reason(stderr: str) -> str | None:
+    for line in stderr.splitlines():
+        if not line.startswith(_IMAGE_ISOLATION_STDERR_PREFIX):
+            continue
+        reason = line.removeprefix(_IMAGE_ISOLATION_STDERR_PREFIX).strip()
+        return reason or "invalid_image_isolation_error_marker"
+    return None
 
 
 def _initial_content_document(blocks: Sequence[Mapping[str, Any]]) -> bytes:

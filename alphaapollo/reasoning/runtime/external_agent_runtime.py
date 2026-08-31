@@ -342,6 +342,13 @@ def _split_turns(events: Sequence[ExternalEvent]) -> list[_TurnDraft]:
     return drafts
 
 
+def _has_unbound_generation(events: Sequence[ExternalEvent]) -> bool:
+    """Whether the stream ends with generation not closed by an observation."""
+
+    drafts = _split_turns(events)
+    return bool(drafts and not drafts[-1].observations)
+
+
 def _observation(draft: _TurnDraft) -> EnvironmentObservation:
     """Project the results that closed one turn onto the canonical observation."""
 
@@ -583,7 +590,7 @@ def project_outcome(
         raise ValueError("rejected_post_termination_calls must be a non-negative integer")
 
     drafts = _split_turns(outcome.events)
-    if environment_transitions is not None and not drafts:
+    if environment_transitions is not None and not drafts and outcome.final_text:
         drafts = [_TurnDraft(text_parts=[outcome.final_text])]
     bound_transitions: list[EnvironmentTransition] | None = None
     discarded_turns = 0
@@ -1146,7 +1153,9 @@ class ExternalAgentRuntime(AgentRuntime):
                             environment_socket.rejected_post_termination_calls
                         )
                         transitions = list(environment_socket.transitions)
-                        if not transitions or not transitions[-1].done:
+                        if (
+                            not transitions or not transitions[-1].done
+                        ) and _has_unbound_generation(outcome.events):
                             response = GenerationResponse(
                                 request_id=f"{session_task.task_id}:final",
                                 content=outcome.final_text,

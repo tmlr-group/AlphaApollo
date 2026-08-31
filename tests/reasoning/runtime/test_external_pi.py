@@ -33,6 +33,7 @@ from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.agents import pi as pi_module
 from alphaapollo.reasoning.runtime.external.agents.pi import (
     EXTENSION_PATH,
+    IMAGE_HISTORY_ENV,
     INITIAL_CONTENT_ENV,
     SERVERS_ENV,
     CodexViaPiSession,
@@ -110,6 +111,7 @@ class TestArgv:
         stale = {
             SERVERS_ENV: '{"stale":{"command":"do-not-run"}}',
             INITIAL_CONTENT_ENV: "stale-sidecar.json",
+            IMAGE_HISTORY_ENV: "99",
             "KEEP_ME": "yes",
         }
         plain_recorder = _Recorder()
@@ -128,7 +130,20 @@ class TestArgv:
 
         assert json.loads(bridge_recorder.kwargs["env"][SERVERS_ENV]) == servers
         assert INITIAL_CONTENT_ENV not in bridge_recorder.kwargs["env"]
+        assert IMAGE_HISTORY_ENV not in bridge_recorder.kwargs["env"]
         assert bridge_recorder.kwargs["env"]["KEEP_ME"] == "yes"
+
+    def test_image_history_limit_is_private_extension_configuration(self, tmp_path: Path) -> None:
+        recorder = _Recorder()
+        PiSession(
+            image_history_messages=2,
+            isolate_discovery=True,
+            runner=recorder,
+        ).run(_task(), workspace=tmp_path)
+
+        assert recorder.kwargs["env"][IMAGE_HISTORY_ENV] == "2"
+        assert "2" not in recorder.argv
+        assert recorder.argv[recorder.argv.index("-e") + 1].endswith("pi_extension.ts")
 
     def test_explicit_bridge_disables_auto_discovered_extensions(self) -> None:
         argv = PiSession(
@@ -187,6 +202,7 @@ class TestArgv:
             ({"provider": ""}, "provider must be"),
             ({"isolate_discovery": "yes"}, "isolate_discovery"),
             ({"configured_default": "yes"}, "configured_default"),
+            ({"image_history_messages": 0}, "image_history_messages"),
             (
                 {"configured_default": True, "provider": "anthropic"},
                 "configured_default cannot be combined",
@@ -677,6 +693,103 @@ class TestRecordedProviderRejection:
         assert metadata["session_id"]
         assert metadata["model"] == "gpt-5.6-sol"
         assert metadata["provider"] == "openai-codex"
+        assert metadata["assistant_stop_reason"] == "error"
+        assert metadata["provider_error"] == "Provided authentication token is expired."
+
+    def test_late_provider_error_does_not_reuse_text_from_a_tool_turn(self) -> None:
+        identity = {
+            "provider": "a1001-qwen",
+            "model": "qwen3.8-27b-blocks234-c4-a1001-lane01",
+        }
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "toolCall",
+                                    "id": "call-0",
+                                    "name": "vla_act",
+                                    "arguments": {"instruction": "grasp"},
+                                }
+                            ],
+                            "stopReason": "toolUse",
+                            **identity,
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call-0",
+                        "toolName": "vla_act",
+                        "result": {"content": [{"type": "text", "text": "observed-1"}]},
+                        "isError": False,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {"type": "text", "text": "stale pre-tool text"},
+                                {
+                                    "type": "toolCall",
+                                    "id": "call-1",
+                                    "name": "vla_act",
+                                    "arguments": {"instruction": "lift"},
+                                },
+                            ],
+                            "stopReason": "toolUse",
+                            **identity,
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call-1",
+                        "toolName": "vla_act",
+                        "result": {"content": [{"type": "text", "text": "observed-2"}]},
+                        "isError": False,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [],
+                            "stopReason": "error",
+                            "errorMessage": "400: At most 4 image(s) may be provided",
+                            **identity,
+                        },
+                    }
+                ),
+                '{"type":"agent_settled"}',
+            ]
+        )
+
+        outcome = parse_mode_json(stream)
+
+        assert outcome.termination_reason == "external_error"
+        assert outcome.final_text == ""
+        assert [event.kind for event in outcome.events] == [
+            "tool_call",
+            "tool_result",
+            "message",
+            "tool_call",
+            "tool_result",
+        ]
+        assert outcome.provider_metadata["provider_error"] == (
+            "400: At most 4 image(s) may be provided"
+        )
+        assert outcome.provider_metadata["assistant_message_end_count"] == 3
+        assert outcome.provider_metadata["identity_consistent"] is True
 
 
 class TestConfiguredDefaultIdentity:
@@ -820,6 +933,48 @@ class TestRecordedToolStream:
 
 
 class TestParseEdgeCases:
+    def test_image_isolation_marker_invalidates_the_stream(self) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call_image",
+                        "toolName": "vla_act",
+                        "result": {
+                            "content": [
+                                {"type": "text", "text": "[earlier image content omitted]"}
+                            ],
+                            "details": {"alphaapolloImageIsolationError": "duplicate_tool_call_id"},
+                        },
+                        "isError": True,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "must not pass"}],
+                        },
+                    }
+                ),
+                '{"type":"agent_settled"}',
+            ]
+        )
+
+        outcome = parse_mode_json(stream)
+
+        assert outcome.termination_reason == "external_error"
+        assert outcome.provider_metadata["image_isolation_errors"] == [
+            {
+                "jsonl_line": 1,
+                "tool_call_id": "call_image",
+                "tool_name": "vla_act",
+                "reason": "duplicate_tool_call_id",
+            }
+        ]
+
     def test_failed_tool_execution_is_marked(self) -> None:
         stream = "\n".join(
             [
@@ -984,6 +1139,28 @@ class TestParseEdgeCases:
 
 
 class TestProcessFailures:
+    def test_image_isolation_failure_is_raised_with_the_bounded_reason(self) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call_image",
+                        "toolName": "vla_act",
+                        "result": {
+                            "content": [{"type": "text", "text": "omitted"}],
+                            "details": {"alphaapolloImageIsolationError": "duplicate_tool_call_id"},
+                        },
+                        "isError": True,
+                    }
+                ),
+                '{"type":"agent_settled"}',
+            ]
+        )
+
+        with pytest.raises(RuntimeError, match="image isolation failed: duplicate_tool_call_id"):
+            PiSession(runner=_Recorder(stdout=stream)).run(_task(), workspace=Path("/tmp"))
+
     def test_non_zero_exit_is_an_external_error(self) -> None:
         recorder = _Recorder(stdout="", stderr="pi: provider unavailable", returncode=2)
         outcome = PiSession(runner=recorder).run(_task(), workspace=Path("/tmp"))

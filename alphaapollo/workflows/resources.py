@@ -1882,8 +1882,8 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             )
         session = _closed_options(
             runtime_options.get("session", {}),
-            allowed={"configured_default", "timeout_s"},
-            required={"configured_default", "timeout_s"},
+            allowed={"configured_default", "image_history_messages", "timeout_s"},
+            required={"configured_default", "image_history_messages", "timeout_s"},
             where=f"runtime {runtime_name!r}.options.session",
         )
         if session["configured_default"] is not True:
@@ -1894,6 +1894,14 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             session["timeout_s"],
             f"runtime {runtime_name!r}.options.session.timeout_s",
         )
+        _positive_int(
+            session["image_history_messages"],
+            f"runtime {runtime_name!r}.options.session.image_history_messages",
+        )
+        if session["image_history_messages"] != 2:
+            raise ConfigError(
+                "configured-default Pi robotics requires session.image_history_messages=2"
+            )
         return
     sampling = runtime_options.get("sampling", {})
     if isinstance(sampling, Mapping) and sampling.get("provider_options"):
@@ -2417,7 +2425,7 @@ def compose_robotics_evaluation_resources(
                         "reasoning": "provider_default",
                     },
                 }
-                image_history_messages = None
+                image_history_messages = session["image_history_messages"]
                 sampling_identity = {
                     "temperature": None,
                     "max_tokens": None,
