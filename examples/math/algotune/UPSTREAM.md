@@ -21,6 +21,15 @@ During verification, candidate text is staged as `solver.py` and evaluated by Al
 reported speedup over the reference implementation. Timing remains machine- and dataset-sensitive,
 so comparisons must use the same checkout, generated data, and hardware.
 
+The verifier binds the exact generation manifest by SHA-256 when it is created. Task data stays
+lazy: immediately before the first score for a task, it identifies the JSONL test pair and warmup
+input selected by the pinned evaluator, hashes those files plus every referenced external NumPy or
+bytes payload, and records a stable aggregate digest and JSONL identities in
+`dataset_provenance`. It rechecks the same binding after evaluation and on later submissions,
+rejecting changed manifests or task data. Official evaluation disables automatic Hugging Face
+downloads and sets `DATA_DIR` to the configured directory so the measured inputs are exactly the
+ones whose provenance is reported.
+
 For a Git checkout, the adapter verifies the commit and rejects changes under the task and
 evaluator paths. Source archives without Git metadata retain per-task description and
 implementation hashes but cannot attest the named commit.

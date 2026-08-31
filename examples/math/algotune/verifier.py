@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+import threading
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -24,6 +27,10 @@ from examples.math.verifier_support import audit_git_checkout, candidate_process
 
 _MODEL_NAME = "alphaapollo"
 _FENCED_CODE = re.compile(r"```(?:python|py)?[^\n]*\n(.*?)```", flags=re.DOTALL | re.IGNORECASE)
+_DATASET_FILENAME = re.compile(
+    r"^(?P<task>.+)_T(?P<time>\d+)ms_n(?P<n>\d+)_size(?P<size>\d+)_"
+    r"(?P<subset>train|test)\.jsonl$"
+)
 _PROVENANCE_FIELDS = (
     "source_revision",
     "source_path",
@@ -31,6 +38,8 @@ _PROVENANCE_FIELDS = (
     "implementation_sha256",
     "score_direction",
 )
+
+DatasetProvenanceResolver = Callable[[str], Mapping[str, Any]]
 
 
 class AlgoTuneEvaluator(Protocol):
@@ -50,6 +59,7 @@ class AlgoTuneVerifier(Verifier):
         task_inputs: Mapping[str, WorkflowInput],
         source_revision: str = SOURCE_REVISION,
         evaluation_settings: Mapping[str, Any] | None = None,
+        dataset_provenance: DatasetProvenanceResolver | None = None,
     ) -> None:
         if source_revision != SOURCE_REVISION:
             raise ValueError(f"AlgoTune adapter supports source revision {SOURCE_REVISION} only")
@@ -67,6 +77,9 @@ class AlgoTuneVerifier(Verifier):
         self._evaluator = evaluator
         self._source_revision = source_revision
         self._evaluation_settings = dict(evaluation_settings or {})
+        if dataset_provenance is not None and not callable(dataset_provenance):
+            raise TypeError("dataset_provenance must be callable when provided")
+        self._dataset_provenance = dataset_provenance
 
     def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:
         return [self._verify(request) for request in requests]
@@ -85,9 +98,16 @@ class AlgoTuneVerifier(Verifier):
             if request.metadata.get(field) != task.metadata.get(field):
                 raise ValueError(f"AlgoTune request metadata has mismatched {field}")
         solver_source = _candidate_source(request.candidate)
+        provenance: dict[str, Any] = {}
         try:
-            correct, speedup, feedback = self._evaluator.evaluate(task_id, solver_source)
-            correct, speedup, feedback = _validated_evaluation(correct, speedup, feedback)
+            provenance = self._resolve_dataset_provenance(task_id)
+            try:
+                correct, speedup, feedback = self._evaluator.evaluate(task_id, solver_source)
+                correct, speedup, feedback = _validated_evaluation(correct, speedup, feedback)
+            finally:
+                confirmed = self._resolve_dataset_provenance(task_id)
+                if confirmed != provenance:
+                    raise RuntimeError("AlgoTune dataset provenance changed during evaluation")
         except Exception as exc:
             message = f"AlgoTune evaluation could not complete: {exc}"
             return self._result(
@@ -98,6 +118,7 @@ class AlgoTuneVerifier(Verifier):
                 speedup=None,
                 feedback=message,
                 error=message,
+                dataset_provenance=provenance,
             )
 
         if correct:
@@ -115,6 +136,7 @@ class AlgoTuneVerifier(Verifier):
                 speedup=speedup,
                 feedback=message,
                 error=None,
+                dataset_provenance=provenance,
             )
 
         return self._result(
@@ -125,7 +147,23 @@ class AlgoTuneVerifier(Verifier):
             speedup=None,
             feedback=feedback or "The candidate did not pass AlgoTune's correctness checks.",
             error=None,
+            dataset_provenance=provenance,
         )
+
+    def _resolve_dataset_provenance(self, task_id: str) -> dict[str, Any]:
+        if self._dataset_provenance is None:
+            return {}
+        value = self._dataset_provenance(task_id)
+        if not isinstance(value, Mapping):
+            raise TypeError("AlgoTune dataset_provenance must return a mapping")
+        try:
+            encoded = json.dumps(dict(value), allow_nan=False)
+            decoded = json.loads(encoded)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("AlgoTune dataset provenance must contain finite JSON values") from exc
+        if not isinstance(decoded, dict):
+            raise TypeError("AlgoTune dataset_provenance must return an object")
+        return decoded
 
     def _result(
         self,
@@ -137,6 +175,7 @@ class AlgoTuneVerifier(Verifier):
         speedup: float | None,
         feedback: str,
         error: str | None,
+        dataset_provenance: Mapping[str, Any],
     ) -> VerificationResult:
         beats_reference = bool(correct and speedup is not None and speedup > 1.0)
         metrics: dict[str, Any] = {
@@ -162,6 +201,7 @@ class AlgoTuneVerifier(Verifier):
                 "score_direction": "maximize",
                 "metrics": metrics,
                 "source_revision": self._source_revision,
+                "dataset_provenance": dict(dataset_provenance),
                 "evaluation_settings": self._evaluation_settings,
             },
             trust_level=2,
@@ -231,7 +271,13 @@ class _OfficialAlgoTuneEvaluator:
                 text=True,
                 timeout=self._timeout_s,
                 check=False,
-                env=candidate_process_environment(run_root),
+                env={
+                    **candidate_process_environment(run_root),
+                    # Evaluation must use the configured, provenance-bound data
+                    # rather than a moving Hugging Face cache or network fetch.
+                    "ALGOTUNE_HF_DISABLE": "1",
+                    "DATA_DIR": str(self._data_dir),
+                },
             )
             if completed.returncode != 0:
                 diagnostic = _diagnostic(completed.stderr, completed.stdout)
@@ -284,6 +330,10 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
         timeout_s=timeout_s,
         python_executable=python_executable,
     )
+    dataset_provenance = _OfficialDatasetProvenance(
+        data_dir=data_dir,
+        generation_file=generation_file,
+    )
     task_inputs = {task.input_id: task for task in load_tasks(upstream_root)}
     return AlgoTuneVerifier(
         evaluator,
@@ -295,7 +345,280 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
             "python_executable": python_executable,
             "source_revision_verified": source_revision_verified,
         },
+        dataset_provenance=dataset_provenance.bind,
     )
+
+
+class _OfficialDatasetProvenance:
+    """Bind one manifest and each lazily selected task dataset by content."""
+
+    def __init__(self, *, data_dir: Path, generation_file: Path) -> None:
+        self._data_dir = data_dir.resolve()
+        self._generation_file = generation_file.resolve()
+        self._generation_sha256, _ = _generation_snapshot(self._generation_file)
+        self._task_snapshots: dict[str, dict[str, Any]] = {}
+        self._lock = threading.Lock()
+
+    def bind(self, task_id: str) -> Mapping[str, Any]:
+        validated_id = validate_task_id(task_id)
+        with self._lock:
+            generation_sha256, generation_payload = _generation_snapshot(self._generation_file)
+            if generation_sha256 != self._generation_sha256:
+                raise RuntimeError("AlgoTune generation manifest changed after verifier creation")
+            try:
+                task_generation = generation_payload[validated_id]
+            except KeyError as exc:
+                raise RuntimeError(
+                    f"AlgoTune generation manifest has no entry for {validated_id!r}"
+                ) from exc
+            task_generation_sha256 = hashlib.sha256(
+                json.dumps(
+                    task_generation,
+                    allow_nan=False,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ).encode("utf-8")
+            ).hexdigest()
+            current = _task_data_snapshot(self._data_dir, validated_id)
+            bound = self._task_snapshots.setdefault(validated_id, current)
+            if current != bound:
+                raise RuntimeError(
+                    f"AlgoTune data for task {validated_id!r} changed after it was bound"
+                )
+            return {
+                "generation_file_sha256": generation_sha256,
+                "generation_task_sha256": task_generation_sha256,
+                **bound,
+            }
+
+
+def _generation_snapshot(path: Path) -> tuple[str, dict[str, Any]]:
+    data, _ = _stable_file_bytes(path)
+    try:
+        payload = json.loads(data)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"AlgoTune generation manifest is not valid UTF-8 JSON: {path}") from exc
+    if not isinstance(payload, dict) or not payload:
+        raise ValueError("AlgoTune generation manifest must be a non-empty object")
+    return hashlib.sha256(data).hexdigest(), payload
+
+
+def _task_data_snapshot(data_dir: Path, task_id: str) -> dict[str, Any]:
+    jsonl_paths = _selected_dataset_files(data_dir, task_id)
+
+    records: dict[str, dict[str, Any]] = {}
+    references: set[Path] = set()
+    jsonl_records: list[dict[str, Any]] = []
+    for path in jsonl_paths:
+        record, discovered = _inspect_jsonl(path, data_dir=data_dir)
+        records[record["path"]] = record
+        jsonl_records.append(record)
+        references.update(discovered)
+    for path in sorted(references, key=lambda value: _logical_path(value, data_dir)):
+        record = _file_record(path, data_dir=data_dir, kind="external")
+        records[record["path"]] = record
+
+    ordered = [records[name] for name in sorted(records)]
+    task_data_sha256 = hashlib.sha256(
+        json.dumps(
+            ordered,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()
+    return {
+        "task_data_sha256": task_data_sha256,
+        "task_data_file_count": len(ordered),
+        "task_data_total_bytes": sum(record["size_bytes"] for record in ordered),
+        "dataset_files": [
+            {
+                "path": record["path"],
+                "sha256": record["sha256"],
+                "size_bytes": record["size_bytes"],
+            }
+            for record in sorted(jsonl_records, key=lambda value: value["path"])
+        ],
+    }
+
+
+def _selected_dataset_files(data_dir: Path, task_id: str) -> tuple[Path, ...]:
+    """Mirror the pinned evaluator's test-pair and warmup-file selection."""
+
+    nested = data_dir / task_id
+    task_root = nested if nested.is_dir() else data_dir
+    test_trains = [
+        path for path in task_root.glob(f"{task_id}_T*ms_n*_size100_train.jsonl") if path.is_file()
+    ]
+    selected_train = _highest_n_dataset(test_trains, task_id=task_id, purpose="test split")
+    selected_test = selected_train.with_name(
+        selected_train.name.replace("_train.jsonl", "_test.jsonl")
+    )
+    if not selected_test.is_file():
+        raise RuntimeError(f"AlgoTune data is missing the test pair for {selected_train.name!r}")
+
+    warmup_candidates: list[Path] = []
+    roots = (data_dir, nested) if nested.is_dir() else (data_dir,)
+    for root in roots:
+        for path in root.glob(f"{task_id}_T*ms_n*_size*_train.jsonl"):
+            match = _DATASET_FILENAME.fullmatch(path.name)
+            if path.is_file() and match is not None and match.group("task") == task_id:
+                warmup_candidates.append(path)
+    warmup = _highest_n_dataset(warmup_candidates, task_id=task_id, purpose="warmup")
+    return tuple(sorted({selected_train, selected_test, warmup}))
+
+
+def _highest_n_dataset(paths: Sequence[Path], *, task_id: str, purpose: str) -> Path:
+    parsed: list[tuple[int, Path]] = []
+    for path in paths:
+        match = _DATASET_FILENAME.fullmatch(path.name)
+        if match is not None and match.group("task") == task_id:
+            parsed.append((int(match.group("n")), path))
+    if not parsed:
+        raise RuntimeError(f"AlgoTune data has no {purpose} input for task {task_id!r}")
+    best_n = max(n for n, _ in parsed)
+    best = sorted(path for n, path in parsed if n == best_n)
+    if len(best) != 1:
+        names = ", ".join(repr(path.name) for path in best)
+        raise RuntimeError(
+            f"AlgoTune data has ambiguous highest-n {purpose} inputs for {task_id!r}: {names}"
+        )
+    return best[0]
+
+
+def _inspect_jsonl(path: Path, *, data_dir: Path) -> tuple[dict[str, Any], set[Path]]:
+    before = _file_signature(path)
+    digest = hashlib.sha256()
+    references: set[Path] = set()
+    try:
+        with path.open("rb") as stream:
+            for line_number, raw_line in enumerate(stream, 1):
+                digest.update(raw_line)
+                if not raw_line.strip():
+                    continue
+                try:
+                    value = json.loads(raw_line)
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise RuntimeError(
+                        f"AlgoTune dataset {path} has invalid JSON on line {line_number}"
+                    ) from exc
+                for reference in _external_references(value):
+                    references.add(
+                        _resolve_external_reference(
+                            path.parent,
+                            reference,
+                            data_dir=data_dir,
+                        )
+                    )
+    except OSError as exc:
+        raise RuntimeError(f"could not read AlgoTune dataset file {path}: {exc}") from exc
+    after = _file_signature(path)
+    if after != before:
+        raise RuntimeError(f"AlgoTune dataset file changed while being hashed: {path}")
+    record = {
+        "path": _logical_path(path, data_dir),
+        "kind": "jsonl",
+        "sha256": digest.hexdigest(),
+        "size_bytes": after[2],
+    }
+    return record, references
+
+
+def _external_references(value: object) -> tuple[str, ...]:
+    found: list[str] = []
+
+    def visit(item: object) -> None:
+        if isinstance(item, Mapping):
+            kind = item.get("__type__")
+            field = (
+                "npy_path" if kind == "ndarray_ref" else "bin_path" if kind == "bytes_ref" else None
+            )
+            if field is not None:
+                reference = item.get(field)
+                if not isinstance(reference, str) or not reference:
+                    raise RuntimeError(f"AlgoTune dataset has an invalid {field} reference")
+                found.append(reference)
+            for nested in item.values():
+                visit(nested)
+        elif isinstance(item, list):
+            for nested in item:
+                visit(nested)
+
+    visit(value)
+    return tuple(found)
+
+
+def _resolve_external_reference(base_dir: Path, reference: str, *, data_dir: Path) -> Path:
+    if "\x00" in reference:
+        raise RuntimeError("AlgoTune dataset contains a NUL in an external data path")
+    raw = Path(reference)
+    if raw.is_absolute():
+        raise RuntimeError("AlgoTune dataset external data paths must be relative")
+    logical = Path(os.path.abspath(base_dir / raw))
+    try:
+        logical.relative_to(data_dir)
+    except ValueError as exc:
+        raise RuntimeError("AlgoTune dataset external data path escapes data_dir") from exc
+    if logical.is_file():
+        return logical
+    alternate: Path | None = None
+    if logical.suffix == ".bin":
+        alternate = logical.with_suffix(".bytes")
+    elif logical.suffix == ".bytes":
+        alternate = logical.with_suffix(".bin")
+    if alternate is not None and alternate.is_file():
+        return alternate
+    raise RuntimeError(f"AlgoTune dataset external data file is missing: {reference}")
+
+
+def _file_record(path: Path, *, data_dir: Path, kind: str) -> dict[str, Any]:
+    data_digest = hashlib.sha256()
+    before = _file_signature(path)
+    try:
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                data_digest.update(chunk)
+    except OSError as exc:
+        raise RuntimeError(f"could not read AlgoTune dataset file {path}: {exc}") from exc
+    after = _file_signature(path)
+    if after != before:
+        raise RuntimeError(f"AlgoTune dataset file changed while being hashed: {path}")
+    return {
+        "path": _logical_path(path, data_dir),
+        "kind": kind,
+        "sha256": data_digest.hexdigest(),
+        "size_bytes": after[2],
+    }
+
+
+def _stable_file_bytes(path: Path) -> tuple[bytes, tuple[int, int, int, int]]:
+    before = _file_signature(path)
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise RuntimeError(f"could not read provenance file {path}: {exc}") from exc
+    after = _file_signature(path)
+    if after != before:
+        raise RuntimeError(f"provenance file changed while being hashed: {path}")
+    return data, after
+
+
+def _file_signature(path: Path) -> tuple[int, int, int, int]:
+    try:
+        stat = path.stat()
+    except OSError as exc:
+        raise RuntimeError(f"could not inspect AlgoTune data file {path}: {exc}") from exc
+    if not path.is_file():
+        raise RuntimeError(f"AlgoTune data input is not a regular file: {path}")
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _logical_path(path: Path, data_dir: Path) -> str:
+    try:
+        return path.relative_to(data_dir).as_posix()
+    except ValueError as exc:
+        raise RuntimeError(f"AlgoTune data path is outside data_dir: {path}") from exc
 
 
 def _read_official_result(path: Path, task_id: str) -> tuple[bool, float | None, str]:

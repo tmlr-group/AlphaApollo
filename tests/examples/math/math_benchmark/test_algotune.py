@@ -26,6 +26,7 @@ STANDARD_DETAIL_KEYS = {
     "score_direction",
     "metrics",
     "source_revision",
+    "dataset_provenance",
     "evaluation_settings",
 }
 DEFAULT_CANDIDATE = (
@@ -124,6 +125,7 @@ def test_verifier_exposes_correctness_and_speedup() -> None:
         "speedup": 2.5,
         "beats_reference": True,
     }
+    assert result.details["dataset_provenance"] == {}
     assert result.candidate_ref == "candidate-one"
     assert evaluator.calls == [("toy_speed", _request().candidate.strip())]
 
@@ -166,22 +168,7 @@ def test_verifier_marks_evaluator_failure_inconclusive() -> None:
 def test_create_verifier_defers_official_command_until_verification(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    upstream_root = tmp_path / "AlgoTune"
-    task_root = upstream_root / "AlgoTuneTasks" / "toy_speed"
-    task_root.mkdir(parents=True)
-    (task_root / "toy_speed.py").write_text("# fixture\n", encoding="utf-8")
-    (task_root / "description.txt").write_text(
-        "Implement solve(problem) for this fixture.\n\nCategory: test_optimization\n",
-        encoding="utf-8",
-    )
-    script = upstream_root / "scripts" / "evaluate_results.py"
-    script.parent.mkdir()
-    script.write_text("# official evaluator fixture\n", encoding="utf-8")
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    generation_file = upstream_root / "reports" / "generation.json"
-    generation_file.parent.mkdir()
-    generation_file.write_text('{"toy_speed": {}}\n', encoding="utf-8")
+    upstream_root, data_dir, generation_file, _, _ = _official_layout(tmp_path)
     monkeypatch.setenv("ALPHAAPOLLO_TEST_API_KEY", "must-not-reach-candidate")
 
     verifier = create_verifier(
@@ -229,6 +216,18 @@ def test_create_verifier_defers_official_command_until_verification(
 
     assert result.verdict == "pass"
     assert result.details["score"] == 3.25
+    provenance = result.details["dataset_provenance"]
+    assert (
+        provenance["generation_file_sha256"]
+        == hashlib.sha256(generation_file.read_bytes()).hexdigest()
+    )
+    assert provenance["generation_task_sha256"] == hashlib.sha256(b"{}").hexdigest()
+    assert len(provenance["task_data_sha256"]) == 64
+    assert provenance["task_data_file_count"] == 3
+    assert [item["path"] for item in provenance["dataset_files"]] == [
+        "toy_speed/toy_speed_T100ms_n4_size100_test.jsonl",
+        "toy_speed/toy_speed_T100ms_n4_size100_train.jsonl",
+    ]
     assert dict(result.details["evaluation_settings"]) == {
         "evaluator": "scripts/evaluate_results.py",
         "timeout_s": 12.0,
@@ -243,8 +242,117 @@ def test_create_verifier_defers_official_command_until_verification(
     assert run.call_args.kwargs["timeout"] == 12.0
     child_environment = run.call_args.kwargs["env"]
     assert "ALPHAAPOLLO_TEST_API_KEY" not in child_environment
+    assert child_environment["ALGOTUNE_HF_DISABLE"] == "1"
+    assert child_environment["DATA_DIR"] == str(data_dir.resolve())
     assert Path(child_environment["TMPDIR"]).name.startswith("alphaapollo-algotune-")
     assert child_environment["PYTHONHASHSEED"] == "0"
+
+
+def test_official_verifier_rejects_task_data_changed_after_first_score(
+    tmp_path: Path,
+) -> None:
+    upstream_root, data_dir, _, _, test_file = _official_layout(tmp_path)
+    verifier = create_verifier(
+        {
+            "upstream_root": str(upstream_root),
+            "data_dir": str(data_dir),
+        }
+    )
+    task = load_tasks(upstream_root)[0]
+    request = VerificationRequest(
+        request_id="toy_speed:verify",
+        problem=task.problem,
+        candidate=DEFAULT_CANDIDATE,
+        candidate_ref="candidate-one",
+        metadata=dict(task.metadata),
+    )
+
+    with patch("examples.math.algotune.verifier.subprocess.run") as run:
+
+        def complete(command, **kwargs):
+            output = Path(command[command.index("--output") + 1])
+            output.write_text(
+                json.dumps({"toy_speed": {"alphaapollo": {"final_speedup": "2.0000"}}}),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        run.side_effect = complete
+        assert verifier.verify(request).verdict == "pass"
+        test_file.write_text('{"problem": {"value": 999}}\n', encoding="utf-8")
+        changed = verifier.verify(request)
+
+    assert changed.verdict == "inconclusive"
+    assert "changed after it was bound" in changed.feedback
+    assert run.call_count == 1
+
+
+def test_official_verifier_rejects_external_data_changed_during_score(
+    tmp_path: Path,
+) -> None:
+    upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
+    external_file = data_dir / "toy_speed" / "_npy_data" / "ab" / "fixture.npy"
+    verifier = create_verifier(
+        {
+            "upstream_root": str(upstream_root),
+            "data_dir": str(data_dir),
+        }
+    )
+    task = load_tasks(upstream_root)[0]
+    request = VerificationRequest(
+        request_id="toy_speed:verify",
+        problem=task.problem,
+        candidate=DEFAULT_CANDIDATE,
+        candidate_ref="candidate-one",
+        metadata=dict(task.metadata),
+    )
+
+    with patch("examples.math.algotune.verifier.subprocess.run") as run:
+
+        def complete(command, **kwargs):
+            output = Path(command[command.index("--output") + 1])
+            output.write_text(
+                json.dumps({"toy_speed": {"alphaapollo": {"final_speedup": "2.0000"}}}),
+                encoding="utf-8",
+            )
+            external_file.write_bytes(b"changed-during-evaluation")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        run.side_effect = complete
+        result = verifier.verify(request)
+
+    assert result.verdict == "inconclusive"
+    assert "changed after it was bound" in result.feedback
+    run.assert_called_once()
+
+
+def test_official_verifier_rejects_generation_manifest_changed_after_creation(
+    tmp_path: Path,
+) -> None:
+    upstream_root, data_dir, generation_file, _, _ = _official_layout(tmp_path)
+    verifier = create_verifier(
+        {
+            "upstream_root": str(upstream_root),
+            "data_dir": str(data_dir),
+        }
+    )
+    generation_file.write_text('{"toy_speed": {"target_time_ms": 200}}\n', encoding="utf-8")
+    task = load_tasks(upstream_root)[0]
+
+    with patch("examples.math.algotune.verifier.subprocess.run") as run:
+        result = verifier.verify(
+            VerificationRequest(
+                request_id="toy_speed:verify",
+                problem=task.problem,
+                candidate=DEFAULT_CANDIDATE,
+                candidate_ref="candidate-one",
+                metadata=dict(task.metadata),
+            )
+        )
+
+    assert result.verdict == "inconclusive"
+    assert "generation manifest changed" in result.feedback
+    run.assert_not_called()
 
 
 def test_verifier_rejects_mismatched_task_provenance() -> None:
@@ -259,3 +367,43 @@ def test_verifier_rejects_mismatched_task_provenance() -> None:
 
     with pytest.raises(ValueError, match="mismatched source_revision"):
         _verifier(_FakeEvaluator((True, 2.0, ""))).verify(request)
+
+
+def _official_layout(tmp_path: Path) -> tuple[Path, Path, Path, Path, Path]:
+    upstream_root = tmp_path / "AlgoTune"
+    task_root = upstream_root / "AlgoTuneTasks" / "toy_speed"
+    task_root.mkdir(parents=True)
+    (task_root / "toy_speed.py").write_text("# fixture\n", encoding="utf-8")
+    (task_root / "description.txt").write_text(
+        "Implement solve(problem) for this fixture.\n\nCategory: test_optimization\n",
+        encoding="utf-8",
+    )
+    script = upstream_root / "scripts" / "evaluate_results.py"
+    script.parent.mkdir()
+    script.write_text("# official evaluator fixture\n", encoding="utf-8")
+    generation_file = upstream_root / "reports" / "generation.json"
+    generation_file.parent.mkdir()
+    generation_file.write_text('{"toy_speed": {}}\n', encoding="utf-8")
+    task_data = tmp_path / "data" / "toy_speed"
+    task_data.mkdir(parents=True)
+    train_file = task_data / "toy_speed_T100ms_n4_size100_train.jsonl"
+    test_file = task_data / "toy_speed_T100ms_n4_size100_test.jsonl"
+    external_file = task_data / "_npy_data" / "ab" / "fixture.npy"
+    external_file.parent.mkdir(parents=True)
+    external_file.write_bytes(b"fixture-numpy-content")
+    train_file.write_text(
+        json.dumps(
+            {
+                "problem": {
+                    "value": {
+                        "__type__": "ndarray_ref",
+                        "npy_path": "_npy_data/ab/fixture.npy",
+                    }
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    test_file.write_text('{"problem": {"value": 2}}\n', encoding="utf-8")
+    return upstream_root, task_data.parent, generation_file, train_file, test_file
