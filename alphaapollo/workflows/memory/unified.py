@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from alphaapollo.evolving.memory import MemoryEntry, MemoryScope
-from alphaapollo.workflows.bio_memory import BioMemoryAdapter
-from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
-from alphaapollo.workflows.robotics_memory import RoboticsMemoryAdapter
-from alphaapollo.workflows.verification_memory import VerificationMemoryAdapter
+from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
+from alphaapollo.workflows.memory.bio import BioMemoryAdapter
+from alphaapollo.workflows.memory.robotics import RoboticsMemoryAdapter
+from alphaapollo.workflows.memory.verification import VerificationMemoryAdapter
 
 
 class UnifiedMemoryAdapter:

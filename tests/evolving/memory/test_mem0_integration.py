@@ -20,7 +20,7 @@ from alphaapollo.evolving.memory import (
     MemoryMode,
     MemoryScope,
 )
-from alphaapollo.workflows.bio_memory import BioMemoryConfig, BioMemorySession
+from alphaapollo.workflows.memory.bio import BioMemoryConfig, BioMemorySession
 
 
 def test_real_mem0_persists_exact_entry_across_instances(tmp_path) -> None:
