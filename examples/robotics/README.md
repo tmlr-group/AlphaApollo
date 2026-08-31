@@ -160,6 +160,37 @@ python -m alphaapollo.workflows.main \
   --set "dataset.task_payload_path=${ALPHAAPOLLO_LIBERO_DATASET}/private/test.jsonl"
 ```
 
+Issue #374 adds a separate diagnostic leaf for Pi's configured default. It
+uses the host `pi` executable, passes no CLI provider, model, or thinking
+override, exposes exactly `vla_act` and `finish`, and schedules one Episode:
+
+```bash
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/pi-configured-default
+
+./examples/robotics/run_libero.sh \
+  --driver agent \
+  --agent-runtime pi \
+  --record-dir /absolute/path/to/record/pi-configured-default
+```
+
+Before OpenPI or LIBERO starts, AlphaApollo asks Pi for its configured state by
+RPC in an empty workspace. That state query sends no model request and rejects
+an `openai-codex` default. The Episode then starts a fresh host workspace with
+Pi discovery disabled and verifies that every assistant `message_end` reports
+one non-empty, consistent, non-Codex provider/model pair. The logical
+`pi-configured-default` selection is stored in the RunManifest; the provider
+and model that actually ran remain Episode trajectory evidence. Provider
+requests retain only the newest two image-bearing messages (four LIBERO camera
+images: fixed and wrist views from two observations); older pixels are replaced
+with a text marker while the full action and observation evidence remains in
+the AlphaApollo trajectory.
+
+This route is intentionally fixed: `--tools` and every `--perception-*`
+override are rejected with `--agent-runtime pi`; custom, reused, or retained
+task workspaces and the Podman launcher are also outside the #374 contract.
+The Robotics environment must include AlphaApollo's `mcp` extra because the Pi
+extension starts the real MCP bridge inside that environment.
+
 Use fresh, different run and record directories for Direct and Agentic. Both
 shipped configurations select the managed `local` deployment, so each Workflow
 launches and stops its own OpenPI process. Do not run
@@ -184,6 +215,9 @@ controller still owns the Episode.
 
 # Direct, against a server already listening on 127.0.0.1:8000
 ./examples/robotics/run_libero.sh --driver direct --openpi remote
+
+# Pi configured-default diagnostic (#374)
+./examples/robotics/run_libero.sh --driver agent --agent-runtime pi
 ```
 
 `--openpi remote` generates the external-deployment leaf described below and

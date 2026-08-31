@@ -283,6 +283,37 @@ def test_real_diagnostic_run_configs_compose_and_pass_static_preflight(
         assert "tool_timeout_s" not in config.driver.options
 
 
+def test_issue_374_pi_config_composes_as_one_configured_default_episode(
+    robotics_run_environment: None,
+) -> None:
+    path = RUN_CONFIGS / "libero_openpi_pi05_pi_agentic.yaml"
+    config = parse_run_config(
+        compose_config_mapping(path),
+        base_dir=path.parent.resolve(),
+    )
+
+    validate_composition_config(config)
+
+    assert config.driver is not None and config.driver.type == "agent"
+    assert config.execution.scope == "diagnostic"
+    assert config.execution.concurrency == 1
+    assert config.execution.coverage is not None
+    assert len(config.execution.coverage.tasks) == 1
+    assert config.execution.coverage.rollouts == (0,)
+    runtime = config.runtimes["robot_agent"]
+    assert runtime.type == "external"
+    assert runtime.options["agent"] == "pi"
+    assert runtime.options["model"] == "pi-configured-default"
+    assert runtime.options["tools"] == ("vla_act", "finish")
+    assert runtime.options["session"] == {
+        "configured_default": True,
+        "image_history_messages": 2,
+        "timeout_s": 900,
+    }
+    for excluded in ("sampling", "max_turns", "image_history_messages"):
+        assert excluded not in runtime.options
+
+
 @pytest.mark.parametrize(
     ("filename", "agentic"),
     [

@@ -102,6 +102,9 @@ __all__ = [
 # Compatibility export; semantic ownership remains in Reasoning.
 PROFILE_OWNED_OPTION_KEYS = _PROFILE_OWNED_OPTION_KEYS
 
+_PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
+_PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
+
 
 # ---- 1. Owned adapters and the offline fake backend -----------------------
 
@@ -756,6 +759,17 @@ def _external_agents() -> tuple[str, ...]:
     return available_agents()
 
 
+def _uses_pi_configured_default(options: Mapping[str, Any]) -> bool:
+    """Return whether an external Pi Runtime delegates identity selection to Pi."""
+
+    session = options.get("session", {})
+    return (
+        options.get("agent") == "pi"
+        and isinstance(session, Mapping)
+        and session.get("configured_default") is True
+    )
+
+
 def _probe_external_session(
     agent: str,
     options: Mapping[str, Any],
@@ -828,6 +842,13 @@ def _external_session_options(
                     "Environment owns external-agent tools"
                 )
             session["tool_mode"] = mode
+            isolation = session.get("isolate_discovery", True)
+            if isolation is not True:
+                raise ConfigError(
+                    f"{where}.options.session.isolate_discovery must be true when an "
+                    "Environment owns Pi's tools"
+                )
+            session["isolate_discovery"] = True
         elif agent == "fake":
             if tool_ids:
                 raise ConfigError(
@@ -1784,11 +1805,9 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
         _positive_finite_number(tool_timeout, "driver.options.tool_timeout_s")
 
     runtime = config.runtimes[runtime_name]
-    if runtime.type != "alphaapollo":
-        raise ConfigError(
-            "the first Agentic robotics vertical slice requires runtime.type='alphaapollo'"
-        )
-    _validate_runtime_resource(runtime_name, runtime)
+    if runtime.type not in {"alphaapollo", "external"}:
+        raise ConfigError("robotics Agent runtime.type must be 'alphaapollo' or 'external'")
+    external_runner = _validate_runtime_resource(runtime_name, runtime)
     runtime_options = _thaw_json(runtime.options)
     tools = _configured_runtime_tools(runtime, where=f"runtime {runtime_name!r}")
     try:
@@ -1819,6 +1838,71 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             where="driver.options.perception",
             require_model=True,
         )
+    if runtime.type == "external":
+        if config.execution.scope != "diagnostic":
+            raise ConfigError("configured-default Pi robotics runs are diagnostic-only")
+        if runtime_options["agent"] != "pi":
+            raise ConfigError("external robotics evaluation currently requires agent 'pi'")
+        if not _uses_pi_configured_default(runtime_options):
+            raise ConfigError(
+                "external Pi robotics currently requires session.configured_default=true"
+            )
+        if runtime_options["model"] != _PI_CONFIGURED_DEFAULT_LABEL:
+            raise ConfigError(
+                "configured-default Pi robotics requires model 'pi-configured-default'"
+            )
+        if runtime_options.get("concurrency", 1) != 1:
+            raise ConfigError("configured-default Pi robotics runtime concurrency must be 1")
+        if external_runner is not None:
+            raise ConfigError(
+                "configured-default Pi robotics requires the host launcher used by its preflight"
+            )
+        if runtime_options.get("workspace_root") is not None:
+            raise ConfigError("configured-default Pi robotics cannot set a custom workspace_root")
+        if runtime_options.get("keep_workspaces", False):
+            raise ConfigError("configured-default Pi robotics cannot keep task workspaces")
+        if runtime_options.get("reuse_workspace", False):
+            raise ConfigError("configured-default Pi robotics cannot reuse task workspaces")
+        if granted != _PI_CONFIGURED_DEFAULT_TOOLS:
+            raise ConfigError(
+                "configured-default Pi robotics requires exactly the tools ['vla_act', 'finish']"
+            )
+        if config.memory is not None:
+            raise ConfigError("configured-default Pi robotics cannot configure Agent memory")
+        coverage = config.execution.coverage
+        assert coverage is not None
+        if (
+            not isinstance(coverage.tasks, tuple)
+            or len(coverage.tasks) != 1
+            or not isinstance(coverage.rollouts, tuple)
+            or len(coverage.rollouts) != 1
+        ):
+            raise ConfigError(
+                "configured-default Pi robotics requires exactly one task and one rollout"
+            )
+        session = _closed_options(
+            runtime_options.get("session", {}),
+            allowed={"configured_default", "image_history_messages", "timeout_s"},
+            required={"configured_default", "image_history_messages", "timeout_s"},
+            where=f"runtime {runtime_name!r}.options.session",
+        )
+        if session["configured_default"] is not True:
+            raise ConfigError(
+                "configured-default Pi robotics requires session.configured_default=true"
+            )
+        _positive_finite_number(
+            session["timeout_s"],
+            f"runtime {runtime_name!r}.options.session.timeout_s",
+        )
+        _positive_int(
+            session["image_history_messages"],
+            f"runtime {runtime_name!r}.options.session.image_history_messages",
+        )
+        if session["image_history_messages"] != 2:
+            raise ConfigError(
+                "configured-default Pi robotics requires session.image_history_messages=2"
+            )
+        return
     sampling = runtime_options.get("sampling", {})
     if isinstance(sampling, Mapping) and sampling.get("provider_options"):
         raise ConfigError(
@@ -2137,6 +2221,32 @@ def compose_robotics_evaluation_resources(
         config.environment.options["backend"], where="environment.options.backend"
     )
     assert config.driver is not None
+    pi_configured_default = False
+    pi_runner_version: str | None = None
+    if config.driver.type == "agent":
+        driver_options = _thaw_json(config.driver.options)
+        runtime_resource = config.runtimes[driver_options["runtime"]]
+        if runtime_resource.type == "external":
+            from alphaapollo.reasoning.runtime.external.agents.pi import (
+                probe_pi_cli_version,
+                probe_pi_configured_default,
+            )
+
+            runtime_options = _thaw_json(runtime_resource.options)
+            pi_configured_default = _uses_pi_configured_default(runtime_options)
+            try:
+                pi_runner_version = probe_pi_cli_version()
+                validate_location_free_identity(
+                    pi_runner_version,
+                    path="$.method.generation_backend.runner_version",
+                )
+                default_identity = probe_pi_configured_default()
+                if default_identity.provider == "openai-codex":
+                    raise ValueError("Pi's configured default provider cannot be openai-codex")
+            except (RuntimeError, ValueError) as exc:
+                raise ConfigError(
+                    "external Pi robotics could not validate Pi's configured default"
+                ) from exc
     if config.driver.type == "fake":
         fixture_identity, decision = _fake_evaluation_method_spec(config.driver)
         evaluation_method = _FakeEvaluationMethod(decision)
@@ -2246,7 +2356,9 @@ def compose_robotics_evaluation_resources(
             runtime_name = options["runtime"]
             runtime_resource = config.runtimes[runtime_name]
             runtime_options = _thaw_json(runtime_resource.options)
-            runtime_max_turns = int(runtime_options.get("max_turns", 6))
+            runtime_max_turns = (
+                None if pi_configured_default else int(runtime_options.get("max_turns", 6))
+            )
             granted_tools = validate_evaluation_tool_ids(
                 _configured_runtime_tools(runtime_resource, where=f"runtime {runtime_name!r}")
             )
@@ -2293,33 +2405,71 @@ def compose_robotics_evaluation_resources(
             bridge.bind_runtime(runtime)
             evaluation_method = AgenticEvaluationMethod(bridge)
             sampling = dict(runtime_options.get("sampling", {}))
-            generation_backend_config = runtime_options["backend"]
-            generation_options = generation_backend_config.get("options", {})
-            if generation_backend_config["type"] == "openai_compatible":
-                generation_identity = {
-                    "type": "openai_compatible",
-                    "model": runtime_options["model"],
+            if runtime_resource.type == "external":
+                if pi_runner_version is None:
+                    raise RuntimeError("external Pi runner version was not resolved")
+                session = dict(runtime_options.get("session", {}))
+                generation_identity: dict[str, Any] = {
+                    "type": "external",
+                    "agent": "pi",
+                    "runner": "pi",
+                    "runner_version": pi_runner_version,
                     "identity_verified": False,
+                    "model_selection": "pi_configured_default",
+                    "requested_model_label": runtime_options["model"],
                     "config": {
-                        "max_retries": generation_options.get("max_retries", 3),
-                        "timeout": generation_options.get("timeout", 300),
-                        "return_token_ids": generation_options.get("return_token_ids", False),
+                        "session_timeout_s": session["timeout_s"],
+                        "post_termination_grace_s": runtime_options.get(
+                            "post_termination_grace_s", 30
+                        ),
+                        "reasoning": "provider_default",
                     },
                 }
+                image_history_messages = session["image_history_messages"]
+                sampling_identity = {
+                    "temperature": None,
+                    "max_tokens": None,
+                    "top_p": None,
+                    "seed": None,
+                    "tool_choice": None,
+                    "reasoning": "provider_default",
+                }
             else:
-                generation_identity = {
-                    "type": "fake",
-                    "model": runtime_options["model"],
-                    "identity_verified": True,
-                    "config": {
-                        "fixture_sha256": hashlib.sha256(
-                            json.dumps(
-                                generation_options,
-                                sort_keys=True,
-                                separators=(",", ":"),
-                            ).encode("utf-8")
-                        ).hexdigest(),
-                    },
+                generation_backend_config = runtime_options["backend"]
+                generation_options = generation_backend_config.get("options", {})
+                if generation_backend_config["type"] == "openai_compatible":
+                    generation_identity = {
+                        "type": "openai_compatible",
+                        "model": runtime_options["model"],
+                        "identity_verified": False,
+                        "config": {
+                            "max_retries": generation_options.get("max_retries", 3),
+                            "timeout": generation_options.get("timeout", 300),
+                            "return_token_ids": generation_options.get("return_token_ids", False),
+                        },
+                    }
+                else:
+                    generation_identity = {
+                        "type": "fake",
+                        "model": runtime_options["model"],
+                        "identity_verified": True,
+                        "config": {
+                            "fixture_sha256": hashlib.sha256(
+                                json.dumps(
+                                    generation_options,
+                                    sort_keys=True,
+                                    separators=(",", ":"),
+                                ).encode("utf-8")
+                            ).hexdigest(),
+                        },
+                    }
+                image_history_messages = runtime_options.get("image_history_messages")
+                sampling_identity = {
+                    "temperature": sampling.get("temperature", 0.6),
+                    "max_tokens": sampling.get("max_tokens", 4096),
+                    "top_p": sampling.get("top_p", 1.0),
+                    "seed": sampling.get("seed"),
+                    "tool_choice": sampling.get("tool_choice"),
                 }
             method = {
                 "driver": "agent",
@@ -2332,16 +2482,19 @@ def compose_robotics_evaluation_resources(
                 "max_turns": runtime_max_turns,
                 "max_vla_actions": int(options.get("max_vla_actions", 25)),
                 "tool_timeout_s": options.get("tool_timeout_s"),
-                "image_history_messages": runtime_options.get("image_history_messages"),
-                "sampling": {
-                    "temperature": sampling.get("temperature", 0.6),
-                    "max_tokens": sampling.get("max_tokens", 4096),
-                    "top_p": sampling.get("top_p", 1.0),
-                    "seed": sampling.get("seed"),
-                    "tool_choice": sampling.get("tool_choice"),
-                },
+                "image_history_messages": image_history_messages,
+                "sampling": sampling_identity,
                 "generation_backend": generation_identity,
             }
+            if pi_configured_default:
+                method.update(
+                    agent="pi",
+                    runner="pi",
+                    model_selection="pi_configured_default",
+                    requested_model_label=runtime_options["model"],
+                    identity_verified=False,
+                    session_timeout_s=session["timeout_s"],
+                )
             # Memory changes what the model is shown, so two runs differing only
             # in it are not the same method. The key is added only when memory
             # is configured: before this route could reach memory at all, the

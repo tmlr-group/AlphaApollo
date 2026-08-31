@@ -445,6 +445,54 @@ class TestHonestLabelling:
         assert result.turns[0].generation_response.usage == {}
         assert result.turns[-1].generation_response.usage == {"output_tokens": 7}
 
+    def test_a_text_only_answer_is_submitted_instead_of_being_dropped(self) -> None:
+        """An agent that only spoke must still have its answer graded.
+
+        An Environment-backed agent can finish without emitting a single event
+        the parser recognises, while still returning final text. The gate that
+        decides whether to submit that text asks whether the stream ends with
+        generation no observation closed. An empty stream produces no turns at
+        all, so the gate reads False and the answer is never stepped into the
+        Environment.
+
+        The episode then reaches projection with an answer but no transition.
+        Projection synthesizes a turn from the text, binding demands one
+        transition for it, finds none, and raises
+        `RuntimeError("external agent reported tool activity that did not step
+        the Runtime-owned Environment")` -- naming tool activity that never
+        happened, for a run whose only fault was answering in one breath.
+        """
+
+        class _SilentSession:
+            def run(self, _task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del workspace
+                return ExternalRunOutcome(final_text="the drawer is already closed", events=())
+
+            def close(self) -> None:
+                return None
+
+        environments: list[_RecordingEnvironment] = []
+
+        def environment_factory(_task: AgentTask) -> _RecordingEnvironment:
+            environment = _RecordingEnvironment()
+            environments.append(environment)
+            return environment
+
+        runtime = ExternalAgentRuntime(
+            _SilentSession,
+            agent="fake",
+            model="m",
+            environment_factory=environment_factory,
+        )
+
+        result = runtime.run(_task())
+
+        assert environments[0].actions == ["the drawer is already closed"]
+        assert result.final_text == "the drawer is already closed"
+        assert len(result.turns) == 1
+        assert result.turns[0].environment_transition.done is True
+        assert result.turns[0].environment_transition.success is True
+
 
 class TestRunBatchContract:
     def test_environment_backed_run_retains_real_transitions(self) -> None:
@@ -484,6 +532,127 @@ class TestRunBatchContract:
         marker = result.turns[0].environment_transition.metadata["external_environment"]
         assert marker == {"environment_stepped": True, "synthesized": False}
         assert result.termination_reason == "model_output"
+
+    def test_provider_error_after_tool_results_does_not_step_environment_again(self) -> None:
+        environments: list[_RecordingEnvironment] = []
+
+        class ProviderErrorAfterTools:
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del task
+                bridge = EnvironmentSocketToolBridge(workspace / ENVIRONMENT_SOCKET_NAME)
+                events: list[ExternalEvent] = []
+                for index in range(2):
+                    call = _tool_call(index)
+                    result = bridge.dispatch(
+                        {
+                            "id": call.id,
+                            "function": {"name": call.name, "arguments": {}},
+                        },
+                        None,
+                    )
+                    events.extend(
+                        [
+                            ExternalEvent(kind="tool_call", tool_call=call),
+                            ExternalEvent(
+                                kind="tool_result",
+                                content=json.dumps(result.observation_payload()),
+                                call_id=call.id,
+                                tool_id=call.name,
+                            ),
+                        ]
+                    )
+                return ExternalRunOutcome(
+                    final_text="",
+                    events=tuple(events),
+                    termination_reason="external_error",
+                    provider_metadata={"provider_error": "image limit"},
+                )
+
+            def close(self) -> None:
+                return None
+
+        def environment_factory(_task: AgentTask) -> _RecordingEnvironment:
+            environment = _RecordingEnvironment()
+            environments.append(environment)
+            return environment
+
+        result = ExternalAgentRuntime(
+            ProviderErrorAfterTools,
+            agent="pi",
+            model="pi-configured-default",
+            environment_factory=environment_factory,
+        ).run(_task(tools=("bash",)))
+
+        assert len(environments[0].actions) == 2
+        assert len(result.turns) == 2
+        assert result.final_text == ""
+        assert result.termination_reason == "external_error"
+        assert result.metadata["environment"]["transitions"] == 2
+        assert result.metadata["external"]["provider_error"] == "image limit"
+
+    def test_provider_error_before_any_generation_does_not_step_environment(self) -> None:
+        environments: list[_RecordingEnvironment] = []
+
+        class InitialProviderError:
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del task, workspace
+                return ExternalRunOutcome(final_text="", termination_reason="external_error")
+
+            def close(self) -> None:
+                return None
+
+        def environment_factory(_task: AgentTask) -> _RecordingEnvironment:
+            environment = _RecordingEnvironment()
+            environments.append(environment)
+            return environment
+
+        result = ExternalAgentRuntime(
+            InitialProviderError,
+            agent="pi",
+            model="pi-configured-default",
+            environment_factory=environment_factory,
+        ).run(_task())
+
+        assert environments[0].actions == []
+        assert result.turns == ()
+        assert result.termination_reason == "external_error"
+        assert result.metadata["environment"]["transitions"] == 0
+
+    @pytest.mark.parametrize("termination_reason", ["external_error", "timeout", "cancelled"])
+    def test_process_failure_text_before_any_generation_does_not_step_environment(
+        self,
+        termination_reason: str,
+    ) -> None:
+        environments: list[_RecordingEnvironment] = []
+
+        class ProcessFailure:
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del task, workspace
+                return ExternalRunOutcome(
+                    final_text="provider unavailable",
+                    termination_reason=termination_reason,
+                )
+
+            def close(self) -> None:
+                return None
+
+        def environment_factory(_task: AgentTask) -> _RecordingEnvironment:
+            environment = _RecordingEnvironment()
+            environments.append(environment)
+            return environment
+
+        result = ExternalAgentRuntime(
+            ProcessFailure,
+            agent="pi",
+            model="pi-configured-default",
+            environment_factory=environment_factory,
+        ).run(_task())
+
+        assert environments[0].actions == []
+        assert result.turns == ()
+        assert result.final_text == "provider unavailable"
+        assert result.termination_reason == termination_reason
+        assert result.metadata["environment"]["transitions"] == 0
 
     @pytest.mark.parametrize("concurrency", [1, 4])
     def test_fresh_environments_remain_distinct_across_a_large_batch(

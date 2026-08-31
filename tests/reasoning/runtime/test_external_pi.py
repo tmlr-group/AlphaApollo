@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import threading
 from pathlib import Path
 from typing import Any
@@ -32,11 +33,15 @@ from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.agents import pi as pi_module
 from alphaapollo.reasoning.runtime.external.agents.pi import (
     EXTENSION_PATH,
+    IMAGE_HISTORY_ENV,
     INITIAL_CONTENT_ENV,
     SERVERS_ENV,
     CodexViaPiSession,
+    PiConfiguredDefaultIdentity,
     PiSession,
     parse_mode_json,
+    probe_pi_cli_version,
+    probe_pi_configured_default,
 )
 from alphaapollo.reasoning.runtime.external.bridge.container import CONTAINER_PI_EXTENSION
 from alphaapollo.reasoning.runtime.external.cli import CliRun
@@ -106,6 +111,7 @@ class TestArgv:
         stale = {
             SERVERS_ENV: '{"stale":{"command":"do-not-run"}}',
             INITIAL_CONTENT_ENV: "stale-sidecar.json",
+            IMAGE_HISTORY_ENV: "99",
             "KEEP_ME": "yes",
         }
         plain_recorder = _Recorder()
@@ -124,7 +130,20 @@ class TestArgv:
 
         assert json.loads(bridge_recorder.kwargs["env"][SERVERS_ENV]) == servers
         assert INITIAL_CONTENT_ENV not in bridge_recorder.kwargs["env"]
+        assert IMAGE_HISTORY_ENV not in bridge_recorder.kwargs["env"]
         assert bridge_recorder.kwargs["env"]["KEEP_ME"] == "yes"
+
+    def test_image_history_limit_is_private_extension_configuration(self, tmp_path: Path) -> None:
+        recorder = _Recorder()
+        PiSession(
+            image_history_messages=2,
+            isolate_discovery=True,
+            runner=recorder,
+        ).run(_task(), workspace=tmp_path)
+
+        assert recorder.kwargs["env"][IMAGE_HISTORY_ENV] == "2"
+        assert "2" not in recorder.argv
+        assert recorder.argv[recorder.argv.index("-e") + 1].endswith("pi_extension.ts")
 
     def test_explicit_bridge_disables_auto_discovered_extensions(self) -> None:
         argv = PiSession(
@@ -154,6 +173,15 @@ class TestArgv:
         assert argv[argv.index("--provider") + 1] == "anthropic"
         assert argv[argv.index("--thinking") + 1] == "high"
 
+    def test_configured_default_does_not_override_model_identity(self) -> None:
+        argv = PiSession(configured_default=True, isolate_discovery=True).argv(_task())
+
+        assert "--provider" not in argv
+        assert "--model" not in argv
+        assert "--thinking" not in argv
+        for flag in ("--no-skills", "--no-prompt-templates", "--no-context-files"):
+            assert flag in argv
+
     def test_codex_via_pi_pins_the_provider_and_uses_pi_tool_controls(self) -> None:
         argv = CodexViaPiSession(model="gpt-5.4-mini", tool_mode="no_builtin").argv(_task())
 
@@ -172,11 +200,125 @@ class TestArgv:
             ({"tool_mode": "allowlist"}, "requires at least one tool name"),
             ({"timeout_s": 0}, "timeout_s must be"),
             ({"provider": ""}, "provider must be"),
+            ({"isolate_discovery": "yes"}, "isolate_discovery"),
+            ({"configured_default": "yes"}, "configured_default"),
+            ({"image_history_messages": 0}, "image_history_messages"),
+            (
+                {"configured_default": True, "provider": "anthropic"},
+                "configured_default cannot be combined",
+            ),
+            (
+                {"configured_default": True, "model": "claude-sonnet-5"},
+                "configured_default cannot be combined",
+            ),
+            (
+                {"configured_default": True, "thinking": "high"},
+                "configured_default cannot be combined",
+            ),
         ],
     )
     def test_rejects_invalid_settings(self, kwargs: dict[str, Any], match: str) -> None:
         with pytest.raises((ValueError, TypeError), match=match):
             PiSession(**kwargs)
+
+
+class TestCliVersion:
+    def test_probe_records_exact_stdout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        observed: dict[str, Any] = {}
+
+        def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            observed.update(argv=argv, **kwargs)
+            return subprocess.CompletedProcess(argv, 0, "pi 0.80.10\n", "")
+
+        monkeypatch.setattr(pi_module.subprocess, "run", run)
+
+        assert probe_pi_cli_version() == "pi 0.80.10"
+        assert observed["argv"] == ["pi", "--version"]
+        assert observed["timeout"] == 10.0
+
+
+class TestConfiguredDefaultProbe:
+    def test_rpc_state_query_resolves_identity_without_a_model_request(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        observed: dict[str, Any] = {}
+
+        def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            observed.update(argv=argv, **kwargs)
+            request = json.loads(kwargs["input"])
+            response = {
+                "id": request["id"],
+                "type": "response",
+                "command": "get_state",
+                "success": True,
+                "data": {
+                    "messageCount": 0,
+                    "pendingMessageCount": 0,
+                    "thinkingLevel": "high",
+                    "model": {"provider": "deepseek", "id": "deepseek-v4-vision"},
+                },
+            }
+            return subprocess.CompletedProcess(argv, 0, json.dumps(response) + "\n", "")
+
+        monkeypatch.setattr(pi_module.subprocess, "run", run)
+
+        assert probe_pi_configured_default() == PiConfiguredDefaultIdentity(
+            provider="deepseek",
+            model="deepseek-v4-vision",
+            thinking="high",
+        )
+        assert json.loads(observed["input"])["type"] == "get_state"
+        assert Path(observed["cwd"]).name.startswith("alphaapollo-pi-default-")
+        for forbidden in ("--provider", "--model", "--thinking"):
+            assert forbidden not in observed["argv"]
+
+    @pytest.mark.parametrize(
+        ("stdout", "match"),
+        [
+            ("not-json\n", "invalid JSON"),
+            (
+                json.dumps(
+                    {
+                        "id": "alphaapollo-configured-default",
+                        "command": "get_state",
+                        "success": False,
+                    }
+                ),
+                "no successful state response",
+            ),
+            (
+                json.dumps(
+                    {
+                        "id": "alphaapollo-configured-default",
+                        "command": "get_state",
+                        "success": True,
+                        "data": {
+                            "messageCount": 1,
+                            "pendingMessageCount": 0,
+                            "thinkingLevel": "high",
+                            "model": {"provider": "deepseek", "id": "deepseek-v4-vision"},
+                        },
+                    }
+                ),
+                "unexpectedly created model messages",
+            ),
+        ],
+    )
+    def test_rejects_malformed_or_unsafe_state(
+        self,
+        stdout: str,
+        match: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(
+            pi_module.subprocess,
+            "run",
+            lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 0, stdout, ""),
+        )
+
+        with pytest.raises(RuntimeError, match=match):
+            probe_pi_configured_default()
 
 
 class TestInitialMultimodalObservation:
@@ -301,6 +443,33 @@ class TestInitialMultimodalObservation:
         with pytest.raises(RuntimeError, match="did not consume"):
             session.run(AgentTask(task_id="rich", system="", prompt=prompt), workspace=tmp_path)
 
+        assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
+
+    def test_process_failure_before_sidecar_consumption_preserves_stderr(
+        self, tmp_path: Path
+    ) -> None:
+        recorder = _Recorder(
+            stderr="ModuleNotFoundError: No module named 'mcp'",
+            returncode=1,
+        )
+        session = PiSession(runner=recorder)
+        prompt = session.prepare_initial_observation(
+            [
+                {"type": "text", "text": "inspect"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+                },
+            ],
+            prompt="fallback",
+            workspace=tmp_path,
+        )
+
+        with pytest.raises(RuntimeError, match="pi process exited with code 1") as exc_info:
+            session.run(AgentTask(task_id="rich", system="", prompt=prompt), workspace=tmp_path)
+
+        assert "No module named 'mcp'" in str(exc_info.value)
+        assert "did not consume" not in str(exc_info.value)
         assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
 
     @pytest.mark.parametrize(
@@ -524,6 +693,196 @@ class TestRecordedProviderRejection:
         assert metadata["session_id"]
         assert metadata["model"] == "gpt-5.6-sol"
         assert metadata["provider"] == "openai-codex"
+        assert metadata["assistant_stop_reason"] == "error"
+        assert metadata["provider_error"] == "Provided authentication token is expired."
+
+    def test_late_provider_error_does_not_reuse_text_from_a_tool_turn(self) -> None:
+        identity = {
+            "provider": "a1001-qwen",
+            "model": "qwen3.8-27b-blocks234-c4-a1001-lane01",
+        }
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "toolCall",
+                                    "id": "call-0",
+                                    "name": "vla_act",
+                                    "arguments": {"instruction": "grasp"},
+                                }
+                            ],
+                            "stopReason": "toolUse",
+                            **identity,
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call-0",
+                        "toolName": "vla_act",
+                        "result": {"content": [{"type": "text", "text": "observed-1"}]},
+                        "isError": False,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {"type": "text", "text": "stale pre-tool text"},
+                                {
+                                    "type": "toolCall",
+                                    "id": "call-1",
+                                    "name": "vla_act",
+                                    "arguments": {"instruction": "lift"},
+                                },
+                            ],
+                            "stopReason": "toolUse",
+                            **identity,
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call-1",
+                        "toolName": "vla_act",
+                        "result": {"content": [{"type": "text", "text": "observed-2"}]},
+                        "isError": False,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [],
+                            "stopReason": "error",
+                            "errorMessage": "400: At most 4 image(s) may be provided",
+                            **identity,
+                        },
+                    }
+                ),
+                '{"type":"agent_settled"}',
+            ]
+        )
+
+        outcome = parse_mode_json(stream)
+
+        assert outcome.termination_reason == "external_error"
+        assert outcome.final_text == ""
+        assert [event.kind for event in outcome.events] == [
+            "tool_call",
+            "tool_result",
+            "message",
+            "tool_call",
+            "tool_result",
+        ]
+        assert outcome.provider_metadata["provider_error"] == (
+            "400: At most 4 image(s) may be provided"
+        )
+        assert outcome.provider_metadata["assistant_message_end_count"] == 3
+        assert outcome.provider_metadata["identity_consistent"] is True
+
+
+class TestConfiguredDefaultIdentity:
+    @staticmethod
+    def _stream(*identities: tuple[str | None, str | None]) -> str:
+        records: list[str] = []
+        for index, (provider, model) in enumerate(identities):
+            message: dict[str, Any] = {
+                "role": "assistant",
+                "content": [{"type": "text", "text": f"turn {index}"}],
+            }
+            if provider is not None:
+                message["provider"] = provider
+            if model is not None:
+                message["model"] = model
+            records.append(json.dumps({"type": "message_end", "message": message}))
+        records.append('{"type":"agent_settled"}')
+        return "\n".join(records)
+
+    def test_accepts_one_consistent_non_codex_identity(self, tmp_path: Path) -> None:
+        outcome = PiSession(
+            configured_default=True,
+            runner=_Recorder(
+                stdout=self._stream(
+                    ("deepseek", "deepseek-v4-flash-vision-exp"),
+                    ("deepseek", "deepseek-v4-flash-vision-exp"),
+                )
+            ),
+        ).run(_task(), workspace=tmp_path)
+
+        assert outcome.termination_reason == "final"
+        assert outcome.provider_metadata["provider"] == "deepseek"
+        assert outcome.provider_metadata["model"] == "deepseek-v4-flash-vision-exp"
+        assert outcome.provider_metadata["assistant_message_end_count"] == 2
+        assert outcome.provider_metadata["identity_consistent"] is True
+        assert outcome.provider_metadata["identity_verified"] is False
+
+    def test_runtime_keeps_logical_selection_separate_from_actual_episode_identity(
+        self, tmp_path: Path
+    ) -> None:
+        runtime = ExternalAgentRuntime(
+            lambda: PiSession(
+                configured_default=True,
+                runner=_Recorder(stdout=self._stream(("deepseek", "deepseek-v4-flash-vision-exp"))),
+            ),
+            agent="pi",
+            model="pi-configured-default",
+            workspace_root=tmp_path,
+        )
+
+        result = runtime.run(_task())
+
+        turn = result.turns[-1]
+        assert turn.generation_request.model == "pi-configured-default"
+        assert turn.generation_response.backend_metadata["provider"] == "deepseek"
+        assert turn.generation_response.backend_metadata["model"] == (
+            "deepseek-v4-flash-vision-exp"
+        )
+        assert result.metadata["external"]["model"] == "deepseek-v4-flash-vision-exp"
+
+    def test_rejects_an_observed_codex_provider(self, tmp_path: Path) -> None:
+        outcome = PiSession(
+            configured_default=True,
+            runner=_Recorder(stdout=self._stream(("openai-codex", "gpt-5.4-mini"))),
+        ).run(_task(), workspace=tmp_path)
+
+        assert outcome.termination_reason == "external_error"
+        assert "forbidden provider 'openai-codex'" in outcome.provider_metadata["identity_error"]
+
+    @pytest.mark.parametrize(
+        "identities",
+        [
+            ((None, "deepseek-v4-flash-vision-exp"),),
+            (("deepseek", None),),
+            (
+                ("deepseek", "deepseek-v4-flash-vision-exp"),
+                ("deepseek", "different-model"),
+            ),
+        ],
+    )
+    def test_rejects_missing_or_changing_identity(
+        self,
+        tmp_path: Path,
+        identities: tuple[tuple[str | None, str | None], ...],
+    ) -> None:
+        outcome = PiSession(
+            configured_default=True,
+            runner=_Recorder(stdout=self._stream(*identities)),
+        ).run(_task(), workspace=tmp_path)
+
+        assert outcome.termination_reason == "external_error"
+        assert outcome.provider_metadata["identity_consistent"] is False
+        assert outcome.provider_metadata["identity_error"]
 
 
 class TestRecordedToolStream:
@@ -574,6 +933,48 @@ class TestRecordedToolStream:
 
 
 class TestParseEdgeCases:
+    def test_image_isolation_marker_invalidates_the_stream(self) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call_image",
+                        "toolName": "vla_act",
+                        "result": {
+                            "content": [
+                                {"type": "text", "text": "[earlier image content omitted]"}
+                            ],
+                            "details": {"alphaapolloImageIsolationError": "duplicate_tool_call_id"},
+                        },
+                        "isError": True,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "must not pass"}],
+                        },
+                    }
+                ),
+                '{"type":"agent_settled"}',
+            ]
+        )
+
+        outcome = parse_mode_json(stream)
+
+        assert outcome.termination_reason == "external_error"
+        assert outcome.provider_metadata["image_isolation_errors"] == [
+            {
+                "jsonl_line": 1,
+                "tool_call_id": "call_image",
+                "tool_name": "vla_act",
+                "reason": "duplicate_tool_call_id",
+            }
+        ]
+
     def test_failed_tool_execution_is_marked(self) -> None:
         stream = "\n".join(
             [
@@ -736,8 +1137,109 @@ class TestParseEdgeCases:
         with pytest.raises(ValueError, match="line 2 is not valid JSON"):
             parse_mode_json('{"type":"agent_settled"}\nnope\n')
 
+    def test_a_closing_finish_call_does_not_erase_the_agent_rationale(self) -> None:
+        """A successful last turn that is only a ``finish`` call keeps the reason.
+
+        pi emits one ``message_end`` per assistant turn. A robotics agent
+        normally explains itself and then calls ``finish`` in a later turn whose
+        message carries no text at all. If every ``message_end`` overwrites
+        ``final_text``, that empty closing turn erases the explanation, and the
+        recorded trajectory no longer says why the agent stopped. ``stopReason``
+        here is ``toolUse``, not ``error``, so the provider-rejection branch that
+        deliberately blanks the text does not apply.
+        """
+
+        identity = {"provider": "a1001-qwen", "model": "qwen3.8-27b"}
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {"type": "text", "text": "The bowl is on the plate."},
+                                {
+                                    "type": "toolCall",
+                                    "id": "call-0",
+                                    "name": "view_env_state",
+                                    "arguments": {},
+                                },
+                            ],
+                            "stopReason": "toolUse",
+                            **identity,
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call-0",
+                        "toolName": "view_env_state",
+                        "result": {"content": [{"type": "text", "text": "settled"}]},
+                        "isError": False,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "toolCall",
+                                    "id": "call-1",
+                                    "name": "finish",
+                                    "arguments": {"status": "success"},
+                                }
+                            ],
+                            "stopReason": "toolUse",
+                            **identity,
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call-1",
+                        "toolName": "finish",
+                        "result": {"content": [{"type": "text", "text": "done"}]},
+                        "isError": False,
+                    }
+                ),
+                '{"type":"agent_settled"}',
+            ]
+        )
+
+        outcome = parse_mode_json(stream)
+
+        assert outcome.termination_reason == "final"
+        assert outcome.final_text == "The bowl is on the plate."
+
 
 class TestProcessFailures:
+    def test_image_isolation_failure_is_raised_with_the_bounded_reason(self) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call_image",
+                        "toolName": "vla_act",
+                        "result": {
+                            "content": [{"type": "text", "text": "omitted"}],
+                            "details": {"alphaapolloImageIsolationError": "duplicate_tool_call_id"},
+                        },
+                        "isError": True,
+                    }
+                ),
+                '{"type":"agent_settled"}',
+            ]
+        )
+
+        with pytest.raises(RuntimeError, match="image isolation failed: duplicate_tool_call_id"):
+            PiSession(runner=_Recorder(stdout=stream)).run(_task(), workspace=Path("/tmp"))
+
     def test_non_zero_exit_is_an_external_error(self) -> None:
         recorder = _Recorder(stdout="", stderr="pi: provider unavailable", returncode=2)
         outcome = PiSession(runner=recorder).run(_task(), workspace=Path("/tmp"))

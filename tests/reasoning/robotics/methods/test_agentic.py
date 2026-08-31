@@ -31,7 +31,10 @@ from alphaapollo.reasoning.robotics import (
     AgenticRunOutcome,
     AgenticVLAProvider,
     EpisodeInteraction,
+    EpisodeSpec,
+    EpisodeValidity,
     RuntimeAgentEpisodeRunner,
+    run_robot_episode,
     validate_evaluation_tool_ids,
 )
 from alphaapollo.reasoning.runtime import (
@@ -120,6 +123,37 @@ def _interaction() -> EpisodeInteraction:
         reset=reset,
         observation=reset.observation,
         policy_horizon=10,
+    )
+
+
+def _episode_spec(*, policy_horizon: int) -> EpisodeSpec:
+    return EpisodeSpec(
+        episode_id="run:suite:000:000",
+        profile_id="profile-v1",
+        profile_digest="a" * 64,
+        suite="suite",
+        task_uid="suite:0:task",
+        task_index=0,
+        rollout_index=0,
+        initial_state_index=0,
+        reset_seed=7,
+        simulator_seed_scope="task_environment",
+        settling_action=_action(-1),
+        settling_steps=1,
+        prediction_horizon=10,
+        replan_steps=5,
+        policy_horizon=policy_horizon,
+        requested_scope="diagnostic",
+        formal_scope=False,
+        run_manifest_digest="a" * 64,
+        driver_identity="fake-v1",
+        task=RobotTask(
+            task_id="row-0",
+            benchmark="libero",
+            instruction="put the cup away",
+            environment_version="libero-v1",
+            backend_metadata={"source_revision": "b" * 40},
+        ),
     )
 
 
@@ -342,6 +376,153 @@ def test_runtime_agent_runner_composes_the_controller_owned_episode() -> None:
     assert outcome.evidence["vla_inferences"] == []
     assert outcome.evidence["trajectory"]["task_id"] == interaction.task.task_id
     assert interaction.fatal_error is None
+
+
+def test_runtime_agent_runner_allows_an_external_runtime_without_a_turn_budget() -> None:
+    interaction = _interaction()
+    runner_ref: dict[str, RuntimeAgentEpisodeRunner] = {}
+
+    class UnboundedExternalRuntime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            task = tasks[0]
+            environment = runner_ref["runner"].environment_factory(task)
+            try:
+                environment.init(
+                    EnvironmentContext(
+                        session_id=str(task.metadata["session_id"]),
+                        actor=str(task.metadata["actor"]),
+                        task_id=task.task_id,
+                        seed=task.sampling_seed,
+                        system_prompt=task.system,
+                        user_prompt=task.prompt,
+                        task_payload=dict(task.task_payload),
+                    )
+                )
+            finally:
+                environment.close()
+            return [
+                AgentResult(
+                    task_id=task.task_id,
+                    final_text="external runtime stopped",
+                    termination_reason="max_turns",
+                )
+            ]
+
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=None,
+        quarantine=lambda _error: None,
+    )
+    runner_ref["runner"] = runner
+    runner.bind_runtime(UnboundedExternalRuntime())
+
+    outcome = runner(interaction)
+
+    assert outcome.termination_reason == "max_turns"
+    assert "method_budget" not in outcome.evidence
+
+
+@pytest.mark.parametrize(
+    ("backend_success", "policy_horizon"),
+    ((True, 2), (None, 1)),
+    ids=("backend-success", "horizon-exhausted"),
+)
+def test_external_identity_failure_is_system_invalid_before_terminal_precedence(
+    backend_success: bool | None,
+    policy_horizon: int,
+) -> None:
+    runner_ref: dict[str, RuntimeAgentEpisodeRunner] = {}
+
+    class IdentityInvalidRuntime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            task = tasks[0]
+            runner = runner_ref["runner"]
+            environment = runner.environment_factory(task)
+            try:
+                environment.init(
+                    EnvironmentContext(
+                        session_id=str(task.metadata["session_id"]),
+                        actor=str(task.metadata["actor"]),
+                        task_id=task.task_id,
+                        seed=task.sampling_seed,
+                        system_prompt=task.system,
+                        user_prompt=task.prompt,
+                        task_payload=dict(task.task_payload),
+                    )
+                )
+                assert runner._interaction is not None
+                runner._interaction.execute_policy(_action(0))
+            finally:
+                environment.close()
+            return [
+                AgentResult(
+                    task_id=task.task_id,
+                    final_text="",
+                    termination_reason="external_error",
+                    metadata={
+                        "external": {"identity_error": "Pi reported no provider/model identity"}
+                    },
+                )
+            ]
+
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=_Adapter(),
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=None,
+        quarantine=lambda _error: None,
+    )
+    runner_ref["runner"] = runner
+    runner.bind_runtime(IdentityInvalidRuntime())
+    backend = FakeBackend(
+        initial_observation=RobotObservation(state={"step": 0}),
+        transitions=(
+            RobotTransition(
+                observation=RobotObservation(state={"step": 1}),
+                steps_used=1,
+                terminated=False,
+                truncated=False,
+                success=None,
+            ),
+            RobotTransition(
+                observation=RobotObservation(state={"step": 2}),
+                steps_used=2,
+                terminated=backend_success is not None,
+                truncated=False,
+                success=backend_success,
+                termination_reason="task_success" if backend_success else None,
+            ),
+        ),
+    )
+
+    result = run_robot_episode(
+        _episode_spec(policy_horizon=policy_horizon),
+        AgenticEvaluationMethod(runner),
+        backend,
+    )
+
+    assert result.validity is EpisodeValidity.SYSTEM_INVALID
+    assert result.outcome is None
+    attempt = result.driver_attempts[0]
+    assert attempt.error == (
+        "AgenticRunFailure: External agent identity validation failed: "
+        "Pi reported no provider/model identity"
+    )
+    assert attempt.decision is not None
+    trajectory = attempt.decision.evidence["agent"]["trajectory"]
+    assert trajectory["metadata"]["external"]["identity_error"] == (
+        "Pi reported no provider/model identity"
+    )
 
 
 def test_runtime_agent_finish_stops_the_canonical_runtime_before_further_work() -> None:

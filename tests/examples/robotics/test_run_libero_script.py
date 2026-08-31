@@ -97,6 +97,73 @@ def _composed(
     return compose_config_mapping(config)
 
 
+def test_pi_dry_run_selects_the_configured_default_leaf_without_native_agent_settings(
+    prepared_build: Path,
+    tmp_path: Path,
+) -> None:
+    env = _environment(prepared_build, tmp_path)
+    env.pop("ALPHAAPOLLO_AGENT_BASE_URL")
+    env.pop("ALPHAAPOLLO_AGENT_MODEL")
+
+    completed = subprocess.run(
+        ["bash", str(SCRIPT), "--agent-runtime", "pi", "--dry-run"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "libero_openpi_pi05_pi_agentic.yaml" in completed.stdout
+    assert "ALPHAAPOLLO_AGENT_BASE_URL" not in completed.stderr
+    assert "ALPHAAPOLLO_AGENT_MODEL" not in completed.stderr
+
+
+def test_pi_runtime_is_rejected_for_the_direct_driver(
+    prepared_build: Path,
+    tmp_path: Path,
+) -> None:
+    completed = _run(
+        prepared_build,
+        tmp_path,
+        "--driver",
+        "direct",
+        "--agent-runtime",
+        "pi",
+        "--dry-run",
+    )
+
+    assert completed.returncode == 2
+    assert "--agent-runtime is valid only with --driver agent" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("--tools", "vla_act,finish"),
+        ("--perception-endpoint", "http://127.0.0.1:8003/mcp"),
+        ("--perception-provider", "sam3"),
+        ("--perception-model", "facebook/sam3"),
+    ],
+)
+def test_pi_runtime_rejects_tool_and_perception_overrides(
+    prepared_build: Path,
+    tmp_path: Path,
+    arguments: tuple[str, ...],
+) -> None:
+    completed = _run(
+        prepared_build,
+        tmp_path,
+        "--agent-runtime",
+        "pi",
+        "--dry-run",
+        *arguments,
+    )
+
+    assert completed.returncode == 2
+    assert "--tools and --perception-* are fixed for --agent-runtime pi" in completed.stderr
+
+
 def test_the_perception_override_applies_to_the_shipped_leaf(
     prepared_build: Path,
     tmp_path: Path,

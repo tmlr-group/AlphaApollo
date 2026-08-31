@@ -312,6 +312,10 @@ def verify_environment() -> dict[str, Any]:
 
     origins = {
         "alphaapollo": require_module_origin("alphaapollo", REPOSITORY_ROOT / "alphaapollo"),
+        "alphaapollo_mcp_bridge": require_module_origin(
+            "alphaapollo.reasoning.runtime.external.bridge.mcp_server",
+            REPOSITORY_ROOT / "alphaapollo",
+        ),
         "libero.libero": require_module_origin(
             "libero.libero",
             REPOSITORY_ROOT / "third_party" / "libero" / "libero" / "libero",
