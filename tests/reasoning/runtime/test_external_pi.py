@@ -1137,6 +1137,85 @@ class TestParseEdgeCases:
         with pytest.raises(ValueError, match="line 2 is not valid JSON"):
             parse_mode_json('{"type":"agent_settled"}\nnope\n')
 
+    def test_a_closing_finish_call_does_not_erase_the_agent_rationale(self) -> None:
+        """A successful last turn that is only a ``finish`` call keeps the reason.
+
+        pi emits one ``message_end`` per assistant turn. A robotics agent
+        normally explains itself and then calls ``finish`` in a later turn whose
+        message carries no text at all. If every ``message_end`` overwrites
+        ``final_text``, that empty closing turn erases the explanation, and the
+        recorded trajectory no longer says why the agent stopped. ``stopReason``
+        here is ``toolUse``, not ``error``, so the provider-rejection branch that
+        deliberately blanks the text does not apply.
+        """
+
+        identity = {"provider": "a1001-qwen", "model": "qwen3.8-27b"}
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {"type": "text", "text": "The bowl is on the plate."},
+                                {
+                                    "type": "toolCall",
+                                    "id": "call-0",
+                                    "name": "view_env_state",
+                                    "arguments": {},
+                                },
+                            ],
+                            "stopReason": "toolUse",
+                            **identity,
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call-0",
+                        "toolName": "view_env_state",
+                        "result": {"content": [{"type": "text", "text": "settled"}]},
+                        "isError": False,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message_end",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "toolCall",
+                                    "id": "call-1",
+                                    "name": "finish",
+                                    "arguments": {"status": "success"},
+                                }
+                            ],
+                            "stopReason": "toolUse",
+                            **identity,
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": "call-1",
+                        "toolName": "finish",
+                        "result": {"content": [{"type": "text", "text": "done"}]},
+                        "isError": False,
+                    }
+                ),
+                '{"type":"agent_settled"}',
+            ]
+        )
+
+        outcome = parse_mode_json(stream)
+
+        assert outcome.termination_reason == "final"
+        assert outcome.final_text == "The bowl is on the plate."
+
 
 class TestProcessFailures:
     def test_image_isolation_failure_is_raised_with_the_bounded_reason(self) -> None:

@@ -575,7 +575,13 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
                         else "Pi assistant stopped with an unspecified provider error"
                     )
                 else:
-                    final_text = _project_assistant(message, events, seen_call_ids)
+                    # Every assistant turn is projected, but only a turn that
+                    # actually produced text replaces the answer. A closing turn
+                    # that holds nothing but a `finish` call must not erase the
+                    # rationale the agent gave in an earlier turn.
+                    text = _project_assistant(message, events, seen_call_ids)
+                    if text:
+                        final_text = text
                     last_provider_error = None
                 usage = _usage(message) or usage
                 provider = message.get("provider")
