@@ -552,6 +552,7 @@ class MemoryConfig:
     top_k: int = 3
     profile: str = "semantic"
     cross_run: bool = False
+    options: Mapping[str, Any] = field(default_factory=dict)
     persistent_backend: str | None = None
     persistent_config: Mapping[str, Any] | None = None
 
@@ -563,11 +564,22 @@ class MemoryConfig:
         # None; named selection stays validated below.
         if self.adapter is not None:
             _require_non_empty_string(self.adapter, "memory.adapter")
-            if self.adapter not in {"verification", "robotics", "unified"}:
+            if self.adapter not in {"math", "verification", "robotics", "unified"}:
                 raise ConfigError(
                     "memory.adapter must be one of the built-in adapters: "
-                    "'verification', 'robotics', or 'unified'"
+                    "'math', 'verification', 'robotics', or 'unified'"
                 )
+        if not isinstance(self.options, Mapping):
+            raise ConfigError("memory.options must be a mapping")
+        options = _freeze_json_mapping(self.options, "memory.options")
+        if self.adapter != "math" and options:
+            raise ConfigError("memory.options is currently supported only by memory.adapter='math'")
+        if self.adapter == "math" and "method" in options:
+            raise ConfigError(
+                "memory.options.method is unsupported; the validated Math workflow name "
+                "selects the search algorithm"
+            )
+        object.__setattr__(self, "options", options)
         if not isinstance(self.cross_run, bool):
             raise ConfigError("memory.cross_run must be a boolean")
         if self.cross_run and self.mode != "persistent":
@@ -858,7 +870,7 @@ def parse_run_config(
         output=_parse_output(top["output"], root),
         execution=_parse_execution(top.get("execution")),
         scoring=_parse_scoring(scoring_raw, root) if scoring_raw is not None else None,
-        memory=_parse_memory(top.get("memory")),
+        memory=_parse_memory(top.get("memory"), root),
         grading=_parse_grading(top.get("grading")),
     )
 
@@ -1060,7 +1072,7 @@ def _parse_execution(value: Any) -> ExecutionConfig:
     )
 
 
-def _parse_memory(value: Any) -> MemoryConfig | None:
+def _parse_memory(value: Any, base_dir: Path | None = None) -> MemoryConfig | None:
     if value is None:
         return None
     where = "run.memory"
@@ -1073,6 +1085,7 @@ def _parse_memory(value: Any) -> MemoryConfig | None:
             "profile",
             "top_k",
             "cross_run",
+            "options",
             "persistent_backend",
             "persistent_config",
         },
@@ -1084,12 +1097,23 @@ def _parse_memory(value: Any) -> MemoryConfig | None:
     persistent_config = raw.get("persistent_config")
     if persistent_config is not None:
         persistent_config = _mapping(persistent_config, f"{where}.persistent_config")
+    options = dict(_mapping(raw.get("options", {}), f"{where}.options"))
+    if raw.get("adapter", "verification") == "math" and "initial_program_path" in options:
+        root = Path.cwd() if base_dir is None else base_dir
+        options["initial_program_path"] = str(
+            _resolve_path(
+                options["initial_program_path"],
+                root,
+                f"{where}.options.initial_program_path",
+            )
+        )
     return MemoryConfig(
         adapter=_raw_string(raw.get("adapter", "verification"), f"{where}.adapter"),
         mode=_raw_string(raw.get("mode", "working"), f"{where}.mode"),
         top_k=_raw_int(raw.get("top_k", 3), f"{where}.top_k"),
         profile=_raw_string(raw.get("profile", "semantic"), f"{where}.profile"),
         cross_run=cross_run,
+        options=options,
         persistent_backend=_optional_string(
             raw.get("persistent_backend"), f"{where}.persistent_backend"
         ),
@@ -1642,6 +1666,11 @@ def config_digest(config: RunConfig | object) -> str:
         # digest, or every existing memory-enabled resume key breaks. Enabled
         # cross-run is a genuinely different memory identity and keys freshly.
         memory.pop("cross_run", None)
+    if isinstance(memory, dict) and not memory.get("options"):
+        # ``options`` was added with MathMemory. Its empty default is likewise
+        # absent from every pre-Math memory identity; only configured options
+        # are semantically meaningful and should re-key a run.
+        memory.pop("options", None)
     payload.get("dataset", {}).pop("path", None)
     payload.get("dataset", {}).pop("task_payload_path", None)
     scoring = payload.get("scoring")

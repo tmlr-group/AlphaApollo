@@ -191,6 +191,32 @@ class WorkflowMemorySession:
             contexts.append(rendered)
         return "\n\n".join(contexts)
 
+    def task_metadata(
+        self,
+        workflow_input: WorkflowInput,
+        *,
+        branch_index: int,
+        step_id: str,
+    ) -> Mapping[str, object]:
+        """Return memory-owned metadata for the pending agent invocation.
+
+        Ordinary memory adapters do not alter Environment action projection.
+        Candidate-evolution memory may use this narrow hook after
+        :meth:`render_context` has selected a parent, so the configured
+        Environment can evaluate the materialized child rather than the raw
+        mutation description.
+        """
+
+        if not isinstance(workflow_input, WorkflowInput):
+            raise TypeError("workflow_input must be a WorkflowInput")
+        if isinstance(branch_index, bool) or not isinstance(branch_index, int):
+            raise TypeError("branch_index must be an int")
+        if branch_index < 0:
+            raise ValueError("branch_index must be non-negative")
+        if not isinstance(step_id, str) or not step_id.strip():
+            raise ValueError("step_id must be non-empty")
+        return {}
+
     def recall(
         self,
         workflow_input: WorkflowInput,
@@ -341,6 +367,26 @@ class WorkflowMemorySession:
         if entry.scope != scope:
             raise ValueError("memory adapter returned an entry outside the expected scope")
         return self.write(entry)
+
+    def finalize_output(
+        self,
+        workflow_input: WorkflowInput,
+        *,
+        branch_index: int,
+        output: object,
+    ) -> object:
+        """Return the configured terminal output unchanged.
+
+        Candidate-population memory may override this narrow hook to select an
+        earlier canonical execution result. Ordinary semantic, Bio, and
+        Robotics memory preserve the Workflow's declared output byte-for-byte.
+        """
+
+        if not isinstance(workflow_input, WorkflowInput):
+            raise TypeError("workflow_input must be a WorkflowInput")
+        if isinstance(branch_index, bool) or not isinstance(branch_index, int) or branch_index < 0:
+            raise ValueError("branch_index must be a non-negative integer")
+        return output
 
     def write(self, entry: MemoryEntry) -> str:
         """Store one pre-projected entry with journaled intent and commit records."""

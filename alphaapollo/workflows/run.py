@@ -260,17 +260,36 @@ def run_workflow(
         load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
     )
     with compose_resources(config) as resources:
-        memory = (
-            WorkflowMemorySession(
-                config.memory,
-                workflow_name=resources.workflow.name,
-                run_id=_workflow_memory_run_id(config, resources.workflow.name),
-                journal_path=config.output.directory / "workflow-memory.jsonl",
-                adapter=memory_adapter,
-            )
-            if config.memory is not None
-            else None
-        )
+        memory: WorkflowMemorySession | None = None
+        if config.memory is not None:
+            memory_run_id = _workflow_memory_run_id(config, resources.workflow.name)
+            if config.memory.adapter == "math":
+                if memory_adapter is not None:
+                    raise ValueError(
+                        "memory_adapter injection cannot replace the configured MathMemory "
+                        "search policy"
+                    )
+                from alphaapollo.workflows.math_memory import MathMemorySession
+
+                entry_step = resources.workflow.get_step(resources.workflow.entry_step)
+                entry_role = resources.workflow.get_role(entry_step.role)
+
+                memory = MathMemorySession(
+                    config.memory,
+                    workflow_name=resources.workflow.name,
+                    run_id=memory_run_id,
+                    journal_path=config.output.directory / "workflow-memory.jsonl",
+                    environment_factory=resources.environment_factory,
+                    runtime=resources.runtimes[entry_role.target],
+                )
+            else:
+                memory = WorkflowMemorySession(
+                    config.memory,
+                    workflow_name=resources.workflow.name,
+                    run_id=memory_run_id,
+                    journal_path=config.output.directory / "workflow-memory.jsonl",
+                    adapter=memory_adapter,
+                )
         if memory is not None and memory.profile.scratchpad:
             for runtime in resources.runtimes.values():
                 configure = getattr(runtime, "configure_workspace_hooks", None)

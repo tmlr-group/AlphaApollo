@@ -241,6 +241,21 @@ class WorkflowExecutor:
                 step_id=step.id,
                 prompt=rendered_prompt,
             )
+            memory_metadata = self._memory.task_metadata(
+                slot.workflow_input,
+                branch_index=slot.branch_index,
+                step_id=step.id,
+            )
+            if not isinstance(memory_metadata, Mapping):
+                raise WorkflowExecutionError(
+                    "workflow memory task_metadata() must return a mapping"
+                )
+            conflicts = sorted(set(metadata).intersection(memory_metadata))
+            if conflicts:
+                raise WorkflowExecutionError(
+                    f"workflow memory task metadata conflicts with executor fields: {conflicts}"
+                )
+            metadata.update(memory_metadata)
             if memory_context:
                 # Environment-backed runtimes replace `AgentTask.prompt` with the
                 # environment-authored observation, so the context also travels
@@ -384,9 +399,26 @@ class WorkflowExecutor:
         assembled: list[WorkflowResult] = []
         for workflow_input, slots in zip(inputs, by_input, strict=True):
             slots.sort(key=lambda slot: slot.branch_index)
-            outputs = [slot.output for slot in slots if slot.output is not None]
+            finalized: list[tuple[_ExecutionSlot, WorkflowStepOutput]] = []
+            for slot in slots:
+                if slot.output is None:
+                    continue
+                output: object = slot.output
+                if self._memory is not None:
+                    output = self._memory.finalize_output(
+                        workflow_input,
+                        branch_index=slot.branch_index,
+                        output=output,
+                    )
+                if not isinstance(output, (AgentResult, VerificationResult)):
+                    raise WorkflowExecutionError(
+                        "workflow memory finalizer must return an AgentResult or VerificationResult"
+                    )
+                finalized.append((slot, output))
+            outputs = [output for _slot, output in finalized]
             selected: WorkflowStepOutput | None = None
             selected_branch: int | None = None
+            selected_step_id: str | None = None
             if outputs:
                 strategy = (
                     self.workflow.config.ensemble.strategy
@@ -409,8 +441,11 @@ class WorkflowExecutor:
                         f"workflow {self.workflow.name!r} could not select a result for "
                         f"input {workflow_input.input_id!r}: {exc}"
                     ) from exc
-                selected_branch = next(
-                    slot.branch_index for slot in slots if slot.output is selected
+                selected_slot = next(slot for slot, output in finalized if output is selected)
+                selected_branch = selected_slot.branch_index
+                selected_step_id = next(
+                    (step.step_id for step in selected_slot.history if step.output is selected),
+                    self.workflow.output_step_id,
                 )
             steps = tuple(step for slot in slots for step in slot.history)
             completed = len(outputs) == len(slots)
@@ -420,9 +455,7 @@ class WorkflowExecutor:
                     workflow_name=self.workflow.name,
                     steps=steps,
                     output=selected,
-                    selected_step_id=(
-                        self.workflow.output_step_id if selected is not None else None
-                    ),
+                    selected_step_id=selected_step_id,
                     selected_branch_index=selected_branch,
                     status="completed" if completed else "incomplete",
                 )

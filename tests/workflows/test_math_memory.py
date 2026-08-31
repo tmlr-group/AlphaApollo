@@ -1,0 +1,513 @@
+"""MathMemory candidate lifecycle and canonical-result selection."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+import alphaapollo.workflows.math_memory as math_memory
+from alphaapollo.common.environment.base import EnvironmentInitResult, EnvironmentTransition
+from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask, AgentTurn
+from alphaapollo.workflows.config import MemoryConfig, parse_workflow_config
+from alphaapollo.workflows.executor import WorkflowExecutor
+from alphaapollo.workflows.math_memory import MathMemorySession
+from alphaapollo.workflows.records import Workflow, WorkflowInput
+
+
+@dataclass
+class FakeProgram:
+    id: str
+    solution: str
+    language: str = "python"
+    metrics: dict[str, object] = field(default_factory=dict)
+    iteration_found: int = 0
+    parent_id: str | None = None
+    other_context_ids: list[str] | None = None
+    parent_info: tuple[str, str] | None = None
+    context_info: list[tuple[str, str]] | None = None
+    metadata: dict[str, object] = field(default_factory=dict)
+    artifacts: dict[str, object] = field(default_factory=dict)
+    prompts: dict[str, object] | None = None
+    generation: int = 0
+
+
+class FakeDatabase:
+    def __init__(self, search_name: str) -> None:
+        self.search_name = search_name
+        self.programs: dict[str, FakeProgram] = {}
+        self.added: list[tuple[FakeProgram, int | None, str | None, int | None]] = []
+        self.saved: list[int] = []
+        self.sample_calls = 0
+
+    def add(
+        self,
+        program: FakeProgram,
+        iteration: int | None = None,
+        parent_id: str | None = None,
+        target_island: int | None = None,
+        **_kwargs: object,
+    ) -> str:
+        self.programs[program.id] = program
+        self.added.append((program, iteration, parent_id, target_island))
+        return program.id
+
+    def sample(self, num_context_programs: int = 4, **_kwargs: object):
+        self.sample_calls += 1
+        ranked = sorted(
+            self.programs.values(),
+            key=lambda program: float(program.metrics["combined_score"]),
+            reverse=True,
+        )
+        parent = ranked[0]
+        contexts = [program for program in ranked[1:] if program.id != parent.id]
+        return {"explore deliberately": parent}, {"supporting": contexts[:num_context_programs]}
+
+    def get_best_program(self) -> FakeProgram | None:
+        if not self.programs:
+            return None
+        return max(
+            self.programs.values(),
+            key=lambda program: float(program.metrics["combined_score"]),
+        )
+
+    def save(self, path: str | None = None, iteration: int = 0) -> None:
+        del path
+        self.saved.append(iteration)
+
+
+class FakeAdaDatabase(FakeDatabase):
+    def __init__(self, search_name: str) -> None:
+        super().__init__(search_name)
+        self.num_islands = 2
+        self.end_calls: list[int] = []
+        self.use_paradigm_breakthrough = True
+        self.paradigm_uses = 0
+
+    def get_island_size(self, island_idx: int) -> int:
+        if island_idx == 0:
+            return sum(
+                1
+                for program in self.programs.values()
+                if "seeded_to_island" not in program.metadata
+            )
+        return sum(
+            1
+            for program in self.programs.values()
+            if program.metadata.get("seeded_to_island") == island_idx
+        )
+
+    def is_paradigm_stagnating(self) -> bool:
+        return False
+
+    def has_active_paradigm(self) -> bool:
+        return True
+
+    def get_current_paradigm(self) -> dict[str, str]:
+        return {"name": "new geometry", "description": "change the construction family"}
+
+    def use_paradigm(self) -> None:
+        self.paradigm_uses += 1
+
+    def get_children(self, parent_id: str, limit: int = 5) -> list[FakeProgram]:
+        return [program for program in self.programs.values() if program.parent_id == parent_id][
+            :limit
+        ]
+
+    def end_iteration(self, iteration: int) -> None:
+        self.end_calls.append(iteration)
+
+
+def _result(task_id: str, reward: float, *, success: bool = True) -> AgentResult:
+    final_text = f"<program>def run_packing():\n    return {reward!r}</program>"
+    transition = EnvironmentTransition(
+        observation=f"score={reward}",
+        reward=reward,
+        done=True,
+        success=success,
+        response_format_valid=success,
+        env_action_valid=success,
+        termination_reason="success" if success else "invalid_packing",
+        metadata={
+            "combined_score": reward,
+            "sum_radii": reward * 2.635,
+            "validity": 1.0 if success else 0.0,
+        },
+        executed_action=final_text,
+    )
+    return AgentResult(
+        task_id=task_id,
+        final_text=final_text,
+        turns=(
+            AgentTurn(
+                index=0,
+                generation_request=object(),
+                generation_response=object(),
+                environment_transition=transition,
+            ),
+        ),
+    )
+
+
+class FakeEnvironment:
+    def init(self, _context: object) -> EnvironmentInitResult:
+        return EnvironmentInitResult(observation="initial")
+
+    def step(self, action: object) -> EnvironmentTransition:
+        return EnvironmentTransition(
+            observation="score=0.5",
+            reward=0.5,
+            done=True,
+            success=True,
+            termination_reason="success",
+            metadata={
+                "combined_score": 0.5,
+                "sum_radii": 1.3175,
+                "validity": 1.0,
+            },
+            executed_action=action,
+        )
+
+    def close(self) -> None:
+        return None
+
+
+class FakePromptBuilder:
+    def build_prompt(self, current_program: object, context: object) -> dict[str, str]:
+        assert isinstance(current_program, dict)
+        label, program = next(iter(current_program.items()))
+        return {
+            "system": math_memory._CIRCLE_PACKING_SYSTEM_PROMPT,
+            "user": (
+                f"Official search policy parent label: {label}\n"
+                f"candidate_id: {program.id}\n"
+                f"{program.solution}\n"
+                f"context: {context!r}\n"
+                "Return SEARCH/REPLACE blocks."
+            ),
+        }
+
+
+def _session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    workflow_name: str = "math_topk",
+    database: FakeDatabase | None = None,
+    budget: int = 10,
+) -> tuple[MathMemorySession, FakeDatabase]:
+    selected = database or FakeDatabase(workflow_name.removeprefix("math_"))
+
+    def load_database(search_name: str, _options: object, _path: Path):
+        assert search_name == selected.search_name
+        return selected, FakeProgram
+
+    monkeypatch.setattr(
+        "alphaapollo.workflows.math_memory._load_skydiscover_database",
+        load_database,
+    )
+    monkeypatch.setattr(
+        "alphaapollo.workflows.math_memory._load_skydiscover_prompt_builder",
+        lambda *_args, **_kwargs: FakePromptBuilder(),
+    )
+    initial_program_path = tmp_path / "initial_program.py"
+    initial_program_path.write_text(
+        "def run_packing():\n    return 0.5\n",
+        encoding="utf-8",
+    )
+    session = MathMemorySession(
+        MemoryConfig(
+            adapter="math",
+            options={
+                "candidate_budget": budget,
+                "initial_program_path": str(initial_program_path),
+                "num_context_programs": 4,
+                "random_seed": 7,
+                "retry_times": 3,
+            },
+        ),
+        workflow_name=workflow_name,
+        run_id="run-1",
+        journal_path=tmp_path / "workflow-memory.jsonl",
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+    return session, selected
+
+
+def test_math_memory_evaluates_initial_program_then_uses_typed_sample_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, database = _session(tmp_path, monkeypatch, budget=3)
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+
+    initial_context = session.render_context(
+        item,
+        branch_index=0,
+        step_id="evolve",
+        prompt="first",
+    )
+    assert "initial-program" in initial_context
+    assert "Return SEARCH/REPLACE blocks" in initial_context
+    first = _result("candidate-1", 0.8)
+    session.observe_output(item, branch_index=0, step_id="evolve", output=first)
+
+    context = session.render_context(
+        item,
+        branch_index=0,
+        step_id="evolve",
+        prompt="next",
+    )
+
+    assert "explore deliberately" in context
+    assert "candidate-1" in context
+    assert "def run_packing" in context
+    second = _result("candidate-2", 0.9)
+    session.observe_output(item, branch_index=0, step_id="evolve", output=second)
+
+    assert database.added[2][0].parent_id == "candidate-1"
+    assert database.added[2][0].parent_info == ("explore deliberately", "candidate-1")
+
+
+def test_invalid_solution_consumes_budget_but_does_not_enter_population(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, database = _session(tmp_path, monkeypatch, budget=2)
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+
+    session.render_context(item, branch_index=0, step_id="seed", prompt="first")
+    invalid = _result("invalid", 0.0, success=False)
+    session.observe_output(item, branch_index=0, step_id="seed", output=invalid)
+    session.render_context(item, branch_index=0, step_id="final", prompt="again")
+    valid = _result("valid", 0.7)
+    session.observe_output(item, branch_index=0, step_id="final", output=valid)
+
+    assert [program.id for program, *_rest in database.added] == [
+        database.added[0][0].id,
+        "valid",
+    ]
+    assert database.sample_calls == 1
+    assert (
+        session.finalize_output(
+            item,
+            branch_index=0,
+            output=valid,
+        )
+        is valid
+    )
+
+
+def test_finalization_returns_original_best_result_and_enforces_exact_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, _database = _session(tmp_path, monkeypatch, budget=3)
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+    results = [_result("one", 0.6), _result("two", 1.1), _result("three", 0.9)]
+
+    session.render_context(item, branch_index=0, step_id="seed", prompt="first")
+    session.observe_output(item, branch_index=0, step_id="seed", output=results[0])
+    with pytest.raises(RuntimeError, match="exactly 3"):
+        session.finalize_output(item, branch_index=0, output=results[0])
+
+    for result in results[1:]:
+        session.render_context(item, branch_index=0, step_id="evolve", prompt="next")
+        session.observe_output(item, branch_index=0, step_id="evolve", output=result)
+
+    assert session.finalize_output(item, branch_index=0, output=results[-1]) is results[1]
+    with pytest.raises(RuntimeError, match="budget of 3"):
+        session.render_context(item, branch_index=0, step_id="extra", prompt="too many")
+
+
+def test_adaevolve_runs_island_paradigm_and_end_iteration_lifecycle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = FakeAdaDatabase("adaevolve")
+    session, _ = _session(
+        tmp_path,
+        monkeypatch,
+        workflow_name="math_adaevolve",
+        database=database,
+        budget=2,
+    )
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+
+    session.render_context(item, branch_index=0, step_id="seed", prompt="first")
+    first = _result("candidate-1", 0.8)
+    session.observe_output(item, branch_index=0, step_id="seed", output=first)
+    context = session.render_context(item, branch_index=0, step_id="final", prompt="next")
+    second = _result("candidate-2", 0.9)
+    session.observe_output(item, branch_index=0, step_id="final", output=second)
+
+    assert [target for _program, _iteration, _parent, target in database.added].count(1) == 1
+    assert database.paradigm_uses == 2
+    assert "new geometry" in context
+    assert database.end_calls == [1, 2]
+
+
+def test_search_state_is_isolated_by_input_and_branch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    databases: list[FakeDatabase] = []
+
+    def load_database(search_name: str, _options: object, _path: Path):
+        database = FakeDatabase(search_name)
+        databases.append(database)
+        return database, FakeProgram
+
+    monkeypatch.setattr(
+        "alphaapollo.workflows.math_memory._load_skydiscover_database",
+        load_database,
+    )
+    monkeypatch.setattr(
+        "alphaapollo.workflows.math_memory._load_skydiscover_prompt_builder",
+        lambda *_args, **_kwargs: FakePromptBuilder(),
+    )
+    initial_program_path = tmp_path / "initial_program.py"
+    initial_program_path.write_text(
+        "def run_packing():\n    return 0.5\n",
+        encoding="utf-8",
+    )
+    session = MathMemorySession(
+        MemoryConfig(
+            adapter="math",
+            options={
+                "candidate_budget": 1,
+                "initial_program_path": str(initial_program_path),
+            },
+        ),
+        workflow_name="math_topk",
+        run_id="run-1",
+        journal_path=tmp_path / "workflow-memory.jsonl",
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+
+    for input_id, branch_index in (("a", 0), ("a", 1), ("b", 0)):
+        item = WorkflowInput(input_id=input_id, problem="pack circles")
+        session.render_context(item, branch_index=branch_index, step_id="final", prompt="one")
+        session.observe_output(
+            item,
+            branch_index=branch_index,
+            step_id="final",
+            output=_result(f"{input_id}-{branch_index}", 0.5),
+        )
+
+    assert len(databases) == 3
+    assert [len(database.programs) for database in databases] == [2, 2, 2]
+
+
+def test_executor_finalizes_to_an_earlier_canonical_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, _database = _session(tmp_path, monkeypatch, budget=2)
+    emitted: list[AgentResult] = []
+
+    class Runtime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            rewards = (1.2, 0.7)
+            results = [
+                _result(task.task_id, rewards[len(emitted) + index])
+                for index, task in enumerate(tasks)
+            ]
+            emitted.extend(results)
+            return results
+
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "math_topk",
+                "roles": [{"id": "solver", "target": "solver", "system_prompt": "write code"}],
+                "steps": [
+                    {"id": "seed", "kind": "agent", "role": "solver"},
+                    {
+                        "id": "final",
+                        "kind": "agent",
+                        "role": "solver",
+                        "output": True,
+                    },
+                ],
+                "entry_step": "seed",
+                "transitions": [{"source": "seed", "target": "final"}],
+            }
+        )
+    )
+
+    result = WorkflowExecutor(
+        workflow,
+        runtimes={"solver": Runtime()},
+        verifiers={},
+        memory=session,
+    ).run(WorkflowInput(input_id="packing", problem="pack circles"))
+
+    assert len(emitted) == 2
+    assert result.output is emitted[0]
+    assert result.selected_step_id == "seed"
+
+
+@pytest.mark.parametrize(
+    "workflow_name",
+    [
+        "math_topk",
+        "math_best_of_n",
+        "math_beam_search",
+        "math_openevolve_native",
+        "math_adaevolve",
+    ],
+)
+def test_pinned_skydiscover_database_executes_real_two_candidate_lifecycle(
+    tmp_path: Path,
+    workflow_name: str,
+) -> None:
+    pytest.importorskip("skydiscover")
+    initial_program_path = tmp_path / "initial_program.py"
+    initial_program_path.write_text(
+        "def run_packing():\n    return 0.5\n",
+        encoding="utf-8",
+    )
+    session = MathMemorySession(
+        MemoryConfig(
+            adapter="math",
+            options={
+                "candidate_budget": 2,
+                "initial_program_path": str(initial_program_path),
+                "random_seed": 3,
+                "database": ({"num_islands": 2} if workflow_name.endswith("adaevolve") else {}),
+            },
+        ),
+        workflow_name=workflow_name,
+        run_id="real-upstream",
+        journal_path=tmp_path / workflow_name / "workflow-memory.jsonl",
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+    first = _result(f"{workflow_name}-one", 0.8)
+    second = _result(f"{workflow_name}-two", 0.9)
+
+    initial_context = session.render_context(
+        item,
+        branch_index=0,
+        step_id="evolve",
+        prompt="first",
+    )
+    assert "SEARCH" in initial_context
+    session.observe_output(item, branch_index=0, step_id="evolve", output=first)
+    context = session.render_context(
+        item,
+        branch_index=0,
+        step_id="final",
+        prompt="next",
+    )
+    session.observe_output(item, branch_index=0, step_id="final", output=second)
+
+    assert "SEARCH" in context
+    assert session.finalize_output(item, branch_index=0, output=second) is second

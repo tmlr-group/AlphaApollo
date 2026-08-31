@@ -31,6 +31,7 @@ Read it by section:
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import math
@@ -173,6 +174,102 @@ class _OwnedEnvironment:
         if self._closed:
             return
         self._closed = True
+        close = getattr(self._environment, "close", None)
+        if callable(close):
+            close()
+
+
+class _MathDiffEnvironment:
+    """Materialize one SkyDiscover SEARCH/REPLACE mutation before evaluation."""
+
+    def __init__(self, environment: object, projection: Mapping[str, object]) -> None:
+        parent = projection.get("parent_solution")
+        parent_program_id = projection.get("parent_program_id")
+        if not isinstance(parent, str) or not parent.strip():
+            raise ConfigError("Math diff projection requires a non-empty parent solution")
+        if not isinstance(parent_program_id, str) or not parent_program_id.strip():
+            raise ConfigError("Math diff projection requires a parent program id")
+        self._environment = environment
+        self._parent = parent
+        self._parent_program_id = parent_program_id
+        self._materialized_action: str | None = None
+        self._mutation_error: str | None = None
+        self._changes_summary: str | None = None
+        self._raw_response_sha256: str | None = None
+
+    def init(self, context: object) -> object:
+        return self._environment.init(context)  # type: ignore[attr-defined, no-any-return]
+
+    def project_response(self, response: object) -> str:
+        content = getattr(response, "content", None)
+        if not isinstance(content, str):
+            raise TypeError("Generation response content must be a string")
+        self._raw_response_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        try:
+            from skydiscover.utils.code_utils import (
+                apply_diff,
+                extract_diffs,
+                format_diff_summary,
+            )
+        except ImportError as exc:
+            raise RuntimeError(
+                "Math diff projection requires the pinned SkyDiscover extra"
+            ) from exc
+
+        diffs = extract_diffs(content)
+        if not diffs:
+            self._mutation_error = "No valid SEARCH/REPLACE blocks found in response"
+            self._materialized_action = None
+            return ""
+        child = apply_diff(self._parent, content)
+        if child == self._parent:
+            self._mutation_error = (
+                "Diff SEARCH blocks did not match the selected parent; no changes were applied"
+            )
+            self._materialized_action = None
+            return ""
+        self._changes_summary = format_diff_summary(diffs)
+        self._materialized_action = f"<program>\n{child}\n</program>"
+        return self._materialized_action
+
+    def step(self, action: object) -> object:
+        transition = self._environment.step(action)  # type: ignore[attr-defined]
+        if not hasattr(transition, "metadata"):
+            raise TypeError("Math diff Environment returned a transition without metadata")
+        metadata = dict(transition.metadata)
+        metadata.update(
+            {
+                "math_mutation_mode": "search_replace",
+                "math_parent_program_id": self._parent_program_id,
+                "math_parent_sha256": hashlib.sha256(self._parent.encode("utf-8")).hexdigest(),
+                "math_raw_response_sha256": self._raw_response_sha256,
+                "math_changes_summary": self._changes_summary,
+                "math_mutation_error": self._mutation_error,
+            }
+        )
+        if self._mutation_error is not None:
+            return replace(
+                transition,
+                observation=self._mutation_error,
+                success=False,
+                response_format_valid=False,
+                env_action_valid=False,
+                termination_reason="invalid_diff",
+                metadata=metadata,
+                executed_action=None,
+            )
+        return replace(
+            transition,
+            metadata=metadata,
+            executed_action=self._materialized_action,
+        )
+
+    def terminate(self, reason: str = "workflow_shutdown") -> None:
+        terminate = getattr(self._environment, "terminate", None)
+        if callable(terminate):
+            terminate(reason)
+
+    def close(self) -> None:
         close = getattr(self._environment, "close", None)
         if callable(close):
             close()
@@ -1324,6 +1421,14 @@ def _environment_factory(resource: ResourceConfig) -> Any:
                 sandbox_image=options.get("sandbox_image", "alphaapollo-circle-packing:py311"),
                 timeout_s=options.get("timeout_s", 600.0),
             )
+            metadata = getattr(task, "metadata", {})
+            projection = (
+                metadata.get("math_mutation_projection") if isinstance(metadata, Mapping) else None
+            )
+            if projection is not None:
+                if not isinstance(projection, Mapping):
+                    raise ConfigError("math_mutation_projection task metadata must be a mapping")
+                environment = _MathDiffEnvironment(environment, projection)
         elif resource.type == "robotics":
             environment = _robotics_environment(task, options)
         else:
@@ -1481,6 +1586,7 @@ class ExecutionResources:
     workflow: Workflow
     runtimes: Mapping[str, object]
     verifiers: Mapping[str, object]
+    environment_factory: Any
     _owned: tuple[object, ...]
     _closed: bool = False
 
@@ -1549,6 +1655,7 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
         workflow=workflow,
         runtimes=runtimes,
         verifiers=verifiers,
+        environment_factory=environment_factory,
         _owned=tuple(owned),
     )
 
