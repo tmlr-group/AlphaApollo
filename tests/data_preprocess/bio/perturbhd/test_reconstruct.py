@@ -789,6 +789,60 @@ def test_imported_split_build_fails_on_mixed_missing_and_contradictory_evidence(
     assert not report.manifests
 
 
+def test_imported_split_build_keeps_present_unreviewed_bytes_inconclusive(
+    tmp_path: Path,
+) -> None:
+    registry = _reviewed_test_registry()
+    payload = registry.model_dump(mode="json")
+    source = next(
+        entry for entry in payload["entries"] if entry["source_id"] == "replogle-k562-essential"
+    )
+    source["identity_status"] = "unverified"
+    source["sha256"] = None
+    payload["entries"] = tuple(payload["entries"])
+    registry = type(registry).model_validate(payload)
+    entries = []
+    for source_id in GATE_B_SOURCE_IDS:
+        if source_id == source["source_id"]:
+            entries.append(
+                SourceVerificationEntry(
+                    source_id=source_id,
+                    status="unverified",
+                    observed_size=source["expected_size"],
+                    observed_sha256=f"sha256:{'e' * 64}",
+                    license_id=source["license_id"],
+                    reason_code="content_pin_unreviewed",
+                )
+            )
+        else:
+            entries.append(_verified_source_evidence(registry, source_id))
+    verification = PerturbHDSourceVerificationReport(
+        scope="gate-b",
+        status="inconclusive",
+        source_registry_digest=registry.digest,
+        entries=tuple(entries),
+    )
+    verification_path = write_json_atomic(tmp_path / "source-report.json", verification)
+
+    with patch(
+        "alphaapollo.data_preprocess.bio.perturbhd.reconstruct.load_source_registry",
+        return_value=registry,
+    ):
+        reference_build = _build_reference_split_bundle(tmp_path)
+        report = build_imported_split_manifests(
+            tmp_path / "missing",
+            verification_path,
+            reference_build,
+            tmp_path / "output",
+            environment_digest=f"sha256:{'b' * 64}",
+        )
+
+    assert report.status == "inconclusive"
+    assert report.missing_evidence
+    assert not report.errors
+    assert not report.manifests
+
+
 def test_official_split_pickle_cannot_load_globals(tmp_path: Path) -> None:
     path = tmp_path / "malicious.pkl"
     path.write_bytes(pickle.dumps(os.system))

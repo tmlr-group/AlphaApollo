@@ -602,17 +602,28 @@ def _source_verification_contradiction(
             continue
         if observed.status in {"mismatch", "incompatible"}:
             return f"source verification reports a contradiction for {source_id}"
-        if observed.license_id is not None and observed.license_id != source.license_id:
+        if (
+            source.license_id is not None
+            and observed.license_id is not None
+            and observed.license_id != source.license_id
+        ):
             return f"source verification license does not match {source_id}"
         if source.filename is None:
             if (
-                observed.observed_revision is not None
+                source.revision is not None
+                and observed.observed_revision is not None
                 and observed.observed_revision != source.revision
             ):
                 return f"source verification revision does not match {source_id}"
         elif (
-            observed.observed_size is not None and observed.observed_size != source.expected_size
-        ) or (observed.observed_sha256 is not None and observed.observed_sha256 != source.sha256):
+            source.expected_size is not None
+            and observed.observed_size is not None
+            and observed.observed_size != source.expected_size
+        ) or (
+            source.sha256 is not None
+            and observed.observed_sha256 is not None
+            and observed.observed_sha256 != source.sha256
+        ):
             return f"source verification bytes do not match {source_id}"
     return None
 
