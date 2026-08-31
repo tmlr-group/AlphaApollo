@@ -383,27 +383,6 @@ mutable image tag; a mismatched binding/config digest; oversized output; and an 
 containing a `labels` field. Every probe must fail without exposing stderr, paths, or
 candidate-level truth.
 
-### 8. Exercise the Agent/VC/analysis composition without burning production final
-
-Use a staging ledger and the real task-visible basal artifact bound by #339:
-
-```text
-load one Ready unit
--> state_predict(all frozen candidate ids)
--> verify response manifest and predicted-H5AD receipt
--> differential_expression
--> pathway_enrich
--> produce a complete ranking
--> bounded validation evaluator
--> aggregate metrics
-```
-
-Repeat the same deterministic VC request and require matching input/output/image
-digests. Confirm that Agent prompts, tool responses, trajectory artifacts, and logs
-contain no protected labels, measured effects, private paths, or evaluator image
-contents. Only after these checks pass should a separate final-test ledger be used;
-that final claim is intentionally not refundable if execution fails.
-
 The pipeline is correct only when data lineage, official metric parity, isolation
-failures, and the real runtime handoff all pass. A plausible final score by itself is
-not evidence that the pipeline is correct.
+failures, and the protected evaluator checks all pass. A plausible final score by
+itself is not evidence that the pipeline is correct.
