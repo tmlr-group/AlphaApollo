@@ -112,8 +112,12 @@ data = ["datasets>=2.16,<6", "pyarrow>=15,<26"]
 # Symbolic answer grading; integer-answer benchmarks never need it.
 # Run against sympy 1.14.0; sympy 2 is unreleased and unmeasured.
 math = ["sympy>=1.12,<2"]
+# MATLAB Engine is deliberately not an extra: its package version must match the
+# installed MATLAB release, and MATLAB Runtime alone cannot host the engine.
+# Install it using the release-specific MathWorks instructions in examples/math.
 # The runnable geometry examples use SciPy's triangulation and spatial
-# primitives. The other three Math Workflows still run with the base package.
+# primitives. The remaining Math Workflows use the base package plus their
+# documented external runtime when applicable.
 math-demo = ["scipy>=1.11,<2"]
 # Backward-compatible narrow extra for callers that only need local Parquet I/O.
 # Bound must stay identical to the ``data`` extra: one version everywhere.

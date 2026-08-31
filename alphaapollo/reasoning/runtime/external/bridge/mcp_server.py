@@ -24,9 +24,11 @@ stay one implementation.  MCP's own input validation is switched off for the
 same reason: a second validator could accept or reject differently and quietly
 turn "the same tools" into "similar tools".
 
-Calls run in the Podman workspace at ``/workspace``, not the agent's working
-directory, and that sandbox persists for the process.  See
-``docs/reasoning/external-agent-tool-bridge.md``.
+Built-in file and shell calls run in the configured execution sandbox. Optional
+MATLAB calls instead run under the MCP server's operating-system account in the
+Agent workspace, because that external runtime is not part of the Podman image.
+Deploy it under a dedicated account with appropriately limited filesystem
+permissions. See ``docs/reasoning/external-agent-tool-bridge.md``.
 
 ``mcp`` is an optional extra; nothing imports this module eagerly.  Run it
 directly to serve one client on stdio::
@@ -37,13 +39,20 @@ directly to serve one client on stdio::
 from __future__ import annotations
 
 import argparse
+import os
 import uuid
 from collections.abc import Sequence
+from pathlib import Path
 
 import anyio
 from mcp.server.stdio import stdio_server
 
-from alphaapollo.common.execution.tools.base import PUBLIC_TOOL_IDS, ExecutionContext
+from alphaapollo.common.execution.tools.base import (
+    PUBLIC_TOOL_IDS,
+    ExecutionContext,
+    ToolSpec,
+    get_tool_spec,
+)
 from alphaapollo.common.execution.tools.mcp import build_mcp_server as build_server
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME as SERVER_NAME,
@@ -93,16 +102,40 @@ def main(argv: Sequence[str] | None = None) -> None:
         timeout_s=args.timeout_s,
     )
     if args.environment_socket is None:
-        bridge = GatewayToolBridge(
-            ToolGateway(), max_tool_calls=args.max_tool_calls, allowed_tool_ids=tool_ids
-        )
+        from alphaapollo.common.execution.tools.matlab import MATLAB_EXECUTE_TOOL_ID
+
+        if MATLAB_EXECUTE_TOOL_ID in tool_ids:
+            if len(tool_ids) != 1:
+                raise ValueError(
+                    "direct math-runtime bridge cannot mix an engine tool with other tools"
+                )
+            from alphaapollo.common.environment.default import ExecutorToolBridge
+            from alphaapollo.common.execution.tools.matlab import MatlabExecuteTool
+
+            _clear_proxy_environment()
+            executor = MatlabExecuteTool(working_directory=Path.cwd())
+
+            bridge = ExecutorToolBridge(
+                executor,
+                max_tool_calls=args.max_tool_calls,
+                allowed_tool_ids=tool_ids,
+            )
+        else:
+            bridge = GatewayToolBridge(
+                ToolGateway(), max_tool_calls=args.max_tool_calls, allowed_tool_ids=tool_ids
+            )
     else:
         from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
             EnvironmentSocketToolBridge,
         )
 
         bridge = EnvironmentSocketToolBridge(args.environment_socket)
-    server = build_server(bridge, context, tool_ids=tool_ids)
+    server = build_server(
+        bridge,
+        context,
+        tool_ids=tool_ids,
+        specs=_tool_specs(tool_ids),
+    )
 
     async def serve() -> None:
         async with stdio_server() as (read_stream, write_stream):
@@ -112,6 +145,34 @@ def main(argv: Sequence[str] | None = None) -> None:
         anyio.run(serve)
     finally:
         bridge.close()
+
+
+def _clear_proxy_environment() -> None:
+    """Keep Codex's network proxy away from the local MATLAB Engine process."""
+
+    for name in (
+        "ALL_PROXY",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "all_proxy",
+        "https_proxy",
+        "http_proxy",
+    ):
+        os.environ.pop(name, None)
+
+
+def _tool_specs(tool_ids: Sequence[str]) -> tuple[ToolSpec, ...]:
+    """Resolve built-ins plus optional math-runtime tools for MCP advertisement."""
+
+    from alphaapollo.common.execution.tools.matlab import (
+        MATLAB_EXECUTE_SPEC,
+        MATLAB_EXECUTE_TOOL_ID,
+    )
+
+    return tuple(
+        MATLAB_EXECUTE_SPEC if tool_id == MATLAB_EXECUTE_TOOL_ID else get_tool_spec(tool_id)
+        for tool_id in tool_ids
+    )
 
 
 if __name__ == "__main__":  # pragma: no cover - process entry point

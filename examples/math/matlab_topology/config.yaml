@@ -1,0 +1,38 @@
+version: 1
+workflow: workflow.yaml
+dataset:
+  path: instances/tasks.jsonl
+  format: jsonl
+  input_key: question
+  id_key: task_id
+  metadata_keys: [task]
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex
+      model: gpt-5.6-sol
+      concurrency: 1
+      reuse_workspace: true
+      keep_workspaces: true
+      workspace_root: runs/math/matlab-topology/workspaces
+      session:
+        timeout_s: 900
+        sandbox: workspace-write
+verifiers:
+  matlab_topology_verifier:
+    type: custom
+    options:
+      name: math.matlab_topology
+      config:
+        suite: examples/math/matlab_topology/instances/suite.json
+        workspace: runs/math/matlab-topology/workspace
+        algorithm_versions: runs/math/matlab-topology/algorithm-versions
+        evidence_path: runs/math/matlab-topology/verification.json
+        round_budget: 8
+        timeout_s: 300
+environment:
+  type: none
+output:
+  directory: runs/math/matlab-topology/apollo
+  format: jsonl

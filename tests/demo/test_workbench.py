@@ -355,7 +355,7 @@ def test_drug_adapter_rejects_a_malformed_response_matrix(tmp_path: Path) -> Non
         build_drug_view(tmp_path)
 
 
-def test_math_registry_exposes_all_four_task_owned_replays() -> None:
+def test_math_registry_exposes_all_five_task_owned_replays() -> None:
     views = [build_math_view(path) for path in MATH_RUNS]
 
     assert [view["task_slug"] for view in views] == [
@@ -363,9 +363,16 @@ def test_math_registry_exposes_all_four_task_owned_replays() -> None:
         "warehouse-mapf",
         "non-obtuse-mesh",
         "jobshop",
+        "matlab-topology",
     ]
-    assert [view["task_type"] for view in views] == ["steiner", "mapf", "mesh", "jobshop"]
-    assert [len(view["steps"]) for view in views] == [10, 10, 12, 10]
+    assert [view["task_type"] for view in views] == [
+        "steiner",
+        "mapf",
+        "mesh",
+        "jobshop",
+        "topology",
+    ]
+    assert [len(view["steps"]) for view in views] == [10, 10, 12, 10, 8]
     assert all(view["replay_cases"] for view in views)
 
 
@@ -400,6 +407,94 @@ def test_math_baselines_are_derived_from_the_recorded_verifier_scores() -> None:
     assert jobshop["improvement_percent"] > 74.0
 
 
+def test_engine_workflow_replay_renders_matlab_state(tmp_path: Path) -> None:
+    topology_problem = {
+        "nelx": 4,
+        "nely": 4,
+        "volume_fraction": 0.38,
+        "penalization": 2.5,
+        "filter_radius": 2.2,
+        "load_weights": [0.34, 0.33, 0.33],
+    }
+    topology_baseline = {
+        "kind": "matlab_topology_state",
+        "problem": topology_problem,
+        "iteration": 0,
+        "density": [[0.38] * 4 for _ in range(4)],
+        "metrics": {
+            "compliance": 100.0,
+            "load_compliances": [110.0, 100.0, 90.0],
+            "max_displacement": 1.0,
+            "volume_fraction": 0.38,
+            "gray_fraction": 1.0,
+        },
+        "constraints": {"material_ok": True},
+    }
+    topology_retained = json.loads(json.dumps(topology_baseline))
+    topology_retained["iteration"] = 1
+    topology_retained["metrics"]["compliance"] = 70.0
+    topology_payload = {
+        "schema_version": 1,
+        "source": "alphaapollo_math_workflow",
+        "task_id": "fixed-material-multiload-topology",
+        "tool": "MATLAB Engine",
+        "problem": topology_problem,
+        "engine": {"source": "mathworks-matlab-engine", "revision": "R-test"},
+        "baseline": topology_baseline,
+        "retained_best": topology_retained["metrics"],
+        "tool_calls": 2,
+        "rounds": [
+            {
+                "iteration": 1,
+                "agent_summary": "Redistribute toward high-sensitivity elements.",
+                "strategy": {"algorithm": "bounded redistribution", "strategy": "redistribute"},
+                "status": "improved",
+                "candidate_metrics": topology_retained["metrics"],
+                "candidate_snapshot": topology_retained,
+                "retained_metrics": topology_retained["metrics"],
+                "retained_snapshot": topology_retained,
+                "agent_seconds": 1.0,
+                "evaluation_seconds": 2.0,
+                "error": None,
+            }
+        ],
+        "run": {"run_id": "matlab-real", "model": "Codex", "agent_invocations": 1},
+    }
+    topology_path = tmp_path / "matlab.js"
+    topology_path.write_text(
+        f"window.ALPHAAPOLLO_MATH_RUN={json.dumps(topology_payload)};\n",
+        encoding="utf-8",
+    )
+
+    topology = build_math_view(topology_path)
+    assert topology["task_type"] == "topology"
+    assert topology["representative_case"]["scale"] == 16
+    assert topology["replay_cases"][0]["benchmark"]["improvement_percent"] == 30.0
+    topology_page = render(BIO, "view=math", math_data=topology_path, vla_bundle=VLA)
+    assert "data-math-task=topology" in topology_page
+    assert "LIVE MATERIAL DENSITY" in topology_page
+    assert "lower is better" in topology_page
+    assert "LLM OUTPUT TRAJECTORY" in topology_page
+
+    rejected_payload = json.loads(json.dumps(topology_payload))
+    rejected_payload["rounds"][0].update(
+        status="invalid",
+        error="candidate topology is invalid",
+        candidate_metrics=None,
+        candidate_snapshot=None,
+    )
+    rejected_path = tmp_path / "matlab-rejected.js"
+    rejected_path.write_text(
+        f"window.ALPHAAPOLLO_MATH_RUN={json.dumps(rejected_payload)};\n",
+        encoding="utf-8",
+    )
+
+    rejected = build_math_view(rejected_path)
+    assert rejected["steps"][0]["valid"] is False
+    rejected_solution = rejected["replay_cases"][0]["solutions"][1]
+    assert rejected_solution["candidate_score"] == rejected_solution["best_score"]
+
+
 def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
     expected = {
         "steiner-scale": (
@@ -426,6 +521,12 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
             "Schedule a flexible production line",
             "Sequential first-fit",
         ),
+        "matlab-topology": (
+            "topology",
+            "Grow a stiffer bridge with fixed material",
+            "Design a bridge that stays stiff under multiple loads",
+            "Uniform density field",
+        ),
     }
 
     for slug, (task_type, title, mission, baseline) in expected.items():
@@ -437,7 +538,7 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
         )
 
         assert page.count("data-workbench-block=") == 3
-        assert "Recorded optimization tasks · 4" in page
+        assert "Recorded optimization tasks · 5" in page
         assert f"data-math-task={task_type}" in page
         assert title in page
         assert mission in page

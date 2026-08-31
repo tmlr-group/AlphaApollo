@@ -36,6 +36,7 @@
   let motionTick = 0;
   let mapfCache = null;
   let steinerCache = null;
+  let topologyCache = null;
   let treeReveal = 1;
   let preferRetainedBest = false;
   const view = {zoom: 1, panX: 0, panY: 0, yaw: -0.62, pitch: 0.42};
@@ -423,7 +424,60 @@
       + `${formatInteger(solution.assignments?.length || 0)} OPERATIONS`;
   }
 
-  const renderers = {steiner: drawSteiner, mapf: drawMapf, mesh: drawMesh, jobshop: drawJobshop};
+  function topologyRaster(solution) {
+    if (topologyCache?.solution === solution) return topologyCache.canvas;
+    const raster = document.createElement("canvas");
+    raster.width = currentCase.nelx;
+    raster.height = currentCase.nely;
+    const rasterContext = raster.getContext("2d");
+    const image = rasterContext.createImageData(raster.width, raster.height);
+    const density = solution?.density || [];
+    for (let row = 0; row < raster.height; row += 1) {
+      for (let column = 0; column < raster.width; column += 1) {
+        const value = Math.max(0, Math.min(1, Number(density[row]?.[column]) || 0));
+        const offset = 4 * (row * raster.width + column);
+        image.data[offset] = Math.round(7 + 78 * value + 160 * value * value);
+        image.data[offset + 1] = Math.round(15 + 205 * value);
+        image.data[offset + 2] = Math.round(28 + 177 * (1 - Math.abs(2 * value - 1)));
+        image.data[offset + 3] = 255;
+      }
+    }
+    rasterContext.putImageData(image, 0, 0);
+    topologyCache = {solution, canvas: raster};
+    return raster;
+  }
+
+  function drawTopology() {
+    clearCanvas();
+    const solution = visibleSolution();
+    if (!solution?.density) return;
+    const padding = 28;
+    const base = Math.min(
+      (width - padding * 2) / currentCase.nelx,
+      (height - padding * 2) / currentCase.nely,
+    );
+    const cell = Math.max(0.01, base * view.zoom);
+    const gridWidth = currentCase.nelx * cell;
+    const gridHeight = currentCase.nely * cell;
+    const left = (width - gridWidth) / 2 + view.panX;
+    const top = (height - gridHeight) / 2 + view.panY;
+    context.imageSmoothingEnabled = false;
+    context.drawImage(topologyRaster(solution), left, top, gridWidth, gridHeight);
+    context.strokeStyle = "rgba(141,157,173,.45)";
+    context.lineWidth = 1;
+    context.strokeRect(left - 0.5, top - 0.5, gridWidth + 1, gridHeight + 1);
+    const metrics = solution.metrics || {};
+    fields.animation.textContent = `${formatInteger(currentCase.element_count)} ELEMENTS · `
+      + `${Number(metrics.volume_fraction || 0).toFixed(3)} MATERIAL FRACTION`;
+  }
+
+  const renderers = {
+    steiner: drawSteiner,
+    mapf: drawMapf,
+    mesh: drawMesh,
+    jobshop: drawJobshop,
+    topology: drawTopology,
+  };
 
   function drawNow() {
     context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
@@ -585,6 +639,19 @@
         ],
       };
     }
+    if (taskType === "topology") {
+      const metrics = solution.metrics || {};
+      return {
+        score, candidateImprovement, bestImprovement,
+        context: `${currentCase.nelx} × ${currentCase.nely} GRID`,
+        metrics: [
+          ["elements", currentCase.element_count],
+          ["material fraction", metrics.volume_fraction],
+          ["max displacement", metrics.max_displacement],
+          ["gray fraction", metrics.gray_fraction],
+        ],
+      };
+    }
     return {
       score, candidateImprovement, bestImprovement,
       context: `${currentCase.machine_count} MACHINES`,
@@ -604,6 +671,7 @@
     motionTick = 0;
     mapfCache = null;
     steinerCache = null;
+    topologyCache = null;
     fields.round.textContent = item.iteration === 0 ? "START" : String(item.iteration).padStart(2, "0");
     fields.total.textContent = String(currentCase.solutions.length - 1).padStart(2, "0");
     fields.status.textContent = statusLabel(item);

@@ -34,6 +34,7 @@ from __future__ import annotations
 import inspect
 import json
 import math
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -750,6 +751,12 @@ def _external_session_options(
             )
     if not tool_ids:
         return session
+    direct_math_tools = {"matlab_execute"}.intersection(tool_ids)
+    if direct_math_tools and len(tool_ids) != 1:
+        raise ConfigError(
+            f"{where}.options cannot mix host math tool {sorted(direct_math_tools)!r} "
+            "with another AlphaApollo tool in one external-agent bridge"
+        )
     declared = dict(session.get("mcp_servers") or {})
     if BRIDGE_SERVER_NAME in declared:
         raise ConfigError(
@@ -766,9 +773,34 @@ def _external_session_options(
             environment_socket=ENVIRONMENT_SOCKET_NAME,
         )
     else:
-        declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(tool_ids=tool_ids)
+        bridge = alphaapollo_bridge(tool_ids=tool_ids)
+        bridge_environment = _math_bridge_environment(tool_ids)
+        if bridge_environment:
+            bridge["env"] = bridge_environment
+        declared[BRIDGE_SERVER_NAME] = bridge
+    if options["agent"] == "codex":
+        approvals = dict(session.get("mcp_auto_approve_tools") or {})
+        approvals[BRIDGE_SERVER_NAME] = list(tool_ids)
+        session["mcp_auto_approve_tools"] = approvals
     session["mcp_servers"] = declared
     return session
+
+
+def _math_bridge_environment(tool_ids: Sequence[str]) -> dict[str, str]:
+    """Forward only deployment settings needed by optional host math tools."""
+
+    names: set[str] = set()
+    if "matlab_execute" in tool_ids:
+        names.update(
+            {
+                "LD_LIBRARY_PATH",
+                "LM_LICENSE_FILE",
+                "MATLABROOT",
+                "MLM_LICENSE_FILE",
+                "PYTHONPATH",
+            }
+        )
+    return {name: os.environ[name] for name in sorted(names) if os.environ.get(name)}
 
 
 def _validate_backend_options(value: object, *, where: str) -> None:
@@ -1113,13 +1145,18 @@ def _runtime_tool_schemas(
     """Resolve Workflow tool grants through Common's canonical catalog."""
 
     from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
+    from alphaapollo.common.execution.tools.matlab import MATLAB_EXECUTE_SPEC
 
+    common_specs = (
+        *list_tool_specs(include_internal=True),
+        MATLAB_EXECUTE_SPEC,
+    )
     if config.environment.type == "robotics":
         from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
 
-        catalog = ToolCatalog((*list_tool_specs(include_internal=True), *ROBOTICS_TOOL_SPECS))
+        catalog = ToolCatalog((*common_specs, *ROBOTICS_TOOL_SPECS))
     else:
-        catalog = ToolCatalog()
+        catalog = ToolCatalog(common_specs)
     schemas: list[Mapping[str, Any]] = []
     for tool_id in _runtime_tool_ids(config, verifier_specs, runtime_name):
         try:

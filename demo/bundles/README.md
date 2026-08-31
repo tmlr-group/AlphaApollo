@@ -11,6 +11,7 @@ unified BIO, VLA, and MATH workbench without access to experiment machines.
 | MATH | `math/warehouse-mapf/` | Warehouse MAPF replay with moving robots and collision metrics. |
 | MATH | `math/non-obtuse-mesh/` | Delaunay mesh-repair replay with measured wide triangles. |
 | MATH | `math/jobshop/` | Flexible job-shop replay with machine assignments and makespan. |
+| MATH | `math/matlab-topology/` | MATLAB-backed structural topology optimization replay produced by a real `gpt-5.6-sol` run. |
 
 The package intentionally excludes raw BIO datasets, model checkpoints,
 training artifacts, and the full VLA source export. The VLA fixture is a
@@ -18,6 +19,6 @@ historical comparison trace for UI validation; its manifest notice remains the
 authoritative description of the experiment status.
 
 `index.json` is the only registry consumed by the default server. MATH declares
-all four recorded task paths there and names which one opens by default. Add a
+all recorded task paths there and names which one opens by default. Add a
 new fixture beneath its domain directory and update that registry instead of
 adding discovery rules to the UI.

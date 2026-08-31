@@ -69,6 +69,9 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
   executor. `environment/bio/environment.py` binds that executor to the shared
   `DefaultEnvironment` grant and budget policy.
+- `execution/tools/matlab.py` owns the optional, generic model-callable MATLAB
+  Engine tool. Domain operations, scoring, and rendering remain with its
+  example; the existing Workflow owns round control and retention.
 - `trajectory/recorder.py` is the stable recording facade. Episode assembly,
   capture contracts, sinks, bounded sanitization, and typed replay live in
   focused `trajectory/_recorder/` modules.

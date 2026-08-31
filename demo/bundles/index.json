@@ -29,6 +29,10 @@
         {
           "id": "jobshop",
           "path": "jobshop/run-data.js"
+        },
+        {
+          "id": "matlab-topology",
+          "path": "matlab-topology/run-data.js"
         }
       ]
     }
