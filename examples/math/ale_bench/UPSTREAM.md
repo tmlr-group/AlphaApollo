@@ -12,9 +12,12 @@ catalog, task statement, and each archive, and exposes only public problem text
 plus a self-contained C++20 submission contract. Private seeds and judge data
 stay upstream.
 
-Real scoring requires the separately installed official `ale_bench` package and
-its documented Docker images. Configure the verifier with `data_dir` and the
-audited `source_revision`; `lite_version`, `evaluation_split`, `judge_version`,
+Real scoring requires release `v1.6.1` of the separately installed official
+`ale_bench` package and its documented Docker images. The adapter checks the
+package's actual `__version__` before starting a session and records that version
+in every successful result, so a different local toolkit cannot be reported as
+the audited release. Configure the verifier with `data_dir` and the audited
+`source_revision`; `lite_version`, `evaluation_split`, `judge_version`,
 `num_workers`, and `reuse_containers` are optional. The adapter loads the full
 catalog from `data_dir` by default; explicit lite mode reads
 `problem_ids_lite.txt`. It binds every request to those digests and temporarily

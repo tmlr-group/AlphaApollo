@@ -157,7 +157,7 @@ def _verifier(
     return AleBenchVerifier(
         task_inputs=tasks,
         source_revision=ALE_BENCH_SOURCE_REVISION,
-        session_factory=lambda task_id: sessions[task_id],
+        session_factory=lambda task_id: (sessions[task_id], "1.6.1"),
         **options,
     )
 
@@ -326,9 +326,9 @@ def test_batch_dispatches_each_task_to_an_ephemeral_session_in_order() -> None:
     }
     started: list[str] = []
 
-    def start(task_id: str) -> FakeAleSession:
+    def start(task_id: str) -> tuple[FakeAleSession, str]:
         started.append(task_id)
-        return sessions[task_id]
+        return sessions[task_id], "1.6.1"
 
     verifier = AleBenchVerifier(
         task_inputs=(first_task, second_task),
@@ -385,7 +385,11 @@ def test_official_dependency_session_and_data_environment_are_lazy(
         starts.append((options, os.environ.get("ALE_BENCH_DATA")))
         return session
 
-    monkeypatch.setitem(sys.modules, "ale_bench", types.SimpleNamespace(start=start))
+    monkeypatch.setitem(
+        sys.modules,
+        "ale_bench",
+        types.SimpleNamespace(__version__="1.6.1", start=start),
+    )
     monkeypatch.setenv("ALE_BENCH_DATA", "/previous/dataset")
     verifier = create_verifier(
         {
@@ -397,7 +401,7 @@ def test_official_dependency_session_and_data_environment_are_lazy(
     )
     assert starts == []
 
-    verifier.verify(_request(task))
+    result = verifier.verify(_request(task))
 
     assert starts == [
         (
@@ -412,6 +416,7 @@ def test_official_dependency_session_and_data_environment_are_lazy(
     ]
     assert os.environ["ALE_BENCH_DATA"] == "/previous/dataset"
     assert session.closed is True
+    assert result.details["toolkit_version"] == "1.6.1"
 
     full_only_task = load_tasks(tmp_path)[1]
     with pytest.raises(ValueError, match="unknown ALE-Bench task_id 'ahc039'"):
@@ -441,7 +446,11 @@ def test_factory_defaults_to_the_full_catalog(
         starts.append((task_id, options["lite_version"]))
         return sessions[task_id]
 
-    monkeypatch.setitem(sys.modules, "ale_bench", types.SimpleNamespace(start=start))
+    monkeypatch.setitem(
+        sys.modules,
+        "ale_bench",
+        types.SimpleNamespace(__version__="1.6.1", start=start),
+    )
     verifier = create_verifier(
         {
             "data_dir": str(tmp_path),
@@ -481,6 +490,42 @@ def test_factory_rejects_unknown_config_and_unaudited_revision(tmp_path: Path) -
         create_verifier({**base, "task_id": "ahc017"})
     with pytest.raises(ValueError, match="audited ALE-Bench revision"):
         create_verifier({**base, "source_revision": "moving-main"})
+
+
+def test_unsupported_toolkit_version_fails_before_session_side_effects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_dataset(tmp_path)
+    task = load_tasks(tmp_path)[0]
+    starts: list[dict[str, Any]] = []
+
+    def start(**options: Any) -> FakeAleSession:
+        starts.append(options)
+        return FakeAleSession(_fixture("accepted_public.json"))
+
+    monkeypatch.setitem(
+        sys.modules,
+        "ale_bench",
+        types.SimpleNamespace(__version__="1.5.0", start=start),
+    )
+    monkeypatch.setenv("ALE_BENCH_DATA", "/previous/dataset")
+    verifier = create_verifier(
+        {
+            "data_dir": str(tmp_path),
+            "source_revision": ALE_BENCH_SOURCE_REVISION,
+        }
+    )
+
+    with pytest.raises(RuntimeError) as error:
+        verifier.verify(_request(task))
+
+    message = str(error.value)
+    assert "expected '1.6.1'" in message
+    assert "actual '1.5.0'" in message
+    assert "@v1.6.1" in message
+    assert starts == []
+    assert os.environ["ALE_BENCH_DATA"] == "/previous/dataset"
 
 
 def test_missing_official_dependency_fails_loudly(

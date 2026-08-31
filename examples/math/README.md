@@ -55,6 +55,96 @@ second execution loop. A caller can pass the returned inputs to the native
 Workflow runner and select the lazy custom Verifiers registered as
 `math.horizon_math`, `math.ale_bench`, and `math.algotune`.
 
+### Register and run an adapter
+
+Custom Verifier registration is process-local. Every worker process must call
+`register_math_verifiers()` before it builds a config that names one of the
+Math Verifiers. This complete HorizonMath example registers the factory,
+parses the native RunConfig, loads one official task, and lets the Workflow
+runner build and use the Verifier:
+
+```python
+from pathlib import Path
+
+from alphaapollo.workflows.config import parse_run_config
+from alphaapollo.workflows.run import run_workflow
+from examples.math.horizon_math import load_tasks
+from examples.math.registry import register_math_verifiers
+
+upstream_root = Path("/opt/HorizonMath").resolve()
+register_math_verifiers()
+
+config = parse_run_config(
+    {
+        "version": 1,
+        "workflow": {
+            "version": 1,
+            "name": "horizon-math-single",
+            "roles": [
+                {
+                    "id": "solver",
+                    "target": "solver",
+                    "system_prompt": (
+                        "Return only a Python program defining proposed_solution()."
+                    ),
+                },
+                {"id": "judge", "target": "benchmark_verifier"},
+            ],
+            "steps": [
+                {"id": "solve", "kind": "agent", "role": "solver"},
+                {
+                    "id": "verify",
+                    "kind": "verifier",
+                    "role": "judge",
+                    "output": True,
+                },
+            ],
+            "entry_step": "solve",
+            "transitions": [{"source": "solve", "target": "verify"}],
+        },
+        # This path remains part of RunConfig even when inputs are injected below.
+        "dataset": {
+            "path": str(upstream_root / "data" / "problems_full.json"),
+            "format": "json",
+            "input_key": "prompt",
+            "id_key": "id",
+        },
+        "runtimes": {
+            "solver": {
+                "type": "external",
+                "options": {
+                    "agent": "codex",
+                    "model": "default",
+                    "session": {"sandbox": "workspace-write", "timeout_s": 900},
+                },
+            }
+        },
+        "verifiers": {
+            "benchmark_verifier": {
+                "type": "custom",
+                "options": {
+                    "name": "math.horizon_math",
+                    "config": {"upstream_root": str(upstream_root)},
+                },
+            }
+        },
+        "environment": {"type": "none"},
+        "output": {"directory": "runs/math/horizon-math", "format": "jsonl"},
+    },
+    base_dir=Path.cwd(),
+)
+
+task = load_tasks(upstream_root)[0]
+[result] = run_workflow(config, inputs=(task,))
+print(result.output.details)
+```
+
+The same registration call exposes all three external IDs. Replace the task
+loader and custom-Verifier block with the package-local configuration described
+in [`horizon_math/`](horizon_math/), [`ale_bench/`](ale_bench/), or
+[`algotune/`](algotune/); no benchmark import or registration side effect is
+required elsewhere in AlphaApollo core.
+
 ## Set up
 
 From the repository root:

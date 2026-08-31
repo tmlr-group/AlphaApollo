@@ -30,6 +30,10 @@ _EVALUATION_SPLITS = frozenset(("public", "private"))
 _SCORE_DIRECTIONS = frozenset(("minimize", "maximize"))
 _FENCED_CODE = re.compile(r"```[^\n]*\n(.*?)```", flags=re.DOTALL)
 _ALE_DATA_ENV_LOCK = threading.Lock()
+_SUPPORTED_TOOLKIT_VERSION = "1.6.1"
+_TOOLKIT_INSTALL_COMMAND = (
+    'python -m pip install "git+https://github.com/SakanaAI/ALE-Bench.git@v1.6.1"'
+)
 _REQUEST_PROVENANCE_FIELDS = (
     "source_revision",
     "statement_sha256",
@@ -39,7 +43,7 @@ _REQUEST_PROVENANCE_FIELDS = (
     "code_language",
 )
 
-SessionFactory = Callable[[str], object]
+SessionFactory = Callable[[str], tuple[object, str]]
 
 
 class AleBenchVerifier(Verifier):
@@ -139,15 +143,20 @@ class AleBenchVerifier(Verifier):
         submitted_code: str,
     ) -> VerificationResult:
         task_id = task.input_id
-        session = self._session_factory(task_id)
+        started = self._session_factory(task_id)
+        if not isinstance(started, tuple) or len(started) != 2:
+            raise RuntimeError("ALE-Bench session_factory must return (session, toolkit_version)")
+        session, actual_toolkit_version = started
         if session is None:
             raise RuntimeError("ALE-Bench session_factory returned None")
         try:
+            toolkit_version = _toolkit_version(actual_toolkit_version)
             return self._evaluate_request(
                 request,
                 task=task,
                 submitted_code=submitted_code,
                 session=session,
+                toolkit_version=toolkit_version,
             )
         finally:
             close = getattr(session, "close", None)
@@ -161,6 +170,7 @@ class AleBenchVerifier(Verifier):
         task: WorkflowInput,
         submitted_code: str,
         session: object,
+        toolkit_version: str,
     ) -> VerificationResult:
         task_id = task.input_id
         problem = _field(session, "problem", where="ALE-Bench session")
@@ -240,6 +250,7 @@ class AleBenchVerifier(Verifier):
             "score_direction": "maximize",
             "metrics": metrics,
             "source_revision": self._source_revision,
+            "toolkit_version": toolkit_version,
             "dataset_provenance": {
                 "catalog_sha256": task.metadata["catalog_sha256"],
                 "archive_sha256": task.metadata["archive_sha256"],
@@ -370,18 +381,19 @@ def _official_session_factory(
     lite_version: bool,
     num_workers: int,
 ) -> SessionFactory:
-    def start_session(task_id: str) -> object:
+    def start_session(task_id: str) -> tuple[object, str]:
         try:
             import ale_bench
         except ImportError as exc:
             raise RuntimeError(
                 "ALE-Bench verification requires the optional official 'ale_bench' package"
             ) from exc
+        toolkit_version = _toolkit_version(getattr(ale_bench, "__version__", None))
         with _ALE_DATA_ENV_LOCK:
             previous = os.environ.get("ALE_BENCH_DATA")
             os.environ["ALE_BENCH_DATA"] = str(data_dir)
             try:
-                return ale_bench.start(
+                session = ale_bench.start(
                     problem_id=task_id,
                     lite_version=lite_version,
                     num_workers=num_workers,
@@ -392,6 +404,7 @@ def _official_session_factory(
                     os.environ.pop("ALE_BENCH_DATA", None)
                 else:
                     os.environ["ALE_BENCH_DATA"] = previous
+        return session, toolkit_version
 
     return start_session
 
@@ -406,6 +419,16 @@ def _configured_path(value: object, *, where: str) -> Path:
     if not path.is_dir():
         raise ValueError(f"{where} does not exist: {path}")
     return path
+
+
+def _toolkit_version(value: object) -> str:
+    if value != _SUPPORTED_TOOLKIT_VERSION:
+        raise RuntimeError(
+            "Unsupported ALE-Bench toolkit version: "
+            f"expected {_SUPPORTED_TOOLKIT_VERSION!r}, actual {value!r}. "
+            f"Install the supported release with: {_TOOLKIT_INSTALL_COMMAND}"
+        )
+    return _SUPPORTED_TOOLKIT_VERSION
 
 
 def _metadata_digest(metadata: Mapping[str, Any], name: str, *, where: str) -> str:
