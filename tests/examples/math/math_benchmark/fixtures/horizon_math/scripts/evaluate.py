@@ -66,6 +66,7 @@ def main() -> int:
     else:
         raise ValueError(f"unknown fixture problem {arguments.problem_id!r}")
     result["credential_forwarded"] = "EXAMPLE_API_KEY" in os.environ
+    result["sage_command"] = os.environ.get("SAGE_CMD")
     result["upstream_data_visible_from_cwd"] = Path("data/problems_full.json").exists()
     print(json.dumps(result))
     return 0

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import shlex
+import sys
 from pathlib import Path
 
 import pytest
@@ -101,12 +104,16 @@ def test_official_cli_bridge_projects_all_three_evaluation_modes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("EXAMPLE_API_KEY", "must-not-reach-the-evaluator")
+    monkeypatch.setenv("SAGE_CMD", "ambient-sage-command-must-not-be-forwarded")
+    configured_sage_command = shlex.join((sys.executable, "-I"))
+    resolved_sage_command = shlex.join((str(Path(sys.executable).absolute()), "-I"))
     tasks = load_tasks(upstream_root)
     verifier = create_verifier(
         {
             "upstream_root": str(upstream_root),
             "timeout_s": 5,
             "required_digits": 20,
+            "sage_command": configured_sage_command,
         }
     )
 
@@ -126,8 +133,11 @@ def test_official_cli_bridge_projects_all_three_evaluation_modes(
     assert numeric.details["score"] == 24.0
     assert numeric.details["metrics"]["matching_digits"] == 24
     assert numeric.details["metrics"]["credential_forwarded"] is False
+    assert numeric.details["metrics"]["sage_command"] == resolved_sage_command
     assert numeric.details["metrics"]["upstream_data_visible_from_cwd"] is False
+    assert numeric.details["evaluation_settings"]["sage_command"] == resolved_sage_command
     assert numeric.details["baseline"] is None
+    assert os.environ["SAGE_CMD"] == "ambient-sage-command-must-not-be-forwarded"
 
     assert best_known.details["valid"] is True
     assert best_known.details["benchmark_success"] is True
@@ -197,7 +207,64 @@ def test_missing_baseline_cannot_count_as_benchmark_success(upstream_root: Path)
     assert result.details["valid"] is True
     assert result.details["benchmark_success"] is False
     assert result.details["raw_score"] is None
-    assert result.details["score"] == 0.0
+    assert result.details["score"] is None
+
+
+@pytest.mark.parametrize(
+    ("task_index", "evaluation", "expected_raw_score"),
+    (
+        (
+            0,
+            {
+                "success": False,
+                "matching_digits": None,
+                "error_type": "execution",
+                "error_message": "candidate failed",
+            },
+            0.0,
+        ),
+        (
+            1,
+            {
+                "valid": False,
+                "validator_message": "invalid construction",
+                "baseline_comparison": {
+                    "result": "below_baseline",
+                    "achieved_value": 0.0,
+                    "baseline_value": 2.639,
+                    "direction": "minimize",
+                },
+            },
+            0.0,
+        ),
+        (
+            2,
+            {
+                "valid": False,
+                "validator_message": "invalid construction",
+            },
+            0.0,
+        ),
+    ),
+)
+def test_invalid_results_have_no_common_score(
+    upstream_root: Path,
+    task_index: int,
+    evaluation: dict[str, object],
+    expected_raw_score: float,
+) -> None:
+    task = load_tasks(upstream_root)[task_index]
+
+    result = HorizonMathVerifier(
+        upstream_root,
+        evaluator=lambda **_: evaluation,
+    ).verify(_request(task, task_index))
+
+    assert result.verdict == "fail"
+    assert result.details["valid"] is False
+    assert result.details["benchmark_success"] is False
+    assert result.details["raw_score"] == expected_raw_score
+    assert result.details["score"] is None
 
 
 def test_numeric_partial_result_is_valid_but_does_not_pass(upstream_root: Path) -> None:
@@ -255,3 +322,27 @@ def test_factory_rejects_unaudited_source_revision() -> None:
                 "source_revision": "moving-main",
             }
         )
+
+
+def test_factory_rejects_missing_sage_executable(upstream_root: Path) -> None:
+    with pytest.raises(ValueError, match="sage_command executable was not found"):
+        create_verifier(
+            {
+                "upstream_root": str(upstream_root),
+                "sage_command": "definitely-not-an-installed-sage-executable --flag",
+            }
+        )
+
+
+def test_ambient_sage_command_is_not_forwarded_without_explicit_config(
+    upstream_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SAGE_CMD", "ambient-sage-command-must-not-be-forwarded")
+    task = load_tasks(upstream_root)[0]
+
+    result = create_verifier({"upstream_root": str(upstream_root)}).verify(_request(task, 0))
+
+    assert result.details["metrics"]["sage_command"] is None
+    assert result.details["evaluation_settings"]["sage_command"] is None
+    assert os.environ["SAGE_CMD"] == "ambient-sage-command-must-not-be-forwarded"

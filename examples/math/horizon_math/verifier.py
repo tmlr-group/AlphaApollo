@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,6 +47,7 @@ class _VerifierConfig:
     required_digits: int
     timeout_s: float
     python_executable: str
+    sage_command: str | None
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> _VerifierConfig:
@@ -57,6 +60,7 @@ class _VerifierConfig:
             "required_digits",
             "timeout_s",
             "python_executable",
+            "sage_command",
         }
         unknown = sorted(set(raw) - allowed)
         if unknown:
@@ -93,12 +97,14 @@ class _VerifierConfig:
         python_executable = raw.get("python_executable", sys.executable)
         if not isinstance(python_executable, str) or not python_executable.strip():
             raise ValueError("HorizonMath python_executable must be a non-empty string")
+        sage_command = _validated_sage_command(raw.get("sage_command"))
         return cls(
             upstream_root=Path(upstream_root).resolve(),
             source_revision=source_revision.strip(),
             required_digits=required_digits,
             timeout_s=float(timeout_s),
             python_executable=python_executable.strip(),
+            sage_command=sage_command,
         )
 
 
@@ -112,11 +118,13 @@ class _OfficialEvaluator:
         required_digits: int,
         timeout_s: float,
         python_executable: str,
+        sage_command: str | None,
     ) -> None:
         self._upstream_root = upstream_root
         self._required_digits = required_digits
         self._timeout_s = timeout_s
         self._python_executable = python_executable
+        self._sage_command = sage_command
         self._entrypoint = upstream_root / "scripts" / "evaluate.py"
         self._catalog = upstream_root / "data" / "problems_full.json"
         self._baselines = upstream_root / "data" / "baselines.json"
@@ -137,6 +145,8 @@ class _OfficialEvaluator:
             candidate_path = workspace / "candidate.txt"
             candidate_path.write_text(candidate, encoding="utf-8")
             environment = candidate_process_environment(workspace)
+            if self._sage_command is not None:
+                environment["SAGE_CMD"] = self._sage_command
             command = [
                 self._python_executable,
                 str(self._entrypoint),
@@ -202,6 +212,7 @@ class HorizonMathVerifier(Verifier):
         required_digits: int = 20,
         timeout_s: float = 900.0,
         python_executable: str = sys.executable,
+        sage_command: str | None = None,
         evaluator: _Evaluator | None = None,
     ) -> None:
         if source_revision != UPSTREAM_REVISION:
@@ -224,6 +235,7 @@ class HorizonMathVerifier(Verifier):
             raise ValueError("timeout_s must be finite and positive")
         if not isinstance(python_executable, str) or not python_executable.strip():
             raise ValueError("python_executable must be a non-empty string")
+        resolved_sage_command = _validated_sage_command(sage_command)
         records, catalog_sha256 = _load_problem_records(upstream_root)
         self._problems = {record["id"]: record for record in records}
         self._catalog_sha256 = catalog_sha256
@@ -238,12 +250,14 @@ class HorizonMathVerifier(Verifier):
         )
         self._required_digits = required_digits
         self._timeout_s = timeout_s
+        self._sage_command = resolved_sage_command
         if evaluator is None:
             self._evaluator = _OfficialEvaluator(
                 upstream_root.resolve(),
                 required_digits=required_digits,
                 timeout_s=timeout_s,
                 python_executable=python_executable.strip(),
+                sage_command=resolved_sage_command,
             )
         else:
             self._evaluator = evaluator
@@ -293,6 +307,7 @@ class HorizonMathVerifier(Verifier):
             catalog_sha256=self._catalog_sha256,
             baselines_sha256=self._baselines_sha256,
             source_revision_verified=self._source_revision_verified,
+            sage_command=self._sage_command,
         )
         return VerificationResult(
             request_id=request.request_id,
@@ -316,6 +331,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
         required_digits=resolved.required_digits,
         timeout_s=resolved.timeout_s,
         python_executable=resolved.python_executable,
+        sage_command=resolved.sage_command,
     )
 
 
@@ -330,6 +346,7 @@ def _project_result(
     catalog_sha256: str,
     baselines_sha256: str,
     source_revision_verified: bool,
+    sage_command: str | None,
 ) -> dict[str, Any]:
     metrics = dict(result)
     baseline = metrics.pop("baseline_comparison", None)
@@ -343,7 +360,7 @@ def _project_result(
         raw_score: int | float | None = (
             matching_digits if matching_digits is not None else float(benchmark_success)
         )
-        score = float(raw_score)
+        score = float(raw_score) if valid else None
     elif mode == "benchmark_best_known":
         valid = _required_bool(result, "valid")
         comparison_result = baseline.get("result") if baseline is not None else None
@@ -351,17 +368,19 @@ def _project_result(
         achieved = None if baseline is None else baseline.get("achieved_value")
         raw_score = _optional_number(achieved, "baseline_comparison.achieved_value")
         direction = None if baseline is None else baseline.get("direction")
-        if raw_score is not None and direction == "minimize":
+        if not valid or raw_score is None:
+            score = None
+        elif direction == "minimize":
             score = -float(raw_score)
-        elif raw_score is not None and direction == "maximize":
+        elif direction == "maximize":
             score = float(raw_score)
         else:
-            score = float(benchmark_success)
+            score = None
     elif mode == "new_construction":
         valid = _required_bool(result, "valid")
         benchmark_success = valid
         raw_score = float(valid)
-        score = float(valid)
+        score = float(valid) if valid else None
     else:  # Catalog validation makes this unreachable, but keep failures local.
         raise HorizonMathEvaluationError(f"unsupported HorizonMath mode {mode!r}")
 
@@ -385,6 +404,7 @@ def _project_result(
             "required_digits": required_digits,
             "timeout_s": timeout_s,
             "source_revision_verified": source_revision_verified,
+            "sage_command": sage_command,
         },
     }
     return details
@@ -440,6 +460,23 @@ def _optional_number(value: object, name: str) -> int | float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise HorizonMathEvaluationError(f"HorizonMath evaluator field {name!r} must be finite")
     return value
+
+
+def _validated_sage_command(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("HorizonMath sage_command must be a non-empty command string")
+    try:
+        arguments = shlex.split(value)
+    except ValueError as exc:
+        raise ValueError("HorizonMath sage_command must be a valid command string") from exc
+    if not arguments or any("\0" in argument for argument in arguments):
+        raise ValueError("HorizonMath sage_command must be a valid command string")
+    executable = shutil.which(arguments[0])
+    if executable is None:
+        raise ValueError(f"HorizonMath sage_command executable was not found: {arguments[0]!r}")
+    return shlex.join((str(Path(executable).absolute()), *arguments[1:]))
 
 
 __all__ = [
