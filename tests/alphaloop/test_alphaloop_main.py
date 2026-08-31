@@ -122,6 +122,7 @@ alphaapollo:
         model: terra
         temperature: 0.7
         request_timeout_s: 42
+        max_retries: 0
         max_concurrency: 4
       budget: {max_tokens: 32768}
 """.lstrip(),
@@ -166,7 +167,7 @@ alphaapollo:
     assert calls["backend"] == {
         "base_url": "http://override/v1",
         "api_key": "secret",
-        "max_retries": 5,
+        "max_retries": 0,
         "timeout": 42.0,
         "max_concurrency": 4,
     }

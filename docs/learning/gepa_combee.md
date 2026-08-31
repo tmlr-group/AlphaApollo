@@ -121,4 +121,6 @@ The earlier Circle Packing GEPA versus GEPA+ComBEE run used fixed `N=4`, physica
 request concurrency 1, and the pre-full-integration implementation. It remains a
 valid baseline for that commit only. It is not evidence for the concurrent
 transport, retry transaction, adaptive sampler, or dynamic controller described
-here.
+here. Its matched configuration, launch sequence, and independent reevaluation
+procedure are documented in
+[`gepa_combee_circle_packing_protocol.md`](gepa_combee_circle_packing_protocol.md).

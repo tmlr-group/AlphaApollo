@@ -82,6 +82,7 @@ class _ReflectionRecipe:
     temperature: float
     max_tokens: int
     request_timeout_s: float
+    max_retries: int
     max_concurrency: int
 
 
@@ -110,6 +111,10 @@ def _load_reflection_recipe(path: Path) -> _ReflectionRecipe:
         request_timeout_s=_positive_number(
             endpoint.get("request_timeout_s", 300.0),
             "reflection request_timeout_s",
+        ),
+        max_retries=_non_negative_int(
+            endpoint.get("max_retries", 5),
+            "reflection max_retries",
         ),
         max_concurrency=_positive_int(
             endpoint.get("max_concurrency", 1),
@@ -148,6 +153,12 @@ def _positive_int(value: object, name: str) -> int:
     return value
 
 
+def _non_negative_int(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+    return value
+
+
 def _write_result(result: OptimizationResult, output_directory: Path) -> Path:
     output_directory.mkdir(parents=True, exist_ok=True)
     target = output_directory / "optimization-result.json"
@@ -181,7 +192,7 @@ def _cli(argv: list[str] | None = None) -> int:
     backend = OpenAICompatibleGenerationBackend(
         base_url=base_url,
         api_key=api_key,
-        max_retries=5,
+        max_retries=recipe.max_retries,
         timeout=recipe.request_timeout_s,
         max_concurrency=recipe.max_concurrency,
     )
