@@ -33,6 +33,10 @@
         {
           "id": "matlab-topology",
           "path": "matlab-topology/run-data.js"
+        },
+        {
+          "id": "sage-spectral",
+          "path": "sage-spectral/run-data.js"
         }
       ]
     }

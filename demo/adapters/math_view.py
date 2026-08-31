@@ -249,6 +249,52 @@ _TASKS: dict[str, dict[str, Any]] = {
         "visual_hint": "Bright cells carry more material · Scroll to zoom",
         "visual_footer": "COMPLETE MATLAB DENSITY FIELD",
     },
+    "fixed-budget-spectral-network": {
+        "slug": "sage-spectral",
+        "type": "spectral",
+        "title": "Remove weak links without adding edges",
+        "heading": "Strengthen a network under a fixed edge budget",
+        "intro": "SageMath searches bounded rewires; NumPy independently scores the result.",
+        "technical_name": "Fixed-budget spectral graph optimization",
+        "application": {
+            "sector": "Resilient network design",
+            "mission": "Rewire a network so local failures are less likely to split it",
+            "story": (
+                "Eighty sites must remain connected with exactly 120 links and no overloaded "
+                "hub, even when a few structurally weak links fail."
+            ),
+            "impact": (
+                "Higher algebraic connectivity indicates fewer narrow bottlenecks, improving "
+                "the network's ability to route around localized failures."
+            ),
+            "success": "Exactly 120 edges and degree at most five; higher connectivity wins",
+        },
+        "baseline": {
+            "name": "Initial fixed-budget graph",
+            "note": (
+                "The reference is the complete feasible starting graph. SageMath recomputes its "
+                "Laplacian spectrum before any edge swap is accepted."
+            ),
+        },
+        "description": (
+            "Rewire an 80-node simple connected graph without changing its 120-edge budget or "
+            "maximum-degree constraint, maximizing algebraic connectivity."
+        ),
+        "workflow": (
+            "The Agent directly calls SageMath to search bounded edge swaps; the Verifier "
+            "independently recomputes lambda_2 and retains only a feasible improvement."
+        ),
+        "validation": "Simple connected graph, exact edge budget, and bounded maximum degree",
+        "evaluation": "Laplacian algebraic connectivity",
+        "scale_key": "node_count",
+        "scale_noun": "nodes",
+        "score_label": "algebraic connectivity",
+        "score_direction": "higher",
+        "curve_scale": "linear",
+        "visual_title": "LIVE SPECTRAL NETWORK",
+        "visual_hint": "Node color follows the Fiedler vector · Scroll to zoom",
+        "visual_footer": "COMPLETE SAGEMATH GRAPH STATE",
+    },
 }
 
 
@@ -331,11 +377,11 @@ def build_math_view(path: Path) -> dict[str, Any]:
 
 
 def _engine_workflow_view(payload: dict[str, Any], path: Path) -> dict[str, Any]:
-    """Project trusted MATLAB Verifier evidence into the Workbench contract."""
+    """Project MATLAB/Sage trusted Verifier evidence into the Workbench contract."""
 
     task_id = payload.get("task_id")
     spec = _TASKS.get(task_id)
-    if spec is None or spec["type"] != "topology":
+    if spec is None or spec["type"] not in {"topology", "spectral"}:
         raise ValueError(f"unsupported Math engine workflow {task_id!r}: {path}")
     problem = payload.get("problem")
     baseline = payload.get("baseline")
@@ -475,11 +521,20 @@ def _engine_case(
     baseline_score: float,
 ) -> dict[str, Any]:
     task_type = spec["type"]
-    nelx = int(problem["nelx"])
-    nely = int(problem["nely"])
-    fields = {"nelx": nelx, "nely": nely, "element_count": nelx * nely}
-    scale = nelx * nely
-    label = f"{nelx} × {nely} · {scale:,} elements"
+    if task_type == "topology":
+        nelx = int(problem["nelx"])
+        nely = int(problem["nely"])
+        fields = {"nelx": nelx, "nely": nely, "element_count": nelx * nely}
+        scale = nelx * nely
+        label = f"{nelx} × {nely} · {scale:,} elements"
+    else:
+        scale = int(problem["node_count"])
+        fields = {
+            "node_count": scale,
+            "edge_budget": int(problem["edge_budget"]),
+            "max_degree": int(problem["max_degree"]),
+        }
+        label = f"{scale} nodes · {int(problem['edge_budget'])} edges"
     final_score = float(solutions[-1]["best_score"])
     improvement = _score_improvement(final_score, baseline_score, spec["score_direction"])
     improved = improvement > 0
@@ -533,9 +588,7 @@ def _engine_solution(
 
 
 def _engine_score_key(task_type: str) -> str:
-    if task_type != "topology":
-        raise ValueError(f"unsupported engine task type {task_type!r}")
-    return "compliance"
+    return "compliance" if task_type == "topology" else "algebraic_connectivity"
 
 
 def _state_score(state: dict[str, Any], key: str, path: Path) -> float:

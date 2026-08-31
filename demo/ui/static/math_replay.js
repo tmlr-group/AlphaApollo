@@ -471,12 +471,53 @@
       + `${Number(metrics.volume_fraction || 0).toFixed(3)} MATERIAL FRACTION`;
   }
 
+  function spectralPoint(node) {
+    const angle = -Math.PI / 2 + 2 * Math.PI * node / currentCase.node_count;
+    const radius = Math.max(1, Math.min(width, height) * 0.39) * view.zoom;
+    return [
+      width / 2 + view.panX + Math.cos(angle) * radius,
+      height / 2 + view.panY + Math.sin(angle) * radius,
+    ];
+  }
+
+  function drawSpectral() {
+    clearCanvas();
+    const solution = visibleSolution();
+    if (!solution?.edges) return;
+    context.strokeStyle = "rgba(117,151,169,.34)";
+    context.lineWidth = Math.max(0.5, Math.min(1.6, Math.sqrt(view.zoom)));
+    context.beginPath();
+    for (const [leftNode, rightNode] of solution.edges) {
+      const left = spectralPoint(leftNode);
+      const right = spectralPoint(rightNode);
+      context.moveTo(left[0], left[1]);
+      context.lineTo(right[0], right[1]);
+    }
+    context.stroke();
+    const fiedler = solution.metrics?.fiedler_vector || [];
+    const maximum = Math.max(1e-9, ...fiedler.map((value) => Math.abs(Number(value) || 0)));
+    const radius = Math.max(2, Math.min(5, 2.7 * Math.sqrt(view.zoom)));
+    for (let node = 0; node < currentCase.node_count; node += 1) {
+      const [x, y] = spectralPoint(node);
+      const value = (Number(fiedler[node]) || 0) / maximum;
+      context.fillStyle = value >= 0
+        ? `rgba(66,216,255,${0.45 + 0.5 * Math.abs(value)})`
+        : `rgba(255,111,120,${0.45 + 0.5 * Math.abs(value)})`;
+      context.beginPath();
+      context.arc(x, y, radius, 0, Math.PI * 2);
+      context.fill();
+    }
+    fields.animation.textContent = `${currentCase.node_count} NODES · `
+      + `${solution.edges.length} EDGES · FIEDLER-SIGNED COLOR`;
+  }
+
   const renderers = {
     steiner: drawSteiner,
     mapf: drawMapf,
     mesh: drawMesh,
     jobshop: drawJobshop,
     topology: drawTopology,
+    spectral: drawSpectral,
   };
 
   function drawNow() {
@@ -592,8 +633,9 @@
   function improvement(item, score, key) {
     if (Number.isFinite(item[key])) return item[key];
     const first = firstCandidateScore();
+    const direction = display.score_direction === "higher" ? -1 : 1;
     return Number.isFinite(first) && first !== 0 && Number.isFinite(score)
-      ? 100 * (1 - score / first)
+      ? direction * 100 * (1 - score / first)
       : null;
   }
 
@@ -649,6 +691,19 @@
           ["material fraction", metrics.volume_fraction],
           ["max displacement", metrics.max_displacement],
           ["gray fraction", metrics.gray_fraction],
+        ],
+      };
+    }
+    if (taskType === "spectral") {
+      const metrics = solution.metrics || {};
+      return {
+        score, candidateImprovement, bestImprovement,
+        context: `${currentCase.node_count} NODES · ${currentCase.edge_budget} EDGES`,
+        metrics: [
+          ["nodes", currentCase.node_count],
+          ["edges", solution.edges?.length || 0],
+          ["maximum degree", metrics.max_degree],
+          ["weak cut size", metrics.weak_cut_size],
         ],
       };
     }

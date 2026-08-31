@@ -106,6 +106,7 @@ def test_required_math_tool_must_appear_in_every_agent_invocation() -> None:
         ("non-obtuse-mesh", "optimizer.py", "round-00-scaffold.py"),
         ("jobshop", "scheduler.py", "round-00-scaffold.py"),
         ("matlab-topology", "strategy.json", "round-00-scaffold.json"),
+        ("sage-spectral", "strategy.json", "round-00-scaffold.json"),
     ),
 )
 def test_every_math_factory_initializes_its_isolated_workspace(

@@ -95,6 +95,14 @@ TASKS = {
             "matlab-topology",
             "matlab_execute",
         ),
+        MathTask(
+            "sage-spectral",
+            "sage_spectral",
+            "fixed-budget-spectral-network",
+            "sage_spectral_verifier",
+            "sage-spectral",
+            "sage_execute",
+        ),
     )
 }
 
@@ -256,6 +264,8 @@ def _write_replay(task: MathTask, payload: dict[str, Any], path: Path) -> None:
         from examples.math.jobshop.problem import write_demo_javascript
     elif task.name == "matlab-topology":
         from examples.math.matlab_topology.problem import write_demo_javascript
+    elif task.name == "sage-spectral":
+        from examples.math.sage_spectral.problem import write_demo_javascript
     else:
         raise ValueError(f"Math task {task.name!r} has no replay writer")
     write_demo_javascript(payload, path)
