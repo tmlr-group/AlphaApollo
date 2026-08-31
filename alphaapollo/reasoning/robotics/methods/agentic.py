@@ -816,7 +816,7 @@ class RuntimeAgentEpisodeRunner:
         )
 
     def __call__(self, interaction: EpisodeInteraction) -> AgenticRunOutcome:
-        from alphaapollo.reasoning.runtime import AgentRuntime, AgentTask
+        from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
         from alphaapollo.reasoning.runtime.evidence import agent_trajectory_record
 
         if not isinstance(interaction, EpisodeInteraction):
@@ -838,7 +838,7 @@ class RuntimeAgentEpisodeRunner:
             "initial_state_index": interaction.reset_context.initial_state_index,
             "simulator_seed": interaction.reset_context.simulator_seed,
         }
-        result: object | None = None
+        result: AgentResult | None = None
 
         def completed_evidence() -> dict[str, Any]:
             evidence: dict[str, Any] = {
@@ -916,9 +916,18 @@ class RuntimeAgentEpisodeRunner:
                     f"{type(fatal).__name__}: {fatal}",
                     evidence=evidence,
                 ) from fatal
+            external = result.metadata.get("external")
+            identity_error = (
+                external.get("identity_error") if isinstance(external, Mapping) else None
+            )
+            if isinstance(identity_error, str) and identity_error.strip():
+                raise AgenticRunFailure(
+                    f"External agent identity validation failed: {identity_error.strip()}",
+                    evidence=evidence,
+                )
             # Staged only past the fatal gate, so a VLA outage or a latched
-            # provider failure never becomes evidence about the task. The
-            # evaluator settles it once the Episode is valid and persisted.
+            # provider/identity failure never becomes evidence about the task.
+            # The evaluator settles it once the Episode is valid and persisted.
             if self._memory is not None:
                 self._memory.stage(
                     task_key=task_key,
