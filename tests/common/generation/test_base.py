@@ -13,6 +13,7 @@ import math
 import pytest
 
 from alphaapollo.common.generation import (
+    BATCH_EXECUTION_CLIENT_CONCURRENT,
     BackendCapabilities,
     CapabilityError,
     GenerationBackend,
@@ -122,6 +123,34 @@ def test_capabilities_reject_token_native_without_logprobs() -> None:
         BackendCapabilities(
             token_native=True, logprobs=False, tool_calls=False, policy_source="remote_engine"
         )
+
+
+def test_capabilities_validate_batch_execution_contract() -> None:
+    with pytest.raises(ValueError, match="batch_execution"):
+        BackendCapabilities(
+            token_native=False,
+            logprobs=False,
+            tool_calls=False,
+            policy_source="remote_engine",
+            batch_execution="parallel-ish",
+        )
+    with pytest.raises(ValueError, match="sequential.*max_concurrency"):
+        BackendCapabilities(
+            token_native=False,
+            logprobs=False,
+            tool_calls=False,
+            policy_source="remote_engine",
+            max_concurrency=2,
+        )
+    caps = BackendCapabilities(
+        token_native=False,
+        logprobs=False,
+        tool_calls=False,
+        policy_source="remote_engine",
+        batch_execution=BATCH_EXECUTION_CLIENT_CONCURRENT,
+        max_concurrency=2,
+    )
+    assert caps.max_concurrency == 2
 
 
 class _FakeBackend(GenerationBackend):

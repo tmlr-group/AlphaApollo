@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.generation import (
+    BATCH_EXECUTION_CLIENT_CONCURRENT,
     GenerationError,
     GenerationRequest,
     Provenance,
@@ -82,6 +83,88 @@ def _req(request_id: str = "r0", *, sample_id: int = 0, tools=None) -> Generatio
 def test_backend_is_trainable() -> None:
     caps = require_trainable(_backend(_FakeClient()))
     assert caps.trainable and caps.token_native
+
+
+def test_verl_batch_enforces_concurrency_bound_and_records_timing() -> None:
+    class _DelayedClient(_FakeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.active = 0
+            self.max_active = 0
+
+        async def generate(self, request_id, *, prompt_ids, sampling_params, **kwargs):
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            try:
+                await asyncio.sleep(0.03)
+                return await super().generate(
+                    request_id,
+                    prompt_ids=prompt_ids,
+                    sampling_params=sampling_params,
+                    **kwargs,
+                )
+            finally:
+                self.active -= 1
+
+    client = _DelayedClient()
+    backend = _backend(client, max_concurrency=2)
+    results = backend.generate_batch([_req(f"r{i}", sample_id=i) for i in range(5)])
+
+    assert client.max_active == 2
+    assert backend.capabilities.batch_execution == BATCH_EXECUTION_CLIENT_CONCURRENT
+    assert backend.capabilities.max_concurrency == 2
+    assert [result.request_id for result in results] == [f"r{i}" for i in range(5)]
+    assert all(
+        result.backend_metadata["batch_execution"] == "client_concurrent" for result in results
+    )
+    assert results[-1].backend_metadata["request_timing"]["queue_s"] > 0
+
+
+def test_verl_batch_failure_waits_for_every_submitted_request() -> None:
+    class _FailingClient(_FakeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.active = 0
+            self.completed = 0
+
+        async def generate(self, request_id, *, prompt_ids, sampling_params, **kwargs):
+            self.active += 1
+            try:
+                await asyncio.sleep(0.01)
+                if request_id == "r1":
+                    raise TimeoutError("controlled timeout")
+                result = await super().generate(
+                    request_id,
+                    prompt_ids=prompt_ids,
+                    sampling_params=sampling_params,
+                    **kwargs,
+                )
+                self.completed += 1
+                return result
+            finally:
+                self.active -= 1
+
+    client = _FailingClient()
+    backend = _backend(client, max_concurrency=2)
+    requests = [_req(f"r{i}", sample_id=i) for i in range(4)]
+    requests = [
+        GenerationRequest(
+            request_id=request.request_id,
+            model=request.model,
+            messages=request.messages,
+            sampling=request.sampling,
+            group_id=request.group_id,
+            sample_id=request.sample_id,
+            routing_key=request.request_id,
+        )
+        for request in requests
+    ]
+
+    with pytest.raises(TimeoutError, match="controlled timeout"):
+        backend.generate_batch(requests)
+
+    assert client.active == 0
+    assert client.completed == 3
 
 
 def test_backend_forces_logprobs_and_stamps_provenance() -> None:

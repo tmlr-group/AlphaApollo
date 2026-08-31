@@ -21,6 +21,9 @@ from alphaapollo.common.generation.backends.verl_llm_server import (
     VerlLLMServerGenerationBackend,
 )
 from alphaapollo.common.generation.base import (
+    BATCH_EXECUTION_CLIENT_CONCURRENT,
+    BATCH_EXECUTION_SEQUENTIAL,
+    BATCH_EXECUTION_SERVER_BATCHED,
     POLICY_SOURCE_LOCAL_ENGINE,
     POLICY_SOURCE_REMOTE_ENGINE,
     BackendCapabilities,
@@ -36,9 +39,13 @@ from alphaapollo.common.generation.base import (
     reject_standard_key_overrides,
     require_trainable,
     verify_batch_identity,
+    with_backend_metadata,
 )
 
 __all__ = [
+    "BATCH_EXECUTION_CLIENT_CONCURRENT",
+    "BATCH_EXECUTION_SEQUENTIAL",
+    "BATCH_EXECUTION_SERVER_BATCHED",
     "POLICY_SOURCE_LOCAL_ENGINE",
     "POLICY_SOURCE_REMOTE_ENGINE",
     "BackendCapabilities",
@@ -56,4 +63,5 @@ __all__ = [
     "reject_standard_key_overrides",
     "require_trainable",
     "verify_batch_identity",
+    "with_backend_metadata",
 ]

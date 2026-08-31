@@ -82,6 +82,7 @@ class _ReflectionRecipe:
     temperature: float
     max_tokens: int
     request_timeout_s: float
+    max_concurrency: int
 
 
 def _load_reflection_recipe(path: Path) -> _ReflectionRecipe:
@@ -109,6 +110,10 @@ def _load_reflection_recipe(path: Path) -> _ReflectionRecipe:
         request_timeout_s=_positive_number(
             endpoint.get("request_timeout_s", 300.0),
             "reflection request_timeout_s",
+        ),
+        max_concurrency=_positive_int(
+            endpoint.get("max_concurrency", 1),
+            "reflection max_concurrency",
         ),
     )
 
@@ -178,6 +183,7 @@ def _cli(argv: list[str] | None = None) -> int:
         api_key=api_key,
         max_retries=5,
         timeout=recipe.request_timeout_s,
+        max_concurrency=recipe.max_concurrency,
     )
     reflection_llm = GenerationMessageLLM(
         backend,

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.generation import (
@@ -34,6 +36,15 @@ class BatchMessageLLM(MessageLLM, Protocol):
 
 class MessageLLMError(RuntimeError):
     """Raised when a reflection backend does not return clean visible text."""
+
+
+@dataclass(frozen=True, slots=True)
+class MessageLLMResult:
+    """Visible optimizer text plus its transport identity and observations."""
+
+    text: str
+    request_id: str
+    backend_metadata: Mapping[str, Any] = field(default_factory=dict)
 
 
 class GenerationMessageLLM:
@@ -72,6 +83,10 @@ class GenerationMessageLLM:
     def propose(self, messages: list[dict[str, str]]) -> str:
         return self._propose(messages, timeout_s=self._request_timeout_s)
 
+    @property
+    def capabilities(self):  # noqa: ANN201 - common generation contract is forwarded
+        return self._backend.capabilities
+
     def propose_batch(
         self,
         messages: Sequence[list[dict[str, str]]],
@@ -106,8 +121,7 @@ class GenerationMessageLLM:
         *,
         timeout_s: float | None,
     ) -> str:
-        response = self._backend.generate(self._request(messages, timeout_s=timeout_s))
-        return self._visible_text(response)
+        return self._propose_observed(messages, timeout_s=timeout_s).text
 
     def _propose_batch(
         self,
@@ -115,6 +129,52 @@ class GenerationMessageLLM:
         *,
         timeout_s: float | None,
     ) -> list[str]:
+        return [
+            result.text for result in self._propose_batch_observed(messages, timeout_s=timeout_s)
+        ]
+
+    def propose_observed_with_timeout(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        timeout_s: float,
+    ) -> MessageLLMResult:
+        """Return visible text together with client-observable transport facts."""
+
+        return self._propose_observed(messages, timeout_s=self._effective_timeout(timeout_s))
+
+    def propose_batch_observed_with_timeout(
+        self,
+        messages: Sequence[list[dict[str, str]]],
+        *,
+        timeout_s: float,
+    ) -> list[MessageLLMResult]:
+        """Observed ordered batch form used by concurrency-safe budget accounting."""
+
+        return self._propose_batch_observed(
+            messages,
+            timeout_s=self._effective_timeout(timeout_s),
+        )
+
+    def _propose_observed(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        timeout_s: float | None,
+    ) -> MessageLLMResult:
+        response = self._backend.generate(self._request(messages, timeout_s=timeout_s))
+        return MessageLLMResult(
+            text=self._visible_text(response),
+            request_id=response.request_id,
+            backend_metadata=dict(response.backend_metadata),
+        )
+
+    def _propose_batch_observed(
+        self,
+        messages: Sequence[list[dict[str, str]]],
+        *,
+        timeout_s: float | None,
+    ) -> list[MessageLLMResult]:
         requests = [self._request(item, timeout_s=timeout_s) for item in messages]
         if not requests:
             return []
@@ -123,7 +183,14 @@ class GenerationMessageLLM:
             raise MessageLLMError(
                 f"reflection batch returned {len(responses)} responses for {len(requests)} requests"
             )
-        return [self._visible_text(response) for response in responses]
+        return [
+            MessageLLMResult(
+                text=self._visible_text(response),
+                request_id=response.request_id,
+                backend_metadata=dict(response.backend_metadata),
+            )
+            for response in responses
+        ]
 
     def _request(
         self,
@@ -176,6 +243,7 @@ class GenerationMessageLLM:
     def run_identity(self) -> dict[str, Any]:
         """Return non-secret result-affecting model settings for resume identity."""
 
+        capabilities = getattr(self._backend, "capabilities", None)
         return {
             "model": self._model,
             "temperature": self._sampling.temperature,
@@ -183,6 +251,15 @@ class GenerationMessageLLM:
             "top_p": self._sampling.top_p,
             "strip_inline_thinking": self._strip_inline_thinking,
             "request_timeout_s": self._request_timeout_s,
+            "provider_options_sha256": _identity_digest(self._provider_options),
+            "backend": getattr(
+                self._backend,
+                "run_identity",
+                {"type": f"{type(self._backend).__module__}.{type(self._backend).__qualname__}"},
+            ),
+            "backend_capabilities": (
+                asdict(capabilities) if capabilities is not None else "UNKNOWN"
+            ),
         }
 
 
@@ -201,6 +278,21 @@ class ProviderOptionsBackend:
         merged = dict(self._provider_options)
         merged.update(request.provider_options)
         return self._backend.generate(replace(request, provider_options=merged))
+
+    @property
+    def capabilities(self):  # noqa: ANN201 - exact backend capability type is forwarded
+        return self._backend.capabilities
+
+    @property
+    def run_identity(self) -> dict[str, Any]:
+        return {
+            "backend": getattr(
+                self._backend,
+                "run_identity",
+                {"type": f"{type(self._backend).__module__}.{type(self._backend).__qualname__}"},
+            ),
+            "provider_options_sha256": _identity_digest(self._provider_options),
+        }
 
     def generate_batch(self, requests: Sequence[GenerationRequest]):
         bound = []
@@ -263,11 +355,25 @@ def as_task_sampler(value: TaskSampler | MessageLLM) -> TaskSampler:
     raise TypeError("task model must implement sample() or propose()")
 
 
+def _identity_digest(value: Any) -> str:
+    try:
+        payload = json.dumps(
+            value,
+            allow_nan=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    except (TypeError, ValueError) as exc:
+        raise TypeError("generation run identity requires deterministic JSON options") from exc
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 __all__ = [
     "BatchMessageLLM",
     "GenerationMessageLLM",
     "MessageLLM",
     "MessageLLMError",
+    "MessageLLMResult",
     "ProviderOptionsBackend",
     "ProposeTaskSampler",
     "TaskSample",

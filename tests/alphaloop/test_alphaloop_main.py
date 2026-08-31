@@ -122,6 +122,7 @@ alphaapollo:
         model: terra
         temperature: 0.7
         request_timeout_s: 42
+        max_concurrency: 4
       budget: {max_tokens: 32768}
 """.lstrip(),
         encoding="utf-8",
@@ -167,6 +168,7 @@ alphaapollo:
         "api_key": "secret",
         "max_retries": 5,
         "timeout": 42.0,
+        "max_concurrency": 4,
     }
     _backend, reflection_options = calls["reflection"]
     assert reflection_options == {

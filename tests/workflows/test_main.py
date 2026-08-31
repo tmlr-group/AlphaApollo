@@ -478,6 +478,36 @@ def test_return_token_ids_must_be_bool_before_resource_creation(
     assert created is False
 
 
+def test_backend_max_concurrency_must_be_positive_int_before_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["runtimes"]["solver"]["options"]["backend"] = {  # type: ignore[index]
+        "type": "openai_compatible",
+        "options": {
+            "base_url": "http://localhost:8000/v1",
+            "max_concurrency": True,
+        },
+    }
+    config = parse_run_config(raw, base_dir=tmp_path)
+    created = False
+
+    def must_not_create(*_args: object, **_kwargs: object) -> object:
+        nonlocal created
+        created = True
+        raise AssertionError("resources must not be created for invalid backend options")
+
+    monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
+    monkeypatch.setattr(workflow_resources, "_build_backend", must_not_create)
+
+    with pytest.raises(ConfigError, match="max_concurrency must be a positive int"):
+        workflow_main.run_workflow(
+            config,
+            inputs=(WorkflowInput("one", "public problem", {"source": "safe"}),),
+        )
+    assert created is False
+
+
 def test_main_applies_repeated_safe_overrides(tmp_path: Path) -> None:
     raw = _run_mapping(tmp_path)
     config_path = tmp_path / "run.json"
@@ -1137,6 +1167,7 @@ def test_build_backend_prefers_canonical_common_backend_and_closes_client(
                 "max_retries": 2,
                 "timeout": 12,
                 "return_token_ids": True,
+                "max_concurrency": 7,
             },
         },
         verifier_formats={},
@@ -1150,6 +1181,7 @@ def test_build_backend_prefers_canonical_common_backend_and_closes_client(
         "max_retries": 2,
         "timeout": 12.0,
         "return_token_ids": True,
+        "max_concurrency": 7,
     }
     assert backend.generate_batch(("request",)) == ("request",)
 
