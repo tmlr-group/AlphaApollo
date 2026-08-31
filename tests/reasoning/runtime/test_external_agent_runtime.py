@@ -618,6 +618,42 @@ class TestRunBatchContract:
         assert result.termination_reason == "external_error"
         assert result.metadata["environment"]["transitions"] == 0
 
+    @pytest.mark.parametrize("termination_reason", ["external_error", "timeout", "cancelled"])
+    def test_process_failure_text_before_any_generation_does_not_step_environment(
+        self,
+        termination_reason: str,
+    ) -> None:
+        environments: list[_RecordingEnvironment] = []
+
+        class ProcessFailure:
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                del task, workspace
+                return ExternalRunOutcome(
+                    final_text="provider unavailable",
+                    termination_reason=termination_reason,
+                )
+
+            def close(self) -> None:
+                return None
+
+        def environment_factory(_task: AgentTask) -> _RecordingEnvironment:
+            environment = _RecordingEnvironment()
+            environments.append(environment)
+            return environment
+
+        result = ExternalAgentRuntime(
+            ProcessFailure,
+            agent="pi",
+            model="pi-configured-default",
+            environment_factory=environment_factory,
+        ).run(_task())
+
+        assert environments[0].actions == []
+        assert result.turns == ()
+        assert result.final_text == "provider unavailable"
+        assert result.termination_reason == termination_reason
+        assert result.metadata["environment"]["transitions"] == 0
+
     @pytest.mark.parametrize("concurrency", [1, 4])
     def test_fresh_environments_remain_distinct_across_a_large_batch(
         self, concurrency: int

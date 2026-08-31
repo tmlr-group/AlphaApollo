@@ -342,7 +342,18 @@ def _split_turns(events: Sequence[ExternalEvent]) -> list[_TurnDraft]:
     return drafts
 
 
-def _has_unbound_generation(events: Sequence[ExternalEvent], *, final_text: str) -> bool:
+def _is_submittable_eventless_generation(*, final_text: str, termination_reason: str) -> bool:
+    """Whether a text-only outcome is model output rather than process failure text."""
+
+    return bool(final_text) and termination_reason in {"final", "truncated"}
+
+
+def _has_unbound_generation(
+    events: Sequence[ExternalEvent],
+    *,
+    final_text: str,
+    termination_reason: str,
+) -> bool:
     """Whether the stream ends with generation not closed by an observation."""
 
     drafts = _split_turns(events)
@@ -351,9 +362,13 @@ def _has_unbound_generation(events: Sequence[ExternalEvent], *, final_text: str)
         # agent produced an answer in one breath, and the answer must be
         # submitted: dropping it makes projection synthesize a turn with no
         # transition to bind, which is then reported as unbridged tool activity
-        # that never happened. A provider error that stops before any generation
-        # leaves no answer, and must not step the Environment.
-        return bool(final_text)
+        # that never happened. Process failures may retain diagnostic text in
+        # ``final_text``, but that text is not model output and must not step the
+        # Environment.
+        return _is_submittable_eventless_generation(
+            final_text=final_text,
+            termination_reason=termination_reason,
+        )
     return not drafts[-1].observations
 
 
@@ -598,7 +613,14 @@ def project_outcome(
         raise ValueError("rejected_post_termination_calls must be a non-negative integer")
 
     drafts = _split_turns(outcome.events)
-    if environment_transitions is not None and not drafts and outcome.final_text:
+    if (
+        environment_transitions is not None
+        and not drafts
+        and _is_submittable_eventless_generation(
+            final_text=outcome.final_text,
+            termination_reason=outcome.termination_reason,
+        )
+    ):
         drafts = [_TurnDraft(text_parts=[outcome.final_text])]
     bound_transitions: list[EnvironmentTransition] | None = None
     discarded_turns = 0
@@ -1164,7 +1186,9 @@ class ExternalAgentRuntime(AgentRuntime):
                         if (
                             not transitions or not transitions[-1].done
                         ) and _has_unbound_generation(
-                            outcome.events, final_text=outcome.final_text
+                            outcome.events,
+                            final_text=outcome.final_text,
+                            termination_reason=outcome.termination_reason,
                         ):
                             response = GenerationResponse(
                                 request_id=f"{session_task.task_id}:final",
