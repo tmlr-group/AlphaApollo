@@ -9,11 +9,18 @@ from unittest.mock import patch
 
 import pytest
 
+from alphaapollo.common.grader.bio import load_packaged_bio_grading_config
 from alphaapollo.data_preprocess.bio.perturbhd import (
     DATASET_IDS,
     FREEZE_SOURCE_IDS,
     GATE_B_SOURCE_IDS,
+    PROTECTED_FIELDS,
+    PUBLIC_FIELDS,
+    CandidateIndexRow,
     PerturbHDCandidateIndex,
+    PerturbHDEvaluatorBinding,
+    PerturbHDEvaluatorBuildManifest,
+    PerturbHDEvaluatorImageReport,
     PerturbHDFreezeDecision,
     PerturbHDFreezeManifest,
     PerturbHDFreezeUnit,
@@ -23,6 +30,7 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     PerturbHDTaskBinding,
     PerturbHDTaskContract,
     SourceVerificationEntry,
+    SplitMember,
     file_digest,
     freeze_perturbhd,
     load_contract,
@@ -31,10 +39,37 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     resolve_ready_task_handoff,
     unit_id,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.evaluator_image import canonical_metrics_digest
-from alphaapollo.data_preprocess.bio.perturbhd.freeze import _stage_ready_handoff
+from alphaapollo.data_preprocess.bio.perturbhd.conformance import UPSTREAM_REVISION
+from alphaapollo.data_preprocess.bio.perturbhd.evaluator_image import (
+    canonical_grader_bundle_digest,
+    canonical_metrics_digest,
+)
+from alphaapollo.data_preprocess.bio.perturbhd.freeze import _load_freeze_unit, _stage_ready_handoff
+from alphaapollo.data_preprocess.bio.perturbhd.reconstruction import (
+    PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
+    SOURCE_BY_DATASET,
+)
+from alphaapollo.data_preprocess.bio.perturbhd.source_and_splits import write_json_atomic
+from alphaapollo.data_preprocess.bio.task_package import TaskPackage
 
 FIXTURES = Path(__file__).with_name("fixtures")
+UNIT_UNDER_TEST = "nadig_hepg2_essential_full-seed1"
+
+
+def test_freeze_unit_accepts_complete_evidence(tmp_path: Path) -> None:
+    root, evidence = _valid_unit(tmp_path, load_packaged_bio_grading_config().digest)
+
+    unit = _load_freeze_unit(root, **evidence)
+
+    assert unit.unit_id == UNIT_UNDER_TEST
+    assert len(unit.phenotype_ids) == 50
+
+
+def test_freeze_unit_rejects_a_stale_grading_config_binding(tmp_path: Path) -> None:
+    root, evidence = _valid_unit(tmp_path, _digest("stale-grading-config"))
+
+    with pytest.raises(ValueError, match="freeze unit evidence mismatch"):
+        _load_freeze_unit(root, **evidence)
 
 
 def test_missing_external_evidence_emits_inconclusive_decision_only(tmp_path: Path) -> None:
@@ -499,6 +534,164 @@ def _reviewed_registry():
 
 def _digest(value: str) -> str:
     return f"sha256:{hashlib.sha256(value.encode()).hexdigest()}"
+
+
+def _valid_unit(tmp_path: Path, grading_config_digest: str) -> tuple[Path, dict[str, object]]:
+    """Write one freeze unit whose only variable is the bound grading-config digest."""
+
+    parquet = pytest.importorskip("pyarrow.parquet")
+    arrow = pytest.importorskip("pyarrow")
+
+    root = tmp_path / "unit"
+    public = root / "public"
+    image_root = root / "private" / "evaluator-image"
+    public.mkdir(parents=True)
+    image_root.mkdir(parents=True)
+
+    phenotypes = tuple(f"HALLMARK_{position:02d}" for position in range(50))
+    test_perturbations = ("AARS1", "BRCA1")
+    split = PerturbHDSplitManifest(
+        unit_id=UNIT_UNDER_TEST,
+        dataset_id="nadig_hepg2_essential_full",
+        seed=1,
+        evidence_source="official",
+        generator_revision="perturb-hd-artifact-split-v1",
+        environment_digest=_digest("split-environment"),
+        members=tuple(
+            SplitMember(perturbation=perturbation, split=assignment)
+            for perturbation, assignment in sorted(
+                [(name, "test") for name in test_perturbations]
+                + [("CDK1", "train"), ("EGFR", "val")]
+            )
+        ),
+    )
+    index = PerturbHDCandidateIndex(
+        unit_id=UNIT_UNDER_TEST,
+        rows=tuple(
+            CandidateIndexRow(position=position, pert=pert, pheno=pheno)
+            for position, (pert, pheno) in enumerate(
+                (pert, pheno) for pert in test_perturbations for pheno in phenotypes
+            )
+        ),
+    )
+    package = TaskPackage(
+        task_id=UNIT_UNDER_TEST,
+        upstream_revision=UPSTREAM_REVISION,
+        split="simulation-seed-1",
+        evaluation_index=tuple(row.key for row in index.rows),
+        evaluator_contract_digest=PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
+        datasets=("nadig_hepg2_essential_full",),
+        budget_fraction=0.05,
+        fdr_target=0.2,
+    )
+    contract = PerturbHDTaskContract(
+        unit_id=UNIT_UNDER_TEST,
+        dataset_id="nadig_hepg2_essential_full",
+        cell_line="HepG2",
+        split_seed=1,
+        replicate_mode="technical",
+        upstream_revision=UPSTREAM_REVISION,
+        source_registry_digest=load_source_registry().digest,
+        phenotype_collection="MSigDB-2026.1.Hs-h.all",
+        split_manifest_digest=split.digest,
+        candidate_index_digest=index.digest,
+        candidate_index_rows=len(index.rows),
+        evaluator_contract_digest=PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
+        task_package_digest=package.digest,
+        public_field_allowlist=PUBLIC_FIELDS,
+        protected_field_list=PROTECTED_FIELDS,
+        test_perturbation_ids=test_perturbations,
+        phenotype_ids=phenotypes,
+    )
+    write_json_atomic(public / "task_contract.json", contract)
+    write_json_atomic(public / "candidate_index.json", index)
+    write_json_atomic(public / "split_manifest.json", split)
+    (public / "public_tasks.jsonl").write_text(
+        "".join(
+            json.dumps({"row_id": str(row.position), "pert": row.pert, "pheno": row.pheno}) + "\n"
+            for row in index.rows
+        ),
+        encoding="utf-8",
+    )
+    for name, columns in (
+        ("effects", {"mean": [0.0] * len(index.rows), "mean_diff": [0.0] * len(index.rows)}),
+        ("labels", {"hit": [row.position % 2 == 0 for row in index.rows]}),
+    ):
+        parquet.write_table(
+            arrow.table(
+                {
+                    "pert": [row.pert for row in index.rows],
+                    "pheno": [row.pheno for row in index.rows],
+                    **columns,
+                }
+            ),
+            root / "private" / f"{name}.parquet",
+        )
+    build = PerturbHDEvaluatorBuildManifest(
+        unit_id=UNIT_UNDER_TEST,
+        task_contract_digest=contract.digest,
+        candidate_index_digest=index.digest,
+        split_manifest_digest=split.digest,
+        source_registry_digest=load_source_registry().digest,
+        evaluator_contract_digest=PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
+        effects_digest=file_digest(root / "private" / "effects.parquet"),
+        labels_digest=file_digest(root / "private" / "labels.parquet"),
+        row_count=len(index.rows),
+    )
+    write_json_atomic(root / "private" / "evaluator_build_manifest.json", build)
+    binding = PerturbHDEvaluatorBinding(
+        evaluator_contract_digest=PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
+        grading_config_digest=grading_config_digest,
+        image_reference=f"registry.example/perturbhd@sha256:{'c' * 64}",
+    )
+    write_json_atomic(image_root / "evaluator_binding.json", binding)
+    write_json_atomic(
+        image_root / "evaluator_image_report.json",
+        PerturbHDEvaluatorImageReport(
+            status="passed",
+            unit_id=UNIT_UNDER_TEST,
+            evaluator_binding_digest=binding.digest,
+            expected_image_digest=f"sha256:{'c' * 64}",
+            observed_image_digest=f"sha256:{'c' * 64}",
+            evaluator_contract_digest=PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
+            evaluator_build_manifest_digest=build.digest,
+            grader_bundle_digest=canonical_grader_bundle_digest(),
+            base_image_reference=f"registry.example/base@sha256:{'d' * 64}",
+            base_image_digest=f"sha256:{'d' * 64}",
+            base_image_license_id="test-license",
+            base_image_verified=True,
+            labels_verified=True,
+            smoke_test_passed=True,
+        ),
+    )
+    input_dataset_digest = _digest("input-dataset")
+    evidence: dict[str, object] = {
+        "expected_unit_id": UNIT_UNDER_TEST,
+        "source_registry_digest": load_source_registry().digest,
+        "split_report": SimpleNamespace(
+            manifests=(SimpleNamespace(unit_id=UNIT_UNDER_TEST, manifest_digest=split.digest),)
+        ),
+        "split_receipt": SimpleNamespace(
+            generator_revision=split.generator_revision,
+            environment_digest=split.environment_digest,
+            units=(
+                SimpleNamespace(
+                    unit_id=UNIT_UNDER_TEST,
+                    output_manifest_digest=split.digest,
+                    input_dataset_digest=input_dataset_digest,
+                ),
+            ),
+        ),
+        "split_source": SimpleNamespace(
+            entries=(
+                SimpleNamespace(
+                    source_id=SOURCE_BY_DATASET["nadig_hepg2_essential_full"],
+                    observed_sha256=input_dataset_digest,
+                ),
+            )
+        ),
+    }
+    return root, evidence
 
 
 def _source_evidence(registry, source_id: str) -> SourceVerificationEntry:

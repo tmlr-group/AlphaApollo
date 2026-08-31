@@ -78,6 +78,15 @@ def test_packaged_dataset_config_requires_a_resolved_freeze_root(tmp_path: Path)
     assert load_perturbhd_dataset_config(resolved) == config
 
 
+@pytest.mark.parametrize("sentinel", ["???", Path("???"), "  "])
+def test_dataset_config_rejects_unresolved_sentinels(tmp_path: Path, sentinel: object) -> None:
+    with pytest.raises(ValueError, match="must be resolved"):
+        PerturbHDDatasetConfig.from_mapping(
+            {"type": "perturbhd", "freeze_root": sentinel},
+            base_dir=tmp_path,
+        )
+
+
 def test_dataloader_returns_one_task_per_frozen_unit(tmp_path: Path) -> None:
     package = _package()
     frozen_units = tuple(

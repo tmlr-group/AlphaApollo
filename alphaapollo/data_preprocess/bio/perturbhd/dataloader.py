@@ -38,7 +38,7 @@ class PerturbHDDatasetConfig:
         if value["type"] != "perturbhd":
             raise ValueError("PerturbHD dataset config type must be 'perturbhd'")
         raw_root = value["freeze_root"]
-        if not isinstance(raw_root, (str, Path)) or not str(raw_root).strip() or raw_root == "???":
+        if not isinstance(raw_root, (str, Path)) or str(raw_root).strip() in {"", "???"}:
             raise ValueError("PerturbHD dataset freeze_root must be resolved")
         root = Path(raw_root).expanduser()
         if not root.is_absolute():

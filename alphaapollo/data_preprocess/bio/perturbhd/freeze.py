@@ -8,6 +8,7 @@ import stat
 import tempfile
 from pathlib import Path
 
+from alphaapollo.common.grader.bio import load_packaged_bio_grading_config
 from alphaapollo.data_preprocess.io import commit_directory
 
 from .conformance import UPSTREAM_REVISION
@@ -446,6 +447,7 @@ def _load_freeze_unit(
         or build.source_registry_digest != source_registry_digest
         or build.evaluator_contract_digest != PERTURBHD_EVALUATOR_CONTRACT_DIGEST
         or binding.evaluator_contract_digest != PERTURBHD_EVALUATOR_CONTRACT_DIGEST
+        or binding.grading_config_digest != load_packaged_bio_grading_config().digest
         or image_report.status != "passed"
         or image_report.evaluator_binding_digest != binding.digest
         or image_report.evaluator_build_manifest_digest != build.digest

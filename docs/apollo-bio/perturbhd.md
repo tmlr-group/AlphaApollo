@@ -150,10 +150,10 @@ regardless of the evaluator container's own flags.
 `alphaapollo/configs/dataset/perturbhd.yaml` identifies the Ready freeze consumed by
 the domain dataloader; deployments must override its unresolved path and must not
 commit a machine-specific absolute path. `alphaapollo/configs/grader/bio_perturb_hd.yaml`
-is the single grading recipe. Reconstruction records its resolved metric values and
-digest, evaluator-image construction embeds them, and runtime composition rejects a
-different digest before Podman starts. Recorded values are provenance, not a second
-override path.
+is the single grading recipe. Reconstruction records its resolved metric values,
+evaluator-image construction embeds those values and binds the grading-config digest,
+and both freeze acceptance and runtime composition reject a different digest before
+Podman starts. Recorded values are provenance, not a second override path.
 
 ## Contract and trust boundaries
 
