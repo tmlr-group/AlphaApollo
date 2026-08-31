@@ -116,7 +116,7 @@ OUT/
   │   ├── freeze-decision.json
   │   └── freeze-manifest.json            # present only when Ready
   └── units/{dataset}-seed{n}/             # present only when Ready
-    ├── task_binding.json                # coordinator-only absolute binding
+    ├── task_binding.json                # portable paths relative to this unit
     └── public/
       ├── task_contract.json
       ├── candidate_index.json

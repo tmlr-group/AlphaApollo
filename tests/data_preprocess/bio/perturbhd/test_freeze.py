@@ -442,18 +442,31 @@ def test_ready_handoff_is_self_contained_after_source_units_are_removed(tmp_path
     destination = tmp_path / "release" / "freeze"
     staging.mkdir()
 
-    _stage_ready_handoff(staging, destination, tmp_path / "source-units", manifest)
+    _stage_ready_handoff(staging, tmp_path / "source-units", manifest)
     shutil.rmtree(tmp_path / "source-units")
     destination.parent.mkdir()
     staging.replace(destination)
+    relocated = tmp_path / "relocated-freeze"
+    destination.replace(relocated)
 
     binding = load_contract(
-        destination / "units" / contract.unit_id / "task_binding.json",
+        relocated / "units" / contract.unit_id / "task_binding.json",
         PerturbHDTaskBinding,
     )
-    package, rows = resolve_ready_task_handoff(manifest, binding)
+    unit_root = relocated / "units" / contract.unit_id
+    package, rows = resolve_ready_task_handoff(manifest, binding, root=unit_root)
     assert package.task_id == contract.unit_id
     assert len(rows) == len(index.rows)
+    assert not any(
+        pinned.path.is_absolute()
+        for pinned in (
+            binding.task_contract,
+            binding.candidate_index,
+            binding.split_manifest,
+            binding.public_tasks,
+        )
+    )
+    assert str(tmp_path) not in (unit_root / "task_binding.json").read_text(encoding="utf-8")
 
 
 def test_decision_contract_forbids_manifest_on_non_ready_status() -> None:

@@ -334,7 +334,6 @@ def freeze_perturbhd(
             write_json_atomic(staging / "reports" / "freeze-manifest.json", manifest)
             _stage_ready_handoff(
                 staging,
-                output_root / "freeze",
                 Path(units_root),
                 manifest,
             )
@@ -382,12 +381,12 @@ def _load_freeze_unit(
     split = load_contract(root / "public" / "split_manifest.json", PerturbHDSplitManifest)
     task_binding = PerturbHDTaskBinding(
         unit_id=expected_unit_id,
-        task_contract=_pin_file(root / "public" / "task_contract.json"),
-        candidate_index=_pin_file(root / "public" / "candidate_index.json"),
-        split_manifest=_pin_file(root / "public" / "split_manifest.json"),
-        public_tasks=_pin_file(root / "public" / "public_tasks.jsonl"),
+        task_contract=_pin_file(root / "public" / "task_contract.json", root=root),
+        candidate_index=_pin_file(root / "public" / "candidate_index.json", root=root),
+        split_manifest=_pin_file(root / "public" / "split_manifest.json", root=root),
+        public_tasks=_pin_file(root / "public" / "public_tasks.jsonl", root=root),
     )
-    resolve_task_handoff(task_binding)
+    resolve_task_handoff(task_binding, root=root)
     build = load_contract(
         root / "private" / "evaluator_build_manifest.json",
         PerturbHDEvaluatorBuildManifest,
@@ -479,7 +478,13 @@ def _load_freeze_unit(
     )
 
 
-def _pin_file(path: Path) -> PerturbHDPinnedFile:
+def _pin_file(path: Path, *, root: Path) -> PerturbHDPinnedFile:
+    path = Path(os.path.abspath(Path(path).expanduser()))
+    root = Path(os.path.abspath(Path(root).expanduser()))
+    try:
+        relative_path = path.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("freeze handoff file is outside its unit root") from exc
     try:
         metadata = os.lstat(path)
     except OSError as exc:
@@ -487,7 +492,7 @@ def _pin_file(path: Path) -> PerturbHDPinnedFile:
     if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
         raise FileNotFoundError("freeze handoff file is missing or unsafe")
     return PerturbHDPinnedFile(
-        path=path.absolute(),
+        path=relative_path,
         size_bytes=metadata.st_size,
         sha256=file_digest(path),
     )
@@ -495,21 +500,22 @@ def _pin_file(path: Path) -> PerturbHDPinnedFile:
 
 def _stage_ready_handoff(
     staging: Path,
-    destination: Path,
     units_root: Path,
     manifest: PerturbHDFreezeManifest,
 ) -> None:
     for frozen in manifest.units:
-        source_root = units_root / frozen.unit_id / "public"
+        source_unit_root = units_root / frozen.unit_id
+        source_root = source_unit_root / "public"
         source_binding = PerturbHDTaskBinding(
             unit_id=frozen.unit_id,
-            task_contract=_pin_file(source_root / "task_contract.json"),
-            candidate_index=_pin_file(source_root / "candidate_index.json"),
-            split_manifest=_pin_file(source_root / "split_manifest.json"),
-            public_tasks=_pin_file(source_root / "public_tasks.jsonl"),
+            task_contract=_pin_file(source_root / "task_contract.json", root=source_unit_root),
+            candidate_index=_pin_file(source_root / "candidate_index.json", root=source_unit_root),
+            split_manifest=_pin_file(source_root / "split_manifest.json", root=source_unit_root),
+            public_tasks=_pin_file(source_root / "public_tasks.jsonl", root=source_unit_root),
         )
-        resolve_ready_task_handoff(manifest, source_binding)
-        staged_public = staging / "units" / frozen.unit_id / "public"
+        resolve_ready_task_handoff(manifest, source_binding, root=source_unit_root)
+        staged_unit_root = staging / "units" / frozen.unit_id
+        staged_public = staged_unit_root / "public"
         for filename, model in (
             ("task_contract.json", PerturbHDTaskContract),
             ("candidate_index.json", PerturbHDCandidateIndex),
@@ -521,33 +527,19 @@ def _stage_ready_handoff(
             )
         staged_public.mkdir(parents=True, exist_ok=True)
         (staged_public / "public_tasks.jsonl").write_bytes(
-            _read_pinned_bytes(source_binding.public_tasks)
+            _read_pinned_bytes(source_binding.public_tasks, root=source_unit_root)
         )
         staged_binding = PerturbHDTaskBinding(
             unit_id=frozen.unit_id,
-            task_contract=_pin_file(staged_public / "task_contract.json"),
-            candidate_index=_pin_file(staged_public / "candidate_index.json"),
-            split_manifest=_pin_file(staged_public / "split_manifest.json"),
-            public_tasks=_pin_file(staged_public / "public_tasks.jsonl"),
+            task_contract=_pin_file(staged_public / "task_contract.json", root=staged_unit_root),
+            candidate_index=_pin_file(
+                staged_public / "candidate_index.json", root=staged_unit_root
+            ),
+            split_manifest=_pin_file(staged_public / "split_manifest.json", root=staged_unit_root),
+            public_tasks=_pin_file(staged_public / "public_tasks.jsonl", root=staged_unit_root),
         )
-        resolve_ready_task_handoff(manifest, staged_binding)
-        final_public = destination / "units" / frozen.unit_id / "public"
-        final_binding = PerturbHDTaskBinding(
-            unit_id=frozen.unit_id,
-            task_contract=_relocate_pin(staged_binding.task_contract, final_public),
-            candidate_index=_relocate_pin(staged_binding.candidate_index, final_public),
-            split_manifest=_relocate_pin(staged_binding.split_manifest, final_public),
-            public_tasks=_relocate_pin(staged_binding.public_tasks, final_public),
-        )
-        write_json_atomic(staged_public.parent / "task_binding.json", final_binding)
-
-
-def _relocate_pin(binding: PerturbHDPinnedFile, directory: Path) -> PerturbHDPinnedFile:
-    return PerturbHDPinnedFile(
-        path=(directory / binding.path.name).absolute(),
-        size_bytes=binding.size_bytes,
-        sha256=binding.sha256,
-    )
+        resolve_ready_task_handoff(manifest, staged_binding, root=staged_unit_root)
+        write_json_atomic(staged_unit_root / "task_binding.json", staged_binding)
 
 
 def _load_evidence(path: Path, model, name: str, failures: set[str], missing: set[str]):

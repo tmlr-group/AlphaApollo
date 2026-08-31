@@ -112,9 +112,9 @@ def _write_json(path: Path, value) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _pin(path: Path) -> PerturbHDPinnedFile:
+def _pin(path: Path, *, root: Path) -> PerturbHDPinnedFile:
     return PerturbHDPinnedFile(
-        path=path.resolve(),
+        path=path.relative_to(root),
         size_bytes=path.stat().st_size,
         sha256=file_digest(path),
     )
@@ -122,10 +122,12 @@ def _pin(path: Path) -> PerturbHDPinnedFile:
 
 def _synthetic_freeze_attestation(
     binding: PerturbHDTaskBinding,
+    *,
+    root: Path,
 ) -> PerturbHDFreezeManifest:
-    contract = load_contract(binding.task_contract.path, PerturbHDTaskContract)
-    index = load_contract(binding.candidate_index.path, PerturbHDCandidateIndex)
-    split = load_contract(binding.split_manifest.path, PerturbHDSplitManifest)
+    contract = load_contract(root / binding.task_contract.path, PerturbHDTaskContract)
+    index = load_contract(root / binding.candidate_index.path, PerturbHDCandidateIndex)
+    split = load_contract(root / binding.split_manifest.path, PerturbHDSplitManifest)
     frozen = PerturbHDFreezeUnit.model_construct(
         unit_id=binding.unit_id,
         phenotype_ids=contract.phenotype_ids,
@@ -273,6 +275,15 @@ def test_evaluator_binding_rejects_mutable_image_tags() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "path",
+    [Path("/host/private/task.json"), Path("../task.json"), Path(r"public\task.json")],
+)
+def test_task_binding_rejects_nonportable_paths(path: Path) -> None:
+    with pytest.raises(ValueError, match="safe relative path"):
+        PerturbHDPinnedFile(path=path, size_bytes=1, sha256=SHA_A)
+
+
 def test_resolver_checks_all_digests_and_never_filters_candidates(tmp_path: Path) -> None:
     index, split = _index(), _split()
     contract = _contract(index, split)
@@ -290,18 +301,18 @@ def test_resolver_checks_all_digests_and_never_filters_candidates(tmp_path: Path
     )
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        task_contract=_pin(contract_path),
-        candidate_index=_pin(index_path),
-        split_manifest=_pin(split_path),
-        public_tasks=_pin(public_path),
+        task_contract=_pin(contract_path, root=tmp_path),
+        candidate_index=_pin(index_path, root=tmp_path),
+        split_manifest=_pin(split_path, root=tmp_path),
+        public_tasks=_pin(public_path, root=tmp_path),
     )
 
-    package = resolve_task(binding)
+    package = resolve_task(binding, root=tmp_path)
 
     assert len(package.evaluation_index) == 2
     public_path.write_text(public_path.read_text(encoding="utf-8").replace("IRF1", "IRF2"))
     with pytest.raises(ValueError, match="contract input digest does not match binding"):
-        resolve_task(binding)
+        resolve_task(binding, root=tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -327,12 +338,12 @@ def test_resolver_pins_every_handoff_file(tmp_path: Path, field: str) -> None:
     )
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        **{name: _pin(path) for name, path in paths.items()},
+        **{name: _pin(path, root=tmp_path) for name, path in paths.items()},
     )
     paths[field].write_bytes(paths[field].read_bytes() + b"\n")
 
     with pytest.raises(ValueError, match="size does not match binding"):
-        resolve_task(binding)
+        resolve_task(binding, root=tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -369,14 +380,14 @@ def test_resolver_rejects_public_rows_that_do_not_exactly_match_index(
     public_path.write_text("".join(rows), encoding="utf-8")
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        task_contract=_pin(contract_path),
-        candidate_index=_pin(index_path),
-        split_manifest=_pin(split_path),
-        public_tasks=_pin(public_path),
+        task_contract=_pin(contract_path, root=tmp_path),
+        candidate_index=_pin(index_path, root=tmp_path),
+        split_manifest=_pin(split_path, root=tmp_path),
+        public_tasks=_pin(public_path, root=tmp_path),
     )
 
     with pytest.raises(ValueError, match="public task"):
-        resolve_task(binding)
+        resolve_task(binding, root=tmp_path)
 
 
 def test_contract_loader_rejects_duplicate_json_keys(tmp_path: Path) -> None:
@@ -386,17 +397,23 @@ def test_contract_loader_rejects_duplicate_json_keys(tmp_path: Path) -> None:
         payload.replace('"schema_version": 1', '"schema_version": 1, "schema_version": 1'),
         encoding="utf-8",
     )
+    for filename in (
+        "candidate_index_v1.json",
+        "split_manifest_v1.json",
+        "public_tasks_v1.jsonl",
+    ):
+        (tmp_path / filename).write_bytes((FIXTURES / filename).read_bytes())
 
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        task_contract=_pin(contract_path),
-        candidate_index=_pin(FIXTURES / "candidate_index_v1.json"),
-        split_manifest=_pin(FIXTURES / "split_manifest_v1.json"),
-        public_tasks=_pin(FIXTURES / "public_tasks_v1.jsonl"),
+        task_contract=_pin(contract_path, root=tmp_path),
+        candidate_index=_pin(tmp_path / "candidate_index_v1.json", root=tmp_path),
+        split_manifest=_pin(tmp_path / "split_manifest_v1.json", root=tmp_path),
+        public_tasks=_pin(tmp_path / "public_tasks_v1.jsonl", root=tmp_path),
     )
 
     with pytest.raises(ValueError, match="duplicate key 'schema_version'"):
-        resolve_task(binding)
+        resolve_task(binding, root=tmp_path)
 
 
 def test_resolver_rejects_symlinked_contracts(tmp_path: Path) -> None:
@@ -406,14 +423,14 @@ def test_resolver_rejects_symlinked_contracts(tmp_path: Path) -> None:
     symlink.symlink_to(target)
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        task_contract=PerturbHDPinnedFile(path=symlink, size_bytes=2, sha256=SHA_A),
-        candidate_index=_pin(target),
-        split_manifest=_pin(target),
-        public_tasks=_pin(target),
+        task_contract=PerturbHDPinnedFile(path=Path("link.json"), size_bytes=2, sha256=SHA_A),
+        candidate_index=_pin(target, root=tmp_path),
+        split_manifest=_pin(target, root=tmp_path),
+        public_tasks=_pin(target, root=tmp_path),
     )
 
-    with pytest.raises(FileNotFoundError, match="symlink"):
-        resolve_task(binding)
+    with pytest.raises(FileNotFoundError, match="unsafe"):
+        resolve_task(binding, root=tmp_path)
 
 
 def test_committed_handoff_fixture_resolves_without_protected_outcomes() -> None:
@@ -423,13 +440,13 @@ def test_committed_handoff_fixture_resolves_without_protected_outcomes() -> None
     public_path = FIXTURES / "public_tasks_v1.jsonl"
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        task_contract=_pin(contract_path),
-        candidate_index=_pin(index_path),
-        split_manifest=_pin(split_path),
-        public_tasks=_pin(public_path),
+        task_contract=_pin(contract_path, root=FIXTURES),
+        candidate_index=_pin(index_path, root=FIXTURES),
+        split_manifest=_pin(split_path, root=FIXTURES),
+        public_tasks=_pin(public_path, root=FIXTURES),
     )
 
-    package = resolve_task(binding)
+    package = resolve_task(binding, root=FIXTURES)
 
     assert package.task_id == UNIT
     assert len(package.evaluation_index) == 2
@@ -440,15 +457,16 @@ def test_committed_handoff_fixture_resolves_without_protected_outcomes() -> None
 def test_ready_resolver_returns_the_complete_verified_handoff() -> None:
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        task_contract=_pin(FIXTURES / "task_contract_v1.json"),
-        candidate_index=_pin(FIXTURES / "candidate_index_v1.json"),
-        split_manifest=_pin(FIXTURES / "split_manifest_v1.json"),
-        public_tasks=_pin(FIXTURES / "public_tasks_v1.jsonl"),
+        task_contract=_pin(FIXTURES / "task_contract_v1.json", root=FIXTURES),
+        candidate_index=_pin(FIXTURES / "candidate_index_v1.json", root=FIXTURES),
+        split_manifest=_pin(FIXTURES / "split_manifest_v1.json", root=FIXTURES),
+        public_tasks=_pin(FIXTURES / "public_tasks_v1.jsonl", root=FIXTURES),
     )
 
     package, rows = resolve_ready_task_handoff(
-        _synthetic_freeze_attestation(binding),
+        _synthetic_freeze_attestation(binding, root=FIXTURES),
         binding,
+        root=FIXTURES,
     )
 
     assert package.task_id == UNIT
@@ -465,17 +483,17 @@ def test_ready_resolver_returns_the_complete_verified_handoff() -> None:
 def test_ready_handoff_rejects_public_tasks_not_attested_by_freeze() -> None:
     binding = PerturbHDTaskBinding(
         unit_id=UNIT,
-        task_contract=_pin(FIXTURES / "task_contract_v1.json"),
-        candidate_index=_pin(FIXTURES / "candidate_index_v1.json"),
-        split_manifest=_pin(FIXTURES / "split_manifest_v1.json"),
-        public_tasks=_pin(FIXTURES / "public_tasks_v1.jsonl"),
+        task_contract=_pin(FIXTURES / "task_contract_v1.json", root=FIXTURES),
+        candidate_index=_pin(FIXTURES / "candidate_index_v1.json", root=FIXTURES),
+        split_manifest=_pin(FIXTURES / "split_manifest_v1.json", root=FIXTURES),
+        public_tasks=_pin(FIXTURES / "public_tasks_v1.jsonl", root=FIXTURES),
     )
-    manifest = _synthetic_freeze_attestation(binding)
+    manifest = _synthetic_freeze_attestation(binding, root=FIXTURES)
     frozen = manifest.units[0].model_copy(update={"public_tasks_digest": SHA_A})
     mismatched = manifest.model_copy(update={"units": (frozen,)})
 
     with pytest.raises(ValueError, match="Ready freeze manifest"):
-        resolve_ready_task_handoff(mismatched, binding)
+        resolve_ready_task_handoff(mismatched, binding, root=FIXTURES)
 
 
 def test_checkpoint_consumer_computes_coverage_and_overlap_without_mutating_index() -> None:

@@ -570,9 +570,14 @@ class PerturbHDPinnedFile(BaseModel):
     sha256: Digest
 
     @model_validator(mode="after")
-    def path_is_absolute(self) -> PerturbHDPinnedFile:
-        if not self.path.is_absolute():
-            raise ValueError("pinned file path must be absolute")
+    def path_is_portable(self) -> PerturbHDPinnedFile:
+        if (
+            self.path.is_absolute()
+            or self.path == Path(".")
+            or ".." in self.path.parts
+            or "\\" in str(self.path)
+        ):
+            raise ValueError("pinned file path must be a safe relative path")
         return self
 
 
@@ -1167,24 +1172,28 @@ def load_conformance_report(path: Path) -> PerturbHDConformanceReport:
     return load_contract(path, PerturbHDConformanceReport)
 
 
-def resolve_task(binding: PerturbHDTaskBinding) -> TaskPackage:
-    package, _ = resolve_task_handoff(binding)
+def resolve_task(binding: PerturbHDTaskBinding, *, root: Path) -> TaskPackage:
+    package, _ = resolve_task_handoff(binding, root=root)
     return package
 
 
 def resolve_task_handoff(
     binding: PerturbHDTaskBinding,
+    *,
+    root: Path,
 ) -> tuple[TaskPackage, tuple[dict[str, str], ...]]:
-    contract = _load_pinned_contract(binding.task_contract, PerturbHDTaskContract)
-    index = _load_pinned_contract(binding.candidate_index, PerturbHDCandidateIndex)
-    split = _load_pinned_contract(binding.split_manifest, PerturbHDSplitManifest)
-    public_rows = _read_public_rows(_read_pinned_bytes(binding.public_tasks))
+    contract = _load_pinned_contract(binding.task_contract, PerturbHDTaskContract, root=root)
+    index = _load_pinned_contract(binding.candidate_index, PerturbHDCandidateIndex, root=root)
+    split = _load_pinned_contract(binding.split_manifest, PerturbHDSplitManifest, root=root)
+    public_rows = _read_public_rows(_read_pinned_bytes(binding.public_tasks, root=root))
     return _validate_task_handoff(binding, contract, index, split, public_rows)
 
 
 def resolve_ready_task_handoff(
     manifest: PerturbHDFreezeManifest,
     binding: PerturbHDTaskBinding,
+    *,
+    root: Path,
 ) -> tuple[TaskPackage, tuple[dict[str, str], ...]]:
     """Resolve one public unit only when it matches the Ready freeze attestation."""
 
@@ -1195,10 +1204,10 @@ def resolve_ready_task_handoff(
     frozen = next((unit for unit in manifest.units if unit.unit_id == binding.unit_id), None)
     if frozen is None:
         raise ValueError("task binding unit is not present in the Ready freeze manifest")
-    contract = _load_pinned_contract(binding.task_contract, PerturbHDTaskContract)
-    index = _load_pinned_contract(binding.candidate_index, PerturbHDCandidateIndex)
-    split = _load_pinned_contract(binding.split_manifest, PerturbHDSplitManifest)
-    public_rows = _read_public_rows(_read_pinned_bytes(binding.public_tasks))
+    contract = _load_pinned_contract(binding.task_contract, PerturbHDTaskContract, root=root)
+    index = _load_pinned_contract(binding.candidate_index, PerturbHDCandidateIndex, root=root)
+    split = _load_pinned_contract(binding.split_manifest, PerturbHDSplitManifest, root=root)
+    public_rows = _read_public_rows(_read_pinned_bytes(binding.public_tasks, root=root))
     if (
         contract.digest != frozen.task_contract_digest
         or index.digest != frozen.candidate_index_digest
@@ -1235,8 +1244,10 @@ def _validate_task_handoff(
 def _load_pinned_contract(
     binding: PerturbHDPinnedFile,
     model: type[ContractModel],
+    *,
+    root: Path,
 ) -> ContractModel:
-    payload = _read_pinned_bytes(binding)
+    payload = _read_pinned_bytes(binding, root=root)
     try:
         json.loads(payload, object_pairs_hook=_reject_duplicate_pairs)
         return model.model_validate_json(payload)
@@ -1244,13 +1255,79 @@ def _load_pinned_contract(
         raise ValueError(f"cannot read contract {binding.path.name}: {exc}") from exc
 
 
-def _read_pinned_bytes(binding: PerturbHDPinnedFile) -> bytes:
-    return _read_regular_bytes(
+def _read_pinned_bytes(binding: PerturbHDPinnedFile, *, root: Path) -> bytes:
+    return _read_relative_regular_bytes(
+        root,
         binding.path,
         expected_size=binding.size_bytes,
         expected_digest=binding.sha256,
         max_bytes=_MAX_CONTRACT_INPUT_BYTES,
     )
+
+
+def _read_relative_regular_bytes(
+    root: Path,
+    path: Path,
+    *,
+    expected_size: int,
+    expected_digest: str,
+    max_bytes: int,
+) -> bytes:
+    root = Path(root).expanduser()
+    if not root.is_absolute():
+        raise ValueError("task binding root must be absolute")
+    directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        directory_descriptor = os.open(root, directory_flags)
+    except OSError as exc:
+        raise FileNotFoundError("task binding root is missing or unsafe") from exc
+    try:
+        for part in path.parts[:-1]:
+            try:
+                child = os.open(part, directory_flags, dir_fd=directory_descriptor)
+            except OSError as exc:
+                raise FileNotFoundError("task binding path is missing or unsafe") from exc
+            os.close(directory_descriptor)
+            directory_descriptor = child
+        name = path.name
+        try:
+            before = os.stat(name, dir_fd=directory_descriptor, follow_symlinks=False)
+            descriptor = os.open(
+                name,
+                os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0),
+                dir_fd=directory_descriptor,
+            )
+        except OSError as exc:
+            raise FileNotFoundError(f"contract input is missing or unsafe: {name}") from exc
+        try:
+            opened = os.fstat(descriptor)
+            if not stat.S_ISREG(opened.st_mode):
+                raise FileNotFoundError(f"contract input is not a regular file: {name}")
+            if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+                raise RuntimeError(f"contract input changed while opening: {name}")
+            if opened.st_size > max_bytes:
+                raise ValueError(f"contract input exceeds its size limit: {name}")
+            if opened.st_size != expected_size:
+                raise ValueError(f"contract input size does not match binding: {name}")
+            with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                payload = handle.read(max_bytes + 1)
+            after = os.fstat(descriptor)
+            if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (
+                opened.st_dev,
+                opened.st_ino,
+                opened.st_size,
+                opened.st_mtime_ns,
+            ):
+                raise RuntimeError(f"contract input changed while reading: {name}")
+            if len(payload) > max_bytes:
+                raise ValueError(f"contract input exceeds its size limit: {name}")
+            if _bytes_digest(payload) != expected_digest:
+                raise ValueError(f"contract input digest does not match binding: {name}")
+            return payload
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(directory_descriptor)
 
 
 def _read_regular_bytes(
