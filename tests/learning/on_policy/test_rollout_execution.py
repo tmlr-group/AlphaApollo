@@ -120,6 +120,10 @@ def test_identity_is_immutable_and_retry_uses_fresh_attempt_and_job() -> None:
     assert retry.job.group_id == first.job.group_id
     assert retry.job.sample_id == first.job.sample_id
     assert retry.job.trajectory_id == first.job.trajectory_id
+    with pytest.raises(ValueError, match="new job identity"):
+        first.retry(job_id=first.job.job_id, attempt_id="new-attempt")
+    with pytest.raises(ValueError, match="new attempt identity"):
+        first.retry(job_id="new-job", attempt_id=first.attempt_id)
 
 
 def test_complete_group_is_trainable_and_policy_mismatch_fails_closed() -> None:
@@ -236,6 +240,41 @@ def test_valid_retry_lineage_trains_but_orphaned_retry_drops() -> None:
     orphaned = decide_group_eligibility(admission, (_complete(retry),), max_retries=1)
     assert orphaned.decision is GroupDecision.DROP
     assert orphaned.reasons == ("orphaned_retry",)
+
+
+def test_cyclic_retry_lineage_is_rejected_without_hanging() -> None:
+    first = _attempt()
+    second = RolloutAttempt(
+        "attempt-second",
+        RolloutJob("job-second", "traj-0", "group", 0, "step-4"),
+        retry_count=1,
+        superseded_attempt_id="attempt-third",
+    )
+    third = RolloutAttempt(
+        "attempt-third",
+        RolloutJob("job-third", "traj-0", "group", 0, "step-4"),
+        retry_count=2,
+        superseded_attempt_id="attempt-second",
+    )
+    active = RolloutAttempt(
+        "attempt-active",
+        RolloutJob("job-active", "traj-0", "group", 0, "step-4"),
+        retry_count=3,
+        superseded_attempt_id="attempt-second",
+    )
+    failure = RolloutFailure(FailureScope.JOB_LOCAL, "timeout", "environment_step")
+    outcomes = (
+        RolloutOutcome(second, OutcomeStatus.RETRYABLE_FAILURE, failure=failure),
+        RolloutOutcome(third, OutcomeStatus.RETRYABLE_FAILURE, failure=failure),
+        _complete(active),
+    )
+    result = decide_group_eligibility(
+        RolloutGroupAdmission("group", (first.job,)),
+        outcomes,
+        max_retries=3,
+    )
+    assert result.decision is GroupDecision.DROP
+    assert "invalid_retry_lineage" in result.reasons
 
 
 def test_sequential_scheduler_reuses_batch_executor_and_emits_measured_events() -> None:

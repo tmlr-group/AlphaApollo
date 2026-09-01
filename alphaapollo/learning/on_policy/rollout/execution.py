@@ -105,6 +105,10 @@ class RolloutAttempt:
     def retry(self, *, job_id: str, attempt_id: str) -> RolloutAttempt:
         """Create a new identity while preserving group/sample/trajectory identity."""
 
+        if job_id == self.job.job_id:
+            raise ValueError("a retry requires a new job identity")
+        if attempt_id == self.attempt_id:
+            raise ValueError("a retry requires a new attempt identity")
         return RolloutAttempt(
             attempt_id=attempt_id,
             job=RolloutJob(
@@ -296,7 +300,11 @@ def _retry_lineage_error(
     """Verify that the active attempt descends exactly from the admitted job."""
 
     cursor = current
+    visited: set[str] = set()
     while cursor.attempt.superseded_attempt_id is not None:
+        if cursor.attempt.attempt_id in visited:
+            return "cyclic_retry_lineage"
+        visited.add(cursor.attempt.attempt_id)
         parent = outcomes_by_attempt.get(cursor.attempt.superseded_attempt_id)
         if parent is None:
             return "orphaned_retry"
