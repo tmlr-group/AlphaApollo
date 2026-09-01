@@ -449,6 +449,13 @@ def test_compatibility_oracle_reports_identity_and_semantic_changes() -> None:
     differences = compare_trajectory_batches(expected, changed)
     assert [difference.path for difference in differences] == ["trajectories[0].turns[0].reward"]
 
+    changed_validity = LearningTrajectoryBatch(
+        (replace(_trajectory(attempt), turns=(replace(_turn(), env_action_valid=False),)),)
+    )
+    assert [item.path for item in compare_trajectory_batches(expected, changed_validity)] == [
+        "trajectories[0].turns[0].env_action_valid"
+    ]
+
 
 def test_compatibility_oracle_covers_outcomes_and_group_eligibility() -> None:
     attempt = _attempt()

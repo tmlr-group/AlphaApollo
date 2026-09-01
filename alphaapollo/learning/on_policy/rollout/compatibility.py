@@ -79,12 +79,20 @@ def _trajectory_semantics(batch: LearningTrajectoryBatch) -> list[dict[str, Any]
             "group_id": trajectory.group_id,
             "sample_id": trajectory.sample_id,
             "requested_weights_version": trajectory.requested_weights_version,
+            "data_source": trajectory.data_source,
             "termination_reason": trajectory.termination_reason,
             "initial_observation": trajectory.initial_observation,
+            "metadata": dict(trajectory.metadata),
             "initial_environment_metadata": dict(trajectory.initial_environment_metadata),
             "turns": [
                 {
                     "index": turn.original_step_index,
+                    "generated_text": turn.generated_text,
+                    "reasoning_text": turn.reasoning_text,
+                    "finish_reason": turn.finish_reason,
+                    "tool_calls": turn.tool_calls,
+                    "generation_usage": dict(turn.generation_usage),
+                    "generation_metadata": dict(turn.generation_metadata),
                     "prompt_token_ids": turn.prompt_token_ids,
                     "response_token_ids": turn.response_token_ids,
                     "rollout_logprobs": turn.rollout_logprobs,
@@ -97,6 +105,9 @@ def _trajectory_semantics(batch: LearningTrajectoryBatch) -> list[dict[str, Any]
                     "done": turn.done,
                     "terminal_success": turn.terminal_success,
                     "termination_reason": turn.termination_reason,
+                    "response_format_valid": turn.response_format_valid,
+                    "env_action_valid": turn.env_action_valid,
+                    "environment_metadata": dict(turn.environment_metadata),
                     "provenance": turn.provenance,
                 }
                 for turn in trajectory.turns
