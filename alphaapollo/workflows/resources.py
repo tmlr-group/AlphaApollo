@@ -84,8 +84,8 @@ from alphaapollo.workflows.config import (
     _jsonable,
     _thaw_json,
 )
+from alphaapollo.workflows.memory.episode import build_robotics_episode_memory
 from alphaapollo.workflows.records import Workflow
-from alphaapollo.workflows.robotics_episode_memory import build_robotics_episode_memory
 
 if TYPE_CHECKING:
     from alphaapollo.reasoning.runtime.external.cli import CliRunner

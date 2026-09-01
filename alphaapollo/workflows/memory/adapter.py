@@ -68,15 +68,15 @@ def build_workflow_memory_adapter(name: str, *, cross_run: bool = False) -> Work
         raise ValueError("workflow memory adapter name must be non-empty")
     normalized = name.strip().lower()
     if normalized == "verification":
-        from alphaapollo.workflows.verification_memory import VerificationMemoryAdapter
+        from alphaapollo.workflows.memory.verification import VerificationMemoryAdapter
 
         return VerificationMemoryAdapter(cross_run=cross_run)
     if normalized == "robotics":
-        from alphaapollo.workflows.robotics_memory import RoboticsMemoryAdapter
+        from alphaapollo.workflows.memory.robotics import RoboticsMemoryAdapter
 
         return RoboticsMemoryAdapter(cross_run=cross_run)
     if normalized == "unified":
-        from alphaapollo.workflows.unified_memory import UnifiedMemoryAdapter
+        from alphaapollo.workflows.memory.unified import UnifiedMemoryAdapter
 
         # Config-driven workflows never route Bio outputs, so the factory build
         # carries no discovery budget; Bio callers construct the class directly

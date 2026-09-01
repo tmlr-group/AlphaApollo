@@ -12,7 +12,7 @@ from alphaapollo.evolving.memory import (
     MemoryScope,
 )
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
+from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
 
 
 class VerificationMemoryAdapter:

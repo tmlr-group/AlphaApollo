@@ -17,7 +17,15 @@ alphaapollo/workflows/
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
 ├── records.py        # Workflow input/result records and repeated-run scoring records.
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
-├── _memory_journal.py # Crash-tolerant JSONL parsing shared by Workflow and Bio memory.
+├── memory/           # The memory subsystem behind one package boundary.
+│   ├── __init__.py   # Core working/persistent memory; the public entry point (#311).
+│   ├── adapter.py    # The adapter protocol every domain projection implements.
+│   ├── unified.py    # One adapter over the three domain projections (#352).
+│   ├── bio.py        # Bio projection.
+│   ├── robotics.py   # Robotics projection.
+│   ├── episode.py    # Robotics evaluation-route episode memory (#372).
+│   ├── verification.py # Verification memory.
+│   └── _journal.py   # Crash-tolerant JSONL parsing shared by Workflow and Bio memory.
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
 ├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
@@ -184,7 +192,7 @@ config digest. The contract, journal, Bio modes, and live AIME recipe are
 documented in `docs/design/reasoning-memory.md`.
 
 `execution.mode: robotics_evaluation` runs an episode loop rather than a step
-loop, so it reaches memory through `robotics_episode_memory.py` instead of the
+loop, so it reaches memory through `memory/episode.py` instead of the
 Workflow executor: one session per run, scoped to the benchmark task
 (`suite:task_index:task_name`) under an `evaluation:<profile_id>` namespace, so
 a new benchmark authority retires outcomes that described a different task. The

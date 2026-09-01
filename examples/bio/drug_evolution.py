@@ -36,7 +36,7 @@ from alphaapollo.data_preprocess.bio import (
 )
 from alphaapollo.evolving.memory import MemoryMode
 from alphaapollo.evolving.memory_profile import NAMED_PROFILES
-from alphaapollo.workflows.bio_memory import BioMemoryConfig, BioMemorySession
+from alphaapollo.workflows.memory.bio import BioMemoryConfig, BioMemorySession
 
 from .agent import (
     AgentProposalTrace,
