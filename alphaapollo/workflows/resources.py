@@ -1715,10 +1715,22 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
         raise ConfigError(
             "formal robotics evaluation requires at least one Profile Suite with formal_score=true"
         )
-    if (profile.camera_height, profile.camera_width) != (256, 256):
+    official_resolution = {
+        "libero": (256, 256),
+        "liberopro": (256, 256),
+        # RoboCasa365's official create_env render resolution (UPSTREAM.md).
+        "robocasa": (128, 128),
+    }.get(profile.benchmark)
+    if official_resolution is None:
+        raise ConfigError(
+            f"robotics evaluation has no official render resolution for benchmark "
+            f"{profile.benchmark!r}"
+        )
+    if (profile.camera_height, profile.camera_width) != official_resolution:
         raise ConfigError(
             "robotics evaluation cannot enact a custom render resolution; "
-            "evaluation_profile.camera_height and camera_width must both be 256"
+            f"evaluation_profile.camera_height and camera_width for benchmark "
+            f"{profile.benchmark!r} must both be {official_resolution[0]}"
         )
     if config.environment.type != "robotics":
         raise ConfigError("robotics_evaluation requires environment.type='robotics'")
@@ -1740,11 +1752,14 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             raise ConfigError("fake robotics evaluation can only request diagnostic scope")
         return
 
-    if backend.type != "libero":
-        raise ConfigError(f"robotics evaluation {driver_type} driver requires a LIBERO Backend")
+    if backend.type not in {"libero", "robocasa"}:
+        raise ConfigError(
+            f"robotics evaluation {driver_type} driver requires a LIBERO or RoboCasa "
+            f"Backend, got {backend.type!r}"
+        )
     if profile.invalid_episode_retries != 0:
         raise ConfigError(
-            "real LIBERO robotics evaluation requires "
+            "real robotics evaluation requires "
             "evaluation_profile.invalid_episode_retries=0 because the current Backend "
             "cannot replay the same seeded task environment for an invalid retry"
         )
@@ -2326,19 +2341,32 @@ def compose_robotics_evaluation_resources(
                 "the current handshake reports checkpoint_identity_verified=false"
             )
         backend_identity = {
-            "type": "libero",
+            "type": backend_resource.type,
             "benchmark_revision": profile.benchmark_revision,
             "camera_height": profile.camera_height,
             "camera_width": profile.camera_width,
             "environment_version": backend_resource.options.get("environment_version"),
             "enable_depth": backend_resource.options.get("enable_depth", False),
         }
-        backend_factory = lambda: _libero_robot_backend(  # noqa: E731
-            config.environment.options["backend"],
-            artifact_store=store,
-            camera_height=profile.camera_height,
-            camera_width=profile.camera_width,
-        )
+        if backend_resource.type == "libero":
+            backend_factory = lambda: _libero_robot_backend(  # noqa: E731
+                config.environment.options["backend"],
+                artifact_store=store,
+                camera_height=profile.camera_height,
+                camera_width=profile.camera_width,
+            )
+        elif backend_resource.type == "robocasa":
+            backend_factory = lambda: _robocasa_robot_backend(  # noqa: E731
+                config.environment.options["backend"],
+                artifact_store=store,
+                camera_height=profile.camera_height,
+                camera_width=profile.camera_width,
+            )
+        else:
+            raise ConfigError(
+                "robotics evaluation composes LIBERO and RoboCasa backends only, "
+                f"got {backend_resource.type!r}"
+            )
 
         if config.driver.type == "direct":
             from alphaapollo.reasoning.robotics import DirectEvaluationMethod
@@ -2777,15 +2805,18 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
     if resource.type == "fake":
         _fake_robot_backend_spec(value)
         return
-    if resource.type not in {"libero", "remote"}:
+    if resource.type not in {"libero", "remote", "robocasa"}:
         raise ConfigError(
-            "environment.options.backend.type must be 'fake', 'libero', or 'remote', "
-            f"got {resource.type!r}"
+            "environment.options.backend.type must be 'fake', 'libero', 'remote', or "
+            f"'robocasa', got {resource.type!r}"
         )
     if artifact_root is None:
         raise ConfigError(
             f"environment.options.artifact_root is required for a {resource.type} backend"
         )
+    if resource.type == "robocasa":
+        _validate_robocasa_backend_options(resource.options)
+        return
     if resource.type == "libero":
         _validate_libero_backend_options(resource.options)
         return
@@ -2820,6 +2851,23 @@ def _validate_enable_depth(options: Mapping[str, Any]) -> None:
         return
     if not isinstance(options["enable_depth"], bool):
         raise ConfigError("environment.options.backend.options.enable_depth must be a boolean")
+
+
+def _validate_robocasa_backend_options(value: object) -> None:
+    """Validate the in-process RoboCasa simulator options without importing robocasa."""
+
+    options = _closed_options(
+        value,
+        allowed={"environment_version", "enable_depth"},
+        required=set(),
+        where="environment.options.backend.options",
+    )
+    if "environment_version" in options:
+        _non_empty_string(
+            options["environment_version"],
+            "environment.options.backend.options.environment_version",
+        )
+    _validate_enable_depth(options)
 
 
 def _validate_libero_backend_options(value: object) -> None:
@@ -2940,8 +2988,11 @@ def _fake_robot_backend_spec(value: object) -> tuple[object, tuple[object, ...],
     resource = _nested_resource(value, where="environment.options.backend")
     if resource.type != "fake":
         raise ConfigError("environment.options.backend.type currently must be 'fake'")
+    # The frozen options carry tuples where the config declared arrays; the
+    # observation records require JSON values, so thaw before building them
+    # (any realistic proprio vector otherwise fails composition).
     options = _closed_options(
-        resource.options,
+        _thaw_json(resource.options),
         allowed={"initial_observation", "transitions", "reset_info"},
         required={"initial_observation"},
         where="environment.options.backend.options",
@@ -3002,6 +3053,34 @@ def _libero_robot_backend(
         environment_version=options.get("environment_version"),
         record_dir=options.get("record_dir"),
         record_fps=options.get("record_fps", 20),
+        enable_depth=options.get("enable_depth", False),
+    )
+
+
+def _robocasa_robot_backend(
+    value: object,
+    *,
+    artifact_store: object,
+    camera_height: int | None = None,
+    camera_width: int | None = None,
+) -> object:
+    """Build the in-process RoboCasa simulator backend at the composition boundary."""
+
+    from alphaapollo.common.execution.robotics.backends import RoboCasaBackend
+    from alphaapollo.common.execution.workspace import ArtifactStore
+
+    if not isinstance(artifact_store, ArtifactStore):
+        raise TypeError("artifact_store must be an ArtifactStore")
+    resource = _nested_resource(value, where="environment.options.backend")
+    if resource.type != "robocasa":
+        raise ConfigError("environment.options.backend.type must be 'robocasa'")
+    _validate_robocasa_backend_options(resource.options)
+    options = dict(resource.options)
+    return RoboCasaBackend(
+        artifact_store=artifact_store,
+        camera_height=camera_height,
+        camera_width=camera_width,
+        environment_version=options.get("environment_version"),
         enable_depth=options.get("enable_depth", False),
     )
 
@@ -3513,14 +3592,20 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         if artifact_store is None:
             raise ConfigError("environment.options.artifact_root is required for a LIBERO backend")
         backend = _libero_robot_backend(options["backend"], artifact_store=artifact_store)
+    elif backend_resource.type == "robocasa":
+        if artifact_store is None:
+            raise ConfigError(
+                "environment.options.artifact_root is required for a RoboCasa backend"
+            )
+        backend = _robocasa_robot_backend(options["backend"], artifact_store=artifact_store)
     elif backend_resource.type == "remote":
         if artifact_store is None:
             raise ConfigError("environment.options.artifact_root is required for a remote backend")
         backend = _remote_robot_backend(options["backend"])
     else:  # validation normally catches this; keep the factory defensive for direct callers.
         raise ConfigError(
-            "environment.options.backend.type must be 'fake', 'libero', or 'remote', "
-            f"got {backend_resource.type!r}"
+            "environment.options.backend.type must be 'fake', 'libero', 'remote', or "
+            f"'robocasa', got {backend_resource.type!r}"
         )
     resources: list[object] = [backend]
     try:

@@ -118,3 +118,139 @@ tasks deserialize to zero initial states: `libero_spatial_task` indexes 3 and 7,
 `libero_10_task` index 2, and `libero_10_object` index 4. The preparer records
 that defect beside its suite allowlist and refuses those rows. It does not skip
 them or publish a canonical suite with a silently smaller task set.
+
+## RoboCasa365 upstream and provenance boundary
+
+This section records what generates
+`snapshots/robocasa365_target50.jsonl`, what it takes to regenerate it, and
+the pins the execution backend validates against (`alphaapollo/common/execution/robotics/backends/robocasa.py`).
+
+- Upstream project: RoboCasa365 — https://github.com/robocasa/robocasa
+  (code MIT; assets and datasets CC BY 4.0).
+- Version pinned: **robocasa@921c9a5736a8** (the 12-hex form of the
+  Profile's 40-hex `benchmark_revision`; the 7-hex `robocasa-921c9a5`
+  inside `environment_version` names the same commit) (`version="1.0.1"` in its
+  `setup.py`; the upstream `v1.0` tag `8f3c96ec8d` pre-dates the 1.5×
+  horizon update, so the commit is pinned, not the tag) +
+  **robosuite@5ce6643** (master — the PyPI 1.5.2 wheel is insufficient:
+  robocasa 1.0.1 calls `load_model_on_init` and other master-only kwargs).
+- Runtime stack: robocasa v1.0.1 itself asserts mujoco 3.3.1 and numpy
+  2.2.5 at import (upstream code — AlphaApollo enforces no versions). The
+  LIBERO set under `requirements/robotics/` pins an incompatible
+  mujoco/robosuite and must not be reused; the robocasa runtime is a
+  separate environment, and a `--env robocasa` entry for
+  `requirements/robotics/install.sh` is pending the runtime follow-up. No
+  pyproject extra, same policy as LIBERO.
+- Environment creation goes through
+  `robocasa.utils.env_utils.create_env`. Pinned scenarios pass
+  `split=None` with explicit `layout_and_style_ids=[(layout, style)]` —
+  the upstream split branches discard a pinned pair — and pin the object
+  pool through `obj_instance_split` (`"pretrain"` = the leaderboard-matched
+  2,500-scene pool, `"target"` = the 10 disjoint diagnostic scenes). The
+  `gym.make("robocasa/<task>")` gymnasium wrapper resets in its constructor
+  and hard-codes one embodiment converter; it is intentionally not used.
+- Embodiment: the `create_env` default `PandaOmron` with the composite
+  controller (12-D action: 6-DoF EEF, gripper, 4-D base motion, mode
+  switch) at `control_freq=20`. The camera resolution is pinned at the
+  create_env default 128×128 (three cameras `robot0_agentview_left/right`,
+  `robot0_eye_in_hand`), but the pinned repo's own GR00T-convention gym
+  wrapper defaults to 256×256, so the reference fork's evaluation
+  resolution is *unconfirmed*: read it from the `robocasa-benchmark` eval
+  configs before the first scored run and record either confirmation or a
+  deviation here as a non-comparability. The visual-randomization defaults
+  (`generative_textures=None`, `randomize_cameras=False`, ...) are the
+  create_env defaults and need the same confirmation.
+- Assets: kitchen scene/object assets (~10 GB) are downloaded at runtime
+  via `python -m robocasa.scripts.download_kitchen_assets`
+  (utexas.box.com); keep them on durable storage, never a wiped-on-reboot
+  temp directory. Headless rendering on GPU servers runs with
+  `MUJOCO_GL=egl`.
+- This package is original AlphaApollo code written against the upstream
+  public APIs (scene `layout_id`/`style_id`/`obj_instance_split`/seed
+  config, `ep_meta["lang"]` instructions, `_check_success` predicates). No
+  upstream source is vendored or adapted here.
+- Evaluation protocol alignment (#418): the snapshot records the official
+  `target50` task set (18 atomic_seen + 16 composite_seen + 16
+  composite_unseen) sampled on the `pretrain` scene split — the
+  leaderboard-matched setting — with 50 scenarios per task (the reference
+  harness default) under the ENPIRE (arXiv 2606.19980) task-stable-seed
+  protocol from generator seed 42. Rows are prepared with
+  `environment_version="robocasa-921c9a5+robosuite-5ce6643"`; the
+  generator's phase-two build replicates the backend factory call so the
+  recorded instructions validate against it by construction, and
+  `generate_robocasa_snapshot.py --check` re-derives every committed row.
+- Per-task horizons come from the official `dataset_registry` that ships
+  with the pinned checkout (offline, no dataset download); every target50
+  task has an official entry, so the sidecar's `horizon_env_default` list
+  is expected to be empty for the committed snapshot.
+- Derived manifest, not the official datasets: the snapshot is an
+  AlphaApollo task-suite manifest for evaluation; the official RoboCasa
+  demonstration datasets (LeRobot trajectory data for VLA training —
+  pretraining 300 tasks ≈2,097 h, target 50 tasks 193 h) are a different
+  artifact and out of scope. Provenance (protocol, seed, task set, split,
+  pins, horizon sourcing) is recorded in
+  `snapshots/robocasa365_target50.meta.json` beside the rows.
+- Recorded deviations from the official protocol: the canonical profile
+  settles each episode with one 12-zero action step before the policy acts
+  (the official protocol has no settling phase; the shared profile schema
+  requires at least one step), and AlphaApollo derives episode reset seeds
+  from the prepared per-scenario rows rather than a run-wide constant.
+- Scored-path status: the canonical profile and backend compose under the
+  *fake* driver (the offline route the composition test pins). Under any
+  real driver the run stops earlier still, at the OpenPI adapter gate
+  (`prediction_horizon` must match the LIBERO adapter's native chunk size
+  10; this Profile pins 1), and no RoboCasa-capable evaluation method
+  exists — the compose path builds the 7-D LIBERO OpenPI adapter, so a
+  12-D action method is a fourth prerequisite for a scored run. Past that
+  gate, `robotics_evaluation` refuses every prepared RoboCasa row. The
+  rows deliberately carry no `task_index`/`initial_state_index` (mapping
+  scenarios onto them would contradict the backend and the planner), so
+  planning refuses at "invalid task_index" first; past that, three more
+  blockers all need a robotics-evaluator decision rather than a preparer
+  fix. (1) Rows carry `simulator_seed` and `max_episode_steps` for the
+  agent-environment path, and `PROFILE_OWNED_OPTION_KEYS` rejects both in
+  `backend_metadata` — the per-scenario seed and per-task horizon must
+  become expressible in `EpisodeSpec`. (2) The planner models one Task with
+  interchangeable Initial States that must share their metadata, while a
+  RoboCasa scenario is a distinct scene (layout, style, seed, and
+  instruction all differ): whether scenarios become Tasks (one rollout
+  each) or the agreement invariant gains a benchmark-scoped exception is an
+  evaluator-semantics decision. (3) `reset_seed` comes from the
+  Profile-wide `simulator_seed` on that path, never the row's scenario
+  seed, so the pinned build would not reproduce the prepared instruction.
+  The agent-environment path (`_bind_robot_episode`: task_payload
+  simulator_seed / max_episode_steps) is today the only runnable consumer.
+  Two further issue promises are not implemented: placement-failure
+  resampling at reset (the controller records a failed reset as invalid
+  evidence instead), and per-task sharding (`run.py` refuses `--shard`); the
+  target-split secondary diagnostic profile is not yet delivered. All three
+  items belong on the #418 review agenda alongside the seed decision.
+- Known follow-ups on the runnable agent-environment path: the shared
+  manipulation primitives (`set_gripper`, `move_to`, `rotate_wrist`) emit
+  LIBERO's 7-D action shape and fail the RoboCasa backend's 12-D check —
+  granting them for RoboCasa needs per-backend action templates or gating;
+  episode video recording (the #402 upright path) is LIBERO-private and not
+  wired for RoboCasa; and the ~10 GB asset tree's identity is unrecorded —
+  a differently-provisioned host can shift object pools (the backend fails
+  closed on the instruction check), so `--check` should run on the
+  evaluation host before scored runs and an asset digest belongs in the
+  sidecar.
+- Real-runtime evidence (robocasa 1.0.1 + mujoco 3.3.1 + numpy 2.2.5, EGL on
+  one A100): the backend's sample→replay→reset→step→oracle→close chain ran
+  live for one atomic scenario (12-D PandaOmron actions, three 128×128
+  cameras with populated intrinsics, instruction reproducibility held
+  byte-identically across independent environments); the generator CLI
+  produced a two-task composite snapshot whose rows re-derived identically;
+  and `prepare_robocasa` consumed those real rows into a dataset whose
+  public face carries no scenario fields. Still pending: the full 2,500-
+  scenario sweep and the formal smoke gates. Note that `--check` refuses
+  truncated `--limit` smokes by design (the sidecar names the full task
+  set); only a full sweep is checkable — verify smoke rows by direct
+  replay instead.
+- **Regeneration status:** the committed snapshot is produced inside the
+  robocasa robotics runtime by
+  `python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot`
+  (a full default sweep: target50, pretrain split, 50 scenarios per task,
+  seed 42 — thousands of scene constructions; budget hours and durable
+  asset storage). Until that run lands, the preparer's default snapshot
+  path is absent and `--data-source` carries a locally generated file.

@@ -560,6 +560,62 @@ def test_provider_validation_rejects_unknown_transport_types(tmp_path: Path) -> 
         workflow_resources._validate_robotics_environment_options(options)
 
 
+def test_the_fake_backend_composes_array_valued_observation_state(
+    tmp_path: Path,
+) -> None:
+    """A realistic proprio vector (a JSON array) must survive the frozen
+    config round trip: tuples fail the observation's JSON validation, so
+    the fake spec thaws before building records.
+    """
+
+    options = _robotics_options()
+    options["artifact_root"] = str(tmp_path / "artifacts")
+    options["backend"] = {
+        "type": "fake",
+        "options": {
+            "initial_observation": {
+                "state": {"proprio": {"robot0_proprio-state": [0.0, 0.0, 0.0]}}
+            },
+            "transitions": [],
+        },
+    }
+    observation, _transitions, _reset_info = workflow_resources._fake_robot_backend_spec(
+        options["backend"]
+    )
+    assert observation.state["proprio"]["robot0_proprio-state"] == (0.0, 0.0, 0.0)
+
+
+def test_the_robocasa_backend_composes_through_the_environment_factory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registered robocasa type must reach _robocasa_robot_backend; no
+    other test constructs a RoboCasa backend through composition.
+    """
+
+    options = _robotics_options()
+    options["artifact_root"] = str(tmp_path / "artifacts")
+    options["backend"] = {
+        "type": "robocasa",
+        "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
+    }
+    import alphaapollo.common.execution.robotics.backends as robotics_backends
+
+    created: list[object] = []
+
+    class _Recorder(robotics_backends.RoboCasaBackend):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)
+            created.append(self)
+
+    monkeypatch.setattr("alphaapollo.common.execution.robotics.backends.RoboCasaBackend", _Recorder)
+    workflow_resources._validate_robotics_environment_options(options)
+    environment = workflow_resources._robotics_environment(_robot_task(), options)
+    try:
+        assert len(created) == 1
+    finally:
+        environment.close()
+
+
 def test_the_remote_backend_composes_with_an_artifact_store(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
