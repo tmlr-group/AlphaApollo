@@ -35,7 +35,7 @@ from alphaapollo.workflows.memory.adapter import (
     WorkflowMemoryContext,
     build_workflow_memory_adapter,
 )
-from alphaapollo.workflows.records import WorkflowInput
+from alphaapollo.workflows.records import StepResult, WorkflowInput
 
 WORKFLOW_MEMORY_HEADER = "# Workflow memory (untrusted prior evidence)"
 WORKFLOW_SCRATCHPAD_HEADER = "# Branch scratchpad (trusted own notes)"
@@ -387,6 +387,27 @@ class WorkflowMemorySession:
         if isinstance(branch_index, bool) or not isinstance(branch_index, int) or branch_index < 0:
             raise ValueError("branch_index must be a non-negative integer")
         return output
+
+    def provenance_steps(
+        self,
+        workflow_input: WorkflowInput,
+        *,
+        branch_index: int,
+    ) -> tuple[StepResult, ...]:
+        """Return typed off-topology executions owned by this memory session.
+
+        Most memories do not execute anything and therefore contribute no
+        provenance. Candidate-population memories may override this hook when
+        they canonically evaluate a seed outside the configured Workflow graph.
+        The executor validates every returned record before it may support
+        final-output selection.
+        """
+
+        if not isinstance(workflow_input, WorkflowInput):
+            raise TypeError("workflow_input must be a WorkflowInput")
+        if isinstance(branch_index, bool) or not isinstance(branch_index, int) or branch_index < 0:
+            raise ValueError("branch_index must be a non-negative integer")
+        return ()
 
     def write(self, entry: MemoryEntry) -> str:
         """Store one pre-projected entry with journaled intent and commit records."""

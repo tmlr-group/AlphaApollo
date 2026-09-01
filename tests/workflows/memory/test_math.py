@@ -565,6 +565,64 @@ def test_executor_finalizes_to_an_earlier_canonical_candidate(
     assert result.selected_step_id == "seed"
 
 
+def test_executor_finalizes_to_the_canonical_initial_program(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, _database = _session(tmp_path, monkeypatch, budget=2)
+    emitted: list[AgentResult] = []
+
+    class Runtime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            rewards = (0.4, 0.3)
+            results = [
+                _result_with_raw_response(
+                    task.task_id,
+                    rewards[len(emitted) + index],
+                    raw_response=("<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"),
+                )
+                for index, task in enumerate(tasks)
+            ]
+            emitted.extend(results)
+            return results
+
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "math_topk",
+                "roles": [{"id": "solver", "target": "solver", "system_prompt": "write code"}],
+                "steps": [
+                    {"id": "seed", "kind": "agent", "role": "solver"},
+                    {
+                        "id": "final",
+                        "kind": "agent",
+                        "role": "solver",
+                        "output": True,
+                    },
+                ],
+                "entry_step": "seed",
+                "transitions": [{"source": "seed", "target": "final"}],
+            }
+        )
+    )
+
+    result = WorkflowExecutor(
+        workflow,
+        runtimes={"solver": Runtime()},
+        verifiers={},
+        memory=session,
+    ).run(WorkflowInput(input_id="packing", problem="pack circles"))
+
+    assert len(emitted) == 2
+    assert result.output is not None
+    assert result.output.task_id.startswith("packing:branch-0:initial-program:")
+    assert result.output.final_text == "<program>\ndef run_packing():\n    return 0.5\n\n</program>"
+    assert result.selected_step_id == "initial_program"
+    assert [step.step_id for step in result.steps] == ["initial_program", "seed", "final"]
+    assert result.trajectory_refs[0] == result.output.task_id
+
+
 @pytest.mark.parametrize(
     "workflow_name",
     [

@@ -34,7 +34,7 @@ from alphaapollo.reasoning.runtime.environment_lifecycle import invoke_environme
 from alphaapollo.workflows.config import MemoryConfig, _thaw_json
 from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
-from alphaapollo.workflows.records import WorkflowInput
+from alphaapollo.workflows.records import StepResult, WorkflowInput
 
 SKYDISCOVER_COMMIT = "dc10ece02c55f49fd2f20cc1b5355fab4d8ba9e9"
 
@@ -58,6 +58,8 @@ _ROOT_OPTION_KEYS = frozenset(
 )
 _PROGRAM_BLOCK = re.compile(r"<program>(.*?)</program>", re.IGNORECASE | re.DOTALL)
 _GLOBAL_RANDOM_LOCK = threading.RLock()
+_INITIAL_PROGRAM_STEP_ID = "initial_program"
+_OPTIMIZER_ROLE_ID = "optimizer"
 
 _CIRCLE_PACKING_SYSTEM_PROMPT = (
     "You are an expert mathematician specializing in circle packing problems and "
@@ -604,6 +606,35 @@ class MathMemorySession(WorkflowMemorySession):
                 )
             return state.results[state.finalized_id]
 
+    def provenance_steps(
+        self,
+        workflow_input: WorkflowInput,
+        *,
+        branch_index: int,
+    ) -> tuple[StepResult, ...]:
+        """Expose the canonically evaluated repository seed to the executor."""
+
+        with self._search_lock:
+            state = self._state(workflow_input, branch_index)
+            candidate_id = state.initial_candidate_id
+            if candidate_id is None or state.results is None:
+                raise RuntimeError("MathMemory has no canonical initial-program result")
+            result = state.results.get(candidate_id)
+            if result is None:
+                raise RuntimeError(
+                    "MathMemory initial-program result is absent from candidate state"
+                )
+            return (
+                StepResult(
+                    input_id=workflow_input.input_id,
+                    step_id=_INITIAL_PROGRAM_STEP_ID,
+                    role=_OPTIMIZER_ROLE_ID,
+                    iteration=1,
+                    branch_index=branch_index,
+                    output=result,
+                ),
+            )
+
     def _state(self, workflow_input: WorkflowInput, branch_index: int) -> _SearchState:
         key = (workflow_input.input_id, branch_index)
         existing = self._states.get(key)
@@ -701,7 +732,7 @@ class MathMemorySession(WorkflowMemorySession):
             self,
             workflow_input,
             branch_index=branch_index,
-            step_id="initial_program",
+            step_id=_INITIAL_PROGRAM_STEP_ID,
             output=result,
         )
         self._append_journal(
@@ -738,10 +769,10 @@ class MathMemorySession(WorkflowMemorySession):
             routing_key=f"{workflow_input.input_id}:{self.workflow_name}:initial-program",
             metadata={
                 "actor": "solver",
-                "role": "optimizer",
+                "role": _OPTIMIZER_ROLE_ID,
                 "workflow_input_id": workflow_input.input_id,
                 "workflow_name": self.workflow_name,
-                "workflow_step_id": "initial_program",
+                "workflow_step_id": _INITIAL_PROGRAM_STEP_ID,
                 "branch_index": branch_index,
                 "iteration": 0,
                 "environment_user_prompt": workflow_input.problem,

@@ -256,6 +256,7 @@ class WorkflowExecutor:
                     f"workflow memory task metadata conflicts with executor fields: {conflicts}"
                 )
             metadata.update(memory_metadata)
+            self._record_memory_provenance(slot)
             if memory_context:
                 # Environment-backed runtimes replace `AgentTask.prompt` with the
                 # environment-authored observation, so the context also travels
@@ -288,6 +289,24 @@ class WorkflowExecutor:
             branch_id=f"branch-{slot.branch_index}",
             round_index=iteration - 1,
             sample_id=slot.branch_index,
+        )
+
+    def _record_memory_provenance(self, slot: _ExecutionSlot) -> None:
+        """Add newly exposed memory-owned executions to the branch history."""
+
+        assert self._memory is not None
+        provenance = self._memory.provenance_steps(
+            slot.workflow_input,
+            branch_index=slot.branch_index,
+        )
+        slot.history.extend(
+            _validated_memory_provenance(
+                provenance,
+                history=slot.history,
+                workflow=self.workflow,
+                workflow_input=slot.workflow_input,
+                branch_index=slot.branch_index,
+            )
         )
 
     def _verification_request(self, slot: _ExecutionSlot) -> VerificationRequest:
@@ -463,6 +482,67 @@ class WorkflowExecutor:
         return assembled
 
 
+def _validated_memory_provenance(
+    value: object,
+    *,
+    history: Sequence[StepResult],
+    workflow: Workflow,
+    workflow_input: WorkflowInput,
+    branch_index: int,
+) -> tuple[StepResult, ...]:
+    """Validate memory-owned execution evidence before adding it to history."""
+
+    if not isinstance(value, tuple):
+        raise WorkflowExecutionError(
+            "workflow memory provenance_steps() must return a tuple of StepResult records"
+        )
+    if not all(isinstance(step, StepResult) for step in value):
+        raise WorkflowExecutionError(
+            "workflow memory provenance_steps() must return only StepResult records"
+        )
+
+    configured_step_ids = {step.id for step in workflow.config.steps}
+    steps_by_coordinate = {(step.step_id, step.iteration): step for step in history}
+    execution_ids = {_step_execution_identity(step) for step in history}
+    new_steps: list[StepResult] = []
+    for step in value:
+        if step.input_id != workflow_input.input_id:
+            raise WorkflowExecutionError(
+                "workflow memory provenance input identity does not match its execution slot"
+            )
+        if step.branch_index != branch_index:
+            raise WorkflowExecutionError(
+                "workflow memory provenance branch identity does not match its execution slot"
+            )
+        if step.step_id in configured_step_ids:
+            raise WorkflowExecutionError(
+                "workflow memory provenance must not impersonate a configured Workflow step"
+            )
+        coordinate = (step.step_id, step.iteration)
+        existing = steps_by_coordinate.get(coordinate)
+        if existing == step:
+            continue
+        if existing is not None:
+            raise WorkflowExecutionError(
+                "workflow memory provenance contains a duplicate step execution"
+            )
+        execution_id = _step_execution_identity(step)
+        if execution_id in execution_ids:
+            raise WorkflowExecutionError(
+                "workflow memory provenance contains a duplicate output identity"
+            )
+        steps_by_coordinate[coordinate] = step
+        execution_ids.add(execution_id)
+        new_steps.append(step)
+    return tuple(new_steps)
+
+
+def _step_execution_identity(step: StepResult) -> tuple[str, str]:
+    if isinstance(step.output, AgentResult):
+        return ("agent", step.output.task_id)
+    return ("verification", step.output.request_id)
+
+
 def _source_step_id(
     history: Sequence[StepResult],
     selected: WorkflowStepOutput,
@@ -470,8 +550,9 @@ def _source_step_id(
     """Resolve a finalized output back to its original Workflow step.
 
     Memory finalizers may replace a frozen result to expose an
-    Environment-projected value. Prefer object identity, then use the typed
-    execution identity that survives that replacement.
+    Environment-projected value or select a validated memory-owned provenance
+    step. Prefer object identity, then use the typed execution identity that
+    survives replacement.
     """
 
     for step in history:

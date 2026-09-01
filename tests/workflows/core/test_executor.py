@@ -22,7 +22,7 @@ from alphaapollo.reasoning.verification import (
 )
 from alphaapollo.workflows.config import parse_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutionError, WorkflowExecutor
-from alphaapollo.workflows.records import Workflow, WorkflowInput
+from alphaapollo.workflows.records import StepResult, Workflow, WorkflowInput
 
 
 class FakeRuntime(AgentRuntime):
@@ -787,6 +787,9 @@ def test_memory_finalizer_cannot_invent_an_output_outside_workflow_history() -> 
         def observe_output(self, *_args: object, **_kwargs: object) -> None:
             return None
 
+        def provenance_steps(self, *_args: object, **_kwargs: object) -> tuple[()]:
+            return ()
+
         def finalize_output(self, *_args: object, **_kwargs: object) -> AgentResult:
             return AgentResult(task_id="unrelated", final_text="invented")
 
@@ -810,4 +813,58 @@ def test_memory_finalizer_cannot_invent_an_output_outside_workflow_history() -> 
     )
 
     with pytest.raises(WorkflowExecutionError, match="does not match Workflow history"):
+        executor.run(WorkflowInput(input_id="one", problem="problem"))
+
+
+def test_memory_provenance_cannot_impersonate_a_configured_step() -> None:
+    class ImpersonatingMemory:
+        def render_context(self, *_args: object, **_kwargs: object) -> str:
+            return ""
+
+        def task_metadata(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+            return {}
+
+        def observe_output(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        def provenance_steps(
+            self,
+            workflow_input: WorkflowInput,
+            *,
+            branch_index: int,
+        ) -> tuple[StepResult, ...]:
+            return (
+                StepResult(
+                    input_id=workflow_input.input_id,
+                    step_id="solve",
+                    role="solver",
+                    iteration=2,
+                    branch_index=branch_index,
+                    output=AgentResult(task_id="invented", final_text="invented"),
+                ),
+            )
+
+        def finalize_output(self, *_args: object, **kwargs: object) -> object:
+            return kwargs["output"]
+
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "memory_provenance",
+                "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
+                "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
+                "entry_step": "solve",
+                "transitions": [],
+            }
+        )
+    )
+    executor = WorkflowExecutor(
+        workflow,
+        runtimes={"runtime": FakeRuntime(lambda _task: "answer")},
+        verifiers={},
+        memory=ImpersonatingMemory(),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="must not impersonate"):
         executor.run(WorkflowInput(input_id="one", problem="problem"))
