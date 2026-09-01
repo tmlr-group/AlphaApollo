@@ -1,0 +1,722 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+from __future__ import annotations
+
+import base64
+import json
+import socket
+import threading
+import time
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from alphaapollo.reasoning.runtime.external.agents._codex.relay import (
+    StrictResponsesRelay,
+)
+from alphaapollo.reasoning.runtime.external.agents._codex.responses_proxy import (
+    RESPONSES_PROXY_DESCRIPTOR_NAME,
+    RESPONSES_PROXY_PROTOCOL_VERSION,
+    CodexResponsesTool,
+    FixedHttpResponsesTransport,
+    HostResponsesProxy,
+    ResponsesProxyFatalError,
+    ResponsesProxyLimits,
+    ResponsesUpstreamResponse,
+)
+from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
+    AuthenticatedTaskSocketClient,
+)
+
+EPISODE_ID = "episode-codex-responses"
+MODEL = "gpt-reviewed"
+TOOLS = tuple(
+    CodexResponsesTool(
+        name=name,
+        description=f"Reviewed {name} tool",
+        input_schema={
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "additionalProperties": False,
+        },
+    )
+    for name in (
+        "vla_act",
+        "set_gripper",
+        "retreat",
+        "move_to",
+        "rotate_wrist",
+        "view_env_state",
+        "segment",
+        "detect_objects",
+        "finish",
+    )
+)
+SSE_BYTES = b'data: {"type":"response.output_text.delta","delta":"ok"}\n\n'
+
+
+class _RecordingTransport:
+    def __init__(
+        self,
+        *,
+        chunks: Iterable[bytes] = (SSE_BYTES,),
+        status: int = 200,
+        headers: tuple[tuple[str, str], ...] = (
+            ("Content-Type", "text/event-stream"),
+            ("X-Request-Id", "upstream-1"),
+        ),
+    ) -> None:
+        self.requests: list[Any] = []
+        self.cancel_events: list[threading.Event] = []
+        self.chunks = chunks
+        self.status = status
+        self.headers = headers
+        self.close_calls = 0
+        self.response_close_calls = 0
+
+    def send(self, request: Any, cancel: threading.Event) -> ResponsesUpstreamResponse:
+        self.requests.append(request)
+        self.cancel_events.append(cancel)
+
+        def close_response() -> None:
+            self.response_close_calls += 1
+
+        return ResponsesUpstreamResponse(
+            status=self.status,
+            reason="OK" if self.status == 200 else "Bad Request",
+            headers=self.headers,
+            body=self.chunks,
+            close_callback=close_response,
+        )
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+def _body(
+    *,
+    model: str = MODEL,
+    tools: list[dict[str, Any]] | None = None,
+    extra: dict[str, Any] | None = None,
+) -> bytes:
+    record: dict[str, Any] = {
+        "model": model,
+        "instructions": "Use only the evaluation tools.",
+        "input": [{"role": "user", "content": "move the object"}],
+        "tools": tools if tools is not None else [tool.as_request_record() for tool in TOOLS],
+        "tool_choice": "auto",
+        "parallel_tool_calls": True,
+        "store": False,
+        "stream": True,
+        "include": ["reasoning.encrypted_content"],
+    }
+    if extra:
+        record.update(extra)
+    return json.dumps(record, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def _host(
+    tmp_path: Path,
+    transport: Any,
+    *,
+    limits: ResponsesProxyLimits | None = None,
+) -> HostResponsesProxy:
+    return HostResponsesProxy(
+        episode_id=EPISODE_ID,
+        descriptor_path=tmp_path / RESPONSES_PROXY_DESCRIPTOR_NAME,
+        model=MODEL,
+        tools=TOOLS,
+        transport=transport,
+        limits=limits,
+    )
+
+
+def _wire(body: bytes, *, request_id: str = "request-1") -> dict[str, Any]:
+    return {
+        "version": RESPONSES_PROXY_PROTOCOL_VERSION,
+        "kind": "codex_responses_request",
+        "episode_id": EPISODE_ID,
+        "request_id": request_id,
+        "method": "POST",
+        "path": "/v1/responses",
+        "headers": [
+            ["accept", "text/event-stream"],
+            ["content-type", "application/json"],
+            ["originator", "Codex Desktop"],
+            ["x-client-request-id", "sandbox-visible-id"],
+        ],
+        "body_base64": base64.b64encode(body).decode("ascii"),
+    }
+
+
+def _client(host: HostResponsesProxy) -> AuthenticatedTaskSocketClient:
+    return AuthenticatedTaskSocketClient(
+        host.descriptor_path,
+        expected_episode_id=EPISODE_ID,
+        max_message_bytes=host.max_frame_bytes,
+    )
+
+
+def _read_frames(client: AuthenticatedTaskSocketClient) -> list[dict[str, Any]]:
+    frames: list[dict[str, Any]] = []
+    while True:
+        frame = client.receive_message()
+        frames.append(frame)
+        if frame["kind"] in {"codex_responses_end", "codex_responses_error"}:
+            return frames
+
+
+def _http_request(
+    body: bytes,
+    *,
+    method: str = "POST",
+    path: str = "/v1/responses",
+    extra_headers: tuple[tuple[str, str], ...] = (),
+) -> bytes:
+    headers = (
+        ("Host", "127.0.0.1:8765"),
+        ("Accept", "text/event-stream"),
+        ("Content-Type", "application/json"),
+        ("Authorization", "Bearer sandbox-placeholder-not-provider-key"),
+        ("Content-Length", str(len(body))),
+        *extra_headers,
+    )
+    head = f"{method} {path} HTTP/1.1\r\n" + "".join(
+        f"{name}: {value}\r\n" for name, value in headers
+    )
+    return head.encode("latin-1") + b"\r\n" + body
+
+
+def _relay_request(relay: StrictResponsesRelay, request: bytes) -> bytes:
+    peer, client = socket.socketpair()
+    errors: list[BaseException] = []
+
+    def serve() -> None:
+        try:
+            with peer:
+                relay.handle_connection(peer)
+        except BaseException as exc:  # noqa: BLE001 - asserted by caller
+            errors.append(exc)
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    with client:
+        client.sendall(request)
+        response = bytearray()
+        while True:
+            chunk = client.recv(65536)
+            if not chunk:
+                break
+            response.extend(chunk)
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+    assert errors == []
+    return bytes(response)
+
+
+def test_real_uds_and_relay_preserve_body_sse_and_safe_headers(tmp_path: Path) -> None:
+    transport = _RecordingTransport(
+        chunks=(SSE_BYTES[:17], SSE_BYTES[17:]),
+        headers=(
+            ("Content-Type", "text/event-stream"),
+            ("Transfer-Encoding", "chunked"),
+            ("Connection", "X-Internal, keep-alive"),
+            ("X-Internal", "must-not-cross-relay"),
+            ("X-Request-Id", "upstream-1"),
+        ),
+    )
+    body = _body()
+    with _host(tmp_path, transport) as host:
+        relay = StrictResponsesRelay(
+            descriptor_path=host.descriptor_path,
+            episode_id=EPISODE_ID,
+            limits=ResponsesProxyLimits(),
+        )
+        response = _relay_request(relay, _http_request(body))
+
+        head, returned_body = response.split(b"\r\n\r\n", 1)
+        assert head.startswith(b"HTTP/1.1 200 OK\r\n")
+        assert b"Content-Type: text/event-stream" in head
+        assert b"X-Request-Id: upstream-1" in head
+        assert b"Transfer-Encoding" not in head
+        assert b"X-Internal" not in head
+        assert b"must-not-cross-relay" not in head
+        assert b"Cache-Control" not in head
+        assert head.split(b"\r\n") == [
+            b"HTTP/1.1 200 OK",
+            b"Content-Type: text/event-stream",
+            b"X-Request-Id: upstream-1",
+            b"Connection: close",
+        ]
+        assert returned_body == SSE_BYTES
+
+        [upstream_request] = transport.requests
+        assert upstream_request.body is body or upstream_request.body == body
+        assert upstream_request.body == body
+        assert dict(upstream_request.headers) == {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+        }
+        assert b"sandbox-placeholder-not-provider-key" not in upstream_request.body
+
+    assert transport.close_calls == 1
+    assert transport.response_close_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("mutate", "expected"),
+    [
+        (lambda record: record.__setitem__("model", "other"), "fixed model"),
+        (lambda record: record.__setitem__("provider", "other"), "forbidden"),
+        (lambda record: record.__setitem__("prompt", {"id": "pmpt_other"}), "forbidden"),
+        (lambda record: record.__setitem__("store", True), "storage"),
+        (
+            lambda record: record["tools"].append({"type": "web_search"}),
+            "reviewed evaluation catalog",
+        ),
+        (lambda record: record["tools"].reverse(), "reviewed evaluation catalog"),
+        (
+            lambda record: record["tools"][0].__setitem__("description", "changed"),
+            "reviewed evaluation catalog",
+        ),
+        (
+            lambda record: record["tools"][0].__setitem__("strict", 0),
+            "reviewed evaluation catalog",
+        ),
+    ],
+)
+def test_host_rejects_identity_tool_and_state_changes_before_upstream(
+    tmp_path: Path,
+    mutate: Any,
+    expected: str,
+) -> None:
+    transport = _RecordingTransport()
+    record = json.loads(_body())
+    mutate(record)
+    body = json.dumps(record, separators=(",", ":")).encode()
+    host = _host(tmp_path, transport)
+    try:
+        with _client(host) as client:
+            client.send_message(_wire(body))
+            [frame] = _read_frames(client)
+        assert frame["kind"] == "codex_responses_error"
+        assert frame["status"] == 403
+        assert transport.requests == []
+        assert expected in str(host.fatal_error)
+        with pytest.raises(ResponsesProxyFatalError):
+            host.raise_if_failed()
+    finally:
+        host.close()
+
+
+def test_relay_rejects_method_path_chunking_and_unreviewed_headers_without_uds(
+    tmp_path: Path,
+) -> None:
+    transport = _RecordingTransport()
+    with _host(tmp_path, transport) as host:
+        relay = StrictResponsesRelay(
+            descriptor_path=host.descriptor_path,
+            episode_id=EPISODE_ID,
+        )
+        requests = (
+            _http_request(_body(), method="GET"),
+            _http_request(_body(), path="/v1/responses?provider=other"),
+            _http_request(_body(), extra_headers=(("Transfer-Encoding", "chunked"),)),
+            _http_request(_body(), extra_headers=(("Content-Length", "1"),)),
+            _http_request(_body(), extra_headers=(("OpenAI-Project", "other"),)),
+            _http_request(_body(), extra_headers=(("X-Unknown", "value"),)),
+        )
+        responses = [_relay_request(relay, request) for request in requests]
+
+    expected_statuses = (b"HTTP/1.1 400", b"HTTP/1.1 404", b"HTTP/1.1 405")
+    assert all(response.startswith(expected_statuses) for response in responses)
+    assert transport.requests == []
+
+
+def test_relay_turns_host_policy_rejection_into_http_403(tmp_path: Path) -> None:
+    transport = _RecordingTransport()
+    tools = [tool.as_request_record() for tool in TOOLS]
+    tools.append({"type": "web_search"})
+    host = _host(tmp_path, transport)
+    try:
+        relay = StrictResponsesRelay(
+            descriptor_path=host.descriptor_path,
+            episode_id=EPISODE_ID,
+        )
+        response = _relay_request(relay, _http_request(_body(tools=tools)))
+        assert response.startswith(b"HTTP/1.1 403 Forbidden")
+        assert b"Responses request rejected by host policy" in response
+        assert transport.requests == []
+    finally:
+        host.close()
+
+
+def test_relay_request_deadline_cannot_be_extended_by_slow_drip(tmp_path: Path) -> None:
+    relay = StrictResponsesRelay(
+        descriptor_path=tmp_path / "unused-descriptor.json",
+        episode_id=EPISODE_ID,
+        limits=ResponsesProxyLimits(request_timeout_s=0.3),
+    )
+    peer, client = socket.socketpair()
+    errors: list[BaseException] = []
+
+    def serve() -> None:
+        try:
+            with peer:
+                relay.handle_connection(peer)
+        except BaseException as exc:  # noqa: BLE001 - asserted below
+            errors.append(exc)
+
+    thread = threading.Thread(target=serve)
+    started = time.monotonic()
+    thread.start()
+    with client:
+        client.sendall(b"P")
+        time.sleep(0.2)
+        client.sendall(b"O")
+        client.settimeout(0.2)
+        response = client.recv(65536)
+    elapsed = time.monotonic() - started
+    thread.join(timeout=1)
+
+    assert not thread.is_alive()
+    assert errors == []
+    assert response.startswith(b"HTTP/1.1 408 Request Timeout")
+    assert elapsed < 0.45
+
+
+def test_direct_protocol_streams_non_success_status_and_exact_bytes(tmp_path: Path) -> None:
+    raw = b'{"error":{"message":"upstream bytes"}}'
+    transport = _RecordingTransport(
+        chunks=(raw[:3], raw[3:]),
+        status=400,
+        headers=(("Content-Type", "application/json"), ("Content-Length", str(len(raw)))),
+    )
+    with _host(tmp_path, transport) as host, _client(host) as client:
+        client.send_message(_wire(_body()))
+        frames = _read_frames(client)
+
+    assert frames[0]["kind"] == "codex_responses_start"
+    assert frames[0]["status"] == 400
+    chunks = [
+        base64.b64decode(frame["data_base64"])
+        for frame in frames
+        if frame["kind"] == "codex_responses_body"
+    ]
+    assert b"".join(chunks) == raw
+    assert frames[-1]["kind"] == "codex_responses_end"
+    assert len(transport.requests) == 1
+
+
+def test_duplicate_request_id_is_rejected_without_a_second_upstream_call(
+    tmp_path: Path,
+) -> None:
+    transport = _RecordingTransport()
+    host = _host(tmp_path, transport)
+    try:
+        with _client(host) as first:
+            first.send_message(_wire(_body(), request_id="same"))
+            assert _read_frames(first)[-1]["kind"] == "codex_responses_end"
+        with _client(host) as second:
+            second.send_message(_wire(_body(), request_id="same"))
+            [failure] = _read_frames(second)
+        assert failure["kind"] == "codex_responses_error"
+        assert len(transport.requests) == 1
+    finally:
+        host.close()
+
+
+def test_timeout_cancels_upstream_once_and_returns_terminal_error(tmp_path: Path) -> None:
+    started = threading.Event()
+    observed_cancel = threading.Event()
+
+    class _WaitingTransport(_RecordingTransport):
+        def send(self, request: Any, cancel: threading.Event) -> ResponsesUpstreamResponse:
+            self.requests.append(request)
+            self.cancel_events.append(cancel)
+
+            def chunks() -> Iterable[bytes]:
+                started.set()
+                assert cancel.wait(1)
+                observed_cancel.set()
+                if False:
+                    yield b""
+
+            return ResponsesUpstreamResponse(200, "OK", (), chunks())
+
+    transport = _WaitingTransport()
+    limits = ResponsesProxyLimits(request_timeout_s=0.05, cleanup_timeout_s=0.5)
+    host = _host(tmp_path, transport, limits=limits)
+    try:
+        with _client(host) as client:
+            client.send_message(_wire(_body()))
+            frames = _read_frames(client)
+        assert started.wait(1)
+        assert observed_cancel.wait(1)
+        assert frames[0]["kind"] == "codex_responses_start"
+        assert frames[-1]["kind"] == "codex_responses_error"
+        assert frames[-1]["after_start"] is True
+        assert len(transport.requests) == 1
+    finally:
+        host.close()
+
+
+def test_response_aggregate_limit_fails_after_start_without_buffering(tmp_path: Path) -> None:
+    transport = _RecordingTransport(chunks=(b"12345", b"67890"))
+    limits = ResponsesProxyLimits(
+        max_response_chunk_bytes=5,
+        max_aggregate_response_bytes=7,
+    )
+    host = _host(tmp_path, transport, limits=limits)
+    try:
+        with _client(host) as client:
+            client.send_message(_wire(_body()))
+            frames = _read_frames(client)
+        assert [frame["kind"] for frame in frames] == [
+            "codex_responses_start",
+            "codex_responses_body",
+            "codex_responses_error",
+        ]
+        assert base64.b64decode(frames[1]["data_base64"]) == b"12345"
+        assert frames[-1]["after_start"] is True
+    finally:
+        host.close()
+
+
+def test_response_cleanup_failure_is_terminal_before_success(tmp_path: Path) -> None:
+    class _BadResponseCleanupTransport(_RecordingTransport):
+        def send(self, request: Any, cancel: threading.Event) -> ResponsesUpstreamResponse:
+            self.requests.append(request)
+            self.cancel_events.append(cancel)
+
+            def fail_close() -> None:
+                self.response_close_calls += 1
+                raise RuntimeError("response cleanup failed")
+
+            return ResponsesUpstreamResponse(
+                status=200,
+                reason="OK",
+                headers=(("Content-Type", "text/event-stream"),),
+                body=(SSE_BYTES,),
+                close_callback=fail_close,
+            )
+
+    transport = _BadResponseCleanupTransport()
+    host = _host(tmp_path, transport)
+    try:
+        with _client(host) as client:
+            client.send_message(_wire(_body()))
+            frames = _read_frames(client)
+        assert [frame["kind"] for frame in frames] == [
+            "codex_responses_start",
+            "codex_responses_body",
+            "codex_responses_error",
+        ]
+        assert frames[-1]["after_start"] is True
+        assert transport.response_close_calls == 1
+        with pytest.raises(ResponsesProxyFatalError):
+            host.raise_if_failed()
+    finally:
+        host.close()
+
+
+def test_client_disconnect_sets_the_host_cancel_event(tmp_path: Path) -> None:
+    started = threading.Event()
+    cancelled = threading.Event()
+
+    class _DisconnectTransport(_RecordingTransport):
+        def send(self, request: Any, cancel: threading.Event) -> ResponsesUpstreamResponse:
+            self.requests.append(request)
+            self.cancel_events.append(cancel)
+
+            def chunks() -> Iterable[bytes]:
+                started.set()
+                while not cancel.wait(0.005):
+                    pass
+                cancelled.set()
+                if False:
+                    yield b""
+
+            return ResponsesUpstreamResponse(200, "OK", (), chunks())
+
+    transport = _DisconnectTransport()
+    limits = ResponsesProxyLimits(max_connections=2, max_concurrent_requests=1)
+    host = _host(tmp_path, transport, limits=limits)
+    relay = StrictResponsesRelay(
+        descriptor_path=host.descriptor_path,
+        episode_id=EPISODE_ID,
+        limits=limits,
+    )
+    peer, client = socket.socketpair()
+    errors: list[BaseException] = []
+
+    def serve() -> None:
+        try:
+            with peer:
+                relay.handle_connection(peer)
+        except BaseException as exc:  # noqa: BLE001 - asserted below
+            errors.append(exc)
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    client.sendall(_http_request(_body()))
+    assert started.wait(1)
+    client.close()
+    assert cancelled.wait(1)
+    thread.join(timeout=2)
+    try:
+        assert not thread.is_alive()
+        assert errors == []
+        assert len(transport.requests) == 1
+    finally:
+        host.close()
+
+
+def test_cleanup_failure_is_visible_and_close_is_idempotent(tmp_path: Path) -> None:
+    class _BadCleanupTransport(_RecordingTransport):
+        def close(self) -> None:
+            self.close_calls += 1
+            raise RuntimeError("cleanup failed")
+
+    transport = _BadCleanupTransport()
+    host = _host(tmp_path, transport)
+    with pytest.raises(ResponsesProxyFatalError, match="cleanup"):
+        host.close()
+    host.close()
+    assert transport.close_calls == 1
+
+
+def test_limits_reserve_a_control_connection_for_each_active_request() -> None:
+    with pytest.raises(ValueError, match="cancellation connection"):
+        ResponsesProxyLimits(max_connections=1, max_concurrent_requests=1)
+
+
+def test_startup_failure_closes_host_transport(tmp_path: Path, monkeypatch: Any) -> None:
+    def fail_bind(**_kwargs: Any) -> None:
+        raise RuntimeError("bind failed")
+
+    monkeypatch.setattr(
+        "alphaapollo.reasoning.runtime.external.agents._codex.responses_proxy."
+        "AuthenticatedTaskSocketServer",
+        fail_bind,
+    )
+    transport = _RecordingTransport()
+    with pytest.raises(RuntimeError, match="bind failed"):
+        _host(tmp_path, transport)
+    assert transport.close_calls == 1
+
+
+def test_fixed_http_transport_keeps_route_and_credential_host_only(monkeypatch: Any) -> None:
+    captured: dict[str, Any] = {}
+
+    class _Response:
+        status = 200
+        reason = "OK"
+
+        def getheaders(self) -> list[tuple[str, str]]:
+            return [("Content-Type", "text/event-stream")]
+
+        def read(self, _size: int) -> bytes:
+            return b""
+
+    class _Connection:
+        sock = None
+
+        def __init__(self, host: str, port: int | None, timeout: float) -> None:
+            captured.update(host=host, port=port, timeout=timeout)
+
+        def request(
+            self,
+            method: str,
+            path: str,
+            *,
+            body: bytes,
+            headers: dict[str, str],
+        ) -> None:
+            captured.update(method=method, path=path, body=body, headers=headers)
+
+        def getresponse(self) -> _Response:
+            return _Response()
+
+        def close(self) -> None:
+            captured["closed"] = True
+
+    monkeypatch.setattr("http.client.HTTPSConnection", _Connection)
+    transport = FixedHttpResponsesTransport(
+        endpoint="https://provider.example/v1/responses",
+        authorization="Bearer host-secret",
+        fixed_headers={"OpenAI-Beta": "responses=reviewed"},
+    )
+    request_body = _body()
+    response = transport.send(
+        type(
+            "Request",
+            (),
+            {
+                "body": request_body,
+                "headers": (("content-type", "application/json"),),
+                "timeout_s": 3.0,
+            },
+        )(),
+        threading.Event(),
+    )
+    assert list(response.body) == []
+    response.close()
+    transport.close()
+
+    assert captured["method"] == "POST"
+    assert captured["path"] == "/v1/responses"
+    assert captured["body"] == request_body
+    assert captured["headers"]["authorization"] == "Bearer host-secret"
+    assert captured["headers"]["openai-beta"] == "responses=reviewed"
+    assert "host-secret" not in repr(transport)
+
+
+def test_host_descriptor_never_serializes_upstream_route_or_credential(tmp_path: Path) -> None:
+    transport = FixedHttpResponsesTransport(
+        endpoint="https://provider.example/v1/responses",
+        authorization="Bearer host-secret",
+    )
+    with _host(tmp_path, transport) as host:
+        descriptor = host.descriptor_path.read_text()
+        assert "host-secret" not in descriptor
+        assert "provider.example" not in descriptor
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://provider.example/v1/responses",
+        "https://provider.example/v1/chat/completions",
+        "https://user:secret@provider.example/v1/responses",
+        "https://provider.example/v1/responses?deployment=other",
+        "https://provider.example:not-a-port/v1/responses",
+        "https://provider.example:70000/v1/responses",
+    ],
+)
+def test_fixed_http_transport_rejects_mutable_or_insecure_routes(endpoint: str) -> None:
+    with pytest.raises(ValueError):
+        FixedHttpResponsesTransport(endpoint=endpoint, authorization="Bearer host-secret")
+
+
+def test_tool_projection_matches_captured_codex_0151_shape() -> None:
+    tool = CodexResponsesTool.from_dynamic_tool(
+        {
+            "type": "function",
+            "name": "vla_act",
+            "description": "Act",
+            "inputSchema": {"type": "object", "properties": {}},
+        }
+    )
+    assert tool.as_request_record() == {
+        "type": "function",
+        "name": "vla_act",
+        "description": "Act",
+        "strict": False,
+        "parameters": {"type": "object", "properties": {}},
+    }
