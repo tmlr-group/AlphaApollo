@@ -361,6 +361,44 @@ def test_group_local_rejection_preserves_eligibility_decision() -> None:
     assert error.eligibility[0].reasons == ("policy_version_mismatch",)
 
 
+def test_group_local_rejection_preserves_other_trainable_groups() -> None:
+    first = _attempt()
+    second_job = RolloutJob(
+        job_id="job-2",
+        trajectory_id="trajectory-2",
+        group_id="group-2",
+        sample_id=0,
+        requested_weights_version=POLICY.weights_version,
+    )
+    second = RolloutAttempt(attempt_id="attempt-2", job=second_job)
+    groups = (
+        RolloutGroupAdmission(first.job.group_id, (first.job,)),
+        RolloutGroupAdmission(second.job.group_id, (second.job,)),
+    )
+    stale = replace(
+        _trajectory(first),
+        turns=(_turn(replace(POLICY, weights_version="step-5")),),
+    )
+    trainable = _trajectory(second)
+
+    scheduled = SequentialRolloutScheduler().run(
+        groups,
+        (first, second),
+        execute=lambda _active: (
+            SimpleNamespace(task_id=first.job.trajectory_id),
+            SimpleNamespace(task_id=second.job.trajectory_id),
+        ),
+        evaluate=lambda _results: LearningTrajectoryBatch((stale, trainable)),
+    )
+
+    assert scheduled.trajectories == LearningTrajectoryBatch((trainable,))
+    assert tuple(item.decision for item in scheduled.eligibility) == (
+        GroupDecision.DROP,
+        GroupDecision.TRAIN,
+    )
+    assert len(scheduled.outcomes) == 2
+
+
 def test_cancellation_preserves_cancellation_semantics_and_terminal_accounting() -> None:
     attempt = _attempt()
     admission = RolloutGroupAdmission("group", (attempt.job,))

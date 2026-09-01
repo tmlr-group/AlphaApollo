@@ -122,28 +122,40 @@ class SequentialRolloutScheduler:
                 decide_group_eligibility(group, outcomes, max_retries=self.max_retries)
                 for group in groups
             )
-            if any(item.decision is not GroupDecision.TRAIN for item in eligibility):
+            rejected = tuple(
+                item for item in eligibility if item.decision is not GroupDecision.TRAIN
+            )
+            if rejected:
                 failure = RolloutFailure(
                     scope=FailureScope.GROUP_LOCAL,
                     reason="group_ineligible",
                     stage="eligibility",
                 )
-                rejected_groups = {
-                    item.group_id
-                    for item in eligibility
-                    if item.decision is not GroupDecision.TRAIN
-                }
+                rejected_groups = {item.group_id for item in rejected}
                 self._emit_failure(
                     tuple(
                         attempt for attempt in attempts if attempt.job.group_id in rejected_groups
                     ),
                     failure,
                 )
-                raise RolloutBatchError(
-                    "rollout group is not eligible for deterministic collation",
-                    failure=failure,
-                    outcomes=outcomes,
-                    eligibility=eligibility,
+                trainable_groups = {
+                    item.group_id
+                    for item in eligibility
+                    if item.decision is GroupDecision.TRAIN
+                }
+                if not trainable_groups:
+                    raise RolloutBatchError(
+                        "no rollout group is eligible for deterministic collation",
+                        failure=failure,
+                        outcomes=outcomes,
+                        eligibility=eligibility,
+                    )
+                trajectories = LearningTrajectoryBatch(
+                    tuple(
+                        trajectory
+                        for trajectory in trajectories.trajectories
+                        if trajectory.group_id in trainable_groups
+                    )
                 )
             return ScheduledRollout(trajectories, outcomes, eligibility)
         except RolloutBatchError:
