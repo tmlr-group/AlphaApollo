@@ -774,3 +774,40 @@ def test_workflow_result_retains_agent_and_verifier_trajectory_ids() -> None:
     assert result.trajectory_refs == tuple(dict.fromkeys(result.trajectory_refs))
     assert len(result.trajectory_refs) == 3
     assert any(":verify:" in task_id for task_id in result.trajectory_refs)
+
+
+def test_memory_finalizer_cannot_invent_an_output_outside_workflow_history() -> None:
+    class InventingMemory:
+        def render_context(self, *_args: object, **_kwargs: object) -> str:
+            return ""
+
+        def task_metadata(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+            return {}
+
+        def observe_output(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        def finalize_output(self, *_args: object, **_kwargs: object) -> AgentResult:
+            return AgentResult(task_id="unrelated", final_text="invented")
+
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "memory_provenance",
+                "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
+                "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
+                "entry_step": "solve",
+                "transitions": [],
+            }
+        )
+    )
+    executor = WorkflowExecutor(
+        workflow,
+        runtimes={"runtime": FakeRuntime(lambda _task: "answer")},
+        verifiers={},
+        memory=InventingMemory(),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="does not match Workflow history"):
+        executor.run(WorkflowInput(input_id="one", problem="problem"))

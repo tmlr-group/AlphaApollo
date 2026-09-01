@@ -446,7 +446,6 @@ class WorkflowExecutor:
                 selected_step_id = _source_step_id(
                     selected_slot.history,
                     selected,
-                    fallback=self.workflow.output_step_id,
                 )
             steps = tuple(step for slot in slots for step in slot.history)
             completed = len(outputs) == len(slots)
@@ -467,8 +466,6 @@ class WorkflowExecutor:
 def _source_step_id(
     history: Sequence[StepResult],
     selected: WorkflowStepOutput,
-    *,
-    fallback: str,
 ) -> str:
     """Resolve a finalized output back to its original Workflow step.
 
@@ -499,7 +496,9 @@ def _source_step_id(
         raise WorkflowExecutionError(
             "workflow memory finalizer returned an output with ambiguous source identity"
         )
-    return fallback
+    raise WorkflowExecutionError(
+        "workflow memory finalizer returned an output that does not match Workflow history"
+    )
 
 
 def _validate_registry(
