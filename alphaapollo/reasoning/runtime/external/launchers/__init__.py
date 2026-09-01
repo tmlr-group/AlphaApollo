@@ -11,11 +11,21 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from alphaapollo.reasoning.runtime.external.cli import CliRunner
+from alphaapollo.reasoning.runtime.external.launchers.bubblewrap import BubblewrapCliRunner
 from alphaapollo.reasoning.runtime.external.launchers.podman import PodmanCliRunner
 
 __all__ = ["available_launchers", "build_cli_runner"]
 
-_LAUNCHERS = ("host", "podman")
+_LAUNCHERS = ("host", "bubblewrap", "podman")
+_BUBBLEWRAP_OPTIONS = frozenset(
+    {
+        "runtime_assets",
+        "network",
+        "pass_env",
+        "bwrap",
+        "max_output_bytes",
+    }
+)
 _PODMAN_OPTIONS = frozenset(
     {
         "image",
@@ -41,8 +51,8 @@ def build_cli_runner(value: Mapping[str, Any] | None) -> CliRunner | None:
     """Build one shared runner from a closed launcher document.
 
     Omitting ``launcher`` and selecting ``host`` are deliberately identical:
-    both preserve the existing local subprocess path. Selecting Podman never
-    falls back to that path if Podman or the configured image is unavailable.
+    both preserve the existing local subprocess path. Selecting Bubblewrap or
+    Podman never falls back to that path if its isolation boundary is unavailable.
     """
 
     if value is None:
@@ -62,6 +72,24 @@ def build_cli_runner(value: Mapping[str, Any] | None) -> CliRunner | None:
         if options:
             raise ValueError("launcher.type 'host' does not accept options")
         return None
+
+    if launcher_type == "bubblewrap":
+        unknown_options = set(options) - _BUBBLEWRAP_OPTIONS
+        if unknown_options:
+            raise ValueError(f"bubblewrap launcher has unknown options: {sorted(unknown_options)}")
+        runtime_assets = options.get("runtime_assets", {})
+        if not isinstance(runtime_assets, Mapping):
+            raise TypeError("bubblewrap launcher options.runtime_assets must be a mapping")
+        pass_env = options.get("pass_env", ())
+        if isinstance(pass_env, (str, bytes)) or not isinstance(pass_env, Sequence):
+            raise TypeError("bubblewrap launcher options.pass_env must be a sequence of names")
+        return BubblewrapCliRunner(
+            runtime_assets=runtime_assets,
+            network=options.get("network", "none"),
+            pass_env=tuple(pass_env),
+            bwrap=options.get("bwrap", "bwrap"),
+            max_output_bytes=options.get("max_output_bytes", 64 * 1024 * 1024),
+        )
 
     unknown_options = set(options) - _PODMAN_OPTIONS
     if unknown_options:

@@ -44,6 +44,7 @@ import shutil
 import tempfile
 import threading
 import time
+import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -72,8 +73,10 @@ from alphaapollo.reasoning.runtime.environment_lifecycle import (
 
 __all__ = [
     "EVENT_KINDS",
+    "ENVIRONMENT_CAPABILITY_TRANSPORTS",
     "POLICY_SOURCE_EXTERNAL_AGENT",
     "TERMINATION_REASONS",
+    "EnvironmentCapabilityBinder",
     "ExternalAgentRuntime",
     "ExternalAgentSession",
     "ExternalEvent",
@@ -92,6 +95,11 @@ POLICY_SOURCE_EXTERNAL_AGENT = "external_agent"
 EVENT_KINDS = frozenset({"message", "reasoning", "tool_call", "tool_result", "error"})
 
 TERMINATION_REASONS = frozenset({"final", "truncated", "external_error", "cancelled", "timeout"})
+
+#: The compatibility bridge remains the default. ``mcp_task_socket`` is an
+#: explicit capability because a session must bind its descriptor into the
+#: agent sandbox before the first model turn.
+ENVIRONMENT_CAPABILITY_TRANSPORTS = frozenset({"legacy", "mcp_task_socket"})
 
 _GENERATION_KINDS = frozenset({"message", "reasoning", "tool_call"})
 
@@ -185,6 +193,81 @@ class ExternalAgentSession(Protocol):
     def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome: ...
 
     def close(self) -> None: ...
+
+
+@runtime_checkable
+class EnvironmentCapabilityBinder(Protocol):
+    """Optional session seam for a Runtime-owned MCP task capability.
+
+    Host paths identify the descriptor and socket inode the launcher must make
+    available. ``public_socket_path`` is the absolute path advertised to the
+    launched process. No bearer token crosses this API; the mode-0600
+    descriptor remains the only credential source.
+    """
+
+    def bind_environment_capability(
+        self,
+        *,
+        descriptor_path: Path,
+        socket_path: Path,
+        public_socket_path: Path,
+        episode_id: str,
+        schema_sha256: str,
+        tools: Sequence[Mapping[str, Any]],
+    ) -> None: ...
+
+
+def _validate_environment_tool_ids(value: object) -> tuple[str, ...]:
+    """Freeze one explicit task-socket catalog without silently normalizing it."""
+
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise TypeError("environment_tool_ids must be a sequence of tool ids")
+    tool_ids = tuple(value)
+    for tool_id in tool_ids:
+        if not isinstance(tool_id, str) or not tool_id.strip():
+            raise ValueError("environment_tool_ids must contain non-empty strings")
+    if len(set(tool_ids)) != len(tool_ids):
+        raise ValueError("environment_tool_ids must not contain duplicates")
+    return tool_ids
+
+
+def _new_environment_episode_id(task_id: str) -> str:
+    """Return a fresh, bounded capability identity for one Runtime execution."""
+
+    readable = _safe_path_component(task_id, limit=48) or "episode"
+    return f"{readable}-{uuid.uuid4().hex}"
+
+
+def _bind_environment_capability(
+    session: ExternalAgentSession,
+    *,
+    descriptor_path: Path,
+    socket_path: Path,
+    public_socket_path: Path,
+    episode_id: str,
+    schema_sha256: str,
+    tools: Sequence[Mapping[str, Any]],
+) -> None:
+    """Bind a Runtime-created task capability before a session may run.
+
+    The session owns only launcher-specific projection (for example, mounting
+    the host socket at ``public_socket_path``). The Runtime retains descriptor,
+    transport, Environment, transition, and cleanup ownership.
+    """
+
+    if not isinstance(session, EnvironmentCapabilityBinder):
+        raise TypeError(
+            "mcp_task_socket transport requires the external session to expose "
+            "bind_environment_capability()"
+        )
+    session.bind_environment_capability(
+        descriptor_path=descriptor_path,
+        socket_path=socket_path,
+        public_socket_path=public_socket_path,
+        episode_id=episode_id,
+        schema_sha256=schema_sha256,
+        tools=tuple(dict(tool) for tool in tools),
+    )
 
 
 class _PostTerminationStop:
@@ -981,6 +1064,9 @@ class ExternalAgentRuntime(AgentRuntime):
         reuse_workspace: bool = False,
         concurrency: int = 1,
         environment_factory: Callable[[AgentTask], Any] | None = None,
+        environment_capability_transport: str = "legacy",
+        environment_tool_ids: Sequence[str] = (),
+        environment_task_socket_public_path: Path | str | None = None,
         temperature: float = 1.0,
         max_tokens: int = 4096,
         top_p: float = 1.0,
@@ -992,6 +1078,37 @@ class ExternalAgentRuntime(AgentRuntime):
             raise TypeError("session_factory must be callable")
         if environment_factory is not None and not callable(environment_factory):
             raise TypeError("environment_factory must be callable when provided")
+        if (
+            not isinstance(environment_capability_transport, str)
+            or environment_capability_transport not in ENVIRONMENT_CAPABILITY_TRANSPORTS
+        ):
+            raise ValueError(
+                "environment_capability_transport must be one of "
+                f"{sorted(ENVIRONMENT_CAPABILITY_TRANSPORTS)}"
+            )
+        environment_tool_ids = _validate_environment_tool_ids(environment_tool_ids)
+        if environment_capability_transport == "mcp_task_socket":
+            if environment_factory is None:
+                raise ValueError(
+                    "mcp_task_socket environment transport requires environment_factory"
+                )
+            if not environment_tool_ids:
+                raise ValueError(
+                    "mcp_task_socket environment transport requires environment_tool_ids"
+                )
+        elif environment_tool_ids:
+            raise ValueError("environment_tool_ids are only valid with mcp_task_socket transport")
+        if environment_task_socket_public_path is not None:
+            if environment_capability_transport != "mcp_task_socket":
+                raise ValueError(
+                    "environment_task_socket_public_path is only valid with "
+                    "mcp_task_socket transport"
+                )
+            public_path = Path(environment_task_socket_public_path)
+            if not public_path.is_absolute():
+                raise ValueError("environment_task_socket_public_path must be absolute")
+        else:
+            public_path = None
         for name, value in (("agent", agent), ("model", model)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string")
@@ -1025,6 +1142,9 @@ class ExternalAgentRuntime(AgentRuntime):
         self._reuse_workspace = reuse_workspace
         self._concurrency = concurrency
         self._environment_factory = environment_factory
+        self._environment_capability_transport = environment_capability_transport
+        self._environment_tool_ids = environment_tool_ids
+        self._environment_task_socket_public_path = public_path
         self._workspace_prepare = workspace_prepare
         self._workspace_observe = workspace_observe
         self._post_termination_grace_s = float(post_termination_grace_s)
@@ -1107,6 +1227,7 @@ class ExternalAgentRuntime(AgentRuntime):
                 rejected_post_termination_calls = 0
                 execution_error: BaseException | None = None
                 post_termination_stop: _PostTerminationStop | None = None
+                environment_capability_metadata: dict[str, Any] | None = None
                 try:
                     if self._workspace_prepare is not None:
                         self._workspace_prepare(task, workspaces[index])
@@ -1130,6 +1251,36 @@ class ExternalAgentRuntime(AgentRuntime):
                                 )
                             environments.append(environment.raw)
                         environment_init = environment.initialize(task, seed=None)
+                        from alphaapollo.reasoning.runtime.external.bridge import (
+                            environment_socket as socket_bridge,
+                        )
+
+                        post_termination_stop = _PostTerminationStop(self._post_termination_grace_s)
+                        if self._environment_capability_transport == "mcp_task_socket":
+                            episode_id = _new_environment_episode_id(task.task_id)
+                            environment_socket = socket_bridge.RuntimeEnvironmentTaskSocket(
+                                environment,
+                                workspaces[index] / socket_bridge.TASK_SOCKET_DESCRIPTOR_NAME,
+                                episode_id=episode_id,
+                                tool_ids=self._environment_tool_ids,
+                                public_socket_path=self._environment_task_socket_public_path,
+                                on_terminal=post_termination_stop.arm,
+                            )
+                            _bind_environment_capability(
+                                session,
+                                descriptor_path=environment_socket.descriptor_path,
+                                socket_path=environment_socket.socket_path,
+                                public_socket_path=Path(environment_socket.descriptor.socket_path),
+                                episode_id=episode_id,
+                                schema_sha256=environment_socket.schema_sha256,
+                                tools=environment_socket.tools,
+                            )
+                            environment_capability_metadata = {
+                                "transport": "mcp_task_socket",
+                                "episode_id": episode_id,
+                                "schema_sha256": environment_socket.schema_sha256,
+                                "tools": [tool["name"] for tool in environment_socket.tools],
+                            }
                         initial_observation = environment_init.observation
                         if initial_observation not in (None, ""):
                             session_task = replace(
@@ -1141,16 +1292,12 @@ class ExternalAgentRuntime(AgentRuntime):
                                     workspace=workspaces[index],
                                 ),
                             )
-                        from alphaapollo.reasoning.runtime.external.bridge import (
-                            environment_socket as socket_bridge,
-                        )
-
-                        post_termination_stop = _PostTerminationStop(self._post_termination_grace_s)
-                        environment_socket = socket_bridge.RuntimeEnvironmentSocket(
-                            environment,
-                            workspaces[index] / socket_bridge.ENVIRONMENT_SOCKET_NAME,
-                            on_terminal=post_termination_stop.arm,
-                        )
+                        if self._environment_capability_transport == "legacy":
+                            environment_socket = socket_bridge.RuntimeEnvironmentSocket(
+                                environment,
+                                workspaces[index] / socket_bridge.ENVIRONMENT_SOCKET_NAME,
+                                on_terminal=post_termination_stop.arm,
+                            )
                     started = time.perf_counter()
                     outcome = _run_external_session(
                         session,
@@ -1215,10 +1362,13 @@ class ExternalAgentRuntime(AgentRuntime):
                         environment_init=environment_init,
                         rejected_post_termination_calls=rejected_post_termination_calls,
                     )
-                    result = replace(
-                        result,
-                        metadata={**dict(result.metadata), "runtime_seconds": runtime_seconds},
-                    )
+                    runtime_metadata: dict[str, Any] = {
+                        **dict(result.metadata),
+                        "runtime_seconds": runtime_seconds,
+                    }
+                    if environment_capability_metadata is not None:
+                        runtime_metadata["environment_capability"] = environment_capability_metadata
+                    result = replace(result, metadata=runtime_metadata)
                     if self._workspace_observe is not None:
                         self._workspace_observe(task, workspaces[index])
                     return result

@@ -5,27 +5,30 @@ An external coding agent normally solves with its own tools: Claude Code's
 AlphaApollo runtime a comparison of two different tool surfaces at once. The
 bridge removes the confound by serving *our* catalog to the agent over MCP.
 
-Requires `pip install -e ".[mcp]"` and rootless podman. Nothing imports the
-bridge eagerly; without the extra, its module does not load and its tests skip.
+The authenticated task-socket endpoint and relay use the base package. The
+legacy in-process stdio endpoint requires `pip install -e ".[mcp]"`; the
+transitional container route additionally requires rootless Podman. Nothing
+imports the optional MCP SDK eagerly.
 
 ## How one call travels
 
 ```
 ExternalAgentRuntime
 └── agent session (argv + event protocol)
-    └── CliRunner (host subprocess | per-task Podman container)
-        └── agent CLI ──spawn──▶ bridge process ──▶ ToolBridge ──▶ ToolGateway
-                ▲                      │
-                └──── MCP result ◀─────┘
+    └── CliRunner (host | per-Episode Bubblewrap | transitional Podman)
+        └── agent CLI ──MCP stdio relay──▶ authenticated task UDS
+                                              │
+                                              ▼
+                                      Runtime-owned Environment
 ```
 
 | # | Step | File |
 |---|---|---|
 | 1 | A run grants tools — `runtime.options.tools` or `role.tools`, exactly as for a native runtime — and the composition root turns the grant into an MCP server declaration. A run that needs a *different* server declares it directly under `session.mcp_servers`. | `workflows/main.py`, `external/bridge/mcp_config.py` |
 | 2 | The session renders it into its CLI's dialect and adds the flags that pin the run to it. | `external/agents/{claude_code,codex,pi}.py` |
-| 3 | The CLI spawns the server: `python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server --tools bash`. For pi the client doing the spawning is ours. | `external/bridge/{mcp_server.py,pi_extension.ts}` |
+| 3 | The CLI starts its normal MCP client. The strict route uses a minimal stdio relay which authenticates to the per-Episode task socket; the legacy host/Podman route may still run the SDK stdio server directly. | `external/bridge/{task_socket.py,mcp_server.py,pi_extension.ts}` |
 | 4 | `tools/list` is answered from the canonical `ToolCatalog`. | `common/execution/tools/registry.py` |
-| 5 | A `tools/call` becomes the same function-call action a model would emit. With `environment.type: none` it goes directly to a `ToolBridge`; with a configured Environment it crosses an authenticated per-task socket back to the Runtime process and calls `Environment.step`. Host children use loopback TCP; a Podman child uses the Unix socket already inside its one workspace mount. The Runtime also projects any Environment-owned continuation images while it still has access to their artifact bytes. | `external/bridge/{container.py,content.py,mcp_server.py,environment_socket.py}` |
+| 5 | A `tools/call` becomes the same function-call action a model would emit. The strict path carries ordinary MCP JSON-RPC after task-socket authentication and calls the Runtime-owned Environment on the trusted host. The Runtime also projects any Environment-owned continuation images while it still has access to their artifact bytes. The old loopback/container projection remains only for agents not yet migrated. | `external/bridge/{task_socket.py,content.py,mcp_server.py,environment_socket.py}` |
 | 6 | The selected owner applies allowlists, budgets, timeouts, and sandbox policy. Environment-backed runs retain every returned transition field and mark it as a real Environment step. | `common/environment/default/environment.py`, `external_agent_runtime.py` |
 | 7 | The result becomes the canonical structured observation plus MCP `TextContent` / `ImageContent`. | `common/environment/default/projection.py`, `external/bridge/mcp_server.py` |
 | 8 | The agent's stream reports the call, which the runtime projects into `AgentTurn` records as for any tool call. | `external_agent_runtime.py` |
@@ -64,9 +67,64 @@ path.
 ## Choosing where the external CLI runs
 
 Omitting `runtime.options.launcher`, or selecting `type: host`, preserves the
-existing local subprocess behavior. `type: podman` injects the same shared
-runner into Claude Code, Codex, Codex-through-pi, and pi sessions; session code
-still owns only argv construction and stream parsing.
+existing local subprocess behavior. `type: bubblewrap` selects the strict Linux
+boundary. Session code still owns only argv construction and protocol parsing;
+the launcher owns mounts, namespaces, environment projection, and network
+policy, while `external/cli.py` remains the only process owner.
+
+```yaml
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex
+      model: gpt-5.4
+      launcher:
+        type: bubblewrap
+        options:
+          runtime_assets:
+            /opt/alphaapollo/agents/reviewed-agent: /runtime/bin/agent
+          network: none
+          max_output_bytes: 67108864
+```
+
+Bubblewrap is Linux-only and requires version 0.12.0 or newer. The version
+floor is fixed rather than configurable because older releases are affected by
+[a sandbox-setup symlink escape](https://github.com/containers/bubblewrap/security/advisories/GHSA-pxhw-h44j-8pfx).
+Selection fails closed if the platform,
+executable, version, mount plan, or process launch is invalid; it never retries
+on the host or through Podman.
+
+The strict plan creates private namespaces, drops every capability, disables
+nested user namespaces, and builds the agent environment from `--clearenv`.
+`HOME`, `/tmp`, `/proc`, and `/dev` are sandbox-local. The resolved Episode
+workspace is the only writable host mount at `/workspace`; every
+`runtime_assets` entry is an explicit read-only mount. Workspace and asset
+sources are opened first and passed through Bubblewrap's fd-based bind options,
+so replacing a validated pathname cannot change what the sandbox receives.
+Repository roots, host
+home directories, credentials, proxy variables, dynamic-loader controls, and
+paths outside these mounts are rejected. `network: none` is the strict default;
+`network: host` is an explicit non-strict development route. `pass_env` accepts
+only explicitly named, non-credential values and projects any mounted path into
+the sandbox namespace.
+
+Both one-shot and bidirectional agents use the same process-group deadline,
+cancellation, combined-output limit, bounded stderr, and idempotent cleanup in
+`external/cli.py`. This matters for app-server/RPC agents: their protocol
+adapter can exchange lines, but it cannot signal or reap the child itself.
+
+The shared model proxy is deliberately a bounded text/image foundation. It
+keeps provider identity, credentials, retry policy, timeout, cancellation, and
+cleanup on the trusted host, but it is not a lossless Codex Responses relay:
+unsupported tools, reasoning, continuation, and provider-event fields fail
+closed. Native Codex uses a separately reviewed transparent HTTP/SSE-over-UDS
+route so the upstream Responses request body is not translated or truncated.
+
+`type: podman` is a transitional compatibility route for agent migrations that
+have not yet moved to Bubblewrap. It injects the same shared runner into the
+legacy sessions and is removed only after both #421 agent tracks stop depending
+on it:
 
 ```yaml
 runtimes:
