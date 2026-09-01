@@ -343,12 +343,17 @@ class BubblewrapCliRunner:
                 "--die-with-parent",
                 "--new-session",
                 "--unshare-all",
+                # Bubblewrap 0.12 requires the user namespace to be requested
+                # explicitly before it can disable nested user namespaces.
+                # ``--unshare-all`` alone does not satisfy that validation.
+                "--unshare-user",
             ]
             if self.network == "host":
                 launch_argv.append("--share-net")
             launch_argv.extend(
                 [
                     "--disable-userns",
+                    "--assert-userns-disabled",
                     "--cap-drop",
                     "ALL",
                     "--clearenv",
