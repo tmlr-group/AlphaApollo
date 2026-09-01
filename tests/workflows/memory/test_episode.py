@@ -17,7 +17,7 @@ from alphaapollo.workflows.config import (
     parse_run_config,
 )
 from alphaapollo.workflows.memory import WORKFLOW_MEMORY_HEADER, WorkflowMemorySession
-from alphaapollo.workflows.robotics_episode_memory import (
+from alphaapollo.workflows.memory.episode import (
     RoboticsEpisodeMemory,
     build_robotics_episode_memory,
 )
