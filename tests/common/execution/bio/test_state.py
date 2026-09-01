@@ -177,3 +177,70 @@ def test_published_output_is_reused_only_while_inputs_match(monkeypatch, tmp_pat
         candidate_tsv=candidates,
         control_perturbation="non-targeting",
     )
+
+def test_run_state_sandbox_inference_uses_selected_binding_identity(
+    monkeypatch, tmp_path: Path
+) -> None:
+    checkpoint_sha256 = "1" * 64
+    seed = 7
+    basal = tmp_path / "basal.h5ad"
+    candidates = tmp_path / "candidates.tsv"
+    output = tmp_path / "predicted.h5ad"
+    basal.write_bytes(b"basal")
+    candidates.write_bytes(b"candidates")
+    backend = _FakePodmanBackend(checkpoint_sha256=checkpoint_sha256)
+    monkeypatch.setattr(SandboxManager, "acquire", lambda self, kind, **kwargs: backend)
+
+    run_state_sandbox_inference(
+        basal_path=basal,
+        candidate_tsv=candidates,
+        output=output,
+        gpus=("3",),
+        control_perturbation="non-targeting",
+        checkpoint_sha256=checkpoint_sha256,
+        seed=seed,
+    )
+
+    state_command = next(command for command in backend.commands if command[0] == "state")
+    assert state_command[-3:] == ["--seed", str(seed), "--quiet"]
+    receipt = load_state_inference_receipt(
+        output,
+        expected_seed=seed,
+        expected_checkpoint_sha256=checkpoint_sha256,
+    )
+    assert receipt.checkpoint_sha256 == checkpoint_sha256
+    assert receipt.seed == seed
+    assert state_inference_output_is_reusable(
+        output=output,
+        basal_path=basal,
+        candidate_tsv=candidates,
+        control_perturbation="non-targeting",
+        checkpoint_sha256=checkpoint_sha256,
+        seed=seed,
+    )
+
+
+def test_load_receipt_rejects_different_selected_checkpoint(
+    monkeypatch, tmp_path: Path
+) -> None:
+    checkpoint_sha256 = "2" * 64
+    basal = tmp_path / "basal.h5ad"
+    candidates = tmp_path / "candidates.tsv"
+    output = tmp_path / "predicted.h5ad"
+    basal.write_bytes(b"basal")
+    candidates.write_bytes(b"candidates")
+    backend = _FakePodmanBackend(checkpoint_sha256=checkpoint_sha256)
+    monkeypatch.setattr(SandboxManager, "acquire", lambda self, kind, **kwargs: backend)
+
+    run_state_sandbox_inference(
+        basal_path=basal,
+        candidate_tsv=candidates,
+        output=output,
+        gpus=("3",),
+        control_perturbation="non-targeting",
+        checkpoint_sha256=checkpoint_sha256,
+        seed=11,
+    )
+
+    with pytest.raises(ValueError, match="checkpoint does not match the selected binding"):
+        load_state_inference_receipt(output, expected_seed=11)

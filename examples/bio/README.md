@@ -60,9 +60,12 @@ python -m examples.bio.state_sandbox_smoke \
   --basal /path/to/basal.h5ad \
   --candidates /path/to/candidates.tsv \
   --out /path/to/large-volume/runs/bio/state-smoke \
-  --image localhost/alphaapollo-bio-vc@sha256:<digest> \
+  --binding alphaapollo/configs/bio/state/models/<model-id>.yaml \
   --gpu 0
 ```
+
+The binding shape is shown in `state-fewshot-k562.example.yaml`; a real binding
+must use the immutable digest printed by `build_vc_image.sh`.
 
 Both the Apollo loop and VC-only baseline run STATE through the Bio VC runtime. Inputs
 are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
@@ -197,13 +200,13 @@ inside the protected evaluator; rejected proposals roll back.
 
 ```text
 run_gene_discovery.py
-→ prepare_gene_discovery_inputs
-→ run_state_inference through the rootless-Podman compatibility adapter, once
-→ load and cache gene-discovery evidence
-→ WorkflowExecutor / ExternalAgentRuntime / Bio MCP state_predict
-→ return cached effects to each ranking-proposal round
-→ protected validation / evolution
-→ demo_run.json
+閳?prepare_gene_discovery_inputs
+閳?run_state_inference through the rootless-Podman compatibility adapter, once
+閳?load and cache gene-discovery evidence
+閳?WorkflowExecutor / ExternalAgentRuntime / Bio MCP state_predict
+閳?return cached effects to each ranking-proposal round
+閳?protected validation / evolution
+閳?demo_run.json
 ```
 
 ## Interpretation

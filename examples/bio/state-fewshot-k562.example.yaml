@@ -1,0 +1,24 @@
+# Example STATE model/runtime binding.  This file is an example, not the
+# reviewed published inventory.  The image digest below is deliberately
+# synthetic; a real binding must use the digest emitted by build_vc_image.sh.
+schema_version: 1
+
+model_spec:
+  id: state-fewshot-k562
+  state_revision: c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41
+  arc_state_version: 0.11.1
+  mode: fewshot
+  cell_context: k562
+  checkpoint_sha256: c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41
+  configuration_digest: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  public_mapping_digest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  seed: 42
+  perturbation_axis_digest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+  gene_axis_digest: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  license_disposition: reviewed-compatible
+
+runtime_binding:
+  model_spec_digest: 741d7c8b2833d6a60d7d14a699231e8b971adb3b865b6b0d3ab34fa52bd34979
+  image_reference: localhost/alphaapollo-bio-vc@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  tool_contract_version: "1"
+  gpu_count: 1
