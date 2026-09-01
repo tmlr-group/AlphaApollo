@@ -13,7 +13,7 @@ from alphaapollo.evolving.memory import (
     MemoryScope,
 )
 from alphaapollo.reasoning.runtime import AgentResult
-from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
+from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
 
 
 class RoboticsMemoryAdapter:

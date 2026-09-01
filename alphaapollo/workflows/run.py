@@ -75,7 +75,7 @@ from alphaapollo.workflows.robotics import (
 )
 
 if TYPE_CHECKING:
-    from alphaapollo.workflows.memory_adapter import WorkflowMemoryAdapter
+    from alphaapollo.workflows.memory.adapter import WorkflowMemoryAdapter
 
 __all__ = [
     "load_prepared_inputs",

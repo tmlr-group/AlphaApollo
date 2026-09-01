@@ -32,7 +32,7 @@ from alphaapollo.evolving.memory.scratchpad import SCRATCHPAD_FILE_CAP, bounded_
 from alphaapollo.evolving.memory_profile import NAMED_PROFILES, MemoryProfile
 from alphaapollo.workflows.config import MemoryConfig
 from alphaapollo.workflows.memory import WorkflowMemorySession
-from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
+from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
 from alphaapollo.workflows.records import WorkflowInput
 
 _FROZEN = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)

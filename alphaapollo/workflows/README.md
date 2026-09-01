@@ -17,7 +17,14 @@ alphaapollo/workflows/
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
 ├── records.py        # Workflow input/result records and repeated-run scoring records.
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
-├── _memory_journal.py # Crash-tolerant JSONL parsing shared by Workflow and Bio memory.
+├── memory/           # The memory subsystem behind one package boundary.
+│   ├── __init__.py   # Core working/persistent memory; the public entry point (#311).
+│   ├── adapter.py    # The adapter protocol every domain projection implements.
+│   ├── unified.py    # One adapter over the three domain projections (#352).
+│   ├── bio.py        # Bio projection.
+│   ├── robotics.py   # Robotics projection.
+│   ├── verification.py # Verification memory.
+│   └── _journal.py   # Crash-tolerant JSONL parsing shared by Workflow and Bio memory.
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
 ├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.

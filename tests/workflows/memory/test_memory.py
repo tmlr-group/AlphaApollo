@@ -34,12 +34,12 @@ from alphaapollo.workflows.memory import (
     WORKFLOW_SCRATCHPAD_HEADER,
     WorkflowMemorySession,
 )
-from alphaapollo.workflows.memory_adapter import (
+from alphaapollo.workflows.memory.adapter import (
     WorkflowMemoryContext,
     build_workflow_memory_adapter,
 )
+from alphaapollo.workflows.memory.robotics import RoboticsMemoryAdapter
 from alphaapollo.workflows.records import Workflow, WorkflowInput
-from alphaapollo.workflows.robotics_memory import RoboticsMemoryAdapter
 
 
 class RecordingRuntime(AgentRuntime):
@@ -907,8 +907,8 @@ def test_cross_run_requires_persistent_mode() -> None:
 def test_default_adapters_keep_todays_scope_and_lifetime() -> None:
     """cross_run=False is byte-identical to the pre-#340 behavior."""
 
-    from alphaapollo.workflows.robotics_memory import RoboticsMemoryAdapter
-    from alphaapollo.workflows.verification_memory import VerificationMemoryAdapter
+    from alphaapollo.workflows.memory.robotics import RoboticsMemoryAdapter
+    from alphaapollo.workflows.memory.verification import VerificationMemoryAdapter
 
     context = WorkflowMemoryContext(
         workflow_name="wf",
