@@ -28,9 +28,9 @@ from alphaapollo.evolving.memory.scratchpad import (
     bounded_scratchpad,
 )
 from alphaapollo.evolving.memory_profile import NAMED_PROFILES
-from alphaapollo.workflows._memory_journal import JournalDecodeError, read_journal_records
 from alphaapollo.workflows.config import MemoryConfig
-from alphaapollo.workflows.memory_adapter import (
+from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records
+from alphaapollo.workflows.memory.adapter import (
     WorkflowMemoryAdapter,
     WorkflowMemoryContext,
     build_workflow_memory_adapter,

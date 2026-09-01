@@ -68,7 +68,7 @@ from alphaapollo.workflows.report import (
 from alphaapollo.workflows.resources import compose_resources, validate_composition_config
 
 if TYPE_CHECKING:
-    from alphaapollo.workflows.memory_adapter import WorkflowMemoryAdapter
+    from alphaapollo.workflows.memory.adapter import WorkflowMemoryAdapter
 
 __all__ = [
     "load_prepared_inputs",

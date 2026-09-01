@@ -24,7 +24,7 @@ from alphaapollo.evolving.memory import (
     WorkingMemory,
     canonical_entry_id,
 )
-from alphaapollo.workflows.bio_memory import BioMemoryConfig, BioMemorySession
+from alphaapollo.workflows.memory.bio import BioMemoryConfig, BioMemorySession
 
 
 def _strategy(name: str, ranking: tuple[str, ...], revision: int = 0) -> RankingStrategy:
@@ -495,8 +495,8 @@ def test_bio_adapter_projects_byte_identical_entries_to_the_session(tmp_path) ->
 
 
 def test_bio_adapter_fails_closed_on_incomplete_results() -> None:
-    from alphaapollo.workflows.bio_memory import _BIO_OBJECTIVE, BioMemoryAdapter
-    from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
+    from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
+    from alphaapollo.workflows.memory.bio import _BIO_OBJECTIVE, BioMemoryAdapter
     from alphaapollo.workflows.records import WorkflowInput
 
     adapter = BioMemoryAdapter(namespace_id="alphaapollo-bio", discovery_budget_count=1)

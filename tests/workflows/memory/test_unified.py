@@ -17,17 +17,17 @@ from alphaapollo.common.execution.bio.evolution import (
 from alphaapollo.evolving.memory import canonical_entry_id
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
-from alphaapollo.workflows.bio_memory import BioMemoryAdapter
 from alphaapollo.workflows.config import ConfigError, MemoryConfig
 from alphaapollo.workflows.memory import WORKFLOW_MEMORY_HEADER, WorkflowMemorySession
-from alphaapollo.workflows.memory_adapter import (
+from alphaapollo.workflows.memory.adapter import (
     WorkflowMemoryContext,
     build_workflow_memory_adapter,
 )
+from alphaapollo.workflows.memory.bio import BioMemoryAdapter
+from alphaapollo.workflows.memory.robotics import RoboticsMemoryAdapter
+from alphaapollo.workflows.memory.unified import UnifiedMemoryAdapter
+from alphaapollo.workflows.memory.verification import VerificationMemoryAdapter
 from alphaapollo.workflows.records import WorkflowInput
-from alphaapollo.workflows.robotics_memory import RoboticsMemoryAdapter
-from alphaapollo.workflows.unified_memory import UnifiedMemoryAdapter
-from alphaapollo.workflows.verification_memory import VerificationMemoryAdapter
 
 
 def _context(step_id: str = "solve") -> WorkflowMemoryContext:
