@@ -104,6 +104,10 @@ class AgentTask:
     task_id: str
     system: str
     prompt: str
+    job_id: str | None = field(default=None, kw_only=True)
+    group_id: str | None = field(default=None, kw_only=True)
+    attempt_id: str | None = field(default=None, kw_only=True)
+    requested_weights_version: str | None = field(default=None, kw_only=True)
     model: str | None = None
     routing_key: str = ""
     tools: tuple[str, ...] = ()
@@ -123,6 +127,10 @@ class AgentTask:
     def __post_init__(self) -> None:
         if not isinstance(self.task_id, str) or not self.task_id.strip():
             raise ValueError("task_id must be a non-empty string")
+        for name in ("job_id", "group_id", "attempt_id", "requested_weights_version"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{name} must be a non-empty string when provided")
         for name in ("system", "prompt"):
             if not isinstance(getattr(self, name), str):
                 raise TypeError(f"{name} must be a string")
