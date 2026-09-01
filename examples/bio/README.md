@@ -202,13 +202,13 @@ inside the protected evaluator; rejected proposals roll back.
 
 ```text
 run_gene_discovery.py
-閳?prepare_gene_discovery_inputs
-閳?run_state_inference through the rootless-Podman compatibility adapter, once
-閳?load and cache gene-discovery evidence
-閳?WorkflowExecutor / ExternalAgentRuntime / Bio MCP state_predict
-閳?return cached effects to each ranking-proposal round
-閳?protected validation / evolution
-閳?demo_run.json
+→prepare_gene_discovery_inputs
+→run_state_inference through the rootless-Podman compatibility adapter, once
+→load and cache gene-discovery evidence
+→WorkflowExecutor / ExternalAgentRuntime / Bio MCP state_predict
+→return cached effects to each ranking-proposal round
+→protected validation / evolution
+→demo_run.json
 ```
 
 ## Interpretation
