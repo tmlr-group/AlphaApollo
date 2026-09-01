@@ -20,6 +20,7 @@ collector_module = import_module("alphaapollo.learning.on_policy.rollout.collect
 episode_module = import_module("alphaapollo.learning.on_policy.reward_manager.episode")
 penalty_module = import_module("alphaapollo.learning.on_policy.reward_manager.penalty")
 provenance_module = import_module("alphaapollo.learning.on_policy.rollout.provenance")
+observability_module = import_module("alphaapollo.learning.on_policy.rollout.observability")
 
 TrajectoryCollector = collector_module.TrajectoryCollector
 EpisodeRewardManager = episode_module.EpisodeRewardManager
@@ -261,10 +262,21 @@ def _rollout_row(traj_uid: str, *, active: bool = True, response_id: int = 3) ->
 def test_gather_preserves_per_trajectory_success_separately_from_batch_rate() -> None:
     collector = object.__new__(TrajectoryCollector)
     collector.config = {"alphaapollo": {"normalize_by_length": False}}
+    collector._rollout_observer = observability_module.RolloutMetricsObserver()
+    collector._observer_fail_closed = False
     trajectories = [
         [_rollout_row("success"), _rollout_row("success")],
         [_rollout_row("failure")],
     ]
+    for sample_id, rows in enumerate(trajectories):
+        for row in rows:
+            row.update(
+                rollout_job_id=f"job-{sample_id}",
+                rollout_attempt_id=f"attempt-{sample_id}",
+                uid="group",
+                sample_id=sample_id,
+                requested_weights_version="step-7",
+            )
 
     output = collector.gather_rollout_data(
         total_batch_list=trajectories,
@@ -293,6 +305,7 @@ def test_gather_preserves_per_trajectory_success_separately_from_batch_rate() ->
         output.non_tensor_batch["episode_lengths"],
     )
     assert output.meta_info == {"policy_version": "policy-7", "code_sha": "abc123"}
+    assert "rollout/stage_seconds/collate" in collector._rollout_observer.snapshot()
 
 
 def test_gather_drops_noop_rows_without_shifting_original_step_credit() -> None:

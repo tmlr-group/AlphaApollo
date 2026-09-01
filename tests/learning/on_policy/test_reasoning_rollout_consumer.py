@@ -21,9 +21,11 @@ from alphaapollo.common.generation import (
     Provenance,
     ToolCall,
 )
+from alphaapollo.learning.on_policy.rollout.observability import RolloutMetricsObserver
 from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
     ReasoningRolloutConsumer,
 )
+from alphaapollo.learning.on_policy.rollout.sequential import RolloutBatchError
 from alphaapollo.reasoning.runtime import AgentResult
 
 
@@ -39,6 +41,17 @@ class _Backend(GenerationBackend):
             logprobs=True,
             tool_calls=True,
             policy_source="remote_engine",
+        )
+
+    @property
+    def current_provenance(self) -> Provenance:
+        return Provenance(
+            policy_model="model",
+            tokenizer_id="tokenizer",
+            weights_version="step-3",
+            tokenizer_fingerprint="tok-fp",
+            chat_template_fingerprint="chat-fp",
+            actor="policy",
         )
 
     def _generate_batch(self, requests):
@@ -58,14 +71,7 @@ class _Backend(GenerationBackend):
                 prompt_token_ids=(10, 11),
                 response_token_ids=(20, 21),
                 response_logprobs=(-0.1, -0.2),
-                provenance=Provenance(
-                    policy_model="model",
-                    tokenizer_id="tokenizer",
-                    weights_version="step-3",
-                    tokenizer_fingerprint="tok-fp",
-                    chat_template_fingerprint="chat-fp",
-                    actor="policy",
-                ),
+                provenance=self.current_provenance,
             )
             for request in requests
         ]
@@ -155,10 +161,12 @@ def _config():
 
 def test_reasoning_consumer_batches_active_trajectories_and_preserves_signals():
     backend = _Backend()
+    observer = RolloutMetricsObserver()
     consumer = ReasoningRolloutConsumer(
         backend=backend,
         tokenizer=SimpleNamespace(pad_token_id=0),
         config=_config(),
+        observer=observer,
     )
     env_kwargs = np.empty(2, dtype=object)
     env_kwargs[:] = [{"case": 1}, {"case": 2}]
@@ -202,6 +210,14 @@ def test_reasoning_consumer_batches_active_trajectories_and_preserves_signals():
     assert rows[0][0]["raw_next_observation"] == "raw-obs-0-1"
     assert rows[0][0]["next_prompt"] == "next-prompt-0-1"
     assert "rm_scores" not in rows[0][0]
+    assert rows[0][0]["rollout_job_id"] == trajectories.trajectories[0].job_id
+    assert rows[0][0]["rollout_attempt_id"] == trajectories.trajectories[0].attempt_id
+    assert rows[0][0]["requested_weights_version"] == "step-3"
+    assert rows[0][0]["observed_weights_version"] == "step-3"
+    metrics = observer.snapshot()
+    for stage in ("init", "generate", "environment_step", "evaluate"):
+        assert f"rollout/stage_seconds/{stage}" in metrics
+    assert not any("queue_" in name for name in metrics)
 
 
 def test_model_and_environment_seed_streams_are_independent() -> None:
@@ -240,6 +256,28 @@ def test_model_and_environment_seed_streams_are_independent() -> None:
 
     assert environment_seeds == [41, 41, 42, 42]
     assert backend.seeds == [[7, 7], [7], [7, 7], [7]]
+
+
+def test_consumer_rejects_incomplete_expected_group_before_runtime_work() -> None:
+    backend = _Backend()
+    consumer = ReasoningRolloutConsumer(
+        backend=backend,
+        tokenizer=SimpleNamespace(pad_token_id=0),
+        config=_config(),
+    )
+    batch = SimpleNamespace(
+        batch=np.zeros((3, 1)),
+        non_tensor_batch={"env_kwargs": np.asarray([{}, {}, {}], dtype=object)},
+    )
+
+    with pytest.raises(ValueError, match="divisible"):
+        consumer.collect(
+            batch,
+            EnvironmentProvider(_Pool(), lambda slot, payload: _Environment(slot, payload)),
+            group_size=2,
+            validate=False,
+        )
+    assert backend.batch_sizes == []
 
 
 def test_runtime_termination_is_projected_onto_the_last_learning_turn() -> None:
@@ -312,13 +350,15 @@ def test_consumer_rejects_incomplete_provenance() -> None:
         non_tensor_batch={"env_kwargs": np.asarray([{"case": 1}], dtype=object)},
     )
 
-    with pytest.raises(ValueError, match="weights_version"):
+    with pytest.raises(RolloutBatchError) as captured:
         consumer.collect(
             batch,
             EnvironmentProvider(_Pool(), lambda slot, payload: _Environment(slot, payload)),
             group_size=1,
             validate=False,
         )
+    assert isinstance(captured.value.__cause__, ValueError)
+    assert "weights_version" in str(captured.value.__cause__)
 
 
 def test_consumer_rejects_mismatched_reasoning_result_identity() -> None:
