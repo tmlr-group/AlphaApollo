@@ -4,13 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>CGAL Mesh Evolution</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand"><span class="mark">A</span><b>AlphaApollo × CGAL</b></div>
-    <div class="title"><h1>50,000 面网格如何演进？</h1><p>Agent 选策略，CGAL 生成候选，Verifier 决定保留或回滚</p></div>
-    <div class="measured"><i></i> REAL CGAL 6.1.1</div>
+    <div class="title"><h1>50,000 面网格如何演进？</h1><p>演示轨迹：Agent 选策略，CGAL 生成候选，Verifier 决定保留或回滚</p></div>
+    <div class="measured"><i></i> CGAL 6.1.1 · DEMO TRACE</div>
   </header>
 
   <main>
@@ -24,7 +25,7 @@
         <canvas id="mesh" aria-label="CGAL remeshing diagnostic view"></canvas>
         <div class="mesh-overlay top-left"><span>当前候选</span><b id="candidate-score">2,310</b><small>质量较差的三角形</small></div>
         <div class="mesh-overlay top-right" id="decision">初始基线</div>
-        <div class="mesh-note">诊断网格视图 · 数值来自真实 Verifier</div>
+        <div class="mesh-note">诊断网格视图 · 真实 CGAL 锚点 + 构造过渡轮次</div>
       </div>
 
       <div class="chart-block">

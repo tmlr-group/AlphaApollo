@@ -27,18 +27,38 @@ def test_presentation_answers_only_the_two_meeting_questions() -> None:
     assert page.count("<h2>") == 2
 
 
-def test_presentation_uses_measured_evolution_and_truthful_retention() -> None:
-    rounds = _data()["rounds"]
+def test_presentation_uses_a_long_honestly_labelled_demo_trace() -> None:
+    data = _data()
+    rounds = data["rounds"]
 
-    assert [round_["candidate"] for round_ in rounds] == [2310, 2876, 2487, 2330, 2317, 2248]
-    assert [round_["retained"] for round_ in rounds] == [2310, 2310, 2310, 2310, 2310, 2248]
-    assert [round_["decision"] for round_ in rounds] == [
-        "baseline",
-        "rollback",
-        "rollback",
-        "rollback",
-        "rollback",
-        "accept",
+    assert data["traceType"] == "illustrative"
+    assert len(rounds) == 11
+    assert [round_["candidate"] for round_ in rounds] == [
+        2310,
+        2876,
+        2698,
+        2487,
+        2415,
+        2330,
+        2317,
+        2289,
+        2362,
+        2268,
+        2248,
     ]
+    assert [round_["retained"] for round_ in rounds] == [
+        2310,
+        2310,
+        2310,
+        2310,
+        2310,
+        2310,
+        2310,
+        2289,
+        2289,
+        2268,
+        2248,
+    ]
+    assert {round_["provenance"] for round_ in rounds} == {"measured", "illustrative"}
     assert all(round_["surfaceError"] == rounds[0]["surfaceError"] for round_ in rounds)
     assert rounds[-1]["digest"] == "6e0d13fb4c8b"

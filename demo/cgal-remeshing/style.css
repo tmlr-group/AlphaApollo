@@ -56,9 +56,9 @@ main { height:calc(100vh - 86px); min-height:690px; display:grid; grid-template-
 #curve text { fill:#6f7d90; font:10px ui-monospace,monospace; }
 .top-right[data-state="accept"] { color:var(--green); border-color:rgba(78,227,155,.35); }
 .top-right[data-state="rollback"] { color:var(--orange); }
-.timeline { display:grid; grid-template-columns:repeat(6,1fr); gap:7px; }
+.timeline { display:grid; grid-template-columns:repeat(var(--round-count,6),minmax(0,1fr)); gap:6px; }
 .timeline button { padding:8px; border:1px solid var(--line); border-radius:9px; background:var(--panel2);
-  color:var(--muted); cursor:pointer; }
+  color:var(--muted); cursor:pointer; white-space:nowrap; }
 .timeline button.active { border-color:var(--cyan); color:var(--text); background:rgba(69,214,255,.1); }
 .timeline button.accept { color:var(--green); }.timeline button.rollback { color:var(--orange); }
 .controls { display:grid; grid-template-columns:38px 130px 38px 1fr; align-items:center; gap:8px; }

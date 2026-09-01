@@ -134,6 +134,7 @@
     timer = window.setInterval(() => setRound(active === rounds.length - 1 ? 0 : active + 1), 1500);
   }
 
+  elements.timeline.style.setProperty("--round-count", rounds.length);
   elements.timeline.innerHTML = rounds.map((round) => `<button class="${round.decision}" data-round="${round.round}">${round.label}</button>`).join("");
   [...elements.timeline.children].forEach((button) => button.addEventListener("click", () => { stop(); setRound(Number(button.dataset.round)); }));
   elements.step.max = String(rounds.length - 1);
