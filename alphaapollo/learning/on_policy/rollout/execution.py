@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from enum import StrEnum
+from enum import Enum
 from typing import Any
 
 
@@ -13,21 +13,21 @@ def _require_id(value: str, name: str) -> None:
         raise ValueError(f"{name} must be a non-empty string")
 
 
-class FailureScope(StrEnum):
+class FailureScope(str, Enum):
     JOB_LOCAL = "job_local"
     GROUP_LOCAL = "group_local"
     BATCH_FATAL = "batch_fatal"
     RUN_FATAL = "run_fatal"
 
 
-class OutcomeStatus(StrEnum):
+class OutcomeStatus(str, Enum):
     COMPLETE = "complete"
     RETRYABLE_FAILURE = "retryable_failure"
     TERMINAL_FAILURE = "terminal_failure"
     CANCELLED = "cancelled"
 
 
-class GroupDecision(StrEnum):
+class GroupDecision(str, Enum):
     TRAIN = "train"
     RETRY = "retry"
     DROP = "drop"

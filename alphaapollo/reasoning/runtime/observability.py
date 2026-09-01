@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import StrEnum
+from enum import Enum
 
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 
 
-class RuntimeStage(StrEnum):
+class RuntimeStage(str, Enum):
     """Stages whose work is owned by the Reasoning runtime."""
 
     INIT = "init"
