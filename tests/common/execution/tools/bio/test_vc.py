@@ -49,6 +49,7 @@ def _make(tmp_path, *, basal=None, candidate=None, **kwargs):
         gpus=("1",),
         expected_checkpoint_sha256=STATE_CHECKPOINT_SHA256,
         gpu_count=1,
+        seed=42,
         profile=VC_SANDBOX_PROFILE.with_overrides(image=_IMAGE),
     )
     defaults.update(kwargs)

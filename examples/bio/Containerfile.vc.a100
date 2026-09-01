@@ -1,19 +1,39 @@
-# A100-2 reproducible build for the canonical single-checkpoint Bio VC runtime.
+# A100-2 reproducible per-checkpoint Bio VC runtime build.
 #
-# The base Apollo native image already contains the reviewed arc-state runtime
-# and the fewshot/k562 checkpoint.  This file adds the #338 runtime aliases and
-# the current fixed in-container STATE operation.
-FROM localhost/alphaapollo-state-apollo:v2
+# The reviewed base image (localhost/alphaapollo-state-apollo:v3) already
+# contains the pinned arc-state 0.11.1 runtime and all eight Replogle
+# checkpoints byte-identical to the canonical A100-2 checkpoint inventory.  Each build
+# keeps exactly one checkpoint (STATE_RELEASE) at the canonical in-container
+# path /models/state-model and removes the other seven, so one digest-pinned
+# image contains exactly one baked checkpoint.
+ARG STATE_BASE_IMAGE
+FROM ${STATE_BASE_IMAGE}
 
 USER 0
 
-RUN mkdir -p /opt/arc-state/bin     && ln -s /root/.local/share/uv/tools/arc-state/bin/python /opt/arc-state/bin/python     && ln -s /root/.local/share/uv/tools/arc-state/bin/state /opt/arc-state/bin/state     && ln -s python /opt/arc-state/bin/python3     && ln -s python /opt/arc-state/bin/python3.12     && mkdir -p /usr/local/lib/python3.13/site-packages     && echo "/root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages" > /usr/local/lib/python3.13/site-packages/arc_state.pth
+ARG STATE_RELEASE
+ARG STATE_CHECKPOINT_SHA256
+
+RUN test -n "${STATE_RELEASE}" \
+    && test -d "/models/${STATE_RELEASE}" \
+    && test "$(sha256sum "/models/${STATE_RELEASE}/checkpoints/best.ckpt" | awk '{print $1}')" = "${STATE_CHECKPOINT_SHA256}" \
+    && mv "/models/${STATE_RELEASE}" /models/state-model \
+    && rm -rf /models/fewshot /models/zeroshot \
+    && mkdir -p /opt/arc-state/bin \
+    && ln -sf /root/.local/share/uv/tools/arc-state/bin/python /opt/arc-state/bin/python \
+    && ln -sf /root/.local/share/uv/tools/arc-state/bin/state /opt/arc-state/bin/state \
+    && ln -sf python /opt/arc-state/bin/python3 \
+    && ln -sf python /opt/arc-state/bin/python3.12 \
+    && mkdir -p /usr/local/lib/python3.13/site-packages \
+    && echo "/root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages" > /usr/local/lib/python3.13/site-packages/arc_state.pth
 
 COPY bio_tool/ /opt/alphaapollo-bio/
 
-RUN chown -R 65532:65532 /opt/alphaapollo-bio /workspace
+RUN /root/.local/share/uv/tools/arc-state/bin/python -m py_compile /opt/alphaapollo-bio/*.py \
+    && chown -R 65532:65532 /opt/alphaapollo-bio /workspace /models
 
 LABEL org.opencontainers.image.title="AlphaApollo Bio VC runtime"
-LABEL org.opencontainers.image.state.checkpoint.sha256="c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41"
+LABEL org.opencontainers.image.state.release="${STATE_RELEASE}"
+LABEL org.opencontainers.image.state.checkpoint.sha256="${STATE_CHECKPOINT_SHA256}"
 
 USER 65532

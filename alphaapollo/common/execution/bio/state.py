@@ -17,7 +17,7 @@ from alphaapollo.common.execution.sandbox.podman import PodmanBackend
 STATE_INFERENCE_SEED = 42
 STATE_CHECKPOINT_SHA256 = "c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41"
 
-_CONTAINER_MODEL_DIR = "/models/fewshot/k562"
+_CONTAINER_MODEL_DIR = "/models/state-model"
 _CONTAINER_CHECKPOINT = f"{_CONTAINER_MODEL_DIR}/checkpoints/best.ckpt"
 _CONTAINER_INPUTS = "/workspace/inputs"
 _CONTAINER_OUTPUT = "/workspace/outputs/state-predicted.h5ad"

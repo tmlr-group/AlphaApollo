@@ -65,6 +65,7 @@ class SandboxedVCPredictor:
         gpus: tuple[str, ...],
         expected_checkpoint_sha256: str,
         gpu_count: int,
+        seed: int,
         profile: SandboxProfile = VC_SANDBOX_PROFILE,
         celltype_col: str = "cell_line",
         batch_col: str = "gem_group",
@@ -95,6 +96,8 @@ class SandboxedVCPredictor:
             raise ValueError("gpu_count must be a positive integer")
         if len(gpus) != gpu_count:
             raise ValueError("gpus must name exactly the binding gpu_count devices")
+        if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+            raise ValueError("seed must be a non-negative integer")
         if profile.kind != "podman":
             raise ValueError("VC sandbox profile must target Podman")
         image = profile.image
@@ -112,6 +115,7 @@ class SandboxedVCPredictor:
         self._checkpoint_sha256 = expected_checkpoint_sha256
         self._image_reference = image
         self._gpu_count = gpu_count
+        self._seed = seed
         self._gpus = gpus
 
         with candidate_tsv.open(newline="", encoding="utf-8") as handle:
@@ -182,6 +186,12 @@ class SandboxedVCPredictor:
 
         return self._gpu_count
 
+    @property
+    def seed(self) -> int:
+        """The frozen seed declared by the selected model spec."""
+
+        return self._seed
+
     def _verify_inputs(self) -> None:
         if _sha256(self._basal_path) != self._basal_sha256:
             raise RuntimeError("basal h5ad digest changed since construction")
@@ -234,6 +244,8 @@ class SandboxedVCPredictor:
                 "celltype_col": self._celltype_col,
                 "batch_col": self._batch_col,
                 "candidate_ids": list(candidate_ids),
+                "seed": self._seed,
+                "expected_checkpoint_sha256": self._checkpoint_sha256,
             },
         )
         response = self._sandbox.execute(

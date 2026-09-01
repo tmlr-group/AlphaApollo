@@ -133,14 +133,16 @@ def test_preparation_does_not_start_state_inference() -> None:
 def test_vc_image_builder_uses_the_runtime_checkpoint_digest() -> None:
     source = (_REPOSITORY_ROOT / "examples/bio/build_vc_image.sh").read_text()
 
-    assert f'EXPECTED_CHECKPOINT_SHA256="{execution_bio.STATE_CHECKPOINT_SHA256}"' in source
+    assert "STATE_CHECKPOINT_SHA256:?set STATE_CHECKPOINT_SHA256" in source
+    assert '--build-arg "STATE_CHECKPOINT_SHA256=${checkpoint_sha}"' in source
+    assert '--build-arg "STATE_RELEASE=${state_release}"' in source
 
 
 def test_vc_image_is_the_only_state_and_analysis_runtime() -> None:
     containerfile = (_REPOSITORY_ROOT / "examples/bio/Containerfile.vc").read_text()
 
     assert "COPY runtime/ /opt/arc-state/" in containerfile
-    assert "COPY model/ /models/fewshot/k562/" in containerfile
+    assert "COPY model/ /models/state-model/" in containerfile
     assert "COPY bio_tool/ /opt/alphaapollo-bio/" in containerfile
     assert "container_entrypoint.py" in containerfile
 

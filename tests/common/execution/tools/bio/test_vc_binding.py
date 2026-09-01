@@ -56,6 +56,7 @@ def test_packaged_k562_binding_constructs_predictor(tmp_path: Path) -> None:
         gpus=("1",),
         expected_checkpoint_sha256=binding.checkpoint_sha256,
         gpu_count=binding.gpu_count,
+        seed=binding.seed,
         profile=profile,
     )
 

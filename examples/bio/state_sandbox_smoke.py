@@ -104,6 +104,7 @@ def main() -> None:
         gpus=(args.gpu,),
         expected_checkpoint_sha256=binding.checkpoint_sha256,
         gpu_count=binding.gpu_count,
+        seed=binding.seed,
         profile=profile,
     )
     prediction = predictor(

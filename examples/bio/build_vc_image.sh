@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly EXPECTED_CHECKPOINT_SHA256="c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41"
-readonly STATE_VERSION="0.11.1"
+readonly STATE_VERSION="${STATE_VERSION:-0.11.1}"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 containerfile="${repo_root}/examples/bio/Containerfile.vc"
 runtime_dir="${STATE_RUNTIME_DIR:?set STATE_RUNTIME_DIR to the arc-state uv tool directory}"
-model_dir="${STATE_MODEL_DIR:?set STATE_MODEL_DIR to the Replogle K562 model directory}"
+model_dir="${STATE_MODEL_DIR:?set STATE_MODEL_DIR to the Replogle model directory}"
+state_release="${STATE_RELEASE:?set STATE_RELEASE e.g. fewshot/k562}"
+checkpoint_sha="${STATE_CHECKPOINT_SHA256:?set STATE_CHECKPOINT_SHA256 to the baked checkpoint digest}"
 podman_bin="${PODMAN_BIN:-podman}"
 image_tag="${BIO_VC_IMAGE_TAG:-localhost/alphaapollo-bio-vc:v1}"
 build_tmp_root="${BUILD_TMP_ROOT:-${TMPDIR:?set BUILD_TMP_ROOT or TMPDIR outside the root filesystem}}"
@@ -37,9 +38,13 @@ for required in \
   fi
 done
 
+if [[ ! "${checkpoint_sha}" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "STATE_CHECKPOINT_SHA256 must be 64 lowercase hex" >&2
+  exit 2
+fi
 actual_checkpoint_sha256="$(sha256sum "${model_dir}/checkpoints/best.ckpt" | awk '{print $1}')"
-if [[ "${actual_checkpoint_sha256}" != "${EXPECTED_CHECKPOINT_SHA256}" ]]; then
-  echo "unexpected K562 checkpoint digest: ${actual_checkpoint_sha256}" >&2
+if [[ "${actual_checkpoint_sha256}" != "${checkpoint_sha}" ]]; then
+  echo "unexpected checkpoint digest: ${actual_checkpoint_sha256}" >&2
   exit 2
 fi
 
@@ -72,7 +77,8 @@ cp -a \
   --file "${containerfile}" \
   --tag "${image_tag}" \
   --build-arg "STATE_VERSION=${STATE_VERSION}" \
-  --build-arg "STATE_CHECKPOINT_SHA256=${EXPECTED_CHECKPOINT_SHA256}" \
+  --build-arg "STATE_CHECKPOINT_SHA256=${checkpoint_sha}" \
+  --build-arg "STATE_RELEASE=${state_release}" \
   "${context}"
 
 image_digest="$("${podman[@]}" image inspect "${image_tag}" --format '{{.Digest}}')"
@@ -80,4 +86,11 @@ if [[ ! "${image_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   echo "cannot resolve immutable digest for ${image_tag}" >&2
   exit 2
 fi
-printf 'image=%s\nreference=%s@%s\n' "${image_tag}" "${image_tag%:*}" "${image_digest}"
+# Runtime re-verification: the built image must expose exactly one checkpoint
+# at the canonical path with the declared digest.
+actual_sha="$("${podman[@]}" run --rm --network=none --user 0 "${image_tag}" sh -c 'sha256sum /models/state-model/checkpoints/best.ckpt | awk "{print \$1}"')"
+if [[ "${actual_sha}" != "${checkpoint_sha}" ]]; then
+  echo "built image checkpoint mismatch: expected ${checkpoint_sha}, got ${actual_sha}" >&2
+  exit 2
+fi
+printf 'release=%s\nimage=%s\nreference=%s@%s\n' "${state_release}" "${image_tag}" "${image_tag%:*}" "${image_digest}"
