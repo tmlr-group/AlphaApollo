@@ -425,7 +425,8 @@ def test_app_server_drives_the_strict_mcp_only_lifecycle(
     assert thread["developerInstructions"] == _task().system
     assert thread["approvalPolicy"] == "never"
     assert "sandbox" not in thread
-    assert thread["dynamicTools"] == [] and thread["environments"] == []
+    assert "dynamicTools" not in thread
+    assert "environments" not in thread
     assert set(thread["config"]) == {"model_providers", "mcp_servers"}
     assert set(thread["config"]["mcp_servers"]) == {BRIDGE_SERVER_NAME}
     mcp = thread["config"]["mcp_servers"][BRIDGE_SERVER_NAME]
@@ -454,6 +455,23 @@ def test_app_server_drives_the_strict_mcp_only_lifecycle(
         "networkAccess": "restricted",
     }
     assert process.close_calls == 1
+
+
+def test_thread_start_omits_experimental_fields_without_capability(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(_successful_stream())
+    session, _opener = _session(process, bound_capability)
+
+    session.run(_task(), workspace=tmp_path)
+
+    initialize, _initialized, thread_start, _turn_start = (
+        json.loads(line) for line in process.writes
+    )
+    assert initialize["params"]["capabilities"]["experimentalApi"] is False
+    assert "dynamicTools" not in thread_start["params"]
+    assert "environments" not in thread_start["params"]
 
 
 @pytest.mark.parametrize("item_type", ["commandExecution", "fileChange", "webSearch"])

@@ -448,8 +448,6 @@ class _AppServerDriver:
                 "ephemeral": True,
                 "experimentalRawEvents": False,
                 "allowProviderModelFallback": False,
-                "dynamicTools": [],
-                "environments": [],
                 "config": config,
             },
         )
