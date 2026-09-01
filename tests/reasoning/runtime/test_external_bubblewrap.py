@@ -26,6 +26,7 @@ from alphaapollo.reasoning.runtime.external.launchers import bubblewrap as bubbl
 from alphaapollo.reasoning.runtime.external.launchers.bubblewrap import (
     BubblewrapCliRunner,
     BubblewrapLauncherError,
+    PinnedRuntimeAsset,
 )
 
 
@@ -111,7 +112,9 @@ def test_one_shot_builds_the_strict_plan_and_delegates_the_complete_lifecycle(
         "--die-with-parent",
         "--new-session",
         "--unshare-all",
+        "--unshare-user",
         "--disable-userns",
+        "--assert-userns-disabled",
         "--cap-drop",
         "ALL",
         "--clearenv",
@@ -468,6 +471,105 @@ def test_runtime_asset_replacement_after_runner_validation_fails_closed(
 
     with pytest.raises(BubblewrapLauncherError, match="changed after validation"):
         runner.prepare_invocation([str(agent)], workspace=workspace, env={})
+
+
+def test_pinned_runtime_asset_mounts_a_duplicate_of_the_verified_fd_not_its_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, agent = _paths(tmp_path)
+    _install_preflight(monkeypatch, tmp_path)
+    verified_fd = os.open(agent, os.O_RDONLY | os.O_CLOEXEC)
+    pinned = PinnedRuntimeAsset(
+        source_path=agent,
+        sandbox_path=Path("/runtime/bin/agent"),
+        fd=verified_fd,
+    )
+    reviewed = agent.with_name("reviewed-agent")
+    agent.rename(reviewed)
+    agent.write_text("unreviewed replacement", encoding="utf-8")
+    agent.chmod(0o755)
+    runner = BubblewrapCliRunner(pinned_runtime_assets=(pinned,))
+
+    try:
+        with runner.prepare_invocation(
+            [str(agent), f"--runtime={agent}"],
+            workspace=workspace,
+            env={},
+        ) as invocation:
+            mounted_fd = invocation.pass_fds[-1]
+            assert os.pread(mounted_fd, 4096, 0) == b"reviewed executable"
+            assert invocation.argv[-3:] == (
+                "--",
+                "/runtime/bin/agent",
+                "--runtime=/runtime/bin/agent",
+            )
+            assert (
+                "--ro-bind-fd",
+                str(mounted_fd),
+                "/runtime/bin/agent",
+            ) in tuple(
+                tuple(invocation.argv[index : index + 3])
+                for index, item in enumerate(invocation.argv)
+                if item == "--ro-bind-fd"
+            )
+        assert os.pread(verified_fd, 4096, 0) == b"reviewed executable"
+    finally:
+        os.close(verified_fd)
+
+
+def test_pinned_runtime_asset_fails_if_the_verified_fd_closes_or_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, agent = _paths(tmp_path)
+    _install_preflight(monkeypatch, tmp_path)
+    verified_fd = os.open(agent, os.O_RDONLY | os.O_CLOEXEC)
+    pinned = PinnedRuntimeAsset(
+        source_path=agent,
+        sandbox_path=Path("/runtime/bin/agent"),
+        fd=verified_fd,
+    )
+    runner = BubblewrapCliRunner(pinned_runtime_assets=(pinned,))
+    os.close(verified_fd)
+
+    with pytest.raises(BubblewrapLauncherError, match="no longer open|changed after verification"):
+        runner.prepare_invocation([str(agent)], workspace=workspace, env={})
+
+    changed_fd = os.open(agent, os.O_RDONLY | os.O_CLOEXEC)
+    changed = PinnedRuntimeAsset(
+        source_path=agent,
+        sandbox_path=Path("/runtime/bin/agent"),
+        fd=changed_fd,
+    )
+    changed_runner = BubblewrapCliRunner(pinned_runtime_assets=(changed,))
+    try:
+        os.fchmod(changed_fd, 0o700)
+        with pytest.raises(BubblewrapLauncherError, match="changed after verification"):
+            changed_runner.prepare_invocation(
+                [str(agent)],
+                workspace=workspace,
+                env={},
+            )
+    finally:
+        os.close(changed_fd)
+
+
+def test_pinned_runtime_assets_cannot_override_launcher_mounts(
+    tmp_path: Path,
+) -> None:
+    asset = tmp_path / "agent"
+    asset.write_text("agent", encoding="utf-8")
+    fd = os.open(asset, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        with pytest.raises(ValueError, match="overlaps launcher mount"):
+            PinnedRuntimeAsset(
+                source_path=asset,
+                sandbox_path=Path("/workspace/agent"),
+                fd=fd,
+            )
+    finally:
+        os.close(fd)
 
 
 def test_runtime_asset_targets_cannot_overlap_each_other(tmp_path: Path) -> None:

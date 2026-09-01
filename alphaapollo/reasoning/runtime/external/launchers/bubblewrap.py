@@ -41,6 +41,7 @@ __all__ = [
     "BubblewrapIdentity",
     "BubblewrapInvocation",
     "BubblewrapLauncherError",
+    "PinnedRuntimeAsset",
 ]
 
 _SANDBOX_WORKSPACE = PurePosixPath("/workspace")
@@ -141,6 +142,79 @@ class _MountIdentity:
     file_type: int
 
 
+@dataclass(frozen=True, slots=True)
+class _PinnedFdIdentity:
+    device: int
+    inode: int
+    mode: int
+    size: int
+    modified_ns: int
+
+
+@dataclass(frozen=True, slots=True)
+class PinnedRuntimeAsset:
+    """Project one caller-verified open file into a Bubblewrap sandbox.
+
+    ``source_path`` is only the host-side spelling that argv and environment
+    projection recognize. The launcher never opens it. Mount authority comes
+    exclusively from a duplicate of ``fd``, and the caller retains ownership
+    of the original descriptor.
+    """
+
+    source_path: Path
+    sandbox_path: PurePosixPath
+    fd: int = field(repr=False, compare=False)
+    _identity: _PinnedFdIdentity = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source_path, Path):
+            raise TypeError("pinned runtime asset source_path must be a Path")
+        if not self.source_path.is_absolute() or self.source_path == Path(self.source_path.anchor):
+            raise ValueError("pinned runtime asset source_path must be an absolute file path")
+        if "\0" in os.fspath(self.source_path):
+            raise ValueError("pinned runtime asset source_path must not contain null bytes")
+        if isinstance(self.fd, bool) or not isinstance(self.fd, int) or self.fd < 0:
+            raise ValueError("pinned runtime asset fd must be a non-negative file descriptor")
+        target = _normalize_target(self.sandbox_path)
+        for reserved in _RESERVED_MOUNT_ROOTS:
+            if _posix_paths_overlap(target, reserved):
+                raise ValueError(
+                    f"pinned runtime asset target {target} overlaps launcher mount {reserved}"
+                )
+        try:
+            fd_stat = os.fstat(self.fd)
+        except OSError as exc:
+            raise ValueError("pinned runtime asset fd must be open") from exc
+        if not (stat.S_ISREG(fd_stat.st_mode) or stat.S_ISDIR(fd_stat.st_mode)):
+            raise ValueError("pinned runtime asset fd must identify a file or directory")
+        object.__setattr__(self, "sandbox_path", target)
+        object.__setattr__(self, "_identity", _pinned_fd_identity(fd_stat))
+
+    def duplicate_fd(self) -> int:
+        """Duplicate the verified capability without consulting its pathname."""
+
+        try:
+            before = os.fstat(self.fd)
+        except OSError as exc:
+            raise BubblewrapLauncherError("pinned runtime asset fd is no longer open") from exc
+        if _pinned_fd_identity(before) != self._identity:
+            raise BubblewrapLauncherError("pinned runtime asset changed after verification")
+        try:
+            duplicate = os.dup(self.fd)
+        except OSError as exc:
+            raise BubblewrapLauncherError(
+                "pinned runtime asset fd could not be duplicated"
+            ) from exc
+        try:
+            if _pinned_fd_identity(os.fstat(duplicate)) != self._identity:
+                raise BubblewrapLauncherError("pinned runtime asset changed while duplicated")
+            return duplicate
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.close(duplicate)
+            raise
+
+
 class _FdOwner:
     """Idempotently own mount capabilities until Bubblewrap has inherited them."""
 
@@ -161,6 +235,12 @@ class _FdOwner:
                 os.close(fd)
             except OSError:
                 pass
+
+    def add(self, fd: int) -> None:
+        """Take ownership of one already-open descriptor."""
+
+        with self._lock:
+            self._fds.append(fd)
 
     def __del__(self) -> None:  # pragma: no cover - defensive leak guard
         self.close()
@@ -225,6 +305,7 @@ class BubblewrapCliRunner:
     pass_env: Sequence[str] = ()
     bwrap: str = "bwrap"
     max_output_bytes: int = _DEFAULT_MAX_OUTPUT_BYTES
+    pinned_runtime_assets: Sequence[PinnedRuntimeAsset] = ()
     _asset_identities: Mapping[Path, _MountIdentity] = field(
         init=False,
         repr=False,
@@ -251,10 +332,15 @@ class BubblewrapCliRunner:
         ):
             raise ValueError("bubblewrap max_output_bytes must be a positive integer")
         assets = _normalize_runtime_assets(self.runtime_assets)
+        pinned_assets = _normalize_pinned_runtime_assets(self.pinned_runtime_assets)
+        _validate_asset_layout(
+            (*assets, *((asset.source_path, asset.sandbox_path) for asset in pinned_assets))
+        )
         identities = {source: _mount_identity(source) for source, _target in assets}
         object.__setattr__(self, "bwrap", self.bwrap.strip())
         object.__setattr__(self, "pass_env", pass_env)
         object.__setattr__(self, "runtime_assets", MappingProxyType(dict(assets)))
+        object.__setattr__(self, "pinned_runtime_assets", pinned_assets)
         object.__setattr__(self, "_asset_identities", MappingProxyType(identities))
 
     @property
@@ -306,7 +392,12 @@ class BubblewrapCliRunner:
             workspace,
             env,
         )
-        assets = tuple(self.runtime_assets.items())
+        pathname_assets = tuple(self.runtime_assets.items())
+        pinned_assets = tuple(self.pinned_runtime_assets)
+        assets = (
+            *pathname_assets,
+            *((asset.source_path, asset.sandbox_path) for asset in pinned_assets),
+        )
         _validate_workspace_mount(host_workspace, assets)
         identity = self.preflight()
         projected_command = tuple(
@@ -334,21 +425,31 @@ class BubblewrapCliRunner:
 
         mount_specs = (
             (host_workspace, workspace_identity, False, _SANDBOX_WORKSPACE),
-            *((source, self._asset_identities[source], True, target) for source, target in assets),
+            *(
+                (source, self._asset_identities[source], True, target)
+                for source, target in pathname_assets
+            ),
         )
         fd_owner = _pin_mounts(mount_specs)
         try:
+            for asset in pinned_assets:
+                fd_owner.add(asset.duplicate_fd())
             launch_argv = [
                 str(identity.executable),
                 "--die-with-parent",
                 "--new-session",
                 "--unshare-all",
+                # Bubblewrap 0.12 requires the user namespace to be requested
+                # explicitly before it can disable nested user namespaces.
+                # ``--unshare-all`` alone does not satisfy that validation.
+                "--unshare-user",
             ]
             if self.network == "host":
                 launch_argv.append("--share-net")
             launch_argv.extend(
                 [
                     "--disable-userns",
+                    "--assert-userns-disabled",
                     "--cap-drop",
                     "ALL",
                     "--clearenv",
@@ -370,9 +471,13 @@ class BubblewrapCliRunner:
                     str(_SANDBOX_HOME),
                 )
             )
+            all_mounts = (
+                *mount_specs,
+                *((asset.source_path, None, True, asset.sandbox_path) for asset in pinned_assets),
+            )
             for fd, (_source, _expected, read_only, target) in zip(
                 fd_owner.fds,
-                mount_specs,
+                all_mounts,
                 strict=True,
             ):
                 launch_argv.extend(
@@ -494,6 +599,28 @@ def _normalize_runtime_assets(
     return tuple(assets)
 
 
+def _normalize_pinned_runtime_assets(
+    value: Sequence[PinnedRuntimeAsset],
+) -> tuple[PinnedRuntimeAsset, ...]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise TypeError("bubblewrap pinned_runtime_assets must be a sequence")
+    assets = tuple(value)
+    if any(not isinstance(asset, PinnedRuntimeAsset) for asset in assets):
+        raise TypeError("bubblewrap pinned_runtime_assets must contain PinnedRuntimeAsset values")
+    return assets
+
+
+def _validate_asset_layout(assets: Sequence[tuple[Path, PurePosixPath]]) -> None:
+    for index, (source, target) in enumerate(assets):
+        for other_source, other_target in assets[index + 1 :]:
+            if source == other_source:
+                raise ValueError(f"bubblewrap runtime asset sources must be unique: {source}")
+            if _posix_paths_overlap(target, other_target):
+                raise ValueError(
+                    f"bubblewrap runtime asset targets overlap: {target} and {other_target}"
+                )
+
+
 def _normalize_target(value: PurePosixPath | str) -> PurePosixPath:
     if not isinstance(value, (str, os.PathLike)):
         raise TypeError("bubblewrap runtime asset targets must be paths")
@@ -586,6 +713,16 @@ def _mount_identity(path: Path) -> _MountIdentity:
         device=path_stat.st_dev,
         inode=path_stat.st_ino,
         file_type=stat.S_IFMT(path_stat.st_mode),
+    )
+
+
+def _pinned_fd_identity(value: os.stat_result) -> _PinnedFdIdentity:
+    return _PinnedFdIdentity(
+        device=value.st_dev,
+        inode=value.st_ino,
+        mode=value.st_mode,
+        size=value.st_size,
+        modified_ns=value.st_mtime_ns,
     )
 
 

@@ -1,0 +1,838 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""Verify an operator-provided, reviewed MCP-only Codex release.
+
+The manifest is identity data, not a way to discover files. Every artifact is
+named by one basename, opened relative to a caller-declared release directory,
+hashed through that descriptor, and kept open. Bubblewrap later duplicates the
+same verified descriptor; no launch step resolves the artifact pathname again.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import platform
+import re
+import stat
+import threading
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from alphaapollo.reasoning.runtime.external.launchers.bubblewrap import PinnedRuntimeAsset
+
+__all__ = [
+    "CodexReleaseError",
+    "VerifiedCodexArtifact",
+    "VerifiedCodexRelease",
+    "verify_codex_release",
+]
+
+_SCHEMA_VERSION = 1
+_UPSTREAM_REPOSITORY = "https://github.com/openai/codex"
+_ARTIFACT_ROLES = ("codex", "relay", "supervisor")
+_TOP_LEVEL_KEYS = frozenset(
+    {"schemaVersion", "upstream", "patch", "platform", "artifacts", "expected"}
+)
+_UPSTREAM_KEYS = frozenset({"repository", "version", "revision", "sourceSha256"})
+_PATCH_KEYS = frozenset({"identity", "scope", "sha256"})
+_PLATFORM_KEYS = frozenset({"os", "architecture", "libc"})
+_ARTIFACT_KEYS = frozenset({"basename", "sha256", "mode", "sandboxPath"})
+_EXPECTED_KEYS = frozenset({"version", "userAgent"})
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+_REVISION = re.compile(r"[0-9a-f]{40}\Z")
+_IDENTITY = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,127}\Z")
+_BASENAME = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,127}\Z")
+_MODE = re.compile(r"0[0-7]{3}\Z")
+_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,127}\Z")
+_SUPPORTED_ARCHITECTURES = frozenset({"aarch64", "x86_64"})
+_SUPPORTED_LIBCS = frozenset({"glibc", "musl"})
+_MAX_MANIFEST_BYTES = 1024 * 1024
+_READ_CHUNK_BYTES = 1024 * 1024
+
+
+class CodexReleaseError(RuntimeError):
+    """The selected release could not prove the reviewed runtime identity."""
+
+
+@dataclass(frozen=True, slots=True)
+class _FileIdentity:
+    device: int
+    inode: int
+    mode: int
+    links: int
+    uid: int
+    gid: int
+    size: int
+    modified_ns: int
+    changed_ns: int
+
+
+class _OwnedFd:
+    """Own one descriptor with an idempotent, thread-safe close operation."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+        self._lock = threading.Lock()
+
+    @property
+    def fd(self) -> int:
+        with self._lock:
+            if self._fd < 0:
+                raise RuntimeError("verified Codex artifact is closed")
+            return self._fd
+
+    def close(self) -> None:
+        with self._lock:
+            fd, self._fd = self._fd, -1
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    def __del__(self) -> None:  # pragma: no cover - defensive leak guard
+        self.close()
+
+
+@dataclass(frozen=True, slots=True)
+class _UpstreamManifest:
+    repository: str
+    version: str
+    revision: str
+    source_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class _PatchManifest:
+    identity: str
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class _PlatformManifest:
+    os: str
+    architecture: str
+    libc: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ArtifactManifest:
+    basename: str
+    sha256: str
+    mode: str
+    sandbox_path: PurePosixPath
+
+
+@dataclass(frozen=True, slots=True)
+class _ExpectedManifest:
+    version: str
+    user_agent: str
+
+
+@dataclass(frozen=True, slots=True)
+class _CodexReleaseManifest:
+    upstream: _UpstreamManifest
+    patch: _PatchManifest
+    platform: _PlatformManifest
+    artifacts: Mapping[str, _ArtifactManifest]
+    expected: _ExpectedManifest
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedCodexArtifact:
+    """One manifest-matched executable whose verified descriptor remains open."""
+
+    role: str
+    basename: str
+    sha256: str
+    mode: str
+    sandbox_path: PurePosixPath
+    _source_path: Path = field(repr=False, compare=False)
+    _fd_owner: _OwnedFd = field(repr=False, compare=False)
+    _runtime_asset: PinnedRuntimeAsset = field(repr=False, compare=False)
+
+    @property
+    def fd(self) -> int:
+        """Return the caller-owned verified descriptor while this artifact is open."""
+
+        return self._fd_owner.fd
+
+    @property
+    def source_path(self) -> Path:
+        """Return the original host spelling used only for argv projection."""
+
+        return self._source_path
+
+    @property
+    def runtime_asset(self) -> PinnedRuntimeAsset:
+        """Return the non-owning Bubblewrap projection for this verified descriptor."""
+
+        _ = self._fd_owner.fd
+        return self._runtime_asset
+
+    def close(self) -> None:
+        """Idempotently close this artifact's verified descriptor."""
+
+        self._fd_owner.close()
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedCodexRelease:
+    """A complete reviewed Codex runtime and its still-open artifact capabilities."""
+
+    manifest_sha256: str
+    upstream_repository: str
+    upstream_version: str
+    upstream_revision: str
+    upstream_source_sha256: str
+    patch_identity: str
+    patch_sha256: str
+    platform_os: str
+    platform_architecture: str
+    platform_libc: str
+    expected_version: str
+    expected_user_agent: str
+    codex_artifact: VerifiedCodexArtifact
+    relay_artifact: VerifiedCodexArtifact
+    supervisor_artifact: VerifiedCodexArtifact
+
+    @property
+    def artifacts(self) -> tuple[VerifiedCodexArtifact, ...]:
+        """Return the three artifacts in stable launch-manifest order."""
+
+        return (self.codex_artifact, self.relay_artifact, self.supervisor_artifact)
+
+    @property
+    def runtime_assets(self) -> tuple[PinnedRuntimeAsset, ...]:
+        """Return all verified artifacts ready for one Bubblewrap runner."""
+
+        return tuple(artifact.runtime_asset for artifact in self.artifacts)
+
+    @property
+    def metadata(self) -> dict[str, Any]:
+        """Return auditable identity metadata without host paths or descriptors."""
+
+        artifacts = {
+            artifact.role: {
+                "basename": artifact.basename,
+                "sha256": artifact.sha256,
+                "mode": artifact.mode,
+                "sandboxPath": str(artifact.sandbox_path),
+            }
+            for artifact in self.artifacts
+        }
+        return {
+            "schemaVersion": _SCHEMA_VERSION,
+            "manifestSha256": self.manifest_sha256,
+            "upstream": {
+                "repository": self.upstream_repository,
+                "version": self.upstream_version,
+                "revision": self.upstream_revision,
+                "sourceSha256": self.upstream_source_sha256,
+            },
+            "patch": {
+                "identity": self.patch_identity,
+                "scope": "mcp-only",
+                "sha256": self.patch_sha256,
+            },
+            "platform": {
+                "os": self.platform_os,
+                "architecture": self.platform_architecture,
+                "libc": self.platform_libc,
+            },
+            "artifacts": artifacts,
+            "expected": {
+                "version": self.expected_version,
+                "userAgent": self.expected_user_agent,
+            },
+            "verification": {
+                "closedManifest": True,
+                "artifactSha256": True,
+                "artifactMode": True,
+                "platform": True,
+                "pinnedFileDescriptors": True,
+            },
+        }
+
+    def close(self) -> None:
+        """Idempotently close every verified artifact descriptor."""
+
+        for artifact in self.artifacts:
+            artifact.close()
+
+    def __enter__(self) -> VerifiedCodexRelease:
+        return self
+
+    def __exit__(self, _exc_type: object, _exc: object, _traceback: object) -> bool:
+        self.close()
+        return False
+
+
+def verify_codex_release(
+    manifest_path: Path,
+    *,
+    release_root: Path,
+) -> VerifiedCodexRelease:
+    """Verify a closed release manifest and keep its exact executable files open."""
+
+    manifest_directory_fd = -1
+    release_directory_fd = -1
+    opened_artifacts: list[VerifiedCodexArtifact] = []
+    try:
+        manifest_directory_fd, manifest_basename = _open_parent_directory(
+            manifest_path,
+            where="Codex release manifest",
+        )
+        manifest_fd = _open_relative_file(
+            manifest_directory_fd,
+            manifest_basename,
+            where="Codex release manifest",
+        )
+        try:
+            manifest_bytes = _read_stable_file(
+                manifest_fd,
+                max_bytes=_MAX_MANIFEST_BYTES,
+                where="Codex release manifest",
+            )
+        finally:
+            os.close(manifest_fd)
+        manifest = _parse_manifest(manifest_bytes)
+        _verify_platform(manifest.platform)
+
+        release_directory_fd, normalized_root = _open_directory(
+            release_root,
+            where="Codex release root",
+        )
+        identities: set[tuple[int, int]] = set()
+        for role in _ARTIFACT_ROLES:
+            declaration = manifest.artifacts[role]
+            artifact = _verify_artifact(
+                release_directory_fd,
+                normalized_root,
+                role=role,
+                declaration=declaration,
+            )
+            identity_key = _descriptor_inode(artifact.fd)
+            if identity_key in identities:
+                artifact.close()
+                raise CodexReleaseError("Codex release artifacts must be distinct files")
+            identities.add(identity_key)
+            opened_artifacts.append(artifact)
+
+        by_role = {artifact.role: artifact for artifact in opened_artifacts}
+        return VerifiedCodexRelease(
+            manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
+            upstream_repository=manifest.upstream.repository,
+            upstream_version=manifest.upstream.version,
+            upstream_revision=manifest.upstream.revision,
+            upstream_source_sha256=manifest.upstream.source_sha256,
+            patch_identity=manifest.patch.identity,
+            patch_sha256=manifest.patch.sha256,
+            platform_os=manifest.platform.os,
+            platform_architecture=manifest.platform.architecture,
+            platform_libc=manifest.platform.libc,
+            expected_version=manifest.expected.version,
+            expected_user_agent=manifest.expected.user_agent,
+            codex_artifact=by_role["codex"],
+            relay_artifact=by_role["relay"],
+            supervisor_artifact=by_role["supervisor"],
+        )
+    except BaseException:
+        for artifact in opened_artifacts:
+            artifact.close()
+        raise
+    finally:
+        if manifest_directory_fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(manifest_directory_fd)
+        if release_directory_fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(release_directory_fd)
+
+
+def _parse_manifest(payload: bytes) -> _CodexReleaseManifest:
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CodexReleaseError("Codex release manifest must be UTF-8 JSON") from exc
+    try:
+        raw = json.loads(text, object_pairs_hook=_unique_object)
+    except (json.JSONDecodeError, _DuplicateKeyError) as exc:
+        raise CodexReleaseError(f"Codex release manifest is invalid JSON: {exc}") from exc
+    document = _mapping(raw, where="Codex release manifest")
+    _require_keys(document, _TOP_LEVEL_KEYS, where="Codex release manifest")
+    if document["schemaVersion"] != _SCHEMA_VERSION or isinstance(document["schemaVersion"], bool):
+        raise CodexReleaseError(f"Codex release manifest schemaVersion must be {_SCHEMA_VERSION}")
+
+    upstream_raw = _closed_mapping(
+        document["upstream"],
+        _UPSTREAM_KEYS,
+        where="Codex release manifest upstream",
+    )
+    repository = _string(upstream_raw["repository"], where="upstream.repository")
+    if repository != _UPSTREAM_REPOSITORY:
+        raise CodexReleaseError(
+            f"upstream.repository must be the official {_UPSTREAM_REPOSITORY} repository"
+        )
+    upstream = _UpstreamManifest(
+        repository=repository,
+        version=_matching_string(
+            upstream_raw["version"],
+            _VERSION,
+            where="upstream.version",
+        ),
+        revision=_matching_string(
+            upstream_raw["revision"],
+            _REVISION,
+            where="upstream.revision",
+        ),
+        source_sha256=_matching_string(
+            upstream_raw["sourceSha256"],
+            _SHA256,
+            where="upstream.sourceSha256",
+        ),
+    )
+
+    patch_raw = _closed_mapping(
+        document["patch"],
+        _PATCH_KEYS,
+        where="Codex release manifest patch",
+    )
+    scope = _string(patch_raw["scope"], where="patch.scope")
+    if scope != "mcp-only":
+        raise CodexReleaseError("patch.scope must be 'mcp-only'")
+    patch = _PatchManifest(
+        identity=_matching_string(
+            patch_raw["identity"],
+            _IDENTITY,
+            where="patch.identity",
+        ),
+        sha256=_matching_string(
+            patch_raw["sha256"],
+            _SHA256,
+            where="patch.sha256",
+        ),
+    )
+
+    platform_raw = _closed_mapping(
+        document["platform"],
+        _PLATFORM_KEYS,
+        where="Codex release manifest platform",
+    )
+    platform_manifest = _PlatformManifest(
+        os=_string(platform_raw["os"], where="platform.os"),
+        architecture=_string(
+            platform_raw["architecture"],
+            where="platform.architecture",
+        ),
+        libc=_string(platform_raw["libc"], where="platform.libc"),
+    )
+    if platform_manifest.os != "linux":
+        raise CodexReleaseError("platform.os must be 'linux'")
+    if platform_manifest.architecture not in _SUPPORTED_ARCHITECTURES:
+        raise CodexReleaseError(
+            f"platform.architecture must be one of {sorted(_SUPPORTED_ARCHITECTURES)}"
+        )
+    if platform_manifest.libc not in _SUPPORTED_LIBCS:
+        raise CodexReleaseError(f"platform.libc must be one of {sorted(_SUPPORTED_LIBCS)}")
+
+    artifacts_raw = _closed_mapping(
+        document["artifacts"],
+        frozenset(_ARTIFACT_ROLES),
+        where="Codex release manifest artifacts",
+    )
+    artifacts = {role: _parse_artifact(artifacts_raw[role], role=role) for role in _ARTIFACT_ROLES}
+    _validate_artifact_declarations(artifacts)
+
+    expected_raw = _closed_mapping(
+        document["expected"],
+        _EXPECTED_KEYS,
+        where="Codex release manifest expected",
+    )
+    expected = _ExpectedManifest(
+        version=_printable_string(
+            expected_raw["version"],
+            where="expected.version",
+        ),
+        user_agent=_printable_string(
+            expected_raw["userAgent"],
+            where="expected.userAgent",
+        ),
+    )
+    return _CodexReleaseManifest(
+        upstream=upstream,
+        patch=patch,
+        platform=platform_manifest,
+        artifacts=artifacts,
+        expected=expected,
+    )
+
+
+def _parse_artifact(value: Any, *, role: str) -> _ArtifactManifest:
+    document = _closed_mapping(
+        value,
+        _ARTIFACT_KEYS,
+        where=f"Codex release manifest artifacts.{role}",
+    )
+    basename = _matching_string(
+        document["basename"],
+        _BASENAME,
+        where=f"artifacts.{role}.basename",
+    )
+    if basename in {".", ".."}:
+        raise CodexReleaseError(f"artifacts.{role}.basename must name one file")
+    mode = _matching_string(
+        document["mode"],
+        _MODE,
+        where=f"artifacts.{role}.mode",
+    )
+    mode_value = int(mode, 8)
+    if not mode_value & 0o111:
+        raise CodexReleaseError(f"artifacts.{role}.mode must be executable")
+    if mode_value & 0o022:
+        raise CodexReleaseError(f"artifacts.{role}.mode must not be group/world writable")
+    sandbox_path = _sandbox_path(
+        document["sandboxPath"],
+        where=f"artifacts.{role}.sandboxPath",
+    )
+    return _ArtifactManifest(
+        basename=basename,
+        sha256=_matching_string(
+            document["sha256"],
+            _SHA256,
+            where=f"artifacts.{role}.sha256",
+        ),
+        mode=mode,
+        sandbox_path=sandbox_path,
+    )
+
+
+def _validate_artifact_declarations(
+    artifacts: Mapping[str, _ArtifactManifest],
+) -> None:
+    basenames = [artifacts[role].basename for role in _ARTIFACT_ROLES]
+    if len(set(basenames)) != len(basenames):
+        raise CodexReleaseError("Codex release artifact basenames must be unique")
+    paths = [artifacts[role].sandbox_path for role in _ARTIFACT_ROLES]
+    for index, path in enumerate(paths):
+        for other in paths[index + 1 :]:
+            if path.is_relative_to(other) or other.is_relative_to(path):
+                raise CodexReleaseError(
+                    "Codex release artifact sandboxPath values must not overlap"
+                )
+
+
+def _verify_artifact(
+    release_directory_fd: int,
+    release_root: Path,
+    *,
+    role: str,
+    declaration: _ArtifactManifest,
+) -> VerifiedCodexArtifact:
+    fd = _open_relative_file(
+        release_directory_fd,
+        declaration.basename,
+        where=f"Codex {role} artifact",
+    )
+    owner = _OwnedFd(fd)
+    try:
+        before = _file_identity(os.fstat(fd))
+        if not stat.S_ISREG(before.mode):
+            raise CodexReleaseError(f"Codex {role} artifact must be a regular file")
+        observed_mode = stat.S_IMODE(before.mode)
+        expected_mode = int(declaration.mode, 8)
+        if before.mode & (stat.S_ISUID | stat.S_ISGID):
+            raise CodexReleaseError(f"Codex {role} artifact must not be setuid or setgid")
+        if observed_mode != expected_mode:
+            raise CodexReleaseError(
+                f"Codex {role} artifact mode mismatch: "
+                f"expected {declaration.mode}, found {observed_mode:#06o}"
+            )
+        if not observed_mode & 0o111:
+            raise CodexReleaseError(f"Codex {role} artifact must be executable")
+        if before.size <= 0:
+            raise CodexReleaseError(f"Codex {role} artifact must not be empty")
+        actual_sha256 = _sha256_fd(fd)
+        after = _file_identity(os.fstat(fd))
+        if after != before:
+            raise CodexReleaseError(f"Codex {role} artifact changed while it was verified")
+        if actual_sha256 != declaration.sha256:
+            raise CodexReleaseError(f"Codex {role} artifact SHA-256 mismatch")
+        source_path = release_root / declaration.basename
+        runtime_asset = PinnedRuntimeAsset(
+            source_path=source_path,
+            sandbox_path=declaration.sandbox_path,
+            fd=fd,
+        )
+        return VerifiedCodexArtifact(
+            role=role,
+            basename=declaration.basename,
+            sha256=declaration.sha256,
+            mode=declaration.mode,
+            sandbox_path=declaration.sandbox_path,
+            _source_path=source_path,
+            _fd_owner=owner,
+            _runtime_asset=runtime_asset,
+        )
+    except BaseException:
+        owner.close()
+        raise
+
+
+def _verify_platform(expected: _PlatformManifest) -> None:
+    actual_os = platform.system().lower()
+    if actual_os != expected.os:
+        raise CodexReleaseError(
+            "Codex release platform mismatch: "
+            f"expected os={expected.os}, found {actual_os or 'unknown'}"
+        )
+    actual_architecture = _normalize_architecture(platform.machine())
+    if actual_architecture != expected.architecture:
+        raise CodexReleaseError(
+            "Codex release platform mismatch: "
+            f"expected architecture={expected.architecture}, "
+            f"found {actual_architecture or 'unknown'}"
+        )
+    actual_libc = _normalize_libc(platform.libc_ver()[0])
+    if actual_libc != expected.libc:
+        raise CodexReleaseError(
+            "Codex release platform mismatch: "
+            f"expected libc={expected.libc}, found {actual_libc or 'unknown'}"
+        )
+
+
+def _normalize_architecture(value: str) -> str:
+    normalized = value.strip().lower()
+    return {"amd64": "x86_64", "arm64": "aarch64"}.get(
+        normalized,
+        normalized,
+    )
+
+
+def _normalize_libc(value: str) -> str:
+    normalized = value.strip().lower()
+    return {"gnu libc": "glibc", "libc": "glibc"}.get(
+        normalized,
+        normalized,
+    )
+
+
+def _open_parent_directory(
+    path: Path,
+    *,
+    where: str,
+) -> tuple[int, str]:
+    normalized = _absolute_path(path, where=where)
+    if normalized.name in {"", ".", ".."}:
+        raise CodexReleaseError(f"{where} must name one file")
+    directory_fd, _directory = _open_directory(
+        normalized.parent,
+        where=f"{where} parent",
+    )
+    return directory_fd, normalized.name
+
+
+def _open_directory(path: Path, *, where: str) -> tuple[int, Path]:
+    normalized = _absolute_path(path, where=where)
+    if normalized == Path(normalized.anchor):
+        raise ValueError(f"{where} must not be the filesystem root")
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        current = os.open(normalized.anchor, flags)
+    except OSError as exc:
+        raise CodexReleaseError(f"{where} root directory could not be opened") from exc
+    try:
+        for component in normalized.parts[1:]:
+            try:
+                child = os.open(component, flags, dir_fd=current)
+            except OSError as exc:
+                raise CodexReleaseError(
+                    f"{where} must contain only existing non-symlink directories"
+                ) from exc
+            os.close(current)
+            current = child
+        return current, normalized
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(current)
+        raise
+
+
+def _absolute_path(value: Path, *, where: str) -> Path:
+    if not isinstance(value, Path):
+        raise TypeError(f"{where} must be a Path")
+    encoded = os.fspath(value)
+    if "\0" in encoded:
+        raise ValueError(f"{where} must not contain null bytes")
+    if not value.is_absolute() or value.anchor != "/":
+        raise ValueError(f"{where} must be an absolute path")
+    if any(part in {".", ".."} for part in value.parts):
+        raise ValueError(f"{where} must be a normalized path")
+    return value
+
+
+def _open_relative_file(
+    directory_fd: int,
+    basename: str,
+    *,
+    where: str,
+) -> int:
+    if not _BASENAME.fullmatch(basename) or basename in {".", ".."}:
+        raise CodexReleaseError(f"{where} must use a safe basename")
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        return os.open(basename, flags, dir_fd=directory_fd)
+    except OSError as exc:
+        raise CodexReleaseError(f"{where} could not be opened without following symlinks") from exc
+
+
+def _read_stable_file(
+    fd: int,
+    *,
+    max_bytes: int,
+    where: str,
+) -> bytes:
+    before = _file_identity(os.fstat(fd))
+    if not stat.S_ISREG(before.mode):
+        raise CodexReleaseError(f"{where} must be a regular file")
+    if before.size > max_bytes:
+        raise CodexReleaseError(f"{where} exceeds the {max_bytes}-byte limit")
+    os.lseek(fd, 0, os.SEEK_SET)
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = os.read(
+            fd,
+            min(_READ_CHUNK_BYTES, max_bytes + 1 - total),
+        )
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > max_bytes:
+            raise CodexReleaseError(f"{where} exceeds the {max_bytes}-byte limit")
+    after = _file_identity(os.fstat(fd))
+    if after != before:
+        raise CodexReleaseError(f"{where} changed while it was read")
+    return b"".join(chunks)
+
+
+def _sha256_fd(fd: int) -> str:
+    digest = hashlib.sha256()
+    os.lseek(fd, 0, os.SEEK_SET)
+    while True:
+        chunk = os.read(fd, _READ_CHUNK_BYTES)
+        if not chunk:
+            os.lseek(fd, 0, os.SEEK_SET)
+            return digest.hexdigest()
+        digest.update(chunk)
+
+
+def _file_identity(value: os.stat_result) -> _FileIdentity:
+    return _FileIdentity(
+        device=value.st_dev,
+        inode=value.st_ino,
+        mode=value.st_mode,
+        links=value.st_nlink,
+        uid=value.st_uid,
+        gid=value.st_gid,
+        size=value.st_size,
+        modified_ns=value.st_mtime_ns,
+        changed_ns=value.st_ctime_ns,
+    )
+
+
+def _descriptor_inode(fd: int) -> tuple[int, int]:
+    value = os.fstat(fd)
+    return value.st_dev, value.st_ino
+
+
+def _sandbox_path(value: Any, *, where: str) -> PurePosixPath:
+    encoded = _string(value, where=where)
+    if "\0" in encoded or any(part in {"", ".", ".."} for part in encoded.split("/")[1:]):
+        raise CodexReleaseError(f"{where} must be a normalized absolute path")
+    path = PurePosixPath(encoded)
+    if not path.is_absolute() or path.anchor != "/" or path == PurePosixPath("/"):
+        raise CodexReleaseError(f"{where} must be a normalized absolute path")
+    if not path.is_relative_to(PurePosixPath("/runtime")):
+        raise CodexReleaseError(f"{where} must be below /runtime")
+    return path
+
+
+def _closed_mapping(
+    value: Any,
+    keys: frozenset[str],
+    *,
+    where: str,
+) -> Mapping[str, Any]:
+    document = _mapping(value, where=where)
+    _require_keys(document, keys, where=where)
+    return document
+
+
+def _mapping(value: Any, *, where: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise CodexReleaseError(f"{where} must be an object")
+    if any(not isinstance(key, str) for key in value):
+        raise CodexReleaseError(f"{where} keys must be strings")
+    return value
+
+
+def _require_keys(
+    value: Mapping[str, Any],
+    keys: frozenset[str],
+    *,
+    where: str,
+) -> None:
+    missing = sorted(keys - set(value))
+    unknown = sorted(set(value) - keys)
+    if missing:
+        raise CodexReleaseError(f"{where} is missing required keys: {missing}")
+    if unknown:
+        raise CodexReleaseError(f"{where} has unknown keys: {unknown}")
+
+
+def _string(value: Any, *, where: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise CodexReleaseError(f"{where} must be a non-empty string")
+    return value
+
+
+def _matching_string(
+    value: Any,
+    pattern: re.Pattern[str],
+    *,
+    where: str,
+) -> str:
+    encoded = _string(value, where=where)
+    if pattern.fullmatch(encoded) is None:
+        raise CodexReleaseError(f"{where} has an invalid format")
+    return encoded
+
+
+def _printable_string(value: Any, *, where: str) -> str:
+    encoded = _string(value, where=where)
+    if len(encoded) > 512 or any(
+        ord(character) < 0x20 or ord(character) == 0x7F for character in encoded
+    ):
+        raise CodexReleaseError(f"{where} must be a bounded printable string")
+    return encoded
+
+
+class _DuplicateKeyError(ValueError):
+    pass
+
+
+def _unique_object(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in items:
+        if key in result:
+            raise _DuplicateKeyError(f"duplicate key {key!r}")
+        result[key] = value
+    return result
