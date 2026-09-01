@@ -149,3 +149,17 @@ def test_non_integer_seed_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="seed"):
         load_state_model_binding(path)
+
+
+def test_packaged_k562_binding_loads() -> None:
+    repo_root = Path(__file__).resolve().parents[4]
+    binding = load_state_model_binding(
+        repo_root / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+    )
+
+    assert binding.model_spec.id == "state-fewshot-k562"
+    assert binding.image_reference.startswith("localhost/alphaapollo-bio-vc@sha256:")
+    assert binding.model_spec.checkpoint_sha256 == (
+        "c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41"
+    )
+    assert binding.runtime_binding.model_spec_digest == binding.model_spec.digest

@@ -1,0 +1,26 @@
+# Real K562 STATE model/runtime binding built on A100-2 on 2026-09-01.
+# Evidence:
+# - checkpoint/config: /data/models/state_replogle/fewshot/k562
+# - public mapping: /data/ruiqiu/state-public-data-mapping/manifests/source-manifest.json
+# - image: localhost/alphaapollo-bio-vc:v1
+schema_version: 1
+
+model_spec:
+  id: state-fewshot-k562
+  state_revision: c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41
+  arc_state_version: 0.11.1
+  mode: fewshot
+  cell_context: k562
+  checkpoint_sha256: c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41
+  configuration_digest: 69ad587721e9f9f7eb9d08b534c4d19167666d05d702b6972cdabeb4e5dd2f95
+  public_mapping_digest: a685282f6d7abe120a96eac4828a6a2ef603321cdc55922ea00d50e1fd787b3b
+  seed: 42
+  perturbation_axis_digest: efd4dcb638ac58d5000ba3c786f370acc31ca684b2666839204fb524ba51d500
+  gene_axis_digest: b1f95fab12d9597ccfa2f6300c84edee44c1d26249ba5c1c27b6f3c9d0fa6a67
+  license_disposition: non-commercial-research-only
+
+runtime_binding:
+  model_spec_digest: be7a4ff8596600dded60efb3c1ef7f20f1575c86305ebcf696b31796052053e4
+  image_reference: localhost/alphaapollo-bio-vc@sha256:6c3f30488d4421d53f22d7d964dec940a9845c7a1dbfc70823b71b224bb5e3dc
+  tool_contract_version: "1"
+  gpu_count: 1
