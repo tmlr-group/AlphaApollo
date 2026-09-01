@@ -15,28 +15,36 @@ python examples/bio/run_gene_discovery.py --help
 
 ### Build the Bio VC runtime image
 
-One runtime image packages the existing `arc-state` environment, frozen Replogle
-K562 model, fixed Bio entrypoint, STATE operation, response-matrix inspection,
-and analysis operations. It does not copy the model's evaluation outputs. Use
-Podman 5.8 or newer and keep the build temporary directory on a volume with at
-least 10 GiB free:
+One runtime image packages the existing `arc-state` environment, one frozen
+Replogle checkpoint, fixed Bio entrypoint, STATE operation, response-matrix
+inspection, and analysis operations. It does not copy the model's evaluation
+outputs. Use Podman 5.8 or newer and keep the build temporary directory on a
+volume with at least 10 GiB free:
 
 ```bash
 STATE_RUNTIME_DIR=/path/to/arc-state \
 STATE_MODEL_DIR=/path/to/ST-HVG-Replogle/fewshot/k562 \
+STATE_RELEASE=fewshot/k562 \
+STATE_CHECKPOINT_SHA256=<64-hex sha256 of checkpoints/best.ckpt> \
 BUILD_TMP_ROOT=/path/to/large-temporary-volume \
 PODMAN_BIN=/path/to/podman \
 bash examples/bio/build_vc_image.sh
 ```
 
+On the canonical A100-2 server, `examples/bio/build_vc_image_a100.sh` is the
+reviewed path: it starts from `localhost/alphaapollo-state-apollo:v3`, which
+already contains the pinned runtime and all eight Replogle checkpoints, and
+keeps exactly the `STATE_RELEASE` checkpoint at `/models/state-model`.
+
 Set `PODMAN_ROOT`, `PODMAN_RUNROOT`, and `PODMAN_RUNTIME` when the upgraded
 rootless Podman uses dedicated storage or an explicit OCI runtime.
 
-The build fails if the checkpoint does not match the frozen Apollo-Bio digest or
+The build fails if the checkpoint does not match `STATE_CHECKPOINT_SHA256` or
 the staged Python distribution is not `arc-state==0.11.1`. It prints the sole
-runtime reference, `localhost/alphaapollo-bio-vc@sha256:<digest>`. Composition
-passes that immutable reference to every `BioToolSandbox` binding; mutable tags
-are rejected before Podman starts. Containers run with a read-only root, network
+runtime reference, `localhost/alphaapollo-bio-vc-<release>@sha256:<digest>`.
+Composition passes that immutable reference to every `BioToolSandbox` binding;
+mutable tags are rejected before Podman starts. Containers run with a read-only
+root, network
 disabled, UID/GID `65532`, all capabilities dropped, `no-new-privileges`, and
 size-bounded writable tmpfs paths.
 

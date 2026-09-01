@@ -1,0 +1,19 @@
+schema_version: 1
+model_spec:
+  id: state-fewshot-jurkat
+  state_revision: fbfaec4a4cb550599efc416274b3b7d5af3e763f4cb65ca9ab421a9a4cced9f5
+  arc_state_version: 0.11.1
+  mode: fewshot
+  cell_context: jurkat
+  checkpoint_sha256: fbfaec4a4cb550599efc416274b3b7d5af3e763f4cb65ca9ab421a9a4cced9f5
+  configuration_digest: 8d407b59815bb206c1229dd586a135a4948f63c8468b864ec59a40cc8b16ee95
+  public_mapping_digest: a685282f6d7abe120a96eac4828a6a2ef603321cdc55922ea00d50e1fd787b3b
+  seed: 42
+  perturbation_axis_digest: efd4dcb638ac58d5000ba3c786f370acc31ca684b2666839204fb524ba51d500
+  gene_axis_digest: b1f95fab12d9597ccfa2f6300c84edee44c1d26249ba5c1c27b6f3c9d0fa6a67
+  license_disposition: non-commercial-research-only
+runtime_binding:
+  model_spec_digest: c6c7cc8fb4638bed82cd0a776a472c46750274908f7f499dcab8ab80310cb512
+  image_reference: localhost/alphaapollo-bio-vc-fewshot-jurkat@sha256:001304d1142f5c5fd365c9bb76f69b3e4d62fe4bfb35a1a2a38c6f96d3ff2d91
+  tool_contract_version: '1'
+  gpu_count: 1
