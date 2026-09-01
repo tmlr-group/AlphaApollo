@@ -1333,6 +1333,57 @@ def test_fixed_http_transport_cancellation_revokes_a_stalled_request_write() -> 
         server.join(timeout=2)
 
 
+def test_fixed_http_transport_bounds_the_uncaptured_dial_phase(monkeypatch: Any) -> None:
+    dial_timeouts: list[float] = []
+
+    def stalled_dial(
+        _address: tuple[str, int],
+        *,
+        timeout: float,
+        source_address: tuple[str, int] | None,
+    ) -> socket.socket:
+        assert source_address is None
+        dial_timeouts.append(timeout)
+        raise TimeoutError("dial stalled")
+
+    class _Connection:
+        sock = None
+
+        def __init__(self, host: str, port: int | None, timeout: float) -> None:
+            self.host = host
+            self.port = port
+            self.timeout = timeout
+
+        def connect(self) -> None:
+            self.sock = self._create_connection(
+                (self.host, self.port or 443),
+                self.timeout,
+                None,
+            )
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("socket.create_connection", stalled_dial)
+    monkeypatch.setattr("http.client.HTTPSConnection", _Connection)
+    transport = FixedHttpResponsesTransport(
+        endpoint="https://provider.example/v1/responses",
+        authorization="Bearer host-secret",
+    )
+    request = ResponsesUpstreamRequest(
+        request_id="request-stalled-dial",
+        body=_body(),
+        headers=(("content-type", "application/json"),),
+        timeout_s=300,
+    )
+
+    with pytest.raises(TimeoutError, match="dial stalled"):
+        transport.send(request, threading.Event())
+    transport.close()
+
+    assert dial_timeouts == [1.0]
+
+
 def test_fixed_http_transport_never_retries_a_failed_request(monkeypatch: Any) -> None:
     attempts = 0
 

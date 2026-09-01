@@ -86,6 +86,7 @@ _START_KIND = RESPONSES_MODEL_START_KIND
 _BODY_KIND = RESPONSES_MODEL_BODY_KIND
 _END_KIND = RESPONSES_MODEL_END_KIND
 _ERROR_KIND = RESPONSES_MODEL_ERROR_KIND
+_HTTP_CONNECT_TIMEOUT_S = 1.0
 _HTTP_REVOKE_TIMEOUT_S = 2.0
 _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}")
 _HEADER_NAME_PATTERN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -366,11 +367,17 @@ class _HttpConnectionOwner:
         raw_socket = getattr(self.connection, "sock", None)
         if raw_socket is None:
             return
+        self.capture_raw_socket(raw_socket)
+
+    def capture_raw_socket(self, raw_socket: socket.socket) -> None:
+        """Retain a newly connected socket before TLS or request I/O."""
+
         with self._lock:
             if not self._revoked:
                 self._socket = raw_socket
                 return
         _close_raw_socket(raw_socket)
+        raise ResponsesModelProxyError("upstream HTTP connection was revoked")
 
     @contextlib.contextmanager
     def io(self) -> Iterator[None]:
@@ -466,6 +473,35 @@ def _close_raw_socket(raw_socket: socket.socket) -> None:
         raw_socket.close()
 
 
+def _install_bounded_connector(
+    connection: http.client.HTTPConnection,
+    owner: _HttpConnectionOwner,
+    *,
+    request_timeout_s: float,
+) -> None:
+    """Bound the dial phase whose socket is not yet visible to cancellation."""
+
+    def create_connection(
+        address: tuple[str, int],
+        _timeout: object = None,
+        source_address: tuple[str, int] | None = None,
+    ) -> socket.socket:
+        raw_socket = socket.create_connection(
+            address,
+            timeout=min(float(request_timeout_s), _HTTP_CONNECT_TIMEOUT_S),
+            source_address=source_address,
+        )
+        try:
+            owner.capture_raw_socket(raw_socket)
+            raw_socket.settimeout(request_timeout_s)
+            return raw_socket
+        except BaseException:
+            _close_raw_socket(raw_socket)
+            raise
+
+    connection._create_connection = create_connection  # type: ignore[attr-defined]  # noqa: SLF001
+
+
 class FixedHttpResponsesTransport:
     """One fixed HTTP(S) Responses route with host-only authorization.
 
@@ -519,6 +555,11 @@ class FixedHttpResponsesTransport:
             timeout=request.timeout_s,
         )
         owner = _HttpConnectionOwner(connection)
+        _install_bounded_connector(
+            connection,
+            owner,
+            request_timeout_s=request.timeout_s,
+        )
         with self._lock:
             if self._closed:
                 owner.close()
