@@ -340,6 +340,27 @@ def test_scheduler_rejects_trajectory_identity_drift() -> None:
     assert captured.value.failure.scope is FailureScope.BATCH_FATAL
 
 
+def test_group_local_rejection_preserves_eligibility_decision() -> None:
+    attempt = _attempt()
+    admission = RolloutGroupAdmission("group", (attempt.job,))
+    mismatched_policy = replace(POLICY, weights_version="step-5")
+    trajectory = replace(_trajectory(attempt), turns=(_turn(mismatched_policy),))
+
+    with pytest.raises(RolloutBatchError) as captured:
+        SequentialRolloutScheduler().run(
+            (admission,),
+            (attempt,),
+            execute=lambda _active: (SimpleNamespace(task_id=attempt.job.trajectory_id),),
+            evaluate=lambda _results: LearningTrajectoryBatch((trajectory,)),
+        )
+
+    error = captured.value
+    assert error.failure.scope is FailureScope.GROUP_LOCAL
+    assert error.outcomes[0].status is OutcomeStatus.COMPLETE
+    assert error.eligibility[0].decision is GroupDecision.DROP
+    assert error.eligibility[0].reasons == ("policy_version_mismatch",)
+
+
 def test_cancellation_preserves_cancellation_semantics_and_terminal_accounting() -> None:
     attempt = _attempt()
     admission = RolloutGroupAdmission("group", (attempt.job,))

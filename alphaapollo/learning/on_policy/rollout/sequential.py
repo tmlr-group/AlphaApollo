@@ -45,10 +45,12 @@ class RolloutBatchError(RuntimeError):
         *,
         failure: RolloutFailure,
         outcomes: Sequence[RolloutOutcome],
+        eligibility: Sequence[GroupEligibility] = (),
     ) -> None:
         super().__init__(message)
         self.failure = failure
         self.outcomes = tuple(outcomes)
+        self.eligibility = tuple(eligibility)
 
 
 class RolloutCancelledError(asyncio.CancelledError):
@@ -141,6 +143,7 @@ class SequentialRolloutScheduler:
                     "rollout group is not eligible for deterministic collation",
                     failure=failure,
                     outcomes=outcomes,
+                    eligibility=eligibility,
                 )
             return ScheduledRollout(trajectories, outcomes, eligibility)
         except RolloutBatchError:
