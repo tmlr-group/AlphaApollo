@@ -1,0 +1,19 @@
+# A100-2 reproducible build for the canonical single-checkpoint Bio VC runtime.
+#
+# The base Apollo native image already contains the reviewed arc-state runtime
+# and the fewshot/k562 checkpoint.  This file adds the #338 runtime aliases and
+# the current fixed in-container STATE operation.
+FROM localhost/alphaapollo-state-apollo:v2
+
+USER 0
+
+RUN mkdir -p /opt/arc-state/bin     && ln -s /root/.local/share/uv/tools/arc-state/bin/python /opt/arc-state/bin/python     && ln -s /root/.local/share/uv/tools/arc-state/bin/state /opt/arc-state/bin/state     && ln -s python /opt/arc-state/bin/python3     && ln -s python /opt/arc-state/bin/python3.12     && mkdir -p /usr/local/lib/python3.13/site-packages     && echo "/root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages" > /usr/local/lib/python3.13/site-packages/arc_state.pth
+
+COPY bio_tool/ /opt/alphaapollo-bio/
+
+RUN chown -R 65532:65532 /opt/alphaapollo-bio /workspace
+
+LABEL org.opencontainers.image.title="AlphaApollo Bio VC runtime"
+LABEL org.opencontainers.image.state.checkpoint.sha256="c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41"
+
+USER 65532

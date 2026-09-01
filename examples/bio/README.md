@@ -65,7 +65,9 @@ python -m examples.bio.state_sandbox_smoke \
 ```
 
 The binding shape is shown in `state-fewshot-k562.example.yaml`; a real binding
-must use the immutable digest printed by `build_vc_image.sh`.
+must use the immutable digest printed by the build script. On A100-2, the
+reviewed K562 runtime is rebuilt with `build_vc_image_a100.sh` and
+`PODMAN5_BIN` set to the installed Podman 5 binary.
 
 Both the Apollo loop and VC-only baseline run STATE through the Bio VC runtime. Inputs
 are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
