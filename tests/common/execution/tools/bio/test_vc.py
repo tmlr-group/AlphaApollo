@@ -123,6 +123,7 @@ def test_candidate_manifest_contains_only_the_requested_order(tmp_path):
 
     assert [row["perturbation"] for row in rows] == ["G3", "G1"]
 
+
 def test_constructor_rejects_mutable_default_profile(tmp_path):
     with pytest.raises(ValueError, match="image reference"):
         _make(tmp_path, profile=VC_SANDBOX_PROFILE)

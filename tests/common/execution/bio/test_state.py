@@ -180,6 +180,7 @@ def test_published_output_is_reused_only_while_inputs_match(monkeypatch, tmp_pat
         control_perturbation="non-targeting",
     )
 
+
 def test_run_state_sandbox_inference_uses_selected_binding_identity(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -222,9 +223,7 @@ def test_run_state_sandbox_inference_uses_selected_binding_identity(
     )
 
 
-def test_load_receipt_rejects_different_selected_checkpoint(
-    monkeypatch, tmp_path: Path
-) -> None:
+def test_load_receipt_rejects_different_selected_checkpoint(monkeypatch, tmp_path: Path) -> None:
     checkpoint_sha256 = "2" * 64
     basal = tmp_path / "basal.h5ad"
     candidates = tmp_path / "candidates.tsv"
@@ -248,9 +247,7 @@ def test_load_receipt_rejects_different_selected_checkpoint(
         load_state_inference_receipt(output, expected_seed=11)
 
 
-def test_binding_receipt_identity_agrees_with_selected_runtime(
-    monkeypatch, tmp_path: Path
-) -> None:
+def test_binding_receipt_identity_agrees_with_selected_runtime(monkeypatch, tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[4]
     binding = load_state_model_binding(
         repo_root / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"

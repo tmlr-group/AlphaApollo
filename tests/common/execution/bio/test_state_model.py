@@ -102,9 +102,7 @@ def test_mutable_image_tag_is_rejected(tmp_path: Path) -> None:
 def test_digest_pinned_image_with_tag_is_rejected(tmp_path: Path) -> None:
     path = _binding(
         tmp_path / "binding.yaml",
-        runtime_overrides={
-            "image_reference": f"localhost/alphaapollo-bio-vc:v1@sha256:{'a' * 64}"
-        },
+        runtime_overrides={"image_reference": f"localhost/alphaapollo-bio-vc:v1@sha256:{'a' * 64}"},
     )
 
     with pytest.raises(ValueError, match="mutable tag"):
