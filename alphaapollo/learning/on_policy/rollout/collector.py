@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import numpy as np
@@ -27,6 +28,11 @@ from verl.utils.dataset.rl_dataset import collate_fn
 
 from alphaapollo.common.environment.provider import EnvironmentProvider
 from alphaapollo.learning.adapters import RolloutDataProtoAdapter
+from alphaapollo.learning.on_policy.rollout.execution import RolloutAttempt, RolloutJob
+from alphaapollo.learning.on_policy.rollout.observability import (
+    RolloutObserver,
+    emit_stage_for_attempts,
+)
 from alphaapollo.learning.on_policy.rollout.reasoning_consumer import ReasoningRolloutConsumer
 from alphaapollo.learning.on_policy.rollout.utils import filter_group_data
 from alphaapollo.learning.rollout_contract import LearningTrajectoryBatch, RolloutBatch
@@ -99,6 +105,8 @@ class TrajectoryCollector:
         self.reasoning_consumer: ReasoningRolloutConsumer | None = None
         self.trajectory_postprocessor = None
         self._rollout_is_train = True
+        self._rollout_observer: RolloutObserver | None = None
+        self._observer_fail_closed = False
 
     def set_generation_backend(self, backend: Any) -> None:
         """Inject Learning's live rollout backend into the Reasoning producer."""
@@ -107,7 +115,23 @@ class TrajectoryCollector:
             backend=backend,
             tokenizer=self.tokenizer,
             config=self.config,
+            observer=self._rollout_observer,
+            observer_fail_closed=self._observer_fail_closed,
         )
+
+    def set_rollout_observer(
+        self,
+        observer: RolloutObserver | None,
+        *,
+        fail_closed: bool = False,
+    ) -> None:
+        """Install optional rollout events before injecting the Generation backend."""
+
+        self._rollout_observer = observer
+        self._observer_fail_closed = fail_closed
+        if self.reasoning_consumer is not None:
+            self.reasoning_consumer.observer = observer
+            self.reasoning_consumer.observer_fail_closed = fail_closed
 
     def set_trajectory_postprocessor(self, postprocessor) -> None:
         """Set the one shared algorithm hook over Learning trajectory records."""
@@ -204,9 +228,18 @@ class TrajectoryCollector:
 
         # NOTE: state saver
         # Convert trajectory data to DataProto format
+        started = time.perf_counter()
         collated = collate_fn(effective_batch)
         rollout = RolloutBatch.from_collated(collated, meta_info=meta_info)
-        return RolloutDataProtoAdapter(dataproto_class=DataProto).convert(rollout)
+        result = RolloutDataProtoAdapter(dataproto_class=DataProto).convert(rollout)
+        emit_stage_for_attempts(
+            getattr(self, "_rollout_observer", None),
+            _attempts_from_rows(total_batch_list),
+            stage="collate",
+            seconds=time.perf_counter() - started,
+            fail_closed=getattr(self, "_observer_fail_closed", False),
+        )
+        return result
 
     def vanilla_multi_turn_loop(
         self,
@@ -466,3 +499,42 @@ class TrajectoryCollector:
         )
 
         return gen_batch_output
+
+
+def _attempts_from_rows(
+    rows_by_trajectory: list[list[dict[str, Any]]],
+) -> tuple[RolloutAttempt, ...]:
+    """Recover the explicit identities projected onto canonical rollout rows."""
+
+    attempts: list[RolloutAttempt] = []
+    for rows in rows_by_trajectory:
+        if not rows:
+            continue
+        row = rows[0]
+        values = tuple(
+            row.get(name)
+            for name in (
+                "rollout_job_id",
+                "rollout_attempt_id",
+                "traj_uid",
+                "uid",
+                "sample_id",
+                "requested_weights_version",
+            )
+        )
+        if any(value is None for value in values):
+            continue
+        job_id, attempt_id, trajectory_id, group_id, sample_id, version = values
+        attempts.append(
+            RolloutAttempt(
+                attempt_id=attempt_id,
+                job=RolloutJob(
+                    job_id=job_id,
+                    trajectory_id=trajectory_id,
+                    group_id=group_id,
+                    sample_id=sample_id,
+                    requested_weights_version=version,
+                ),
+            )
+        )
+    return tuple(attempts)
