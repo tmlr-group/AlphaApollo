@@ -31,7 +31,10 @@ Generation backend, then run the unchanged training/validation rollout recipe.
 Each JSONL row contains the stable job, attempt, trajectory, group, sample,
 requested-policy and stage identity plus only the measurements that were
 actually available. The file itself is the raw baseline artifact; aggregate it
-with `RolloutMetricsObserver` when an in-memory summary is sufficient.
+with `RolloutMetricsObserver` when an in-memory summary is sufficient. That
+observer retains at most 10,000 raw events by default while keeping accumulated
+metrics; it reports `rollout/observer_dropped_events` if the raw window rolls
+over.
 The constructed F1 baseline and its limitations are recorded in
 [`artifacts/sequential-baseline-20260901.md`](artifacts/sequential-baseline-20260901.md).
 

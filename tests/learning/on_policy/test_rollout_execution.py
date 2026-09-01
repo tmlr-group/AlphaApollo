@@ -340,6 +340,16 @@ def test_jsonl_baseline_records_raw_available_values_only(tmp_path) -> None:
     assert "queue_wait_seconds" not in record
 
 
+def test_in_memory_observer_bounds_raw_events_without_losing_metrics() -> None:
+    observer = RolloutMetricsObserver(max_events=1)
+    observer(RolloutEvent("j", "a", "t", "g", 0, "init", "v", seconds=0.1))
+    observer(RolloutEvent("j", "a", "t", "g", 0, "generate", "v", seconds=0.2))
+
+    assert len(observer.events) == 1
+    assert observer.snapshot()["rollout/stage_seconds/init"] == 0.1
+    assert observer.snapshot()["rollout/observer_dropped_events"] == 1.0
+
+
 def test_fail_closed_observer_rejects_before_execution_with_terminal_accounting() -> None:
     attempt = _attempt()
     admission = RolloutGroupAdmission("group", (attempt.job,))

@@ -89,6 +89,8 @@ class RolloutAttempt:
 
     def __post_init__(self) -> None:
         _require_id(self.attempt_id, "attempt_id")
+        if not isinstance(self.job, RolloutJob):
+            raise TypeError("job must be a RolloutJob")
         if (
             isinstance(self.retry_count, bool)
             or not isinstance(self.retry_count, int)
@@ -125,8 +127,12 @@ class RolloutFailure:
     message: str = ""
 
     def __post_init__(self) -> None:
+        if not isinstance(self.scope, FailureScope):
+            raise TypeError("scope must be a FailureScope")
         _require_id(self.reason, "failure reason")
         _require_id(self.stage, "failure stage")
+        if not isinstance(self.message, str):
+            raise TypeError("failure message must be a string")
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +144,10 @@ class RolloutOutcome:
     failure: RolloutFailure | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.attempt, RolloutAttempt):
+            raise TypeError("attempt must be a RolloutAttempt")
+        if not isinstance(self.status, OutcomeStatus):
+            raise TypeError("status must be an OutcomeStatus")
         if self.status is OutcomeStatus.COMPLETE:
             if self.trajectory is None or self.observed_policy is None or self.failure is not None:
                 raise ValueError("complete outcomes require trajectory and policy, without failure")
@@ -161,6 +171,10 @@ class RolloutGroupAdmission:
 
     def __post_init__(self) -> None:
         _require_id(self.group_id, "group_id")
+        if not isinstance(self.jobs, tuple) or any(
+            not isinstance(job, RolloutJob) for job in self.jobs
+        ):
+            raise TypeError("jobs must be a tuple of RolloutJob records")
         if not self.jobs:
             raise ValueError("a rollout group must admit at least one job")
         if any(job.group_id != self.group_id for job in self.jobs):
@@ -182,6 +196,15 @@ class GroupEligibility:
     decision: GroupDecision
     reasons: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        _require_id(self.group_id, "group_id")
+        if not isinstance(self.decision, GroupDecision):
+            raise TypeError("decision must be a GroupDecision")
+        if not isinstance(self.reasons, tuple) or any(
+            not isinstance(reason, str) or not reason.strip() for reason in self.reasons
+        ):
+            raise TypeError("reasons must be a tuple of non-empty strings")
+
 
 def decide_group_eligibility(
     admission: RolloutGroupAdmission,
@@ -191,7 +214,7 @@ def decide_group_eligibility(
 ) -> GroupEligibility:
     """Deterministically decide whether a complete group can reach training."""
 
-    if isinstance(max_retries, bool) or max_retries < 0:
+    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
         raise ValueError("max_retries must be a non-negative integer")
     relevant = tuple(
         outcome for outcome in outcomes if outcome.attempt.job.group_id == admission.group_id

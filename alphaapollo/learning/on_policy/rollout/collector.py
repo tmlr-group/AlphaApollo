@@ -28,10 +28,16 @@ from verl.utils.dataset.rl_dataset import collate_fn
 
 from alphaapollo.common.environment.provider import EnvironmentProvider
 from alphaapollo.learning.adapters import RolloutDataProtoAdapter
-from alphaapollo.learning.on_policy.rollout.execution import RolloutAttempt, RolloutJob
+from alphaapollo.learning.on_policy.rollout.execution import (
+    FailureScope,
+    RolloutAttempt,
+    RolloutJob,
+)
 from alphaapollo.learning.on_policy.rollout.observability import (
     RolloutObserver,
+    emit_event,
     emit_stage_for_attempts,
+    event_for_attempt,
 )
 from alphaapollo.learning.on_policy.rollout.reasoning_consumer import ReasoningRolloutConsumer
 from alphaapollo.learning.on_policy.rollout.utils import filter_group_data
@@ -127,6 +133,10 @@ class TrajectoryCollector:
     ) -> None:
         """Install optional rollout events before injecting the Generation backend."""
 
+        if observer is not None and not callable(observer):
+            raise TypeError("observer must be callable when provided")
+        if not isinstance(fail_closed, bool):
+            raise TypeError("fail_closed must be a bool")
         self._rollout_observer = observer
         self._observer_fail_closed = fail_closed
         if self.reasoning_consumer is not None:
@@ -228,18 +238,34 @@ class TrajectoryCollector:
 
         # NOTE: state saver
         # Convert trajectory data to DataProto format
+        attempts = _attempts_from_rows(total_batch_list)
+        observer = getattr(self, "_rollout_observer", None)
         started = time.perf_counter()
-        collated = collate_fn(effective_batch)
-        rollout = RolloutBatch.from_collated(collated, meta_info=meta_info)
-        result = RolloutDataProtoAdapter(dataproto_class=DataProto).convert(rollout)
-        emit_stage_for_attempts(
-            getattr(self, "_rollout_observer", None),
-            _attempts_from_rows(total_batch_list),
-            stage="collate",
-            seconds=time.perf_counter() - started,
-            fail_closed=getattr(self, "_observer_fail_closed", False),
-        )
-        return result
+        try:
+            collated = collate_fn(effective_batch)
+            rollout = RolloutBatch.from_collated(collated, meta_info=meta_info)
+            result = RolloutDataProtoAdapter(dataproto_class=DataProto).convert(rollout)
+            emit_stage_for_attempts(
+                observer,
+                attempts,
+                stage="collate",
+                seconds=time.perf_counter() - started,
+                fail_closed=getattr(self, "_observer_fail_closed", False),
+            )
+            return result
+        except Exception as exc:
+            for attempt in attempts:
+                emit_event(
+                    observer,
+                    event_for_attempt(
+                        attempt,
+                        stage="collate",
+                        failure_scope=FailureScope.BATCH_FATAL,
+                        failure_reason=type(exc).__name__,
+                    ),
+                    fail_closed=False,
+                )
+            raise
 
     def vanilla_multi_turn_loop(
         self,
@@ -510,20 +536,27 @@ def _attempts_from_rows(
     for rows in rows_by_trajectory:
         if not rows:
             continue
-        row = rows[0]
-        values = tuple(
-            row.get(name)
-            for name in (
-                "rollout_job_id",
-                "rollout_attempt_id",
-                "traj_uid",
-                "uid",
-                "sample_id",
-                "requested_weights_version",
-            )
+        names = (
+            "rollout_job_id",
+            "rollout_attempt_id",
+            "traj_uid",
+            "uid",
+            "sample_id",
+            "requested_weights_version",
         )
-        if any(value is None for value in values):
+        identity_rows = [tuple(row.get(name) for name in names) for row in rows]
+        present = [
+            any(values[index] is not None for index in (0, 1, 5)) for values in identity_rows
+        ]
+        if not any(present):
             continue
+        if not all(present) or any(
+            any(value is None for value in values) for values in identity_rows
+        ):
+            raise ValueError("rollout row identity must be either complete or absent")
+        if any(values != identity_rows[0] for values in identity_rows[1:]):
+            raise ValueError("rollout row identity must remain stable within a trajectory")
+        values = identity_rows[0]
         job_id, attempt_id, trajectory_id, group_id, sample_id, version = values
         attempts.append(
             RolloutAttempt(

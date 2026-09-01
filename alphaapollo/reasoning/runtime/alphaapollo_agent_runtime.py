@@ -417,6 +417,10 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             raise TypeError("an Environment factory is required")
         if not isinstance(backend, _GenerationBatch):
             raise TypeError("backend must expose generate_batch()")
+        if observer is not None and not callable(observer):
+            raise TypeError("observer must be callable when provided")
+        if not isinstance(observer_fail_closed, bool):
+            raise TypeError("observer_fail_closed must be a bool")
         if environment_projector is not None:
             _require_projector(environment_projector)
 

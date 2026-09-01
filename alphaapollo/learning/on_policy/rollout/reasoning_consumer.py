@@ -60,6 +60,10 @@ class ReasoningRolloutConsumer:
         observer: RolloutObserver | None = None,
         observer_fail_closed: bool = False,
     ) -> None:
+        if observer is not None and not callable(observer):
+            raise TypeError("observer must be callable when provided")
+        if not isinstance(observer_fail_closed, bool):
+            raise TypeError("observer_fail_closed must be a bool")
         self.backend = backend
         self.tokenizer = tokenizer
         self.config = config

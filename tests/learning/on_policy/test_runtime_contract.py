@@ -331,6 +331,26 @@ def test_gather_drops_noop_rows_without_shifting_original_step_credit() -> None:
     assert output.batch["rm_scores"].squeeze(-1).tolist() == [1.0, 1.0]
 
 
+def test_collation_rejects_partial_or_drifted_rollout_identity() -> None:
+    first = _rollout_row("trajectory")
+    first.update(
+        rollout_job_id="job",
+        rollout_attempt_id="attempt",
+        uid="group",
+        sample_id=0,
+        requested_weights_version="step-1",
+    )
+    partial = dict(first)
+    partial["rollout_attempt_id"] = None
+    with pytest.raises(ValueError, match="complete or absent"):
+        collector_module._attempts_from_rows([[partial]])
+
+    drifted = dict(first)
+    drifted["rollout_attempt_id"] = "different"
+    with pytest.raises(ValueError, match="remain stable"):
+        collector_module._attempts_from_rows([[first, drifted]])
+
+
 def test_dynamic_rollout_combines_sparse_task_metrics_across_attempts() -> None:
     combined = collector_module._concatenate_success_metrics(
         [

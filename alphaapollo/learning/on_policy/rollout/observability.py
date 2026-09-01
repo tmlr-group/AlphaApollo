@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections import defaultdict
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -168,48 +168,66 @@ class RuntimeObserverAdapter:
 class RolloutMetricsObserver:
     """Collect raw events and expose only metrics backed by observed values."""
 
-    def __init__(self) -> None:
-        self._events: list[RolloutEvent] = []
+    def __init__(self, *, max_events: int = 10_000) -> None:
+        if isinstance(max_events, bool) or not isinstance(max_events, int) or max_events < 1:
+            raise ValueError("max_events must be a positive integer")
+        self._events: deque[RolloutEvent] = deque(maxlen=max_events)
+        self._metrics: dict[str, float] = {}
+        self._dropped_events = 0
 
     def __call__(self, event: RolloutEvent) -> None:
+        if len(self._events) == self._events.maxlen:
+            self._dropped_events += 1
         self._events.append(event)
+        for name, value, aggregation in _event_metrics(event):
+            if aggregation == "sum":
+                self._metrics[name] = self._metrics.get(name, 0.0) + value
+            elif aggregation == "max":
+                self._metrics[name] = max(self._metrics.get(name, value), value)
+            else:
+                self._metrics[name] = value
 
     @property
     def events(self) -> tuple[RolloutEvent, ...]:
         return tuple(self._events)
 
     def snapshot(self) -> Mapping[str, float]:
-        samples: dict[str, list[float]] = defaultdict(list)
-        for event in self._events:
-            if event.seconds is not None:
-                samples[f"rollout/stage_seconds/{event.stage}"].append(event.seconds)
-            if event.queue_wait_seconds is not None:
-                samples[f"rollout/queue_wait_seconds/{event.stage}"].append(
-                    event.queue_wait_seconds
-                )
-            if event.in_flight is not None:
-                samples["rollout/in_flight"].append(float(event.in_flight))
-            if event.queue_size is not None:
-                samples[f"rollout/queue_size/{event.stage}"].append(float(event.queue_size))
-            if event.queue_high_watermark is not None:
-                samples[f"rollout/queue_high_watermark/{event.stage}"].append(
-                    float(event.queue_high_watermark)
-                )
-            if event.failure_scope is not None:
-                samples[f"rollout/failure_scope/{event.failure_scope.value}"].append(1.0)
-            if event.failure_reason is not None:
-                samples[f"rollout/failure_reason/{event.failure_reason}"].append(1.0)
-            samples["rollout/retry_count"].append(float(event.retry_count))
-            for name in ("policy_version_age", "trainer_idle_ratio", "worker_idle_ratio"):
-                value = getattr(event, name)
-                if value is not None:
-                    samples[f"rollout/{name}"].append(float(value))
-        return MappingProxyType(
-            {
-                name: (sum(values) if "failure_" in name else values[-1])
-                for name, values in samples.items()
-            }
+        metrics = dict(self._metrics)
+        if self._dropped_events:
+            metrics["rollout/observer_dropped_events"] = float(self._dropped_events)
+        return MappingProxyType(metrics)
+
+
+def _event_metrics(event: RolloutEvent) -> tuple[tuple[str, float, str], ...]:
+    values: list[tuple[str, float, str]] = []
+    if event.seconds is not None:
+        values.append((f"rollout/stage_seconds/{event.stage}", event.seconds, "latest"))
+    if event.queue_wait_seconds is not None:
+        values.append(
+            (f"rollout/queue_wait_seconds/{event.stage}", event.queue_wait_seconds, "latest")
         )
+    if event.in_flight is not None:
+        values.append(("rollout/in_flight", float(event.in_flight), "latest"))
+    if event.queue_size is not None:
+        values.append((f"rollout/queue_size/{event.stage}", float(event.queue_size), "latest"))
+    if event.queue_high_watermark is not None:
+        values.append(
+            (
+                f"rollout/queue_high_watermark/{event.stage}",
+                float(event.queue_high_watermark),
+                "max",
+            )
+        )
+    if event.failure_scope is not None:
+        values.append((f"rollout/failure_scope/{event.failure_scope.value}", 1.0, "sum"))
+    if event.failure_reason is not None:
+        values.append((f"rollout/failure_reason/{event.failure_reason}", 1.0, "sum"))
+    values.append(("rollout/retry_count", float(event.retry_count), "latest"))
+    for name in ("policy_version_age", "trainer_idle_ratio", "worker_idle_ratio"):
+        value = getattr(event, name)
+        if value is not None:
+            values.append((f"rollout/{name}", float(value), "latest"))
+    return tuple(values)
 
 
 class JsonlRolloutObserver:
