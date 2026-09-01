@@ -443,9 +443,10 @@ class WorkflowExecutor:
                     ) from exc
                 selected_slot = next(slot for slot, output in finalized if output is selected)
                 selected_branch = selected_slot.branch_index
-                selected_step_id = next(
-                    (step.step_id for step in selected_slot.history if step.output is selected),
-                    self.workflow.output_step_id,
+                selected_step_id = _source_step_id(
+                    selected_slot.history,
+                    selected,
+                    fallback=self.workflow.output_step_id,
                 )
             steps = tuple(step for slot in slots for step in slot.history)
             completed = len(outputs) == len(slots)
@@ -461,6 +462,44 @@ class WorkflowExecutor:
                 )
             )
         return assembled
+
+
+def _source_step_id(
+    history: Sequence[StepResult],
+    selected: WorkflowStepOutput,
+    *,
+    fallback: str,
+) -> str:
+    """Resolve a finalized output back to its original Workflow step.
+
+    Memory finalizers may replace a frozen result to expose an
+    Environment-projected value. Prefer object identity, then use the typed
+    execution identity that survives that replacement.
+    """
+
+    for step in history:
+        if step.output is selected:
+            return step.step_id
+    if isinstance(selected, AgentResult):
+        matches = [
+            step.step_id
+            for step in history
+            if isinstance(step.output, AgentResult) and step.output.task_id == selected.task_id
+        ]
+    else:
+        matches = [
+            step.step_id
+            for step in history
+            if isinstance(step.output, VerificationResult)
+            and step.output.request_id == selected.request_id
+        ]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise WorkflowExecutionError(
+            "workflow memory finalizer returned an output with ambiguous source identity"
+        )
+    return fallback
 
 
 def _validate_registry(

@@ -196,6 +196,8 @@ class _MathDiffEnvironment:
         self._mutation_error: str | None = None
         self._changes_summary: str | None = None
         self._raw_response_sha256: str | None = None
+        self._diff_block_count = 0
+        self._matched_diff_block_count = 0
 
     def init(self, context: object) -> object:
         return self._environment.init(context)  # type: ignore[attr-defined, no-any-return]
@@ -204,21 +206,28 @@ class _MathDiffEnvironment:
         content = getattr(response, "content", None)
         if not isinstance(content, str):
             raise TypeError("Generation response content must be a string")
+        self._materialized_action = None
+        self._mutation_error = None
+        self._changes_summary = None
+        self._diff_block_count = 0
+        self._matched_diff_block_count = 0
         self._raw_response_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
-        try:
-            from skydiscover.utils.code_utils import (
-                apply_diff,
-                extract_diffs,
-                format_diff_summary,
-            )
-        except ImportError as exc:
-            raise RuntimeError(
-                "Math diff projection requires the pinned SkyDiscover extra"
-            ) from exc
+        apply_diff, extract_diffs, format_diff_summary = _load_math_diff_tools()
 
         diffs = extract_diffs(content)
+        self._diff_block_count = len(diffs)
         if not diffs:
             self._mutation_error = "No valid SEARCH/REPLACE blocks found in response"
+            self._materialized_action = None
+            return ""
+        self._changes_summary = format_diff_summary(diffs)
+        self._matched_diff_block_count = _matched_math_diff_block_count(self._parent, diffs)
+        if self._matched_diff_block_count != self._diff_block_count:
+            unmatched = self._matched_diff_block_count + 1
+            self._mutation_error = (
+                f"Diff SEARCH block {unmatched} of {self._diff_block_count} did not match "
+                "the selected parent after preceding replacements"
+            )
             self._materialized_action = None
             return ""
         child = apply_diff(self._parent, content)
@@ -228,7 +237,6 @@ class _MathDiffEnvironment:
             )
             self._materialized_action = None
             return ""
-        self._changes_summary = format_diff_summary(diffs)
         self._materialized_action = f"<program>\n{child}\n</program>"
         return self._materialized_action
 
@@ -245,6 +253,8 @@ class _MathDiffEnvironment:
                 "math_raw_response_sha256": self._raw_response_sha256,
                 "math_changes_summary": self._changes_summary,
                 "math_mutation_error": self._mutation_error,
+                "math_diff_block_count": self._diff_block_count,
+                "math_matched_diff_block_count": self._matched_diff_block_count,
             }
         )
         if self._mutation_error is not None:
@@ -273,6 +283,39 @@ class _MathDiffEnvironment:
         close = getattr(self._environment, "close", None)
         if callable(close):
             close()
+
+
+def _load_math_diff_tools() -> tuple[Any, Any, Any]:
+    try:
+        from skydiscover.utils.code_utils import (
+            apply_diff,
+            extract_diffs,
+            format_diff_summary,
+        )
+    except ImportError as exc:
+        raise RuntimeError("Math diff projection requires the pinned SkyDiscover extra") from exc
+    return apply_diff, extract_diffs, format_diff_summary
+
+
+def _matched_math_diff_block_count(
+    original: str,
+    diffs: Sequence[tuple[str, str]],
+) -> int:
+    """Count the exact sequential SEARCH matches without materializing a partial child."""
+
+    result_lines = original.split("\n")
+    matched = 0
+    for search_text, replace_text in diffs:
+        search_lines = search_text.split("\n")
+        replace_lines = replace_text.split("\n")
+        for index in range(len(result_lines) - len(search_lines) + 1):
+            if result_lines[index : index + len(search_lines)] == search_lines:
+                result_lines[index : index + len(search_lines)] = replace_lines
+                matched += 1
+                break
+        else:
+            break
+    return matched
 
 
 @dataclass(frozen=True, slots=True)

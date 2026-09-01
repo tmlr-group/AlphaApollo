@@ -1410,6 +1410,51 @@ def test_generation_request_surface_matches_pr_189_contract() -> None:
     assert result.final_text == "compatible"
 
 
+def test_auxiliary_generation_uses_runtime_model_policy_and_structured_format() -> None:
+    captured: list[Any] = []
+
+    class Backend:
+        def generate_batch(self, requests: Sequence[Any]) -> list[_Response]:
+            captured.extend(requests)
+            return [_echo(requests[0], content='{"paradigms": []}')]
+
+    runtime = AlphaApolloAgentRuntime(
+        Backend(),
+        model="solver-model",
+        environment_factory=lambda _task: object(),
+        temperature=0.25,
+        max_tokens=128,
+        top_p=0.9,
+        seed=17,
+        provider_options={"extra_body": {"thinking": False}},
+    )
+
+    response = runtime.generate_auxiliary(
+        request_id="packing:ada-paradigm:0",
+        system="generate a paradigm",
+        prompt="find a new construction family",
+        response_format={"type": "json_object"},
+    )
+
+    assert response.content == '{"paradigms": []}'
+    assert len(captured) == 1
+    request = captured[0]
+    assert request.model == "solver-model"
+    assert request.messages == (
+        {"role": "system", "content": "generate a paradigm"},
+        {"role": "user", "content": "find a new construction family"},
+    )
+    assert request.sampling.temperature == 0.25
+    assert request.sampling.max_tokens == 128
+    assert request.sampling.top_p == 0.9
+    assert request.tools == ()
+    assert request.provider_options == {
+        "extra_body": {"thinking": False},
+        "response_format": {"type": "json_object"},
+        "seed": 17,
+    }
+
+
 def test_generation_and_environment_identity_is_typed_stable_and_sample_specific() -> None:
     captured_batches: list[list[Any]] = []
     contexts: dict[str, Any] = {}

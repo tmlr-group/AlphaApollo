@@ -1671,6 +1671,21 @@ def config_digest(config: RunConfig | object) -> str:
         # absent from every pre-Math memory identity; only configured options
         # are semantically meaningful and should re-key a run.
         memory.pop("options", None)
+    if isinstance(memory, dict) and memory.get("adapter") == "math":
+        options = memory.get("options")
+        if isinstance(options, dict):
+            initial_program_path = options.pop("initial_program_path", None)
+            if isinstance(initial_program_path, str):
+                path = Path(initial_program_path)
+                try:
+                    initial_program = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise ConfigError(
+                        f"could not read Math initial program for config digest: {path}: {exc}"
+                    ) from exc
+                options["initial_program_sha256"] = hashlib.sha256(
+                    initial_program.encode("utf-8")
+                ).hexdigest()
     payload.get("dataset", {}).pop("path", None)
     payload.get("dataset", {}).pop("task_payload_path", None)
     scoring = payload.get("scoring")

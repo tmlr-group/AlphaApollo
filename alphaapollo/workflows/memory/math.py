@@ -928,12 +928,7 @@ class MathMemorySession(WorkflowMemorySession):
                 "generate_auxiliary()"
             )
 
-        try:
-            from skydiscover.search.adaevolve.paradigm import ParadigmGenerator
-        except ImportError as exc:
-            raise RuntimeError(
-                "AdaEvolve paradigm generation requires the pinned SkyDiscover extra"
-            ) from exc
+        paradigm_generator = _load_ada_paradigm_generator()
 
         call_index = 0
 
@@ -980,7 +975,7 @@ class MathMemorySession(WorkflowMemorySession):
         if not all(callable(item) for item in (get_score, previous, num_paradigms, set_paradigms)):
             raise RuntimeError("pinned AdaEvolve database lacks paradigm generation methods")
 
-        generator = ParadigmGenerator(
+        generator = paradigm_generator(
             llm_pool=_RuntimeLLMPool(call_runtime),
             system_message=_CIRCLE_PACKING_SYSTEM_PROMPT,
             evaluator_code=_circle_packing_evaluator_code(),
@@ -1210,6 +1205,16 @@ def _load_skydiscover_prompt_builder(
     )
     builder_type = AdaEvolveContextBuilder if search_name == "adaevolve" else DefaultContextBuilder
     return builder_type(config)
+
+
+def _load_ada_paradigm_generator() -> type:
+    try:
+        from skydiscover.search.adaevolve.paradigm import ParadigmGenerator
+    except ImportError as exc:
+        raise RuntimeError(
+            "AdaEvolve paradigm generation requires the pinned SkyDiscover extra"
+        ) from exc
+    return ParadigmGenerator
 
 
 def _circle_packing_evaluator_code() -> str:

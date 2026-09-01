@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -120,8 +122,46 @@ class FakeAdaDatabase(FakeDatabase):
         self.end_calls.append(iteration)
 
 
+class StagnatingFakeAdaDatabase(FakeAdaDatabase):
+    def __init__(self) -> None:
+        super().__init__("adaevolve")
+        self.paradigms: list[dict[str, str]] = []
+
+    def is_paradigm_stagnating(self) -> bool:
+        return True
+
+    def has_active_paradigm(self) -> bool:
+        return bool(self.paradigms)
+
+    def get_program_proxy_score(self, program: FakeProgram) -> float:
+        return float(program.metrics["combined_score"])
+
+    def get_previously_tried_ideas(self) -> list[str]:
+        return []
+
+    def get_paradigm_num_to_generate(self) -> int:
+        return 1
+
+    def set_paradigms(self, paradigms: list[dict[str, str]]) -> None:
+        self.paradigms = paradigms
+
+    def get_current_paradigm(self) -> dict[str, str] | None:
+        return self.paradigms[0] if self.paradigms else None
+
+
 def _result(task_id: str, reward: float, *, success: bool = True) -> AgentResult:
-    final_text = f"<program>def run_packing():\n    return {reward!r}</program>"
+    return _result_with_raw_response(task_id, reward, success=success)
+
+
+def _result_with_raw_response(
+    task_id: str,
+    reward: float,
+    *,
+    success: bool = True,
+    raw_response: str | None = None,
+) -> AgentResult:
+    executed_action = f"<program>def run_packing():\n    return {reward!r}</program>"
+    final_text = executed_action if raw_response is None else raw_response
     transition = EnvironmentTransition(
         observation=f"score={reward}",
         reward=reward,
@@ -135,7 +175,7 @@ def _result(task_id: str, reward: float, *, success: bool = True) -> AgentResult
             "sum_radii": reward * 2.635,
             "validity": 1.0 if success else 0.0,
         },
-        executed_action=final_text,
+        executed_action=executed_action,
     )
     return AgentResult(
         task_id=task_id,
@@ -197,6 +237,7 @@ def _session(
     workflow_name: str = "math_topk",
     database: FakeDatabase | None = None,
     budget: int = 10,
+    runtime: object | None = None,
 ) -> tuple[MathMemorySession, FakeDatabase]:
     selected = database or FakeDatabase(workflow_name.removeprefix("math_"))
 
@@ -232,7 +273,7 @@ def _session(
         run_id="run-1",
         journal_path=tmp_path / "workflow-memory.jsonl",
         environment_factory=lambda _task: FakeEnvironment(),
-        runtime=object(),
+        runtime=object() if runtime is None else runtime,
     )
     return session, selected
 
@@ -350,6 +391,71 @@ def test_adaevolve_runs_island_paradigm_and_end_iteration_lifecycle(
     assert database.end_calls == [1, 2]
 
 
+def test_adaevolve_stagnation_generates_and_journals_paradigm(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = StagnatingFakeAdaDatabase()
+
+    class Runtime:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        def generate_auxiliary(self, **kwargs: object) -> object:
+            self.calls.append(dict(kwargs))
+            return SimpleNamespace(
+                content='{"paradigms": [{"name": "new geometry"}]}',
+                usage={"total_tokens": 12},
+                backend_metadata={"backend": "fake"},
+            )
+
+    class ParadigmGenerator:
+        def __init__(self, *, llm_pool: object, **_kwargs: object) -> None:
+            self.llm_pool = llm_pool
+
+        async def generate(self, **_kwargs: object) -> list[dict[str, str]]:
+            response = await self.llm_pool.generate(  # type: ignore[attr-defined]
+                "paradigm system",
+                [{"role": "user", "content": "find a new construction family"}],
+                response_format={"type": "json_object"},
+            )
+            assert response.text.startswith('{"paradigms"')
+            return [{"name": "new geometry", "description": "change the family"}]
+
+    runtime = Runtime()
+    monkeypatch.setattr(
+        math_memory,
+        "_load_ada_paradigm_generator",
+        lambda: ParadigmGenerator,
+    )
+    session, _ = _session(
+        tmp_path,
+        monkeypatch,
+        workflow_name="math_adaevolve",
+        database=database,
+        budget=1,
+        runtime=runtime,
+    )
+
+    context = session.render_context(
+        WorkflowInput(input_id="packing", problem="pack circles"),
+        branch_index=0,
+        step_id="final",
+        prompt="improve",
+    )
+
+    assert len(runtime.calls) == 1
+    assert runtime.calls[0]["response_format"] == {"type": "json_object"}
+    assert database.paradigms == [{"name": "new geometry", "description": "change the family"}]
+    assert "new geometry" in context
+    kinds = [
+        json.loads(line)["kind"]
+        for line in session.journal_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert "math_ada_paradigm_generation" in kinds
+    assert "math_ada_paradigms_set" in kinds
+
+
 def test_search_state_is_isolated_by_input_and_branch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -414,7 +520,11 @@ def test_executor_finalizes_to_an_earlier_canonical_candidate(
         def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
             rewards = (1.2, 0.7)
             results = [
-                _result(task.task_id, rewards[len(emitted) + index])
+                _result_with_raw_response(
+                    task.task_id,
+                    rewards[len(emitted) + index],
+                    raw_response=("<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"),
+                )
                 for index, task in enumerate(tasks)
             ]
             emitted.extend(results)
@@ -449,7 +559,9 @@ def test_executor_finalizes_to_an_earlier_canonical_candidate(
     ).run(WorkflowInput(input_id="packing", problem="pack circles"))
 
     assert len(emitted) == 2
-    assert result.output is emitted[0]
+    assert result.output is not emitted[0]
+    assert result.output.task_id == emitted[0].task_id
+    assert result.output.final_text == emitted[0].turns[-1].environment_transition.executed_action
     assert result.selected_step_id == "seed"
 
 
