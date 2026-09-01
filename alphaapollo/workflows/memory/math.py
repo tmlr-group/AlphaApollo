@@ -33,7 +33,7 @@ from alphaapollo.reasoning.runtime import AgentResult, AgentTask, AgentTurn
 from alphaapollo.reasoning.runtime.environment_lifecycle import invoke_environment_init
 from alphaapollo.workflows.config import MemoryConfig, _thaw_json
 from alphaapollo.workflows.memory import WorkflowMemorySession
-from alphaapollo.workflows.memory_adapter import WorkflowMemoryContext
+from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
 from alphaapollo.workflows.records import WorkflowInput
 
 SKYDISCOVER_COMMIT = "dc10ece02c55f49fd2f20cc1b5355fab4d8ba9e9"

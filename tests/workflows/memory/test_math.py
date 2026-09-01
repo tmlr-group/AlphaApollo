@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-import alphaapollo.workflows.math_memory as math_memory
+import alphaapollo.workflows.memory.math as math_memory
 from alphaapollo.common.environment.base import EnvironmentInitResult, EnvironmentTransition
 from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask, AgentTurn
 from alphaapollo.workflows.config import MemoryConfig, parse_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutor
-from alphaapollo.workflows.math_memory import MathMemorySession
+from alphaapollo.workflows.memory.math import MathMemorySession
 from alphaapollo.workflows.records import Workflow, WorkflowInput
 
 
@@ -205,11 +205,11 @@ def _session(
         return selected, FakeProgram
 
     monkeypatch.setattr(
-        "alphaapollo.workflows.math_memory._load_skydiscover_database",
+        "alphaapollo.workflows.memory.math._load_skydiscover_database",
         load_database,
     )
     monkeypatch.setattr(
-        "alphaapollo.workflows.math_memory._load_skydiscover_prompt_builder",
+        "alphaapollo.workflows.memory.math._load_skydiscover_prompt_builder",
         lambda *_args, **_kwargs: FakePromptBuilder(),
     )
     initial_program_path = tmp_path / "initial_program.py"
@@ -362,11 +362,11 @@ def test_search_state_is_isolated_by_input_and_branch(
         return database, FakeProgram
 
     monkeypatch.setattr(
-        "alphaapollo.workflows.math_memory._load_skydiscover_database",
+        "alphaapollo.workflows.memory.math._load_skydiscover_database",
         load_database,
     )
     monkeypatch.setattr(
-        "alphaapollo.workflows.math_memory._load_skydiscover_prompt_builder",
+        "alphaapollo.workflows.memory.math._load_skydiscover_prompt_builder",
         lambda *_args, **_kwargs: FakePromptBuilder(),
     )
     initial_program_path = tmp_path / "initial_program.py"

@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.workflows.config import ConfigError, parse_run_config
-from alphaapollo.workflows.math_memory import MathMemoryAdapter, math_search_name
-from alphaapollo.workflows.memory_adapter import build_workflow_memory_adapter
+from alphaapollo.workflows.memory.adapter import build_workflow_memory_adapter
+from alphaapollo.workflows.memory.math import MathMemoryAdapter, math_search_name
 
 
 def _run_config(memory: dict[str, object]) -> dict[str, object]:

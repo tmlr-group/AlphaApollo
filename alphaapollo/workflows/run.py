@@ -269,7 +269,7 @@ def run_workflow(
                         "memory_adapter injection cannot replace the configured MathMemory "
                         "search policy"
                     )
-                from alphaapollo.workflows.math_memory import MathMemorySession
+                from alphaapollo.workflows.memory.math import MathMemorySession
 
                 entry_step = resources.workflow.get_step(resources.workflow.entry_step)
                 entry_role = resources.workflow.get_role(entry_step.role)

@@ -76,7 +76,7 @@ def build_workflow_memory_adapter(name: str, *, cross_run: bool = False) -> Work
 
         return RoboticsMemoryAdapter(cross_run=cross_run)
     if normalized == "math":
-        from alphaapollo.workflows.math_memory import MathMemoryAdapter
+        from alphaapollo.workflows.memory.math import MathMemoryAdapter
 
         return MathMemoryAdapter(cross_run=cross_run)
     if normalized == "unified":

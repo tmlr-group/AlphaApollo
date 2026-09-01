@@ -34,6 +34,7 @@ _PACKAGE_MODULES = (
     "alphaapollo.workflows.memory.robotics",
     "alphaapollo.workflows.memory.verification",
     "alphaapollo.workflows.memory._journal",
+    "alphaapollo.workflows.memory.math",
 )
 
 
@@ -58,3 +59,8 @@ def test_every_legacy_path_is_gone(module: str) -> None:
 def test_the_public_entry_point_is_the_package() -> None:
     memory = importlib.import_module("alphaapollo.workflows.memory")
     assert memory.__file__ is not None and memory.__file__.endswith("__init__.py")
+
+
+def test_math_memory_has_no_parallel_flat_module_path() -> None:
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("alphaapollo.workflows.math_memory")
