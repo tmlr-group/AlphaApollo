@@ -10,14 +10,14 @@
 <body>
   <header class="topbar">
     <div class="brand"><span class="mark">A</span><b>AlphaApollo × CGAL</b></div>
-    <div class="title"><h1>50,000 面网格如何演进？</h1><p>演示轨迹：Agent 选策略，CGAL 生成候选，Verifier 决定保留或回滚</p></div>
+    <div class="title"><h1>修复坏三角形，但不能改坏模型</h1><p>目标：poor triangles ↓　约束：50,000 faces · 拓扑合法 · 表面误差不增加</p></div>
     <div class="measured"><i></i> CGAL 6.1.1 · DEMO TRACE</div>
   </header>
 
   <main>
     <section class="evolution panel">
       <div class="section-head">
-        <div><span class="index">01</span><h2>解一直在变化吗？</h2></div>
+        <div><span class="index">01</span><h2>每轮解发生了什么？</h2></div>
         <strong id="round-label">初始解</strong>
       </div>
 
@@ -39,20 +39,27 @@
 
     <aside class="tool panel">
       <div class="section-head">
-        <div><span class="index">02</span><h2>工具如何辅助？</h2></div>
+        <div><span class="index">02</span><h2>CGAL 到底做了什么？</h2></div>
       </div>
+
+      <article class="problem-card">
+        <span>问题</span>
+        <b>减少薄、尖、扭曲的三角形</b>
+        <p>这些坏三角形会让后续几何计算不稳定，但修复时必须守住形状与拓扑。</p>
+        <div><em><small>优化指标</small><strong>poor triangles ↓</strong></em><em><small>硬约束</small><strong>50k faces</strong></em><em><small>硬约束</small><strong>形状受控 / 拓扑不变</strong></em></div>
+      </article>
 
       <div class="flow">
         <article class="flow-node agent"><span>AGENT</span><b>选择下一步策略</b><code id="strategy">baseline</code></article>
         <div class="arrow">↓</div>
-        <article class="flow-node cgal"><span>CGAL TOOL</span><b>生成完整候选网格</b><div class="tool-metrics"><em><small>batch</small><strong id="batch">—</strong></em><em><small>edge scale</small><strong id="scale">—</strong></em><em><small>faces</small><strong>50k</strong></em></div></article>
+        <article class="flow-node cgal"><span>CGAL TOOL · 几何执行引擎</span><b>把参数策略变成 candidate.ply</b><small class="io">incumbent.ply + 参数　→　candidate.ply</small><div class="tool-metrics"><em><small>batch</small><strong id="batch">—</strong></em><em><small>edge scale</small><strong id="scale">—</strong></em><em><small>faces</small><strong>50k</strong></em></div></article>
         <div class="arrow">↓</div>
-        <article class="flow-node verifier"><span>VERIFIER</span><b>独立测量并决定</b><div class="verdict"><strong id="verified-score">2,310</strong><small>poor triangles</small><mark id="verdict">基线</mark></div></article>
+        <article class="flow-node verifier"><span>VERIFIER · 独立裁判</span><b>检查目标与约束，再决定是否保留</b><div class="checks"><em><small>poor triangles</small><strong id="verified-score">2,310</strong></em><em><small>faces</small><strong>50k ✓</strong></em><em><small>topology</small><strong>valid ✓</strong></em><em><small>surface error</small><strong id="surface-error">0.1913 ✓</strong></em><em><small>feature drift</small><strong id="feature-drift">+0.0% ✓</strong></em></div><mark id="verdict">基线</mark></article>
       </div>
 
       <div class="without-tool">
         <span>如果没有 CGAL</span>
-        <div><b>只有策略文本</b><i>→</i><b>没有候选网格</b><i>→</i><b>无法验证演进</b></div>
+        <div><b>只有参数想法</b><i>→</i><b>没有 candidate.ply</b><i>→</i><b>指标不会变化</b></div>
       </div>
 
       <div class="takeaway">

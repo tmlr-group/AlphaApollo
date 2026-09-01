@@ -20,8 +20,15 @@ def _data() -> dict:
 def test_presentation_answers_only_the_two_meeting_questions() -> None:
     page = (PRESENTATION / "index.html").read_text(encoding="utf-8")
 
-    assert "解一直在变化吗？" in page
-    assert "工具如何辅助？" in page
+    assert "每轮解发生了什么？" in page
+    assert "CGAL 到底做了什么？" in page
+    assert "减少薄、尖、扭曲的三角形" in page
+    assert "poor triangles ↓" in page
+    assert "50k faces" in page
+    assert "topology" in page
+    assert "surface error" in page
+    assert "feature drift" in page
+    assert "candidate.ply" in page
     assert "如果没有 CGAL" in page
     assert "unified-nav" not in page
     assert page.count("<h2>") == 2

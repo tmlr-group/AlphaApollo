@@ -5,7 +5,7 @@
   const rounds = data.rounds;
   const elements = Object.fromEntries([
     "round-label", "candidate-score", "decision", "strategy", "batch", "scale",
-    "verified-score", "verdict", "takeaway", "timeline", "curve", "step", "play",
+    "verified-score", "surface-error", "feature-drift", "verdict", "takeaway", "timeline", "curve", "step", "play",
     "prev", "next", "mesh",
   ].map((id) => [id.replaceAll("-", "_"), document.getElementById(id)]));
   const number = new Intl.NumberFormat("en-US");
@@ -29,6 +29,9 @@
     elements.batch.textContent = round.controls ? number.format(round.controls.batch) : "—";
     elements.scale.textContent = round.controls ? round.controls.scale.toFixed(2) : "—";
     elements.verified_score.textContent = number.format(round.candidate);
+    elements.surface_error.textContent = `${round.surfaceError.toFixed(4)} ✓`;
+    const driftPercent = (round.featureDrift / rounds[0].featureDrift - 1) * 100;
+    elements.feature_drift.textContent = `${driftPercent >= 0 ? "+" : ""}${driftPercent.toFixed(1)}% ✓`;
     elements.verdict.textContent = decisionText(round.decision);
     elements.verdict.dataset.state = round.decision;
     elements.takeaway.textContent = round.takeaway;

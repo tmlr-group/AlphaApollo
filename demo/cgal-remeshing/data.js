@@ -117,8 +117,8 @@ window.CGAL_EVOLUTION = {
     {
       "round": 8,
       "label": "尝试 8",
-      "strategy": "尝试更激进的 edge scale，探索局部极限",
-      "controls": {"focus": "quality", "batch": 1250, "scale": 1.05, "placement": "bounded_normal_change"},
+      "strategy": "把 batch 扩大到工具上限，探索局部极限",
+      "controls": {"focus": "quality", "batch": 4000, "scale": 0.95, "placement": "bounded_normal_change"},
       "candidate": 2362,
       "retained": 2289,
       "surfaceError": 0.19129367722968144,
