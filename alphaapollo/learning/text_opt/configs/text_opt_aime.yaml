@@ -12,6 +12,19 @@ alphaapollo:
       #   background: Use score feedback without ground-truth answers. # GEPA
       #   run_dir: /path/to/persisted/run # GEPA or SkillOpt
       #   resume: false # requires state whose AlphaApollo run manifest matches
+      #   reflection_strategy: combee # standard remains the default
+      #   reflection_minibatch_size: 16
+      #   evaluation: {parallel: false, max_workers: 1}
+      #   combee:
+      #     duplication_factor: 2
+      #     batch_reflection: true
+      #     require_concurrent_transport: true
+      #     map_prompt_template: null # string or per-component mapping
+      #     aggregation_prompt_template: null
+      #     retry: {cache_completed_calls: true, restore_rng_on_failure: true}
+      #     batch_controller:
+      #       mode: adaptive
+      #       candidate_sizes: [4, 9, 16, 25]
       steps: 1                       # requested candidate-update steps
       batch_size: 3                  # TextGrad paper/default prompt-optimization minibatch
       # Current production no-tool solver prompt from Reasoning. It is explicit
@@ -41,6 +54,7 @@ alphaapollo:
         # adapter removes inline <think> content before official TGD parses it.
         enable_thinking: true
         request_timeout_s: 7200
+        max_concurrency: 1           # >1 enables bounded client-concurrent batches
 
       budget:                        # enforced, matched vs the seed baseline
         task_calls: 100

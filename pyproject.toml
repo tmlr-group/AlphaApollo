@@ -65,7 +65,7 @@ learning = [
     "openai>=1.23.6",
     "pyyaml>=6.0",
     "textgrad==0.1.8",
-    "gepa==0.1.3",
+    "gepa==0.1.4",
     "skillopt @ git+https://github.com/microsoft/SkillOpt.git@e4ea6a6771e797ef820cdd8bfea64c57e0481065",
 ]
 environments = ["omegaconf>=2.3", "requests>=2.31"]

@@ -19,7 +19,10 @@ runtime while preserving the dependency direction `learning -> common -> schema`
   paired dataset and frozen-reference cache live in `data_preprocess/`. The Megatron
   pretrain subpackage `off_policy/pretrain/` is a verl-free leaf (see its module map
   below).
-- `text_opt/` and `export/` reserve owner-local extension points.
+- `text_opt/` owns official TextGrad, GEPA, and SkillOpt adapters. GEPA reflection may
+  select the AlphaApollo-owned ComBEE strategy, which uses the shared generation,
+  budget, resume, scoring, and gold-isolation seams without changing evaluation.
+- `export/` reserves an owner-local extension point.
 
 ## `off_policy/pretrain/` module map
 

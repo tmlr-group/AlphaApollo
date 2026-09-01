@@ -37,11 +37,16 @@ the Learning training path instead of serializing every trajectory at transport.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import math
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.generation.base import (
+    BATCH_EXECUTION_CLIENT_CONCURRENT,
+    BATCH_EXECUTION_SEQUENTIAL,
     POLICY_SOURCE_REMOTE_ENGINE,
     BackendCapabilities,
     GenerationBackend,
@@ -52,6 +57,7 @@ from alphaapollo.common.generation.base import (
     _verify_request_identities,
     reject_standard_key_overrides,
     verify_batch_identity,
+    with_backend_metadata,
 )
 
 # The sampling keys this backend derives from ``request.sampling`` on every call.
@@ -62,12 +68,6 @@ from alphaapollo.common.generation.base import (
 # declaration, so it is not in this set (same treatment as over there).
 _STANDARD_SAMPLING_KEYS = frozenset({"temperature", "top_p", "max_tokens"})
 
-_VERL_CAPABILITIES = BackendCapabilities(
-    token_native=True,
-    logprobs=True,
-    tool_calls=False,
-    policy_source=POLICY_SOURCE_REMOTE_ENGINE,
-)
 _PROMPT_TRUNCATION_POLICIES = frozenset({"left", "right", "middle", "error"})
 
 
@@ -178,6 +178,7 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
         extra_sampling: Mapping[str, Any] | None = None,
         max_prompt_tokens: int | None = None,
         prompt_truncation: str = "error",
+        max_concurrency: int = 32,
     ) -> None:
         if not isinstance(client, VerlTokenClient):
             raise TypeError("client must implement the VerlTokenClient protocol")
@@ -195,6 +196,12 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
             raise ValueError(
                 f"prompt_truncation must be one of {sorted(_PROMPT_TRUNCATION_POLICIES)}"
             )
+        if (
+            isinstance(max_concurrency, bool)
+            or not isinstance(max_concurrency, int)
+            or max_concurrency < 1
+        ):
+            raise ValueError("max_concurrency must be a positive integer")
         # Refuse here, not at first generate: ``extra_sampling`` is fixed at
         # construction and the keys it may not claim are static, so the conflict is
         # knowable before any inference is paid for.
@@ -214,10 +221,22 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
         self._extra_sampling = dict(extra_sampling or {})
         self._max_prompt_tokens = max_prompt_tokens
         self._prompt_truncation = prompt_truncation
+        self._max_concurrency = max_concurrency
 
     @property
     def capabilities(self) -> BackendCapabilities:
-        return _VERL_CAPABILITIES
+        return BackendCapabilities(
+            token_native=True,
+            logprobs=True,
+            tool_calls=False,
+            policy_source=POLICY_SOURCE_REMOTE_ENGINE,
+            batch_execution=(
+                BATCH_EXECUTION_CLIENT_CONCURRENT
+                if self._max_concurrency > 1
+                else BATCH_EXECUTION_SEQUENTIAL
+            ),
+            max_concurrency=self._max_concurrency,
+        )
 
     @property
     def current_provenance(self) -> Provenance:
@@ -231,6 +250,33 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
             chat_template_fingerprint=self._chat_template_fingerprint,
             actor=self._actor,
         )
+
+    @property
+    def run_identity(self) -> dict[str, Any]:
+        """Return model, transport, and tokenizer identity for resumable runs."""
+
+        extra_sampling = json.dumps(
+            self._extra_sampling,
+            allow_nan=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return {
+            "backend": f"{type(self).__module__}.{type(self).__qualname__}",
+            "client": f"{type(self._client).__module__}.{type(self._client).__qualname__}",
+            "tokenizer": (
+                f"{type(self._tokenizer).__module__}.{type(self._tokenizer).__qualname__}"
+            ),
+            "model_name": self._model_name,
+            "tokenizer_id": self._tokenizer_id,
+            "weights_version": self._weights_version,
+            "tokenizer_fingerprint": self._tokenizer_fingerprint,
+            "chat_template_fingerprint": self._chat_template_fingerprint,
+            "actor": self._actor,
+            "extra_sampling_sha256": hashlib.sha256(extra_sampling.encode("utf-8")).hexdigest(),
+            "max_prompt_tokens": self._max_prompt_tokens,
+            "prompt_truncation": self._prompt_truncation,
+        }
 
     def update_weights_version(self, weights_version: str) -> None:
         """Stamp generations only after Learning has synchronized rollout weights."""
@@ -257,11 +303,63 @@ class VerlLLMServerGenerationBackend(GenerationBackend):
         # matching the sync path so an awaited batch cannot burn inference on an
         # invalid batch (and never reaches LLMServerClient.generate for a dup).
         _verify_request_identities(requests)
-        results = list(await asyncio.gather(*(self._one(request) for request in requests)))
+        if not requests:
+            return []
+        batch_started = time.monotonic()
+        semaphore = asyncio.Semaphore(self._max_concurrency)
+        outcomes = list(
+            await asyncio.gather(
+                *(self._timed_one(request, batch_started, semaphore) for request in requests),
+                return_exceptions=True,
+            )
+        )
+        errors = [outcome for outcome in outcomes if isinstance(outcome, BaseException)]
+        if errors:
+            # Wait for every submitted request before exposing the first error.
+            # The caller receives no partial batch and no sibling request remains
+            # in flight after the failure boundary.
+            raise errors[0]
+        results = [outcome for outcome in outcomes if isinstance(outcome, GenerationResponse)]
+        batch_completed = time.monotonic()
+        batch_metadata = {
+            "batch_timing": {
+                "started_monotonic_s": batch_started,
+                "completed_monotonic_s": batch_completed,
+                "elapsed_s": batch_completed - batch_started,
+            },
+            "batch_execution": self.capabilities.batch_execution,
+            "configured_max_concurrency": self._max_concurrency,
+        }
+        results = [with_backend_metadata(response, batch_metadata) for response in results]
         # Same identity guarantee as the sync path: a caller awaiting this method
         # directly cannot obtain an unverified batch.
         verify_batch_identity(requests, results)
         return results
+
+    async def _timed_one(
+        self,
+        request: GenerationRequest,
+        queued_at: float,
+        semaphore: asyncio.Semaphore,
+    ) -> GenerationResponse:
+        async with semaphore:
+            dispatch_started = time.monotonic()
+            response = await self._one(request)
+            completed = time.monotonic()
+        return with_backend_metadata(
+            response,
+            {
+                "request_timing": {
+                    "queued_monotonic_s": queued_at,
+                    "dispatch_started_monotonic_s": dispatch_started,
+                    "completed_monotonic_s": completed,
+                    "queue_s": dispatch_started - queued_at,
+                    "service_s": completed - dispatch_started,
+                },
+                "logical_dispatches": 1,
+                "physical_attempts": "UNKNOWN",
+            },
+        )
 
     async def _one(self, request: GenerationRequest) -> GenerationResponse:
         if request.tools:

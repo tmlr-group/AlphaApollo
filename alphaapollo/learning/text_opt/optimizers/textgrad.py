@@ -290,6 +290,7 @@ def optimize_text(
         "batch_size": batch_size,
         "stop_reason": stop,
         "calls": dict(meter.counts),
+        "call_accounting": meter.audit(),
         "trajectory_locations": list(task.trajectory_locations),
     }
     return best_text, extras

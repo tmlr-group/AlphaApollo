@@ -804,7 +804,14 @@ def _validate_backend_options(value: object, *, where: str) -> None:
         return
     options = _closed_options(
         raw.get("options", {}),
-        allowed={"base_url", "api_key", "max_retries", "timeout", "return_token_ids"},
+        allowed={
+            "base_url",
+            "api_key",
+            "max_retries",
+            "timeout",
+            "return_token_ids",
+            "max_concurrency",
+        },
         required={"base_url"},
         where=f"{where}.options",
     )
@@ -824,6 +831,13 @@ def _validate_backend_options(value: object, *, where: str) -> None:
     return_token_ids = options.get("return_token_ids", False)
     if not isinstance(return_token_ids, bool):
         raise ConfigError(f"{where}.options.return_token_ids must be a bool")
+    max_concurrency = options.get("max_concurrency", 1)
+    if (
+        isinstance(max_concurrency, bool)
+        or not isinstance(max_concurrency, int)
+        or max_concurrency < 1
+    ):
+        raise ConfigError(f"{where}.options.max_concurrency must be a positive int")
     if return_token_ids and _canonical_openai_backend_type() is None:
         raise ConfigError(
             f"{where}.options.return_token_ids=true requires the canonical "
@@ -1282,6 +1296,7 @@ def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> obj
             max_retries=options.get("max_retries", 3),
             timeout=float(options.get("timeout", 300.0)),
             return_token_ids=options.get("return_token_ids", False),
+            max_concurrency=options.get("max_concurrency", 1),
         )
     )
 

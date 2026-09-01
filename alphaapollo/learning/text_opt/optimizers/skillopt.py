@@ -587,6 +587,7 @@ def optimize_text(
         "batch_size": batch_size,
         "stop_reason": stop_reason,
         "calls": dict(meter.counts),
+        "call_accounting": meter.audit(),
         "run_dir": persisted_run_dir,
         "skillopt_summary": summary,
         "trajectory_locations": list(summary.get("alphaapollo_trajectory_locations", [])),

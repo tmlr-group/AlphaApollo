@@ -54,6 +54,13 @@ def _type_name(value: Any) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
+def component_identity_digest(value: Any) -> str | None:
+    """Hash an optional non-secret component identity for backend-local manifests."""
+
+    identity = getattr(value, "run_identity", None)
+    return None if identity is None else _digest(identity)
+
+
 def _portable_code(code: CodeType) -> CodeType:
     constants = tuple(
         _portable_code(item) if isinstance(item, CodeType) else item for item in code.co_consts
@@ -109,7 +116,7 @@ def build_run_manifest(
     if not run_identity:
         raise ValueError("resumable runs require a non-empty run_identity")
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "backend": backend,
         "backend_version": backend_version,
         "seed_text_sha256": _digest(seed_text),
@@ -121,6 +128,14 @@ def build_run_manifest(
         "optimizer_options_sha256": _digest(dict(optimizer_options)),
         "run_identity_sha256": _digest(dict(run_identity)),
         "batch_size": batch_size,
+        "budget": {
+            "task_calls": budget.task_calls,
+            "reflection_calls": budget.reflection_calls,
+            "verify_calls": budget.verify_calls,
+            "max_tokens": budget.max_tokens,
+            "wall_time_s": budget.wall_time_s,
+            "seed": budget.seed,
+        },
         "max_tokens": budget.max_tokens,
         "seed": budget.seed,
     }
@@ -168,4 +183,8 @@ def prepare_run_directory(
     )
 
 
-__all__ = ["build_run_manifest", "prepare_run_directory"]
+__all__ = [
+    "build_run_manifest",
+    "component_identity_digest",
+    "prepare_run_directory",
+]

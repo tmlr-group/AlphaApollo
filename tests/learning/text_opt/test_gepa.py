@@ -8,6 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from alphaapollo.common.generation import (
+    POLICY_SOURCE_REMOTE_ENGINE,
+    BackendCapabilities,
+)
 from alphaapollo.learning.text_opt.budget import Budget
 from alphaapollo.learning.text_opt.sampling import UnscorableTaskSample
 
@@ -71,7 +75,32 @@ def _install_fake_gepa(monkeypatch, *, evaluate_twice: bool = True) -> dict:
     package.optimize_anything = module
     monkeypatch.setitem(sys.modules, "gepa", package)
     monkeypatch.setitem(sys.modules, "gepa.optimize_anything", module)
+    monkeypatch.setattr(
+        "alphaapollo.learning.text_opt.optimizers.gepa.distribution_version",
+        lambda name: "0.1.4" if name == "gepa" else "unknown",
+    )
     return captured
+
+
+def _install_fake_combee(monkeypatch) -> None:
+    strategy_module = types.ModuleType("alphaapollo.learning.text_opt.optimizers.combee")
+
+    class Strategy:
+        def __init__(self, lm, **kwargs):  # noqa: ANN001
+            self.lm = lm
+            self.kwargs = kwargs
+
+    strategy_module.AlphaApolloComBEEReflectionLM = Strategy
+    strategy_module.build_reflection_template = lambda **kwargs: str(kwargs)
+    strategy_module.contextualize_reflection_template = lambda template, **kwargs: (
+        f"{kwargs}:{template}"
+    )
+    strategy_module.validate_reflection_templates = lambda *args: None
+    monkeypatch.setitem(
+        sys.modules,
+        "alphaapollo.learning.text_opt.optimizers.combee",
+        strategy_module,
+    )
 
 
 def test_calls_official_optimize_anything_with_gold_free_examples(monkeypatch) -> None:
@@ -118,8 +147,57 @@ def test_calls_official_optimize_anything_with_gold_free_examples(monkeypatch) -
     assert gold not in repr(captured["valset"])
     assert gold not in repr(captured["seed_eval"])
     assert extras["backend"] == "gepa"
+    assert extras["backend_version"] == "0.1.4"
+    assert extras["reflection_strategy"] == "standard"
     assert extras["calls"] == {"task": 2, "reflection": 1, "verify": 2}
     assert extras["best_val"] == 1.0
+
+
+def test_parallel_evaluation_requires_explicit_thread_safety(monkeypatch) -> None:
+    _install_fake_gepa(monkeypatch, evaluate_twice=False)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    with pytest.raises(ValueError, match="task_llm, score_fn"):
+        optimize_text(
+            seed_text="seed",
+            trainset=[{"problem": "question", "gold": "answer"}],
+            valset=[],
+            task_llm=RecordingLLM("completion"),
+            reflection_llm=RecordingLLM("candidate"),
+            score_fn=lambda inst, completion: (0.0, "feedback"),
+            steps=1,
+            batch_size=1,
+            optimizer_config={"evaluation": {"parallel": True, "max_workers": 2}},
+        )
+
+
+def test_parallel_evaluation_is_forwarded_for_thread_safe_components(
+    monkeypatch,
+) -> None:
+    captured = _install_fake_gepa(monkeypatch, evaluate_twice=False)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    task = RecordingLLM("completion")
+    task.thread_safe = True
+
+    def score_fn(inst, completion):  # noqa: ANN001, ARG001
+        return 0.0, "feedback"
+
+    score_fn.thread_safe = True
+    optimize_text(
+        seed_text="seed",
+        trainset=[{"problem": "question", "gold": "answer"}],
+        valset=[{"problem": "validation", "gold": "answer"}],
+        task_llm=task,
+        reflection_llm=RecordingLLM("candidate"),
+        score_fn=score_fn,
+        steps=1,
+        batch_size=1,
+        optimizer_config={"evaluation": {"parallel": True, "max_workers": 3}},
+    )
+
+    assert captured["config"].engine.parallel is True
+    assert captured["config"].engine.max_workers == 3
 
 
 def test_budget_exhaustion_returns_last_known_candidate(monkeypatch) -> None:
@@ -227,6 +305,140 @@ def test_resume_rejects_state_from_different_run_identity(monkeypatch, tmp_path)
         )
 
 
+@pytest.mark.parametrize(
+    ("resume_config", "resume_seed"),
+    [
+        (
+            {
+                "reflection_strategy": "combee",
+                "combee": {"duplication_factor": 3, "batch_reflection": True},
+            },
+            0,
+        ),
+        (
+            {
+                "reflection_strategy": "combee",
+                "combee": {"duplication_factor": 2, "batch_reflection": False},
+            },
+            0,
+        ),
+        ({"reflection_strategy": "standard"}, 0),
+        (
+            {
+                "reflection_strategy": "combee",
+                "combee": {"duplication_factor": 2, "batch_reflection": True},
+            },
+            1,
+        ),
+    ],
+)
+def test_resume_rejects_changed_combee_identity(
+    monkeypatch,
+    tmp_path,
+    resume_config,
+    resume_seed,
+) -> None:
+    _install_fake_gepa(monkeypatch, evaluate_twice=False)
+    _install_fake_combee(monkeypatch)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    common = {
+        "seed_text": "seed",
+        "trainset": [{"problem": "question", "gold": "answer"}],
+        "valset": [{"problem": "validation", "gold": "answer"}],
+        "task_llm": RecordingLLM("completion"),
+        "reflection_llm": RecordingLLM("candidate"),
+        "score_fn": lambda inst, completion: (0.0, "feedback"),
+        "steps": 1,
+        "batch_size": 1,
+        "run_identity": RUN_IDENTITY,
+    }
+    initial_strategy = {
+        "reflection_strategy": "combee",
+        "combee": {"duplication_factor": 2, "batch_reflection": True},
+    }
+    optimize_text(
+        budget=Budget(wall_time_s=1e9, seed=0),
+        optimizer_config={"run_dir": str(tmp_path), **initial_strategy},
+        **common,
+    )
+    (tmp_path / "gepa_state.bin").write_bytes(b"state")
+
+    with pytest.raises(ValueError, match="run identity"):
+        optimize_text(
+            budget=Budget(wall_time_s=1e9, seed=resume_seed),
+            optimizer_config={
+                "run_dir": str(tmp_path),
+                "resume": True,
+                **resume_config,
+            },
+            **common,
+        )
+
+
+def test_resume_rejects_changed_installed_gepa_version(monkeypatch, tmp_path) -> None:
+    _install_fake_gepa(monkeypatch, evaluate_twice=False)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    common = {
+        "seed_text": "seed",
+        "trainset": [{"problem": "question", "gold": "answer"}],
+        "valset": [{"problem": "validation", "gold": "answer"}],
+        "task_llm": RecordingLLM("completion"),
+        "reflection_llm": RecordingLLM("candidate"),
+        "score_fn": lambda inst, completion: (0.0, "feedback"),
+        "steps": 1,
+        "batch_size": 1,
+        "run_identity": RUN_IDENTITY,
+    }
+    optimize_text(optimizer_config={"run_dir": str(tmp_path)}, **common)
+    (tmp_path / "gepa_state.bin").write_bytes(b"state")
+    monkeypatch.setattr(
+        "alphaapollo.learning.text_opt.optimizers.gepa.distribution_version",
+        lambda name: "0.1.5" if name == "gepa" else "unknown",
+    )
+
+    with pytest.raises(ValueError, match="run identity"):
+        optimize_text(
+            optimizer_config={"run_dir": str(tmp_path), "resume": True},
+            **common,
+        )
+
+
+def test_resume_rejects_changed_reflection_model_identity(monkeypatch, tmp_path) -> None:
+    _install_fake_gepa(monkeypatch, evaluate_twice=False)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    class IdentifiedLLM(RecordingLLM):
+        def __init__(self, model: str) -> None:
+            super().__init__("candidate")
+            self.run_identity = {"model": model, "temperature": 0.0}
+
+    common = {
+        "seed_text": "seed",
+        "trainset": [{"problem": "question", "gold": "answer"}],
+        "valset": [{"problem": "validation", "gold": "answer"}],
+        "task_llm": RecordingLLM("completion"),
+        "score_fn": lambda inst, completion: (0.0, "feedback"),
+        "steps": 1,
+        "batch_size": 1,
+        "run_identity": RUN_IDENTITY,
+    }
+    optimize_text(
+        reflection_llm=IdentifiedLLM("terra-a"),
+        optimizer_config={"run_dir": str(tmp_path)},
+        **common,
+    )
+    (tmp_path / "gepa_state.bin").write_bytes(b"state")
+
+    with pytest.raises(ValueError, match="run identity"):
+        optimize_text(
+            reflection_llm=IdentifiedLLM("terra-b"),
+            optimizer_config={"run_dir": str(tmp_path), "resume": True},
+            **common,
+        )
+
+
 def test_gepa_resume_requires_run_dir(monkeypatch) -> None:
     _install_fake_gepa(monkeypatch)
     from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
@@ -307,6 +519,169 @@ def test_gepa_rejects_nonfinite_score(monkeypatch) -> None:
             steps=1,
             batch_size=1,
         )
+
+
+def test_combee_strategy_is_explicit_and_uses_effective_config(monkeypatch) -> None:
+    captured = _install_fake_gepa(monkeypatch, evaluate_twice=False)
+    _install_fake_combee(monkeypatch)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    _, extras = optimize_text(
+        seed_text="seed",
+        trainset=[{"problem": "question", "gold": "hidden"}],
+        valset=[{"problem": "validation", "gold": "hidden"}],
+        task_llm=RecordingLLM("completion"),
+        reflection_llm=RecordingLLM("candidate"),
+        score_fn=lambda inst, completion: (0.0, "feedback"),
+        budget=Budget(
+            task_calls=1,
+            reflection_calls=8,
+            verify_calls=1,
+            wall_time_s=1e9,
+            seed=17,
+        ),
+        steps=1,
+        batch_size=1,
+        optimizer_config={
+            "reflection_strategy": "combee",
+            "combee": {"duplication_factor": 3, "batch_reflection": False},
+        },
+    )
+
+    strategy = captured["config"].reflection.reflection_strategy
+    assert strategy.__class__.__name__ == "Strategy"
+    assert strategy.kwargs["duplication_factor"] == 3
+    assert strategy.kwargs["batch_reflection"] is False
+    assert strategy.kwargs["seed"] == 17
+    assert extras["reflection_strategy"] == "combee"
+    assert extras["combee"] == {
+        "duplication_factor": 3,
+        "batch_reflection": False,
+        "map_prompt_template": None,
+        "aggregation_prompt_template": None,
+        "require_concurrent_transport": False,
+        "retry": {
+            "cache_completed_calls": True,
+            "restore_rng_on_failure": True,
+        },
+        "batch_controller": None,
+        "last_reflection_diagnostics": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "optimizer_config",
+    [
+        {"reflection_strategy": "unknown"},
+        {"reflection_strategy": 1},
+        {"reflection_strategy": "standard", "combee": {}},
+        {"reflection_strategy": "combee", "combee": []},
+        {"reflection_strategy": "combee", "combee": {"duplication_factor": True}},
+        {"reflection_strategy": "combee", "combee": {"batch_reflection": 1}},
+        {"reflection_strategy": "combee", "combee": {"map_prompt_template": 1}},
+        {"reflection_strategy": "combee", "combee": {"map_prompt_template": {}}},
+        {
+            "reflection_strategy": "combee",
+            "combee": {"map_prompt_template": {"": "<curr_param><side_info>"}},
+        },
+        {
+            "reflection_strategy": "combee",
+            "combee": {"map_prompt_template": {"solver": "<curr_param><side_info>"}},
+        },
+        {"reflection_strategy": "combee", "combee": {"unknown": 1}},
+    ],
+)
+def test_gepa_rejects_invalid_combee_configuration(monkeypatch, optimizer_config) -> None:
+    _install_fake_gepa(monkeypatch)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    with pytest.raises((TypeError, ValueError)):
+        optimize_text(
+            seed_text="seed",
+            trainset=[{"problem": "question", "gold": "answer"}],
+            valset=[],
+            task_llm=RecordingLLM("completion"),
+            reflection_llm=RecordingLLM("candidate"),
+            score_fn=lambda inst, completion: (0.0, "feedback"),
+            steps=1,
+            batch_size=1,
+            optimizer_config=optimizer_config,
+        )
+
+
+@pytest.mark.parametrize(
+    ("combee", "message"),
+    [
+        (
+            {"batch_reflection": False, "batch_controller": {"mode": "adaptive"}},
+            "batch_reflection=true",
+        ),
+        (
+            {"batch_controller": {"mode": "adaptive"}},
+            "requires run_dir",
+        ),
+    ],
+)
+def test_adaptive_combee_rejects_unusable_configuration(
+    monkeypatch,
+    combee,
+    message,
+) -> None:
+    _install_fake_gepa(monkeypatch, evaluate_twice=False)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    with pytest.raises(ValueError, match=message):
+        optimize_text(
+            seed_text="seed",
+            trainset=[{"problem": f"question-{index}", "gold": "answer"} for index in range(4)],
+            valset=[],
+            task_llm=RecordingLLM("completion"),
+            reflection_llm=RecordingLLM("candidate"),
+            score_fn=lambda inst, completion: (0.0, "feedback"),
+            steps=1,
+            batch_size=4,
+            optimizer_config={
+                "reflection_strategy": "combee",
+                "combee": combee,
+            },
+        )
+
+
+def test_adaptive_combee_rejects_sequential_backend_before_creating_run(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    _install_fake_gepa(monkeypatch, evaluate_twice=False)
+    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+
+    reflection = RecordingLLM("candidate")
+    reflection.run_identity = {"model": "sequential-reflection"}
+    reflection.capabilities = BackendCapabilities(
+        token_native=False,
+        logprobs=False,
+        tool_calls=False,
+        policy_source=POLICY_SOURCE_REMOTE_ENGINE,
+    )
+    run_dir = tmp_path / "must-not-exist"
+    with pytest.raises(ValueError, match="concurrent reflection transport"):
+        optimize_text(
+            seed_text="seed",
+            trainset=[{"problem": f"question-{index}", "gold": "answer"} for index in range(4)],
+            valset=[],
+            task_llm=RecordingLLM("completion"),
+            reflection_llm=reflection,
+            score_fn=lambda inst, completion: (0.0, "feedback"),
+            steps=1,
+            batch_size=4,
+            optimizer_config={
+                "run_dir": run_dir,
+                "reflection_strategy": "combee",
+                "combee": {"batch_controller": {"mode": "adaptive"}},
+            },
+            run_identity=RUN_IDENTITY,
+        )
+
+    assert not run_dir.exists()
 
 
 @pytest.mark.parametrize(

@@ -24,9 +24,11 @@ private source row inside this adapter.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.generation import BATCH_EXECUTION_SEQUENTIAL
 from alphaapollo.learning.text_opt.budget import (
     Budget,
     BudgetExceeded,
@@ -39,7 +41,11 @@ from alphaapollo.learning.text_opt.fitness import (
     ScoreFn,
     validate_score_result,
 )
-from alphaapollo.learning.text_opt.run_state import build_run_manifest, prepare_run_directory
+from alphaapollo.learning.text_opt.run_state import (
+    build_run_manifest,
+    component_identity_digest,
+    prepare_run_directory,
+)
 from alphaapollo.learning.text_opt.sampling import (
     MessageLLM,
     TaskSampler,
@@ -85,6 +91,47 @@ def _messages(prompt: str | list[dict[str, Any]]) -> list[dict[str, str]]:
     return messages
 
 
+class _GEPAReflectionModel:
+    """Route GEPA callable and batch reflection through AlphaApollo metering."""
+
+    def __init__(self, reflection: MeteredLLM) -> None:
+        self._reflection = reflection
+
+    @property
+    def capabilities(self):  # noqa: ANN201 - transport capability is forwarded
+        return self._reflection.capabilities
+
+    def last_batch_observations(self) -> list[Mapping[str, Any]]:
+        return self._reflection.last_batch_observations()
+
+    @property
+    def total_cost(self) -> float:
+        return self._reflection.total_cost
+
+    @property
+    def total_tokens_in(self) -> int:
+        return self._reflection.total_tokens_in
+
+    @property
+    def total_tokens_out(self) -> int:
+        return self._reflection.total_tokens_out
+
+    def supports_cost_tracking(self) -> bool:
+        return self._reflection.supports_cost_tracking()
+
+    def __call__(self, prompt: str | list[dict[str, Any]]) -> str:
+        try:
+            return self._reflection.propose(_messages(prompt))
+        except BudgetExceeded as exc:
+            raise _GEPABudgetAbort(exc) from exc
+
+    def batch_complete(self, messages: list[list[dict[str, Any]]]) -> list[str]:
+        try:
+            return self._reflection.propose_batch([_messages(prompt) for prompt in messages])
+        except BudgetExceeded as exc:
+            raise _GEPABudgetAbort(exc) from exc
+
+
 class _BestObserver:
     """Retain the last completed GEPA best if a hard AlphaApollo cap fires."""
 
@@ -116,11 +163,13 @@ def _score_one(
     score_fn: ScoreFn,
     meter: Meter,
 ) -> tuple[float, dict[str, Any]]:
-    # Do not spend a task completion that cannot be scored.
-    meter.check("verify")
+    # Hold a verifier slot before task generation so concurrent evaluators cannot
+    # all pass a non-atomic precheck. Release only when no score call was dispatched.
+    verify_reservation = meter.reserve("verify")
     try:
         completion = task.sample(candidate, str(inst["problem"])).completion
     except UnscorableTaskSample as exc:
+        verify_reservation.cancel()
         feedback = f"SAMPLE-INVALID: {exc.reason} (item not scored)"
         return 0.0, {
             "scores": {"fitness": 0.0},
@@ -129,12 +178,18 @@ def _score_one(
             "Feedback": feedback,
             "trajectory_location": exc.trajectory_location,
         }
-    meter.charge("verify")
+    except Exception:
+        verify_reservation.cancel()
+        raise
+    verify_reservation.commit()
     try:
         score, feedback = score_fn(inst, completion)
     except Exception as exc:  # noqa: BLE001 - isolate one bad example
+        meter.record_failed("verify", known_physical_attempts=1)
         score = 0.0
         feedback = f"SCORING-ERROR: {type(exc).__name__} (item skipped)"
+    else:
+        meter.record_completed("verify", known_physical_attempts=1)
     score, feedback = validate_score_result(score, feedback, inst)
     meter.check_wall_time()
     return score, {
@@ -178,8 +233,11 @@ def optimize_text(
         "background",
         "cache_evaluation",
         "candidate_selection_strategy",
+        "combee",
+        "evaluation",
         "objective",
         "reflection_minibatch_size",
+        "reflection_strategy",
         "resume",
         "run_dir",
     }
@@ -194,6 +252,103 @@ def optimize_text(
             raise TypeError(f"GEPA optimizer_config.{name} must be a non-empty string")
     if "background" in options and not isinstance(options["background"], str):
         raise TypeError("GEPA optimizer_config.background must be a string")
+    reflection_strategy = options.get("reflection_strategy", "standard")
+    if not isinstance(reflection_strategy, str):
+        raise TypeError("GEPA optimizer_config.reflection_strategy must be a string")
+    if reflection_strategy not in {"standard", "combee"}:
+        raise ValueError("GEPA reflection_strategy must be 'standard' or 'combee'")
+    raw_combee = options.get("combee")
+    if reflection_strategy == "standard" and raw_combee is not None:
+        raise ValueError("GEPA optimizer_config.combee requires reflection_strategy='combee'")
+    if raw_combee is not None and not isinstance(raw_combee, Mapping):
+        raise TypeError("GEPA optimizer_config.combee must be a mapping")
+    combee = dict(raw_combee or {})
+    unknown_combee = set(combee) - {
+        "aggregation_prompt_template",
+        "batch_reflection",
+        "batch_controller",
+        "duplication_factor",
+        "map_prompt_template",
+        "require_concurrent_transport",
+        "retry",
+    }
+    if unknown_combee:
+        raise ValueError(f"unknown GEPA ComBEE fields: {sorted(unknown_combee)}")
+    duplication_factor = combee.get("duplication_factor", 2)
+    if (
+        isinstance(duplication_factor, bool)
+        or not isinstance(duplication_factor, int)
+        or duplication_factor < 1
+    ):
+        raise ValueError("GEPA ComBEE duplication_factor must be an integer >= 1")
+    batch_reflection = combee.get("batch_reflection", True)
+    if not isinstance(batch_reflection, bool):
+        raise TypeError("GEPA ComBEE batch_reflection must be a boolean")
+    require_concurrent_transport = combee.get("require_concurrent_transport", False)
+    if not isinstance(require_concurrent_transport, bool):
+        raise TypeError("GEPA ComBEE require_concurrent_transport must be a boolean")
+    aggregation_prompt_template = combee.get("aggregation_prompt_template")
+    if aggregation_prompt_template is not None and not isinstance(aggregation_prompt_template, str):
+        raise TypeError("GEPA ComBEE aggregation_prompt_template must be a string or null")
+    raw_map_prompt_template = combee.get("map_prompt_template")
+    if raw_map_prompt_template is None or isinstance(raw_map_prompt_template, str):
+        map_prompt_template = raw_map_prompt_template
+    elif isinstance(raw_map_prompt_template, Mapping):
+        map_prompt_template = dict(raw_map_prompt_template)
+        if not map_prompt_template or any(
+            not isinstance(component, str) or not component.strip() or not isinstance(template, str)
+            for component, template in map_prompt_template.items()
+        ):
+            raise TypeError(
+                "GEPA ComBEE map_prompt_template must map non-empty component names to strings"
+            )
+        if "current_candidate" not in map_prompt_template:
+            raise ValueError("GEPA text optimization requires a current_candidate Map template")
+    else:
+        raise TypeError("GEPA ComBEE map_prompt_template must be a string, mapping, or null")
+    raw_retry = combee.get("retry", {})
+    if not isinstance(raw_retry, Mapping):
+        raise TypeError("GEPA ComBEE retry must be a mapping")
+    retry = dict(raw_retry)
+    unknown_retry = set(retry) - {"cache_completed_calls", "restore_rng_on_failure"}
+    if unknown_retry:
+        raise ValueError(f"unknown GEPA ComBEE retry fields: {sorted(unknown_retry)}")
+    cache_completed_calls = retry.get("cache_completed_calls", True)
+    restore_rng_on_failure = retry.get("restore_rng_on_failure", True)
+    for name, value in (
+        ("cache_completed_calls", cache_completed_calls),
+        ("restore_rng_on_failure", restore_rng_on_failure),
+    ):
+        if not isinstance(value, bool):
+            raise TypeError(f"GEPA ComBEE retry.{name} must be a boolean")
+    raw_evaluation = options.get("evaluation", {})
+    if not isinstance(raw_evaluation, Mapping):
+        raise TypeError("GEPA optimizer_config.evaluation must be a mapping")
+    evaluation = dict(raw_evaluation)
+    unknown_evaluation = set(evaluation) - {"max_workers", "parallel"}
+    if unknown_evaluation:
+        raise ValueError(f"unknown GEPA evaluation fields: {sorted(unknown_evaluation)}")
+    evaluation_parallel = evaluation.get("parallel", False)
+    if not isinstance(evaluation_parallel, bool):
+        raise TypeError("GEPA evaluation.parallel must be a boolean")
+    evaluation_max_workers = evaluation.get("max_workers", 1)
+    if (
+        isinstance(evaluation_max_workers, bool)
+        or not isinstance(evaluation_max_workers, int)
+        or evaluation_max_workers < 1
+    ):
+        raise ValueError("GEPA evaluation.max_workers must be a positive integer")
+    if evaluation_parallel:
+        unsafe = [
+            name
+            for name, component in (("task_llm", task_llm), ("score_fn", score_fn))
+            if getattr(component, "thread_safe", False) is not True
+        ]
+        if unsafe:
+            raise ValueError(
+                "GEPA parallel evaluation requires explicit thread_safe=true on: "
+                + ", ".join(unsafe)
+            )
     reflection_minibatch_size = options.get("reflection_minibatch_size", batch_size)
     if isinstance(reflection_minibatch_size, bool) or not isinstance(
         reflection_minibatch_size, int
@@ -201,6 +356,41 @@ def optimize_text(
         raise TypeError("GEPA reflection_minibatch_size must be an integer")
     if reflection_minibatch_size <= 0:
         raise ValueError("GEPA reflection_minibatch_size must be positive")
+    raw_batch_controller = combee.get("batch_controller")
+    if raw_batch_controller is not None and not isinstance(raw_batch_controller, Mapping):
+        raise TypeError("GEPA ComBEE batch_controller must be a mapping")
+    controller_config = None
+    if raw_batch_controller is not None:
+        from alphaapollo.learning.text_opt.optimizers.combee_controller import (
+            BatchControllerConfig,
+        )
+
+        controller_options = dict(raw_batch_controller)
+        controller_options.setdefault("fixed_size", reflection_minibatch_size)
+        controller_config = BatchControllerConfig.from_mapping(controller_options)
+        if controller_config.mode == "adaptive":
+            if not batch_reflection:
+                raise ValueError("adaptive ComBEE requires batch_reflection=true")
+            if options.get("run_dir") is None:
+                raise ValueError("adaptive ComBEE requires run_dir for controller persistence")
+            if component_identity_digest(reflection_llm) is None:
+                raise ValueError(
+                    "adaptive ComBEE requires reflection_llm.run_identity for safe resume/profiling"
+                )
+            capabilities = getattr(reflection_llm, "capabilities", None)
+            if (
+                capabilities is None
+                or getattr(
+                    capabilities,
+                    "batch_execution",
+                    BATCH_EXECUTION_SEQUENTIAL,
+                )
+                == BATCH_EXECUTION_SEQUENTIAL
+                or getattr(capabilities, "max_concurrency", 1) < 2
+            ):
+                raise ValueError(
+                    "adaptive ComBEE requires a declared concurrent reflection transport"
+                )
     if options.get("resume", False) and options.get("run_dir") is None:
         raise ValueError("GEPA optimizer_config.resume=true requires run_dir")
 
@@ -218,6 +408,35 @@ def optimize_text(
             ) from exc
         raise
 
+    installed_gepa_version = distribution_version("gepa")
+
+    resolved_map_prompt_template: str | dict[str, str] | None = None
+    if reflection_strategy == "combee":
+        from alphaapollo.learning.text_opt.optimizers.combee import (
+            build_reflection_template,
+            contextualize_reflection_template,
+            validate_reflection_templates,
+        )
+
+        objective = str(options.get("objective", _DEFAULT_OBJECTIVE))
+        background = options.get("background")
+        resolved_map_prompt_template = (
+            contextualize_reflection_template(
+                map_prompt_template,
+                objective=objective,
+                background=background,
+            )
+            if map_prompt_template is not None
+            else build_reflection_template(
+                objective=objective,
+                background=background,
+            )
+        )
+        validate_reflection_templates(
+            resolved_map_prompt_template,
+            aggregation_prompt_template,
+        )
+
     budget = budget or Budget()
     run_dir: str | None = None
     if options.get("run_dir") is not None:
@@ -232,7 +451,7 @@ def optimize_text(
         resume = options.get("resume", False)
         manifest = build_run_manifest(
             backend="GEPA",
-            backend_version="0.1.3",
+            backend_version=installed_gepa_version,
             seed_text=seed_text,
             trainset=trainset,
             valset=valset,
@@ -243,6 +462,34 @@ def optimize_text(
             batch_size=batch_size,
             optimizer_options={
                 key: value for key, value in options.items() if key not in {"resume", "run_dir"}
+            }
+            | {
+                "reflection_strategy": reflection_strategy,
+                "task_model_identity_sha256": component_identity_digest(task_llm),
+                "reflection_model_identity_sha256": component_identity_digest(reflection_llm),
+                "combee": (
+                    {
+                        "duplication_factor": duplication_factor,
+                        "batch_reflection": batch_reflection,
+                        "map_prompt_template": map_prompt_template,
+                        "aggregation_prompt_template": aggregation_prompt_template,
+                        "require_concurrent_transport": require_concurrent_transport,
+                        "retry": {
+                            "cache_completed_calls": cache_completed_calls,
+                            "restore_rng_on_failure": restore_rng_on_failure,
+                        },
+                        "batch_controller": (
+                            {
+                                **dict(raw_batch_controller or {}),
+                                "fixed_size": controller_config.fixed_size,
+                            }
+                            if controller_config is not None
+                            else None
+                        ),
+                    }
+                    if reflection_strategy == "combee"
+                    else None
+                ),
             },
             run_identity=run_identity,
         )
@@ -258,6 +505,33 @@ def optimize_text(
     meter = Meter(budget)
     task = MeteredTaskSampler(as_task_sampler(task_llm), meter)
     reflection = MeteredLLM(reflection_llm, meter, "reflection")
+    reflection_model = _GEPAReflectionModel(reflection)
+    batch_controller = None
+    feedback_batch_sampler: Any = "epoch_shuffled"
+    if controller_config is not None:
+        from alphaapollo.learning.text_opt.optimizers.combee_controller import (
+            ComBEEBatchController,
+        )
+        from alphaapollo.learning.text_opt.optimizers.combee_sampling import (
+            AdaptiveFeedbackBatchSampler,
+        )
+
+        reflection_identity = component_identity_digest(reflection_llm)
+        batch_controller = ComBEEBatchController(
+            controller_config,
+            backend_identity=reflection_identity or type(reflection_llm).__qualname__,
+            meter=meter,
+            state_path=(
+                Path(run_dir) / "alphaapollo_combee_controller.json"
+                if run_dir is not None
+                else None
+            ),
+            resume=options.get("resume", False),
+        )
+        feedback_batch_sampler = AdaptiveFeedbackBatchSampler(
+            batch_controller,
+            seed=budget.seed,
+        )
     observer = _BestObserver(seed_text)
 
     private_rows: dict[str, DataInst] = {}
@@ -294,12 +568,6 @@ def optimize_text(
         except BudgetExceeded as exc:
             raise _GEPABudgetAbort(exc) from exc
 
-    def reflection_model(prompt: str | list[dict[str, Any]]) -> str:
-        try:
-            return reflection.propose(_messages(prompt))
-        except BudgetExceeded as exc:
-            raise _GEPABudgetAbort(exc) from exc
-
     engine = EngineConfig(
         run_dir=run_dir,
         seed=budget.seed,
@@ -310,12 +578,35 @@ def optimize_text(
             "candidate_selection_strategy",
             "pareto",
         ),
-        parallel=False,
+        parallel=evaluation_parallel,
+        max_workers=evaluation_max_workers,
         cache_evaluation=options.get("cache_evaluation", False),
     )
+    reflection_strategy_impl = None
+    if reflection_strategy == "combee":
+        from alphaapollo.learning.text_opt.optimizers.combee import (
+            AlphaApolloComBEEReflectionLM,
+        )
+
+        assert resolved_map_prompt_template is not None
+        reflection_strategy_impl = AlphaApolloComBEEReflectionLM(
+            reflection_model,
+            reflection_prompt_template=resolved_map_prompt_template,
+            duplication_factor=duplication_factor,
+            seed=budget.seed,
+            batch_reflection=batch_reflection,
+            aggregation_prompt_template=aggregation_prompt_template,
+            require_concurrent_transport=require_concurrent_transport,
+            cache_completed_calls=cache_completed_calls,
+            restore_rng_on_failure=restore_rng_on_failure,
+            batch_controller=batch_controller,
+            trainset_size=len(trainset),
+        )
     reflection_config = ReflectionConfig(
         reflection_lm=reflection_model,
         reflection_minibatch_size=reflection_minibatch_size,
+        reflection_strategy=reflection_strategy_impl,
+        batch_sampler=feedback_batch_sampler,
     )
     config = GEPAConfig(
         engine=engine,
@@ -359,12 +650,43 @@ def optimize_text(
 
     return best_text, {
         "backend": "gepa",
+        "backend_version": installed_gepa_version,
+        "reflection_strategy": reflection_strategy,
+        "combee": (
+            {
+                "duplication_factor": duplication_factor,
+                "batch_reflection": batch_reflection,
+                "map_prompt_template": map_prompt_template,
+                "aggregation_prompt_template": aggregation_prompt_template,
+                "require_concurrent_transport": require_concurrent_transport,
+                "retry": {
+                    "cache_completed_calls": cache_completed_calls,
+                    "restore_rng_on_failure": restore_rng_on_failure,
+                },
+                "batch_controller": (
+                    batch_controller.snapshot() if batch_controller is not None else None
+                ),
+                "last_reflection_diagnostics": (
+                    reflection_strategy_impl.last_diagnostics
+                    if reflection_strategy_impl is not None
+                    and hasattr(reflection_strategy_impl, "last_diagnostics")
+                    else []
+                ),
+            }
+            if reflection_strategy == "combee"
+            else None
+        ),
         "val_history": history,
         "best_val": best_val,
         "candidate_count": candidate_count,
         "batch_size": batch_size,
+        "evaluation": {
+            "parallel": evaluation_parallel,
+            "max_workers": evaluation_max_workers,
+        },
         "stop_reason": stop_reason,
         "calls": dict(meter.counts),
+        "call_accounting": meter.audit(),
         "run_dir": run_dir,
         "trajectory_locations": list(task.trajectory_locations),
     }
