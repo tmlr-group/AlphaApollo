@@ -115,8 +115,18 @@ _REVIEWED_BODY_FIELDS = frozenset(
         "reasoning",
         "store",
         "stream",
+        "text",
         "tool_choice",
         "tools",
+    }
+)
+_ADDITIONAL_TOOLS_TYPE = "additional_tools"
+_ENVIRONMENT_NAMESPACE = "mcp__alphaapollo"
+_ENVIRONMENT_NAMESPACE_DESCRIPTION = "Tools in the mcp__alphaapollo namespace."
+_FORBIDDEN_TOOL_DISCOVERY_ITEM_TYPES = frozenset(
+    {
+        "tool_search_call",
+        "tool_search_output",
     }
 )
 _HOP_BY_HOP_HEADERS = frozenset(
@@ -133,6 +143,8 @@ _HOP_BY_HOP_HEADERS = frozenset(
 )
 _QUEUE_POLL_S = 0.02
 _DEFAULT_PROVIDER_QUEUE_EVENTS = 2
+_EXPECTED_ENVIRONMENT_TOOL_COUNT = 9
+_REVIEWED_REASONING_EFFORT = "low"
 
 
 class ResponsesProxyError(RuntimeError):
@@ -186,7 +198,7 @@ class CodexResponsesTool:
         )
 
     def as_request_record(self) -> dict[str, Any]:
-        """Return the byte-body projection observed from Codex app-server 0.151."""
+        """Return one non-deferred Responses function definition."""
 
         return {
             "type": "function",
@@ -441,8 +453,8 @@ class HostResponsesProxy:
         ):
             raise TypeError("Responses proxy transport must implement send and close")
         normalized_tools = _normalize_tools(tools)
-        if not normalized_tools:
-            raise ValueError("Responses proxy requires at least one exact evaluation tool")
+        if len(normalized_tools) != _EXPECTED_ENVIRONMENT_TOOL_COUNT:
+            raise ValueError("Responses proxy requires exactly nine reviewed Environment tools")
         self._episode_id = episode_id
         self._model = model
         self._tools = normalized_tools
@@ -671,14 +683,63 @@ class HostResponsesProxy:
             raise ResponsesProxyProtocolError(
                 "Codex Responses requests must disable provider storage"
             )
-        tools = record.get("tools")
-        if not isinstance(tools, list) or not _json_exact_equal(
-            tools,
-            list(self._tool_records),
+        if record.get("tool_choice") != "auto":
+            raise ResponsesProxyProtocolError(
+                "Codex Responses requests must use the reviewed automatic tool choice"
+            )
+        if not isinstance(record.get("parallel_tool_calls"), bool):
+            raise ResponsesProxyProtocolError(
+                "Codex Responses parallel_tool_calls must be a boolean"
+            )
+        reasoning = record.get("reasoning")
+        if (
+            not isinstance(reasoning, Mapping)
+            or reasoning.get("effort") != _REVIEWED_REASONING_EFFORT
         ):
             raise ResponsesProxyProtocolError(
-                "Responses tools do not exactly match the reviewed evaluation catalog"
+                "Codex Responses reasoning effort must match the reviewed low profile"
             )
+        self._validate_environment_tools(record)
+
+    def _validate_environment_tools(self, record: Mapping[str, Any]) -> None:
+        input_items = record.get("input")
+        if not isinstance(input_items, list) or not all(
+            isinstance(item, Mapping) for item in input_items
+        ):
+            raise ResponsesProxyProtocolError("Codex Responses input must be an item array")
+
+        additional_tools: list[Mapping[str, Any]] = []
+        for item in input_items:
+            item_type = item.get("type")
+            if isinstance(item_type, str) and item_type in _FORBIDDEN_TOOL_DISCOVERY_ITEM_TYPES:
+                raise ResponsesProxyProtocolError(
+                    "reviewed Codex requests cannot expose client tool discovery"
+                )
+            if item_type == _ADDITIONAL_TOOLS_TYPE:
+                additional_tools.append(item)
+                continue
+            if "tools" in item:
+                raise ResponsesProxyProtocolError(
+                    "Responses input contains an unreviewed tool definition block"
+                )
+
+        if "tools" in record:
+            if additional_tools:
+                raise ResponsesProxyProtocolError(
+                    "Responses request exposes tools through more than one catalog"
+                )
+            _require_exact_environment_tools(
+                record["tools"],
+                self._tool_records,
+                where="top-level Responses tools",
+            )
+            return
+
+        if len(additional_tools) != 1:
+            raise ResponsesProxyProtocolError(
+                "Responses request must expose exactly one reviewed Environment namespace"
+            )
+        _require_environment_namespace(additional_tools[0], self._tool_records)
 
     def _reserve_request(self, request: ResponsesUpstreamRequest) -> threading.Event:
         with self._lock:
@@ -929,6 +990,77 @@ class _ResponsesProxyHandler:
                 cancel = self._owner._active.get(request_id)
             if cancel is not None:
                 cancel.set()
+
+
+def _require_environment_namespace(
+    item: Mapping[str, Any],
+    expected_tools: Sequence[Mapping[str, Any]],
+) -> None:
+    required_item_fields = {"id", "role", "tools", "type"}
+    if set(item) != required_item_fields:
+        raise ResponsesProxyProtocolError(
+            "Environment additional_tools item fields do not match the reviewed shape"
+        )
+    item_id = item.get("id")
+    if not isinstance(item_id, str) or not item_id.strip():
+        raise ResponsesProxyProtocolError("Environment additional_tools id is invalid")
+    if item.get("role") != "developer":
+        raise ResponsesProxyProtocolError(
+            "Environment additional_tools item must have developer role"
+        )
+    namespaces = item.get("tools")
+    if not isinstance(namespaces, list) or len(namespaces) != 1:
+        raise ResponsesProxyProtocolError(
+            "Environment additional_tools must contain only the AlphaApollo namespace"
+        )
+    namespace = namespaces[0]
+    if not isinstance(namespace, Mapping):
+        raise ResponsesProxyProtocolError("Environment namespace must be an object")
+    if set(namespace) != {"description", "name", "tools", "type"}:
+        raise ResponsesProxyProtocolError(
+            "Environment namespace fields do not match the reviewed shape"
+        )
+    if (
+        namespace.get("type") != "namespace"
+        or namespace.get("name") != _ENVIRONMENT_NAMESPACE
+        or namespace.get("description") != _ENVIRONMENT_NAMESPACE_DESCRIPTION
+    ):
+        raise ResponsesProxyProtocolError("Environment namespace identity is invalid")
+    _require_exact_environment_tools(
+        namespace.get("tools"),
+        expected_tools,
+        where="AlphaApollo Environment namespace tools",
+    )
+
+
+def _require_exact_environment_tools(
+    value: Any,
+    expected_tools: Sequence[Mapping[str, Any]],
+    *,
+    where: str,
+) -> None:
+    if not isinstance(value, list) or len(value) != len(expected_tools):
+        raise ResponsesProxyProtocolError(
+            f"{where} do not exactly match the reviewed evaluation catalog"
+        )
+    expected_by_name = {tool["name"]: tool for tool in expected_tools}
+    actual_by_name: dict[str, Mapping[str, Any]] = {}
+    for tool in value:
+        if not isinstance(tool, Mapping):
+            raise ResponsesProxyProtocolError(f"{where} contain a non-object tool")
+        name = tool.get("name")
+        if not isinstance(name, str) or name in actual_by_name:
+            raise ResponsesProxyProtocolError(f"{where} contain a duplicate or invalid name")
+        actual_by_name[name] = tool
+    if actual_by_name.keys() != expected_by_name.keys():
+        raise ResponsesProxyProtocolError(
+            f"{where} names do not exactly match the reviewed evaluation catalog"
+        )
+    for name, expected in expected_by_name.items():
+        if not _json_exact_equal(dict(actual_by_name[name]), dict(expected)):
+            raise ResponsesProxyProtocolError(
+                f"{where} definition for {name!r} changed from the reviewed catalog"
+            )
 
 
 def _normalize_tools(

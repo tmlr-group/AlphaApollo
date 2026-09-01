@@ -102,22 +102,137 @@ def _body(
     *,
     model: str = MODEL,
     tools: list[dict[str, Any]] | None = None,
+    input_items: list[dict[str, Any]] | None = None,
+    include_instructions: bool = True,
+    include_top_level_tools: bool = True,
     extra: dict[str, Any] | None = None,
 ) -> bytes:
     record: dict[str, Any] = {
         "model": model,
-        "instructions": "Use only the evaluation tools.",
-        "input": [{"role": "user", "content": "move the object"}],
-        "tools": tools if tools is not None else [tool.as_request_record() for tool in TOOLS],
+        "input": (
+            input_items
+            if input_items is not None
+            else [{"role": "user", "content": "move the object"}]
+        ),
         "tool_choice": "auto",
         "parallel_tool_calls": True,
+        "reasoning": {"effort": "low"},
         "store": False,
         "stream": True,
         "include": ["reasoning.encrypted_content"],
     }
+    if include_instructions:
+        record["instructions"] = "Use only the evaluation tools."
+    if include_top_level_tools:
+        record["tools"] = (
+            tools if tools is not None else [tool.as_request_record() for tool in TOOLS]
+        )
     if extra:
         record.update(extra)
     return json.dumps(record, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def _namespace_input(
+    *,
+    tools: list[dict[str, Any]] | None = None,
+    namespaces: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    environment_namespace = {
+        "type": "namespace",
+        "name": "mcp__alphaapollo",
+        "description": "Tools in the mcp__alphaapollo namespace.",
+        "tools": tools if tools is not None else [tool.as_request_record() for tool in TOOLS],
+    }
+    return [
+        {
+            "id": "at_reviewed_environment_catalog",
+            "type": "additional_tools",
+            "role": "developer",
+            "tools": namespaces if namespaces is not None else [environment_namespace],
+        },
+        {"type": "message", "role": "user", "content": "move the object"},
+    ]
+
+
+def _stock_0151_discovery_input(*, include_search_output: bool) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = [
+        {
+            "id": "at_captured_stock_wrapper",
+            "type": "additional_tools",
+            "role": "developer",
+            "tools": [
+                {
+                    "type": "namespace",
+                    "name": "functions",
+                    "description": "",
+                    "tools": [
+                        {
+                            "type": "function",
+                            "name": "list_mcp_resources",
+                            "description": "Lists resources provided by MCP servers.",
+                            "strict": False,
+                            "parameters": {"type": "object", "properties": {}},
+                        },
+                        {
+                            "type": "custom",
+                            "name": "apply_patch",
+                            "description": "Apply a patch.",
+                            "format": {"type": "grammar", "syntax": "lark"},
+                        },
+                    ],
+                },
+                {
+                    "type": "tool_search",
+                    "execution": "client",
+                    "description": "Searches over deferred tool metadata.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                        "additionalProperties": False,
+                    },
+                },
+            ],
+        },
+        {"type": "message", "role": "user", "content": "move the object"},
+    ]
+    if include_search_output:
+        deferred_tools = []
+        for tool in reversed(TOOLS):
+            record = tool.as_request_record()
+            record["defer_loading"] = True
+            deferred_tools.append(record)
+        items.extend(
+            [
+                {
+                    "type": "tool_search_call",
+                    "id": "ts_capture_1",
+                    "call_id": "call_capture_search_1",
+                    "execution": "client",
+                    "status": "completed",
+                    "arguments": {
+                        "query": "alphaapollo robotics evaluation tools",
+                        "limit": 9,
+                    },
+                },
+                {
+                    "type": "tool_search_output",
+                    "id": "tso_capture_1",
+                    "call_id": "call_capture_search_1",
+                    "execution": "client",
+                    "status": "completed",
+                    "tools": [
+                        {
+                            "type": "namespace",
+                            "name": "mcp__alphaapollo",
+                            "description": "Tools in the mcp__alphaapollo namespace.",
+                            "tools": deferred_tools,
+                        }
+                    ],
+                },
+            ]
+        )
+    return items
 
 
 def _host(
@@ -276,17 +391,24 @@ def test_real_uds_and_relay_preserve_body_sse_and_safe_headers(tmp_path: Path) -
         (lambda record: record.__setitem__("prompt", {"id": "pmpt_other"}), "forbidden"),
         (lambda record: record.__setitem__("store", True), "storage"),
         (
+            lambda record: record.__setitem__("tool_choice", {"type": "web_search"}),
+            "automatic tool choice",
+        ),
+        (
+            lambda record: record["reasoning"].__setitem__("effort", "high"),
+            "reviewed low profile",
+        ),
+        (
             lambda record: record["tools"].append({"type": "web_search"}),
             "reviewed evaluation catalog",
         ),
-        (lambda record: record["tools"].reverse(), "reviewed evaluation catalog"),
         (
             lambda record: record["tools"][0].__setitem__("description", "changed"),
-            "reviewed evaluation catalog",
+            "reviewed catalog",
         ),
         (
             lambda record: record["tools"][0].__setitem__("strict", 0),
-            "reviewed evaluation catalog",
+            "reviewed catalog",
         ),
     ],
 )
@@ -310,6 +432,160 @@ def test_host_rejects_identity_tool_and_state_changes_before_upstream(
         assert expected in str(host.fatal_error)
         with pytest.raises(ResponsesProxyFatalError):
             host.raise_if_failed()
+    finally:
+        host.close()
+
+
+def test_top_level_environment_tools_are_order_independent(tmp_path: Path) -> None:
+    transport = _RecordingTransport()
+    tools = [tool.as_request_record() for tool in reversed(TOOLS)]
+    with _host(tmp_path, transport) as host, _client(host) as client:
+        client.send_message(_wire(_body(tools=tools)))
+        frames = _read_frames(client)
+
+    assert frames[-1]["kind"] == "codex_responses_end"
+    assert len(transport.requests) == 1
+
+
+def test_manifest_patch_contract_exposes_non_deferred_namespace_on_first_request(
+    tmp_path: Path,
+) -> None:
+    """Pin the expected patch output; a patched-artifact wire capture must verify it."""
+
+    transport = _RecordingTransport()
+    input_items = _namespace_input(tools=[tool.as_request_record() for tool in reversed(TOOLS)])
+    body = _body(
+        input_items=input_items,
+        include_instructions=False,
+        include_top_level_tools=False,
+        extra={"text": {"verbosity": "low"}},
+    )
+    with _host(tmp_path, transport) as host, _client(host) as client:
+        client.send_message(_wire(body))
+        frames = _read_frames(client)
+
+    assert frames[-1]["kind"] == "codex_responses_end"
+    assert len(transport.requests) == 1
+    assert transport.requests[0].body == body
+
+
+@pytest.mark.parametrize("include_search_output", [False, True])
+def test_stock_0151_deferred_discovery_shape_is_rejected_before_upstream(
+    tmp_path: Path,
+    include_search_output: bool,
+) -> None:
+    transport = _RecordingTransport()
+    body = _body(
+        input_items=_stock_0151_discovery_input(include_search_output=include_search_output),
+        include_instructions=False,
+        include_top_level_tools=False,
+        extra={
+            "client_metadata": {
+                "session_id": "captured-session",
+                "thread_id": "captured-thread",
+            },
+            "text": {"verbosity": "low"},
+            "parallel_tool_calls": False,
+            "prompt_cache_key": "captured-cache-key",
+            "reasoning": {"context": "all_turns", "effort": "low"},
+        },
+    )
+    host = _host(tmp_path, transport)
+    try:
+        with _client(host) as client:
+            client.send_message(_wire(body))
+            [failure] = _read_frames(client)
+        assert failure["kind"] == "codex_responses_error"
+        assert failure["status"] == 403
+        assert transport.requests == []
+        with pytest.raises(ResponsesProxyFatalError):
+            host.raise_if_failed()
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda tools: tools.pop(),
+        lambda tools: tools.append(
+            {
+                "type": "function",
+                "name": "extra_environment_action",
+                "description": "Unreviewed action",
+                "strict": False,
+                "parameters": {"type": "object", "properties": {}},
+            }
+        ),
+        lambda tools: tools.__setitem__(1, dict(tools[0])),
+        lambda tools: tools[0].__setitem__("description", "changed"),
+        lambda tools: tools[0].__setitem__("strict", True),
+        lambda tools: tools[0].__setitem__("defer_loading", False),
+        lambda tools: tools[0]["parameters"].__setitem__("additionalProperties", True),
+    ],
+)
+def test_namespace_rejects_missing_duplicate_or_changed_environment_tool(
+    tmp_path: Path,
+    mutate: Any,
+) -> None:
+    transport = _RecordingTransport()
+    tools = [tool.as_request_record() for tool in TOOLS]
+    mutate(tools)
+    body = _body(
+        input_items=_namespace_input(tools=tools),
+        include_top_level_tools=False,
+    )
+    host = _host(tmp_path, transport)
+    try:
+        with _client(host) as client:
+            client.send_message(_wire(body))
+            [failure] = _read_frames(client)
+        assert failure["kind"] == "codex_responses_error"
+        assert transport.requests == []
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize(
+    "extra_capability",
+    [
+        {
+            "type": "namespace",
+            "name": "functions",
+            "description": "",
+            "tools": [],
+        },
+        {
+            "type": "namespace",
+            "name": "mcp__other",
+            "description": "Unreviewed MCP namespace.",
+            "tools": [],
+        },
+        {
+            "type": "tool_search",
+            "execution": "client",
+            "description": "Discover more tools.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    ],
+)
+def test_namespace_rejects_every_extra_model_visible_capability(
+    tmp_path: Path,
+    extra_capability: dict[str, Any],
+) -> None:
+    transport = _RecordingTransport()
+    environment = _namespace_input()[0]["tools"][0]
+    body = _body(
+        input_items=_namespace_input(namespaces=[environment, extra_capability]),
+        include_top_level_tools=False,
+    )
+    host = _host(tmp_path, transport)
+    try:
+        with _client(host) as client:
+            client.send_message(_wire(body))
+            [failure] = _read_frames(client)
+        assert failure["kind"] == "codex_responses_error"
+        assert transport.requests == []
     finally:
         host.close()
 
@@ -596,6 +872,19 @@ def test_limits_reserve_a_control_connection_for_each_active_request() -> None:
         ResponsesProxyLimits(max_connections=1, max_concurrent_requests=1)
 
 
+def test_host_requires_exactly_nine_environment_tools(tmp_path: Path) -> None:
+    transport = _RecordingTransport()
+    with pytest.raises(ValueError, match="exactly nine"):
+        HostResponsesProxy(
+            episode_id=EPISODE_ID,
+            descriptor_path=tmp_path / RESPONSES_PROXY_DESCRIPTOR_NAME,
+            model=MODEL,
+            tools=TOOLS[:-1],
+            transport=transport,
+        )
+    assert transport.close_calls == 0
+
+
 def test_startup_failure_closes_host_transport(tmp_path: Path, monkeypatch: Any) -> None:
     def fail_bind(**_kwargs: Any) -> None:
         raise RuntimeError("bind failed")
@@ -677,6 +966,43 @@ def test_fixed_http_transport_keeps_route_and_credential_host_only(monkeypatch: 
     assert "host-secret" not in repr(transport)
 
 
+def test_fixed_http_transport_never_retries_a_failed_request(monkeypatch: Any) -> None:
+    attempts = 0
+
+    class _Connection:
+        def __init__(self, _host: str, _port: int | None, *, timeout: float) -> None:
+            assert timeout == 3.0
+
+        def request(self, *_args: Any, **_kwargs: Any) -> None:
+            nonlocal attempts
+            attempts += 1
+            raise OSError("provider unavailable")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("http.client.HTTPSConnection", _Connection)
+    transport = FixedHttpResponsesTransport(
+        endpoint="https://provider.example/v1/responses",
+        authorization="Bearer host-secret",
+    )
+    request = type(
+        "Request",
+        (),
+        {
+            "body": _body(),
+            "headers": (("content-type", "application/json"),),
+            "timeout_s": 3.0,
+        },
+    )()
+
+    with pytest.raises(OSError, match="provider unavailable"):
+        transport.send(request, threading.Event())
+    transport.close()
+
+    assert attempts == 1
+
+
 def test_host_descriptor_never_serializes_upstream_route_or_credential(tmp_path: Path) -> None:
     transport = FixedHttpResponsesTransport(
         endpoint="https://provider.example/v1/responses",
@@ -704,7 +1030,7 @@ def test_fixed_http_transport_rejects_mutable_or_insecure_routes(endpoint: str) 
         FixedHttpResponsesTransport(endpoint=endpoint, authorization="Bearer host-secret")
 
 
-def test_tool_projection_matches_captured_codex_0151_shape() -> None:
+def test_tool_projection_matches_non_deferred_function_shape() -> None:
     tool = CodexResponsesTool.from_dynamic_tool(
         {
             "type": "function",
