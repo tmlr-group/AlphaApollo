@@ -25,7 +25,6 @@ import json
 import math
 import os
 import re
-import sys
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -47,6 +46,7 @@ from alphaapollo.reasoning.runtime.external.cli import ManagedCliProcess, open_c
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
+    _add_exception_note,
     encode_arguments,
     flatten_content_blocks,
 )
@@ -297,10 +297,14 @@ class CodexAppServerSession:
             expected_user_agent=self._expected_user_agent,
             expected_codex_home=self._expected_codex_home,
         )
+        primary_error: BaseException | None = None
         try:
             return driver.run()
+        except BaseException as exc:  # noqa: BLE001 - preserve protocol failure over cleanup
+            primary_error = exc
+            raise
         finally:
-            self._finish_process(process)
+            self._finish_process(process, primary_error=primary_error)
 
     def close(self) -> None:
         """Idempotently stop and reap the process through ``ManagedCliProcess``."""
@@ -311,7 +315,12 @@ class CodexAppServerSession:
         if process is not None:
             process.close()
 
-    def _finish_process(self, process: ManagedCliProcess) -> None:
+    def _finish_process(
+        self,
+        process: ManagedCliProcess,
+        *,
+        primary_error: BaseException | None,
+    ) -> None:
         cleanup_error: BaseException | None = None
         try:
             process.close()
@@ -327,9 +336,11 @@ class CodexAppServerSession:
                     self._process = None
         if cleanup_error is None:
             return
-        primary = sys.exception()
-        if primary is not None:
-            primary.add_note(f"Codex app-server cleanup also failed: {cleanup_error}")
+        if primary_error is not None:
+            _add_exception_note(
+                primary_error,
+                f"Codex app-server cleanup also failed: {cleanup_error}",
+            )
             return
         raise cleanup_error
 
@@ -427,7 +438,8 @@ class _AppServerDriver:
                 BRIDGE_SERVER_NAME: {
                     "command": str(self._mcp_relay),
                     "args": [
-                        "--task-socket",
+                        "mcp-stdio",
+                        "--descriptor",
                         str(sandbox_descriptor),
                         "--episode-id",
                         self._capability.episode_id,
@@ -453,11 +465,7 @@ class _AppServerDriver:
         )
         response: Mapping[str, Any] | None = None
         announced_id: str | None = None
-        while (
-            response is None
-            or announced_id is None
-            or (self._mcp_startup_seen and not self._mcp_ready)
-        ):
+        while response is None or announced_id is None or not self._mcp_ready:
             message = self._read_message()
             if _is_response(message):
                 if response is not None:
@@ -715,6 +723,14 @@ class _AppServerDriver:
                 raise CodexAppServerError("turn/completed contains a non-object item")
             item_id, _item_type = self._validate_item(raw_item, completed=True)
             completed_ids.append(item_id)
+            notification_item = self._completed_items.get(item_id)
+            if notification_item is not None and not _json_exact_equal(
+                dict(raw_item),
+                notification_item,
+            ):
+                raise CodexAppServerError(
+                    "turn/completed item changed after its completed notification"
+                )
         if len(set(completed_ids)) != len(completed_ids):
             raise CodexAppServerError("turn/completed contains duplicate item ids")
         if set(completed_ids) != set(self._completed_items):
@@ -1007,6 +1023,23 @@ def _notification(message: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
     if not isinstance(params, Mapping):
         raise CodexAppServerError("app-server notification params must be an object")
     return method, params
+
+
+def _json_exact_equal(left: Any, right: Any) -> bool:
+    """Compare JSON values without Python's bool/number type coercion."""
+
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            _json_exact_equal(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _json_exact_equal(left_item, right_item)
+            for left_item, right_item in zip(left, right, strict=True)
+        )
+    return bool(left == right)
 
 
 def _required_mapping(value: Mapping[str, Any], key: str, where: str) -> Mapping[str, Any]:

@@ -106,6 +106,7 @@ class ManagedCliProcess:
         timeout_s: float,
         cancel: threading.Event | None,
         max_output_bytes: int,
+        cleanup_callbacks: Sequence[Callable[[], None]] = (),
     ) -> None:
         self._process = process
         self._cancel = cancel
@@ -128,6 +129,9 @@ class ManagedCliProcess:
         self._returncode: int | None = None
         self._termination_reason: str | None = None
         self._cleanup_incomplete = False
+        self._cleanup_callbacks = tuple(cleanup_callbacks)
+        self._cleanup_callbacks_lock = threading.Lock()
+        self._cleanup_callbacks_closed = False
         self._stdout_thread = threading.Thread(
             target=self._read_stdout,
             name="alphaapollo-external-stdout",
@@ -285,6 +289,7 @@ class ManagedCliProcess:
                 if self._watchdog_thread.is_alive():
                     with self._state_lock:
                         self._cleanup_incomplete = True
+            self._close_callbacks_once()
 
     def __enter__(self) -> ManagedCliProcess:
         return self
@@ -482,7 +487,22 @@ class ManagedCliProcess:
                 self._leader_exited = True
                 self._group_signallable = False
                 self._returncode = returncode
+            self._close_callbacks_once()
             self._reaped.set()
+
+    def _close_callbacks_once(self) -> None:
+        with self._cleanup_callbacks_lock:
+            if self._cleanup_callbacks_closed:
+                return
+            self._cleanup_callbacks_closed = True
+            callbacks = self._cleanup_callbacks
+            self._cleanup_callbacks = ()
+        for callback in callbacks:
+            try:
+                callback()
+            except BaseException:  # noqa: BLE001 - cleanup failures remain observable
+                with self._state_lock:
+                    self._cleanup_incomplete = True
 
 
 def open_cli_process(
@@ -494,6 +514,7 @@ def open_cli_process(
     cancel: threading.Event | None = None,
     max_output_bytes: int = _DEFAULT_MAX_PROCESS_OUTPUT_BYTES,
     pass_fds: Sequence[int] = (),
+    cleanup_callbacks: Sequence[Callable[[], None]] = (),
 ) -> ManagedCliProcess:
     """Start one line-oriented bidirectional CLI under shared lifecycle ownership."""
 
@@ -506,6 +527,11 @@ def open_cli_process(
         max_output_bytes=max_output_bytes,
         pass_fds=pass_fds,
     )
+    if isinstance(cleanup_callbacks, (str, bytes)) or not isinstance(cleanup_callbacks, Sequence):
+        raise TypeError("CLI cleanup_callbacks must be a sequence")
+    callbacks = tuple(cleanup_callbacks)
+    if any(not callable(callback) for callback in callbacks):
+        raise TypeError("CLI cleanup_callbacks entries must be callable")
     if cancel is not None and cancel.is_set():
         raise RuntimeError("interactive CLI process was cancelled before launch")
     try:
@@ -526,6 +552,7 @@ def open_cli_process(
         timeout_s=float(timeout_s),
         cancel=cancel,
         max_output_bytes=max_output_bytes,
+        cleanup_callbacks=callbacks,
     )
 
 

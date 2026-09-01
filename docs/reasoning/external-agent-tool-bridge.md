@@ -114,12 +114,14 @@ cancellation, combined-output limit, bounded stderr, and idempotent cleanup in
 `external/cli.py`. This matters for app-server/RPC agents: their protocol
 adapter can exchange lines, but it cannot signal or reap the child itself.
 
-The shared model proxy is deliberately a bounded text/image foundation. It
-keeps provider identity, credentials, retry policy, timeout, cancellation, and
-cleanup on the trusted host, but it is not a lossless Codex Responses relay:
-unsupported tools, reasoning, continuation, and provider-event fields fail
-closed. Native Codex uses a separately reviewed transparent HTTP/SSE-over-UDS
-route so the upstream Responses request body is not translated or truncated.
+The shared model proxy is the sole credential and provider authority for
+external agents. Its v1 protocol is deliberately bounded to normalized
+text/image content; unsupported tools, reasoning, continuation, and provider
+event fields fail closed. Its separately scoped v2 protocol carries reviewed
+Responses HTTP/SSE bytes losslessly over an authenticated Episode UDS. Both
+versions keep provider identity, credentials, retry policy, timeout,
+cancellation, and cleanup on the trusted host; no agent owns a private provider
+route.
 
 ### Reviewed native Codex app-server condition
 
@@ -142,6 +144,12 @@ handshake must then agree with the manifest. Any manifest, artifact, launcher,
 handshake, MCP-startup, approval, built-in-tool, or proxy discrepancy aborts the
 Episode without retrying on `codex exec`, the host, or Podman.
 
+Composition preflight records the Bubblewrap version and executable digest.
+Every Episode copies that exact candidate into a sealed executable snapshot,
+checks its digest before the version probe, and starts the same snapshot through
+a host-owned descriptor that is not inherited by the sandbox child. A changed
+launcher path or byte sequence therefore fails before unreviewed code executes.
+
 One Episode owns two authenticated Unix-socket capabilities. The MCP relay
 connects only to `.alphaapollo-task.sock`, whose trusted endpoint advertises
 exactly `vla_act`, `set_gripper`, `retreat`, `move_to`, `rotate_wrist`,
@@ -155,7 +163,8 @@ by the sandbox.
 The app-server thread sets approvals to `never`; the turn declares an external
 sandbox with restricted network. Bubblewrap supplies the real boundary:
 `network: none`, cleared inherited environment, an empty private
-`HOME=/home/agent`, and only the Episode workspace writable at `/workspace`.
+`HOME=/home/agent`, and only the Episode workspace host-mounted writable at
+`/workspace`; `/home/agent` and `/tmp` are private writable tmpfs mounts.
 The repository, evaluator-private data, other Episode workspaces, provider
 credential, operator home, and arbitrary host paths are absent. The reviewed
 relay and supervisor are manifest artifacts rather than configurable

@@ -80,7 +80,7 @@ def _write_release(
         },
         "artifacts": artifacts,
         "expected": {
-            "version": "codex-cli 0.151.0-alpha.7.2",
+            "version": "0.151.0-alpha.7.2",
             "userAgent": "codex_cli_rs/0.151.0-alpha.7.2",
         },
     }
@@ -112,7 +112,7 @@ def test_verified_release_keeps_exact_artifacts_open_and_metadata_path_free(
     assert release.upstream_version == "0.151.0-alpha.7.2"
     assert release.upstream_revision == _REVISION
     assert release.patch_identity == "alphaapollo-mcp-only-v1"
-    assert release.expected_version == "codex-cli 0.151.0-alpha.7.2"
+    assert release.expected_version == "0.151.0-alpha.7.2"
     assert release.expected_user_agent == "codex_cli_rs/0.151.0-alpha.7.2"
     assert [artifact.role for artifact in release.artifacts] == [
         "codex",
@@ -138,6 +138,7 @@ def test_verified_release_keeps_exact_artifacts_open_and_metadata_path_free(
         "closedManifest": True,
         "artifactSha256": True,
         "artifactMode": True,
+        "immutableArtifactSnapshot": True,
         "platform": True,
         "pinnedFileDescriptors": True,
     }
@@ -230,6 +231,19 @@ def test_upstream_identity_is_exact_and_canonical(
     _write_manifest(manifest_path, manifest)
 
     with pytest.raises(CodexReleaseError, match=message):
+        verify_codex_release(manifest_path, release_root=release_root)
+
+
+def test_expected_cli_version_must_match_reviewed_upstream_version(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _host_is_linux_x86_64_glibc(monkeypatch)
+    manifest_path, release_root, manifest, _content = _write_release(tmp_path)
+    manifest["expected"]["version"] = "0.152.0"
+    _write_manifest(manifest_path, manifest)
+
+    with pytest.raises(CodexReleaseError, match="expected.version"):
         verify_codex_release(manifest_path, release_root=release_root)
 
 
@@ -333,6 +347,36 @@ def test_artifact_hash_and_exact_mode_are_enforced(
         verify_codex_release(manifest_path, release_root=release_root)
 
 
+def test_verified_artifact_uses_an_immutable_snapshot_not_the_source_inode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _host_is_linux_x86_64_glibc(monkeypatch)
+    manifest_path, release_root, manifest, content = _write_release(tmp_path)
+    release = verify_codex_release(manifest_path, release_root=release_root)
+    codex_path = release_root / manifest["artifacts"]["codex"]["basename"]
+    original_stat = codex_path.stat()
+    replacement = b"x" * len(content["codex"])
+    codex_path.write_bytes(replacement)
+    os.utime(
+        codex_path,
+        ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns),
+    )
+
+    try:
+        assert codex_path.read_bytes() == replacement
+        assert os.pread(release.codex_artifact.fd, 4096, 0) == content["codex"]
+        duplicate = release.codex_artifact.runtime_asset.duplicate_fd()
+        try:
+            assert os.pread(duplicate, 4096, 0) == content["codex"]
+        finally:
+            os.close(duplicate)
+        with pytest.raises(OSError):
+            os.write(release.codex_artifact.fd, b"evil")
+    finally:
+        release.close()
+
+
 def test_artifacts_must_be_regular_executable_non_writable_files(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -394,24 +438,52 @@ def test_artifact_and_directory_symlinks_are_never_followed(
         verify_codex_release(manifest_path, release_root=linked_root)
 
 
+def test_release_rejects_two_roles_backed_by_the_same_source_inode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _host_is_linux_x86_64_glibc(monkeypatch)
+    manifest_path, release_root, manifest, _content = _write_release(tmp_path)
+    codex_path = release_root / manifest["artifacts"]["codex"]["basename"]
+    relay_path = release_root / manifest["artifacts"]["relay"]["basename"]
+    relay_path.unlink()
+    os.link(codex_path, relay_path)
+    manifest["artifacts"]["relay"]["sha256"] = manifest["artifacts"]["codex"]["sha256"]
+    _write_manifest(manifest_path, manifest)
+
+    with pytest.raises(CodexReleaseError, match="distinct files"):
+        verify_codex_release(manifest_path, release_root=release_root)
+
+
 def test_artifact_change_during_hash_fails_closed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _host_is_linux_x86_64_glibc(monkeypatch)
     manifest_path, release_root, _manifest, _content = _write_release(tmp_path)
-    original_hash = release_module._sha256_fd
+    original_copy = release_module._copy_artifact_bytes
     changed = False
 
-    def mutate_after_hash(fd: int) -> str:
+    def mutate_after_copy(
+        source_fd: int,
+        target_fd: int,
+        *,
+        size: int,
+        where: str,
+    ) -> str:
         nonlocal changed
-        digest = original_hash(fd)
+        digest = original_copy(
+            source_fd,
+            target_fd,
+            size=size,
+            where=where,
+        )
         if not changed:
             changed = True
-            os.fchmod(fd, 0o700)
+            os.fchmod(source_fd, 0o700)
         return digest
 
-    monkeypatch.setattr(release_module, "_sha256_fd", mutate_after_hash)
+    monkeypatch.setattr(release_module, "_copy_artifact_bytes", mutate_after_copy)
     with pytest.raises(CodexReleaseError, match="changed while it was verified"):
         verify_codex_release(manifest_path, release_root=release_root)
 

@@ -858,6 +858,24 @@ def test_managed_cli_process_exchanges_lines_and_reaps_on_close(tmp_path: Path) 
         process.write_line("after-close")
 
 
+def test_managed_cli_process_owns_launcher_cleanup_until_reap(tmp_path: Path) -> None:
+    cleanup_calls: list[str] = []
+    process = open_cli_process(
+        [sys.executable, "-u", "-c", "print('done', flush=True)"],
+        workspace=tmp_path,
+        timeout_s=5,
+        env=None,
+        cleanup_callbacks=(lambda: cleanup_calls.append("closed"),),
+    )
+
+    assert cleanup_calls == []
+    assert process.read_line(timeout_s=5) == "done"
+    assert process.wait(timeout_s=5) == 0
+    assert cleanup_calls == ["closed"]
+    process.close()
+    assert cleanup_calls == ["closed"]
+
+
 def test_managed_cli_process_preserves_clean_eof(tmp_path: Path) -> None:
     process = open_cli_process(
         [sys.executable, "-u", "-c", "print('done',flush=True)"],

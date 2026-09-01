@@ -42,6 +42,7 @@ from alphaapollo.reasoning.runtime.external.bridge.model_proxy import (
     ResponsesFunctionTool,
     ResponsesModelProxyFatalError,
     ResponsesModelProxyLimits,
+    ResponsesUpstreamRequest,
     ResponsesUpstreamResponse,
 )
 from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
@@ -1022,7 +1023,7 @@ def test_fixed_http_transport_keeps_route_and_credential_host_only(monkeypatch: 
         def getheaders(self) -> list[tuple[str, str]]:
             return [("Content-Type", "text/event-stream")]
 
-        def read(self, _size: int) -> bytes:
+        def read1(self, _size: int) -> bytes:
             return b""
 
     class _Connection:
@@ -1030,6 +1031,9 @@ def test_fixed_http_transport_keeps_route_and_credential_host_only(monkeypatch: 
 
         def __init__(self, host: str, port: int | None, timeout: float) -> None:
             captured.update(host=host, port=port, timeout=timeout)
+
+        def connect(self) -> None:
+            captured["connected"] = True
 
         def request(
             self,
@@ -1045,7 +1049,7 @@ def test_fixed_http_transport_keeps_route_and_credential_host_only(monkeypatch: 
             return _Response()
 
         def close(self) -> None:
-            captured["closed"] = True
+            captured["close_calls"] = captured.get("close_calls", 0) + 1
 
     monkeypatch.setattr("http.client.HTTPSConnection", _Connection)
     transport = FixedHttpResponsesTransport(
@@ -1075,7 +1079,258 @@ def test_fixed_http_transport_keeps_route_and_credential_host_only(monkeypatch: 
     assert captured["body"] == request_body
     assert captured["headers"]["authorization"] == "Bearer host-secret"
     assert captured["headers"]["openai-beta"] == "responses=reviewed"
+    assert captured["close_calls"] == 1
     assert "host-secret" not in repr(transport)
+
+
+def test_fixed_http_transport_concurrent_close_waits_for_actual_connection_cleanup(
+    monkeypatch: Any,
+) -> None:
+    close_started = threading.Event()
+    release_close = threading.Event()
+    transport_close_done = threading.Event()
+    close_calls = 0
+
+    class _Response:
+        status = 200
+        reason = "OK"
+
+        def getheaders(self) -> list[tuple[str, str]]:
+            return [("Content-Type", "text/event-stream")]
+
+        def read1(self, _size: int) -> bytes:
+            return b""
+
+    class _Connection:
+        sock = None
+
+        def __init__(self, _host: str, _port: int | None, timeout: float) -> None:
+            assert timeout == 3
+
+        def connect(self) -> None:
+            return None
+
+        def request(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        def getresponse(self) -> _Response:
+            return _Response()
+
+        def close(self) -> None:
+            nonlocal close_calls
+            close_calls += 1
+            close_started.set()
+            assert release_close.wait(2)
+
+    monkeypatch.setattr("http.client.HTTPSConnection", _Connection)
+    transport = FixedHttpResponsesTransport(
+        endpoint="https://provider.example/v1/responses",
+        authorization="Bearer host-secret",
+    )
+    response = transport.send(
+        ResponsesUpstreamRequest(
+            request_id="request-concurrent-close",
+            body=_body(),
+            headers=(("content-type", "application/json"),),
+            timeout_s=3,
+        ),
+        threading.Event(),
+    )
+    response_closer = threading.Thread(target=response.close, daemon=True)
+    response_closer.start()
+    assert close_started.wait(1)
+
+    def close_transport() -> None:
+        transport.close()
+        transport_close_done.set()
+
+    transport_closer = threading.Thread(target=close_transport, daemon=True)
+    transport_closer.start()
+    assert not transport_close_done.wait(0.1)
+    release_close.set()
+    response_closer.join(timeout=2)
+    transport_closer.join(timeout=2)
+
+    assert transport_close_done.is_set()
+    assert close_calls == 1
+
+
+@pytest.mark.parametrize("revoke_with", ["cancel", "transport_close"])
+def test_fixed_http_transport_streams_chunked_data_and_revokes_stalled_reads(
+    revoke_with: str,
+) -> None:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(5)
+    port = listener.getsockname()[1]
+    first_chunk_sent = threading.Event()
+    release_server = threading.Event()
+    server_errors: list[BaseException] = []
+
+    def serve_stalled_chunk() -> None:
+        connection: socket.socket | None = None
+        try:
+            connection, _address = listener.accept()
+            connection.settimeout(5)
+            request_bytes = b""
+            while b"\r\n\r\n" not in request_bytes:
+                request_bytes += connection.recv(4096)
+            header_bytes, body = request_bytes.split(b"\r\n\r\n", 1)
+            content_length = next(
+                int(line.split(b":", 1)[1].strip())
+                for line in header_bytes.split(b"\r\n")
+                if line.lower().startswith(b"content-length:")
+            )
+            while len(body) < content_length:
+                body += connection.recv(4096)
+            connection.sendall(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/event-stream\r\n"
+                b"Transfer-Encoding: chunked\r\n"
+                b"Connection: keep-alive\r\n\r\n"
+                + f"{len(SSE_BYTES):x}\r\n".encode("ascii")
+                + SSE_BYTES
+                + b"\r\n"
+            )
+            first_chunk_sent.set()
+            release_server.wait(5)
+        except BaseException as exc:  # noqa: BLE001 - reported in the owner thread
+            server_errors.append(exc)
+        finally:
+            if connection is not None:
+                connection.close()
+            listener.close()
+
+    server = threading.Thread(target=serve_stalled_chunk, daemon=True)
+    server.start()
+    transport = FixedHttpResponsesTransport(
+        endpoint=f"http://127.0.0.1:{port}/v1/responses",
+        authorization="Bearer host-secret",
+        allow_insecure_loopback=True,
+    )
+    cancel = threading.Event()
+    response: ResponsesUpstreamResponse | None = None
+    reader: threading.Thread | None = None
+    reader_done = threading.Event()
+    got_chunk = threading.Event()
+    chunks: list[bytes] = []
+    reader_errors: list[BaseException] = []
+    try:
+        response = transport.send(
+            ResponsesUpstreamRequest(
+                request_id=f"request-{revoke_with}",
+                body=_body(),
+                headers=(("content-type", "application/json"),),
+                timeout_s=5,
+            ),
+            cancel,
+        )
+
+        def read_body() -> None:
+            assert response is not None
+            try:
+                for chunk in response.body:
+                    chunks.append(chunk)
+                    got_chunk.set()
+            except BaseException as exc:  # noqa: BLE001 - asserted via thread completion
+                reader_errors.append(exc)
+            finally:
+                reader_done.set()
+
+        reader = threading.Thread(target=read_body, daemon=True)
+        reader.start()
+        assert first_chunk_sent.wait(1)
+        assert got_chunk.wait(1), "a complete chunk must stream before the response ends"
+        assert chunks == [SSE_BYTES]
+
+        started = time.monotonic()
+        if revoke_with == "cancel":
+            cancel.set()
+        else:
+            transport.close()
+        assert reader_done.wait(2), "revocation must interrupt a blocked body read"
+        assert time.monotonic() - started < 2
+        assert not reader_errors or all(
+            any(word in str(error) for word in ("cancelled", "revoked")) for error in reader_errors
+        )
+    finally:
+        cancel.set()
+        if response is not None:
+            response.close()
+        transport.close()
+        release_server.set()
+        if reader is not None:
+            reader.join(timeout=2)
+        server.join(timeout=2)
+    assert not server_errors
+
+
+def test_fixed_http_transport_cancellation_revokes_a_stalled_request_write() -> None:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(5)
+    port = listener.getsockname()[1]
+    accepted = threading.Event()
+    release_server = threading.Event()
+
+    def accept_without_reading() -> None:
+        connection: socket.socket | None = None
+        try:
+            connection, _address = listener.accept()
+            accepted.set()
+            release_server.wait(5)
+        finally:
+            if connection is not None:
+                connection.close()
+            listener.close()
+
+    server = threading.Thread(target=accept_without_reading, daemon=True)
+    server.start()
+    transport = FixedHttpResponsesTransport(
+        endpoint=f"http://127.0.0.1:{port}/v1/responses",
+        authorization="Bearer host-secret",
+        allow_insecure_loopback=True,
+    )
+    cancel = threading.Event()
+    send_done = threading.Event()
+    send_errors: list[BaseException] = []
+
+    def send_large_body() -> None:
+        try:
+            transport.send(
+                ResponsesUpstreamRequest(
+                    request_id="request-stalled-write",
+                    body=b"x" * (8 * 1024 * 1024),
+                    headers=(("content-type", "application/json"),),
+                    timeout_s=5,
+                ),
+                cancel,
+            )
+        except BaseException as exc:  # noqa: BLE001 - asserted via thread completion
+            send_errors.append(exc)
+        finally:
+            send_done.set()
+
+    sender = threading.Thread(target=send_large_body, daemon=True)
+    sender.start()
+    try:
+        assert accepted.wait(1)
+        assert not send_done.wait(0.1), "the server must leave the request body stalled"
+        started = time.monotonic()
+        cancel.set()
+        assert send_done.wait(2), "cancellation must interrupt a blocked request write"
+        assert time.monotonic() - started < 2
+        assert send_errors
+    finally:
+        cancel.set()
+        transport.close()
+        release_server.set()
+        sender.join(timeout=2)
+        server.join(timeout=2)
 
 
 def test_fixed_http_transport_never_retries_a_failed_request(monkeypatch: Any) -> None:
@@ -1084,6 +1339,9 @@ def test_fixed_http_transport_never_retries_a_failed_request(monkeypatch: Any) -
     class _Connection:
         def __init__(self, _host: str, _port: int | None, *, timeout: float) -> None:
             assert timeout == 3.0
+
+        def connect(self) -> None:
+            pass
 
         def request(self, *_args: Any, **_kwargs: Any) -> None:
             nonlocal attempts

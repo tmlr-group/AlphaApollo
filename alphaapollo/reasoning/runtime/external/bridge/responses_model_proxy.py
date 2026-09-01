@@ -28,6 +28,7 @@ import json
 import math
 import queue
 import re
+import socket
 import threading
 import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -85,6 +86,7 @@ _START_KIND = RESPONSES_MODEL_START_KIND
 _BODY_KIND = RESPONSES_MODEL_BODY_KIND
 _END_KIND = RESPONSES_MODEL_END_KIND
 _ERROR_KIND = RESPONSES_MODEL_ERROR_KIND
+_HTTP_REVOKE_TIMEOUT_S = 2.0
 _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}")
 _HEADER_NAME_PATTERN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _FORWARDED_REQUEST_HEADERS = frozenset(
@@ -333,6 +335,137 @@ class ResponsesUpstreamTransport(Protocol):
         """Cancel active I/O and release credentials and connections."""
 
 
+class _HttpConnectionOwner:
+    """Idempotently revoke one HTTP request, including a blocked body read."""
+
+    def __init__(self, connection: http.client.HTTPConnection) -> None:
+        self.connection = connection
+        self._socket: socket.socket | None = None
+        self._active_io = 0
+        self._revoked = False
+        self._closed = False
+        self._closing = False
+        self._close_error: BaseException | None = None
+        self._lock = threading.RLock()
+        self._condition = threading.Condition(self._lock)
+        self._done = threading.Event()
+
+    @property
+    def raw_socket(self) -> socket.socket | None:
+        with self._lock:
+            return self._socket
+
+    @property
+    def revoked(self) -> bool:
+        with self._lock:
+            return self._revoked
+
+    def capture_socket(self) -> None:
+        """Retain the socket before ``getresponse`` can detach it."""
+
+        raw_socket = getattr(self.connection, "sock", None)
+        if raw_socket is None:
+            return
+        with self._lock:
+            if not self._revoked:
+                self._socket = raw_socket
+                return
+        _close_raw_socket(raw_socket)
+
+    @contextlib.contextmanager
+    def io(self) -> Iterator[None]:
+        """Mark an operation so close never races ``HTTPResponse`` internals."""
+
+        with self._condition:
+            if self._revoked:
+                raise ResponsesModelProxyError("upstream HTTP connection was revoked")
+            self._active_io += 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._active_io -= 1
+                self._condition.notify_all()
+
+    def watch_cancel(self, cancel: threading.Event) -> None:
+        """Revoke the request promptly when its Episode cancellation fires."""
+
+        def wait_for_cancel() -> None:
+            while not self._done.wait(0.02):
+                if cancel.is_set():
+                    self.revoke()
+                    return
+
+        threading.Thread(
+            target=wait_for_cancel,
+            name="alphaapollo-responses-http-cancel",
+            daemon=True,
+        ).start()
+
+    def revoke(self) -> None:
+        with self._lock:
+            if self._revoked:
+                return
+            self._revoked = True
+            raw_socket = self._socket or getattr(self.connection, "sock", None)
+            self._done.set()
+        if raw_socket is not None:
+            with contextlib.suppress(OSError):
+                raw_socket.shutdown(socket.SHUT_RDWR)
+
+    def close(self) -> None:
+        self.revoke()
+        deadline = time.monotonic() + _HTTP_REVOKE_TIMEOUT_S
+        with self._condition:
+            while self._closing and not self._closed:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ResponsesModelProxyError(
+                        "upstream HTTP connection cleanup did not complete"
+                    )
+                self._condition.wait(remaining)
+            if self._closed:
+                if self._close_error is not None:
+                    raise self._close_error
+                return
+            self._closing = True
+            while self._active_io:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._closing = False
+                    self._condition.notify_all()
+                    raise ResponsesModelProxyError(
+                        "upstream HTTP I/O did not stop after revocation"
+                    )
+                self._condition.wait(remaining)
+            raw_socket = self._socket or getattr(self.connection, "sock", None)
+        close_error: BaseException | None = None
+        try:
+            self.connection.close()
+        except OSError:
+            pass
+        except BaseException as exc:  # noqa: BLE001 - retain for every concurrent closer
+            close_error = exc
+        if raw_socket is not None:
+            with contextlib.suppress(OSError):
+                raw_socket.close()
+        with self._condition:
+            self._socket = None
+            self._close_error = close_error
+            self._closed = True
+            self._closing = False
+            self._condition.notify_all()
+        if close_error is not None:
+            raise close_error
+
+
+def _close_raw_socket(raw_socket: socket.socket) -> None:
+    with contextlib.suppress(OSError):
+        raw_socket.shutdown(socket.SHUT_RDWR)
+    with contextlib.suppress(OSError):
+        raw_socket.close()
+
+
 class FixedHttpResponsesTransport:
     """One fixed HTTP(S) Responses route with host-only authorization.
 
@@ -362,7 +495,8 @@ class FixedHttpResponsesTransport:
         normalized_headers = _normalize_fixed_headers(fixed_headers or {})
         self._fixed_headers = MappingProxyType(normalized_headers)
         self._lock = threading.Lock()
-        self._connections: set[http.client.HTTPConnection] = set()
+        self._close_lock = threading.Lock()
+        self._connections: set[_HttpConnectionOwner] = set()
         self._closed = False
 
     def send(
@@ -384,26 +518,34 @@ class FixedHttpResponsesTransport:
             endpoint.port,
             timeout=request.timeout_s,
         )
+        owner = _HttpConnectionOwner(connection)
         with self._lock:
             if self._closed:
+                owner.close()
                 raise ResponsesModelProxyError("upstream transport is closed")
-            self._connections.add(connection)
+            self._connections.add(owner)
+        owner.watch_cancel(cancel)
         try:
-            outgoing = {name: value for name, value in request.headers}
-            outgoing.update(self._fixed_headers)
-            outgoing["authorization"] = self._authorization
-            outgoing["content-length"] = str(len(request.body))
-            connection.request(
-                "POST",
-                endpoint.path,
-                body=request.body,
-                headers=outgoing,
-            )
-            response = connection.getresponse()
-            headers = tuple((name, value) for name, value in response.getheaders())
+            with owner.io():
+                connection.connect()
+                owner.capture_socket()
+                outgoing = {name: value for name, value in request.headers}
+                outgoing.update(self._fixed_headers)
+                outgoing["authorization"] = self._authorization
+                outgoing["content-length"] = str(len(request.body))
+                connection.request(
+                    "POST",
+                    endpoint.path,
+                    body=request.body,
+                    headers=outgoing,
+                )
+                response = connection.getresponse()
+                headers = tuple((name, value) for name, value in response.getheaders())
         except BaseException:
-            self._discard_connection(connection)
-            connection.close()
+            try:
+                owner.close()
+            finally:
+                self._discard_connection(owner)
             raise
 
         def chunks() -> Iterator[bytes]:
@@ -412,18 +554,32 @@ class FixedHttpResponsesTransport:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("upstream Responses stream exceeded its deadline")
-                if connection.sock is not None:
-                    connection.sock.settimeout(max(0.001, remaining))
-                chunk = response.read(48 * 1024)
+                try:
+                    with owner.io():
+                        raw_socket = owner.raw_socket
+                        if raw_socket is not None:
+                            raw_socket.settimeout(max(0.001, remaining))
+                        chunk = response.read1(48 * 1024)
+                except (OSError, http.client.IncompleteRead) as exc:
+                    if cancel.is_set():
+                        raise ResponsesModelProxyError(
+                            "upstream Responses stream was cancelled"
+                        ) from exc
+                    if owner.revoked:
+                        raise ResponsesModelProxyError(
+                            "upstream Responses stream was revoked"
+                        ) from exc
+                    raise
                 if not chunk:
                     return
                 yield chunk
             raise ResponsesModelProxyError("upstream Responses stream was cancelled")
 
         def close_response() -> None:
-            self._discard_connection(connection)
-            with contextlib.suppress(OSError):
-                connection.close()
+            try:
+                owner.close()
+            finally:
+                self._discard_connection(owner)
 
         return ResponsesUpstreamResponse(
             status=response.status,
@@ -434,17 +590,17 @@ class FixedHttpResponsesTransport:
         )
 
     def close(self) -> None:
-        with self._lock:
-            self._closed = True
-            connections = tuple(self._connections)
-            self._connections.clear()
-        for connection in connections:
-            with contextlib.suppress(OSError):
-                connection.close()
+        with self._close_lock:
+            with self._lock:
+                self._closed = True
+                connections = tuple(self._connections)
+                self._connections.clear()
+            for owner in connections:
+                owner.close()
 
-    def _discard_connection(self, connection: http.client.HTTPConnection) -> None:
+    def _discard_connection(self, owner: _HttpConnectionOwner) -> None:
         with self._lock:
-            self._connections.discard(connection)
+            self._connections.discard(owner)
 
 
 class HostResponsesModelProxy:

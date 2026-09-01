@@ -945,6 +945,82 @@ def test_external_runtime_closes_task_capability_after_session_failure_outcomes(
     assert not capabilities[0]["socket_path"].exists()
 
 
+def test_task_socket_runtime_does_not_publish_success_when_workspace_cleanup_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from alphaapollo.reasoning.runtime import external_agent_runtime as runtime_module
+
+    environment = _RuntimeTaskEnvironment([])
+
+    class _SuccessfulSession:
+        def bind_environment_capability(self, **_capability: Any) -> None:
+            return None
+
+        def run(self, _task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+            assert workspace.parent == tmp_path
+            return ExternalRunOutcome(final_text="", termination_reason="final")
+
+        def close(self) -> None:
+            return None
+
+    def reject_cleanup(path: str | Path, *_args: Any, **_kwargs: Any) -> None:
+        raise OSError(f"cannot remove {Path(path).name}")
+
+    monkeypatch.setattr(runtime_module.shutil, "rmtree", reject_cleanup)
+    runtime = ExternalAgentRuntime(
+        _SuccessfulSession,
+        agent="generic",
+        model="external",
+        workspace_root=tmp_path,
+        environment_factory=lambda _task: environment,
+        environment_capability_transport="mcp_task_socket",
+        environment_tool_ids=("bash",),
+    )
+
+    with pytest.raises(RuntimeError, match="strict external-agent workspace cleanup failed"):
+        runtime.run(_runtime_task())
+
+    assert environment.closed is True
+
+
+def test_external_runtime_preserves_primary_failure_without_pep678_notes(
+    tmp_path: Path,
+) -> None:
+    class _LegacyFailure(RuntimeError):
+        add_note = None
+
+    primary = _LegacyFailure("legacy execution failed")
+    environment = _RuntimeTaskEnvironment([])
+
+    class _FailureSession:
+        def bind_environment_capability(self, **_capability: Any) -> None:
+            return None
+
+        def run(self, _task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+            assert workspace.parent == tmp_path
+            raise primary
+
+        def close(self) -> None:
+            raise RuntimeError("session cleanup also failed")
+
+    runtime = ExternalAgentRuntime(
+        _FailureSession,
+        agent="generic",
+        model="external",
+        workspace_root=tmp_path,
+        environment_factory=lambda _task: environment,
+        environment_capability_transport="mcp_task_socket",
+        environment_tool_ids=("bash",),
+    )
+
+    with pytest.raises(_LegacyFailure, match="legacy execution failed") as captured:
+        runtime.run(_runtime_task())
+
+    assert captured.value is primary
+    assert environment.closed is True
+
+
 def test_external_runtime_closes_task_capability_when_binding_fails(tmp_path: Path) -> None:
     capabilities: list[dict[str, Any]] = []
     ran: list[bool] = []

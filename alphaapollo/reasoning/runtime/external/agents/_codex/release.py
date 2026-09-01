@@ -20,6 +20,8 @@ import os
 import platform
 import re
 import stat
+import sys
+import tempfile
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -154,6 +156,7 @@ class VerifiedCodexArtifact:
     mode: str
     sandbox_path: PurePosixPath
     _source_path: Path = field(repr=False, compare=False)
+    _source_inode: tuple[int, int] = field(repr=False, compare=False)
     _fd_owner: _OwnedFd = field(repr=False, compare=False)
     _runtime_asset: PinnedRuntimeAsset = field(repr=False, compare=False)
 
@@ -255,6 +258,7 @@ class VerifiedCodexRelease:
                 "closedManifest": True,
                 "artifactSha256": True,
                 "artifactMode": True,
+                "immutableArtifactSnapshot": True,
                 "platform": True,
                 "pinnedFileDescriptors": True,
             },
@@ -318,7 +322,7 @@ def verify_codex_release(
                 role=role,
                 declaration=declaration,
             )
-            identity_key = _descriptor_inode(artifact.fd)
+            identity_key = artifact._source_inode
             if identity_key in identities:
                 artifact.close()
                 raise CodexReleaseError("Codex release artifacts must be distinct files")
@@ -465,6 +469,8 @@ def _parse_manifest(payload: bytes) -> _CodexReleaseManifest:
             where="expected.userAgent",
         ),
     )
+    if expected.version != upstream.version:
+        raise CodexReleaseError("expected.version must exactly match the reviewed upstream.version")
     return _CodexReleaseManifest(
         upstream=upstream,
         patch=patch,
@@ -535,14 +541,14 @@ def _verify_artifact(
     role: str,
     declaration: _ArtifactManifest,
 ) -> VerifiedCodexArtifact:
-    fd = _open_relative_file(
+    source_fd = _open_relative_file(
         release_directory_fd,
         declaration.basename,
         where=f"Codex {role} artifact",
     )
-    owner = _OwnedFd(fd)
+    owner: _OwnedFd | None = None
     try:
-        before = _file_identity(os.fstat(fd))
+        before = _file_identity(os.fstat(source_fd))
         if not stat.S_ISREG(before.mode):
             raise CodexReleaseError(f"Codex {role} artifact must be a regular file")
         observed_mode = stat.S_IMODE(before.mode)
@@ -558,17 +564,22 @@ def _verify_artifact(
             raise CodexReleaseError(f"Codex {role} artifact must be executable")
         if before.size <= 0:
             raise CodexReleaseError(f"Codex {role} artifact must not be empty")
-        actual_sha256 = _sha256_fd(fd)
-        after = _file_identity(os.fstat(fd))
+        snapshot_fd = _immutable_artifact_snapshot(
+            source_fd,
+            size=before.size,
+            mode=observed_mode,
+            expected_sha256=declaration.sha256,
+            where=f"Codex {role} artifact",
+        )
+        owner = _OwnedFd(snapshot_fd)
+        after = _file_identity(os.fstat(source_fd))
         if after != before:
             raise CodexReleaseError(f"Codex {role} artifact changed while it was verified")
-        if actual_sha256 != declaration.sha256:
-            raise CodexReleaseError(f"Codex {role} artifact SHA-256 mismatch")
         source_path = release_root / declaration.basename
         runtime_asset = PinnedRuntimeAsset(
             source_path=source_path,
             sandbox_path=declaration.sandbox_path,
-            fd=fd,
+            fd=snapshot_fd,
         )
         return VerifiedCodexArtifact(
             role=role,
@@ -577,12 +588,170 @@ def _verify_artifact(
             mode=declaration.mode,
             sandbox_path=declaration.sandbox_path,
             _source_path=source_path,
+            _source_inode=(before.device, before.inode),
             _fd_owner=owner,
             _runtime_asset=runtime_asset,
         )
     except BaseException:
-        owner.close()
+        if owner is not None:
+            owner.close()
         raise
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(source_fd)
+
+
+def _immutable_artifact_snapshot(
+    source_fd: int,
+    *,
+    size: int,
+    mode: int,
+    expected_sha256: str,
+    where: str,
+) -> int:
+    """Copy verified bytes into an inode that cannot change before launch."""
+
+    if sys.platform.startswith("linux"):
+        snapshot_fd = _new_sealable_memfd(where=where)
+        try:
+            actual_sha256 = _copy_artifact_bytes(
+                source_fd,
+                snapshot_fd,
+                size=size,
+                where=where,
+            )
+            if actual_sha256 != expected_sha256:
+                raise CodexReleaseError(f"{where} SHA-256 mismatch")
+            os.fchmod(snapshot_fd, mode & ~0o222)
+            _seal_memfd(snapshot_fd, where=where)
+            if _sha256_fd(snapshot_fd) != expected_sha256:
+                raise CodexReleaseError(f"{where} immutable snapshot SHA-256 mismatch")
+            return snapshot_fd
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.close(snapshot_fd)
+            raise
+
+    # The release is rejected on non-Linux hosts before production reaches
+    # this path. Keep unit tests portable with an unlinked inode for which the
+    # only surviving capability is read-only.
+    return _unlinked_read_only_snapshot(
+        source_fd,
+        size=size,
+        mode=mode,
+        expected_sha256=expected_sha256,
+        where=where,
+    )
+
+
+def _new_sealable_memfd(*, where: str) -> int:
+    create = getattr(os, "memfd_create", None)
+    if not callable(create):
+        raise CodexReleaseError(f"{where} requires Linux memfd sealing")
+    flags = getattr(os, "MFD_CLOEXEC", 0x0001) | getattr(
+        os,
+        "MFD_ALLOW_SEALING",
+        0x0002,
+    )
+    flags |= getattr(os, "MFD_EXEC", 0)
+    try:
+        return create("alphaapollo-reviewed-codex", flags)
+    except OSError as exc:
+        raise CodexReleaseError(f"{where} immutable memfd could not be created") from exc
+
+
+def _seal_memfd(fd: int, *, where: str) -> None:
+    try:
+        import fcntl
+
+        add_seals = fcntl.F_ADD_SEALS
+        get_seals = fcntl.F_GET_SEALS
+        seals = fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
+        fcntl.fcntl(fd, add_seals, seals)
+        observed = fcntl.fcntl(fd, get_seals)
+    except (AttributeError, OSError) as exc:
+        raise CodexReleaseError(f"{where} immutable memfd could not be sealed") from exc
+    if observed & seals != seals:
+        raise CodexReleaseError(f"{where} immutable memfd seals are incomplete")
+
+
+def _unlinked_read_only_snapshot(
+    source_fd: int,
+    *,
+    size: int,
+    mode: int,
+    expected_sha256: str,
+    where: str,
+) -> int:
+    directory = Path(tempfile.mkdtemp(prefix="alphaapollo-reviewed-codex-"))
+    path = directory / "artifact"
+    writable_fd = -1
+    read_only_fd = -1
+    try:
+        writable_fd = os.open(
+            path,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW,
+            0o600,
+        )
+        actual_sha256 = _copy_artifact_bytes(
+            source_fd,
+            writable_fd,
+            size=size,
+            where=where,
+        )
+        if actual_sha256 != expected_sha256:
+            raise CodexReleaseError(f"{where} SHA-256 mismatch")
+        os.fchmod(writable_fd, mode & ~0o222)
+        os.fsync(writable_fd)
+        read_only_fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        if _descriptor_inode(writable_fd) != _descriptor_inode(read_only_fd):
+            raise CodexReleaseError(f"{where} portable snapshot changed while reopened")
+        path.unlink()
+        os.close(writable_fd)
+        writable_fd = -1
+        if _sha256_fd(read_only_fd) != expected_sha256:
+            raise CodexReleaseError(f"{where} portable snapshot SHA-256 mismatch")
+        result, read_only_fd = read_only_fd, -1
+        return result
+    except OSError as exc:
+        raise CodexReleaseError(f"{where} portable immutable snapshot failed") from exc
+    finally:
+        for descriptor in (writable_fd, read_only_fd):
+            if descriptor >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(descriptor)
+        with contextlib.suppress(OSError):
+            path.unlink()
+        with contextlib.suppress(OSError):
+            directory.rmdir()
+
+
+def _copy_artifact_bytes(
+    source_fd: int,
+    target_fd: int,
+    *,
+    size: int,
+    where: str,
+) -> str:
+    os.lseek(source_fd, 0, os.SEEK_SET)
+    digest = hashlib.sha256()
+    remaining = size
+    while remaining:
+        chunk = os.read(source_fd, min(_READ_CHUNK_BYTES, remaining))
+        if not chunk:
+            raise CodexReleaseError(f"{where} was truncated while copied")
+        digest.update(chunk)
+        view = memoryview(chunk)
+        while view:
+            written = os.write(target_fd, view)
+            if written <= 0:
+                raise CodexReleaseError(f"{where} immutable snapshot write made no progress")
+            view = view[written:]
+        remaining -= len(chunk)
+    if os.read(source_fd, 1):
+        raise CodexReleaseError(f"{where} grew while copied")
+    os.lseek(target_fd, 0, os.SEEK_SET)
+    return digest.hexdigest()
 
 
 def _verify_platform(expected: _PlatformManifest) -> None:

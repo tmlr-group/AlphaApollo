@@ -13,6 +13,7 @@ so the projected shape is asserted against what the CLI actually emits.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import shutil
@@ -59,6 +60,20 @@ class _Recorder:
 
 
 class TestArgv:
+    def test_legacy_constructor_surface_remains_explicit_and_ordered(self) -> None:
+        assert list(inspect.signature(CodexSession).parameters)[:10] == [
+            "cli",
+            "model",
+            "timeout_s",
+            "sandbox",
+            "config_overrides",
+            "mcp_servers",
+            "ignore_user_config",
+            "extra_args",
+            "env",
+            "runner",
+        ]
+
     def test_isolation_flags_are_always_present(self) -> None:
         argv = CodexSession().argv()
         for flag in ("exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules"):

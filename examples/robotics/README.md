@@ -200,7 +200,7 @@ sandbox environment.
 The agent runs under Bubblewrap with `network: none`, a cleared environment,
 and a new empty home directory at `/home/agent`. The host repository, evaluator
 private data, operator home, credentials, and other Episodes are not mounted.
-The one writable mount is the fresh Episode workspace at `/workspace`. Its
+The one writable host-backed mount is the fresh Episode workspace at `/workspace`. Its
 authenticated `.alphaapollo-task.sock` is the only MCP route back to the
 Runtime-owned Environment, so the app-server can reach the nine reviewed robot
 tools without receiving host networking or direct Backend access.

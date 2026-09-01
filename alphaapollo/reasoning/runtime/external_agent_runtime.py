@@ -87,6 +87,15 @@ __all__ = [
     "workflow_workspace_path",
 ]
 
+
+def _add_exception_note(error: BaseException, note: str) -> None:
+    """Annotate cleanup context when the running Python supports PEP 678."""
+
+    add_note = getattr(error, "add_note", None)
+    if callable(add_note):
+        add_note(note)
+
+
 #: Marks a trajectory whose text was produced by an agent we do not control.
 POLICY_SOURCE_EXTERNAL_AGENT = "external_agent"
 
@@ -1403,8 +1412,14 @@ class ExternalAgentRuntime(AgentRuntime):
                                     )
                         except BaseException as exc:  # noqa: BLE001 - preserve primary error
                             cleanup_errors.append(exc)
-                    if cleanup_errors and execution_error is None:
-                        raise cleanup_errors[0]
+                    if cleanup_errors:
+                        if execution_error is None:
+                            raise cleanup_errors[0]
+                        for cleanup_failure in cleanup_errors:
+                            _add_exception_note(
+                                execution_error,
+                                f"external-agent Episode cleanup also failed: {cleanup_failure}",
+                            )
 
             if self._concurrency == 1:
                 return [execute(index) for index in range(len(materialized))]
@@ -1415,10 +1430,26 @@ class ExternalAgentRuntime(AgentRuntime):
             raise
         finally:
             errors = _close_all(sessions)
-            cleanup_workspaces()
+            cleanup_error: BaseException | None = None
+            try:
+                cleanup_workspaces()
+            except BaseException as exc:  # noqa: BLE001 - cleanup is part of the boundary
+                cleanup_error = exc
             # A cleanup failure must never mask the failure that caused it.
-            if errors and primary_error is None:
+            if primary_error is not None:
+                for cleanup_failure in (*errors, cleanup_error):
+                    if cleanup_failure is not None:
+                        _add_exception_note(
+                            primary_error, f"external-agent cleanup also failed: {cleanup_failure}"
+                        )
+            elif errors:
+                if cleanup_error is not None:
+                    _add_exception_note(
+                        errors[0], f"external-agent workspace cleanup also failed: {cleanup_error}"
+                    )
                 raise errors[0]
+            elif cleanup_error is not None:
+                raise cleanup_error
 
     def close(self) -> None:
         with self._workspace_lock:
@@ -1429,7 +1460,7 @@ class ExternalAgentRuntime(AgentRuntime):
             self._closed = True
             if self._reuse_workspace and not self._keep_workspaces:
                 for workspace in self._reused_workspaces:
-                    shutil.rmtree(workspace, ignore_errors=True)
+                    self._remove_workspace_tree(workspace)
                 if self._cleanup_reused_root is not None:
                     self._cleanup_reused_root()
             self._reused_workspaces.clear()
@@ -1447,7 +1478,19 @@ class ExternalAgentRuntime(AgentRuntime):
             root.mkdir(parents=True, exist_ok=True)
             return root, lambda: None
         temporary = tempfile.mkdtemp(prefix="alphaapollo-external-")
-        return Path(temporary), lambda: shutil.rmtree(temporary, ignore_errors=True)
+        root = Path(temporary)
+        return root, lambda: self._remove_workspace_tree(root)
+
+    def _remove_workspace_tree(self, path: Path) -> None:
+        try:
+            shutil.rmtree(path)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if self._environment_capability_transport == "mcp_task_socket":
+                raise RuntimeError(
+                    f"strict external-agent workspace cleanup failed: {path.name}"
+                ) from exc
 
     def _prepare_workspaces(
         self,
@@ -1462,16 +1505,25 @@ class ExternalAgentRuntime(AgentRuntime):
                     workspaces.append(Path(tempfile.mkdtemp(prefix=prefix, dir=root)))
             except BaseException:
                 for workspace in workspaces:
-                    shutil.rmtree(workspace, ignore_errors=True)
+                    self._remove_workspace_tree(workspace)
                 cleanup_root()
                 raise
 
             def cleanup() -> None:
                 if self._keep_workspaces:
                     return
+                errors: list[BaseException] = []
                 for workspace in workspaces:
-                    shutil.rmtree(workspace, ignore_errors=True)
-                cleanup_root()
+                    try:
+                        self._remove_workspace_tree(workspace)
+                    except BaseException as exc:  # noqa: BLE001 - try every workspace
+                        errors.append(exc)
+                try:
+                    cleanup_root()
+                except BaseException as exc:  # noqa: BLE001 - surface after all attempts
+                    errors.append(exc)
+                if errors:
+                    raise errors[0]
 
             return workspaces, cleanup
 

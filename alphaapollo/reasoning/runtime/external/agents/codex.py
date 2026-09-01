@@ -76,7 +76,7 @@ _SANDBOX_MODES = ("read-only", "workspace-write", "danger-full-access")
 _ACTION_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_search")
 
 
-class CodexSession:
+class _CodexExecSession:
     """One headless ``codex exec`` invocation per task."""
 
     def __init__(
@@ -170,6 +170,129 @@ class CodexSession:
 
     def close(self) -> None:
         self._closed = True
+
+
+class CodexSession:
+    """Select portable ``codex exec`` or the reviewed native app-server profile.
+
+    Absence of ``profile`` preserves the existing public adapter.  The one
+    named profile is intentionally closed and delegates to a separate owner so
+    image-era Codex options cannot leak into the matched robotics condition.
+    """
+
+    def __init__(
+        self,
+        *,
+        cli: str = "codex",
+        model: str | None = None,
+        timeout_s: float = 600.0,
+        sandbox: str | None = "read-only",
+        config_overrides: Sequence[str] = (),
+        mcp_servers: Mapping[str, Any] | None = None,
+        ignore_user_config: bool = True,
+        extra_args: Sequence[str] = (),
+        env: Mapping[str, str] | None = None,
+        runner: CliRunner | None = None,
+        profile: str | None = None,
+        reasoning_effort: str | None = None,
+        release_manifest: str | Path | None = None,
+        release_root: str | Path | None = None,
+        provider: Mapping[str, Any] | None = None,
+        expected_manifest_sha256: str | None = None,
+        expected_launcher_version: str | None = None,
+        expected_launcher_sha256: str | None = None,
+    ) -> None:
+        if profile is None:
+            reviewed_only = {
+                "reasoning_effort": reasoning_effort,
+                "release_manifest": release_manifest,
+                "release_root": release_root,
+                "provider": provider,
+                "expected_manifest_sha256": expected_manifest_sha256,
+                "expected_launcher_version": expected_launcher_version,
+                "expected_launcher_sha256": expected_launcher_sha256,
+            }
+            unexpected = sorted(name for name, value in reviewed_only.items() if value is not None)
+            if unexpected:
+                raise ValueError(
+                    f"portable codex exec cannot configure reviewed app-server fields: {unexpected}"
+                )
+            self._delegate: Any = _CodexExecSession(
+                cli=cli,
+                model=model,
+                timeout_s=timeout_s,
+                sandbox=sandbox,
+                config_overrides=config_overrides,
+                mcp_servers=mcp_servers,
+                ignore_user_config=ignore_user_config,
+                extra_args=extra_args,
+                env=env,
+                runner=runner,
+            )
+            return
+        from alphaapollo.reasoning.runtime.external.agents._codex.session import (
+            REVIEWED_CODEX_PROFILE,
+            ReviewedCodexSession,
+        )
+
+        if profile != REVIEWED_CODEX_PROFILE:
+            raise ValueError(f"unknown Codex session profile {profile!r}")
+        if (
+            cli != "codex"
+            or sandbox != "read-only"
+            or tuple(config_overrides)
+            or mcp_servers is not None
+            or ignore_user_config is not True
+            or tuple(extra_args)
+            or env is not None
+        ):
+            raise ValueError("reviewed Codex profile cannot configure portable codex exec fields")
+        self._delegate = ReviewedCodexSession(
+            profile=profile,
+            model=model,
+            timeout_s=timeout_s,
+            reasoning_effort=reasoning_effort,
+            release_manifest=release_manifest,
+            release_root=release_root,
+            provider=provider,
+            runner=runner,
+            expected_manifest_sha256=expected_manifest_sha256,
+            expected_launcher_version=expected_launcher_version,
+            expected_launcher_sha256=expected_launcher_sha256,
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        """Preserve the portable adapter's observable surface through the facade."""
+
+        if name == "_delegate":
+            raise AttributeError(name)
+        return getattr(self._delegate, name)
+
+    def argv(self) -> list[str]:
+        argv = getattr(self._delegate, "argv", None)
+        if not callable(argv):
+            raise RuntimeError(
+                "reviewed Codex launch argv is Episode-bound and unavailable before MCP binding"
+            )
+        return argv()
+
+    def bind_environment_capability(self, **capability: Any) -> None:
+        bind = getattr(self._delegate, "bind_environment_capability", None)
+        if not callable(bind):
+            raise TypeError("portable codex exec does not accept an Environment capability")
+        bind(**capability)
+
+    def run(
+        self,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: threading.Event | None = None,
+    ) -> ExternalRunOutcome:
+        return self._delegate.run(task, workspace=workspace, cancel=cancel)
+
+    def close(self) -> None:
+        self._delegate.close()
 
 
 def parse_exec_json(stdout: str) -> ExternalRunOutcome:

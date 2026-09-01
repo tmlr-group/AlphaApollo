@@ -55,12 +55,14 @@ class _FakeManagedProcess:
         *,
         termination_reason: str | None = None,
         cleanup_incomplete: bool = False,
+        close_error: BaseException | None = None,
     ) -> None:
         self.outputs = deque(outputs)
         self.writes: list[str] = []
         self.close_calls = 0
         self.termination_reason = termination_reason
         self.cleanup_incomplete = cleanup_incomplete
+        self.close_error = close_error
 
     def write_line(self, line: str) -> None:
         self.writes.append(line)
@@ -75,6 +77,8 @@ class _FakeManagedProcess:
 
     def close(self) -> None:
         self.close_calls += 1
+        if self.close_error is not None:
+            raise self.close_error
 
 
 class _FakeOpener:
@@ -314,8 +318,10 @@ def _successful_stream() -> list[str]:
 def _protocol_prefix() -> list[str]:
     return [
         _line(_initialize_response()),
+        _line(_mcp_status("starting")),
         _line(_thread_response()),
         _line(_thread_started()),
+        _line(_mcp_status("ready")),
         _line(_turn_response()),
         _line(_turn_started()),
     ]
@@ -433,7 +439,8 @@ def test_app_server_drives_the_strict_mcp_only_lifecycle(
     assert mcp == {
         "command": "/runtime/bin/alphaapollo-mcp-relay",
         "args": [
-            "--task-socket",
+            "mcp-stdio",
+            "--descriptor",
             f"/workspace/{TASK_SOCKET_DESCRIPTOR_NAME}",
             "--episode-id",
             EPISODE_ID,
@@ -454,6 +461,55 @@ def test_app_server_drives_the_strict_mcp_only_lifecycle(
         "type": "externalSandbox",
         "networkAccess": "restricted",
     }
+    assert process.close_calls == 1
+
+
+def test_app_server_rejects_a_contradictory_terminal_item_snapshot(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _successful_stream()
+    _mcp_started, mcp_completed = _mcp_items()
+    _agent_started, agent_completed = _agent_items()
+    contradictory = {
+        **mcp_completed,
+        "tool": "vla_act",
+        "result": {
+            "content": [{"type": "text", "text": '{"ok":false}'}],
+            "structuredContent": {"ok": False},
+        },
+    }
+    lines[-1] = _line(_turn_completed((contradictory, agent_completed)))
+    process = _FakeManagedProcess(lines)
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="changed after its completed notification"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_app_server_terminal_snapshot_compares_json_types_exactly(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _successful_stream()
+    _mcp_started, mcp_completed = _mcp_items()
+    _agent_started, agent_completed = _agent_items()
+    type_changed = {
+        **mcp_completed,
+        "result": {
+            **mcp_completed["result"],
+            "structuredContent": {"ok": 1},
+        },
+    }
+    lines[-1] = _line(_turn_completed((type_changed, agent_completed)))
+    process = _FakeManagedProcess(lines)
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="changed after its completed notification"):
+        session.run(_task(), workspace=tmp_path)
+
     assert process.close_calls == 1
 
 
@@ -612,17 +668,28 @@ def test_app_server_rejects_mcp_failures_and_reaps(
     assert process.close_calls == 1
 
 
-def test_app_server_rejects_mcp_starting_after_turn_request(
+def test_app_server_requires_mcp_ready_before_turn_request(
     tmp_path: Path,
     bound_capability: Mapping[str, Any],
 ) -> None:
-    process = _FakeManagedProcess([*_protocol_prefix(), _line(_mcp_status("starting"))])
+    process = _FakeManagedProcess(
+        [
+            _line(_initialize_response()),
+            _line(_thread_response()),
+            _line(_thread_started()),
+            None,
+        ]
+    )
     session, _opener = _session(process, bound_capability)
 
-    with pytest.raises(CodexAppServerError, match="not ready before turn/start"):
+    with pytest.raises(CodexAppServerError, match="unexpected EOF"):
         session.run(_task(), workspace=tmp_path)
 
-    assert [json.loads(line)["method"] for line in process.writes][-1] == "turn/start"
+    assert [json.loads(line)["method"] for line in process.writes] == [
+        "initialize",
+        "initialized",
+        "thread/start",
+    ]
     assert process.close_calls == 1
 
 
@@ -635,6 +702,24 @@ def test_app_server_fails_closed_when_reaping_is_incomplete(
 
     with pytest.raises(CodexAppServerError, match="cleanup did not complete"):
         session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_app_server_preserves_primary_failure_without_pep678_notes(
+    bound_capability: Mapping[str, Any],
+) -> None:
+    class _LegacyFailure(RuntimeError):
+        add_note = None
+
+    primary = _LegacyFailure("legacy primary")
+    process = _FakeManagedProcess(
+        [],
+        close_error=RuntimeError("cleanup also failed"),
+    )
+    session, _opener = _session(process, bound_capability)
+
+    session._finish_process(process, primary_error=primary)
 
     assert process.close_calls == 1
 
