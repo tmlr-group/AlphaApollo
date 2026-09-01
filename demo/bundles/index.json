@@ -29,6 +29,10 @@
         {
           "id": "jobshop",
           "path": "jobshop/run-data.js"
+        },
+        {
+          "id": "cgal-remeshing",
+          "path": "cgal-remeshing/run-data.js"
         }
       ]
     }

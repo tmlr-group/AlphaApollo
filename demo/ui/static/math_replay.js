@@ -423,7 +423,135 @@
       + `${formatInteger(solution.assignments?.length || 0)} OPERATIONS`;
   }
 
-  const renderers = {steiner: drawSteiner, mapf: drawMapf, mesh: drawMesh, jobshop: drawJobshop};
+  function cgalPoint([sourceX, sourceY, sourceZ]) {
+    const yawX = sourceX * Math.cos(view.yaw) - sourceZ * Math.sin(view.yaw);
+    const yawDepth = sourceX * Math.sin(view.yaw) + sourceZ * Math.cos(view.yaw);
+    const pitchY = sourceY * Math.cos(view.pitch) - yawDepth * Math.sin(view.pitch);
+    const depth = sourceY * Math.sin(view.pitch) + yawDepth * Math.cos(view.pitch);
+    const span = Math.max(1, Math.min(width, height) - 64) * 0.42 * view.zoom;
+    const perspective = 1 / (1.35 - depth * 0.16);
+    return [
+      width / 2 + view.panX + yawX * span * perspective,
+      height / 2 + view.panY - pitchY * span * perspective,
+      depth,
+    ];
+  }
+
+  function cgalSurface() {
+    const vertices = [];
+    const triangles = [];
+    const rings = 12;
+    const segments = 24;
+    for (let ring = 0; ring <= rings; ring += 1) {
+      const latitude = -Math.PI / 2 + Math.PI * ring / rings;
+      for (let segment = 0; segment < segments; segment += 1) {
+        const longitude = Math.PI * 2 * segment / segments;
+        const radius = Math.cos(latitude);
+        vertices.push([
+          -0.18 + 1.18 * radius * Math.cos(longitude),
+          0.74 * Math.sin(latitude),
+          0.62 * radius * Math.sin(longitude),
+        ]);
+      }
+    }
+    for (let ring = 0; ring < rings; ring += 1) {
+      for (let segment = 0; segment < segments; segment += 1) {
+        const next = (segment + 1) % segments;
+        const a = ring * segments + segment;
+        const b = ring * segments + next;
+        const c = (ring + 1) * segments + segment;
+        const d = (ring + 1) * segments + next;
+        triangles.push([a, b, c], [b, d, c]);
+      }
+    }
+    const headStart = vertices.length;
+    const headRings = 7;
+    const headSegments = 16;
+    for (let ring = 0; ring <= headRings; ring += 1) {
+      const latitude = -Math.PI / 2 + Math.PI * ring / headRings;
+      for (let segment = 0; segment < headSegments; segment += 1) {
+        const longitude = Math.PI * 2 * segment / headSegments;
+        const radius = Math.cos(latitude);
+        vertices.push([
+          1.05 + 0.42 * radius * Math.cos(longitude),
+          0.35 + 0.38 * Math.sin(latitude),
+          0.34 * radius * Math.sin(longitude),
+        ]);
+      }
+    }
+    for (let ring = 0; ring < headRings; ring += 1) {
+      for (let segment = 0; segment < headSegments; segment += 1) {
+        const next = (segment + 1) % headSegments;
+        const a = headStart + ring * headSegments + segment;
+        const b = headStart + ring * headSegments + next;
+        const c = headStart + (ring + 1) * headSegments + segment;
+        const d = headStart + (ring + 1) * headSegments + next;
+        triangles.push([a, b, c], [b, d, c]);
+      }
+    }
+    return {vertices, triangles};
+  }
+
+  const cgalDiagnosticSurface = cgalSurface();
+
+  function drawCgal() {
+    clearCanvas();
+    const item = frame();
+    const solution = visibleSolution(item);
+    if (!solution) return;
+    const strategy = solution.strategy || {};
+    const focus = strategy.focus || "baseline";
+    const badRatio = Math.max(0, Math.min(1, solution.bad_triangles / solution.faces));
+    const projected = cgalDiagnosticSurface.vertices.map(cgalPoint);
+    const triangles = cgalDiagnosticSurface.triangles.map((indices, index) => {
+      const points = indices.map((vertex) => projected[vertex]);
+      return {indices, points, index, depth: points.reduce((sum, point) => sum + point[2], 0) / 3};
+    }).sort((left, right) => left.depth - right.depth);
+
+    for (const triangle of triangles) {
+      const center = triangle.indices.reduce(
+        (sum, vertex) => sum + cgalDiagnosticSurface.vertices[vertex][0], 0,
+      ) / 3;
+      const silhouette = Math.max(...triangle.indices.map(
+        (vertex) => Math.abs(cgalDiagnosticSurface.vertices[vertex][2]),
+      ));
+      const focusMatch = (focus === "head" && center > 0.62)
+        || (focus === "front" && center > 0.15)
+        || (focus === "silhouette" && silhouette > 0.52)
+        || (focus === "max_error" && triangle.index % 17 < 3)
+        || (focus === "quality" && triangle.index % 13 < 3);
+      const poor = ((triangle.index * 73 + item.iteration * 31) % 1000) / 1000 < badRatio;
+      context.beginPath();
+      context.moveTo(triangle.points[0][0], triangle.points[0][1]);
+      context.lineTo(triangle.points[1][0], triangle.points[1][1]);
+      context.lineTo(triangle.points[2][0], triangle.points[2][1]);
+      context.closePath();
+      context.fillStyle = item.status === "invalid" && triangle.index % 7 === 0
+        ? "rgba(255,104,119,.18)"
+        : focusMatch ? "rgba(66,216,255,.10)" : "rgba(45,74,94,.09)";
+      context.fill();
+      context.strokeStyle = poor
+        ? "rgba(255,104,119,.88)"
+        : focusMatch ? "rgba(66,216,255,.58)" : "rgba(130,166,184,.24)";
+      context.lineWidth = poor ? 1.15 : 0.55;
+      context.stroke();
+    }
+    context.fillStyle = item.status === "invalid" ? "#ff6877" : "#43f5a6";
+    context.font = "10px ui-monospace, monospace";
+    context.textAlign = "left";
+    context.fillText(`FOCUS · ${String(focus).toUpperCase()}`, 18, 24);
+    fields.animation.textContent = `${currentCase.engine_version} · `
+      + `${formatInteger(solution.faces)} FACES · `
+      + `${formatInteger(solution.bad_triangles)} POOR TRIANGLES`;
+  }
+
+  const renderers = {
+    steiner: drawSteiner,
+    mapf: drawMapf,
+    mesh: drawMesh,
+    jobshop: drawJobshop,
+    cgal: drawCgal,
+  };
 
   function drawNow() {
     context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
@@ -585,6 +713,19 @@
         ],
       };
     }
+    if (taskType === "cgal") {
+      return {
+        score, candidateImprovement, bestImprovement,
+        context: currentCase.engine_version,
+        metrics: [
+          ["mesh faces", solution.faces],
+          ["poor triangles", solution.bad_triangles],
+          ["minimum angle", Number.isFinite(solution.minimum_angle_deg)
+            ? `${solution.minimum_angle_deg.toFixed(3)}°` : null],
+          ["feature drift", solution.features?.approx_symmetric_drift],
+        ],
+      };
+    }
     return {
       score, candidateImprovement, bestImprovement,
       context: `${currentCase.machine_count} MACHINES`,
@@ -682,7 +823,9 @@
     if (!playing) return;
     roundTimer = window.setInterval(() => {
       const next = frameIndex >= currentCase.solutions.length - 1 ? 0 : frameIndex + 1;
-      if (taskType === "steiner" && currentCase.dimension === 3) view.yaw += 0.055;
+      if ((taskType === "steiner" && currentCase.dimension === 3) || taskType === "cgal") {
+        view.yaw += 0.055;
+      }
       showFrame(next);
     }, taskType === "mapf" ? 4500 : 1500);
     if (taskType === "mapf") {
@@ -732,7 +875,7 @@
     if (!drag) return;
     const dx = event.clientX - drag.x;
     const dy = event.clientY - drag.y;
-    if (taskType === "steiner" && currentCase.dimension === 3) {
+    if ((taskType === "steiner" && currentCase.dimension === 3) || taskType === "cgal") {
       view.yaw = drag.yaw + dx * 0.009;
       view.pitch = Math.max(-1.2, Math.min(1.2, drag.pitch + dy * 0.009));
     } else {

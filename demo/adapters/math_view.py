@@ -201,6 +201,58 @@ _TASKS: dict[str, dict[str, Any]] = {
         "visual_hint": "Each row is a machine · Scroll to zoom time",
         "visual_footer": "OPERATIONS PLACED ON MACHINE ROWS",
     },
+    "cgal-feature-remeshing": {
+        "slug": "cgal-remeshing",
+        "type": "cgal",
+        "title": "Improve a 50,000-face surface mesh",
+        "heading": "Repair triangle quality without losing the shape",
+        "intro": "Each bounded CGAL attempt is measured before it can replace the trusted mesh.",
+        "technical_name": "Feature-preserving CGAL surface remeshing",
+        "application": {
+            "sector": "Geometry processing",
+            "mission": "Prepare a scanned surface for reliable simulation",
+            "story": (
+                "A scanned model contains 50,000 triangles. The task redistributes them to "
+                "reduce geometric error and poor elements without changing topology or "
+                "damaging sharp features."
+            ),
+            "impact": (
+                "Cleaner surface meshes improve downstream simulation, rendering, and "
+                "manufacturing pipelines. A plausible-looking mesh is not enough: every "
+                "candidate must pass independent geometric checks."
+            ),
+            "success": "Preserve legality and shape; lower error, then fewer poor triangles",
+        },
+        "baseline": {
+            "name": "Initialized 50k-face mesh",
+            "note": (
+                "The initialized CGAL simplification is the retained reference. This recorded "
+                "run shows every measured attempt, including regressions and rollback; it does "
+                "not invent a monotonic improvement."
+            ),
+        },
+        "description": (
+            "Choose bounded region, batch, target-scale, and placement controls; submit a "
+            "complete 50,000-face candidate that preserves the protected mesh invariants."
+        ),
+        "workflow": (
+            "The solver revises one remeshing strategy, CGAL produces a complete candidate, "
+            "and the trusted Verifier independently measures it before retaining or rolling "
+            "it back."
+        ),
+        "validation": (
+            "Face budget, connected topology, degeneracy, self-intersection, finite curvature, "
+            "and protected-feature drift"
+        ),
+        "evaluation": "Approximate symmetric surface error, then poor-triangle count",
+        "scale_key": "face_budget",
+        "scale_noun": "faces",
+        "score_label": "approx. surface error",
+        "curve_scale": "linear",
+        "visual_title": "REMESHING DIAGNOSTIC VIEW",
+        "visual_hint": "Drag to rotate · Step through all measured attempts",
+        "visual_footer": "METRIC-DRIVEN WIREFRAME · RECORDED VALUES ARE AUTHORITATIVE",
+    },
 }
 
 
@@ -208,6 +260,8 @@ def build_math_view(path: Path) -> dict[str, Any]:
     """Read one real Math replay assignment into the shared view model."""
 
     payload = _read_assignment(path)
+    if payload.get("task_id") == "cgal-feature-remeshing":
+        return _build_cgal_view(path, payload)
     run = payload.get("run", {})
     iterations = run.get("iterations")
     cases = payload.get("cases")
@@ -278,6 +332,147 @@ def build_math_view(path: Path) -> dict[str, Any]:
         "replay_cases": replay_cases,
         "steps": steps,
     }
+
+
+def _build_cgal_view(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Project the CGAL task's single-fixture replay without inventing geometry."""
+
+    spec = _TASKS["cgal-feature-remeshing"]
+    baseline = _cgal_metrics(payload.get("baseline"), "baseline", path)
+    raw_rounds = payload.get("rounds")
+    if not isinstance(raw_rounds, list) or not raw_rounds:
+        raise ValueError(f"CGAL Math replay has no rounds: {path}")
+    face_budget = payload.get("face_budget")
+    if not isinstance(face_budget, int) or isinstance(face_budget, bool) or face_budget < 1:
+        raise ValueError(f"CGAL Math replay has an invalid face budget: {path}")
+
+    case: dict[str, Any] = {
+        "id": payload.get("fixture", {}).get("fixture_id", "recorded-cgal-fixture"),
+        "task_type": "cgal",
+        "scale": face_budget,
+        "label": f"{face_budget:,} faces",
+        "dimension": 3,
+        "face_budget": face_budget,
+        "engine_version": payload.get("engine_version", "CGAL"),
+        "solutions": [
+            {
+                "iteration": 0,
+                "status": "unanswered",
+                "candidate": baseline,
+                "best": baseline,
+                "candidate_score": baseline["approx_symmetric_error"],
+                "best_score": baseline["approx_symmetric_error"],
+                "candidate_improvement": 0.0,
+                "best_improvement": 0.0,
+            }
+        ],
+    }
+    steps = []
+    previous_iteration = 0
+    for raw in raw_rounds:
+        if not isinstance(raw, dict):
+            raise ValueError(f"CGAL Math replay contains a malformed round: {path}")
+        iteration = raw.get("iteration")
+        if iteration != previous_iteration + 1:
+            raise ValueError(f"CGAL Math replay rounds must be contiguous: {path}")
+        previous_iteration = iteration
+        candidate = _cgal_metrics(raw.get("candidate_metrics"), f"round {iteration}", path)
+        retained = _cgal_metrics(raw.get("retained_metrics"), f"round {iteration} retained", path)
+        candidate = {**candidate, "strategy": raw.get("strategy") or {}}
+        status = "invalid" if raw.get("status") == "rejected-invalid-mesh" else raw.get("status")
+        candidate_score = candidate["approx_symmetric_error"]
+        best_score = retained["approx_symmetric_error"]
+        case["solutions"].append(
+            {
+                "iteration": iteration,
+                "status": status,
+                "candidate": candidate,
+                "best": retained,
+                "candidate_score": candidate_score,
+                "best_score": best_score,
+                "candidate_improvement": _percent_reduction(
+                    baseline["approx_symmetric_error"], candidate_score
+                ),
+                "best_improvement": _percent_reduction(
+                    baseline["approx_symmetric_error"], best_score
+                ),
+            }
+        )
+        strategy = raw.get("strategy") or {}
+        steps.append(
+            {
+                "iteration": iteration,
+                "summary": raw.get("agent_summary", "No proposal summary recorded."),
+                "algorithm": strategy.get("algorithm", "Unlabelled remeshing attempt"),
+                "valid": status != "invalid",
+                "status": status,
+                "code_changed": raw.get("code_changed"),
+                "agent_seconds": raw.get("agent_seconds"),
+                "evaluation_seconds": raw.get("evaluation_seconds"),
+                "candidate_score": candidate_score,
+                "best_score": best_score,
+                "candidate_improvement": _percent_reduction(
+                    baseline["approx_symmetric_error"], candidate_score
+                ),
+                "best_improvement": _percent_reduction(
+                    baseline["approx_symmetric_error"], best_score
+                ),
+            }
+        )
+
+    case["benchmark"] = _benchmark(case, case["solutions"], spec)
+    run = payload.get("run") or {}
+    return {
+        "source_path": path,
+        "schema_version": payload.get("schema_version"),
+        "source": "recorded CGAL 6.1.1 workflow replay",
+        "task_id": "cgal-feature-remeshing",
+        "task_slug": spec["slug"],
+        "task_type": spec["type"],
+        "display": dict(spec),
+        "objective": (
+            "minimize approximate symmetric surface error, then poor triangles, under fixed "
+            "mesh invariants"
+        ),
+        "algorithm": steps[-1]["algorithm"],
+        "model": run.get("model", "unknown"),
+        "run_id": run.get("run_id", "unknown"),
+        "agent_invocations": run.get("agent_invocations", len(steps)),
+        "tool_calls": run.get("tool_calls"),
+        "input_tokens": run.get("input_tokens"),
+        "output_tokens": run.get("output_tokens"),
+        "evaluation_case_count": 1,
+        "training_case_count": None,
+        "representative_case": {
+            "id": case["id"],
+            "scale": face_budget,
+            "label": case["label"],
+            "dimension": 3,
+        },
+        "replay_cases": [case],
+        "steps": steps,
+    }
+
+
+def _cgal_metrics(value: object, label: str, path: Path) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"CGAL Math replay has no {label} metrics: {path}")
+    required = (
+        "approx_symmetric_error",
+        "bad_triangles",
+        "faces",
+        "minimum_angle_deg",
+        "self_intersects",
+        "features",
+        "curvature",
+    )
+    if any(key not in value for key in required):
+        raise ValueError(f"CGAL Math replay has incomplete {label} metrics: {path}")
+    return dict(value)
+
+
+def _percent_reduction(baseline: float, value: float) -> float | None:
+    return 100.0 * (baseline - value) / baseline if baseline != 0 else None
 
 
 def _read_assignment(path: Path) -> dict[str, Any]:
@@ -419,6 +614,21 @@ def _benchmark_outcome(
             "REPAIR INCOMPLETE",
             "incomplete",
             f"{best_score:.3f} wide triangles per 100 fixed points remain.",
+        )
+
+    if task_type == "cgal":
+        final = final_solution.get("best") or final_solution.get("candidate") or {}
+        bad = int(final.get("bad_triangles") or 0)
+        if best_score < baseline_score:
+            return (
+                "BEAT INITIALIZED MESH",
+                "improved",
+                f"The retained mesh has {bad:,} poor triangles after independent verification.",
+            )
+        return (
+            "BASELINE RETAINED",
+            "incomplete",
+            "Every attempt was measured; regressions and the invalid mesh were rolled back.",
         )
 
     improved = best_score < baseline_score
