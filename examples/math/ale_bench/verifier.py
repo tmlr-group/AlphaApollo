@@ -10,7 +10,9 @@ import hashlib
 import math
 import os
 import re
+import tempfile
 import threading
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -21,7 +23,9 @@ from examples.math.ale_bench.problem import (
     ALE_BENCH_CODE_LANGUAGE,
     ALE_BENCH_SOURCE_REVISION,
     BENCHMARK_NAME,
+    _acquire_public_asset_lease,
     load_catalog,
+    release_public_asset_directory,
 )
 
 _ACCEPTED = "ACCEPTED"
@@ -32,11 +36,15 @@ _FENCED_CODE = re.compile(r"```[^\n]*\n(.*?)```", flags=re.DOTALL)
 _ALE_DATA_ENV_LOCK = threading.Lock()
 _SUPPORTED_TOOLKIT_VERSION = "1.6.1"
 _TOOLKIT_INSTALL_COMMAND = (
-    'python -m pip install "git+https://github.com/SakanaAI/ALE-Bench.git@v1.6.1"'
+    "python -m pip install "
+    '"git+https://github.com/SakanaAI/ALE-Bench.git@'
+    f'{ALE_BENCH_SOURCE_REVISION}"'
 )
 _REQUEST_PROVENANCE_FIELDS = (
     "source_revision",
     "statement_sha256",
+    "public_assets",
+    "public_assets_sha256",
     "catalog_sha256",
     "archive_sha256",
     "score_direction",
@@ -44,6 +52,49 @@ _REQUEST_PROVENANCE_FIELDS = (
 )
 
 SessionFactory = Callable[[str], tuple[object, str]]
+ArchiveDigestResolver = Callable[[str], str]
+
+
+class _TemporaryFilesProxy:
+    """Keep ALE's module-local temporary extraction inside one owned root."""
+
+    def __init__(self, module: object, root: str) -> None:
+        self._module = module
+        self._root = root
+
+    def mkdtemp(self, *args: object, **kwargs: object) -> str:
+        options = dict(kwargs)
+        options.setdefault("dir", self._root)
+        mkdtemp = getattr(self._module, "mkdtemp", None)
+        if not callable(mkdtemp):
+            raise RuntimeError("ale_bench.data.tempfile has no callable mkdtemp")
+        return mkdtemp(*args, **options)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._module, name)
+
+
+class _ManagedSession:
+    """Delegate to one official session and own its disposable cache root."""
+
+    def __init__(self, session: object, cache: tempfile.TemporaryDirectory[str]) -> None:
+        self._session = session
+        self._cache = cache
+        self._closed = False
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._session, name)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            close = getattr(self._session, "close", None)
+            if callable(close):
+                close()
+        finally:
+            self._cache.cleanup()
 
 
 class AleBenchVerifier(Verifier):
@@ -55,6 +106,7 @@ class AleBenchVerifier(Verifier):
         task_inputs: Sequence[WorkflowInput],
         source_revision: str,
         session_factory: SessionFactory,
+        archive_digest: ArchiveDigestResolver | None = None,
         evaluation_split: str = "public",
         lite_version: bool = False,
         judge_version: str = "202301",
@@ -81,7 +133,12 @@ class AleBenchVerifier(Verifier):
                 raise ValueError(f"task_inputs contains mismatched provenance for {task_id!r}")
             if task.metadata.get("code_language") != ALE_BENCH_CODE_LANGUAGE:
                 raise ValueError(f"task_inputs contains an unsupported language for {task_id!r}")
-            for field in ("statement_sha256", "catalog_sha256", "archive_sha256"):
+            for field in (
+                "statement_sha256",
+                "public_assets_sha256",
+                "catalog_sha256",
+                "archive_sha256",
+            ):
                 _metadata_digest(task.metadata, field, where=f"task {task_id!r}")
             score_direction = task.metadata.get("score_direction")
             if score_direction not in _SCORE_DIRECTIONS:
@@ -91,6 +148,9 @@ class AleBenchVerifier(Verifier):
         if not callable(session_factory):
             raise TypeError("session_factory must be callable")
         self._session_factory = session_factory
+        if archive_digest is not None and not callable(archive_digest):
+            raise TypeError("archive_digest must be callable when provided")
+        self._archive_digest = archive_digest
         if evaluation_split not in _EVALUATION_SPLITS:
             raise ValueError("evaluation_split must be 'public' or 'private'")
         self._evaluation_split = evaluation_split
@@ -104,6 +164,19 @@ class AleBenchVerifier(Verifier):
         if not isinstance(reuse_containers, bool):
             raise TypeError("reuse_containers must be a bool")
         self._reuse_containers = reuse_containers
+        public_asset_directories = tuple(
+            task.metadata.get("public_asset_directory")
+            for task in task_inputs
+            if task.metadata.get("public_asset_directory") is not None
+        )
+        self._asset_finalizer = (
+            weakref.finalize(
+                self,
+                _acquire_public_asset_lease(public_asset_directories),
+            )
+            if public_asset_directories
+            else None
+        )
 
     def verify_batch(
         self,
@@ -114,6 +187,10 @@ class AleBenchVerifier(Verifier):
             self._verify(request, task=task, submitted_code=submitted_code)
             for request, task, submitted_code in prepared
         ]
+
+    def close(self) -> None:
+        if self._asset_finalizer is not None:
+            self._asset_finalizer()
 
     def _prepare_request(
         self,
@@ -143,13 +220,17 @@ class AleBenchVerifier(Verifier):
         submitted_code: str,
     ) -> VerificationResult:
         task_id = task.input_id
-        started = self._session_factory(task_id)
-        if not isinstance(started, tuple) or len(started) != 2:
-            raise RuntimeError("ALE-Bench session_factory must return (session, toolkit_version)")
-        session, actual_toolkit_version = started
-        if session is None:
-            raise RuntimeError("ALE-Bench session_factory returned None")
+        self._assert_archive_unchanged(task)
+        session: object | None = None
         try:
+            started = self._session_factory(task_id)
+            if not isinstance(started, tuple) or len(started) != 2:
+                raise RuntimeError(
+                    "ALE-Bench session_factory must return (session, toolkit_version)"
+                )
+            session, actual_toolkit_version = started
+            if session is None:
+                raise RuntimeError("ALE-Bench session_factory returned None")
             toolkit_version = _toolkit_version(actual_toolkit_version)
             return self._evaluate_request(
                 request,
@@ -159,9 +240,23 @@ class AleBenchVerifier(Verifier):
                 toolkit_version=toolkit_version,
             )
         finally:
-            close = getattr(session, "close", None)
-            if callable(close):
-                close()
+            try:
+                if session is not None:
+                    close = getattr(session, "close", None)
+                    if callable(close):
+                        close()
+            finally:
+                self._assert_archive_unchanged(task)
+
+    def _assert_archive_unchanged(self, task: WorkflowInput) -> None:
+        if self._archive_digest is None:
+            return
+        actual = self._archive_digest(task.input_id)
+        expected = task.metadata["archive_sha256"]
+        if actual != expected:
+            raise RuntimeError(
+                f"ALE-Bench archive for {task.input_id!r} changed after task loading"
+            )
 
     def _evaluate_request(
         self,
@@ -254,6 +349,7 @@ class AleBenchVerifier(Verifier):
             "dataset_provenance": {
                 "catalog_sha256": task.metadata["catalog_sha256"],
                 "archive_sha256": task.metadata["archive_sha256"],
+                "public_assets_sha256": task.metadata["public_assets_sha256"],
             },
             "evaluation_settings": {
                 "split": self._evaluation_split,
@@ -357,22 +453,33 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
     catalog_name = "problem_ids_lite.txt" if lite_version else "problem_ids.txt"
     if not (data_dir / catalog_name).is_file():
         raise ValueError(f"ALE-Bench data directory is missing {catalog_name}")
-    task_inputs = load_catalog(data_dir, catalog_filename=catalog_name)
+    task_inputs = load_catalog(
+        data_dir,
+        catalog_filename=catalog_name,
+        _materialize_public_assets=True,
+    )
     session_factory = _official_session_factory(
         data_dir=data_dir,
         lite_version=lite_version,
         num_workers=num_workers,
     )
-    return AleBenchVerifier(
-        task_inputs=task_inputs,
-        source_revision=source_revision,
-        session_factory=session_factory,
-        evaluation_split=evaluation_split,
-        lite_version=lite_version,
-        judge_version=judge_version,
-        num_workers=num_workers,
-        reuse_containers=reuse_containers,
-    )
+    archive_digest = _archive_digest_resolver(data_dir)
+    try:
+        return AleBenchVerifier(
+            task_inputs=task_inputs,
+            source_revision=source_revision,
+            session_factory=session_factory,
+            archive_digest=archive_digest,
+            evaluation_split=evaluation_split,
+            lite_version=lite_version,
+            judge_version=judge_version,
+            num_workers=num_workers,
+            reuse_containers=reuse_containers,
+        )
+    except BaseException:
+        for task in task_inputs:
+            release_public_asset_directory(task.metadata.get("public_asset_directory"))
+        raise
 
 
 def _official_session_factory(
@@ -389,24 +496,60 @@ def _official_session_factory(
                 "ALE-Bench verification requires the optional official 'ale_bench' package"
             ) from exc
         toolkit_version = _toolkit_version(getattr(ale_bench, "__version__", None))
-        with _ALE_DATA_ENV_LOCK:
-            previous = os.environ.get("ALE_BENCH_DATA")
-            os.environ["ALE_BENCH_DATA"] = str(data_dir)
-            try:
-                session = ale_bench.start(
-                    problem_id=task_id,
-                    lite_version=lite_version,
-                    num_workers=num_workers,
-                    run_visualization_server=False,
-                )
-            finally:
-                if previous is None:
-                    os.environ.pop("ALE_BENCH_DATA", None)
-                else:
-                    os.environ["ALE_BENCH_DATA"] = previous
-        return session, toolkit_version
+        data_module = getattr(ale_bench, "data", None)
+        if data_module is None or getattr(data_module, "tempfile", None) is None:
+            raise RuntimeError("ALE-Bench package has no ale_bench.data.tempfile module boundary")
+        cache = tempfile.TemporaryDirectory(prefix="alphaapollo-ale-bench-")
+        try:
+            with _ALE_DATA_ENV_LOCK:
+                previous_data = os.environ.get("ALE_BENCH_DATA")
+                previous_cache = os.environ.get("ALE_BENCH_CACHE")
+                previous_module_tempfile = data_module.tempfile
+                os.environ["ALE_BENCH_DATA"] = str(data_dir)
+                os.environ["ALE_BENCH_CACHE"] = cache.name
+                data_module.tempfile = _TemporaryFilesProxy(previous_module_tempfile, cache.name)
+                try:
+                    session = ale_bench.start(
+                        problem_id=task_id,
+                        lite_version=lite_version,
+                        num_workers=num_workers,
+                        run_visualization_server=False,
+                    )
+                finally:
+                    data_module.tempfile = previous_module_tempfile
+                    _restore_environment("ALE_BENCH_DATA", previous_data)
+                    _restore_environment("ALE_BENCH_CACHE", previous_cache)
+        except BaseException:
+            cache.cleanup()
+            raise
+        return _ManagedSession(session, cache), toolkit_version
 
     return start_session
+
+
+def _archive_digest_resolver(data_dir: Path) -> ArchiveDigestResolver:
+    def resolve(task_id: str) -> str:
+        archive = data_dir / f"{task_id}.zip"
+        try:
+            before = archive.stat()
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            after = archive.stat()
+        except OSError as exc:
+            raise RuntimeError(f"could not rehash ALE-Bench archive {archive}: {exc}") from exc
+        before_signature = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+        after_signature = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+        if before_signature != after_signature:
+            raise RuntimeError(f"ALE-Bench archive changed while being rehashed: {archive}")
+        return digest
+
+    return resolve
+
+
+def _restore_environment(name: str, previous: str | None) -> None:
+    if previous is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = previous
 
 
 def _configured_path(value: object, *, where: str) -> Path:
@@ -450,7 +593,7 @@ def _candidate_source(candidate: str) -> str:
 
 
 def _text_sha256(value: str) -> str:
-    return hashlib.sha256(value.strip().encode("utf-8")).hexdigest()
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _case_metrics(value: object) -> list[dict[str, Any]]:
@@ -554,4 +697,4 @@ def _non_negative_int(value: object, *, where: str) -> int:
     return value
 
 
-__all__ = ["AleBenchVerifier", "SessionFactory", "create_verifier"]
+__all__ = ["AleBenchVerifier", "ArchiveDigestResolver", "SessionFactory", "create_verifier"]

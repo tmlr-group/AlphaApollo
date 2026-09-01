@@ -6,21 +6,26 @@ import json
 import os
 import shlex
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
 from alphaapollo.reasoning.verification import VerificationRequest
+from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
+from alphaapollo.workflows.data import load_prepared_inputs
 from alphaapollo.workflows.records import WorkflowInput
 from examples.math.horizon_math import (
     UPSTREAM_REVISION,
     HorizonMathDataError,
+    HorizonMathEvaluationError,
     HorizonMathVerifier,
     create_verifier,
     load_tasks,
 )
 
 FIXTURE_SOURCE = Path(__file__).parent / "fixtures" / "horizon_math"
+HORIZON_ROOT = Path(__file__).resolve().parents[4] / "examples" / "math" / "horizon_math"
 _DETAIL_KEYS = {
     "benchmark",
     "task_id",
@@ -72,11 +77,53 @@ def test_load_tasks_projects_only_public_catalog_fields(upstream_root: Path) -> 
     )
     assert all(isinstance(task, WorkflowInput) for task in tasks)
     assert tasks[0].metadata["evaluation_mode"] == "ground_truth_computable"
-    assert tasks[0].metadata["source_revision"] == UPSTREAM_REVISION
-    assert len(tasks[0].metadata["catalog_sha256"]) == 64
-    assert len(tasks[0].metadata["baselines_sha256"]) == 64
+    assert set(tasks[0].metadata) == {
+        "benchmark",
+        "task_id",
+        "domain",
+        "output_type",
+        "evaluation_mode",
+        "solvability",
+        "source_url",
+    }
     assert "numeric_value" not in tasks[0].metadata
     assert "123456789.9876543210123456789" not in repr(tasks[0])
+
+
+def test_packaged_recipe_reads_an_external_catalog(upstream_root: Path) -> None:
+    raw = compose_config_mapping(HORIZON_ROOT / "config.yaml")
+    verifier_options = raw["verifiers"]["horizon_math_verifier"]["options"]["config"]
+
+    assert verifier_options["source_revision"] == UPSTREAM_REVISION
+    assert raw["dataset"]["path"] == "upstream/data/problems_full.json"
+    assert not {
+        "workspace_root",
+        "reuse_workspace",
+        "keep_workspaces",
+    }.intersection(raw["runtimes"]["solver"]["options"])
+
+    raw["dataset"]["path"] = str(upstream_root / "data" / "problems_full.json")
+    verifier_options["upstream_root"] = str(upstream_root)
+    config = parse_run_config(raw, base_dir=HORIZON_ROOT)
+    tasks = load_prepared_inputs(config)
+
+    assert config.workflow.name == "horizon_math_one_shot"
+    assert tuple(task.input_id for task in tasks) == (
+        "numeric_demo",
+        "best_known_demo",
+        "construction_demo",
+    )
+    request = VerificationRequest(
+        request_id="config-task",
+        problem=tasks[0].problem,
+        candidate="def proposed_solution():\n    return 1\n",
+        metadata={**dict(tasks[0].metadata), "workflow_input_id": tasks[0].input_id},
+    )
+    result = HorizonMathVerifier(
+        upstream_root,
+        evaluator=lambda **_: {"success": True, "matching_digits": 20},
+    ).verify(request)
+    assert result.verdict == "pass"
 
 
 def test_load_tasks_rejects_duplicate_problem_ids(tmp_path: Path) -> None:
@@ -101,8 +148,12 @@ def test_load_tasks_rejects_duplicate_problem_ids(tmp_path: Path) -> None:
 
 def test_official_cli_bridge_projects_all_three_evaluation_modes(
     upstream_root: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    scratch = tmp_path / "evaluator-tmp"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     monkeypatch.setenv("EXAMPLE_API_KEY", "must-not-reach-the-evaluator")
     monkeypatch.setenv("SAGE_CMD", "ambient-sage-command-must-not-be-forwarded")
     configured_sage_command = shlex.join((sys.executable, "-I"))
@@ -149,6 +200,39 @@ def test_official_cli_bridge_projects_all_three_evaluation_modes(
     assert construction.details["raw_score"] == 1.0
     assert construction.details["score"] == 1.0
     assert construction.details["metrics"]["validator_message"] == "exact identity verified"
+    assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("evaluator_source", "timeout_s", "message"),
+    (
+        ("raise SystemExit(7)\n", 5.0, "returned no JSON"),
+        ("import time\ntime.sleep(10)\n", 0.05, "exceeded the 0.1s timeout"),
+    ),
+)
+def test_official_cli_cleans_temporary_files_after_failure_or_timeout(
+    upstream_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    evaluator_source: str,
+    timeout_s: float,
+    message: str,
+) -> None:
+    scratch = tmp_path / "evaluator-tmp"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    (upstream_root / "scripts" / "evaluate.py").write_text(
+        evaluator_source,
+        encoding="utf-8",
+    )
+    task = load_tasks(upstream_root)[0]
+
+    with pytest.raises(HorizonMathEvaluationError, match=message):
+        create_verifier({"upstream_root": str(upstream_root), "timeout_s": timeout_s}).verify(
+            _request(task, 0)
+        )
+
+    assert list(scratch.iterdir()) == []
 
 
 def test_valid_but_below_baseline_keeps_signal_without_benchmark_success(
@@ -289,7 +373,7 @@ def test_numeric_partial_result_is_valid_but_does_not_pass(upstream_root: Path) 
     assert result.details["score"] == 7.0
 
 
-def test_verifier_rejects_mismatched_catalog_provenance(upstream_root: Path) -> None:
+def test_verifier_rejects_mismatched_workflow_identity(upstream_root: Path) -> None:
     task = load_tasks(upstream_root)[0]
     request = _request(task, 0)
     request = VerificationRequest(
@@ -297,11 +381,25 @@ def test_verifier_rejects_mismatched_catalog_provenance(upstream_root: Path) -> 
         problem=request.problem,
         candidate=request.candidate,
         candidate_ref=request.candidate_ref,
-        metadata={**dict(request.metadata), "catalog_sha256": "0" * 64},
+        metadata={**dict(request.metadata), "workflow_input_id": "different-task"},
     )
 
-    with pytest.raises(ValueError, match="mismatched catalog_sha256"):
+    with pytest.raises(ValueError, match="task_id does not match workflow_input_id"):
         HorizonMathVerifier(upstream_root, evaluator=lambda **_: {}).verify(request)
+
+
+def test_verifier_rejects_catalog_changes_during_evaluation(upstream_root: Path) -> None:
+    task = load_tasks(upstream_root)[0]
+
+    def mutate_catalog(**_: object) -> dict[str, object]:
+        catalog = upstream_root / "data" / "problems_full.json"
+        catalog.write_text(catalog.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        return {"success": True, "matching_digits": 20}
+
+    verifier = HorizonMathVerifier(upstream_root, evaluator=mutate_catalog)
+
+    with pytest.raises(HorizonMathEvaluationError, match="changed after verifier creation"):
+        verifier.verify(_request(task, 0))
 
 
 def test_factory_rejects_unknown_configuration() -> None:

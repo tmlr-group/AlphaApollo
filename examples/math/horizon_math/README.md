@@ -1,56 +1,68 @@
-# HorizonMath adapter
+# HorizonMath
 
-This package projects the 136-task HorizonMath catalog onto AlphaApollo's
-existing `WorkflowInput` and `Verifier` contracts. It does not copy the upstream
-dataset, numeric answers, validators, or baselines into this repository.
-The audited upstream revision has no repository license file, so users must
-obtain and use the checkout under the upstream project's terms.
+This package maps HorizonMath's 136 public tasks and official evaluator onto
+AlphaApollo's `WorkflowInput` and `Verifier` contracts. The upstream catalog,
+answers, validators, and dependency environment remain external because the
+audited upstream revision does not include a repository license.
 
-Use a checkout of [HorizonMath](https://github.com/ewang26/HorizonMath) at
-revision `a138d4fa960027203efd010824f8cbc53f2396d4`. Install its environment with
-the upstream instructions, then load its public tasks:
+## Setup
+
+From the AlphaApollo repository root, obtain the audited checkout in the ignored
+`upstream/` directory:
+
+```bash
+git clone https://github.com/ewang26/HorizonMath \
+  examples/math/horizon_math/upstream
+git -C examples/math/horizon_math/upstream checkout \
+  a138d4fa960027203efd010824f8cbc53f2396d4
+```
+
+Install HorizonMath's dependencies in its own environment. If that environment
+uses a different Python, set `python_executable` in `config.yaml`. Set
+`sage_command` only for tasks whose official validator requires SageMath.
+
+## Run
+
+`config.yaml` is a one-call Codex recipe and `workflow.yaml` contains only the
+solver-to-Verifier topology. To avoid launching all 136 tasks while testing,
+inject one selected task:
 
 ```python
 from pathlib import Path
 
+from alphaapollo.workflows.config import load_run_config
+from alphaapollo.workflows.run import run
 from examples.math.horizon_math import load_tasks
+from examples.math.registry import register_math_verifiers
 
-tasks = load_tasks(Path("/path/to/HorizonMath"))
+root = Path.cwd()
+upstream = root / "examples/math/horizon_math/upstream"
+register_math_verifiers()
+config = load_run_config(root / "examples/math/horizon_math/config.yaml")
+result = run(config, inputs=(load_tasks(upstream)[0],))
 ```
 
-`create_verifier()` accepts `upstream_root` and optional `required_digits`,
-`timeout_s`, `python_executable`, and `sage_command` settings. An explicitly
-supplied `source_revision` must equal the audited revision above. Set
-`python_executable` to the upstream virtual environment's Python when its
-dependencies are not installed in AlphaApollo's environment. For validators
-that require SageMath, set `sage_command` to an installed command such as
-`sage` or `/opt/sage/sage`; its executable is validated and the normalized
-command is passed as `SAGE_CMD` only in the sanitized evaluator environment. An
-ambient parent-process `SAGE_CMD` is not forwarded. The adapter invokes
-HorizonMath's own `scripts/evaluate.py`; benchmark dependencies remain lazy
-until a candidate is verified.
+Run this snippet from the repository root because the custom-Verifier path in
+the portable recipe is repository-relative. The loader also accepts any
+absolute `Path` to a checkout at the same revision.
 
-The result keeps HorizonMath's three evaluation modes distinct:
+## Evaluation contract
 
-- `ground_truth_computable`: `raw_score` and `score` are matching digits.
-- `benchmark_best_known`: `raw_score` is the official achieved objective;
-  `score` is the objective for maximization and its negation for minimization.
-- `new_construction`: `raw_score` is binary validity and `score` is `1.0` for a
-  valid construction.
+The Verifier delegates to upstream `scripts/evaluate.py` and preserves its three
+evaluation modes:
 
-`score` is only direction-normalized so that larger is better. It is not
-normalized across tasks. Invalid or otherwise unscored results use `score=None`
-so they cannot outrank valid minimizing objectives. The complete official result
-remains in `metrics`, and the official baseline comparison remains in `baseline`.
-The canonical verifier `verdict` reports whether the candidate is valid;
-`benchmark_success` separately reports numeric success, a strict baseline
-improvement, or a valid new construction according to the official mode.
+- `ground_truth_computable`: `score` is the number of matching digits.
+- `benchmark_best_known`: `raw_score` is the official objective and minimizing
+  values are negated in `score`, so larger remains better.
+- `new_construction`: `score` is `1.0` for a valid construction.
 
-For a Git checkout, the adapter verifies the commit and rejects changes under
-the catalog, baseline, and evaluator paths. Source archives without Git metadata
-retain catalog and baseline hashes but cannot attest the named commit.
+`verdict` reports validity; `benchmark_success` separately reports the official
+numeric threshold, strict baseline improvement, or construction success.
+Catalog and baseline hashes, the fixed revision, evaluator settings, and raw
+metrics are recorded once in each verification result rather than copied into
+every input row.
 
-HorizonMath's upstream evaluator executes candidate Python as a host process.
-Credential filtering, a temporary working directory, and a timeout do not
-provide filesystem or network isolation. Use trusted candidate responses only,
-or run the complete evaluator command inside an external sandbox.
+Each evaluator call uses a disposable temporary directory. Candidate files,
+temporary files, and bytecode caches are removed after success, failure, or
+timeout. The official evaluator still executes candidate Python on the host;
+use trusted candidates or isolate the complete process externally.

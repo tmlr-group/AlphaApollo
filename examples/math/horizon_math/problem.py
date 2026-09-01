@@ -30,22 +30,17 @@ def load_tasks(upstream_root: Path) -> tuple[WorkflowInput, ...]:
     """Project the official public catalog onto AlphaApollo's Workflow input type.
 
     Numeric ground truth, test-point answers, baselines, and validator internals
-    deliberately stay in the upstream checkout. Only prompt-safe taxonomy and
-    provenance fields cross into ``WorkflowInput.metadata``.
+    deliberately stay in the upstream checkout. Only task identity and
+    prompt-safe taxonomy cross into ``WorkflowInput.metadata``; the Verifier
+    owns dataset provenance once for the whole catalog.
     """
 
-    root = _require_upstream_root(upstream_root)
-    records, catalog_sha256 = _load_problem_records(root)
-    baselines_sha256 = _required_file_sha256(root / "data" / "baselines.json")
+    records, _ = _load_problem_records(upstream_root)
     return tuple(
         WorkflowInput(
             input_id=record["id"],
             problem=record["prompt"],
-            metadata=_public_metadata(
-                record,
-                catalog_sha256=catalog_sha256,
-                baselines_sha256=baselines_sha256,
-            ),
+            metadata=_task_metadata(record),
         )
         for record in records
     )
@@ -96,11 +91,14 @@ def _validated_record(value: object, *, index: int) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise HorizonMathDataError(f"{where} must be an object")
     record = dict(value)
-    for name in ("id", "prompt", "domain", "output_type", "evaluation_mode"):
+    for name in ("id", "domain", "output_type", "evaluation_mode"):
         field = record.get(name)
         if not isinstance(field, str) or not field.strip():
             raise HorizonMathDataError(f"{where}.{name} must be a non-empty string")
         record[name] = field.strip()
+    prompt = record.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise HorizonMathDataError(f"{where}.prompt must be a non-empty string")
 
     mode = record["evaluation_mode"]
     if mode not in _EVALUATION_MODES:
@@ -128,12 +126,7 @@ def _required_file_sha256(path: Path) -> str:
         ) from exc
 
 
-def _public_metadata(
-    record: Mapping[str, Any],
-    *,
-    catalog_sha256: str,
-    baselines_sha256: str,
-) -> dict[str, Any]:
+def _task_metadata(record: Mapping[str, Any]) -> dict[str, Any]:
     metadata: dict[str, Any] = {
         "benchmark": "horizon_math",
         "task_id": record["id"],
@@ -141,10 +134,6 @@ def _public_metadata(
         "output_type": record["output_type"],
         "evaluation_mode": record["evaluation_mode"],
         "solvability": record["solvability"],
-        "source_repository": UPSTREAM_REPOSITORY,
-        "source_revision": UPSTREAM_REVISION,
-        "catalog_sha256": catalog_sha256,
-        "baselines_sha256": baselines_sha256,
     }
     source_url = record.get("source_url")
     if source_url is not None:

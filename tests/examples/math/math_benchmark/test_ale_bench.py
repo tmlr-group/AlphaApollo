@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 import types
 import zipfile
 from copy import deepcopy
@@ -16,11 +17,11 @@ from typing import Any
 import pytest
 
 from alphaapollo.reasoning.verification import VerificationRequest
+from alphaapollo.workflows.config import load_workflow_config, read_config_mapping
 from alphaapollo.workflows.records import WorkflowInput
 from examples.math.ale_bench.problem import (
     ALE_BENCH_CODE_LANGUAGE,
     ALE_BENCH_SOURCE_REVISION,
-    ALE_BENCH_TASK_IDS,
     AleBenchDataError,
     load_catalog,
     load_tasks,
@@ -29,6 +30,7 @@ from examples.math.ale_bench.problem import (
 from examples.math.ale_bench.verifier import AleBenchVerifier, create_verifier
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "ale_bench"
+PACKAGE_ROOT = Path(__file__).resolve().parents[4] / "examples" / "math" / "ale_bench"
 STATEMENTS = {
     "ahc017": "Place one non-overlapping rectangle around every requested point.",
     "ahc039": "Select profitable oil fields under the task constraints.",
@@ -119,6 +121,7 @@ def _write_task_archive(
     task_id: str = "ahc017",
     score_direction: str = "minimize",
     statement: str | None = None,
+    example_input: str = "official sample input\n",
 ) -> None:
     data = {
         "metadata": {
@@ -129,6 +132,7 @@ def _write_task_archive(
             "contest_url": f"https://atcoder.jp/contests/{task_id}",
         },
         "constraints": {"time_limit": 5.0, "memory_limit": 1073741824},
+        "image_files": {"./images/diagram.png": ["diagram.png"]},
         "seeds": {"public": [100], "private": [99991]},
         "private_marker": "must-not-enter-workflow-input",
     }
@@ -139,6 +143,10 @@ def _write_task_archive(
             f"{task_id}//statement_en.md",
             STATEMENTS[task_id] if statement is None else statement,
         )
+        archive.writestr(f"{task_id}//example_input.txt", example_input)
+        archive.writestr(f"{task_id}//example_output.txt", "official sample output\n")
+        archive.writestr(f"{task_id}//tools/README.md", "official tools guide\n")
+        archive.writestr(f"{task_id}//images/diagram.png", b"fixture-png")
 
 
 def _write_dataset(root: Path, *tasks: tuple[str, str]) -> None:
@@ -163,14 +171,7 @@ def _verifier(
     )
 
 
-def test_audited_catalog_exposes_all_official_task_ids() -> None:
-    assert len(ALE_BENCH_TASK_IDS) == 40
-    assert ALE_BENCH_TASK_IDS[0] == "ahc001"
-    assert "future-contest-2022-qual" in ALE_BENCH_TASK_IDS
-    assert ALE_BENCH_TASK_IDS[-1] == "ahc046"
-
-
-def test_load_tasks_projects_official_archives_to_self_contained_inputs(
+def test_load_tasks_preserves_official_statement_verbatim(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "problem_ids.txt").write_text("ahc017\n", encoding="utf-8")
@@ -183,22 +184,121 @@ def test_load_tasks_projects_official_archives_to_self_contained_inputs(
     task = tasks[0]
     assert isinstance(task, WorkflowInput)
     assert task.input_id == "ahc017"
-    assert task.problem.startswith(STATEMENTS["ahc017"])
-    assert "complete, self-contained C++20 program" in task.problem
-    assert "standard input" in task.problem
+    assert task.problem == statement
     assert task.metadata["benchmark"] == "ale_bench"
     assert task.metadata["task_id"] == "ahc017"
     assert task.metadata["score_direction"] == "minimize"
     assert task.metadata["code_language"] == ALE_BENCH_CODE_LANGUAGE
     assert task.metadata["source_revision"] == ALE_BENCH_SOURCE_REVISION
-    assert (
-        task.metadata["statement_sha256"] == hashlib.sha256(statement.strip().encode()).hexdigest()
-    )
+    asset_directory = Path(task.metadata["public_asset_directory"])
+    assert asset_directory.is_absolute()
+    assert not asset_directory.exists()
+    assert task.metadata["statement_sha256"] == hashlib.sha256(statement.encode()).hexdigest()
+    assets = task.metadata["public_assets"]
+    assert assets["example_input"] == "official sample input\n"
+    assert assets["example_output"] == "official sample output\n"
+    assert assets["tools_readme"] == "official tools guide\n"
+    assert assets["statement_images"][0]["reference"] == "./images/diagram.png"
+    frame = assets["statement_images"][0]["frames"][0]
+    assert frame["source_archive_member"] == "ahc017//images/diagram.png"
+    assert frame["path"] == "images/diagram.png"
+    assert frame["sha256"] == hashlib.sha256(b"fixture-png").hexdigest()
+    assert frame["size_bytes"] == len(b"fixture-png")
+    assert "data_base64" not in frame
+    canonical_assets = json.dumps(
+        assets,
+        allow_nan=False,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    assert task.metadata["public_assets_sha256"] == hashlib.sha256(canonical_assets).hexdigest()
     assert len(task.metadata["catalog_sha256"]) == 64
     assert len(task.metadata["archive_sha256"]) == 64
     public_projection = f"{task.problem}\n{dict(task.metadata)!r}\n{dict(task.task_payload)!r}"
     assert "99991" not in public_projection
     assert "must-not-enter-workflow-input" not in public_projection
+    assert str((tmp_path / "ahc017.zip").resolve()) not in public_projection
+
+
+def test_public_image_isolated_and_reachable_from_an_agent_workspace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    _write_dataset(dataset)
+    task = load_tasks(dataset)[0]
+    verifier = create_verifier(
+        {
+            "data_dir": str(dataset),
+            "source_revision": ALE_BENCH_SOURCE_REVISION,
+        }
+    )
+    workspace = tmp_path / "agent-workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+
+    asset_directory = Path(task.metadata["public_asset_directory"])
+    frame = task.metadata["public_assets"]["statement_images"][0]["frames"][0]
+    content = (asset_directory / frame["path"]).read_bytes()
+
+    assert hashlib.sha256(content).hexdigest() == frame["sha256"]
+    assert [
+        path.relative_to(asset_directory).as_posix()
+        for path in asset_directory.rglob("*")
+        if path.is_file()
+    ] == ["images/diagram.png"]
+    verifier.close()
+    assert not asset_directory.exists()
+
+
+def test_verifier_cleanup_is_scoped_to_its_public_asset_directories(tmp_path: Path) -> None:
+    first_dataset = tmp_path / "first"
+    second_dataset = tmp_path / "second"
+    first_dataset.mkdir()
+    second_dataset.mkdir()
+    _write_dataset(first_dataset)
+    _write_dataset(second_dataset)
+    _write_task_archive(second_dataset, example_input="different public sample\n")
+    first_task = load_catalog(first_dataset, _materialize_public_assets=True)[0]
+    first_verifier = AleBenchVerifier(
+        task_inputs=(first_task,),
+        source_revision=ALE_BENCH_SOURCE_REVISION,
+        session_factory=lambda _task_id: None,
+    )
+    second_task = load_catalog(second_dataset, _materialize_public_assets=True)[0]
+    second_directory = Path(second_task.metadata["public_asset_directory"])
+
+    first_verifier.close()
+
+    assert second_directory.is_dir()
+    second_verifier = AleBenchVerifier(
+        task_inputs=(second_task,),
+        source_revision=ALE_BENCH_SOURCE_REVISION,
+        session_factory=lambda _task_id: None,
+    )
+    second_verifier.close()
+    assert not second_directory.exists()
+
+
+def test_recipe_keeps_external_data_explicit_and_submission_rules_in_workflow() -> None:
+    run_config = read_config_mapping(PACKAGE_ROOT / "config.yaml")
+    verifier_config = run_config["verifiers"]["ale_bench_verifier"]["options"]["config"]
+    assert verifier_config["data_dir"] == "examples/math/ale_bench/data"
+    assert not (PACKAGE_ROOT / "instances").exists()
+    assert not (PACKAGE_ROOT / "official").exists()
+
+    runtime_options = run_config["runtimes"]["solver"]["options"]
+    assert {"keep_workspaces", "reuse_workspace", "workspace_root"}.isdisjoint(runtime_options)
+
+    workflow = load_workflow_config(PACKAGE_ROOT / "workflow.yaml")
+    solver_role = next(role for role in workflow.roles if role.id == "algorithm_engineer")
+    assert "self-contained C++20 program" in (solver_role.system_prompt or "")
+    assert solver_role.input_template is not None
+    assert "{problem}" in solver_role.input_template
+    assert "{metadata}" in solver_role.input_template
+    assert "public_asset_directory" in solver_role.input_template
 
 
 def test_workflow_input_accepts_the_official_problem_object_shape() -> None:
@@ -260,6 +360,7 @@ def test_public_verifier_preserves_official_score_and_candidate_binding() -> Non
     assert result.details["dataset_provenance"] == {
         "catalog_sha256": "a" * 64,
         "archive_sha256": "b" * 64,
+        "public_assets_sha256": task.metadata["public_assets_sha256"],
     }
     metrics = result.details["metrics"]
     assert metrics["judge_result"] == "ACCEPTED"
@@ -401,18 +502,30 @@ def test_official_dependency_session_and_data_environment_are_lazy(
     (tmp_path / "problem_ids_lite.txt").write_text("ahc017\n", encoding="utf-8")
     task = load_catalog(tmp_path, catalog_filename="problem_ids_lite.txt")[0]
     session = FakeAleSession(_fixture("accepted_public.json"))
-    starts: list[tuple[dict[str, Any], str | None]] = []
+    starts: list[tuple[dict[str, Any], str | None, Path]] = []
+    tool_roots: list[Path] = []
+
+    data_module = types.SimpleNamespace(tempfile=tempfile)
 
     def start(**options: Any) -> FakeAleSession:
-        starts.append((options, os.environ.get("ALE_BENCH_DATA")))
+        cache = Path(os.environ["ALE_BENCH_CACHE"])
+        (cache / "created-by-session.txt").write_text("temporary", encoding="utf-8")
+        tool_root = Path(data_module.tempfile.mkdtemp(prefix="official-ale-tools-"))
+        (tool_root / "generated-tool.txt").write_text("temporary", encoding="utf-8")
+        tool_roots.append(tool_root)
+        starts.append((options, os.environ.get("ALE_BENCH_DATA"), cache))
         return session
 
     monkeypatch.setitem(
         sys.modules,
         "ale_bench",
-        types.SimpleNamespace(__version__="1.6.1", start=start),
+        types.SimpleNamespace(__version__="1.6.1", start=start, data=data_module),
     )
+    previous_tempdir = tmp_path / "previous-tempdir"
+    previous_tempdir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(previous_tempdir))
     monkeypatch.setenv("ALE_BENCH_DATA", "/previous/dataset")
+    monkeypatch.setenv("ALE_BENCH_CACHE", "/previous/cache")
     verifier = create_verifier(
         {
             "data_dir": str(tmp_path),
@@ -434,9 +547,15 @@ def test_official_dependency_session_and_data_environment_are_lazy(
                 "run_visualization_server": False,
             },
             str(tmp_path),
+            starts[0][2],
         )
     ]
     assert os.environ["ALE_BENCH_DATA"] == "/previous/dataset"
+    assert os.environ["ALE_BENCH_CACHE"] == "/previous/cache"
+    assert not starts[0][2].exists()
+    assert tempfile.tempdir == str(previous_tempdir)
+    assert data_module.tempfile is tempfile
+    assert tool_roots and all(not path.exists() for path in tool_roots)
     assert session.closed is True
     assert result.details["toolkit_version"] == "1.6.1"
 
@@ -444,6 +563,143 @@ def test_official_dependency_session_and_data_environment_are_lazy(
     with pytest.raises(ValueError, match="unknown ALE-Bench task_id 'ahc039'"):
         verifier.verify(_request(full_only_task))
     assert len(starts) == 1
+
+
+def test_official_session_start_failure_removes_cache_and_restores_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_dataset(tmp_path)
+    task = load_tasks(tmp_path)[0]
+    cache_paths: list[Path] = []
+    data_module = types.SimpleNamespace(tempfile=tempfile)
+
+    def start(**options: Any) -> FakeAleSession:
+        cache = Path(os.environ["ALE_BENCH_CACHE"])
+        (cache / "partial-start.txt").write_text("temporary", encoding="utf-8")
+        cache_paths.append(cache)
+        tool_root = Path(data_module.tempfile.mkdtemp(prefix="partial-official-tools-"))
+        (tool_root / "generated-tool.txt").write_text("temporary", encoding="utf-8")
+        cache_paths.append(tool_root)
+        raise RuntimeError("session start failed")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "ale_bench",
+        types.SimpleNamespace(__version__="1.6.1", start=start, data=data_module),
+    )
+    monkeypatch.setenv("ALE_BENCH_DATA", "/previous/dataset")
+    monkeypatch.setenv("ALE_BENCH_CACHE", "/previous/cache")
+    verifier = create_verifier(
+        {
+            "data_dir": str(tmp_path),
+            "source_revision": ALE_BENCH_SOURCE_REVISION,
+        }
+    )
+
+    with pytest.raises(RuntimeError, match="session start failed"):
+        verifier.verify(_request(task))
+
+    assert cache_paths and all(not path.exists() for path in cache_paths)
+    assert os.environ["ALE_BENCH_DATA"] == "/previous/dataset"
+    assert os.environ["ALE_BENCH_CACHE"] == "/previous/cache"
+    assert data_module.tempfile is tempfile
+
+
+def test_official_evaluation_failure_removes_session_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_dataset(tmp_path)
+    task = load_tasks(tmp_path)[0]
+    session = FakeAleSession(_fixture("accepted_public.json"))
+    cache_paths: list[Path] = []
+    data_module = types.SimpleNamespace(tempfile=tempfile)
+
+    def start(**options: Any) -> FakeAleSession:
+        cache = Path(os.environ["ALE_BENCH_CACHE"])
+        (cache / "evaluation.txt").write_text("temporary", encoding="utf-8")
+        cache_paths.append(cache)
+        tool_root = Path(data_module.tempfile.mkdtemp(prefix="evaluation-official-tools-"))
+        (tool_root / "generated-tool.txt").write_text("temporary", encoding="utf-8")
+        cache_paths.append(tool_root)
+        return session
+
+    def fail_evaluation(code: str, **options: Any) -> dict[str, Any]:
+        raise RuntimeError("official evaluator failed")
+
+    monkeypatch.setattr(session, "public_eval", fail_evaluation)
+    monkeypatch.setitem(
+        sys.modules,
+        "ale_bench",
+        types.SimpleNamespace(__version__="1.6.1", start=start, data=data_module),
+    )
+    verifier = create_verifier(
+        {
+            "data_dir": str(tmp_path),
+            "source_revision": ALE_BENCH_SOURCE_REVISION,
+        }
+    )
+
+    with pytest.raises(RuntimeError, match="official evaluator failed"):
+        verifier.verify(_request(task))
+
+    assert session.closed is True
+    assert cache_paths and all(not path.exists() for path in cache_paths)
+    assert data_module.tempfile is tempfile
+
+
+def test_official_verifier_rejects_archive_changed_before_session_start(
+    tmp_path: Path,
+) -> None:
+    _write_dataset(tmp_path)
+    task = load_tasks(tmp_path)[0]
+    verifier = create_verifier(
+        {
+            "data_dir": str(tmp_path),
+            "source_revision": ALE_BENCH_SOURCE_REVISION,
+        }
+    )
+    _write_task_archive(tmp_path, example_input="changed before evaluation\n")
+
+    with pytest.raises(RuntimeError, match="changed after task loading"):
+        verifier.verify(_request(task))
+
+
+def test_official_verifier_rejects_archive_changed_during_evaluation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_dataset(tmp_path)
+    task = load_tasks(tmp_path)[0]
+    session = FakeAleSession(_fixture("accepted_public.json"))
+    data_module = types.SimpleNamespace(tempfile=tempfile)
+
+    def mutate_archive(code: str, **options: Any) -> dict[str, Any]:
+        _write_task_archive(tmp_path, example_input="changed during evaluation\n")
+        return _fixture("accepted_public.json")
+
+    monkeypatch.setattr(session, "public_eval", mutate_archive)
+    monkeypatch.setitem(
+        sys.modules,
+        "ale_bench",
+        types.SimpleNamespace(
+            __version__="1.6.1",
+            start=lambda **options: session,
+            data=data_module,
+        ),
+    )
+    verifier = create_verifier(
+        {
+            "data_dir": str(tmp_path),
+            "source_revision": ALE_BENCH_SOURCE_REVISION,
+        }
+    )
+
+    with pytest.raises(RuntimeError, match="changed after task loading"):
+        verifier.verify(_request(task))
+
+    assert session.closed is True
 
 
 def test_factory_defaults_to_the_full_catalog(
@@ -462,6 +718,7 @@ def test_factory_defaults_to_the_full_catalog(
         ),
     }
     starts: list[tuple[str, bool]] = []
+    data_module = types.SimpleNamespace(tempfile=tempfile)
 
     def start(**options: Any) -> FakeAleSession:
         task_id = options["problem_id"]
@@ -471,7 +728,7 @@ def test_factory_defaults_to_the_full_catalog(
     monkeypatch.setitem(
         sys.modules,
         "ale_bench",
-        types.SimpleNamespace(__version__="1.6.1", start=start),
+        types.SimpleNamespace(__version__="1.6.1", start=start, data=data_module),
     )
     verifier = create_verifier(
         {
@@ -501,6 +758,39 @@ def test_judge_dataset_mismatch_fails_and_closes_session() -> None:
     assert session.closed is True
 
 
+def test_official_evaluator_failure_closes_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = _task_input()
+    session = FakeAleSession(_fixture("accepted_public.json"))
+
+    def fail_evaluation(code: str, **options: Any) -> dict[str, Any]:
+        raise RuntimeError("official evaluator failed")
+
+    monkeypatch.setattr(session, "public_eval", fail_evaluation)
+    verifier = _verifier({"ahc017": session}, (task,))
+
+    with pytest.raises(RuntimeError, match="official evaluator failed"):
+        verifier.verify(_request(task))
+
+    assert session.closed is True
+
+
+def test_unsupported_session_version_closes_session() -> None:
+    task = _task_input()
+    session = FakeAleSession(_fixture("accepted_public.json"))
+    verifier = AleBenchVerifier(
+        task_inputs=(task,),
+        source_revision=ALE_BENCH_SOURCE_REVISION,
+        session_factory=lambda task_id: (session, "1.5.0"),
+    )
+
+    with pytest.raises(RuntimeError, match="Unsupported ALE-Bench toolkit version"):
+        verifier.verify(_request(task))
+
+    assert session.closed is True
+
+
 def test_factory_rejects_unknown_config_and_unaudited_revision(tmp_path: Path) -> None:
     _write_dataset(tmp_path)
     base = {
@@ -521,6 +811,7 @@ def test_unsupported_toolkit_version_fails_before_session_side_effects(
     _write_dataset(tmp_path)
     task = load_tasks(tmp_path)[0]
     starts: list[dict[str, Any]] = []
+    data_module = types.SimpleNamespace(tempfile=tempfile)
 
     def start(**options: Any) -> FakeAleSession:
         starts.append(options)
@@ -529,7 +820,7 @@ def test_unsupported_toolkit_version_fails_before_session_side_effects(
     monkeypatch.setitem(
         sys.modules,
         "ale_bench",
-        types.SimpleNamespace(__version__="1.5.0", start=start),
+        types.SimpleNamespace(__version__="1.5.0", start=start, data=data_module),
     )
     monkeypatch.setenv("ALE_BENCH_DATA", "/previous/dataset")
     verifier = create_verifier(
@@ -545,7 +836,7 @@ def test_unsupported_toolkit_version_fails_before_session_side_effects(
     message = str(error.value)
     assert "expected '1.6.1'" in message
     assert "actual '1.5.0'" in message
-    assert "@v1.6.1" in message
+    assert f"@{ALE_BENCH_SOURCE_REVISION}" in message
     assert starts == []
     assert os.environ["ALE_BENCH_DATA"] == "/previous/dataset"
 

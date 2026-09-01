@@ -14,20 +14,6 @@ BENCHMARK_NAME = "algotune"
 
 _TASK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_]*\Z")
 _CATEGORY = re.compile(r"(?im)^Category:\s*([a-z0-9_-]+)\s*$")
-_SUBMISSION_CONTRACT = """## Submission contract
-
-Return Python source for `solver.py` that defines:
-
-```python
-class Solver:
-    def solve(self, problem, **kwargs):
-        ...
-```
-
-The official evaluator checks output correctness before measuring speedup over
-the reference implementation. Return only the source file, optionally inside
-one Python code fence.
-"""
 
 
 def load_tasks(upstream_root: Path) -> tuple[WorkflowInput, ...]:
@@ -68,11 +54,10 @@ def load_tasks(upstream_root: Path) -> tuple[WorkflowInput, ...]:
         category_match = _CATEGORY.search(description)
         if category_match is None:
             raise ValueError(f"AlgoTune task {task_id!r} has no Category field")
-        problem = f"{description}\n\n{_SUBMISSION_CONTRACT}"
         tasks.append(
             WorkflowInput(
                 input_id=task_id,
-                problem=problem,
+                problem=description,
                 metadata={
                     "benchmark": BENCHMARK_NAME,
                     "task_id": task_id,

@@ -1,8 +1,11 @@
 """Shared layout, registration, and source-audit checks for Math benchmarks."""
 
 import json
+import os
 import shutil
 import subprocess
+import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -20,12 +23,25 @@ from examples.math.horizon_math.verifier import (
     HorizonMathVerifier,
 )
 from examples.math.registry import MATH_VERIFIERS, register_math_verifiers
-from examples.math.verifier_support import audit_git_checkout
+from examples.math.verifier_support import (
+    audit_git_checkout,
+    candidate_process_environment,
+    run_candidate_process,
+)
 
 BENCHMARK_PACKAGES = {
     "horizon_math": "math.horizon_math",
     "ale_bench": "math.ale_bench",
     "algotune": "math.algotune",
+}
+THIN_PACKAGE_FILES = {
+    ".gitignore",
+    "README.md",
+    "__init__.py",
+    "config.yaml",
+    "problem.py",
+    "verifier.py",
+    "workflow.yaml",
 }
 FIXTURE_ROOT = Path(__file__).parent / "fixtures"
 
@@ -37,6 +53,38 @@ def test_benchmark_adapters_are_task_owned_and_registered() -> None:
         assert (repository_root / "examples" / "math" / package / "problem.py").is_file()
         assert (repository_root / "examples" / "math" / package / "verifier.py").is_file()
         assert verifier_name in MATH_VERIFIERS
+
+
+def test_benchmark_packages_do_not_vendor_upstream_suites() -> None:
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is unavailable")
+    repository_root = Path(__file__).resolve().parents[4]
+
+    for package in BENCHMARK_PACKAGES:
+        prefix = Path("examples") / "math" / package
+        completed = subprocess.run(
+            (
+                git,
+                "-C",
+                str(repository_root),
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+                str(prefix),
+            ),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        tracked_names = {
+            Path(line).relative_to(prefix).as_posix()
+            for line in completed.stdout.splitlines()
+            if line and (repository_root / line).is_file()
+        }
+        assert tracked_names == THIN_PACKAGE_FILES
 
 
 def test_fresh_registry_composes_all_three_benchmark_verifiers(
@@ -120,6 +168,95 @@ def test_source_audit_rejects_dirty_validator_code(tmp_path: Path) -> None:
         )
 
 
+def test_candidate_environment_keeps_temporary_outputs_in_workspace(tmp_path: Path) -> None:
+    environment = candidate_process_environment(tmp_path)
+
+    assert environment["TMPDIR"] == str(tmp_path)
+    assert environment["TMP"] == str(tmp_path)
+    assert environment["TEMP"] == str(tmp_path)
+    assert environment["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert environment["PYTHONPYCACHEPREFIX"] == str(tmp_path / "pycache")
+    assert environment["XDG_CACHE_HOME"] == str(tmp_path / "cache")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="candidate process supervision requires POSIX")
+def test_candidate_timeout_reaps_descendant_processes(tmp_path: Path) -> None:
+    ready = tmp_path / "descendant-started.txt"
+    release = tmp_path / "release-descendant.txt"
+    sentinel = tmp_path / "orphan-output.txt"
+    child = "\n".join(
+        (
+            "import pathlib, signal, time",
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+            f"pathlib.Path({str(ready)!r}).write_text('ready', encoding='utf-8')",
+            f"release = pathlib.Path({str(release)!r})",
+            "while not release.exists():",
+            "    time.sleep(0.01)",
+            f"pathlib.Path({str(sentinel)!r}).write_text('leaked', encoding='utf-8')",
+        )
+    )
+    parent = (
+        "import subprocess,sys,time; "
+        f"subprocess.Popen([sys.executable, '-c', {child!r}], "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        "time.sleep(10)"
+    )
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_candidate_process(
+            (sys.executable, "-c", parent),
+            cwd=tmp_path,
+            timeout_s=0.5,
+            env=candidate_process_environment(tmp_path),
+        )
+
+    assert ready.is_file(), "the descendant must start before the timeout"
+    release.write_text("release", encoding="utf-8")
+    time.sleep(0.5)
+    assert not sentinel.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="candidate process supervision requires POSIX")
+def test_candidate_success_reaps_descendant_processes(tmp_path: Path) -> None:
+    ready = tmp_path / "descendant-started.txt"
+    release = tmp_path / "release-descendant.txt"
+    sentinel = tmp_path / "orphan-output.txt"
+    child = "\n".join(
+        (
+            "import pathlib, signal, time",
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+            f"pathlib.Path({str(ready)!r}).write_text('ready', encoding='utf-8')",
+            f"release = pathlib.Path({str(release)!r})",
+            "while not release.exists():",
+            "    time.sleep(0.01)",
+            f"pathlib.Path({str(sentinel)!r}).write_text('leaked', encoding='utf-8')",
+        )
+    )
+    parent = "\n".join(
+        (
+            "import pathlib, subprocess, sys, time",
+            f"subprocess.Popen([sys.executable, '-c', {child!r}],",
+            "    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
+            f"ready = pathlib.Path({str(ready)!r})",
+            "while not ready.exists():",
+            "    time.sleep(0.01)",
+        )
+    )
+
+    completed = run_candidate_process(
+        (sys.executable, "-c", parent),
+        cwd=tmp_path,
+        timeout_s=5.0,
+        env=candidate_process_environment(tmp_path),
+    )
+
+    assert completed.returncode == 0
+    assert ready.is_file(), "the descendant must start before the parent exits"
+    release.write_text("release", encoding="utf-8")
+    time.sleep(0.5)
+    assert not sentinel.exists()
+
+
 def _benchmark_roots(tmp_path: Path) -> dict[str, Path]:
     horizon_root = tmp_path / "HorizonMath"
     shutil.copytree(FIXTURE_ROOT / "horizon_math" / "catalog", horizon_root / "data")
@@ -162,10 +299,14 @@ def _write_ale_archive(path: Path) -> None:
             "time_limit": 2.0,
             "memory_limit": 1073741824,
         },
+        "image_files": {},
     }
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("ahc017/data.json", json.dumps(payload))
         archive.writestr("ahc017/statement_en.md", "Optimize the fixture graph.\n")
+        archive.writestr("ahc017/example_input.txt", "fixture input\n")
+        archive.writestr("ahc017/example_output.txt", "fixture output\n")
+        archive.writestr("ahc017/tools/README.md", "fixture tools\n")
 
 
 def _run_mapping(

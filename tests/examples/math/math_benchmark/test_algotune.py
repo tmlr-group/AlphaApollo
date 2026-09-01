@@ -12,6 +12,7 @@ import pytest
 
 from alphaapollo.reasoning.verification import VerificationRequest, Verifier
 from alphaapollo.workflows import WorkflowInput
+from alphaapollo.workflows.config import load_run_config
 from examples.math.algotune import SOURCE_REVISION, create_verifier, load_tasks
 from examples.math.algotune.verifier import AlgoTuneVerifier
 
@@ -77,8 +78,7 @@ def test_load_tasks_projects_official_layout_without_importing_task_modules() ->
     assert len(tasks) == 1
     assert isinstance(tasks[0], WorkflowInput)
     assert tasks[0].input_id == "toy_speed"
-    assert tasks[0].problem.startswith("Implement solve(problem)")
-    assert "class Solver:" in tasks[0].problem
+    assert tasks[0].problem == (task_root / "description.txt").read_text(encoding="utf-8").strip()
     assert dict(tasks[0].metadata) == {
         "benchmark": "algotune",
         "task_id": "toy_speed",
@@ -103,6 +103,27 @@ def test_load_tasks_rejects_an_incomplete_official_task(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="missing_source.*missing_source.py"):
         load_tasks(tmp_path)
+
+
+def test_config_pins_source_and_requires_injected_inputs() -> None:
+    repository_root = Path(__file__).resolve().parents[4]
+    package_root = repository_root / "examples" / "math" / "algotune"
+
+    config = load_run_config(package_root / "config.yaml")
+
+    assert config.dataset.path == package_root / "injected-inputs.jsonl"
+    assert not config.dataset.path.exists()
+    verifier_config = config.verifiers["algotune_verifier"].options["config"]
+    assert verifier_config == {
+        "upstream_root": "examples/math/algotune/upstream",
+        "data_dir": "examples/math/algotune/data",
+        "generation_file": "examples/math/algotune/upstream/reports/generation.json",
+        "source_revision": SOURCE_REVISION,
+        "timeout_s": 3600,
+    }
+    runtime_options = config.runtimes["solver"].options
+    assert "workspace_root" not in runtime_options
+    assert "keep_workspaces" not in runtime_options
 
 
 def test_verifier_exposes_correctness_and_speedup() -> None:
@@ -181,9 +202,11 @@ def test_create_verifier_defers_official_command_until_verification(
     )
 
     assert isinstance(verifier, Verifier)
-    with patch("examples.math.algotune.verifier.subprocess.run") as run:
+    temporary_paths: list[Path] = []
+    with patch("examples.math.algotune.verifier.run_candidate_process") as run:
 
         def complete(command, **kwargs):
+            temporary_paths.append(Path(kwargs["env"]["TMPDIR"]))
             results_dir = Path(command[command.index("--results-dir") + 1])
             assert (results_dir / "alphaapollo" / "toy_speed" / "solver.py").read_text(
                 encoding="utf-8"
@@ -239,13 +262,70 @@ def test_create_verifier_defers_official_command_until_verification(
     assert command[command.index("--tasks") + 1] == "toy_speed"
     assert "--num-runs" not in command
     assert run.call_args.kwargs["cwd"] == upstream_root.resolve()
-    assert run.call_args.kwargs["timeout"] == 12.0
+    assert run.call_args.kwargs["timeout_s"] == 12.0
     child_environment = run.call_args.kwargs["env"]
     assert "ALPHAAPOLLO_TEST_API_KEY" not in child_environment
     assert child_environment["ALGOTUNE_HF_DISABLE"] == "1"
     assert child_environment["DATA_DIR"] == str(data_dir.resolve())
     assert Path(child_environment["TMPDIR"]).name.startswith("alphaapollo-algotune-")
+    assert child_environment["TMP"] == child_environment["TMPDIR"]
+    assert child_environment["TEMP"] == child_environment["TMPDIR"]
+    assert child_environment["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert child_environment["PYTHONPYCACHEPREFIX"].startswith(child_environment["TMPDIR"])
+    assert child_environment["XDG_CACHE_HOME"].startswith(child_environment["TMPDIR"])
     assert child_environment["PYTHONHASHSEED"] == "0"
+    assert temporary_paths and all(not path.exists() for path in temporary_paths)
+
+
+def test_official_evaluator_cleans_temporary_files_after_failure(tmp_path: Path) -> None:
+    upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
+    verifier = create_verifier(
+        {
+            "upstream_root": str(upstream_root),
+            "data_dir": str(data_dir),
+        }
+    )
+    task = load_tasks(upstream_root)[0]
+    temporary_paths: list[Path] = []
+
+    with patch("examples.math.algotune.verifier.run_candidate_process") as run:
+
+        def fail(command, **kwargs):
+            temporary_paths.append(Path(kwargs["env"]["TMPDIR"]))
+            return subprocess.CompletedProcess(command, 9, "", "fixture failure")
+
+        run.side_effect = fail
+        result = verifier.verify(_request_for(task))
+
+    assert result.verdict == "inconclusive"
+    assert "exited with code 9" in result.feedback
+    assert temporary_paths and all(not path.exists() for path in temporary_paths)
+
+
+def test_official_evaluator_cleans_temporary_files_after_timeout(tmp_path: Path) -> None:
+    upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
+    verifier = create_verifier(
+        {
+            "upstream_root": str(upstream_root),
+            "data_dir": str(data_dir),
+            "timeout_s": 0.25,
+        }
+    )
+    task = load_tasks(upstream_root)[0]
+    temporary_paths: list[Path] = []
+
+    with patch("examples.math.algotune.verifier.run_candidate_process") as run:
+
+        def time_out(command, **kwargs):
+            temporary_paths.append(Path(kwargs["env"]["TMPDIR"]))
+            raise subprocess.TimeoutExpired(command, kwargs["timeout_s"])
+
+        run.side_effect = time_out
+        result = verifier.verify(_request_for(task))
+
+    assert result.verdict == "inconclusive"
+    assert "timed out" in result.feedback
+    assert temporary_paths and all(not path.exists() for path in temporary_paths)
 
 
 def test_official_verifier_rejects_root_baseline_data_changed_after_first_score(
@@ -269,7 +349,7 @@ def test_official_verifier_rejects_root_baseline_data_changed_after_first_score(
         metadata=dict(task.metadata),
     )
 
-    with patch("examples.math.algotune.verifier.subprocess.run") as run:
+    with patch("examples.math.algotune.verifier.run_candidate_process") as run:
 
         def complete(command, **kwargs):
             output = Path(command[command.index("--output") + 1])
@@ -313,7 +393,7 @@ def test_official_verifier_rejects_external_data_changed_during_score(
         metadata=dict(task.metadata),
     )
 
-    with patch("examples.math.algotune.verifier.subprocess.run") as run:
+    with patch("examples.math.algotune.verifier.run_candidate_process") as run:
 
         def complete(command, **kwargs):
             output = Path(command[command.index("--output") + 1])
@@ -345,7 +425,7 @@ def test_official_verifier_rejects_generation_manifest_changed_after_creation(
     generation_file.write_text('{"toy_speed": {"target_time_ms": 200}}\n', encoding="utf-8")
     task = load_tasks(upstream_root)[0]
 
-    with patch("examples.math.algotune.verifier.subprocess.run") as run:
+    with patch("examples.math.algotune.verifier.run_candidate_process") as run:
         result = verifier.verify(
             VerificationRequest(
                 request_id="toy_speed:verify",
@@ -373,6 +453,16 @@ def test_verifier_rejects_mismatched_task_provenance() -> None:
 
     with pytest.raises(ValueError, match="mismatched source_revision"):
         _verifier(_FakeEvaluator((True, 2.0, ""))).verify(request)
+
+
+def _request_for(task: WorkflowInput) -> VerificationRequest:
+    return VerificationRequest(
+        request_id=f"{task.input_id}:verify",
+        problem=task.problem,
+        candidate=DEFAULT_CANDIDATE,
+        candidate_ref="candidate-one",
+        metadata=dict(task.metadata),
+    )
 
 
 def _official_layout(tmp_path: Path) -> tuple[Path, Path, Path, Path, Path]:

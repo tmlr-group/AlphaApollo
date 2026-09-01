@@ -1,7 +1,7 @@
 [
   {
     "id": "numeric_demo",
-    "prompt": "Return a high-precision value for the demo constant.",
+    "prompt": "Return a high-precision value for the demo constant.\n",
     "output_type": "constant",
     "domain": "special_functions",
     "evaluation_mode": "ground_truth_computable",

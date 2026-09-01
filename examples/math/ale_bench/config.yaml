@@ -1,0 +1,32 @@
+version: 1
+workflow: workflow.yaml
+# Tasks are injected with run_workflow(..., inputs=...), so this required
+# RunConfig field is not read by the adapter.
+dataset:
+  path: injected-inputs.jsonl
+  format: jsonl
+  input_key: problem
+  id_key: id
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex
+      model: Codex CLI default
+      concurrency: 1
+      session:
+        timeout_s: 1800
+        sandbox: workspace-write
+verifiers:
+  ale_bench_verifier:
+    type: custom
+    options:
+      name: math.ale_bench
+      config:
+        source_revision: f7d927906dc1dcd860ee086e4560d576438b1354
+        data_dir: examples/math/ale_bench/data
+environment:
+  type: none
+output:
+  directory: ../../../runs/math/ale_bench/apollo
+  format: jsonl

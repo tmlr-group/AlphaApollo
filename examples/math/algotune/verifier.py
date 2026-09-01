@@ -7,7 +7,6 @@ import json
 import math
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import threading
@@ -23,7 +22,11 @@ from examples.math.algotune.problem import (
     load_tasks,
     validate_task_id,
 )
-from examples.math.verifier_support import audit_git_checkout, candidate_process_environment
+from examples.math.verifier_support import (
+    audit_git_checkout,
+    candidate_process_environment,
+    run_candidate_process,
+)
 
 _MODEL_NAME = "alphaapollo"
 _FENCED_CODE = re.compile(r"```(?:python|py)?[^\n]*\n(.*?)```", flags=re.DOTALL | re.IGNORECASE)
@@ -31,6 +34,7 @@ _DATASET_FILENAME = re.compile(
     r"^(?P<task>.+)_T(?P<time>\d+)ms_n(?P<n>\d+)_size(?P<size>\d+)_"
     r"(?P<subset>train|test)\.jsonl$"
 )
+_AUDITED_SOURCE_PATHS = ("AlgoTuneTasks", "AlgoTuner", "scripts/evaluate_results.py")
 _PROVENANCE_FIELDS = (
     "source_revision",
     "source_path",
@@ -240,51 +244,62 @@ class _OfficialAlgoTuneEvaluator:
         task_root = self._upstream_root / "AlgoTuneTasks" / task_id
         if not task_root.is_dir():
             raise ValueError(f"unknown AlgoTune task {task_id!r}")
-        with tempfile.TemporaryDirectory(prefix="alphaapollo-algotune-") as temporary:
-            run_root = Path(temporary)
-            solver_root = run_root / "results" / _MODEL_NAME / task_id
-            solver_root.mkdir(parents=True)
-            (solver_root / "solver.py").write_text(solver_source, encoding="utf-8")
-            output_path = run_root / "evaluation.json"
-            command = [
-                self._python_executable,
-                str(self._evaluation_script),
-                "--results-dir",
-                str(run_root / "results"),
-                "--generation-file",
-                str(self._generation_file),
-                "--data-dir",
-                str(self._data_dir),
-                "--output",
-                str(output_path),
-                "--max-workers",
-                "1",
-                "--models",
-                _MODEL_NAME,
-                "--tasks",
-                task_id,
-            ]
-            completed = subprocess.run(
-                command,
-                cwd=self._upstream_root,
-                capture_output=True,
-                text=True,
-                timeout=self._timeout_s,
-                check=False,
-                env={
-                    **candidate_process_environment(run_root),
-                    # Evaluation must use the configured, provenance-bound data
-                    # rather than a moving Hugging Face cache or network fetch.
-                    "ALGOTUNE_HF_DISABLE": "1",
-                    "DATA_DIR": str(self._data_dir),
-                },
-            )
-            if completed.returncode != 0:
-                diagnostic = _diagnostic(completed.stderr, completed.stdout)
-                raise RuntimeError(
-                    f"official evaluator exited with code {completed.returncode}: {diagnostic}"
+        self._assert_source_unchanged()
+        try:
+            with tempfile.TemporaryDirectory(prefix="alphaapollo-algotune-") as temporary:
+                run_root = Path(temporary)
+                solver_root = run_root / "results" / _MODEL_NAME / task_id
+                solver_root.mkdir(parents=True)
+                (solver_root / "solver.py").write_text(solver_source, encoding="utf-8")
+                output_path = run_root / "evaluation.json"
+                command = [
+                    self._python_executable,
+                    str(self._evaluation_script),
+                    "--results-dir",
+                    str(run_root / "results"),
+                    "--generation-file",
+                    str(self._generation_file),
+                    "--data-dir",
+                    str(self._data_dir),
+                    "--output",
+                    str(output_path),
+                    "--max-workers",
+                    "1",
+                    "--models",
+                    _MODEL_NAME,
+                    "--tasks",
+                    task_id,
+                ]
+                completed = run_candidate_process(
+                    command,
+                    cwd=self._upstream_root,
+                    timeout_s=self._timeout_s,
+                    env={
+                        **candidate_process_environment(run_root),
+                        # Evaluation must use the configured, provenance-bound data
+                        # rather than a moving Hugging Face cache or network fetch.
+                        "ALGOTUNE_HF_DISABLE": "1",
+                        "DATA_DIR": str(self._data_dir),
+                    },
                 )
-            return _read_official_result(output_path, task_id)
+                if completed.returncode != 0:
+                    diagnostic = _diagnostic(completed.stderr, completed.stdout)
+                    raise RuntimeError(
+                        f"official evaluator exited with code {completed.returncode}: {diagnostic}"
+                    )
+                return _read_official_result(output_path, task_id)
+        finally:
+            self._assert_source_unchanged()
+
+    def _assert_source_unchanged(self) -> None:
+        try:
+            audit_git_checkout(
+                self._upstream_root,
+                expected_revision=SOURCE_REVISION,
+                relevant_paths=_AUDITED_SOURCE_PATHS,
+            )
+        except ValueError as exc:
+            raise RuntimeError("AlgoTune evaluator checkout changed after setup") from exc
 
 
 def create_verifier(config: Mapping[str, Any]) -> Verifier:
@@ -321,7 +336,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
     source_revision_verified = audit_git_checkout(
         upstream_root,
         expected_revision=SOURCE_REVISION,
-        relevant_paths=("AlgoTuneTasks", "AlgoTuner", "scripts/evaluate_results.py"),
+        relevant_paths=_AUDITED_SOURCE_PATHS,
     )
     evaluator = _OfficialAlgoTuneEvaluator(
         upstream_root=upstream_root,

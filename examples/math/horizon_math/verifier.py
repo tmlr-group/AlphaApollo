@@ -21,7 +21,11 @@ from examples.math.horizon_math.problem import (
     _load_problem_records,
     _required_file_sha256,
 )
-from examples.math.verifier_support import audit_git_checkout, candidate_process_environment
+from examples.math.verifier_support import (
+    audit_git_checkout,
+    candidate_process_environment,
+    run_candidate_process,
+)
 
 _Evaluator = Callable[..., Mapping[str, Any]]
 _AUDITED_EVALUATOR_PATHS = (
@@ -165,13 +169,10 @@ class _OfficialEvaluator:
                 "--json",
             ]
             try:
-                completed = subprocess.run(
+                completed = run_candidate_process(
                     command,
                     cwd=workspace,
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    timeout=self._timeout_s,
+                    timeout_s=self._timeout_s,
                     env=environment,
                 )
             except subprocess.TimeoutExpired as exc:
@@ -237,14 +238,14 @@ class HorizonMathVerifier(Verifier):
             raise ValueError("python_executable must be a non-empty string")
         resolved_sage_command = _validated_sage_command(sage_command)
         records, catalog_sha256 = _load_problem_records(upstream_root)
+        resolved_root = upstream_root.resolve()
         self._problems = {record["id"]: record for record in records}
         self._catalog_sha256 = catalog_sha256
-        self._baselines_sha256 = _required_file_sha256(
-            upstream_root.resolve() / "data" / "baselines.json"
-        )
+        self._baselines_sha256 = _required_file_sha256(resolved_root / "data" / "baselines.json")
+        self._upstream_root = resolved_root
         self._source_revision = source_revision
         self._source_revision_verified = audit_git_checkout(
-            upstream_root.resolve(),
+            resolved_root,
             expected_revision=UPSTREAM_REVISION,
             relevant_paths=_AUDITED_EVALUATOR_PATHS,
         )
@@ -253,7 +254,7 @@ class HorizonMathVerifier(Verifier):
         self._sage_command = resolved_sage_command
         if evaluator is None:
             self._evaluator = _OfficialEvaluator(
-                upstream_root.resolve(),
+                resolved_root,
                 required_digits=required_digits,
                 timeout_s=timeout_s,
                 python_executable=python_executable.strip(),
@@ -266,31 +267,24 @@ class HorizonMathVerifier(Verifier):
         return [self._verify(request) for request in requests]
 
     def _verify(self, request: VerificationRequest) -> VerificationResult:
-        task_id = request.metadata.get("task_id")
-        if not isinstance(task_id, str) or not task_id.strip():
-            raise ValueError("HorizonMath VerificationRequest metadata needs a task_id")
+        task_id = _request_task_id(request.metadata)
         try:
             problem = self._problems[task_id]
         except KeyError as exc:
             raise ValueError(f"unknown HorizonMath task_id {task_id!r}") from exc
         if request.problem != problem["prompt"]:
             raise ValueError(f"HorizonMath request problem does not match catalog task {task_id!r}")
-        expected_metadata = {
-            "benchmark": "horizon_math",
-            "source_revision": self._source_revision,
-            "catalog_sha256": self._catalog_sha256,
-            "baselines_sha256": self._baselines_sha256,
-        }
-        for field, expected in expected_metadata.items():
-            if request.metadata.get(field) != expected:
-                raise ValueError(f"HorizonMath request metadata has mismatched {field}")
 
         mode = problem["evaluation_mode"]
-        raw_result = self._evaluator(
-            task_id=task_id,
-            candidate=request.candidate,
-            evaluation_mode=mode,
-        )
+        self._assert_upstream_unchanged()
+        try:
+            raw_result = self._evaluator(
+                task_id=task_id,
+                candidate=request.candidate,
+                evaluation_mode=mode,
+            )
+        finally:
+            self._assert_upstream_unchanged()
         result = _json_mapping(raw_result, where="HorizonMath evaluator result")
         reported_task_id = result.get("problem_id")
         if reported_task_id is not None and reported_task_id != task_id:
@@ -319,6 +313,25 @@ class HorizonMathVerifier(Verifier):
             trust_level=2,
             false_positive_risk=0.0,
         )
+
+    def _assert_upstream_unchanged(self) -> None:
+        catalog = _required_file_sha256(self._upstream_root / "data" / "problems_full.json")
+        baselines = _required_file_sha256(self._upstream_root / "data" / "baselines.json")
+        if catalog != self._catalog_sha256 or baselines != self._baselines_sha256:
+            raise HorizonMathEvaluationError(
+                "HorizonMath catalog or baselines changed after verifier creation"
+            )
+        if self._source_revision_verified:
+            try:
+                audit_git_checkout(
+                    self._upstream_root,
+                    expected_revision=UPSTREAM_REVISION,
+                    relevant_paths=_AUDITED_EVALUATOR_PATHS,
+                )
+            except ValueError as exc:
+                raise HorizonMathEvaluationError(
+                    "HorizonMath evaluator checkout changed after verifier creation"
+                ) from exc
 
 
 def create_verifier(config: Mapping[str, Any]) -> Verifier:
@@ -445,6 +458,23 @@ def _json_mapping(value: object, *, where: str) -> dict[str, Any]:
     if not isinstance(decoded, dict):
         raise HorizonMathEvaluationError(f"{where} must be an object")
     return decoded
+
+
+def _request_task_id(metadata: Mapping[str, Any]) -> str:
+    task_id = metadata.get("task_id")
+    workflow_input_id = metadata.get("workflow_input_id")
+    for name, value in (("task_id", task_id), ("workflow_input_id", workflow_input_id)):
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise ValueError(f"HorizonMath {name} must be a non-empty string")
+    if isinstance(task_id, str) and isinstance(workflow_input_id, str):
+        if task_id.strip() != workflow_input_id.strip():
+            raise ValueError("HorizonMath task_id does not match workflow_input_id")
+    resolved = task_id if isinstance(task_id, str) else workflow_input_id
+    if not isinstance(resolved, str):
+        raise ValueError(
+            "HorizonMath VerificationRequest metadata needs task_id or workflow_input_id"
+        )
+    return resolved.strip()
 
 
 def _required_bool(result: Mapping[str, Any], name: str) -> bool:

@@ -3,7 +3,6 @@
 from examples.math.ale_bench.problem import (
     ALE_BENCH_CODE_LANGUAGE,
     ALE_BENCH_SOURCE_REVISION,
-    ALE_BENCH_TASK_IDS,
     AleBenchDataError,
     load_catalog,
     load_task,
@@ -15,7 +14,6 @@ from examples.math.ale_bench.verifier import AleBenchVerifier, create_verifier
 __all__ = [
     "ALE_BENCH_CODE_LANGUAGE",
     "ALE_BENCH_SOURCE_REVISION",
-    "ALE_BENCH_TASK_IDS",
     "AleBenchDataError",
     "AleBenchVerifier",
     "create_verifier",
