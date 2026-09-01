@@ -1,0 +1,182 @@
+"""Deterministic semantic oracle for sequential rollout compatibility."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+from alphaapollo.learning.rollout_contract import LearningTrajectoryBatch, RolloutBatch
+
+
+@dataclass(frozen=True, slots=True)
+class CompatibilityDifference:
+    path: str
+    expected: Any
+    actual: Any
+
+
+def compare_trajectory_batches(
+    expected: LearningTrajectoryBatch,
+    actual: LearningTrajectoryBatch,
+) -> tuple[CompatibilityDifference, ...]:
+    """Compare canonical trajectory semantics while ignoring timing only."""
+
+    return _differences(
+        _trajectory_semantics(expected),
+        _trajectory_semantics(actual),
+        path="trajectories",
+    )
+
+
+def compare_rollout_batches(
+    expected: RolloutBatch,
+    actual: RolloutBatch,
+) -> tuple[CompatibilityDifference, ...]:
+    """Compare deterministic tensor and non-tensor trainer input."""
+
+    differences: list[CompatibilityDifference] = []
+    differences.extend(_mapping_differences(expected.tensors, actual.tensors, "tensors"))
+    differences.extend(
+        _mapping_differences(expected.non_tensors, actual.non_tensors, "non_tensors")
+    )
+    differences.extend(
+        _differences(dict(expected.meta_info), dict(actual.meta_info), path="meta_info")
+    )
+    return tuple(differences)
+
+
+def compare_scheduled_rollouts(expected: Any, actual: Any) -> tuple[CompatibilityDifference, ...]:
+    """Compare canonical trajectories, terminal outcomes, and group eligibility."""
+
+    differences = list(compare_trajectory_batches(expected.trajectories, actual.trajectories))
+    differences.extend(
+        _differences(
+            [_outcome_semantics(outcome) for outcome in expected.outcomes],
+            [_outcome_semantics(outcome) for outcome in actual.outcomes],
+            path="outcomes",
+        )
+    )
+    differences.extend(
+        _differences(
+            [(item.group_id, item.decision.value, item.reasons) for item in expected.eligibility],
+            [(item.group_id, item.decision.value, item.reasons) for item in actual.eligibility],
+            path="eligibility",
+        )
+    )
+    return tuple(differences)
+
+
+def _trajectory_semantics(batch: LearningTrajectoryBatch) -> list[dict[str, Any]]:
+    return [
+        {
+            "task_id": trajectory.task_id,
+            "trajectory_id": trajectory.trajectory_id,
+            "job_id": trajectory.job_id,
+            "attempt_id": trajectory.attempt_id,
+            "group_id": trajectory.group_id,
+            "sample_id": trajectory.sample_id,
+            "requested_weights_version": trajectory.requested_weights_version,
+            "termination_reason": trajectory.termination_reason,
+            "initial_observation": trajectory.initial_observation,
+            "initial_environment_metadata": dict(trajectory.initial_environment_metadata),
+            "turns": [
+                {
+                    "index": turn.original_step_index,
+                    "prompt_token_ids": turn.prompt_token_ids,
+                    "response_token_ids": turn.response_token_ids,
+                    "rollout_logprobs": turn.rollout_logprobs,
+                    "executed_action": turn.executed_action,
+                    "pre_action_observation": turn.pre_action_observation,
+                    "raw_observation": turn.raw_observation,
+                    "next_prompt": turn.next_prompt,
+                    "reward": turn.raw_env_reward,
+                    "environment_done": turn.environment_done,
+                    "done": turn.done,
+                    "terminal_success": turn.terminal_success,
+                    "termination_reason": turn.termination_reason,
+                    "provenance": turn.provenance,
+                }
+                for turn in trajectory.turns
+            ],
+        }
+        for trajectory in batch.trajectories
+    ]
+
+
+def _outcome_semantics(outcome: Any) -> dict[str, Any]:
+    failure = outcome.failure
+    policy = outcome.observed_policy
+    return {
+        "job_id": outcome.attempt.job.job_id,
+        "attempt_id": outcome.attempt.attempt_id,
+        "trajectory_id": outcome.attempt.job.trajectory_id,
+        "group_id": outcome.attempt.job.group_id,
+        "sample_id": outcome.attempt.job.sample_id,
+        "retry_count": outcome.attempt.retry_count,
+        "superseded_attempt_id": outcome.attempt.superseded_attempt_id,
+        "requested_weights_version": outcome.attempt.job.requested_weights_version,
+        "status": outcome.status.value,
+        "observed_policy": policy,
+        "failure_scope": failure.scope.value if failure is not None else None,
+        "failure_reason": failure.reason if failure is not None else None,
+        "failure_stage": failure.stage if failure is not None else None,
+    }
+
+
+def _mapping_differences(
+    expected: Mapping[str, Any], actual: Mapping[str, Any], path: str
+) -> list[CompatibilityDifference]:
+    differences: list[CompatibilityDifference] = []
+    for key in sorted(set(expected) | set(actual)):
+        if key not in expected or key not in actual:
+            differences.append(
+                CompatibilityDifference(
+                    f"{path}.{key}",
+                    expected.get(key, "<missing>"),
+                    actual.get(key, "<missing>"),
+                )
+            )
+            continue
+        differences.extend(_differences(expected[key], actual[key], path=f"{path}.{key}"))
+    return differences
+
+
+def _differences(expected: Any, actual: Any, *, path: str) -> tuple[CompatibilityDifference, ...]:
+    if isinstance(expected, np.ndarray) or isinstance(actual, np.ndarray):
+        equal = np.array_equal(np.asarray(expected), np.asarray(actual))
+    elif hasattr(expected, "detach") and hasattr(actual, "detach"):
+        equal = np.array_equal(expected.detach().cpu().numpy(), actual.detach().cpu().numpy())
+    else:
+        try:
+            equal = expected == actual
+        except (TypeError, ValueError):
+            equal = False
+        if isinstance(equal, np.ndarray):
+            equal = bool(equal.all())
+    if equal:
+        return ()
+    if isinstance(expected, Mapping) and isinstance(actual, Mapping):
+        return tuple(_mapping_differences(expected, actual, path))
+    if (
+        isinstance(expected, Sequence)
+        and isinstance(actual, Sequence)
+        and not isinstance(expected, (str, bytes))
+        and not isinstance(actual, (str, bytes))
+        and len(expected) == len(actual)
+    ):
+        differences: list[CompatibilityDifference] = []
+        for index, (left, right) in enumerate(zip(expected, actual, strict=True)):
+            differences.extend(_differences(left, right, path=f"{path}[{index}]"))
+        return tuple(differences)
+    return (CompatibilityDifference(path, expected, actual),)
+
+
+__all__ = [
+    "CompatibilityDifference",
+    "compare_rollout_batches",
+    "compare_scheduled_rollouts",
+    "compare_trajectory_batches",
+]
