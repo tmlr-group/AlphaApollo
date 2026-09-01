@@ -119,9 +119,9 @@ class ReasoningRolloutConsumer:
             attempt.attempt_id: AgentTask(
                 task_id=trajectory_ids[index],
                 system="",
-                # Environment payload owns the task itself. The lifecycle contract
-                # still requires a non-empty user prompt for attribution/context.
-                prompt="Initialize the assigned Environment task.",
+                # Preserve the legacy empty agent prompt: the Environment payload
+                # owns the task and normally supplies the first observation.
+                prompt="",
                 job_id=attempt.job.job_id,
                 group_id=attempt.job.group_id,
                 attempt_id=attempt.attempt_id,
@@ -133,7 +133,12 @@ class ReasoningRolloutConsumer:
                 environment_slot=index,
                 environment_seed=environment_seeds[index],
                 task_payload=payloads[index],
-                metadata={"data_source": data_sources[index]},
+                metadata={
+                    "data_source": data_sources[index],
+                    # The Environment lifecycle requires non-empty attribution
+                    # context, but this value must not become a model message.
+                    "environment_user_prompt": "Initialize the assigned Environment task.",
+                },
             )
             for index, attempt in enumerate(attempts)
         }

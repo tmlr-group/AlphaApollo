@@ -33,6 +33,7 @@ class _Backend(GenerationBackend):
     def __init__(self) -> None:
         self.batch_sizes: list[int] = []
         self.seeds: list[list[int | None]] = []
+        self.messages: list[list[object]] = []
 
     @property
     def capabilities(self) -> BackendCapabilities:
@@ -57,6 +58,7 @@ class _Backend(GenerationBackend):
     def _generate_batch(self, requests):
         self.batch_sizes.append(len(requests))
         self.seeds.append([request.provider_options.get("seed") for request in requests])
+        self.messages.append([request.messages for request in requests])
         return [
             GenerationResponse(
                 request_id=request.request_id,
@@ -187,6 +189,8 @@ def test_reasoning_consumer_batches_active_trajectories_and_preserves_signals():
     rows = consumer.to_step_rows(trajectories)
 
     assert backend.batch_sizes == [2, 1]
+    assert backend.messages[0][0] == ({"role": "user", "content": "task 0"},)
+    assert backend.messages[0][1] == ({"role": "user", "content": "task 1"},)
     assert [len(item) for item in rows] == [1, 2]
     assert trajectories.trajectories[0].group_id == trajectories.trajectories[1].group_id
     assert rows[0][0]["raw_env_reward"] == 1.0
