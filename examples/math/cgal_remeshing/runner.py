@@ -93,6 +93,43 @@ class CgalToolRunner:
         _bind_feedback_tokens(result, digest)
         return result
 
+    def import_candidate(self, source: Path) -> dict[str, Any]:
+        """Copy an Agent-produced mesh into trusted storage and score it independently."""
+
+        source = Path(source).resolve()
+        if not source.is_file():
+            raise FileNotFoundError(f"CGAL candidate mesh is missing: {source}")
+        output = self.workspace / f"candidate-{self._next_snapshot:02d}.ply"
+        output.unlink(missing_ok=True)
+        shutil.copy2(source, output)
+        protocol = {
+            "action": "verify",
+            "reference_path": self._tool_path(self.reference_mesh),
+            "input_path": self._tool_path(output),
+            "output_path": self._tool_path(output),
+            "face_budget": self.face_budget,
+            "focus": None,
+            "batch_faces": 0,
+            "target_edge_scale": 0.75,
+            "placement_policy": "bounded_normal_change",
+        }
+        try:
+            result = self._run(protocol)
+        except Exception:
+            output.unlink(missing_ok=True)
+            raise
+        snapshot_id = f"mesh-{self._next_snapshot:02d}"
+        self._next_snapshot += 1
+        self._snapshots[snapshot_id] = output
+        digest = _sha256(output)
+        if result.get("snapshot_sha256") not in (None, digest):
+            self.discard(snapshot_id)
+            raise CgalProcessError("CGAL result digest does not match the imported candidate")
+        result["snapshot_id"] = snapshot_id
+        result["snapshot_sha256"] = digest
+        _bind_feedback_tokens(result, digest)
+        return result
+
     def snapshot_path(self, snapshot_id: str) -> Path:
         try:
             return self._snapshots[snapshot_id]

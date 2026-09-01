@@ -18,7 +18,9 @@ runtimes:
       workspace_root: runs/math/cgal-remeshing/workspaces
       session:
         timeout_s: 900
-        sandbox: workspace-write
+        # Current headless Codex approves MCP calls through --approve-for-me;
+        # the CGAL adapter itself confines paths and runs in networkless Podman.
+        sandbox: null
 verifiers:
   cgal_verifier:
     type: custom

@@ -6,12 +6,15 @@ from importlib import import_module
 from typing import Any
 
 _EXPORTS = {
+    "CGAL_SURFACE_REMESH_SPEC": "alphaapollo.common.execution.tools.cgal",
+    "CGAL_SURFACE_REMESH_TOOL_ID": "alphaapollo.common.execution.tools.cgal",
     "INTERNAL_PYTHON_TOOL_ID": "alphaapollo.common.execution.tools.base",
     "PI_SOURCE": "alphaapollo.common.execution.tools.base",
     "PI_SOURCE_COMMIT": "alphaapollo.common.execution.tools.base",
     "PUBLIC_TOOL_IDS": "alphaapollo.common.execution.tools.base",
     "BashTool": "alphaapollo.common.execution.tools.builtins.shell",
     "CostProgressRecord": "alphaapollo.common.execution.tools.schemas",
+    "CgalSurfaceRemeshTool": "alphaapollo.common.execution.tools.cgal",
     "EditTool": "alphaapollo.common.execution.tools.builtins.files",
     "ExecutionContext": "alphaapollo.common.execution.tools.base",
     "ExecutionPolicy": "alphaapollo.common.execution.tools.gateway",

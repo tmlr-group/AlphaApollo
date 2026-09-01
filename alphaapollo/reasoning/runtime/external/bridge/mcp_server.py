@@ -43,7 +43,12 @@ from collections.abc import Sequence
 import anyio
 from mcp.server.stdio import stdio_server
 
-from alphaapollo.common.execution.tools.base import PUBLIC_TOOL_IDS, ExecutionContext
+from alphaapollo.common.execution.tools.base import (
+    PUBLIC_TOOL_IDS,
+    ExecutionContext,
+    ToolSpec,
+    get_tool_spec,
+)
 from alphaapollo.common.execution.tools.mcp import build_mcp_server as build_server
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME as SERVER_NAME,
@@ -93,16 +98,34 @@ def main(argv: Sequence[str] | None = None) -> None:
         timeout_s=args.timeout_s,
     )
     if args.environment_socket is None:
-        bridge = GatewayToolBridge(
-            ToolGateway(), max_tool_calls=args.max_tool_calls, allowed_tool_ids=tool_ids
-        )
+        from alphaapollo.common.execution.tools.cgal import CGAL_SURFACE_REMESH_TOOL_ID
+
+        if CGAL_SURFACE_REMESH_TOOL_ID in tool_ids:
+            if len(tool_ids) != 1:
+                raise ValueError(
+                    "direct CGAL bridge cannot mix cgal_surface_remesh with other tools"
+                )
+            from pathlib import Path
+
+            from alphaapollo.common.environment.default import ExecutorToolBridge
+            from alphaapollo.common.execution.tools.cgal import CgalSurfaceRemeshTool
+
+            bridge = ExecutorToolBridge(
+                CgalSurfaceRemeshTool(working_directory=Path.cwd()),
+                max_tool_calls=args.max_tool_calls,
+                allowed_tool_ids=tool_ids,
+            )
+        else:
+            bridge = GatewayToolBridge(
+                ToolGateway(), max_tool_calls=args.max_tool_calls, allowed_tool_ids=tool_ids
+            )
     else:
         from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
             EnvironmentSocketToolBridge,
         )
 
         bridge = EnvironmentSocketToolBridge(args.environment_socket)
-    server = build_server(bridge, context, tool_ids=tool_ids)
+    server = build_server(bridge, context, tool_ids=tool_ids, specs=_tool_specs(tool_ids))
 
     async def serve() -> None:
         async with stdio_server() as (read_stream, write_stream):
@@ -112,6 +135,22 @@ def main(argv: Sequence[str] | None = None) -> None:
         anyio.run(serve)
     finally:
         bridge.close()
+
+
+def _tool_specs(tool_ids: Sequence[str]) -> tuple[ToolSpec, ...]:
+    """Resolve built-ins plus the optional direct CGAL tool for advertisement."""
+
+    from alphaapollo.common.execution.tools.cgal import (
+        CGAL_SURFACE_REMESH_SPEC,
+        CGAL_SURFACE_REMESH_TOOL_ID,
+    )
+
+    return tuple(
+        CGAL_SURFACE_REMESH_SPEC
+        if tool_id == CGAL_SURFACE_REMESH_TOOL_ID
+        else get_tool_spec(tool_id)
+        for tool_id in tool_ids
+    )
 
 
 if __name__ == "__main__":  # pragma: no cover - process entry point

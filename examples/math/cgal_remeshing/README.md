@@ -1,9 +1,10 @@
 # CGAL feature-preserving remeshing Workflow
 
 This task is the fifth native `examples/math` feedback loop. AlphaApollo calls
-Codex eight times in one reused workspace; Codex revises `strategy.json`, while
-the registered `math.cgal_remeshing` Verifier is the only owner of the fixture,
-CGAL process, mesh state, measurements, acceptance decision, and rollback.
+Codex eight times in one reused workspace. Codex revises `strategy.json` and
+directly calls the model-visible `cgal_surface_remesh` tool to produce a mesh.
+The registered `math.cgal_remeshing` Verifier independently measures that mesh
+against a protected reference and owns acceptance, rollback, and trusted state.
 
 The execution path is:
 
@@ -11,10 +12,10 @@ The execution path is:
 examples.math.main
   -> alphaapollo.workflows.run.run(config)
   -> external Codex edits strategy.json
-  -> CgalFeedbackVerifier
-  -> CgalToolSession
-  -> isolated CgalToolRunner / CGAL 6.1.1
-  -> trusted metrics and accept-or-rollback feedback
+  -> AlphaApollo MCP bridge / cgal_surface_remesh
+  -> isolated, networkless CGAL 6.1.1 candidate generation
+  -> CgalFeedbackVerifier / protected CGAL measurement
+  -> trusted accept-or-rollback feedback
 ```
 
 This is an open, reproducible tool-integration demo, not a held-out benchmark.
@@ -71,14 +72,15 @@ finalizer fails rather than publishing a normal-looking replay.
 - `config.yaml` and `workflow.yaml` own the native Workflow recipe.
 - `problem.py` owns suite parsing, strategy schema, ranking, and replay shape.
 - `verifier.py` owns the reused model workspace and the eight-round state machine.
-- `contracts.py` owns the digest-bound tool-call and feedback-token chain.
-- `runner.py` owns bounded subprocess/container execution and candidate cleanup.
+- `contracts.py` owns the trusted Verifier-session and feedback-token chain.
+- `runner.py` owns protected measurement, snapshots, and candidate cleanup.
 - `fixture.py` owns checksum-enforced download and extraction.
 - `tool/` owns the GPL CGAL C++ executable and container build.
 
-The model workspace contains only the public problem, candidate `strategy.json`,
-and Verifier-authored experiment memory. Fixture bytes and mesh snapshots never
-enter that workspace.
+The model workspace contains the public problem, `strategy.json`, the retained
+`incumbent.ply`, the Agent-produced `candidate.ply` plus its digest-bound tool
+receipt, and Verifier-authored experiment memory. The original fixture and
+protected reference remain outside the model workspace.
 
 ## Fixture and licensing
 

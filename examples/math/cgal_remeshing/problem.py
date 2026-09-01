@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SUITE_VERSION = "stanford-armadillo-cgal-6.1.1-v1"
 FOCUS_KINDS = ("quality", "head", "front", "silhouette", "max_error")
 PLACEMENT_POLICIES = ("lindstrom_turk", "bounded_normal_change")
@@ -64,6 +64,7 @@ class RemeshingRound:
     strategy: RemeshingStrategy | None
     status: str
     candidate_metrics: dict[str, Any] | None
+    tool_receipt: dict[str, Any] | None
     retained_metrics: dict[str, Any]
     snapshot_sha256: str | None
     agent_seconds: float
@@ -215,6 +216,7 @@ def replay_payload(
                 ),
                 "status": round_.status,
                 "candidate_metrics": round_.candidate_metrics,
+                "tool_receipt": round_.tool_receipt,
                 "retained_metrics": round_.retained_metrics,
                 "snapshot_sha256": round_.snapshot_sha256,
                 "agent_seconds": round_.agent_seconds,

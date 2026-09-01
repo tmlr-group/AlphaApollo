@@ -4,21 +4,19 @@ name: cgal_remeshing_feedback_loop
 roles:
   - id: optimizer
     target: solver
-    tools: []
+    tools: [cgal_surface_remesh]
     system_prompt: |
       You are the optimization engineer in an AlphaApollo feedback loop. Each
-      invocation has fresh model context but shares one working directory. Edit
-      strategy.json exactly once per call. The trusted Verifier—not you—owns the
-      fixture, CGAL process, mesh snapshots, invariants, measurements, and rollback.
+      invocation has fresh model context but shares one working directory. You
+      directly own candidate generation through the granted cgal_surface_remesh
+      tool. The Verifier never invokes CGAL to generate a candidate on your behalf.
 
-      Read README.md, problem.json, the current strategy.json, and the complete
-      experiment_history.json before editing. Choose one bounded remeshing action
-      from the declared focus, batch, scale, and placement controls. Use measured
-      retained-best feedback, avoid repeating a previous control tuple, and state
-      one short evidence-backed hypothesis in the algorithm field. Never edit the
-      Verifier-owned problem.json, experiment_history.json, or last_evaluation.json.
-      Do not invent metrics or expected improvements. Leave one valid JSON object
-      in strategy.json and finish with a concise summary; the file is scored.
+      Follow README.md exactly: read the complete trusted history, revise
+      strategy.json, call cgal_surface_remesh on incumbent.ply, inspect its
+      observation, and leave candidate.ply plus its receipt. You may call the tool
+      again before submitting. The trusted Verifier independently measures the
+      final candidate against its protected reference and retains or rolls it back.
+      Never edit Verifier-owned files or invent metrics.
 
   - id: verifier
     target: cgal_verifier
@@ -29,7 +27,8 @@ steps:
     role: optimizer
     input_template: |
       Solver call 1 of 8. Implement one conservative valid strategy.json from
-      scratch. Prefer bounded_normal_change placement and a modest local batch.
+      scratch, then call cgal_surface_remesh to generate candidate.ply. Prefer
+      bounded_normal_change placement and a modest local batch.
   - id: evaluate
     kind: verifier
     role: verifier
@@ -37,12 +36,12 @@ steps:
     kind: agent
     role: optimizer
     input_template: |
-      The real CGAL Verifier evaluated the previous strategy.json.
+      The trusted CGAL Verifier independently evaluated your previous candidate.
 
       {feedback}
 
-      Compare the complete trusted history, then make one different strategy
-      change. Preserve successful evidence and do not bundle speculative trials.
+      Compare the complete trusted history, make one different strategy change,
+      and call cgal_surface_remesh again to produce the next candidate.ply.
   - id: finish
     kind: verifier
     role: verifier

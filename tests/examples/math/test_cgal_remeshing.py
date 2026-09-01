@@ -11,6 +11,10 @@ from typing import Any
 import pytest
 
 from alphaapollo.common.execution.tools import ToolCatalog
+from alphaapollo.common.execution.tools.cgal import (
+    CGAL_SURFACE_REMESH_SPEC,
+    CGAL_SURFACE_REMESH_TOOL_ID,
+)
 from examples.math.cgal_remeshing.contracts import (
     CGAL_REMESH_SPEC,
     FIXTURE_ID,
@@ -145,27 +149,30 @@ def _initialize(session: CgalToolSession, call_id: str = "call-1") -> None:
     )
 
 
-def test_tool_spec_is_model_visible_and_has_closed_bounded_schema() -> None:
-    catalog = ToolCatalog((CGAL_REMESH_SPEC,))
+def test_agent_tool_spec_is_model_visible_and_has_closed_bounded_schema() -> None:
+    catalog = ToolCatalog((CGAL_SURFACE_REMESH_SPEC,))
 
-    assert [spec.tool_id for spec in catalog.list_specs()] == [TOOL_ID]
-    assert CGAL_REMESH_SPEC.model_visible is True
-    assert CGAL_REMESH_SPEC.source == "examples/math/cgal_remeshing"
-    assert CGAL_REMESH_SPEC.parameters["additionalProperties"] is False
-    assert CGAL_REMESH_SPEC.parameters["required"] == ("fixture_id", "action")
-    properties = CGAL_REMESH_SPEC.parameters["properties"]
-    assert properties["fixture_id"]["enum"] == (FIXTURE_ID,)
-    assert properties["action"]["enum"] == (
-        "initialize",
-        "analyze",
-        "rebalance",
-        "verify",
-    )
+    assert [spec.tool_id for spec in catalog.list_specs()] == [CGAL_SURFACE_REMESH_TOOL_ID]
+    assert CGAL_SURFACE_REMESH_SPEC.model_visible is True
+    assert CGAL_SURFACE_REMESH_SPEC.parameters["additionalProperties"] is False
+    assert set(CGAL_SURFACE_REMESH_SPEC.parameters["required"]) == {
+        "input_mesh",
+        "output_mesh",
+        "face_budget",
+        "focus",
+        "batch_faces",
+        "target_edge_scale",
+        "placement_policy",
+    }
+    properties = CGAL_SURFACE_REMESH_SPEC.parameters["properties"]
     assert properties["batch_faces"] == {
         "type": "integer",
         "minimum": 100,
         "maximum": 4000,
     }
+    assert CGAL_REMESH_SPEC.model_visible is False
+    assert ToolCatalog((CGAL_REMESH_SPEC,)).list_specs() == ()
+    assert ToolCatalog((CGAL_REMESH_SPEC,)).get(TOOL_ID) is CGAL_REMESH_SPEC
 
 
 @pytest.mark.parametrize(
@@ -401,6 +408,54 @@ def test_reject_last_candidate_discards_it_and_restores_parent_tokens() -> None:
             "donor_token": "flat:round-1",
             "batch_faces": 500,
             "target_edge_scale": 0.75,
+            "placement_policy": "bounded_normal_change",
+        },
+    )
+
+
+def test_reject_candidate_unwinds_verification_tail_and_next_round_continues() -> None:
+    runner = RecordingRunner()
+    session = CgalToolSession(runner)
+    _initialize(session)
+    candidate = session.invoke(
+        call_id="call-2",
+        arguments={
+            "fixture_id": FIXTURE_ID,
+            "action": "rebalance",
+            "snapshot_id": "mesh-01",
+            "prior_call_id": "call-1",
+            "focus_token": "head:round-1",
+            "donor_token": "flat:round-1",
+            "batch_faces": 500,
+            "target_edge_scale": 0.75,
+            "placement_policy": "bounded_normal_change",
+        },
+    )
+    verified = session.invoke(
+        call_id="call-2-verify",
+        arguments={
+            "fixture_id": FIXTURE_ID,
+            "action": "verify",
+            "snapshot_id": "mesh-02",
+            "prior_call_id": "call-2",
+        },
+    )
+    assert verified.result["snapshot_sha256"] != candidate.result["snapshot_sha256"]
+
+    assert session.reject_candidate(candidate) is candidate
+    assert runner.discarded == ["mesh-02"]
+    assert [item.request.call_id for item in session.history] == ["call-1"]
+    session.invoke(
+        call_id="call-3",
+        arguments={
+            "fixture_id": FIXTURE_ID,
+            "action": "rebalance",
+            "snapshot_id": "mesh-01",
+            "prior_call_id": "call-1",
+            "focus_token": "head:round-1",
+            "donor_token": "flat:round-1",
+            "batch_faces": 300,
+            "target_edge_scale": 0.8,
             "placement_policy": "bounded_normal_change",
         },
     )

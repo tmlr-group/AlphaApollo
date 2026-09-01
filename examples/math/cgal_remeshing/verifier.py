@@ -9,6 +9,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.execution.tools import ToolRequest
+from alphaapollo.common.execution.tools.cgal import (
+    CGAL_SURFACE_REMESH_TOOL_ID,
+    receipt_path_for,
+)
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
 from examples.math.cgal_remeshing.contracts import FIXTURE_ID, CgalInvocation, CgalToolSession
 from examples.math.cgal_remeshing.fixture import download_verified_fixture
@@ -29,6 +34,8 @@ from examples.math.cgal_remeshing.runner import CgalProcessError, CgalToolRunner
 from examples.math.verifier_support import FeedbackVerifierConfig, candidate_runtime_seconds
 
 STRATEGY_FILENAME = "strategy.json"
+CANDIDATE_FILENAME = "candidate.ply"
+INCUMBENT_FILENAME = "incumbent.ply"
 PROBLEM_FILENAME = "problem.json"
 EXPERIMENT_HISTORY_FILENAME = "experiment_history.json"
 LAST_EVALUATION_FILENAME = "last_evaluation.json"
@@ -37,10 +44,21 @@ STARTER_STRATEGY = "{}\n"
 
 WORKSPACE_README = """# CGAL feature-preserving remeshing workspace
 
-AlphaApollo calls Codex eight times in this same directory. Edit `strategy.json`
-once per call. The trusted Verifier applies the strategy with the real CGAL 6.1.1
-executable, retains only an improvement that passes every mesh invariant, and
-writes the complete measured history to `experiment_history.json`.
+AlphaApollo calls Codex eight times in this same directory. You directly generate
+each candidate with the granted `cgal_surface_remesh` tool. The trusted Verifier
+does not remesh on your behalf: it independently scores `candidate.ply` against
+its protected reference, then retains or rolls back the best legal mesh.
+
+For each invocation:
+
+1. Read `problem.json`, `strategy.json`, and `experiment_history.json`.
+2. Replace `strategy.json` with one bounded strategy object.
+3. Call `cgal_surface_remesh` with `input_mesh="incumbent.ply"`,
+   `output_mesh="candidate.ply"`, `face_budget=50000`, and the exact controls
+   from `strategy.json`. You may inspect its observation and call it again with
+   revised controls; the final `candidate.ply` and adjacent receipt are scored.
+4. Finish with a concise evidence-based summary. Do not hand-write mesh or
+   receipt files.
 
 `strategy.json` must contain exactly:
 
@@ -55,32 +73,24 @@ writes the complete measured history to `experiment_history.json`.
 ```
 
 Allowed focus values and numeric ranges are in `problem.json`. Do not edit
-`problem.json`, `experiment_history.json`, or `last_evaluation.json`. Mesh files,
-the downloaded fixture, and the CGAL process remain outside this model workspace.
-The sampled distance metric is an approximation, not a Hausdorff bound.
+`problem.json`, `incumbent.ply`, `experiment_history.json`, or
+`last_evaluation.json`. Tool preview metrics are advisory; only the Verifier's
+independent measurements are authoritative. The sampled distance metric is an
+approximation, not a Hausdorff bound.
 """
 
 
-def initialize_agent_workspace(suite: RemeshingSuite, workspace: Path) -> None:
+def initialize_agent_workspace(
+    suite: RemeshingSuite,
+    workspace: Path,
+    *,
+    incumbent_mesh: Path,
+) -> None:
     workspace.mkdir(parents=True, exist_ok=False)
     (workspace / STRATEGY_FILENAME).write_text(STARTER_STRATEGY, encoding="utf-8")
     (workspace / "README.md").write_text(WORKSPACE_README, encoding="utf-8")
-    _write_json(
-        workspace / PROBLEM_FILENAME,
-        {
-            "task_id": suite.task_id,
-            "objective": (
-                "minimize approximate symmetric surface error, then bad triangles, "
-                "under fixed mesh invariants"
-            ),
-            "fixture_id": suite.fixture_id,
-            "face_budget": suite.face_budget,
-            "focus_values": list(FOCUS_KINDS),
-            "batch_faces": {"minimum": 100, "maximum": 4000},
-            "target_edge_scale": {"minimum": 0.45, "maximum": 0.95},
-            "placement_policies": list(PLACEMENT_POLICIES),
-        },
-    )
+    shutil.copy2(incumbent_mesh, workspace / INCUMBENT_FILENAME)
+    _write_json(workspace / PROBLEM_FILENAME, _problem_payload(suite))
     _write_json(workspace / EXPERIMENT_HISTORY_FILENAME, {"rounds": []})
 
 
@@ -123,6 +133,18 @@ class CgalFeedbackVerifier(Verifier):
     def rounds(self) -> tuple[RemeshingRound, ...]:
         return tuple(self._rounds)
 
+    def prepare_agent_workspace(self) -> None:
+        """Create the Solver workspace from the trusted initialized baseline."""
+
+        self._ensure_session()
+        assert self._runner is not None
+        assert self._incumbent is not None
+        initialize_agent_workspace(
+            self._suite,
+            self._workspace,
+            incumbent_mesh=self._runner.snapshot_path(self._incumbent.result["snapshot_id"]),
+        )
+
     def verify_batch(
         self, requests: list[VerificationRequest] | tuple[VerificationRequest, ...]
     ) -> list[VerificationResult]:
@@ -146,6 +168,7 @@ class CgalFeedbackVerifier(Verifier):
             "status": round_.status,
             "strategy": None if round_.strategy is None else _strategy_payload(round_.strategy),
             "candidate_metrics": round_.candidate_metrics,
+            "tool_receipt": round_.tool_receipt,
             "retained_metrics": round_.retained_metrics,
             "snapshot_sha256": round_.snapshot_sha256,
             "error": round_.error,
@@ -198,13 +221,12 @@ class CgalFeedbackVerifier(Verifier):
         strategy: RemeshingStrategy | None = None
         status = "invalid"
         candidate_metrics: dict[str, Any] | None = None
+        tool_receipt: dict[str, Any] | None = None
         snapshot_sha256: str | None = None
         error: str | None = None
         candidate: CgalInvocation | None = None
         try:
-            _assert_history_unchanged(
-                self._workspace / EXPERIMENT_HISTORY_FILENAME, self._history_payload
-            )
+            self._assert_trusted_workspace()
             source = (self._workspace / STRATEGY_FILENAME).read_text(encoding="utf-8")
             digest = hashlib.sha256(source.encode()).hexdigest()
             changed = digest != self._previous_digest
@@ -217,8 +239,7 @@ class CgalFeedbackVerifier(Verifier):
             except json.JSONDecodeError as exc:
                 raise RemeshingDataError(f"strategy.json is not one JSON object: {exc}") from exc
             strategy = parse_strategy(raw_strategy)
-            self._ensure_session()
-            candidate = self._invoke_candidate(strategy, iteration)
+            candidate, tool_receipt = self._load_agent_candidate(strategy, iteration)
             candidate_metrics = dict(candidate.result["metrics"])
             snapshot_sha256 = str(candidate.result["snapshot_sha256"])
             self._capture_mesh(candidate, iteration)
@@ -232,25 +253,25 @@ class CgalFeedbackVerifier(Verifier):
             if failures:
                 status = "rejected-invalid-mesh"
                 error = "; ".join(failures)
-                assert self._session is not None
-                self._session.reject_last_candidate()
+                assert self._runner is not None
+                self._runner.discard(candidate.result["snapshot_id"])
             elif metric_rank(candidate_metrics) < metric_rank(self._incumbent.result["metrics"]):
-                verified = self._verify_candidate(candidate, iteration)
-                self._incumbent = verified
+                self._incumbent = candidate
                 status = "improved"
             else:
                 status = "regressed"
-                assert self._session is not None
-                self._session.reject_last_candidate()
+                assert self._runner is not None
+                self._runner.discard(candidate.result["snapshot_id"])
         except (CgalProcessError, OSError, RuntimeError, RemeshingDataError) as exc:
             error = str(exc)
             if (
                 candidate is not None
-                and self._session is not None
-                and self._session.history
-                and self._session.history[-1] is candidate
+                and candidate is not self._incumbent
+                and self._runner is not None
             ):
-                self._session.reject_last_candidate()
+                self._runner.discard(candidate.result["snapshot_id"])
+        finally:
+            self._restore_agent_meshes()
         retained = {} if self._incumbent is None else dict(self._incumbent.result["metrics"])
         return RemeshingRound(
             iteration=iteration,
@@ -260,6 +281,7 @@ class CgalFeedbackVerifier(Verifier):
             strategy=strategy,
             status=status,
             candidate_metrics=candidate_metrics,
+            tool_receipt=tool_receipt,
             retained_metrics=retained,
             snapshot_sha256=snapshot_sha256,
             agent_seconds=candidate_runtime_seconds(request),
@@ -310,39 +332,90 @@ class CgalFeedbackVerifier(Verifier):
             self._algorithm_versions / "round-00-baseline.ply",
         )
 
-    def _invoke_candidate(self, strategy: RemeshingStrategy, iteration: int) -> CgalInvocation:
-        assert self._session is not None
-        assert self._incumbent is not None
-        result = self._incumbent.result
-        return self._session.invoke(
-            call_id=f"cgal-round-{iteration:02d}",
-            arguments={
-                "fixture_id": FIXTURE_ID,
-                "action": "rebalance",
-                "snapshot_id": result["snapshot_id"],
-                "focus_token": _feedback_token(result, "hotspots", strategy.focus),
-                "donor_token": _feedback_token(result, "donors", "flat"),
-                "batch_faces": strategy.batch_faces,
-                "target_edge_scale": strategy.target_edge_scale,
-                "placement_policy": strategy.placement_policy,
-                "prior_call_id": self._incumbent.request.call_id,
-            },
-        )
+    def _load_agent_candidate(
+        self,
+        strategy: RemeshingStrategy,
+        iteration: int,
+    ) -> tuple[CgalInvocation, dict[str, Any]]:
+        """Validate the Agent tool receipt, then independently score its output mesh."""
 
-    def _verify_candidate(self, candidate: CgalInvocation, iteration: int) -> CgalInvocation:
-        assert self._session is not None
-        verified = self._session.invoke(
-            call_id=f"cgal-round-{iteration:02d}-verify",
+        assert self._runner is not None
+        candidate_path = self._workspace / CANDIDATE_FILENAME
+        receipt_path = receipt_path_for(candidate_path)
+        try:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RemeshingDataError(f"CGAL tool receipt is unreadable: {exc}") from exc
+        expected_controls = {
+            "face_budget": self._suite.face_budget,
+            "focus": strategy.focus,
+            "batch_faces": strategy.batch_faces,
+            "target_edge_scale": strategy.target_edge_scale,
+            "placement_policy": strategy.placement_policy,
+        }
+        if not isinstance(receipt, dict):
+            raise RemeshingDataError("CGAL tool receipt must be one JSON object")
+        if receipt.get("schema_version") != 1:
+            raise RemeshingDataError("CGAL tool receipt has an unsupported schema version")
+        if receipt.get("tool_id") != CGAL_SURFACE_REMESH_TOOL_ID:
+            raise RemeshingDataError("candidate was not produced by cgal_surface_remesh")
+        if receipt.get("input_mesh") != INCUMBENT_FILENAME:
+            raise RemeshingDataError("CGAL tool receipt did not consume incumbent.ply")
+        if receipt.get("output_mesh") != CANDIDATE_FILENAME:
+            raise RemeshingDataError("CGAL tool receipt did not produce candidate.ply")
+        if receipt.get("controls") != expected_controls:
+            raise RemeshingDataError("CGAL tool receipt controls do not match strategy.json")
+        if receipt.get("input_sha256") != _sha256(self._workspace / INCUMBENT_FILENAME):
+            raise RemeshingDataError("CGAL tool receipt does not match the retained incumbent")
+        candidate_digest = _sha256(candidate_path)
+        if receipt.get("output_sha256") != candidate_digest:
+            raise RemeshingDataError("CGAL tool receipt does not match candidate.ply")
+        if not isinstance(receipt.get("preview_metrics"), dict):
+            raise RemeshingDataError("CGAL tool receipt contains no preview metrics")
+
+        result = self._runner.import_candidate(candidate_path)
+        request = ToolRequest(
+            call_id=f"agent-cgal-round-{iteration:02d}",
+            tool_id=CGAL_SURFACE_REMESH_TOOL_ID,
             arguments={
-                "fixture_id": FIXTURE_ID,
-                "action": "verify",
-                "snapshot_id": candidate.result["snapshot_id"],
-                "prior_call_id": candidate.request.call_id,
+                "input_mesh": INCUMBENT_FILENAME,
+                "output_mesh": CANDIDATE_FILENAME,
+                **expected_controls,
             },
+            source="agent_tool_receipt",
         )
-        if verified.result["snapshot_sha256"] != candidate.result["snapshot_sha256"]:
-            raise RuntimeError("CGAL verification changed the accepted snapshot digest")
-        return verified
+        return CgalInvocation(request=request, result=result), receipt
+
+    def _assert_trusted_workspace(self) -> None:
+        assert self._runner is not None
+        assert self._incumbent is not None
+        _assert_json_unchanged(
+            self._workspace / PROBLEM_FILENAME,
+            _problem_payload(self._suite),
+            name=PROBLEM_FILENAME,
+        )
+        _assert_json_unchanged(
+            self._workspace / EXPERIMENT_HISTORY_FILENAME,
+            self._history_payload,
+            name=EXPERIMENT_HISTORY_FILENAME,
+        )
+        if (
+            _sha256(self._workspace / INCUMBENT_FILENAME)
+            != self._incumbent.result["snapshot_sha256"]
+        ):
+            raise RemeshingDataError("trusted incumbent.ply was modified")
+
+    def _restore_agent_meshes(self) -> None:
+        if self._runner is None or self._incumbent is None:
+            return
+        _write_json(self._workspace / PROBLEM_FILENAME, _problem_payload(self._suite))
+        shutil.copy2(
+            self._runner.snapshot_path(self._incumbent.result["snapshot_id"]),
+            self._workspace / INCUMBENT_FILENAME,
+        )
+        candidate = self._workspace / CANDIDATE_FILENAME
+        candidate.unlink(missing_ok=True)
+        receipt_path_for(candidate).unlink(missing_ok=True)
 
     def _capture_mesh(self, candidate: CgalInvocation, iteration: int) -> None:
         assert self._runner is not None
@@ -374,22 +447,40 @@ class CgalFeedbackVerifier(Verifier):
         )
 
 
-def _feedback_token(result: dict[str, Any], group: str, kind: str) -> str:
-    for item in result.get(group, []):
-        if isinstance(item, dict) and item.get("kind") == kind:
-            token = item.get("token")
-            if isinstance(token, str):
-                return token
-    raise RuntimeError(f"CGAL result did not issue a {group} token for {kind!r}")
+def _problem_payload(suite: RemeshingSuite) -> dict[str, Any]:
+    return {
+        "task_id": suite.task_id,
+        "objective": (
+            "minimize approximate symmetric surface error, then bad triangles, "
+            "under fixed mesh invariants"
+        ),
+        "fixture_id": suite.fixture_id,
+        "face_budget": suite.face_budget,
+        "focus_values": list(FOCUS_KINDS),
+        "batch_faces": {"minimum": 100, "maximum": 4000},
+        "target_edge_scale": {"minimum": 0.45, "maximum": 0.95},
+        "placement_policies": list(PLACEMENT_POLICIES),
+        "agent_tool": CGAL_SURFACE_REMESH_TOOL_ID,
+        "candidate_path": CANDIDATE_FILENAME,
+        "incumbent_path": INCUMBENT_FILENAME,
+    }
 
 
-def _assert_history_unchanged(path: Path, expected: dict[str, Any]) -> None:
+def _assert_json_unchanged(path: Path, expected: dict[str, Any], *, name: str) -> None:
     try:
         actual = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise RemeshingDataError(f"trusted experiment history is unreadable: {exc}") from exc
+        raise RemeshingDataError(f"trusted {name} is unreadable: {exc}") from exc
     if actual != expected:
-        raise RemeshingDataError("trusted experiment_history.json was modified")
+        raise RemeshingDataError(f"trusted {name} was modified")
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _strategy_payload(strategy: RemeshingStrategy) -> dict[str, Any]:
@@ -419,8 +510,7 @@ def create_verifier(config: dict[str, Any]) -> CgalFeedbackVerifier:
     suite = load_suite(settings.suite)
     if suite.fixture_id != FIXTURE_ID:
         raise RemeshingDataError(f"CGAL suite fixture_id must be the supported id {FIXTURE_ID!r}")
-    initialize_agent_workspace(suite, settings.workspace)
-    return CgalFeedbackVerifier(
+    verifier = CgalFeedbackVerifier(
         suite,
         workspace=settings.workspace,
         algorithm_versions=settings.algorithm_versions,
@@ -428,10 +518,14 @@ def create_verifier(config: dict[str, Any]) -> CgalFeedbackVerifier:
         timeout_s=settings.timeout_s,
         evidence_path=settings.evidence_path,
     )
+    verifier.prepare_agent_workspace()
+    return verifier
 
 
 __all__ = [
     "CgalFeedbackVerifier",
+    "CANDIDATE_FILENAME",
+    "INCUMBENT_FILENAME",
     "STARTER_STRATEGY",
     "STRATEGY_FILENAME",
     "create_verifier",

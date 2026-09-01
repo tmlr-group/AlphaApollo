@@ -81,10 +81,12 @@ Math Verifiers, binds a unique run directory, and then calls the native
 ## CGAL runtime
 
 The CGAL task uses the same native Workflow entry point and a registered custom
-Verifier. Codex edits only `strategy.json` in its reused workspace. The Verifier
-downloads the checksum-pinned Stanford Armadillo fixture, invokes CGAL 6.1.1,
-checks the exact 50,000-face and topology invariants, and retains or rolls back
-each measured candidate. Build its isolated GPL executable before a live run:
+Verifier. Codex edits `strategy.json`, directly calls the granted
+`cgal_surface_remesh` MCP tool, observes its bounded preview, and submits the
+resulting candidate mesh. The Verifier separately uses the checksum-pinned
+Stanford Armadillo reference to recompute metrics, check the exact 50,000-face
+and topology invariants, and retain or roll back each candidate. Build the
+isolated GPL executable before a live run:
 
 ```bash
 podman build --tag alphaapollo-cgal-remesh:6.1.1 \

@@ -750,6 +750,11 @@ def _external_session_options(
             )
     if not tool_ids:
         return session
+    if "cgal_surface_remesh" in tool_ids and len(tool_ids) != 1:
+        raise ConfigError(
+            f"{where}.options cannot mix host CGAL tool 'cgal_surface_remesh' "
+            "with another AlphaApollo tool in one external-agent bridge"
+        )
     declared = dict(session.get("mcp_servers") or {})
     if BRIDGE_SERVER_NAME in declared:
         raise ConfigError(
@@ -766,7 +771,14 @@ def _external_session_options(
             environment_socket=ENVIRONMENT_SOCKET_NAME,
         )
     else:
-        declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(tool_ids=tool_ids)
+        if "cgal_surface_remesh" in tool_ids:
+            declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(
+                tool_ids=tool_ids,
+                timeout_s=600,
+                max_tool_calls=4,
+            )
+        else:
+            declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(tool_ids=tool_ids)
     session["mcp_servers"] = declared
     return session
 
@@ -1113,13 +1125,16 @@ def _runtime_tool_schemas(
     """Resolve Workflow tool grants through Common's canonical catalog."""
 
     from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
+    from alphaapollo.common.execution.tools.cgal import CGAL_SURFACE_REMESH_SPEC
+
+    common_specs = (*list_tool_specs(include_internal=True), CGAL_SURFACE_REMESH_SPEC)
 
     if config.environment.type == "robotics":
         from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
 
-        catalog = ToolCatalog((*list_tool_specs(include_internal=True), *ROBOTICS_TOOL_SPECS))
+        catalog = ToolCatalog((*common_specs, *ROBOTICS_TOOL_SPECS))
     else:
-        catalog = ToolCatalog()
+        catalog = ToolCatalog(common_specs)
     schemas: list[Mapping[str, Any]] = []
     for tool_id in _runtime_tool_ids(config, verifier_specs, runtime_name):
         try:

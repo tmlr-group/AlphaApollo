@@ -1,4 +1,4 @@
-"""Model-visible contract and feedback-chain policy for the CGAL demo."""
+"""Trusted Verifier session contract and feedback-chain policy."""
 
 from __future__ import annotations
 
@@ -44,7 +44,8 @@ CGAL_REMESH_SPEC = ToolSpec(
         },
         ("fixture_id", "action"),
     ),
-    source="examples/math/cgal_remeshing",
+    model_visible=False,
+    source="examples/math/cgal_remeshing trusted verifier",
 )
 
 
@@ -105,6 +106,24 @@ class CgalToolSession:
 
         if not self._history or self._history[-1].request.arguments["action"] != "rebalance":
             raise RuntimeError("only the latest rebalance candidate can be rejected")
+        return self.reject_candidate(self._history[-1])
+
+    def reject_candidate(self, candidate: CgalInvocation) -> CgalInvocation:
+        """Unwind a rebalance and its optional verification as one transaction."""
+
+        if candidate.request.arguments.get("action") != "rebalance":
+            raise RuntimeError("only a rebalance candidate can be rejected")
+        if self._history and self._history[-1] is candidate:
+            pass
+        elif (
+            len(self._history) >= 2
+            and self._history[-2] is candidate
+            and self._history[-1].request.arguments.get("action") == "verify"
+            and self._history[-1].result.get("snapshot_id") == candidate.result.get("snapshot_id")
+        ):
+            self._history.pop()
+        else:
+            raise RuntimeError("candidate is not the current uncommitted rebalance")
         rejected = self._history.pop()
         self._runner.discard(rejected.result["snapshot_id"])
         self._issued_tokens = _result_tokens(self._history[-1].result) if self._history else set()
