@@ -1,0 +1,1103 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""Strict client for the reviewed, MCP-only Codex app-server release.
+
+This module owns the app-server protocol and nothing outside it. The caller
+supplies one complete launch command, normally a reviewed supervisor that puts
+Codex and the loopback model relay in the same Bubblewrap network namespace.
+The shared CLI layer still owns process groups, deadlines, cancellation,
+bounded output, and reaping.
+
+One session is one Runtime Episode. It accepts exactly the robotics evaluation
+tool catalog over one authenticated task-socket descriptor, starts one
+ephemeral app-server thread, and completes one turn. Any protocol ambiguity,
+server request, non-MCP action, or failed MCP call closes the process before the
+error escapes.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import os
+import re
+import sys
+import threading
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any, Protocol
+from urllib.parse import urlsplit
+
+from alphaapollo.common.generation.base import ToolCall
+from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+    BRIDGE_SERVER_NAME,
+    mcp_tool_schema_sha256,
+)
+from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
+    TASK_SOCKET_DESCRIPTOR_NAME,
+    TaskSocketDescriptor,
+)
+from alphaapollo.reasoning.runtime.external.cli import ManagedCliProcess, open_cli_process
+from alphaapollo.reasoning.runtime.external_agent_runtime import (
+    ExternalEvent,
+    ExternalRunOutcome,
+    encode_arguments,
+    flatten_content_blocks,
+)
+
+__all__ = [
+    "CodexAppServerError",
+    "CodexAppServerSession",
+    "CodexProcessOpener",
+]
+
+_SANDBOX_WORKSPACE = PurePosixPath("/workspace")
+_DEFAULT_LAUNCH_ARGV = ("codex", "app-server", "--stdio", "--strict-config")
+_DEFAULT_MCP_RELAY = PurePosixPath("/runtime/bin/alphaapollo-mcp-relay")
+_DEFAULT_CODEX_HOME = PurePosixPath("/home/agent/.codex")
+_DEFAULT_MODEL_PROXY_URL = "http://127.0.0.1:8787/v1"
+_MODEL_PROVIDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+_SCHEMA_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+_REASONING_EFFORTS = frozenset(
+    {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
+)
+_INITIALIZE_RESULT_KEYS = frozenset({"codexHome", "platformFamily", "platformOs", "userAgent"})
+_ALLOWED_ITEM_TYPES = frozenset({"userMessage", "agentMessage", "reasoning", "mcpToolCall"})
+_BUILTIN_ITEM_TYPES = frozenset(
+    {
+        "commandExecution",
+        "fileChange",
+        "webSearch",
+        "imageView",
+        "imageGeneration",
+        "dynamicToolCall",
+        "functionCallOutput",
+    }
+)
+_ITEM_DELTA_TYPES = {
+    "item/agentMessage/delta": "agentMessage",
+    "item/reasoning/summaryPartAdded": "reasoning",
+    "item/reasoning/summaryTextDelta": "reasoning",
+    "item/reasoning/textDelta": "reasoning",
+    "item/mcpToolCall/progress": "mcpToolCall",
+}
+_TURN_NOTIFICATION_METHODS = frozenset(
+    {
+        "turn/started",
+        "turn/completed",
+        "item/started",
+        "item/completed",
+        "thread/status/changed",
+        "thread/tokenUsage/updated",
+        "remoteControl/status/changed",
+        "mcpServer/startupStatus/updated",
+        *_ITEM_DELTA_TYPES,
+    }
+)
+
+
+class CodexAppServerError(RuntimeError):
+    """The reviewed Codex process or its app-server protocol failed closed."""
+
+
+class CodexProcessOpener(Protocol):
+    """The interactive launch seam implemented by ``BubblewrapCliRunner.open``."""
+
+    def __call__(
+        self,
+        argv: Sequence[str],
+        *,
+        workspace: Path,
+        timeout_s: float,
+        env: Mapping[str, str] | None,
+        cancel: threading.Event | None = None,
+    ) -> ManagedCliProcess: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _EnvironmentCapability:
+    descriptor_path: Path
+    socket_path: Path
+    public_socket_path: Path
+    episode_id: str
+    schema_sha256: str
+    tools: tuple[dict[str, Any], ...]
+
+
+class CodexAppServerSession:
+    """Run one strict app-server turn against one Runtime-owned Environment."""
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        expected_version: str,
+        expected_user_agent: str,
+        reasoning_effort: str = "low",
+        launch_argv: Sequence[str] = _DEFAULT_LAUNCH_ARGV,
+        model_proxy_url: str = _DEFAULT_MODEL_PROXY_URL,
+        model_provider: str = "alphaapollo",
+        mcp_relay: PurePosixPath | str = _DEFAULT_MCP_RELAY,
+        expected_codex_home: PurePosixPath | str = _DEFAULT_CODEX_HOME,
+        timeout_s: float = 600.0,
+        process_opener: CodexProcessOpener = open_cli_process,
+    ) -> None:
+        self._model = _non_empty_text(model, "model")
+        self._expected_version = _non_empty_text(expected_version, "expected_version")
+        self._expected_user_agent = _non_empty_text(expected_user_agent, "expected_user_agent")
+        if reasoning_effort not in _REASONING_EFFORTS:
+            raise ValueError(
+                "reasoning_effort must be one of "
+                f"{sorted(_REASONING_EFFORTS)}, got {reasoning_effort!r}"
+            )
+        if isinstance(launch_argv, (str, bytes)) or not isinstance(launch_argv, Sequence):
+            raise TypeError("launch_argv must be a sequence of arguments")
+        command = tuple(launch_argv)
+        if not command or any(
+            not isinstance(argument, str) or not argument or "\0" in argument
+            for argument in command
+        ):
+            raise ValueError("launch_argv must contain non-empty arguments without null bytes")
+        if _MODEL_PROVIDER_ID.fullmatch(model_provider) is None:
+            raise ValueError("model_provider must be a simple non-empty identifier")
+        if (
+            isinstance(timeout_s, bool)
+            or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(float(timeout_s))
+            or timeout_s <= 0
+        ):
+            raise ValueError("timeout_s must be a positive finite number")
+        if not callable(process_opener):
+            raise TypeError("process_opener must be callable")
+        self._launch_argv = command
+        self._model_proxy_url = _loopback_http_url(model_proxy_url)
+        self._model_provider = model_provider
+        self._mcp_relay = _absolute_sandbox_path(mcp_relay, "mcp_relay")
+        self._expected_codex_home = _absolute_sandbox_path(
+            expected_codex_home, "expected_codex_home"
+        )
+        self._reasoning_effort = reasoning_effort
+        self._timeout_s = float(timeout_s)
+        self._process_opener = process_opener
+        self._capability: _EnvironmentCapability | None = None
+        self._process: ManagedCliProcess | None = None
+        self._closed = False
+        self._ran = False
+        self._lock = threading.RLock()
+
+    def argv(self) -> list[str]:
+        """Return the immutable, composition-owned launch command."""
+
+        return list(self._launch_argv)
+
+    def bind_environment_capability(
+        self,
+        *,
+        descriptor_path: Path,
+        socket_path: Path,
+        public_socket_path: Path,
+        episode_id: str,
+        schema_sha256: str,
+        tools: Sequence[Mapping[str, Any]],
+    ) -> None:
+        """Bind and verify the sole per-Episode MCP capability before launch."""
+
+        capability = _validate_environment_capability(
+            descriptor_path=descriptor_path,
+            socket_path=socket_path,
+            public_socket_path=public_socket_path,
+            episode_id=episode_id,
+            schema_sha256=schema_sha256,
+            tools=tools,
+        )
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("CodexAppServerSession is closed")
+            if self._ran:
+                raise RuntimeError("Codex app-server capability cannot be bound after run")
+            if self._capability is not None:
+                raise RuntimeError("Codex app-server capability is already bound")
+            self._capability = capability
+
+    def run(
+        self,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: threading.Event | None = None,
+    ) -> ExternalRunOutcome:
+        """Drive initialize, thread/start, and one turn/start to completion."""
+
+        if not isinstance(task, AgentTask):
+            raise TypeError("task must be an AgentTask")
+        if not isinstance(workspace, Path):
+            raise TypeError("workspace must be a Path")
+        if not workspace.is_dir():
+            raise ValueError("workspace must be an existing directory")
+        if cancel is not None and not isinstance(cancel, threading.Event):
+            raise TypeError("cancel must be a threading.Event")
+        expected_tools = _evaluation_tool_ids()
+        if tuple(task.tools) != expected_tools:
+            raise ValueError(
+                "Codex app-server tasks must grant exactly the robotics evaluation tools "
+                f"in canonical order: {list(expected_tools)}"
+            )
+        if task.model is not None and task.model != self._model:
+            raise ValueError("AgentTask.model must match the fixed Codex app-server model")
+
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("CodexAppServerSession is closed")
+            if self._ran:
+                raise RuntimeError("CodexAppServerSession can run only one Episode")
+            capability = self._capability
+            if capability is None:
+                raise RuntimeError(
+                    "Codex app-server requires a bound Environment capability before run"
+                )
+            if capability.descriptor_path.parent.absolute() != workspace.absolute():
+                raise ValueError("task-socket descriptor must belong to the task workspace")
+            self._ran = True
+
+        process = self._process_opener(
+            self._launch_argv,
+            workspace=workspace,
+            timeout_s=self._timeout_s,
+            env={},
+            cancel=cancel,
+        )
+        try:
+            _require_managed_process_surface(process)
+        except BaseException:
+            close = getattr(process, "close", None)
+            if callable(close):
+                close()
+            raise
+        with self._lock:
+            if self._closed:
+                process.close()
+                raise RuntimeError("CodexAppServerSession closed while its process started")
+            self._process = process
+        driver = _AppServerDriver(
+            process,
+            task=task,
+            capability=capability,
+            model=self._model,
+            model_provider=self._model_provider,
+            model_proxy_url=self._model_proxy_url,
+            mcp_relay=self._mcp_relay,
+            reasoning_effort=self._reasoning_effort,
+            expected_version=self._expected_version,
+            expected_user_agent=self._expected_user_agent,
+            expected_codex_home=self._expected_codex_home,
+        )
+        try:
+            return driver.run()
+        finally:
+            self._finish_process(process)
+
+    def close(self) -> None:
+        """Idempotently stop and reap the process through ``ManagedCliProcess``."""
+
+        with self._lock:
+            self._closed = True
+            process = self._process
+        if process is not None:
+            process.close()
+
+    def _finish_process(self, process: ManagedCliProcess) -> None:
+        cleanup_error: BaseException | None = None
+        try:
+            process.close()
+            if process.cleanup_incomplete:
+                cleanup_error = CodexAppServerError(
+                    "Codex app-server process cleanup did not complete"
+                )
+        except BaseException as exc:  # noqa: BLE001 - never skip fail-closed cleanup
+            cleanup_error = exc
+        finally:
+            with self._lock:
+                if self._process is process:
+                    self._process = None
+        if cleanup_error is None:
+            return
+        primary = sys.exception()
+        if primary is not None:
+            primary.add_note(f"Codex app-server cleanup also failed: {cleanup_error}")
+            return
+        raise cleanup_error
+
+
+class _AppServerDriver:
+    """One explicit app-server lifecycle with correlated protocol state."""
+
+    def __init__(
+        self,
+        process: ManagedCliProcess,
+        *,
+        task: AgentTask,
+        capability: _EnvironmentCapability,
+        model: str,
+        model_provider: str,
+        model_proxy_url: str,
+        mcp_relay: PurePosixPath,
+        reasoning_effort: str,
+        expected_version: str,
+        expected_user_agent: str,
+        expected_codex_home: PurePosixPath,
+    ) -> None:
+        self._process = process
+        self._task = task
+        self._capability = capability
+        self._model = model
+        self._model_provider = model_provider
+        self._model_proxy_url = model_proxy_url
+        self._mcp_relay = mcp_relay
+        self._reasoning_effort = reasoning_effort
+        self._expected_version = expected_version
+        self._expected_user_agent = expected_user_agent
+        self._expected_codex_home = expected_codex_home
+        self._next_request_id = 1
+        self._thread_id: str | None = None
+        self._turn_id: str | None = None
+        self._active_items: dict[str, str] = {}
+        self._completed_items: dict[str, Mapping[str, Any]] = {}
+        self._events: list[ExternalEvent] = []
+        self._final_text = ""
+        self._token_usage: dict[str, Any] | None = None
+        self._mcp_startup_seen = False
+        self._mcp_ready = False
+        self._mcp_thread_id: str | None = None
+
+    def run(self) -> ExternalRunOutcome:
+        initialize_id = self._send_request(
+            "initialize",
+            {
+                "clientInfo": {
+                    "name": "alphaapollo",
+                    "title": "AlphaApollo Robotics Evaluation",
+                    "version": "1",
+                },
+                "capabilities": {"experimentalApi": False},
+            },
+        )
+        initialize = self._read_response(initialize_id)
+        self._validate_initialize(initialize)
+        self._send_notification("initialized")
+
+        thread_id = self._start_thread()
+        turn_id, completed_turn = self._start_and_drive_turn(thread_id)
+        usage = _normalized_usage(self._token_usage)
+        return ExternalRunOutcome(
+            final_text=self._final_text,
+            events=tuple(self._events),
+            termination_reason="final",
+            usage=usage,
+            provider_metadata={
+                "protocol": "codex_app_server_v2",
+                "user_agent": self._expected_user_agent,
+                "thread_id": thread_id,
+                "turn_id": turn_id,
+                "episode_id": self._capability.episode_id,
+                "mcp_schema_sha256": self._capability.schema_sha256,
+                "turn_status": completed_turn["status"],
+            },
+        )
+
+    def _start_thread(self) -> str:
+        sandbox_descriptor = _SANDBOX_WORKSPACE / self._capability.descriptor_path.name
+        config = {
+            "model_providers": {
+                self._model_provider: {
+                    "name": "AlphaApollo model proxy",
+                    "base_url": self._model_proxy_url,
+                    "wire_api": "responses",
+                    "requires_openai_auth": False,
+                    "request_max_retries": 0,
+                    "stream_max_retries": 0,
+                }
+            },
+            "mcp_servers": {
+                BRIDGE_SERVER_NAME: {
+                    "command": str(self._mcp_relay),
+                    "args": [
+                        "--task-socket",
+                        str(sandbox_descriptor),
+                        "--episode-id",
+                        self._capability.episode_id,
+                    ],
+                    "enabled_tools": list(_evaluation_tool_ids()),
+                    "required": True,
+                }
+            },
+        }
+        request_id = self._send_request(
+            "thread/start",
+            {
+                "model": self._model,
+                "modelProvider": self._model_provider,
+                "cwd": str(_SANDBOX_WORKSPACE),
+                "approvalPolicy": "never",
+                "developerInstructions": self._task.system,
+                "ephemeral": True,
+                "experimentalRawEvents": False,
+                "allowProviderModelFallback": False,
+                "dynamicTools": [],
+                "environments": [],
+                "config": config,
+            },
+        )
+        response: Mapping[str, Any] | None = None
+        announced_id: str | None = None
+        while (
+            response is None
+            or announced_id is None
+            or (self._mcp_startup_seen and not self._mcp_ready)
+        ):
+            message = self._read_message()
+            if _is_response(message):
+                if response is not None:
+                    raise CodexAppServerError("thread/start returned more than one response")
+                response = self._response_result(message, request_id)
+                thread = _required_mapping(response, "thread", "thread/start response")
+                self._validate_thread_identity(thread)
+                if response.get("model") != self._model:
+                    raise CodexAppServerError("thread/start response changed the fixed model")
+                if response.get("modelProvider") != self._model_provider:
+                    raise CodexAppServerError(
+                        "thread/start response changed the fixed model provider"
+                    )
+                thread_id = _required_text(thread, "id", "thread/start response thread")
+                if announced_id is not None and announced_id != thread_id:
+                    raise CodexAppServerError(
+                        "thread/started id does not match thread/start response"
+                    )
+            else:
+                method, params = _notification(message)
+                if method == "remoteControl/status/changed":
+                    self._handle_remote_control_status(params)
+                    continue
+                if method == "mcpServer/startupStatus/updated":
+                    self._handle_mcp_startup_status(params)
+                    continue
+                if method != "thread/started" or announced_id is not None:
+                    raise CodexAppServerError(
+                        f"unexpected app-server notification during thread/start: {method!r}"
+                    )
+                announced_thread = _required_mapping(params, "thread", "thread/started")
+                self._validate_thread_identity(announced_thread)
+                announced_id = _required_text(announced_thread, "id", "thread/started thread")
+                if response is not None:
+                    thread_id = _nested_identifier(response, "thread", "thread/start response")
+                    if announced_id != thread_id:
+                        raise CodexAppServerError(
+                            "thread/started id does not match thread/start response"
+                        )
+        self._thread_id = announced_id
+        if self._mcp_thread_id is not None and self._mcp_thread_id != announced_id:
+            raise CodexAppServerError("MCP startup status referred to another thread")
+        return announced_id
+
+    def _start_and_drive_turn(self, thread_id: str) -> tuple[str, Mapping[str, Any]]:
+        request_id = self._send_request(
+            "turn/start",
+            {
+                "threadId": thread_id,
+                "input": [{"type": "text", "text": self._task.prompt}],
+                "model": self._model,
+                "effort": self._reasoning_effort,
+                "cwd": str(_SANDBOX_WORKSPACE),
+                "approvalPolicy": "never",
+                "sandboxPolicy": {
+                    "type": "externalSandbox",
+                    "networkAccess": "restricted",
+                },
+            },
+        )
+        response: Mapping[str, Any] | None = None
+        announced_id: str | None = None
+        while response is None or announced_id is None:
+            message = self._read_message()
+            if _is_response(message):
+                if response is not None:
+                    raise CodexAppServerError("turn/start returned more than one response")
+                response = self._response_result(message, request_id)
+                turn = _required_mapping(response, "turn", "turn/start response")
+                turn_id = _required_text(turn, "id", "turn/start response turn")
+                if turn.get("status") != "inProgress":
+                    raise CodexAppServerError("turn/start did not return an in-progress turn")
+                if announced_id is not None and announced_id != turn_id:
+                    raise CodexAppServerError("turn/started id does not match turn/start response")
+            else:
+                method, params = _notification(message)
+                if method == "remoteControl/status/changed":
+                    self._handle_remote_control_status(params)
+                elif method == "mcpServer/startupStatus/updated":
+                    self._handle_mcp_startup_status(params, turn_request_sent=True)
+                elif method == "turn/started" and announced_id is None:
+                    self._require_thread(params)
+                    turn = _required_mapping(params, "turn", "turn/started")
+                    announced_id = _required_text(turn, "id", "turn/started turn")
+                    if turn.get("status") != "inProgress":
+                        raise CodexAppServerError("turn/started did not announce an active turn")
+                    self._turn_id = announced_id
+                    if response is not None:
+                        response_turn = _required_mapping(response, "turn", "turn/start response")
+                        if announced_id != response_turn.get("id"):
+                            raise CodexAppServerError(
+                                "turn/started id does not match turn/start response"
+                            )
+                elif announced_id is not None and method in _TURN_NOTIFICATION_METHODS:
+                    completed = self._handle_turn_notification(method, params)
+                    if completed is not None:
+                        raise CodexAppServerError(
+                            "turn/completed arrived before the turn/start response"
+                        )
+                else:
+                    raise CodexAppServerError(
+                        f"unexpected app-server notification during turn/start: {method!r}"
+                    )
+        self._turn_id = announced_id
+        while True:
+            message = self._read_message()
+            if _is_response(message):
+                raise CodexAppServerError("unexpected app-server response after turn/start")
+            method, params = _notification(message)
+            if method not in _TURN_NOTIFICATION_METHODS:
+                raise CodexAppServerError(f"unknown app-server notification method {method!r}")
+            completed = self._handle_turn_notification(method, params)
+            if completed is not None:
+                return announced_id, completed
+
+    def _handle_turn_notification(
+        self, method: str, params: Mapping[str, Any]
+    ) -> Mapping[str, Any] | None:
+        if method == "turn/started":
+            raise CodexAppServerError("turn/started was emitted more than once")
+        if method == "item/started":
+            self._handle_item_started(params)
+            return None
+        if method == "item/completed":
+            self._handle_item_completed(params)
+            return None
+        if method in _ITEM_DELTA_TYPES:
+            self._handle_item_delta(method, params)
+            return None
+        if method == "thread/tokenUsage/updated":
+            self._require_turn(params)
+            usage = _required_mapping(params, "tokenUsage", method)
+            _normalized_usage(dict(usage))
+            self._token_usage = copy.deepcopy(dict(usage))
+            return None
+        if method == "thread/status/changed":
+            self._require_thread(params)
+            status = _required_mapping(params, "status", method)
+            status_type = _required_text(status, "type", f"{method} status")
+            if status_type not in {"active", "idle"}:
+                raise CodexAppServerError(
+                    f"Codex app-server entered unsafe thread status {status_type!r}"
+                )
+            return None
+        if method == "remoteControl/status/changed":
+            self._handle_remote_control_status(params)
+            return None
+        if method == "mcpServer/startupStatus/updated":
+            self._handle_mcp_startup_status(params, turn_request_sent=True)
+            return None
+        if method == "turn/completed":
+            return self._handle_turn_completed(params)
+        raise CodexAppServerError(f"unknown app-server notification method {method!r}")
+
+    def _handle_remote_control_status(self, params: Mapping[str, Any]) -> None:
+        if params.get("status") != "disabled" or params.get("environmentId") is not None:
+            raise CodexAppServerError("Codex app-server remote control must remain disabled")
+        _required_text(params, "installationId", "remoteControl/status/changed")
+        _required_text(params, "serverName", "remoteControl/status/changed")
+
+    def _handle_mcp_startup_status(
+        self,
+        params: Mapping[str, Any],
+        *,
+        turn_request_sent: bool = False,
+    ) -> None:
+        if _required_text(params, "name", "mcpServer/startupStatus/updated") != (
+            BRIDGE_SERVER_NAME
+        ):
+            raise CodexAppServerError("Codex started an undeclared MCP server")
+        thread_id = params.get("threadId")
+        if thread_id is not None and (not isinstance(thread_id, str) or not thread_id):
+            raise CodexAppServerError("MCP startup status has an invalid thread id")
+        if isinstance(thread_id, str):
+            if self._thread_id is not None and thread_id != self._thread_id:
+                raise CodexAppServerError("MCP startup status referred to another thread")
+            if self._mcp_thread_id is not None and thread_id != self._mcp_thread_id:
+                raise CodexAppServerError("MCP startup status changed its thread id")
+            self._mcp_thread_id = thread_id
+        status = _required_text(params, "status", "mcpServer/startupStatus/updated")
+        if status not in {"starting", "ready"}:
+            raise CodexAppServerError(f"AlphaApollo MCP server startup {status}")
+        if turn_request_sent and status == "starting":
+            raise CodexAppServerError("AlphaApollo MCP server was not ready before turn/start")
+        if params.get("error") is not None or params.get("failureReason") is not None:
+            raise CodexAppServerError("AlphaApollo MCP startup reported an error")
+        if status == "starting" and self._mcp_ready:
+            raise CodexAppServerError("AlphaApollo MCP server regressed after becoming ready")
+        self._mcp_startup_seen = True
+        if status == "ready":
+            self._mcp_ready = True
+
+    def _validate_thread_identity(self, thread: Mapping[str, Any]) -> None:
+        if thread.get("cliVersion") != self._expected_version:
+            raise CodexAppServerError("Codex thread cliVersion does not match its manifest")
+        if thread.get("modelProvider") != self._model_provider:
+            raise CodexAppServerError("Codex thread changed the fixed model provider")
+        if thread.get("cwd") != str(_SANDBOX_WORKSPACE):
+            raise CodexAppServerError("Codex thread did not use the isolated workspace")
+        if thread.get("ephemeral") is not True:
+            raise CodexAppServerError("Codex thread is not ephemeral")
+
+    def _handle_item_started(self, params: Mapping[str, Any]) -> None:
+        self._require_turn(params)
+        item = _required_mapping(params, "item", "item/started")
+        item_id, item_type = self._validate_item(item, completed=False)
+        if item_id in self._active_items or item_id in self._completed_items:
+            raise CodexAppServerError(f"app-server item {item_id!r} started more than once")
+        self._active_items[item_id] = item_type
+
+    def _handle_item_completed(self, params: Mapping[str, Any]) -> None:
+        self._require_turn(params)
+        item = _required_mapping(params, "item", "item/completed")
+        item_id, item_type = self._validate_item(item, completed=True)
+        if self._active_items.get(item_id) != item_type:
+            raise CodexAppServerError(
+                f"app-server item {item_id!r} completed without its matching start"
+            )
+        del self._active_items[item_id]
+        self._completed_items[item_id] = copy.deepcopy(dict(item))
+        if item_type == "agentMessage":
+            text = _required_text(item, "text", "completed agentMessage")
+            if text:
+                self._events.append(ExternalEvent(kind="message", content=text, raw=item))
+                self._final_text = text
+        elif item_type == "reasoning":
+            text = _reasoning_text(item)
+            if text:
+                self._events.append(ExternalEvent(kind="reasoning", content=text, raw=item))
+        elif item_type == "mcpToolCall":
+            self._append_mcp_events(item)
+
+    def _handle_item_delta(self, method: str, params: Mapping[str, Any]) -> None:
+        self._require_turn(params)
+        item_id = _required_text(params, "itemId", method)
+        expected_type = _ITEM_DELTA_TYPES[method]
+        if self._active_items.get(item_id) != expected_type:
+            raise CodexAppServerError(f"{method} did not refer to an active {expected_type} item")
+
+    def _handle_turn_completed(self, params: Mapping[str, Any]) -> Mapping[str, Any]:
+        self._require_thread(params)
+        turn = _required_mapping(params, "turn", "turn/completed")
+        if _required_text(turn, "id", "turn/completed turn") != self._turn_id:
+            raise CodexAppServerError("turn/completed referred to another turn")
+        if turn.get("status") != "completed" or turn.get("error") not in (None, {}):
+            raise CodexAppServerError("Codex app-server turn failed or was interrupted")
+        if self._active_items:
+            raise CodexAppServerError("turn/completed left app-server items in progress")
+        raw_items = turn.get("items")
+        if isinstance(raw_items, (str, bytes)) or not isinstance(raw_items, Sequence):
+            raise CodexAppServerError("turn/completed items must be a sequence")
+        completed_ids: list[str] = []
+        for raw_item in raw_items:
+            if not isinstance(raw_item, Mapping):
+                raise CodexAppServerError("turn/completed contains a non-object item")
+            item_id, _item_type = self._validate_item(raw_item, completed=True)
+            completed_ids.append(item_id)
+        if len(set(completed_ids)) != len(completed_ids):
+            raise CodexAppServerError("turn/completed contains duplicate item ids")
+        if set(completed_ids) != set(self._completed_items):
+            raise CodexAppServerError(
+                "turn/completed items do not match the completed notification stream"
+            )
+        return turn
+
+    def _validate_item(self, item: Mapping[str, Any], *, completed: bool) -> tuple[str, str]:
+        where = "completed app-server item" if completed else "started app-server item"
+        item_id = _required_text(item, "id", where)
+        item_type = _required_text(item, "type", where)
+        if item_type in _BUILTIN_ITEM_TYPES:
+            raise CodexAppServerError(
+                f"reviewed MCP-only Codex emitted forbidden built-in item {item_type!r}"
+            )
+        if item_type not in _ALLOWED_ITEM_TYPES:
+            raise CodexAppServerError(f"unknown app-server item type {item_type!r}")
+        if item_type == "mcpToolCall":
+            self._validate_mcp_item(item, completed=completed)
+        return item_id, item_type
+
+    def _validate_mcp_item(self, item: Mapping[str, Any], *, completed: bool) -> None:
+        if _required_text(item, "server", "mcpToolCall") != BRIDGE_SERVER_NAME:
+            raise CodexAppServerError("Codex called an MCP server other than AlphaApollo")
+        tool = _required_text(item, "tool", "mcpToolCall")
+        if tool not in _evaluation_tool_ids():
+            raise CodexAppServerError(f"Codex called ungranted MCP tool {tool!r}")
+        status = _required_text(item, "status", "mcpToolCall")
+        expected_status = "completed" if completed else "inProgress"
+        if status != expected_status:
+            raise CodexAppServerError(
+                f"mcpToolCall status must be {expected_status!r}, got {status!r}"
+            )
+        if completed:
+            if item.get("error") is not None:
+                raise CodexAppServerError("AlphaApollo MCP tool call returned an error")
+            _required_mapping(item, "result", "completed mcpToolCall")
+
+    def _append_mcp_events(self, item: Mapping[str, Any]) -> None:
+        call_id = _required_text(item, "id", "completed mcpToolCall")
+        tool = _required_text(item, "tool", "completed mcpToolCall")
+        result = _required_mapping(item, "result", "completed mcpToolCall")
+        raw = _without_inline_image_data(item)
+        self._events.extend(
+            (
+                ExternalEvent(
+                    kind="tool_call",
+                    tool_call=ToolCall(
+                        id=call_id,
+                        name=f"mcp__{BRIDGE_SERVER_NAME}__{tool}",
+                        arguments=encode_arguments(item.get("arguments", {})),
+                    ),
+                    raw=raw,
+                ),
+                ExternalEvent(
+                    kind="tool_result",
+                    content=flatten_content_blocks(result.get("content")),
+                    call_id=call_id,
+                    tool_id=tool,
+                    failed=False,
+                    raw=raw,
+                ),
+            )
+        )
+
+    def _validate_initialize(self, result: Mapping[str, Any]) -> None:
+        if set(result) != _INITIALIZE_RESULT_KEYS:
+            raise CodexAppServerError(
+                "initialize response fields do not match the reviewed app-server protocol"
+            )
+        if result.get("userAgent") != self._expected_user_agent:
+            raise CodexAppServerError("Codex app-server userAgent does not match its manifest")
+        if result.get("platformFamily") != "unix" or result.get("platformOs") != "linux":
+            raise CodexAppServerError("Codex app-server is not the reviewed Linux platform")
+        if result.get("codexHome") != str(self._expected_codex_home):
+            raise CodexAppServerError("Codex app-server did not use the isolated empty home")
+
+    def _require_thread(self, params: Mapping[str, Any]) -> None:
+        if _required_text(params, "threadId", "app-server notification") != self._thread_id:
+            raise CodexAppServerError("app-server notification referred to another thread")
+
+    def _require_turn(self, params: Mapping[str, Any]) -> None:
+        self._require_thread(params)
+        if _required_text(params, "turnId", "app-server notification") != self._turn_id:
+            raise CodexAppServerError("app-server notification referred to another turn")
+
+    def _send_request(self, method: str, params: Mapping[str, Any]) -> int:
+        request_id = self._next_request_id
+        self._next_request_id += 1
+        self._write_message({"id": request_id, "method": method, "params": dict(params)})
+        return request_id
+
+    def _send_notification(self, method: str) -> None:
+        self._write_message({"method": method})
+
+    def _write_message(self, message: Mapping[str, Any]) -> None:
+        try:
+            line = json.dumps(
+                dict(message),
+                allow_nan=False,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            self._process.write_line(line)
+        except BaseException as exc:
+            raise CodexAppServerError("failed to write an app-server JSONL message") from exc
+
+    def _read_response(self, request_id: int) -> Mapping[str, Any]:
+        message = self._read_message()
+        if not _is_response(message):
+            method, _params = _notification(message)
+            raise CodexAppServerError(
+                f"unexpected app-server notification while awaiting response: {method!r}"
+            )
+        return self._response_result(message, request_id)
+
+    def _response_result(self, message: Mapping[str, Any], request_id: int) -> Mapping[str, Any]:
+        allowed = {"id", "result"} | ({"jsonrpc"} if "jsonrpc" in message else set())
+        if set(message) != allowed:
+            if "error" in message:
+                error = message.get("error")
+                detail = error.get("message") if isinstance(error, Mapping) else "unknown error"
+                raise CodexAppServerError(f"app-server request failed: {detail}")
+            raise CodexAppServerError("app-server response has an invalid shape")
+        if type(message.get("id")) is not type(request_id) or message.get("id") != request_id:
+            raise CodexAppServerError("app-server response id does not match its request")
+        result = message.get("result")
+        if not isinstance(result, Mapping):
+            raise CodexAppServerError("app-server response result must be an object")
+        return result
+
+    def _read_message(self) -> Mapping[str, Any]:
+        try:
+            line = self._process.read_line()
+        except BaseException as exc:
+            raise CodexAppServerError("failed to read the app-server JSONL stream") from exc
+        if line is None:
+            reason = self._process.termination_reason
+            suffix = f" after {reason}" if reason is not None else ""
+            raise CodexAppServerError(f"Codex app-server reached unexpected EOF{suffix}")
+        try:
+            message = json.loads(
+                line,
+                parse_constant=_reject_json_constant,
+                object_pairs_hook=_reject_duplicate_object_keys,
+            )
+        except (RecursionError, UnicodeDecodeError, ValueError) as exc:
+            raise CodexAppServerError("app-server emitted malformed JSON") from exc
+        if not isinstance(message, Mapping):
+            raise CodexAppServerError("app-server message must be a JSON object")
+        if "jsonrpc" in message and message.get("jsonrpc") != "2.0":
+            raise CodexAppServerError("app-server emitted an unsupported jsonrpc version")
+        if "method" in message and "id" in message:
+            method = message.get("method")
+            raise CodexAppServerError(
+                f"Codex app-server issued forbidden server request {method!r}"
+            )
+        if "method" in message:
+            allowed = {"method"} | ({"params"} if "params" in message else set())
+            allowed |= {"jsonrpc"} if "jsonrpc" in message else set()
+            if set(message) != allowed:
+                raise CodexAppServerError("app-server notification has an invalid shape")
+            return message
+        if "id" not in message:
+            raise CodexAppServerError("app-server message is neither response nor notification")
+        return message
+
+
+def _validate_environment_capability(
+    *,
+    descriptor_path: Path,
+    socket_path: Path,
+    public_socket_path: Path,
+    episode_id: str,
+    schema_sha256: str,
+    tools: Sequence[Mapping[str, Any]],
+) -> _EnvironmentCapability:
+    for name, value in (
+        ("descriptor_path", descriptor_path),
+        ("socket_path", socket_path),
+        ("public_socket_path", public_socket_path),
+    ):
+        if not isinstance(value, Path) or not value.is_absolute():
+            raise TypeError(f"{name} must be an absolute Path")
+    if descriptor_path.name != TASK_SOCKET_DESCRIPTOR_NAME:
+        raise ValueError("Codex requires the canonical task-socket descriptor name")
+    if not isinstance(episode_id, str) or not episode_id.strip():
+        raise ValueError("episode_id must be a non-empty string")
+    if not isinstance(schema_sha256, str) or _SCHEMA_DIGEST.fullmatch(schema_sha256) is None:
+        raise ValueError("schema_sha256 must be a lowercase SHA-256 digest")
+    if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
+        raise TypeError("tools must be a sequence of MCP tool mappings")
+    copied_tools: list[dict[str, Any]] = []
+    names: list[str] = []
+    for index, tool in enumerate(tools):
+        if not isinstance(tool, Mapping):
+            raise TypeError(f"MCP tool {index} must be a mapping")
+        copied = copy.deepcopy(dict(tool))
+        name = copied.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"MCP tool {index} has no non-empty name")
+        names.append(name)
+        copied_tools.append(copied)
+    expected_tools = _evaluation_tool_ids()
+    if tuple(names) != expected_tools:
+        raise ValueError(
+            "Codex app-server requires exactly the robotics evaluation tools in "
+            f"canonical order: {list(expected_tools)}"
+        )
+    if mcp_tool_schema_sha256(copied_tools) != schema_sha256:
+        raise ValueError("task-socket MCP schema digest does not match its tool catalog")
+    descriptor = TaskSocketDescriptor.read(
+        descriptor_path,
+        expected_episode_id=episode_id,
+        validate_socket=False,
+    )
+    if Path(descriptor.socket_path) != public_socket_path:
+        raise ValueError("task-socket descriptor does not advertise its bound public socket")
+    return _EnvironmentCapability(
+        descriptor_path=descriptor_path,
+        socket_path=socket_path,
+        public_socket_path=public_socket_path,
+        episode_id=episode_id,
+        schema_sha256=schema_sha256,
+        tools=tuple(copied_tools),
+    )
+
+
+def _evaluation_tool_ids() -> tuple[str, ...]:
+    # Lazy import avoids making the generic external-runtime package initialize
+    # the robotics composition package while its own registry is importing.
+    from alphaapollo.reasoning.robotics.methods._agentic.grants import EVALUATION_TOOL_IDS
+
+    return EVALUATION_TOOL_IDS
+
+
+def _loopback_http_url(value: object) -> str:
+    value = _non_empty_text(value, "model_proxy_url")
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "127.0.0.1"
+        or parsed.port is None
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or parsed.path.rstrip("/") != "/v1"
+    ):
+        raise ValueError(
+            "model_proxy_url must be an unauthenticated http://127.0.0.1:<port>/v1 URL"
+        )
+    return value.rstrip("/")
+
+
+def _absolute_sandbox_path(value: PurePosixPath | str, name: str) -> PurePosixPath:
+    if not isinstance(value, (str, os.PathLike)):
+        raise TypeError(f"{name} must be a sandbox path")
+    path = PurePosixPath(value)
+    if not path.is_absolute() or path == PurePosixPath("/") or ".." in path.parts:
+        raise ValueError(f"{name} must be an absolute non-root sandbox path")
+    return path
+
+
+def _non_empty_text(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise ValueError(f"{name} must be a non-empty string without null bytes")
+    return value
+
+
+def _require_managed_process_surface(process: Any) -> None:
+    for name in ("write_line", "read_line", "close"):
+        if not callable(getattr(process, name, None)):
+            raise TypeError("process_opener must return a ManagedCliProcess-compatible owner")
+    for name in ("termination_reason", "cleanup_incomplete"):
+        if not hasattr(process, name):
+            raise TypeError("process owner does not expose shared CLI lifecycle state")
+
+
+def _is_response(message: Mapping[str, Any]) -> bool:
+    return "method" not in message
+
+
+def _notification(message: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
+    method = message.get("method")
+    if not isinstance(method, str) or not method:
+        raise CodexAppServerError("app-server notification has no method")
+    params = message.get("params", {})
+    if not isinstance(params, Mapping):
+        raise CodexAppServerError("app-server notification params must be an object")
+    return method, params
+
+
+def _required_mapping(value: Mapping[str, Any], key: str, where: str) -> Mapping[str, Any]:
+    result = value.get(key)
+    if not isinstance(result, Mapping):
+        raise CodexAppServerError(f"{where} must contain object field {key!r}")
+    return result
+
+
+def _required_text(value: Mapping[str, Any], key: str, where: str) -> str:
+    result = value.get(key)
+    if not isinstance(result, str) or not result:
+        raise CodexAppServerError(f"{where} must contain non-empty string field {key!r}")
+    return result
+
+
+def _nested_identifier(value: Mapping[str, Any], key: str, where: str) -> str:
+    nested = _required_mapping(value, key, where)
+    return _required_text(nested, "id", f"{where} {key}")
+
+
+def _reasoning_text(item: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    for field in ("summary", "content"):
+        value = item.get(field, [])
+        if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+            raise CodexAppServerError(f"reasoning item {field} must be a sequence")
+        if any(not isinstance(part, str) for part in value):
+            raise CodexAppServerError(f"reasoning item {field} must contain strings")
+        parts.extend(value)
+    return "\n".join(part for part in parts if part)
+
+
+def _normalized_usage(value: Mapping[str, Any] | None) -> dict[str, int]:
+    if value is None:
+        return {}
+    total = value.get("total")
+    if not isinstance(total, Mapping):
+        raise CodexAppServerError("thread token usage must contain a total object")
+    fields = {
+        "prompt_tokens": "inputTokens",
+        "completion_tokens": "outputTokens",
+        "total_tokens": "totalTokens",
+        "cached_input_tokens": "cachedInputTokens",
+        "reasoning_tokens": "reasoningOutputTokens",
+    }
+    normalized: dict[str, int] = {}
+    for target, source in fields.items():
+        item = total.get(source)
+        if isinstance(item, bool) or not isinstance(item, int) or item < 0:
+            raise CodexAppServerError(
+                f"thread token usage {source!r} must be a non-negative integer"
+            )
+        normalized[target] = item
+    return normalized
+
+
+def _without_inline_image_data(item: Mapping[str, Any]) -> dict[str, Any]:
+    copied = copy.deepcopy(dict(item))
+    result = copied.get("result")
+    if not isinstance(result, Mapping):
+        return copied
+    content = result.get("content")
+    if not isinstance(content, Sequence) or isinstance(content, (str, bytes, bytearray)):
+        return copied
+    redacted: list[Any] = []
+    for block in content:
+        if isinstance(block, Mapping) and block.get("type") == "image":
+            redacted.append(
+                {
+                    "type": "image",
+                    "mimeType": block.get("mimeType"),
+                    "data": "<inline image omitted>",
+                }
+            )
+        else:
+            redacted.append(block)
+    copied["result"] = {**dict(result), "content": redacted}
+    return copied
+
+
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"non-standard JSON constant {value!r}")
+
+
+def _reject_duplicate_object_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key {key!r}")
+        result[key] = value
+    return result

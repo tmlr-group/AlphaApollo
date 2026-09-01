@@ -1,0 +1,675 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+from __future__ import annotations
+
+import json
+import os
+from collections import deque
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from alphaapollo.reasoning.robotics import EVALUATION_TOOL_IDS
+from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.agents._codex.app_server import (
+    CodexAppServerError,
+    CodexAppServerSession,
+)
+from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+    BRIDGE_SERVER_NAME,
+    mcp_tool_schema_sha256,
+)
+from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
+    TASK_SOCKET_DESCRIPTOR_NAME,
+    TASK_SOCKET_NAME,
+)
+
+MODEL = "gpt-5.6-sol"
+VERSION = "0.151.0-alpha.7.2"
+USER_AGENT = "codex_cli_rs/0.151.0-alpha.7.2"
+EPISODE_ID = "robot-episode-7"
+THREAD_ID = "019-thread"
+TURN_ID = "019-turn"
+PUBLIC_SOCKET = Path("/run/alphaapollo/task.sock")
+LAUNCH_ARGV = (
+    "/runtime/bin/alphaapollo-codex-supervisor",
+    "--relay-port",
+    "8787",
+    "--",
+    "/runtime/bin/codex",
+    "app-server",
+    "--stdio",
+    "--strict-config",
+)
+
+
+class _FakeManagedProcess:
+    def __init__(
+        self,
+        outputs: Sequence[str | BaseException | None],
+        *,
+        termination_reason: str | None = None,
+        cleanup_incomplete: bool = False,
+    ) -> None:
+        self.outputs = deque(outputs)
+        self.writes: list[str] = []
+        self.close_calls = 0
+        self.termination_reason = termination_reason
+        self.cleanup_incomplete = cleanup_incomplete
+
+    def write_line(self, line: str) -> None:
+        self.writes.append(line)
+
+    def read_line(self) -> str | None:
+        if not self.outputs:
+            return None
+        value = self.outputs.popleft()
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+class _FakeOpener:
+    def __init__(self, process: _FakeManagedProcess) -> None:
+        self.process = process
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(
+        self,
+        argv: Sequence[str],
+        *,
+        workspace: Path,
+        timeout_s: float,
+        env: Mapping[str, str] | None,
+        cancel: object = None,
+    ) -> _FakeManagedProcess:
+        self.calls.append(
+            {
+                "argv": tuple(argv),
+                "workspace": workspace,
+                "timeout_s": timeout_s,
+                "env": dict(env or {}),
+                "cancel": cancel,
+            }
+        )
+        return self.process
+
+
+def _line(message: Mapping[str, Any]) -> str:
+    return json.dumps(dict(message), separators=(",", ":"))
+
+
+def _tools() -> tuple[dict[str, Any], ...]:
+    return tuple(
+        {
+            "name": name,
+            "description": f"canonical {name}",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        }
+        for name in EVALUATION_TOOL_IDS
+    )
+
+
+def _thread_record(*, version: str = VERSION) -> dict[str, Any]:
+    return {
+        "id": THREAD_ID,
+        "cliVersion": version,
+        "modelProvider": "alphaapollo",
+        "cwd": "/workspace",
+        "ephemeral": True,
+    }
+
+
+def _initialize_response(*, user_agent: str = USER_AGENT) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "codexHome": "/home/agent/.codex",
+            "platformFamily": "unix",
+            "platformOs": "linux",
+            "userAgent": user_agent,
+        },
+    }
+
+
+def _thread_response(*, version: str = VERSION) -> dict[str, Any]:
+    return {
+        "id": 2,
+        "result": {
+            "thread": _thread_record(version=version),
+            "model": MODEL,
+            "modelProvider": "alphaapollo",
+        },
+    }
+
+
+def _thread_started(*, version: str = VERSION) -> dict[str, Any]:
+    return {
+        "method": "thread/started",
+        "params": {"thread": _thread_record(version=version)},
+    }
+
+
+def _remote_control_disabled() -> dict[str, Any]:
+    return {
+        "method": "remoteControl/status/changed",
+        "params": {
+            "installationId": "isolated-installation",
+            "serverName": "disabled",
+            "status": "disabled",
+            "environmentId": None,
+        },
+    }
+
+
+def _mcp_status(status: str) -> dict[str, Any]:
+    return {
+        "method": "mcpServer/startupStatus/updated",
+        "params": {
+            "name": BRIDGE_SERVER_NAME,
+            "status": status,
+            "threadId": THREAD_ID,
+            "error": None,
+            "failureReason": None,
+        },
+    }
+
+
+def _turn_response() -> dict[str, Any]:
+    return {
+        "id": 3,
+        "result": {"turn": {"id": TURN_ID, "status": "inProgress", "items": []}},
+    }
+
+
+def _turn_started() -> dict[str, Any]:
+    return {
+        "method": "turn/started",
+        "params": {
+            "threadId": THREAD_ID,
+            "turn": {"id": TURN_ID, "status": "inProgress", "items": []},
+        },
+    }
+
+
+def _item_notification(method: str, item: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "method": method,
+        "params": {
+            "threadId": THREAD_ID,
+            "turnId": TURN_ID,
+            "item": dict(item),
+            ("startedAtMs" if method == "item/started" else "completedAtMs"): 1,
+        },
+    }
+
+
+def _mcp_items() -> tuple[dict[str, Any], dict[str, Any]]:
+    started = {
+        "id": "mcp-1",
+        "type": "mcpToolCall",
+        "server": BRIDGE_SERVER_NAME,
+        "tool": "view_env_state",
+        "arguments": {"camera": "front"},
+        "status": "inProgress",
+        "result": None,
+        "error": None,
+    }
+    completed = {
+        **started,
+        "status": "completed",
+        "result": {
+            "content": [{"type": "text", "text": '{"ok":true}'}],
+            "structuredContent": {"ok": True},
+        },
+    }
+    return started, completed
+
+
+def _agent_items() -> tuple[dict[str, Any], dict[str, Any]]:
+    return (
+        {"id": "message-1", "type": "agentMessage", "text": ""},
+        {"id": "message-1", "type": "agentMessage", "text": "done"},
+    )
+
+
+def _usage_notification() -> dict[str, Any]:
+    total = {
+        "cachedInputTokens": 2,
+        "inputTokens": 11,
+        "outputTokens": 7,
+        "reasoningOutputTokens": 3,
+        "totalTokens": 18,
+    }
+    return {
+        "method": "thread/tokenUsage/updated",
+        "params": {
+            "threadId": THREAD_ID,
+            "turnId": TURN_ID,
+            "tokenUsage": {"last": dict(total), "total": total, "modelContextWindow": 4096},
+        },
+    }
+
+
+def _turn_completed(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    return {
+        "method": "turn/completed",
+        "params": {
+            "threadId": THREAD_ID,
+            "turn": {
+                "id": TURN_ID,
+                "status": "completed",
+                "error": None,
+                "items": [dict(item) for item in items],
+            },
+        },
+    }
+
+
+def _successful_stream() -> list[str]:
+    mcp_started, mcp_completed = _mcp_items()
+    agent_started, agent_completed = _agent_items()
+    return [
+        _line(_initialize_response()),
+        _line(_remote_control_disabled()),
+        _line(_mcp_status("starting")),
+        _line(_thread_response()),
+        _line(_thread_started()),
+        _line(_mcp_status("ready")),
+        _line(_turn_response()),
+        _line(_turn_started()),
+        _line(_item_notification("item/started", mcp_started)),
+        _line(_item_notification("item/completed", mcp_completed)),
+        _line(_item_notification("item/started", agent_started)),
+        _line(
+            {
+                "method": "item/agentMessage/delta",
+                "params": {
+                    "threadId": THREAD_ID,
+                    "turnId": TURN_ID,
+                    "itemId": agent_started["id"],
+                    "delta": "done",
+                },
+            }
+        ),
+        _line(_item_notification("item/completed", agent_completed)),
+        _line(_usage_notification()),
+        _line(_turn_completed((mcp_completed, agent_completed))),
+    ]
+
+
+def _protocol_prefix() -> list[str]:
+    return [
+        _line(_initialize_response()),
+        _line(_thread_response()),
+        _line(_thread_started()),
+        _line(_turn_response()),
+        _line(_turn_started()),
+    ]
+
+
+@pytest.fixture
+def bound_capability(tmp_path: Path) -> Any:
+    descriptor_path = tmp_path / TASK_SOCKET_DESCRIPTOR_NAME
+    socket_path = tmp_path / TASK_SOCKET_NAME
+    descriptor_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "episode_id": EPISODE_ID,
+                "owner_uid": os.geteuid(),
+                "socket_path": str(PUBLIC_SOCKET),
+                "token": "t" * 43,
+            }
+        ),
+        encoding="utf-8",
+    )
+    descriptor_path.chmod(0o600)
+    tools = _tools()
+    return {
+        "descriptor_path": descriptor_path,
+        "socket_path": socket_path,
+        "public_socket_path": PUBLIC_SOCKET,
+        "episode_id": EPISODE_ID,
+        "schema_sha256": mcp_tool_schema_sha256(tools),
+        "tools": tools,
+    }
+
+
+def _session(
+    process: _FakeManagedProcess,
+    capability: Mapping[str, Any],
+    **overrides: Any,
+) -> tuple[CodexAppServerSession, _FakeOpener]:
+    opener = _FakeOpener(process)
+    options = {
+        "model": MODEL,
+        "expected_version": VERSION,
+        "expected_user_agent": USER_AGENT,
+        "launch_argv": LAUNCH_ARGV,
+        "process_opener": opener,
+        **overrides,
+    }
+    session = CodexAppServerSession(**options)
+    session.bind_environment_capability(**capability)
+    return session, opener
+
+
+def _task(*, tools: Sequence[str] = EVALUATION_TOOL_IDS) -> AgentTask:
+    return AgentTask(
+        task_id="robot-7",
+        system="Use only the granted robotics tools.",
+        prompt="Place the cup in the drawer.",
+        model=MODEL,
+        tools=tuple(tools),
+    )
+
+
+def test_app_server_drives_the_strict_mcp_only_lifecycle(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(_successful_stream())
+    session, opener = _session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.final_text == "done"
+    assert [event.kind for event in outcome.events] == [
+        "tool_call",
+        "tool_result",
+        "message",
+    ]
+    assert outcome.events[0].tool_call is not None
+    assert outcome.events[0].tool_call.name == "mcp__alphaapollo__view_env_state"
+    assert outcome.events[1].content == '{"ok":true}'
+    assert outcome.usage == {
+        "prompt_tokens": 11,
+        "completion_tokens": 7,
+        "total_tokens": 18,
+        "cached_input_tokens": 2,
+        "reasoning_tokens": 3,
+    }
+    assert opener.calls == [
+        {
+            "argv": LAUNCH_ARGV,
+            "workspace": tmp_path,
+            "timeout_s": 600.0,
+            "env": {},
+            "cancel": None,
+        }
+    ]
+    sent = [json.loads(line) for line in process.writes]
+    assert [message["method"] for message in sent] == [
+        "initialize",
+        "initialized",
+        "thread/start",
+        "turn/start",
+    ]
+    assert all("jsonrpc" not in message for message in sent)
+    assert "params" not in sent[1] and "id" not in sent[1]
+    thread = sent[2]["params"]
+    assert thread["developerInstructions"] == _task().system
+    assert thread["approvalPolicy"] == "never"
+    assert "sandbox" not in thread
+    assert thread["dynamicTools"] == [] and thread["environments"] == []
+    assert set(thread["config"]) == {"model_providers", "mcp_servers"}
+    assert set(thread["config"]["mcp_servers"]) == {BRIDGE_SERVER_NAME}
+    mcp = thread["config"]["mcp_servers"][BRIDGE_SERVER_NAME]
+    assert mcp == {
+        "command": "/runtime/bin/alphaapollo-mcp-relay",
+        "args": [
+            "--task-socket",
+            f"/workspace/{TASK_SOCKET_DESCRIPTOR_NAME}",
+            "--episode-id",
+            EPISODE_ID,
+        ],
+        "enabled_tools": list(EVALUATION_TOOL_IDS),
+        "required": True,
+    }
+    provider = thread["config"]["model_providers"]["alphaapollo"]
+    assert provider["base_url"] == "http://127.0.0.1:8787/v1"
+    assert provider["requires_openai_auth"] is False
+    assert provider["request_max_retries"] == provider["stream_max_retries"] == 0
+    assert not any("key" in key.lower() or "token" in key.lower() for key in provider)
+    turn = sent[3]["params"]
+    assert turn["input"] == [{"type": "text", "text": _task().prompt}]
+    assert turn["approvalPolicy"] == "never"
+    assert turn["effort"] == "low"
+    assert turn["sandboxPolicy"] == {
+        "type": "externalSandbox",
+        "networkAccess": "restricted",
+    }
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize("item_type", ["commandExecution", "fileChange", "webSearch"])
+def test_app_server_rejects_builtin_action_items_and_reaps(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    item_type: str,
+) -> None:
+    forbidden = {"id": "builtin-1", "type": item_type}
+    process = _FakeManagedProcess(
+        [*_protocol_prefix(), _line(_item_notification("item/started", forbidden))]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="forbidden built-in item"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    "record, message",
+    [
+        (
+            {
+                "id": "approval-1",
+                "method": "item/commandExecution/requestApproval",
+                "params": {},
+            },
+            "forbidden server request",
+        ),
+        ({"method": "future/unknown", "params": {}}, "unknown app-server notification"),
+    ],
+)
+def test_app_server_rejects_server_requests_and_unknown_notifications(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    record: Mapping[str, Any],
+    message: str,
+) -> None:
+    process = _FakeManagedProcess([*_protocol_prefix(), _line(record)])
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match=message):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    "outputs, termination_reason, message",
+    [
+        ([None], None, "unexpected EOF"),
+        ([None], "cancelled", "unexpected EOF after cancelled"),
+        ([TimeoutError("slow")], None, "failed to read"),
+        ([RuntimeError("output exceeded")], "output_limited", "failed to read"),
+        (["{not json"], None, "malformed JSON"),
+        (['{"id":1,"id":1,"result":{}}'], None, "malformed JSON"),
+    ],
+)
+def test_app_server_stream_failures_always_reap(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    outputs: Sequence[str | BaseException | None],
+    termination_reason: str | None,
+    message: str,
+) -> None:
+    process = _FakeManagedProcess(outputs, termination_reason=termination_reason)
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match=message):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    "response, message",
+    [
+        ({**_initialize_response(), "id": 9}, "response id"),
+        (_initialize_response(user_agent="other"), "userAgent"),
+    ],
+)
+def test_app_server_rejects_initialize_identity_drift_before_thread_start(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    response: Mapping[str, Any],
+    message: str,
+) -> None:
+    process = _FakeManagedProcess([_line(response)])
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match=message):
+        session.run(_task(), workspace=tmp_path)
+
+    assert [json.loads(line)["method"] for line in process.writes] == ["initialize"]
+    assert process.close_calls == 1
+
+
+def test_app_server_rejects_cli_version_before_robot_turn(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(
+        [_line(_initialize_response()), _line(_thread_response(version="wrong"))]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="cliVersion"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert [json.loads(line)["method"] for line in process.writes] == [
+        "initialize",
+        "initialized",
+        "thread/start",
+    ]
+    assert process.close_calls == 1
+
+
+def test_app_server_rejects_mcp_failures_and_reaps(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    started, completed = _mcp_items()
+    completed = {**completed, "status": "failed", "error": {"message": "bridge lost"}}
+    process = _FakeManagedProcess(
+        [
+            *_protocol_prefix(),
+            _line(_item_notification("item/started", started)),
+            _line(_item_notification("item/completed", completed)),
+        ]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="status must be 'completed'"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_app_server_rejects_mcp_starting_after_turn_request(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess([*_protocol_prefix(), _line(_mcp_status("starting"))])
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="not ready before turn/start"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert [json.loads(line)["method"] for line in process.writes][-1] == "turn/start"
+    assert process.close_calls == 1
+
+
+def test_app_server_fails_closed_when_reaping_is_incomplete(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(_successful_stream(), cleanup_incomplete=True)
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="cleanup did not complete"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_capability_requires_exact_catalog_order_and_digest(
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess([])
+    opener = _FakeOpener(process)
+    session = CodexAppServerSession(
+        model=MODEL,
+        expected_version=VERSION,
+        expected_user_agent=USER_AGENT,
+        process_opener=opener,
+    )
+    reversed_capability = {
+        **dict(bound_capability),
+        "tools": tuple(reversed(bound_capability["tools"])),
+    }
+
+    with pytest.raises(ValueError, match="canonical order"):
+        session.bind_environment_capability(**reversed_capability)
+
+    wrong_digest = {**dict(bound_capability), "schema_sha256": "0" * 64}
+    with pytest.raises(ValueError, match="digest"):
+        session.bind_environment_capability(**wrong_digest)
+    assert opener.calls == []
+
+
+def test_task_must_grant_all_nine_tools_before_process_start(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess([])
+    session, opener = _session(process, bound_capability)
+
+    with pytest.raises(ValueError, match="grant exactly"):
+        session.run(_task(tools=EVALUATION_TOOL_IDS[:-1]), workspace=tmp_path)
+
+    assert opener.calls == []
+
+
+def test_model_proxy_url_cannot_carry_credentials_or_leave_loopback() -> None:
+    for url in (
+        "https://127.0.0.1:8787/v1",
+        "http://proxy:8787/v1",
+        "http://key@127.0.0.1:8787/v1",
+        "http://127.0.0.1:8787/other",
+    ):
+        with pytest.raises(ValueError, match="model_proxy_url"):
+            CodexAppServerSession(
+                model=MODEL,
+                expected_version=VERSION,
+                expected_user_agent=USER_AGENT,
+                model_proxy_url=url,
+            )
