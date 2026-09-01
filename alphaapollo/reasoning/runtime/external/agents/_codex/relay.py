@@ -28,19 +28,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.reasoning.runtime.external.agents._codex.responses_proxy import (
-    _BODY_KIND,
-    _CANCEL_KIND,
-    _CANCELLED_KIND,
-    _END_KIND,
-    _ERROR_KIND,
+from alphaapollo.reasoning.runtime.external.bridge.model_proxy import (
+    RESPONSES_MODEL_BODY_KIND,
+    RESPONSES_MODEL_CANCEL_KIND,
+    RESPONSES_MODEL_CANCELLED_KIND,
+    RESPONSES_MODEL_END_KIND,
+    RESPONSES_MODEL_ERROR_KIND,
+    RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE,
+    RESPONSES_MODEL_PROXY_PROTOCOL_VERSION,
+    RESPONSES_MODEL_REQUEST_KIND,
+    RESPONSES_MODEL_START_KIND,
+    ResponsesModelProxyLimits,
+)
+from alphaapollo.reasoning.runtime.external.bridge.responses_model_proxy import (
     _FORWARDED_REQUEST_HEADERS,
     _HEADER_NAME_PATTERN,
     _HOP_BY_HOP_HEADERS,
-    _REQUEST_KIND,
-    _START_KIND,
-    RESPONSES_PROXY_PROTOCOL_VERSION,
-    ResponsesProxyLimits,
 )
 from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
     AuthenticatedTaskSocketClient,
@@ -50,6 +53,14 @@ __all__ = [
     "StrictResponsesRelay",
     "ResponsesRelayProtocolError",
 ]
+
+_BODY_KIND = RESPONSES_MODEL_BODY_KIND
+_CANCEL_KIND = RESPONSES_MODEL_CANCEL_KIND
+_CANCELLED_KIND = RESPONSES_MODEL_CANCELLED_KIND
+_END_KIND = RESPONSES_MODEL_END_KIND
+_ERROR_KIND = RESPONSES_MODEL_ERROR_KIND
+_REQUEST_KIND = RESPONSES_MODEL_REQUEST_KIND
+_START_KIND = RESPONSES_MODEL_START_KIND
 
 _MAX_HTTP_HEADER_BYTES = 64 * 1024
 _MAX_HTTP_HEADERS = 64
@@ -106,14 +117,14 @@ class StrictResponsesRelay:
         descriptor_path: Path | str,
         episode_id: str,
         socket_path: Path | str | None = None,
-        limits: ResponsesProxyLimits | None = None,
+        limits: ResponsesModelProxyLimits | None = None,
     ) -> None:
         if not isinstance(episode_id, str) or not episode_id.strip():
             raise ValueError("Responses relay episode_id must be non-empty")
         self._descriptor_path = Path(descriptor_path)
         self._episode_id = episode_id
         self._socket_path = Path(socket_path) if socket_path is not None else None
-        self._limits = limits or ResponsesProxyLimits()
+        self._limits = limits or ResponsesModelProxyLimits()
 
     def handle_connection(self, connection: socket.socket) -> None:
         """Serve exactly one request, always close, and never retry."""
@@ -142,7 +153,8 @@ class StrictResponsesRelay:
             ) as client:
                 client.send_message(
                     {
-                        "version": RESPONSES_PROXY_PROTOCOL_VERSION,
+                        "version": RESPONSES_MODEL_PROXY_PROTOCOL_VERSION,
+                        "scope": RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE,
                         "kind": _REQUEST_KIND,
                         "episode_id": self._episode_id,
                         "request_id": request_id,
@@ -241,6 +253,7 @@ class StrictResponsesRelay:
             if kind == _BODY_KIND:
                 if set(frame) != {
                     "version",
+                    "scope",
                     "kind",
                     "episode_id",
                     "request_id",
@@ -262,6 +275,7 @@ class StrictResponsesRelay:
                     set(frame)
                     != {
                         "version",
+                        "scope",
                         "kind",
                         "episode_id",
                         "request_id",
@@ -321,7 +335,8 @@ class StrictResponsesRelay:
         ) as client:
             reply = client.request(
                 {
-                    "version": RESPONSES_PROXY_PROTOCOL_VERSION,
+                    "version": RESPONSES_MODEL_PROXY_PROTOCOL_VERSION,
+                    "scope": RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE,
                     "kind": _CANCEL_KIND,
                     "episode_id": self._episode_id,
                     "request_id": request_id,
@@ -336,6 +351,7 @@ class StrictResponsesRelay:
             raise ResponsesRelayProtocolError("host did not acknowledge cancellation")
         if set(reply) != {
             "version",
+            "scope",
             "kind",
             "episode_id",
             "request_id",
@@ -461,7 +477,8 @@ def _validate_common_frame(
     if not isinstance(frame, Mapping):
         raise ResponsesRelayProtocolError("host Responses frame must be an object")
     if (
-        frame.get("version") != RESPONSES_PROXY_PROTOCOL_VERSION
+        frame.get("version") != RESPONSES_MODEL_PROXY_PROTOCOL_VERSION
+        or frame.get("scope") != RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE
         or frame.get("episode_id") != episode_id
         or frame.get("request_id") != request_id
     ):
@@ -471,6 +488,7 @@ def _validate_common_frame(
 def _response_start(frame: Mapping[str, Any]) -> tuple[int, str, tuple[tuple[str, str], ...]]:
     if set(frame) != {
         "version",
+        "scope",
         "kind",
         "episode_id",
         "request_id",
@@ -521,6 +539,7 @@ def _response_start(frame: Mapping[str, Any]) -> tuple[int, str, tuple[tuple[str
 def _validate_error_frame(frame: Mapping[str, Any], *, after_start: bool) -> None:
     if set(frame) != {
         "version",
+        "scope",
         "kind",
         "episode_id",
         "request_id",

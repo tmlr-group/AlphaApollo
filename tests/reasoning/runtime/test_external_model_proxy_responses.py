@@ -19,14 +19,29 @@ import pytest
 from alphaapollo.reasoning.runtime.external.agents._codex.relay import (
     StrictResponsesRelay,
 )
-from alphaapollo.reasoning.runtime.external.agents._codex.responses_proxy import (
-    RESPONSES_PROXY_DESCRIPTOR_NAME,
-    RESPONSES_PROXY_PROTOCOL_VERSION,
-    CodexResponsesTool,
+from alphaapollo.reasoning.runtime.external.bridge.model_proxy import (
+    MODEL_PROXY_DESCRIPTOR_NAME,
+    MODEL_PROXY_SOCKET_NAME,
+    PROTOCOL_SCOPE,
+    PROTOCOL_VERSION,
+    RESPONSES_MODEL_BODY_KIND,
+    RESPONSES_MODEL_CANCEL_KIND,
+    RESPONSES_MODEL_CANCELLED_KIND,
+    RESPONSES_MODEL_END_KIND,
+    RESPONSES_MODEL_ERROR_KIND,
+    RESPONSES_MODEL_PROXY_DESCRIPTOR_NAME,
+    RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE,
+    RESPONSES_MODEL_PROXY_PROTOCOL_VERSION,
+    RESPONSES_MODEL_PROXY_SOCKET_NAME,
+    RESPONSES_MODEL_REQUEST_KIND,
+    RESPONSES_MODEL_START_KIND,
     FixedHttpResponsesTransport,
-    HostResponsesProxy,
-    ResponsesProxyFatalError,
-    ResponsesProxyLimits,
+    HostModelProxy,
+    HostResponsesModelProxy,
+    ModelProxyIdentity,
+    ResponsesFunctionTool,
+    ResponsesModelProxyFatalError,
+    ResponsesModelProxyLimits,
     ResponsesUpstreamResponse,
 )
 from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
@@ -36,7 +51,7 @@ from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
 EPISODE_ID = "episode-codex-responses"
 MODEL = "gpt-reviewed"
 TOOLS = tuple(
-    CodexResponsesTool(
+    ResponsesFunctionTool(
         name=name,
         description=f"Reviewed {name} tool",
         input_schema={
@@ -239,11 +254,11 @@ def _host(
     tmp_path: Path,
     transport: Any,
     *,
-    limits: ResponsesProxyLimits | None = None,
-) -> HostResponsesProxy:
-    return HostResponsesProxy(
+    limits: ResponsesModelProxyLimits | None = None,
+) -> HostResponsesModelProxy:
+    return HostResponsesModelProxy(
         episode_id=EPISODE_ID,
-        descriptor_path=tmp_path / RESPONSES_PROXY_DESCRIPTOR_NAME,
+        descriptor_path=tmp_path / RESPONSES_MODEL_PROXY_DESCRIPTOR_NAME,
         model=MODEL,
         tools=TOOLS,
         transport=transport,
@@ -253,8 +268,9 @@ def _host(
 
 def _wire(body: bytes, *, request_id: str = "request-1") -> dict[str, Any]:
     return {
-        "version": RESPONSES_PROXY_PROTOCOL_VERSION,
-        "kind": "codex_responses_request",
+        "version": RESPONSES_MODEL_PROXY_PROTOCOL_VERSION,
+        "scope": RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE,
+        "kind": RESPONSES_MODEL_REQUEST_KIND,
         "episode_id": EPISODE_ID,
         "request_id": request_id,
         "method": "POST",
@@ -269,7 +285,7 @@ def _wire(body: bytes, *, request_id: str = "request-1") -> dict[str, Any]:
     }
 
 
-def _client(host: HostResponsesProxy) -> AuthenticatedTaskSocketClient:
+def _client(host: HostResponsesModelProxy) -> AuthenticatedTaskSocketClient:
     return AuthenticatedTaskSocketClient(
         host.descriptor_path,
         expected_episode_id=EPISODE_ID,
@@ -281,9 +297,103 @@ def _read_frames(client: AuthenticatedTaskSocketClient) -> list[dict[str, Any]]:
     frames: list[dict[str, Any]] = []
     while True:
         frame = client.receive_message()
+        assert frame["version"] == RESPONSES_MODEL_PROXY_PROTOCOL_VERSION
+        assert frame["scope"] == RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE
         frames.append(frame)
-        if frame["kind"] in {"codex_responses_end", "codex_responses_error"}:
+        if frame["kind"] in {RESPONSES_MODEL_END_KIND, RESPONSES_MODEL_ERROR_KIND}:
             return frames
+
+
+def test_v1_and_responses_v2_protocols_are_distinct_and_cannot_mix(
+    tmp_path: Path,
+) -> None:
+    assert (PROTOCOL_VERSION, PROTOCOL_SCOPE) == (1, "bounded-text-image-content")
+    assert (
+        RESPONSES_MODEL_PROXY_PROTOCOL_VERSION,
+        RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE,
+    ) == (2, "lossless-responses-http-sse")
+    assert MODEL_PROXY_DESCRIPTOR_NAME != RESPONSES_MODEL_PROXY_DESCRIPTOR_NAME
+    assert MODEL_PROXY_SOCKET_NAME != RESPONSES_MODEL_PROXY_SOCKET_NAME
+    frame_kinds = {
+        RESPONSES_MODEL_REQUEST_KIND,
+        RESPONSES_MODEL_CANCEL_KIND,
+        RESPONSES_MODEL_CANCELLED_KIND,
+        RESPONSES_MODEL_START_KIND,
+        RESPONSES_MODEL_BODY_KIND,
+        RESPONSES_MODEL_END_KIND,
+        RESPONSES_MODEL_ERROR_KIND,
+    }
+    assert frame_kinds == {
+        "responses_request",
+        "responses_cancel",
+        "responses_cancelled",
+        "responses_start",
+        "responses_body",
+        "responses_end",
+        "responses_error",
+    }
+    assert all("codex" not in kind for kind in frame_kinds)
+
+    responses_transport = _RecordingTransport()
+    responses_host = _host(tmp_path, responses_transport)
+    try:
+        with _client(responses_host) as client:
+            client.send_message(
+                {
+                    "version": PROTOCOL_VERSION,
+                    "kind": "generate",
+                    "episode_id": EPISODE_ID,
+                    "identity": {},
+                    "request_id": "v1-to-v2",
+                    "stream": True,
+                    "timeout_ms": 1000,
+                    "messages": [],
+                }
+            )
+            [failure] = _read_frames(client)
+        assert failure["kind"] == RESPONSES_MODEL_ERROR_KIND
+        assert failure["status"] == 403
+        assert responses_transport.requests == []
+    finally:
+        responses_host.close()
+
+    class _V1Provider:
+        def __init__(self) -> None:
+            self.requests: list[Any] = []
+            self.close_calls = 0
+
+        def generate(self, request: Any, _cancel: threading.Event) -> Iterable[Any]:
+            self.requests.append(request)
+            if False:
+                yield None
+
+        def close(self) -> None:
+            self.close_calls += 1
+
+    provider = _V1Provider()
+    v1_host = HostModelProxy(
+        episode_id=EPISODE_ID,
+        descriptor_path=tmp_path / MODEL_PROXY_DESCRIPTOR_NAME,
+        identity=ModelProxyIdentity(
+            provider="reviewed-provider",
+            model="reviewed-v1-model",
+            endpoint_identity="reviewed-v1-endpoint",
+        ),
+        provider_handler=provider,
+        request_timeout_s=1.0,
+    )
+    try:
+        with AuthenticatedTaskSocketClient(
+            v1_host.descriptor_path,
+            expected_episode_id=EPISODE_ID,
+            max_message_bytes=9 * 1024 * 1024,
+        ) as client:
+            failure = client.request(_wire(_body(), request_id="v2-to-v1"))
+        assert failure["error"]["code"] == "invalid_request"
+        assert provider.requests == []
+    finally:
+        v1_host.close()
+    assert provider.close_calls == 1
 
 
 def _http_request(
@@ -350,7 +460,7 @@ def test_real_uds_and_relay_preserve_body_sse_and_safe_headers(tmp_path: Path) -
         relay = StrictResponsesRelay(
             descriptor_path=host.descriptor_path,
             episode_id=EPISODE_ID,
-            limits=ResponsesProxyLimits(),
+            limits=ResponsesModelProxyLimits(),
         )
         response = _relay_request(relay, _http_request(body))
 
@@ -426,11 +536,11 @@ def test_host_rejects_identity_tool_and_state_changes_before_upstream(
         with _client(host) as client:
             client.send_message(_wire(body))
             [frame] = _read_frames(client)
-        assert frame["kind"] == "codex_responses_error"
+        assert frame["kind"] == "responses_error"
         assert frame["status"] == 403
         assert transport.requests == []
         assert expected in str(host.fatal_error)
-        with pytest.raises(ResponsesProxyFatalError):
+        with pytest.raises(ResponsesModelProxyFatalError):
             host.raise_if_failed()
     finally:
         host.close()
@@ -443,7 +553,7 @@ def test_top_level_environment_tools_are_order_independent(tmp_path: Path) -> No
         client.send_message(_wire(_body(tools=tools)))
         frames = _read_frames(client)
 
-    assert frames[-1]["kind"] == "codex_responses_end"
+    assert frames[-1]["kind"] == "responses_end"
     assert len(transport.requests) == 1
 
 
@@ -464,7 +574,7 @@ def test_manifest_patch_contract_exposes_non_deferred_namespace_on_first_request
         client.send_message(_wire(body))
         frames = _read_frames(client)
 
-    assert frames[-1]["kind"] == "codex_responses_end"
+    assert frames[-1]["kind"] == "responses_end"
     assert len(transport.requests) == 1
     assert transport.requests[0].body == body
 
@@ -495,10 +605,10 @@ def test_stock_0151_deferred_discovery_shape_is_rejected_before_upstream(
         with _client(host) as client:
             client.send_message(_wire(body))
             [failure] = _read_frames(client)
-        assert failure["kind"] == "codex_responses_error"
+        assert failure["kind"] == "responses_error"
         assert failure["status"] == 403
         assert transport.requests == []
-        with pytest.raises(ResponsesProxyFatalError):
+        with pytest.raises(ResponsesModelProxyFatalError):
             host.raise_if_failed()
     finally:
         host.close()
@@ -540,7 +650,7 @@ def test_namespace_rejects_missing_duplicate_or_changed_environment_tool(
         with _client(host) as client:
             client.send_message(_wire(body))
             [failure] = _read_frames(client)
-        assert failure["kind"] == "codex_responses_error"
+        assert failure["kind"] == "responses_error"
         assert transport.requests == []
     finally:
         host.close()
@@ -584,7 +694,7 @@ def test_namespace_rejects_every_extra_model_visible_capability(
         with _client(host) as client:
             client.send_message(_wire(body))
             [failure] = _read_frames(client)
-        assert failure["kind"] == "codex_responses_error"
+        assert failure["kind"] == "responses_error"
         assert transport.requests == []
     finally:
         host.close()
@@ -636,7 +746,7 @@ def test_relay_request_deadline_cannot_be_extended_by_slow_drip(tmp_path: Path) 
     relay = StrictResponsesRelay(
         descriptor_path=tmp_path / "unused-descriptor.json",
         episode_id=EPISODE_ID,
-        limits=ResponsesProxyLimits(request_timeout_s=0.3),
+        limits=ResponsesModelProxyLimits(request_timeout_s=0.3),
     )
     peer, client = socket.socketpair()
     errors: list[BaseException] = []
@@ -677,15 +787,15 @@ def test_direct_protocol_streams_non_success_status_and_exact_bytes(tmp_path: Pa
         client.send_message(_wire(_body()))
         frames = _read_frames(client)
 
-    assert frames[0]["kind"] == "codex_responses_start"
+    assert frames[0]["kind"] == "responses_start"
     assert frames[0]["status"] == 400
     chunks = [
         base64.b64decode(frame["data_base64"])
         for frame in frames
-        if frame["kind"] == "codex_responses_body"
+        if frame["kind"] == "responses_body"
     ]
     assert b"".join(chunks) == raw
-    assert frames[-1]["kind"] == "codex_responses_end"
+    assert frames[-1]["kind"] == "responses_end"
     assert len(transport.requests) == 1
 
 
@@ -697,11 +807,11 @@ def test_duplicate_request_id_is_rejected_without_a_second_upstream_call(
     try:
         with _client(host) as first:
             first.send_message(_wire(_body(), request_id="same"))
-            assert _read_frames(first)[-1]["kind"] == "codex_responses_end"
+            assert _read_frames(first)[-1]["kind"] == "responses_end"
         with _client(host) as second:
             second.send_message(_wire(_body(), request_id="same"))
             [failure] = _read_frames(second)
-        assert failure["kind"] == "codex_responses_error"
+        assert failure["kind"] == "responses_error"
         assert len(transport.requests) == 1
     finally:
         host.close()
@@ -726,7 +836,7 @@ def test_timeout_cancels_upstream_once_and_returns_terminal_error(tmp_path: Path
             return ResponsesUpstreamResponse(200, "OK", (), chunks())
 
     transport = _WaitingTransport()
-    limits = ResponsesProxyLimits(request_timeout_s=0.05, cleanup_timeout_s=0.5)
+    limits = ResponsesModelProxyLimits(request_timeout_s=0.05, cleanup_timeout_s=0.5)
     host = _host(tmp_path, transport, limits=limits)
     try:
         with _client(host) as client:
@@ -734,17 +844,18 @@ def test_timeout_cancels_upstream_once_and_returns_terminal_error(tmp_path: Path
             frames = _read_frames(client)
         assert started.wait(1)
         assert observed_cancel.wait(1)
-        assert frames[0]["kind"] == "codex_responses_start"
-        assert frames[-1]["kind"] == "codex_responses_error"
+        assert frames[0]["kind"] == "responses_start"
+        assert frames[-1]["kind"] == "responses_error"
         assert frames[-1]["after_start"] is True
         assert len(transport.requests) == 1
     finally:
         host.close()
+    assert transport.close_calls == 1
 
 
 def test_response_aggregate_limit_fails_after_start_without_buffering(tmp_path: Path) -> None:
     transport = _RecordingTransport(chunks=(b"12345", b"67890"))
-    limits = ResponsesProxyLimits(
+    limits = ResponsesModelProxyLimits(
         max_response_chunk_bytes=5,
         max_aggregate_response_bytes=7,
     )
@@ -754,9 +865,9 @@ def test_response_aggregate_limit_fails_after_start_without_buffering(tmp_path: 
             client.send_message(_wire(_body()))
             frames = _read_frames(client)
         assert [frame["kind"] for frame in frames] == [
-            "codex_responses_start",
-            "codex_responses_body",
-            "codex_responses_error",
+            "responses_start",
+            "responses_body",
+            "responses_error",
         ]
         assert base64.b64decode(frames[1]["data_base64"]) == b"12345"
         assert frames[-1]["after_start"] is True
@@ -789,16 +900,17 @@ def test_response_cleanup_failure_is_terminal_before_success(tmp_path: Path) -> 
             client.send_message(_wire(_body()))
             frames = _read_frames(client)
         assert [frame["kind"] for frame in frames] == [
-            "codex_responses_start",
-            "codex_responses_body",
-            "codex_responses_error",
+            "responses_start",
+            "responses_body",
+            "responses_error",
         ]
         assert frames[-1]["after_start"] is True
         assert transport.response_close_calls == 1
-        with pytest.raises(ResponsesProxyFatalError):
+        with pytest.raises(ResponsesModelProxyFatalError):
             host.raise_if_failed()
     finally:
         host.close()
+    assert transport.close_calls == 1
 
 
 def test_client_disconnect_sets_the_host_cancel_event(tmp_path: Path) -> None:
@@ -821,7 +933,7 @@ def test_client_disconnect_sets_the_host_cancel_event(tmp_path: Path) -> None:
             return ResponsesUpstreamResponse(200, "OK", (), chunks())
 
     transport = _DisconnectTransport()
-    limits = ResponsesProxyLimits(max_connections=2, max_concurrent_requests=1)
+    limits = ResponsesModelProxyLimits(max_connections=2, max_concurrent_requests=1)
     host = _host(tmp_path, transport, limits=limits)
     relay = StrictResponsesRelay(
         descriptor_path=host.descriptor_path,
@@ -861,7 +973,7 @@ def test_cleanup_failure_is_visible_and_close_is_idempotent(tmp_path: Path) -> N
 
     transport = _BadCleanupTransport()
     host = _host(tmp_path, transport)
-    with pytest.raises(ResponsesProxyFatalError, match="cleanup"):
+    with pytest.raises(ResponsesModelProxyFatalError, match="cleanup"):
         host.close()
     host.close()
     assert transport.close_calls == 1
@@ -869,15 +981,15 @@ def test_cleanup_failure_is_visible_and_close_is_idempotent(tmp_path: Path) -> N
 
 def test_limits_reserve_a_control_connection_for_each_active_request() -> None:
     with pytest.raises(ValueError, match="cancellation connection"):
-        ResponsesProxyLimits(max_connections=1, max_concurrent_requests=1)
+        ResponsesModelProxyLimits(max_connections=1, max_concurrent_requests=1)
 
 
 def test_host_requires_exactly_nine_environment_tools(tmp_path: Path) -> None:
     transport = _RecordingTransport()
     with pytest.raises(ValueError, match="exactly nine"):
-        HostResponsesProxy(
+        HostResponsesModelProxy(
             episode_id=EPISODE_ID,
-            descriptor_path=tmp_path / RESPONSES_PROXY_DESCRIPTOR_NAME,
+            descriptor_path=tmp_path / RESPONSES_MODEL_PROXY_DESCRIPTOR_NAME,
             model=MODEL,
             tools=TOOLS[:-1],
             transport=transport,
@@ -890,7 +1002,7 @@ def test_startup_failure_closes_host_transport(tmp_path: Path, monkeypatch: Any)
         raise RuntimeError("bind failed")
 
     monkeypatch.setattr(
-        "alphaapollo.reasoning.runtime.external.agents._codex.responses_proxy."
+        "alphaapollo.reasoning.runtime.external.bridge.responses_model_proxy."
         "AuthenticatedTaskSocketServer",
         fail_bind,
     )
@@ -1031,7 +1143,7 @@ def test_fixed_http_transport_rejects_mutable_or_insecure_routes(endpoint: str) 
 
 
 def test_tool_projection_matches_non_deferred_function_shape() -> None:
-    tool = CodexResponsesTool.from_dynamic_tool(
+    tool = ResponsesFunctionTool.from_function_tool(
         {
             "type": "function",
             "name": "vla_act",
