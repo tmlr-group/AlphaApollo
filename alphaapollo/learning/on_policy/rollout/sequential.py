@@ -139,9 +139,7 @@ class SequentialRolloutScheduler:
                     failure,
                 )
                 trainable_groups = {
-                    item.group_id
-                    for item in eligibility
-                    if item.decision is GroupDecision.TRAIN
+                    item.group_id for item in eligibility if item.decision is GroupDecision.TRAIN
                 }
                 if not trainable_groups:
                     raise RolloutBatchError(
