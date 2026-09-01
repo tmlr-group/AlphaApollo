@@ -11,7 +11,7 @@ import os
 import subprocess
 import threading
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
@@ -369,6 +369,41 @@ def test_agent_argv_cannot_reference_unmounted_host_or_repository_paths(
             [str(agent), str(tmp_path / "private-evaluator.json")],
             workspace=workspace,
             env={},
+        )
+
+
+def test_linux_tmp_host_paths_are_projected_before_sandbox_paths() -> None:
+    workspace_value = "/tmp/alphaapollo-episode/workspace"
+    agent_value = "/tmp/alphaapollo-episode/runtime/agent"
+    workspace = Path(workspace_value).resolve(strict=False)
+    agent = Path(agent_value).resolve(strict=False)
+    assets = ((agent, PurePosixPath("/runtime/bin/agent")),)
+
+    assert (
+        bubblewrap_module._project_path(
+            f"{workspace_value}/input.json",
+            workspace=workspace,
+            assets=assets,
+            where="argv",
+        )
+        == "/workspace/input.json"
+    )
+    assert (
+        bubblewrap_module._project_path(
+            agent_value,
+            workspace=workspace,
+            assets=assets,
+            where="argv",
+        )
+        == "/runtime/bin/agent"
+    )
+
+    with pytest.raises(BubblewrapLauncherError, match="outside sandbox mounts"):
+        bubblewrap_module._project_path(
+            "/tmp/another-episode/private.sock",
+            workspace=workspace,
+            assets=assets,
+            where="argv",
         )
 
 
