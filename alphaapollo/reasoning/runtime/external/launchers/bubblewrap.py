@@ -74,6 +74,17 @@ _RESERVED_MOUNT_ROOTS = (
     PurePosixPath("/dev"),
     _SANDBOX_TMP,
 )
+# User-provided argv and environment values may name these paths directly.
+# ``/tmp`` is intentionally absent: on Linux it is also the host temporary root,
+# so accepting it before projection would make an unmounted host path
+# indistinguishable from a private sandbox path. The launcher supplies the
+# private ``TMPDIR=/tmp`` value itself.
+_DIRECT_SANDBOX_PATH_ROOTS = (
+    _SANDBOX_WORKSPACE,
+    _SANDBOX_HOME,
+    PurePosixPath("/proc"),
+    PurePosixPath("/dev"),
+)
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _VERSION = re.compile(
     r"(?:bubblewrap|bwrap)\s+"
@@ -1189,9 +1200,6 @@ def _project_path(
     if not value.startswith("/"):
         return value
     sandbox_path = PurePosixPath(value)
-    allowed_roots = (*_RESERVED_MOUNT_ROOTS, *(target for _source, target in assets))
-    if any(_is_relative_to_posix(sandbox_path, root) for root in allowed_roots):
-        return value
     host_path = Path(value).resolve(strict=False)
     if _is_relative_to_host(host_path, workspace):
         return str(_SANDBOX_WORKSPACE / host_path.relative_to(workspace))
@@ -1200,6 +1208,9 @@ def _project_path(
             return str(target)
         if source.is_dir() and _is_relative_to_host(host_path, source):
             return str(target / host_path.relative_to(source))
+    allowed_roots = (*_DIRECT_SANDBOX_PATH_ROOTS, *(target for _source, target in assets))
+    if any(_is_relative_to_posix(sandbox_path, root) for root in allowed_roots):
+        return value
     raise BubblewrapLauncherError(f"{where} contains an absolute path outside sandbox mounts")
 
 
