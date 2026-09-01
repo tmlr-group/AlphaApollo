@@ -77,13 +77,13 @@ runtimes:
   solver:
     type: external
     options:
-      agent: codex
-      model: gpt-5.4
+      agent: claude_code
+      model: claude-sonnet-4-5
       launcher:
         type: bubblewrap
         options:
           runtime_assets:
-            /opt/alphaapollo/agents/reviewed-agent: /runtime/bin/agent
+            /opt/alphaapollo/agents/claude: /runtime/bin/claude
           network: none
           max_output_bytes: 67108864
 ```
@@ -121,10 +121,58 @@ unsupported tools, reasoning, continuation, and provider-event fields fail
 closed. Native Codex uses a separately reviewed transparent HTTP/SSE-over-UDS
 route so the upstream Responses request body is not translated or truncated.
 
+### Reviewed native Codex app-server condition
+
+The #421 Robotics condition is a closed exception to the portable
+`codex exec` path described below. It runs a reviewed native
+`codex app-server` release under Bubblewrap and is selected by
+`examples/robotics/configs/runs/libero_openpi_pi05_codex_agentic.yaml`.
+The configuration fixes the model, reasoning effort, turn/action budgets,
+exact nine-tool grant, SAM3 provider identity, launcher limits, and provider
+protocol. Changing any of them is a composition error, not a new condition
+silently accepted under the same name.
+
+The release manifest is the executable authority. It records the upstream
+repository, version, revision, and source digest; one MCP-only patch identity
+and digest; the Linux platform; the Codex, relay, and supervisor artifact
+digests, modes, and sandbox paths; and the expected live version and user-agent
+identities. Verification opens each artifact without following symlinks and
+passes the already-verified descriptors into Bubblewrap. The app-server
+handshake must then agree with the manifest. Any manifest, artifact, launcher,
+handshake, MCP-startup, approval, built-in-tool, or proxy discrepancy aborts the
+Episode without retrying on `codex exec`, the host, or Podman.
+
+One Episode owns two authenticated Unix-socket capabilities. The MCP relay
+connects only to `.alphaapollo-task.sock`, whose trusted endpoint advertises
+exactly `vla_act`, `set_gripper`, `retreat`, `move_to`, `rotate_wrist`,
+`view_env_state`, `segment`, `detect_objects`, and `finish`. The Responses relay
+accepts Codex's streaming HTTP request on sandbox loopback and carries the raw
+body/SSE stream to the host-only proxy. The host proxy owns the upstream
+provider URL and `CODEX_API_KEY`, fixes the model and tool schemas, applies
+bounds, and has no retry policy. Neither socket authorizes a destination chosen
+by the sandbox.
+
+The app-server thread sets approvals to `never`; the turn declares an external
+sandbox with restricted network. Bubblewrap supplies the real boundary:
+`network: none`, cleared inherited environment, an empty private
+`HOME=/home/agent`, and only the Episode workspace writable at `/workspace`.
+The repository, evaluator-private data, other Episode workspaces, provider
+credential, operator home, and arbitrary host paths are absent. The reviewed
+relay and supervisor are manifest artifacts rather than configurable
+`runtime_assets` entries.
+
+This condition requires Bubblewrap 0.12.0 or newer. The A800 system 0.6.1
+binary is below the enforced floor; use a reviewed 0.12+ build and point
+`ALPHAAPOLLO_BWRAP` at it when it is not the `bwrap` on `PATH`. The operator
+entrypoint and required host inputs are documented in
+`examples/robotics/README.md`.
+
 `type: podman` is a transitional compatibility route for agent migrations that
 have not yet moved to Bubblewrap. It injects the same shared runner into the
 legacy sessions and is removed only after both #421 agent tracks stop depending
-on it:
+on it. The reviewed Codex Robotics leaf above no longer uses it, but the
+separate Pi migration has not completed; this change therefore does not remove
+Podman or change unrelated Podman-backed runs:
 
 ```yaml
 runtimes:
@@ -230,16 +278,19 @@ embedded unchanged.
 
 An Environment-backed run requires the external agent to expose only the
 bridge. Claude Code therefore uses `tools: []`, and pi uses
-`tool_mode: no_builtin`. Native `codex exec` cannot remove every execution tool,
-so composition still rejects `agent: codex` with a configured Environment.
-`agent: codex_via_pi` is the supported Codex path: pi selects the
-`openai-codex` provider and disables its built-ins, leaving only the Apollo
-extension. The trajectory records `agent=codex_via_pi` and `runner=pi` so this
-does not masquerade as a native Codex CLI run.
+`tool_mode: no_builtin`. The portable `codex exec` adapter cannot remove every
+execution tool, so composition still rejects that adapter with a configured
+Environment. `agent: codex_via_pi` remains the general transitional Codex
+path: pi selects the `openai-codex` provider and disables its built-ins, leaving
+only the Apollo extension. The trajectory records `agent=codex_via_pi` and
+`runner=pi` so this does not masquerade as a native Codex CLI run. The closed
+`mcp-only-app-server-v1` Robotics profile is the separate reviewed native
+exception described above; its exact condition is enforced as a unit and is
+not a generic replacement for `codex_via_pi`.
 
 ## What bridging costs, per agent
 
-| | Claude Code | Native Codex | Codex via pi | pi |
+| | Claude Code | Stock Codex (`exec`) | Codex via pi | pi |
 |---|---|---|---|---|
 | MCP client | built in | built in | bundled pi extension | **none** — a bundled extension is the client |
 | Tool name the model sees | `mcp__alphaapollo__bash` | `alphaapollo.bash` | **`bash`** | **`bash`** |
@@ -253,17 +304,19 @@ Codex answers "user cancelled MCP tool call" and then answers from its own head,
 and Claude Code under `--safe-mode` reports `available_tools: []` and does the
 arithmetic itself.
 
-**pi-hosted runs are the ones whose bridged surface matches the native path.**
+**Among the portable bridge paths, pi-hosted runs are the ones whose bridged
+surface matches the native path.**
 Their seven built-in tool ids are exactly `PUBLIC_TOOL_IDS` — vendored from this
 repository — and a pi extension registers plain names. The native Claude and
 Codex clients prefix tool names.
 
-**Native Codex is not a matched condition.** In the default bridged mode its
-shell survives and usually wins; setting `shell_tool=false` removes that shell
-but does not remove the separately registered `apply_patch` tool. Under
-`--approve-for-me`, retained native execution runs workspace-write rather than
-read-only. Read the `via` column before treating a bridged Codex number as
-evidence about our tools:
+**The stock `codex exec` smoke is not a matched condition.** In the default
+bridged mode its shell survives and usually wins; setting `shell_tool=false`
+removes that shell but does not remove the separately registered `apply_patch`
+tool. Under `--approve-for-me`, retained native execution runs workspace-write
+rather than read-only. This statement does not describe the reviewed #421
+app-server profile, which rejects built-ins and approvals. Read the `via` column
+before treating a stock bridged Codex number as evidence about our tools:
 
 ```
 agent         status          turns  tools  correct    sec  via
@@ -307,9 +360,11 @@ Only the delivery differs, and the composition root wires that up, so a bridged
 recipe never spells out an MCP server. `role.tools` works too, and reaches
 whichever runtime executes that role.
 
-For a Codex model bounded by an Environment, use
+For a general Codex model bounded by an Environment, use
 `examples/aime/configs/external_codex_via_pi_environment_smoke.yaml`. Its
-essential runtime block is:
+essential runtime block is below. Use the reviewed Robotics leaf instead only
+for the exact #421 condition; do not copy pieces of that closed profile into a
+generic run.
 
 ```yaml
 runtimes:

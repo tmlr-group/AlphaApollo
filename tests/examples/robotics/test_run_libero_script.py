@@ -20,7 +20,13 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.workflows.config import ConfigError, compose_config_mapping
+import alphaapollo.workflows.resources as resources_module
+from alphaapollo.reasoning.robotics.methods.agentic import EVALUATION_TOOL_IDS
+from alphaapollo.workflows.config import (
+    ConfigError,
+    compose_config_mapping,
+    parse_run_config,
+)
 from alphaapollo.workflows.run import _apply_override
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
@@ -49,6 +55,11 @@ def _environment(prepared_build: Path, tmp_path: Path) -> dict[str, str]:
         "ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY": "openpi-assets/pi05_libero",
         "ALPHAAPOLLO_AGENT_BASE_URL": "http://127.0.0.1:8001/v1",
         "ALPHAAPOLLO_AGENT_MODEL": "served-model",
+        "ALPHAAPOLLO_CODEX_RELEASE_MANIFEST": str(tmp_path / "codex-release.json"),
+        "ALPHAAPOLLO_CODEX_RELEASE_ROOT": str(tmp_path / "codex-release"),
+        "ALPHAAPOLLO_CODEX_PROVIDER_BASE_URL": "http://127.0.0.1:8001/v1",
+        "CODEX_API_KEY": "host-only-test-secret",
+        "ALPHAAPOLLO_PERCEPTION_ENDPOINT": "http://127.0.0.1:8003/mcp",
     }
 
 
@@ -117,6 +128,139 @@ def test_pi_dry_run_selects_the_configured_default_leaf_without_native_agent_set
     assert "libero_openpi_pi05_pi_agentic.yaml" in completed.stdout
     assert "ALPHAAPOLLO_AGENT_BASE_URL" not in completed.stderr
     assert "ALPHAAPOLLO_AGENT_MODEL" not in completed.stderr
+
+
+def test_codex_dry_run_selects_and_parses_the_closed_reviewed_leaf(
+    prepared_build: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _environment(prepared_build, tmp_path)
+    env.pop("ALPHAAPOLLO_AGENT_BASE_URL")
+    env.pop("ALPHAAPOLLO_AGENT_MODEL")
+    completed = subprocess.run(
+        ["bash", str(SCRIPT), "--agent-runtime", "codex", "--dry-run"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "libero_openpi_pi05_codex_agentic.yaml" in completed.stdout
+    assert "ALPHAAPOLLO_AGENT_BASE_URL" not in completed.stderr
+    assert "ALPHAAPOLLO_AGENT_MODEL" not in completed.stderr
+
+    argv = shlex.split(completed.stdout)
+    raw = _composed(argv, prepared_build, tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        resources_module,
+        "_probe_external_session",
+        lambda *_args, **_kwargs: None,
+    )
+    config_path = Path(argv[argv.index("--config") + 1])
+    config = parse_run_config(raw, base_dir=config_path.parent.resolve())
+    resources_module.validate_composition_config(config)
+
+    runtime = config.runtimes["robot_agent"]
+    assert runtime.options["agent"] == "codex"
+    assert runtime.options["tools"] == EVALUATION_TOOL_IDS
+    assert runtime.options["launcher"] == {
+        "type": "bubblewrap",
+        "options": {
+            "bwrap": "bwrap",
+            "network": "none",
+            "max_output_bytes": 64 * 1024 * 1024,
+        },
+    }
+    assert config.driver is not None
+    assert config.driver.options["perception"] == {
+        "type": "mcp",
+        "options": {
+            "endpoint": "http://127.0.0.1:8003/mcp",
+            "provider": "sam3-hf",
+            "model": "facebook/sam3",
+            "timeout_s": 30,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "ALPHAAPOLLO_CODEX_RELEASE_MANIFEST",
+        "ALPHAAPOLLO_CODEX_RELEASE_ROOT",
+        "ALPHAAPOLLO_CODEX_PROVIDER_BASE_URL",
+        "CODEX_API_KEY",
+        "ALPHAAPOLLO_PERCEPTION_ENDPOINT",
+    ),
+)
+def test_codex_runtime_requires_every_host_input_even_for_dry_run(
+    prepared_build: Path,
+    tmp_path: Path,
+    name: str,
+) -> None:
+    env = _environment(prepared_build, tmp_path)
+    env.pop(name)
+
+    completed = subprocess.run(
+        ["bash", str(SCRIPT), "--agent-runtime", "codex", "--dry-run"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert completed.returncode == 2
+    assert f"{name} is required for --agent-runtime codex" in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("--tools", "vla_act,finish"),
+        ("--perception-endpoint", "http://127.0.0.1:8003/mcp"),
+        ("--perception-provider", "sam3-hf"),
+        ("--perception-model", "facebook/sam3"),
+    ],
+)
+def test_codex_runtime_rejects_tool_and_perception_overrides(
+    prepared_build: Path,
+    tmp_path: Path,
+    arguments: tuple[str, ...],
+) -> None:
+    completed = _run(
+        prepared_build,
+        tmp_path,
+        "--agent-runtime",
+        "codex",
+        "--dry-run",
+        *arguments,
+    )
+
+    assert completed.returncode == 2
+    assert "--tools and --perception-* are fixed for --agent-runtime codex" in completed.stderr
+
+
+def test_codex_real_run_refuses_an_unavailable_bubblewrap(
+    prepared_build: Path,
+    tmp_path: Path,
+) -> None:
+    env = _environment(prepared_build, tmp_path)
+    missing = tmp_path / "missing-bwrap"
+    env["ALPHAAPOLLO_BWRAP"] = str(missing)
+
+    completed = subprocess.run(
+        ["bash", str(SCRIPT), "--agent-runtime", "codex"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert completed.returncode == 2
+    assert "ALPHAAPOLLO_BWRAP must name an executable Bubblewrap" in completed.stderr
+    assert str(missing) in completed.stderr
 
 
 def test_pi_runtime_is_rejected_for_the_direct_driver(

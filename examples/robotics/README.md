@@ -2,17 +2,22 @@
 
 ## Canonical OpenPI evaluation runs
 
-The two leaves under `configs/runs/` exercise the shared evaluator through its
+The four leaves under `configs/runs/` exercise the shared evaluator through its
 one canonical CLI:
 
 - `libero_openpi_pi05_direct.yaml` calls OpenPI directly and lets the evaluator
   execute five actions from every native ten-action prediction;
 - `libero_openpi_pi05_agentic.yaml` adds an AlphaApollo Agent that can use only
   `vla_act` and `finish`. The Agent attaches to the already-reset Episode and
-  cannot reset, close, or step the raw Backend outside the controller ledger.
+  cannot reset, close, or step the raw Backend outside the controller ledger;
+- `libero_openpi_pi05_codex_agentic.yaml` is the closed #421 native-Codex
+  condition: a reviewed MCP-only app-server release, exactly nine robot tools,
+  and the fixed SAM3 provider; and
+- `libero_openpi_pi05_pi_agentic.yaml` is the separate #374 Pi
+  configured-default diagnostic.
 
-The Agent's tool grant is `runtimes.<name>.options.tools`. Both shipped leaves
-grant `[vla_act, finish]`; an evaluation Agent may additionally be granted
+The Agent's tool grant is `runtimes.<name>.options.tools`. The configurable
+AlphaApollo leaf grants `[vla_act, finish]`; an evaluation Agent may additionally be granted
 `move_to`, `set_gripper`, `retreat`, `rotate_wrist`, `view_env_state`,
 `segment`, and `detect_objects`. `vla_act` and `finish` are mandatory — the run
 measures a policy, and the method needs a typed STOP. Note that the primitives
@@ -39,7 +44,7 @@ output. `alphaapollo/configs/deployment/openpi/{local,remote}.yaml` owns how the
 OpenPI service is reached or launched. Duplicating a Profile-owned field in a
 run, deployment, runtime, or Backend config is a preflight error.
 
-Both runnable leaves select the managed `local` deployment. To use an
+All four leaves select the managed `local` deployment. To use an
 operator-owned service, copy the desired run leaf and change only its deployment
 default from `local` to `remote`, then fill the host, port, and expected public
 checkpoint identity in that deployment selection. The external recipe contains
@@ -160,6 +165,78 @@ python -m alphaapollo.workflows.main \
   --set "dataset.task_payload_path=${ALPHAAPOLLO_LIBERO_DATASET}/private/test.jsonl"
 ```
 
+### Reviewed native Codex condition (#421)
+
+`libero_openpi_pi05_codex_agentic.yaml` is a closed evaluation condition, not
+the portable `codex exec` adapter. It starts the reviewed native
+`codex app-server` protocol through three release artifacts: Codex itself, a
+minimal MCP/Responses relay, and a supervisor. The release manifest pins the
+upstream repository, version, revision, and source digest; the MCP-only patch
+identity and digest; the Linux platform; every artifact's digest, mode, and
+sandbox path; and the version/user-agent identities expected during the live
+app-server handshake. A mismatch fails before OpenPI or the robot Backend can
+start.
+
+The condition has exactly these tools, in this order:
+
+```text
+vla_act, set_gripper, retreat, move_to, rotate_wrist, view_env_state,
+segment, detect_objects, finish
+```
+
+`segment` and `detect_objects` use the fixed `sam3-hf` /
+`facebook/sam3` perception identity. The run script therefore rejects
+`--tools` and every `--perception-*` option with `--agent-runtime codex` rather
+than creating a similar but unreviewed method. Only the SAM3 service address is
+operator-owned, through `ALPHAAPOLLO_PERCEPTION_ENDPOINT`.
+
+Provider access also stays outside the agent sandbox. Codex sends its unchanged
+streaming Responses request to a sandbox-loopback relay; an authenticated
+per-Episode Unix socket carries it to the transparent host proxy, which owns the
+real upstream URL and `CODEX_API_KEY`, enforces the fixed model and tool schema,
+and never retries. Neither the provider URL nor credential is placed in the
+sandbox environment.
+
+The agent runs under Bubblewrap with `network: none`, a cleared environment,
+and a new empty home directory at `/home/agent`. The host repository, evaluator
+private data, operator home, credentials, and other Episodes are not mounted.
+The one writable mount is the fresh Episode workspace at `/workspace`. Its
+authenticated `.alphaapollo-task.sock` is the only MCP route back to the
+Runtime-owned Environment, so the app-server can reach the nine reviewed robot
+tools without receiving host networking or direct Backend access.
+
+Set the shared evaluator/OpenPI variables above, start the fixed SAM3 service,
+and add these Codex-specific host inputs:
+
+```bash
+export ALPHAAPOLLO_CODEX_RELEASE_MANIFEST=/absolute/path/to/codex-release.json
+export ALPHAAPOLLO_CODEX_RELEASE_ROOT=/absolute/path/to/codex-release
+export ALPHAAPOLLO_CODEX_PROVIDER_BASE_URL=http://127.0.0.1:8001/v1
+export CODEX_API_KEY=replace-with-provider-credential
+export ALPHAAPOLLO_PERCEPTION_ENDPOINT=http://127.0.0.1:8003/mcp
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/codex
+
+./examples/robotics/run_libero.sh \
+  --driver agent \
+  --agent-runtime codex \
+  --record-dir /absolute/path/to/record/codex
+```
+
+Bubblewrap 0.12.0 or newer is mandatory. On A800, check the selected binary
+before the run; the distribution's 0.6.1 binary is intentionally rejected, and
+the isolation smoke was completed with a verified 0.12.0 build:
+
+```bash
+export ALPHAAPOLLO_BWRAP=/absolute/path/to/reviewed/bwrap  # optional when bwrap is on PATH
+"${ALPHAAPOLLO_BWRAP:-bwrap}" --version
+```
+
+Install that reviewed binary at a durable operator-owned location; a temporary
+experiment build is not a release artifact. The script confirms the selected
+binary is executable for a real run, and composition performs the authoritative
+Linux/version/isolation preflight. `--dry-run` deliberately does neither, so it
+can be used to inspect configuration on a non-Linux workstation.
+
 Issue #374 adds a separate diagnostic leaf for Pi's configured default. It
 uses the host `pi` executable, passes no CLI provider, model, or thinking
 override, exposes exactly `vla_act` and `finish`, and schedules one Episode:
@@ -191,7 +268,13 @@ task workspaces and the Podman launcher are also outside the #374 contract.
 The Robotics environment must include AlphaApollo's `mcp` extra because the Pi
 extension starts the real MCP bridge inside that environment.
 
-Use fresh, different run and record directories for Direct and Agentic. Both
+The reviewed Codex migration does not delete the shared Podman launcher or
+declare the separate Pi migration complete. Pi's #421 track remains a
+transitional consumer until its own reviewed replacement lands; unrelated
+Podman-backed external-agent configurations also remain supported. The
+host-based #374 diagnostic above is a different, deliberately narrow route.
+
+Use fresh, different run and record directories for Direct and Agentic. All
 shipped configurations select the managed `local` deployment, so each Workflow
 launches and stops its own OpenPI process. Do not run
 `serve_openpi_server.sh` at the same time; that manual launcher is for the GPU
@@ -218,14 +301,20 @@ controller still owns the Episode.
 
 # Pi configured-default diagnostic (#374)
 ./examples/robotics/run_libero.sh --driver agent --agent-runtime pi
+
+# Reviewed native Codex diagnostic (#421)
+./examples/robotics/run_libero.sh --driver agent --agent-runtime codex
 ```
 
 `--openpi remote` generates the external-deployment leaf described below and
 removes it when the run ends. `--dataset-format jsonl` adds the three dataset
-overrides shown above. The API key is read from `ALPHAAPOLLO_AGENT_API_KEY`
-rather than an option, so its value never reaches `argv` on a shared host.
+overrides shown above. The configurable AlphaApollo runtime reads its API key
+from `ALPHAAPOLLO_AGENT_API_KEY` rather than an option. The Codex condition
+instead requires host-only `CODEX_API_KEY`; neither value reaches `argv` on a
+shared host.
 
-`--tools` selects what the Agent may reach. `vla_act` and `finish` are
+For the default AlphaApollo runtime, `--tools` selects what the Agent may reach.
+`vla_act` and `finish` are
 mandatory and are added when omitted; the primitives and `view_env_state` need
 nothing further, while `segment` and `detect_objects` need a perception
 service:
@@ -289,7 +378,7 @@ reads `DIAGNOSTIC_COMPLETE` with `termination_reason: task_success`, and its
 `episode.json` accounts for every action by phase — the Profile's settling
 steps plus the policy steps the controller executed.
 
-Both shipped leaves are deliberately `diagnostic`. The current OpenPI server
+All shipped leaves are deliberately `diagnostic`. The current OpenPI server
 reports the operator-provided checkpoint label but explicitly reports
 `checkpoint_identity_verified: false`; asking for `formal` therefore fails
 before the first simulator reset instead of silently downgrading the score.
