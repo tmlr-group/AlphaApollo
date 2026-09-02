@@ -1,19 +1,19 @@
 schema_version: 1
 model_spec:
   id: state-fewshot-k562
-  state_revision: c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41
+  state_revision: cc22e694f9d16b2a817fc91d115d58650b69c745
   arc_state_version: 0.11.1
   mode: fewshot
   cell_context: k562
   checkpoint_sha256: c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41
   configuration_digest: 69ad587721e9f9f7eb9d08b534c4d19167666d05d702b6972cdabeb4e5dd2f95
-  public_mapping_digest: a685282f6d7abe120a96eac4828a6a2ef603321cdc55922ea00d50e1fd787b3b
+  public_mapping_digest: 67c30bbfcfbacd36dfefee8d0f605112031c50fcd895f64c58be5f26b5b34960
   seed: 42
   perturbation_axis_digest: efd4dcb638ac58d5000ba3c786f370acc31ca684b2666839204fb524ba51d500
-  gene_axis_digest: b1f95fab12d9597ccfa2f6300c84edee44c1d26249ba5c1c27b6f3c9d0fa6a67
+  gene_axis_digest: bb46733cdd1fc9b536d3ae9b5abfcb46442eb408866ca849b1fa19dd81630fd1
   license_disposition: non-commercial-research-only
 runtime_binding:
-  model_spec_digest: be7a4ff8596600dded60efb3c1ef7f20f1575c86305ebcf696b31796052053e4
-  image_reference: localhost/alphaapollo-bio-vc-fewshot-k562@sha256:3a3d69fe81eba43ab756ba507142a5ca5063f61da8f464cf52d27829e896c091
+  model_spec_digest: 336f68e73577b7598209c497df746e23dde7b4435adf30c72a31426eec3add80
+  image_reference: localhost/alphaapollo-bio-vc-fewshot-k562@sha256:ec58b2415371c58307585e9afed46cf4563acb43f08055bb4cb7f836963c272a
   tool_contract_version: '1'
   gpu_count: 1

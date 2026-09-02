@@ -24,8 +24,10 @@ from .state import (
 from .state_model import (
     StateModelBinding,
     StateModelSpec,
+    StatePublicMapping,
     StateRuntimeBinding,
     load_state_model_binding,
+    load_state_public_mapping,
 )
 from .strategy_evaluation import ScientificToolExecutionError, StateScientificToolClient
 from .vc_baseline import VC_BASELINE_REVISION, VCBaselineRanking, rank_vc_effects
@@ -44,6 +46,7 @@ __all__ = [
     "StateInferenceReceipt",
     "StateModelBinding",
     "StateModelSpec",
+    "StatePublicMapping",
     "StateRuntimeBinding",
     "StateEvolutionRunner",
     "StateScientificToolClient",
@@ -52,6 +55,7 @@ __all__ = [
     "rank_vc_effects",
     "load_state_inference_receipt",
     "load_state_model_binding",
+    "load_state_public_mapping",
     "run_state_evolution",
     "run_state_inference",
     "run_state_sandbox_inference",

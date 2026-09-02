@@ -48,6 +48,8 @@ def _make(tmp_path, *, basal=None, candidate=None, **kwargs):
         control_perturbation="non-targeting",
         gpus=("1",),
         expected_checkpoint_sha256=STATE_CHECKPOINT_SHA256,
+        expected_model_spec_digest="b" * 64,
+        tool_contract_version="1",
         gpu_count=1,
         seed=42,
         profile=VC_SANDBOX_PROFILE.with_overrides(image=_IMAGE),

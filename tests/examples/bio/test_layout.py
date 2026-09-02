@@ -49,6 +49,7 @@ _CURRENT_LAYOUT = {
     "alphaapollo/common/execution/tools/bio/sandbox.py",
     "alphaapollo/common/execution/tools/bio/scientific.py",
     "alphaapollo/common/execution/tools/bio/state_operation.py",
+    "alphaapollo/common/execution/tools/bio/state_image_identity.py",
     "alphaapollo/common/execution/tools/bio/vc.py",
     "alphaapollo/data_preprocess/bio/__init__.py",
     "alphaapollo/data_preprocess/bio/prepare_gene_discovery.py",
@@ -130,12 +131,13 @@ def test_preparation_does_not_start_state_inference() -> None:
     assert "run_state_inference" not in source
 
 
-def test_vc_image_builder_uses_the_runtime_checkpoint_digest() -> None:
+def test_vc_image_builder_uses_one_reviewed_binding_authority() -> None:
     source = (_REPOSITORY_ROOT / "examples/bio/build_vc_image.sh").read_text()
 
-    assert "STATE_CHECKPOINT_SHA256:?set STATE_CHECKPOINT_SHA256" in source
-    assert '--build-arg "STATE_CHECKPOINT_SHA256=${checkpoint_sha}"' in source
-    assert '--build-arg "STATE_RELEASE=${state_release}"' in source
+    assert "STATE_BINDING:?set STATE_BINDING" in source
+    assert "prepare_state_model_image.py" in source
+    assert "STATE_CHECKPOINT_SHA256:?" not in source
+    assert "STATE_RELEASE:?" not in source
 
 
 def test_vc_image_is_the_only_state_and_analysis_runtime() -> None:
@@ -144,6 +146,7 @@ def test_vc_image_is_the_only_state_and_analysis_runtime() -> None:
     assert "COPY runtime/ /opt/arc-state/" in containerfile
     assert "COPY model/ /models/state-model/" in containerfile
     assert "COPY bio_tool/ /opt/alphaapollo-bio/" in containerfile
+    assert "state_image_identity.py" in containerfile
     assert "container_entrypoint.py" in containerfile
 
 

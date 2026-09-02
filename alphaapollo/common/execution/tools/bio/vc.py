@@ -41,6 +41,8 @@ class StateOperationResult(BaseModel):
     effects: dict[str, float]
     effect_semantics: str
     calibration: str
+    model_spec_digest: str
+    tool_contract_version: str
 
 
 def _sha256(path: Path) -> str:
@@ -64,6 +66,8 @@ class SandboxedVCPredictor:
         control_perturbation: str,
         gpus: tuple[str, ...],
         expected_checkpoint_sha256: str,
+        expected_model_spec_digest: str,
+        tool_contract_version: str,
         gpu_count: int,
         seed: int,
         profile: SandboxProfile = VC_SANDBOX_PROFILE,
@@ -92,6 +96,12 @@ class SandboxedVCPredictor:
             expected_checkpoint_sha256,
             field_name="expected_checkpoint_sha256",
         )
+        validate_sha256_digest(
+            expected_model_spec_digest,
+            field_name="expected_model_spec_digest",
+        )
+        if tool_contract_version != "1":
+            raise ValueError("unsupported STATE tool contract version")
         if isinstance(gpu_count, bool) or not isinstance(gpu_count, int) or gpu_count <= 0:
             raise ValueError("gpu_count must be a positive integer")
         if len(gpus) != gpu_count:
@@ -113,6 +123,8 @@ class SandboxedVCPredictor:
         self._celltype_col = celltype_col
         self._batch_col = batch_col
         self._checkpoint_sha256 = expected_checkpoint_sha256
+        self._model_spec_digest = expected_model_spec_digest
+        self._tool_contract_version = tool_contract_version
         self._image_reference = image
         self._gpu_count = gpu_count
         self._seed = seed
@@ -246,6 +258,8 @@ class SandboxedVCPredictor:
                 "candidate_ids": list(candidate_ids),
                 "seed": self._seed,
                 "expected_checkpoint_sha256": self._checkpoint_sha256,
+                "expected_model_spec_digest": self._model_spec_digest,
+                "tool_contract_version": self._tool_contract_version,
             },
         )
         response = self._sandbox.execute(
@@ -257,6 +271,10 @@ class SandboxedVCPredictor:
             raise RuntimeError("STATE sandbox inference failed")
         body = json.loads(response.stdout)
         result = StateOperationResult.model_validate(body.get("result"))
+        if result.model_spec_digest != self._model_spec_digest:
+            raise RuntimeError("STATE sandbox returned a different model spec identity")
+        if result.tool_contract_version != self._tool_contract_version:
+            raise RuntimeError("STATE sandbox returned a different tool contract version")
         if set(result.effects) != set(candidate_ids):
             raise RuntimeError("STATE sandbox result does not cover the requested candidates")
         receipt = BioSandboxReceipt.model_validate(body.get("sandbox_receipt"))

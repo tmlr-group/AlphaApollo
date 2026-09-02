@@ -3,12 +3,16 @@ FROM docker.io/library/python@sha256:876416ecde9aca2bcc90e1fb0c7a9500bbf749f5788
 ARG STATE_VERSION
 ARG STATE_CHECKPOINT_SHA256
 ARG STATE_RELEASE
+ARG STATE_MODEL_SPEC_DIGEST
+ARG STATE_TOOL_CONTRACT_VERSION
 
 LABEL org.opencontainers.image.title="AlphaApollo Bio VC runtime"
 LABEL org.opencontainers.image.version="${STATE_VERSION}"
 LABEL org.opencontainers.image.description="Pinned STATE model and fixed AlphaApollo Bio operations"
 LABEL org.opencontainers.image.state.release="${STATE_RELEASE}"
 LABEL org.opencontainers.image.state.checkpoint.sha256="${STATE_CHECKPOINT_SHA256}"
+LABEL org.opencontainers.image.state.model-spec.sha256="${STATE_MODEL_SPEC_DIGEST}"
+LABEL org.opencontainers.image.state.tool-contract.version="${STATE_TOOL_CONTRACT_VERSION}"
 
 ENV VIRTUAL_ENV=/opt/arc-state
 ENV PATH=/opt/arc-state/bin:/usr/local/bin:/usr/bin:/bin
@@ -25,6 +29,7 @@ ENV NUMBA_DISABLE_JIT=1
 COPY runtime/ /opt/arc-state/
 COPY model/ /models/state-model/
 COPY bio_tool/ /opt/alphaapollo-bio/
+COPY identity/ /opt/alphaapollo-bio/
 
 # The staged uv tool uses its host interpreter through an absolute symlink.
 # Bind it to the pinned base image's Python while retaining the tool packages.
@@ -35,6 +40,7 @@ RUN rm -f /opt/arc-state/bin/python /opt/arc-state/bin/python3 /opt/arc-state/bi
     && sed -i '1c #!/opt/arc-state/bin/python' /opt/arc-state/bin/state \
     && test "$(python -c 'import importlib.metadata as m; print(m.version("arc-state"))')" = "${STATE_VERSION}" \
     && echo "${STATE_CHECKPOINT_SHA256}  /models/state-model/checkpoints/best.ckpt" | sha256sum -c - \
+    && python /opt/alphaapollo-bio/state_image_identity.py --identity /opt/alphaapollo-bio/state-model-identity.json --mapping /opt/alphaapollo-bio/state-public-mapping.json \
     && state --help >/dev/null \
     && python -m py_compile /opt/alphaapollo-bio/*.py \
     && mkdir -p /workspace/inputs /workspace/outputs \

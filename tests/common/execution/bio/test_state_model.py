@@ -10,13 +10,14 @@ import yaml
 from alphaapollo.common.execution.bio.state_model import (
     StateModelSpec,
     load_state_model_binding,
+    load_state_public_mapping,
 )
 
 
 def _model_spec() -> dict[str, object]:
     return {
         "id": "state-fewshot-k562",
-        "state_revision": "c2958735362cbef308ba1de407ba02c1e771c729a96e106cbde75ed3ddde4f41",
+        "state_revision": "cc22e694f9d16b2a817fc91d115d58650b69c745",
         "arc_state_version": "0.11.1",
         "mode": "fewshot",
         "cell_context": "k562",
@@ -130,6 +131,36 @@ def test_invalid_checkpoint_sha_is_rejected(tmp_path: Path) -> None:
         load_state_model_binding(path)
 
 
+def test_checkpoint_digest_is_not_accepted_as_state_revision(tmp_path: Path) -> None:
+    path = _binding(
+        tmp_path / "binding.yaml",
+        spec_overrides={"state_revision": "a" * 64},
+    )
+
+    with pytest.raises(ValueError, match="state_revision"):
+        load_state_model_binding(path)
+
+
+def test_model_id_must_match_mode_and_cell_context(tmp_path: Path) -> None:
+    path = _binding(
+        tmp_path / "binding.yaml",
+        spec_overrides={"id": "state-fewshot-rpe1"},
+    )
+
+    with pytest.raises(ValueError, match="id must be"):
+        load_state_model_binding(path)
+
+
+def test_unsupported_tool_contract_version_is_rejected(tmp_path: Path) -> None:
+    path = _binding(
+        tmp_path / "binding.yaml",
+        runtime_overrides={"tool_contract_version": "2"},
+    )
+
+    with pytest.raises(ValueError, match="tool_contract_version"):
+        load_state_model_binding(path)
+
+
 def test_non_v1_schema_is_rejected(tmp_path: Path) -> None:
     path = _binding(tmp_path / "binding.yaml")
     payload = yaml.safe_load(path.read_text())
@@ -181,3 +212,16 @@ def test_every_packaged_binding_loads_and_is_digest_pinned(binding_path: Path) -
     assert len(binding.checkpoint_sha256) == 64
     assert binding.gpu_count >= 1
     assert binding.seed >= 0
+
+
+@pytest.mark.parametrize("binding_path", _inventory_bindings(), ids=lambda p: p.stem)
+def test_every_packaged_public_mapping_resolves_and_matches_axes(binding_path: Path) -> None:
+    binding = load_state_model_binding(binding_path)
+    mapping = load_state_public_mapping(binding.model_spec)
+
+    assert mapping.model_id == binding.model_id
+    assert mapping.source.revision == "d790193bb2c93726541a75ca3fa873a92ed44da5"
+    assert mapping.source.immutable_url.endswith(mapping.source.revision)
+    assert mapping.split_membership[binding.model_spec.cell_context].test
+    assert mapping.perturbation_axis
+    assert mapping.gene_axis

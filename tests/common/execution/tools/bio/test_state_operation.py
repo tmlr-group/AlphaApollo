@@ -23,6 +23,8 @@ def _request(**overrides: object) -> dict[str, object]:
             "candidate_ids": ["G1", "G2"],
             "seed": 42,
             "expected_checkpoint_sha256": "a" * 64,
+            "expected_model_spec_digest": "b" * 64,
+            "tool_contract_version": "1",
         },
     }
     for key, value in overrides.items():
@@ -48,6 +50,11 @@ def test_arguments_rejects_non_integer_seed() -> None:
 def test_arguments_rejects_invalid_checkpoint_sha() -> None:
     with pytest.raises(ValueError, match="expected_checkpoint_sha256"):
         state_operation._arguments(_request(arguments={"expected_checkpoint_sha256": "Z" * 64}))
+
+
+def test_arguments_rejects_unsupported_tool_contract() -> None:
+    with pytest.raises(ValueError, match="unsupported STATE tool contract"):
+        state_operation._arguments(_request(arguments={"tool_contract_version": "2"}))
 
 
 def test_verify_baked_checkpoint_mismatch_fails_closed(tmp_path, monkeypatch) -> None:

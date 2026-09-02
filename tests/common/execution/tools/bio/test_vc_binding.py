@@ -33,7 +33,7 @@ class _FakeArtifactStore:
 
 
 def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[4]
+    return Path(__file__).resolve().parents[5]
 
 
 def test_packaged_k562_binding_constructs_predictor(tmp_path: Path) -> None:
@@ -55,6 +55,8 @@ def test_packaged_k562_binding_constructs_predictor(tmp_path: Path) -> None:
         control_perturbation="non-targeting",
         gpus=("1",),
         expected_checkpoint_sha256=binding.checkpoint_sha256,
+        expected_model_spec_digest=binding.model_spec_digest,
+        tool_contract_version=binding.runtime_binding.tool_contract_version,
         gpu_count=binding.gpu_count,
         seed=binding.seed,
         profile=profile,

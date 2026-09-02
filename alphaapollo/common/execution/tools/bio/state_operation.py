@@ -7,8 +7,15 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+try:
+    from .state_image_identity import verify_state_image_identity
+except ImportError:  # pragma: no cover - standalone in-container import
+    from state_image_identity import verify_state_image_identity
+
 _MODEL_DIR = "/models/state-model"
 _CHECKPOINT = f"{_MODEL_DIR}/checkpoints/best.ckpt"
+_IDENTITY = "/opt/alphaapollo-bio/state-model-identity.json"
+_PUBLIC_MAPPING = "/opt/alphaapollo-bio/state-public-mapping.json"
 _OUTPUT = Path("/workspace/outputs/state-predicted.h5ad")
 _OUTPUT_RELATIVE = "outputs/state-predicted.h5ad"
 _OUTPUT_MEDIA_TYPE = "application/x-anndata+h5ad"
@@ -31,7 +38,9 @@ def _require_sha256_hex(value: object, *, field_name: str) -> str:
     return value
 
 
-def _arguments(request: Mapping[str, Any]) -> tuple[str, str, str, str, tuple[str, ...], int, str]:
+def _arguments(
+    request: Mapping[str, Any],
+) -> tuple[str, str, str, str, tuple[str, ...], int, str, str, str]:
     arguments = request["arguments"]
     expected = {
         "pert_col",
@@ -41,6 +50,8 @@ def _arguments(request: Mapping[str, Any]) -> tuple[str, str, str, str, tuple[st
         "candidate_ids",
         "seed",
         "expected_checkpoint_sha256",
+        "expected_model_spec_digest",
+        "tool_contract_version",
     }
     if set(arguments) != expected:
         raise ValueError("state_predict arguments do not match the fixed contract")
@@ -56,6 +67,12 @@ def _arguments(request: Mapping[str, Any]) -> tuple[str, str, str, str, tuple[st
     expected_checkpoint_sha256 = _require_sha256_hex(
         arguments["expected_checkpoint_sha256"], field_name="expected_checkpoint_sha256"
     )
+    expected_model_spec_digest = _require_sha256_hex(
+        arguments["expected_model_spec_digest"], field_name="expected_model_spec_digest"
+    )
+    tool_contract_version = arguments["tool_contract_version"]
+    if tool_contract_version != "1":
+        raise ValueError("unsupported STATE tool contract version")
     candidate_ids = arguments["candidate_ids"]
     if (
         not isinstance(candidate_ids, Sequence)
@@ -73,6 +90,8 @@ def _arguments(request: Mapping[str, Any]) -> tuple[str, str, str, str, tuple[st
         tuple(candidate_ids),
         seed,
         expected_checkpoint_sha256,
+        expected_model_spec_digest,
+        tool_contract_version,
     )
 
 
@@ -129,8 +148,19 @@ def run_state(request: Mapping[str, Any]) -> Mapping[str, Any]:
         candidate_ids,
         seed,
         expected_checkpoint_sha256,
+        expected_model_spec_digest,
+        tool_contract_version,
     ) = _arguments(request)
     _verify_baked_checkpoint(expected_checkpoint_sha256)
+    identity = verify_state_image_identity(
+        identity_path=_IDENTITY,
+        mapping_path=_PUBLIC_MAPPING,
+        model_dir=_MODEL_DIR,
+    )
+    if identity["model_spec_digest"] != expected_model_spec_digest:
+        raise RuntimeError("STATE request model spec does not match the baked image")
+    if identity["tool_contract_version"] != tool_contract_version:
+        raise RuntimeError("STATE request tool contract does not match the baked image")
     basal = _input_path(request, "basal")
     candidates = _input_path(request, "candidates")
     _OUTPUT.parent.mkdir(parents=True, exist_ok=True)
@@ -174,6 +204,8 @@ def run_state(request: Mapping[str, Any]) -> Mapping[str, Any]:
             "effects": effects,
             "effect_semantics": "mean absolute predicted change from control",
             "calibration": "uncalibrated",
+            "model_spec_digest": expected_model_spec_digest,
+            "tool_contract_version": tool_contract_version,
         },
         "outputs": [
             {

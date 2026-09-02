@@ -103,6 +103,8 @@ def main() -> None:
         control_perturbation=args.control,
         gpus=(args.gpu,),
         expected_checkpoint_sha256=binding.checkpoint_sha256,
+        expected_model_spec_digest=binding.model_spec_digest,
+        tool_contract_version=binding.runtime_binding.tool_contract_version,
         gpu_count=binding.gpu_count,
         seed=binding.seed,
         profile=profile,
