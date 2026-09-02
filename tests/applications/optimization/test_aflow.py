@@ -176,16 +176,16 @@ def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_pa
             self.materialized: list[str] = []
             self.evaluated: list[str] = []
 
-            def read_config(self, version):  # noqa: ANN001, ANN201
-                return self.configs[version.artifact_ref]
+        def read_config(self, version):  # noqa: ANN001, ANN201
+            return self.configs[version.artifact_ref]
 
-            @staticmethod
-            def candidate_digest(candidate):  # noqa: ANN001, ANN205
-                return config_digest(candidate)
+        @staticmethod
+        def candidate_digest(candidate):  # noqa: ANN001, ANN205
+            return config_digest(candidate)
 
-            @staticmethod
-            def validate_candidate(incumbent, candidate, mutation_policy):  # noqa: ANN001, ANN205
-                validate_workflow_candidate(incumbent, candidate, mutation_policy)
+        @staticmethod
+        def validate_candidate(incumbent, candidate, mutation_policy):  # noqa: ANN001, ANN205
+            validate_workflow_candidate(incumbent, candidate, mutation_policy)
 
         def materialize_workflow(self, parent, candidate, candidate_id):  # noqa: ANN001, ANN201
             self.materialized.append(candidate_id)
