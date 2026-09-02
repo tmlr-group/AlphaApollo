@@ -75,7 +75,7 @@ def _initialize(client: AuthenticatedTaskSocketClient) -> None:
         {
             "jsonrpc": "2.0",
             "method": "notifications/initialized",
-            "params": {},
+            "params": {"_meta": {"test": "initialized"}},
         }
     )
 
@@ -101,6 +101,177 @@ def _delivery_ack(request_id: Any, *, status: str) -> dict[str, Any]:
         "method": "alphaapollo/tool-result-delivered",
         "params": {"requestId": request_id, "status": status},
     }
+
+
+@pytest.mark.parametrize(
+    "params",
+    (
+        {"protocolVersion": MCP_PROTOCOL_VERSION},
+        {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": [],
+            "clientInfo": {"name": "peer", "version": "1"},
+        },
+        {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {"roots": {"listChanged": "yes"}},
+            "clientInfo": {"name": "peer", "version": "1"},
+        },
+        {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {"experimental": {"vendor/feature": []}},
+            "clientInfo": {"name": "peer", "version": "1"},
+        },
+        {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {"sampling": {"context": True}},
+            "clientInfo": {"name": "peer", "version": "1"},
+        },
+        {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {"tasks": {"requests": {"sampling": {"createMessage": False}}}},
+            "clientInfo": {"name": "peer", "version": "1"},
+        },
+        {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "peer"},
+        },
+        {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "peer", "version": 1},
+        },
+        {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {
+                "name": "peer",
+                "version": "1",
+                "icons": [{"src": "icon.png", "theme": []}],
+            },
+        },
+        {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "peer", "version": "1"},
+            "_meta": {"progressToken": None},
+        },
+        {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "peer", "version": "1"},
+            "_meta": {"progressToken": 1.5},
+        },
+    ),
+)
+def test_malformed_initialize_cannot_reach_an_environment_action(
+    params: Mapping[str, Any],
+) -> None:
+    class _Bridge:
+        def dispatch(self, _action: Any, _context: Any) -> None:
+            raise AssertionError("malformed initialization must not dispatch a tool")
+
+    session = MCPTaskSocketEndpoint(
+        _Bridge(),  # type: ignore[arg-type]
+        ExecutionContext(session_id="malformed-initialize"),
+        tool_ids=("bash",),
+    ).open_connection()
+    rejected = session.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": "initialize",
+            "method": "initialize",
+            "params": params,
+        }
+    )
+    assert rejected is not None
+    assert rejected["error"]["code"] == -32602
+
+    with pytest.raises(ValueError, match="out of sequence"):
+        session.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized",
+                "params": {},
+            }
+        )
+    tool_call = session.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": "must-not-run",
+            "method": "tools/call",
+            "params": {"name": "bash", "arguments": {"command": "move"}},
+        }
+    )
+    assert tool_call is not None
+    assert tool_call["error"]["code"] == -32600
+
+
+def test_initialize_accepts_schema_shaped_capabilities_and_metadata() -> None:
+    class _Bridge:
+        def dispatch(self, _action: Any, _context: Any) -> None:
+            raise AssertionError("the handshake must not dispatch a tool")
+
+    session = MCPTaskSocketEndpoint(
+        _Bridge(),  # type: ignore[arg-type]
+        ExecutionContext(session_id="schema-initialize"),
+        tool_ids=("bash",),
+    ).open_connection()
+    initialized = session.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": "initialize",
+            "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {
+                    "experimental": {"vendor/feature": {}},
+                    "roots": {"listChanged": False},
+                    "sampling": {"context": {}, "tools": {}},
+                    "elicitation": {"form": {}, "url": {}},
+                    "tasks": {
+                        "list": {},
+                        "cancel": {},
+                        "requests": {
+                            "sampling": {"createMessage": {}},
+                            "elicitation": {"create": {}},
+                        },
+                    },
+                    "vendor/future": ["the schema is intentionally open"],
+                },
+                "clientInfo": {
+                    "name": "peer",
+                    "version": "1",
+                    "title": "Peer",
+                    "icons": [
+                        {
+                            "src": "data:image/png;base64,AA==",
+                            "mimeType": "image/png",
+                            "sizes": ["16x16"],
+                            "theme": "dark",
+                        }
+                    ],
+                },
+                "_meta": {"progressToken": "initialize-progress"},
+            },
+        }
+    )
+    assert initialized is not None
+    assert initialized["result"]["protocolVersion"] == MCP_PROTOCOL_VERSION
+    assert (
+        session.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized",
+                "params": {"_meta": {"vendor/trace": "ready"}},
+            }
+        )
+        is None
+    )
+    assert session.handle_message(
+        {"jsonrpc": "2.0", "id": "ping", "method": "ping", "params": {}}
+    ) == {"jsonrpc": "2.0", "id": "ping", "result": {}}
 
 
 def test_authenticated_task_socket_is_private_episode_owned_and_idempotent(
