@@ -248,6 +248,8 @@ class SequentialRolloutScheduler:
     def _validate_admission(
         groups: Sequence[RolloutGroupAdmission], attempts: Sequence[RolloutAttempt]
     ) -> None:
+        if not groups or not attempts:
+            raise ValueError("sequential rollout requires at least one admitted attempt")
         group_ids = [group.group_id for group in groups]
         if len(group_ids) != len(set(group_ids)):
             raise ValueError("group admissions must have unique identities")
@@ -288,15 +290,6 @@ class SequentialRolloutScheduler:
             trajectory = by_id.get(attempt.job.trajectory_id)
             if trajectory is None or not trajectory.turns:
                 raise RuntimeError("successful rollout requires a non-empty canonical trajectory")
-            if (
-                trajectory.task_id != attempt.job.trajectory_id
-                or trajectory.group_id != attempt.job.group_id
-                or trajectory.sample_id != attempt.job.sample_id
-                or trajectory.job_id != attempt.job.job_id
-                or trajectory.attempt_id != attempt.attempt_id
-                or trajectory.requested_weights_version != attempt.job.requested_weights_version
-            ):
-                raise RuntimeError("Learning trajectory identity does not match its attempt")
             identities = {
                 RolloutPolicyIdentity.from_provenance(turn.provenance) for turn in trajectory.turns
             }

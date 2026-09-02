@@ -155,7 +155,19 @@ class RolloutOutcome:
         if self.status is OutcomeStatus.COMPLETE:
             if self.trajectory is None or self.observed_policy is None or self.failure is not None:
                 raise ValueError("complete outcomes require trajectory and policy, without failure")
-            if getattr(self.trajectory, "trajectory_id", None) != self.attempt.job.trajectory_id:
+            expected_identity = {
+                "task_id": self.attempt.job.trajectory_id,
+                "trajectory_id": self.attempt.job.trajectory_id,
+                "job_id": self.attempt.job.job_id,
+                "attempt_id": self.attempt.attempt_id,
+                "group_id": self.attempt.job.group_id,
+                "sample_id": self.attempt.job.sample_id,
+                "requested_weights_version": self.attempt.job.requested_weights_version,
+            }
+            if any(
+                getattr(self.trajectory, name, None) != expected
+                for name, expected in expected_identity.items()
+            ):
                 raise ValueError("outcome trajectory identity does not match its attempt")
         elif (
             self.trajectory is not None or self.observed_policy is not None or self.failure is None
@@ -226,6 +238,9 @@ def decide_group_eligibility(
     attempt_ids = [outcome.attempt.attempt_id for outcome in relevant]
     if len(attempt_ids) != len(set(attempt_ids)):
         return GroupEligibility(admission.group_id, GroupDecision.DROP, ("duplicate_attempt",))
+    job_ids = [outcome.attempt.job.job_id for outcome in relevant]
+    if len(job_ids) != len(set(job_ids)):
+        return GroupEligibility(admission.group_id, GroupDecision.DROP, ("duplicate_job",))
 
     by_sample: dict[int, list[RolloutOutcome]] = {}
     for outcome in relevant:

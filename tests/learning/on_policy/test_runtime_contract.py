@@ -350,6 +350,28 @@ def test_collation_rejects_partial_or_drifted_rollout_identity() -> None:
         collector_module._attempts_from_rows([[first, drifted]])
 
 
+def test_gather_rejects_partial_identity_before_mutating_input_rows() -> None:
+    collector = object.__new__(TrajectoryCollector)
+    collector.config = {"alphaapollo": {"normalize_by_length": False}}
+    row = _rollout_row("trajectory")
+    row["rollout_job_id"] = "job"
+
+    with pytest.raises(ValueError, match="complete or absent"):
+        collector.gather_rollout_data(
+            total_batch_list=[[row]],
+            episode_rewards=np.array([1.0]),
+            episode_lengths=np.array([1.0]),
+            success={"success_rate": np.array([1.0])},
+            traj_uid=np.array(["trajectory"], dtype=object),
+            tool_callings=np.zeros(1),
+        )
+
+    assert "episode_rewards" not in row
+    assert "episode_lengths" not in row
+    assert "tool_callings" not in row
+    assert "is_success_terminal" not in row
+
+
 def test_dynamic_rollout_combines_sparse_task_metrics_across_attempts() -> None:
     combined = collector_module._concatenate_success_metrics(
         [

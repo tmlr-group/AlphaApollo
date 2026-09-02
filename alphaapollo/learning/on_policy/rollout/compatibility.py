@@ -61,8 +61,8 @@ def compare_scheduled_rollouts(expected: Any, actual: Any) -> tuple[Compatibilit
     )
     differences.extend(
         _differences(
-            [(item.group_id, item.decision.value, item.reasons) for item in expected.eligibility],
-            [(item.group_id, item.decision.value, item.reasons) for item in actual.eligibility],
+            _normalized_eligibility(expected.eligibility),
+            _normalized_eligibility(actual.eligibility),
             path="eligibility",
         )
     )
@@ -147,6 +147,15 @@ def _normalized_outcomes(outcomes: Sequence[Any]) -> list[dict[str, Any]]:
             outcome["sample_id"],
             outcome["attempt_id"],
         ),
+    )
+
+
+def _normalized_eligibility(values: Sequence[Any]) -> list[tuple[str, str, tuple[str, ...]]]:
+    """Order group decisions by stable group identity, not completion time."""
+
+    return sorted(
+        ((item.group_id, item.decision.value, item.reasons) for item in values),
+        key=lambda item: item[0],
     )
 
 

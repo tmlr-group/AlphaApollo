@@ -11,7 +11,7 @@ multi-turn execution, and collation integration. It is **not** a production
 throughput or GPU benchmark.
 
 - Base commit: `a9b6c92b`
-- Runtime: A800 host, `/data1/xiao/envs/miniconda3/envs/alphaapollo/bin/python`
+- Runtime: CPU-only Python 3.12 environment with the repository's pinned dependencies
 - Batch: 2 trajectories in one expected group, samples 0 and 1
 - Turns: one trajectory terminates after one turn; one after two turns
 - Requested and observed weights version: `step-3`

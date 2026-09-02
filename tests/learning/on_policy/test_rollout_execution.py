@@ -106,6 +106,26 @@ def _complete(attempt: RolloutAttempt) -> RolloutOutcome:
     return RolloutOutcome(attempt, OutcomeStatus.COMPLETE, _trajectory(attempt), POLICY)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("task_id", "other-task"),
+        ("trajectory_id", "other-trajectory"),
+        ("job_id", "other-job"),
+        ("attempt_id", "other-attempt"),
+        ("group_id", "other-group"),
+        ("sample_id", 9),
+        ("requested_weights_version", "step-9"),
+    ],
+)
+def test_complete_outcome_requires_exact_attempt_identity(field: str, value: object) -> None:
+    attempt = _attempt()
+    trajectory = replace(_trajectory(attempt), **{field: value})
+
+    with pytest.raises(ValueError, match="trajectory identity"):
+        RolloutOutcome(attempt, OutcomeStatus.COMPLETE, trajectory, POLICY)
+
+
 def test_identity_is_immutable_and_retry_uses_fresh_attempt_and_job() -> None:
     first = _attempt()
     with pytest.raises(FrozenInstanceError):
@@ -242,6 +262,27 @@ def test_valid_retry_lineage_trains_but_orphaned_retry_drops() -> None:
     assert orphaned.reasons == ("orphaned_retry",)
 
 
+def test_retry_lineage_rejects_reused_ancestor_job_identity() -> None:
+    first = _attempt()
+    second = first.retry(job_id="job-second", attempt_id="attempt-second")
+    third = second.retry(job_id=first.job.job_id, attempt_id="attempt-third")
+    failure = RolloutFailure(FailureScope.JOB_LOCAL, "timeout", "environment_step")
+    outcomes = (
+        RolloutOutcome(first, OutcomeStatus.RETRYABLE_FAILURE, failure=failure),
+        RolloutOutcome(second, OutcomeStatus.RETRYABLE_FAILURE, failure=failure),
+        _complete(third),
+    )
+
+    result = decide_group_eligibility(
+        RolloutGroupAdmission("group", (first.job,)),
+        outcomes,
+        max_retries=2,
+    )
+
+    assert result.decision is GroupDecision.DROP
+    assert result.reasons == ("duplicate_job",)
+
+
 def test_cyclic_retry_lineage_is_rejected_without_hanging() -> None:
     first = _attempt()
     second = RolloutAttempt(
@@ -303,6 +344,25 @@ def test_sequential_scheduler_reuses_batch_executor_and_emits_measured_events() 
     assert "rollout/stage_seconds/evaluate" in metrics
     assert metrics["rollout/in_flight"] == 0
     assert not any("queue_" in name for name in metrics)
+
+
+def test_sequential_scheduler_rejects_empty_admission_before_callbacks() -> None:
+    execute_called = False
+    evaluate_called = False
+
+    def execute(_active):
+        nonlocal execute_called
+        execute_called = True
+
+    def evaluate(_results):
+        nonlocal evaluate_called
+        evaluate_called = True
+
+    with pytest.raises(ValueError, match="at least one admitted attempt"):
+        SequentialRolloutScheduler().run((), (), execute=execute, evaluate=evaluate)
+
+    assert execute_called is False
+    assert evaluate_called is False
 
 
 def test_batch_failure_cancels_every_attempt_without_fabricating_trajectory() -> None:
@@ -422,6 +482,21 @@ def test_observer_is_absent_safe_and_unconditionally_failure_isolated() -> None:
     emit_event(lambda _event: (_ for _ in ()).throw(RuntimeError("observer")), event)
 
 
+def test_rollout_event_rejects_unknown_failure_scope() -> None:
+    with pytest.raises(TypeError, match="FailureScope"):
+        RolloutEvent(
+            "j",
+            "a",
+            "t",
+            "g",
+            0,
+            "generate",
+            "v",
+            failure_scope="job_local",  # type: ignore[arg-type]
+            failure_reason="timeout",
+        )
+
+
 def test_jsonl_baseline_records_raw_available_values_only(tmp_path) -> None:
     path = tmp_path / "baseline.jsonl"
     observer = JsonlRolloutObserver(path)
@@ -535,7 +610,7 @@ def test_compatibility_oracle_ignores_outcome_completion_order() -> None:
     reordered = SimpleNamespace(
         trajectories=expected.trajectories,
         outcomes=tuple(reversed(outcomes)),
-        eligibility=eligibility,
+        eligibility=tuple(reversed(eligibility)),
     )
 
     assert compare_scheduled_rollouts(expected, reordered) == ()

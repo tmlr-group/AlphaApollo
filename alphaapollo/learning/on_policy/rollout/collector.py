@@ -170,6 +170,7 @@ class TrajectoryCollector:
                 "Per-trajectory success count does not match rollout batch size: "
                 f"{len(trajectory_success)} != {batch_size}"
             )
+        attempts = _attempts_from_rows(total_batch_list)
 
         success_rate = {}
         for key, value in success.items():
@@ -230,7 +231,6 @@ class TrajectoryCollector:
 
         # NOTE: state saver
         # Convert trajectory data to DataProto format
-        attempts = _attempts_from_rows(total_batch_list)
         observer = getattr(self, "_rollout_observer", None)
         started = time.perf_counter()
         try:

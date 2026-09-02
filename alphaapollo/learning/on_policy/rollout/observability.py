@@ -56,6 +56,8 @@ class RolloutEvent:
             raise ValueError("observed_weights_version must be non-empty when provided")
         if (self.failure_scope is None) != (self.failure_reason is None):
             raise ValueError("failure_scope and failure_reason must be supplied together")
+        if self.failure_scope is not None and not isinstance(self.failure_scope, FailureScope):
+            raise TypeError("failure_scope must be a FailureScope when provided")
         if self.failure_reason is not None and (
             not isinstance(self.failure_reason, str) or not self.failure_reason.strip()
         ):
