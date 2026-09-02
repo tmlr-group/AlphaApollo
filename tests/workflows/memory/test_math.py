@@ -313,6 +313,58 @@ def test_math_memory_evaluates_initial_program_then_uses_typed_sample_context(
     assert database.added[2][0].parent_info == ("explore deliberately", "candidate-1")
 
 
+def test_math_checkpoint_path_is_isolated_by_run_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkpoint_paths: list[Path] = []
+
+    def load_database(search_name: str, _options: object, path: Path):
+        checkpoint_paths.append(path)
+        return FakeDatabase(search_name), FakeProgram
+
+    monkeypatch.setattr(
+        "alphaapollo.workflows.memory.math._load_skydiscover_database",
+        load_database,
+    )
+    monkeypatch.setattr(
+        "alphaapollo.workflows.memory.math._load_skydiscover_prompt_builder",
+        lambda *_args, **_kwargs: FakePromptBuilder(),
+    )
+    initial_program_path = tmp_path / "initial_program.py"
+    initial_program_path.write_text(
+        "def run_packing():\n    return 0.5\n",
+        encoding="utf-8",
+    )
+    config = MemoryConfig(
+        adapter="math",
+        options={
+            "initial_program_path": str(initial_program_path),
+            "candidate_budget": 1,
+        },
+    )
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+
+    for run_id in ("first-run", "second-run", "first-run"):
+        session = MathMemorySession(
+            config,
+            workflow_name="math_topk",
+            run_id=run_id,
+            journal_path=tmp_path / "workflow-memory.jsonl",
+            environment_factory=lambda _task: FakeEnvironment(),
+            runtime=object(),
+        )
+        session.render_context(
+            item,
+            branch_index=0,
+            step_id="evolve",
+            prompt="next",
+        )
+
+    assert checkpoint_paths[0] != checkpoint_paths[1]
+    assert checkpoint_paths[0] == checkpoint_paths[2]
+
+
 def test_invalid_solution_consumes_budget_but_does_not_enter_population(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

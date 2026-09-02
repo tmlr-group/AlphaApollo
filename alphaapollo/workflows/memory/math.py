@@ -674,6 +674,7 @@ class MathMemorySession(WorkflowMemorySession):
         checkpoint = (
             self.journal_path.parent
             / "math-memory"
+            / hashlib.sha256(self.run_id.encode("utf-8")).hexdigest()[:16]
             / hashlib.sha256(workflow_input.input_id.encode("utf-8")).hexdigest()[:16]
             / f"branch-{branch_index}"
         )
