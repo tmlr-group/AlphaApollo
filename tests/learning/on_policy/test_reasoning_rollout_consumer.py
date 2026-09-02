@@ -307,6 +307,27 @@ def test_consumer_rejects_incomplete_expected_group_before_runtime_work() -> Non
     assert backend.batch_sizes == []
 
 
+def test_failed_collection_clears_previous_scheduled_rollout() -> None:
+    consumer = ReasoningRolloutConsumer(
+        backend=_Backend(),
+        tokenizer=SimpleNamespace(pad_token_id=0),
+        config=_config(),
+    )
+    batch = SimpleNamespace(
+        batch=np.zeros((1, 1)),
+        non_tensor_batch={"env_kwargs": np.asarray([{"case": 1}], dtype=object)},
+    )
+    provider = EnvironmentProvider(_Pool(), lambda slot, payload: _Environment(slot, payload))
+
+    consumer.collect(batch, provider, group_size=1, validate=False)
+    assert consumer.last_scheduled_rollout is not None
+
+    with pytest.raises(ValueError, match="divisible"):
+        consumer.collect(batch, provider, group_size=2, validate=False)
+
+    assert consumer.last_scheduled_rollout is None
+
+
 def test_runtime_termination_is_projected_onto_the_last_learning_turn() -> None:
     config = _config()
     config.env.max_steps = 1

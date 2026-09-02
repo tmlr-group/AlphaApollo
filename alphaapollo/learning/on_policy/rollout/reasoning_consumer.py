@@ -75,6 +75,7 @@ class ReasoningRolloutConsumer:
         group_size: int,
         validate: bool,
     ) -> LearningTrajectoryBatch:
+        self.last_scheduled_rollout = None
         batch_size = len(gen_batch.batch)
         if isinstance(group_size, bool) or not isinstance(group_size, int) or group_size < 1:
             raise ValueError("group_size must be a positive integer")
