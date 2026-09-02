@@ -128,7 +128,7 @@ def _optimizer(name: str):
             if exc.name != "textgrad":
                 raise
             raise ImportError(
-                "TextGrad optimizer requires the learning extra: pip install -e '.[learning]'"
+                "TextGrad optimizer requires: pip install -e '.[alphaloop-textgrad]'"
             ) from exc
         return optimize_text
     if name == "gepa":

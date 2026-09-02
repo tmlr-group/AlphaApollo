@@ -75,7 +75,7 @@ def optimize_anything(
     except (ImportError, AttributeError) as exc:
         raise ImportError(
             "OptimizeAnything requires a GEPA build with the public multi-engine "
-            "OptimizeAnythingConfig API"
+            "OptimizeAnythingConfig API; install '.[alphaloop-optimize-anything]'"
         ) from exc
 
     config = OptimizeAnythingConfig(

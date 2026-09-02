@@ -64,8 +64,15 @@ learning = [
     "requests>=2.31",
     "openai>=1.23.6",
     "pyyaml>=6.0",
-    "textgrad==0.1.8",
-    "gepa==0.1.4",
+]
+alphaloop-textgrad = ["textgrad==0.1.8"]
+alphaloop-gepa = [
+    "gepa @ git+https://github.com/gepa-ai/gepa.git@0632cdb5dcc052e690eab439e1b4a7e3e9cfe407",
+]
+alphaloop-optimize-anything = [
+    "gepa @ git+https://github.com/gepa-ai/gepa.git@0632cdb5dcc052e690eab439e1b4a7e3e9cfe407",
+]
+alphaloop-skillopt = [
     "skillopt @ git+https://github.com/microsoft/SkillOpt.git@e4ea6a6771e797ef820cdd8bfea64c57e0481065",
 ]
 environments = ["omegaconf>=2.3", "requests>=2.31"]
@@ -178,5 +185,5 @@ testpaths = ["tests"]
 line-length = 100
 
 [tool.ruff.lint]
-isort = {known-first-party = ["alphaapollo"]}
+isort = {known-first-party = ["alphaapollo", "alphaloop"]}
 select = ["E", "F", "B", "I", "UP"]

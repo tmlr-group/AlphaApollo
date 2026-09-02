@@ -13,18 +13,21 @@ The packaged Circle Packing recipe runs up to ten GEPA updates with Luna executi
 the Workflow and Terra producing optimizer reflections through the ComBEE strategy.
 Its one-item reflection minibatch intentionally exercises ComBEE's standard one-call
 fallback; larger datasets activate deterministic map/reduce reflection. Build the sandbox image, install
-the learning extra, and provide the OpenAI-compatible endpoint through environment
+the relevant `alphaloop-*` optimizer extra, and provide the OpenAI-compatible endpoint through environment
 variables:
 
 This packaged one-item run is the pre-full-integration fallback example, not an
 evaluation of concurrent or adaptive ComBEE. Full fixed/adaptive configuration,
 source parity, retry semantics, and the old experiment evidence boundary are in
-[`docs/learning/gepa_combee.md`](../docs/learning/gepa_combee.md).
+[`docs/alphaloop/gepa_combee.md`](../docs/alphaloop/gepa_combee.md).
+
+The ownership and dependency map is documented in
+[`docs/alphaloop/architecture.md`](../docs/alphaloop/architecture.md).
 
 ```bash
 podman build -t alphaapollo-circle-packing:py311 \
   -f examples/circle_packing/Containerfile .
-python -m pip install -e '.[learning]'
+python -m pip install -e '.[alphaloop-gepa]'
 ALPHAAPOLLO_BASE_URL=http://127.0.0.1:18081/v1 \
 ALPHAAPOLLO_API_KEY=... \
 python -m alphaapollo.applications.optimization.main \

@@ -111,19 +111,28 @@ def test_example_config_declares_disjoint_aime_splits() -> None:
     )
 
 
-def test_learning_extra_installs_the_official_text_opt_backends() -> None:
+def test_optimizer_extras_are_separate_from_model_learning() -> None:
     tomllib = pytest.importorskip("tomllib")
     pyproject = Path(__file__).parents[3] / "pyproject.toml"
     metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     extras = metadata["project"]["optional-dependencies"]
 
-    assert "textgrad==0.1.8" in extras["learning"]
-    assert "gepa==0.1.4" in extras["learning"]
+    assert "textgrad==0.1.8" in extras["alphaloop-textgrad"]
+    gepa_requirement = (
+        "gepa @ git+https://github.com/gepa-ai/gepa.git"
+        "@0632cdb5dcc052e690eab439e1b4a7e3e9cfe407"
+    )
+    assert gepa_requirement in extras["alphaloop-gepa"]
+    assert gepa_requirement in extras["alphaloop-optimize-anything"]
     skillopt_requirement = (
         "skillopt @ git+https://github.com/microsoft/SkillOpt.git"
         "@e4ea6a6771e797ef820cdd8bfea64c57e0481065"
     )
-    assert skillopt_requirement in extras["learning"]
+    assert skillopt_requirement in extras["alphaloop-skillopt"]
+    assert all(
+        not requirement.startswith(("textgrad", "gepa", "skillopt"))
+        for requirement in extras["learning"]
+    )
 
 
 @pytest.mark.parametrize("optimizer_name", ["textgrad", "gepa", "skillopt"])

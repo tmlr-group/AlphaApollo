@@ -252,7 +252,7 @@ def _run(
     except ModuleNotFoundError as exc:
         if exc.name and exc.name.split(".", 1)[0] == "skillopt":
             raise ImportError(
-                "SkillOpt optimizer requires the learning extra: pip install -e '.[learning]'"
+                "SkillOpt optimizer requires: pip install -e '.[alphaloop-skillopt]'"
             ) from exc
         raise
 

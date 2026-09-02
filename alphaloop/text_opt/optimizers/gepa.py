@@ -404,7 +404,7 @@ def optimize_text(
     except ModuleNotFoundError as exc:
         if exc.name and exc.name.split(".", 1)[0] == "gepa":
             raise ImportError(
-                "GEPA optimizer requires the learning extra: pip install -e '.[learning]'"
+                "GEPA optimizer requires: pip install -e '.[alphaloop-gepa]'"
             ) from exc
         raise
 

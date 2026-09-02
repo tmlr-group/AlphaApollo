@@ -51,7 +51,7 @@ than testing adaptive batching or concurrent Map execution.
 ```bash
 gh pr checkout 335
 git rev-parse HEAD
-python -m pip install -e '.[learning]'
+python -m pip install -e '.[alphaloop-gepa]'
 podman build -t alphaapollo-circle-packing:py311 \
   -f examples/circle_packing/Containerfile .
 
