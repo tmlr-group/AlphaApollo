@@ -17,8 +17,8 @@ from alphaapollo.applications.optimization.adapters.prompt import (
 )
 from alphaapollo.applications.optimization.adapters.workflow import (
     WorkflowArtifactAdapter,
-    WorkflowEvidenceBuilder,
     WorkflowEvaluator,
+    WorkflowEvidenceBuilder,
 )
 from alphaapollo.applications.optimization.config import (
     AlphaLoopConfig,
