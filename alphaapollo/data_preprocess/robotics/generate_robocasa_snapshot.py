@@ -293,7 +293,7 @@ def _build_row(
 ) -> dict[str, Any]:
     scenario_seed = _scenario_seed(generator_seed, task_name, scenario_index)
     layout_id, style_id = _sample_layout_style(task_name, scene_split, scenario_seed)
-    return _replay_row(
+    row = _replay_row(
         task_name,
         layout_id,
         style_id,
@@ -302,6 +302,17 @@ def _build_row(
         scenario_index,
         suite,
     )
+    # The pinned replay must land on the pair phase one sampled. If the
+    # upstream build ever discards a pinned pair again — the split-branch
+    # behavior this design exists to avoid — every later --check would keep
+    # blessing a self-consistent scene that nobody sampled.
+    if (int(row["layout_id"]), int(row["style_id"])) != (layout_id, style_id):
+        raise ValueError(
+            f"{task_name}[{scenario_index:03d}]: the pinned replay built "
+            f"({row['layout_id']}, {row['style_id']}) instead of the sampled "
+            f"({layout_id}, {style_id}); refusing to record a divergent scene"
+        )
+    return row
 
 
 def generate_rows(
@@ -462,6 +473,19 @@ def _check(snapshot: Path) -> int:
     generator_seed = protocol.get("generator_seed")
     if isinstance(generator_seed, bool) or not isinstance(generator_seed, int):
         print(f"sidecar protocol.generator_seed must be an integer: {meta_path}", file=sys.stderr)
+        return 1
+    # _write_meta stamps the row count beside the rows it counted; a sidecar
+    # that disagrees is edited or truncated, and dropped rows must not pass
+    # as a shorter-but-verified snapshot.
+    declared_rows = meta.get("row_count")
+    if isinstance(declared_rows, bool) or not isinstance(declared_rows, int):
+        print(f"sidecar row_count must be an integer: {meta_path}", file=sys.stderr)
+        return 1
+    if declared_rows != len(rows):
+        print(
+            f"sidecar declares {declared_rows} rows, the snapshot carries {len(rows)}",
+            file=sys.stderr,
+        )
         return 1
     required_keys = (
         "id",

@@ -616,6 +616,89 @@ def test_the_robocasa_backend_composes_through_the_environment_factory(
         environment.close()
 
 
+def test_the_robocasa_backend_defaults_to_the_official_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without camera options the agent-path backend renders at the
+    adjudicated official eval resolution (UPSTREAM.md), mirroring LIBERO.
+    """
+
+    options = _robotics_options()
+    options["artifact_root"] = str(tmp_path / "artifacts")
+    options["backend"] = {
+        "type": "robocasa",
+        "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
+    }
+    import alphaapollo.common.execution.robotics.backends as robotics_backends
+
+    captured: dict[str, object] = {}
+
+    class _Recorder(robotics_backends.RoboCasaBackend):
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr("alphaapollo.common.execution.robotics.backends.RoboCasaBackend", _Recorder)
+    workflow_resources._validate_robotics_environment_options(options)
+    environment = workflow_resources._robotics_environment(_robot_task(), options)
+    try:
+        assert captured["camera_height"] == 256
+        assert captured["camera_width"] == 256
+    finally:
+        environment.close()
+
+
+def test_the_robocasa_backend_accepts_a_camera_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Backend options may pin a diagnostic resolution; it must reach the
+    backend unchanged.
+    """
+
+    options = _robotics_options()
+    options["artifact_root"] = str(tmp_path / "artifacts")
+    options["backend"] = {
+        "type": "robocasa",
+        "options": {
+            "environment_version": "robocasa-921c9a5+robosuite-5ce6643",
+            "camera_height": 192,
+            "camera_width": 192,
+        },
+    }
+    import alphaapollo.common.execution.robotics.backends as robotics_backends
+
+    captured: dict[str, object] = {}
+
+    class _Recorder(robotics_backends.RoboCasaBackend):
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr("alphaapollo.common.execution.robotics.backends.RoboCasaBackend", _Recorder)
+    workflow_resources._validate_robotics_environment_options(options)
+    environment = workflow_resources._robotics_environment(_robot_task(), options)
+    try:
+        assert captured["camera_height"] == 192
+        assert captured["camera_width"] == 192
+    finally:
+        environment.close()
+
+
+@pytest.mark.parametrize("value", [0, -1, True, "256"])
+def test_robocasa_backend_validation_rejects_nonpositive_cameras(value: object) -> None:
+    options = {
+        "type": "robocasa",
+        "options": {
+            "environment_version": "robocasa-921c9a5+robosuite-5ce6643",
+            "camera_height": value,
+            "camera_width": 192,
+        },
+    }
+
+    with pytest.raises(ConfigError, match="camera_height must be a positive integer"):
+        workflow_resources._validate_robocasa_backend_options(options["options"])
+
+
 def test_the_remote_backend_composes_with_an_artifact_store(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

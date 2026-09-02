@@ -163,6 +163,18 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
   visual-randomization defaults (`generative_textures=None`,
   `randomize_cameras=False`, ...) are the create_env defaults and still
   need the same confirmation treatment.
+- Evaluator-agenda numbers from the reference forks (read 2026-09-02, all
+  against `robocasa-benchmark/openpi@main` at that date): the served π0 emits
+  native chunks of **50** actions (`src/openpi/models/pi0_config.py`
+  `action_horizon: int = 50`; none of the fourteen
+  `pi0_robocasa_*`/`pi05_pretrain_*` TrainConfigs in
+  `src/openpi/training/config.py` override it — they set only `max_token_len`),
+  the official eval client replans every **5** steps
+  (`examples/robocasa/main.py` `replan_steps: int = 5`, consuming
+  `action_chunk[:5]` per inference and resizing each camera with padding to
+  224), and environment actions are 12-D (`src/openpi/policies/robocasa_policy.py`
+  `RobocasaOutputs` slices `actions[:, :12]`). These numbers gate the future
+  RoboCasa method adapter (#418 Proposal 3), not this preparer.
 - Assets: kitchen scene/object assets (~10 GB) are downloaded at runtime
   via `python -m robocasa.scripts.download_kitchen_assets`
   (utexas.box.com); keep them on durable storage, never a wiped-on-reboot
@@ -229,8 +241,8 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
   target-split secondary diagnostic profile is not yet delivered. All three
   items belong on the #418 review agenda alongside the seed decision.
 - Known follow-ups on the runnable agent-environment path: the shared
-  manipulation primitives (`set_gripper`, `move_to`, `rotate_wrist`) emit
-  LIBERO's 7-D action shape and fail the RoboCasa backend's 12-D check —
+  manipulation primitives (`set_gripper`, `move_to`, `rotate_wrist`, `retreat`)
+  emit LIBERO's 7-D action shape and fail the RoboCasa backend's 12-D check —
   granting them for RoboCasa needs per-backend action templates or gating;
   episode video recording (the #402 upright path) is LIBERO-private and not
   wired for RoboCasa; and the ~10 GB asset tree's identity is unrecorded —

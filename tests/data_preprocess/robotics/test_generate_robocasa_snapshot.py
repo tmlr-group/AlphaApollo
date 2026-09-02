@@ -145,6 +145,7 @@ class _Runtime:
     def __init__(self, tasks: Sequence[str], *, failing: Sequence[str] = ()) -> None:
         self.tasks = {name: object() for name in tasks}
         self.failing = set(failing)
+        self.diverge_pinned = False
         self.calls: list[dict] = []
         self.envs: list[_FakeEnv] = []
         self.atomic = {"AlphaTask": {"horizon": 350}}
@@ -184,6 +185,8 @@ class _Runtime:
             layout_id, style_id = seed % 9 + 1, seed % 11 + 1
         else:
             (layout_id, style_id) = layout_and_style_ids[0]
+            if self.diverge_pinned:
+                style_id += 100
         env = _FakeEnv(env_name, layout_id, style_id, seed)
         self.envs.append(env)
         return env
@@ -281,6 +284,20 @@ def test_build_row_samples_the_pair_then_replays_it(runtime: _Runtime) -> None:
     assert runtime.calls[1]["layout_and_style_ids"] == [(seed % 9 + 1, seed % 11 + 1)]
     assert (row["layout_id"], row["style_id"]) == (seed % 9 + 1, seed % 11 + 1)
     assert row["simulator_seed"] == seed
+
+
+def test_build_row_refuses_a_replay_that_diverges_from_the_sampled_pair(
+    runtime: _Runtime,
+) -> None:
+    """A build that silently discards the pinned pair would record a scene
+    nobody sampled, and every later --check would keep blessing the
+    divergence — generation itself must refuse the row.
+    """
+
+    runtime.diverge_pinned = True
+
+    with pytest.raises(ValueError, match="refusing to record a divergent scene"):
+        gen._build_row("AlphaTask", "atomic_seen", "pretrain", 42, 0)
 
 
 def test_generate_rows_covers_the_task_set_per_scenario(runtime: _Runtime) -> None:
@@ -469,6 +486,34 @@ def test_check_refuses_a_count_that_contradicts_the_sidecar(
     snapshot = _write_pair(tmp_path, rows)
     meta = json.loads(snapshot.with_suffix(".meta.json").read_text(encoding="utf-8"))
     meta["protocol"]["scenarios_per_task"] = 50
+    snapshot.with_suffix(".meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    assert gen._check(snapshot) == 1
+
+
+def test_check_refuses_a_row_count_that_contradicts_the_rows(
+    runtime: _Runtime, tmp_path: Path
+) -> None:
+    """Dropped rows must not pass as a shorter-but-verified snapshot: the
+    sidecar stamps the row count beside the rows it counted.
+    """
+
+    rows = gen.generate_rows(scenarios_per_task=1)
+    snapshot = _write_pair(tmp_path, rows)
+    meta = json.loads(snapshot.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    meta["row_count"] = len(rows) + 1
+    snapshot.with_suffix(".meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    assert gen._check(snapshot) == 1
+
+
+def test_check_refuses_a_sidecar_without_a_row_count(runtime: _Runtime, tmp_path: Path) -> None:
+    """_write_meta always stamps row_count; a sidecar missing it is malformed."""
+
+    rows = gen.generate_rows(scenarios_per_task=1)
+    snapshot = _write_pair(tmp_path, rows)
+    meta = json.loads(snapshot.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    del meta["row_count"]
     snapshot.with_suffix(".meta.json").write_text(json.dumps(meta), encoding="utf-8")
 
     assert gen._check(snapshot) == 1

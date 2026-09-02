@@ -2860,7 +2860,7 @@ def _validate_robocasa_backend_options(value: object) -> None:
 
     options = _closed_options(
         value,
-        allowed={"environment_version", "enable_depth"},
+        allowed={"camera_height", "camera_width", "environment_version", "enable_depth"},
         required=set(),
         where="environment.options.backend.options",
     )
@@ -2870,6 +2870,13 @@ def _validate_robocasa_backend_options(value: object) -> None:
             "environment.options.backend.options.environment_version",
         )
     _validate_enable_depth(options)
+    for name in ("camera_height", "camera_width"):
+        if name in options:
+            candidate = options[name]
+            if isinstance(candidate, bool) or not isinstance(candidate, int) or candidate < 1:
+                raise ConfigError(
+                    f"environment.options.backend.options.{name} must be a positive integer"
+                )
 
 
 def _validate_libero_backend_options(value: object) -> None:
@@ -3078,10 +3085,15 @@ def _robocasa_robot_backend(
         raise ConfigError("environment.options.backend.type must be 'robocasa'")
     _validate_robocasa_backend_options(resource.options)
     options = dict(resource.options)
+    # Evaluation composition passes the Profile's pinned resolution through
+    # the keyword arguments; direct and agent-path callers default to the
+    # adjudicated official eval resolution (UPSTREAM.md), mirroring LIBERO.
     return RoboCasaBackend(
         artifact_store=artifact_store,
-        camera_height=camera_height,
-        camera_width=camera_width,
+        camera_height=(
+            options.get("camera_height", 256) if camera_height is None else camera_height
+        ),
+        camera_width=(options.get("camera_width", 256) if camera_width is None else camera_width),
         environment_version=options.get("environment_version"),
         enable_depth=options.get("enable_depth", False),
     )
