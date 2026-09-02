@@ -51,7 +51,13 @@ def compare_rollout_batches(
 def compare_scheduled_rollouts(expected: Any, actual: Any) -> tuple[CompatibilityDifference, ...]:
     """Compare canonical trajectories, terminal outcomes, and group eligibility."""
 
-    differences = list(compare_trajectory_batches(expected.trajectories, actual.trajectories))
+    differences = list(
+        _differences(
+            _normalized_trajectory_semantics(expected.trajectories),
+            _normalized_trajectory_semantics(actual.trajectories),
+            path="trajectories",
+        )
+    )
     differences.extend(
         _differences(
             _normalized_outcomes(expected.outcomes),
@@ -115,6 +121,20 @@ def _trajectory_semantics(batch: LearningTrajectoryBatch) -> list[dict[str, Any]
         }
         for trajectory in batch.trajectories
     ]
+
+
+def _normalized_trajectory_semantics(batch: LearningTrajectoryBatch) -> list[dict[str, Any]]:
+    """Order completed trajectories by stable rollout identity."""
+
+    return sorted(
+        _trajectory_semantics(batch),
+        key=lambda trajectory: (
+            trajectory["group_id"],
+            trajectory["sample_id"],
+            trajectory["attempt_id"] or "",
+            trajectory["trajectory_id"],
+        ),
+    )
 
 
 def _outcome_semantics(outcome: Any) -> dict[str, Any]:

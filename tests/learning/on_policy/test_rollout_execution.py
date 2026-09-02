@@ -126,6 +126,30 @@ def test_complete_outcome_requires_exact_attempt_identity(field: str, value: obj
         RolloutOutcome(attempt, OutcomeStatus.COMPLETE, trajectory, POLICY)
 
 
+def test_complete_outcome_requires_policy_from_trajectory_provenance() -> None:
+    attempt = _attempt()
+    mismatched = replace(
+        _trajectory(attempt),
+        turns=(_turn(replace(POLICY, weights_version="step-5")),),
+    )
+
+    with pytest.raises(ValueError, match="exactly match"):
+        RolloutOutcome(attempt, OutcomeStatus.COMPLETE, mismatched, POLICY)
+    with pytest.raises(TypeError, match="observed_policy"):
+        RolloutOutcome(
+            attempt,
+            OutcomeStatus.COMPLETE,
+            _trajectory(attempt),
+            "step-4",  # type: ignore[arg-type]
+        )
+    with pytest.raises(TypeError, match="failure"):
+        RolloutOutcome(
+            attempt,
+            OutcomeStatus.TERMINAL_FAILURE,
+            failure="timeout",  # type: ignore[arg-type]
+        )
+
+
 def test_identity_is_immutable_and_retry_uses_fresh_attempt_and_job() -> None:
     first = _attempt()
     with pytest.raises(FrozenInstanceError):
@@ -608,7 +632,7 @@ def test_compatibility_oracle_ignores_outcome_completion_order() -> None:
         eligibility=eligibility,
     )
     reordered = SimpleNamespace(
-        trajectories=expected.trajectories,
+        trajectories=LearningTrajectoryBatch(tuple(reversed(expected.trajectories.trajectories))),
         outcomes=tuple(reversed(outcomes)),
         eligibility=tuple(reversed(eligibility)),
     )

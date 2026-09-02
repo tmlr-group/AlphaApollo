@@ -152,6 +152,12 @@ class RolloutOutcome:
             raise TypeError("attempt must be a RolloutAttempt")
         if not isinstance(self.status, OutcomeStatus):
             raise TypeError("status must be an OutcomeStatus")
+        if self.observed_policy is not None and not isinstance(
+            self.observed_policy, RolloutPolicyIdentity
+        ):
+            raise TypeError("observed_policy must be a RolloutPolicyIdentity when provided")
+        if self.failure is not None and not isinstance(self.failure, RolloutFailure):
+            raise TypeError("failure must be a RolloutFailure when provided")
         if self.status is OutcomeStatus.COMPLETE:
             if self.trajectory is None or self.observed_policy is None or self.failure is not None:
                 raise ValueError("complete outcomes require trajectory and policy, without failure")
@@ -169,6 +175,16 @@ class RolloutOutcome:
                 for name, expected in expected_identity.items()
             ):
                 raise ValueError("outcome trajectory identity does not match its attempt")
+            turns = getattr(self.trajectory, "turns", ())
+            if not turns:
+                raise ValueError("complete outcomes require a non-empty trajectory")
+            provenance = {
+                RolloutPolicyIdentity.from_provenance(turn.provenance) for turn in turns
+            }
+            if provenance != {self.observed_policy}:
+                raise ValueError(
+                    "observed policy must exactly match every trajectory turn's provenance"
+                )
         elif (
             self.trajectory is not None or self.observed_policy is not None or self.failure is None
         ):
