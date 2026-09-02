@@ -21,8 +21,8 @@ rollouts_per_task: 50
 numpy_seed: 7
 simulator_seed: 42
 simulator_seed_scope: episode
-camera_height: 128
-camera_width: 128
+camera_height: 256
+camera_width: 256
 settling_action: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 settling_steps: 1
 prediction_horizon: 1

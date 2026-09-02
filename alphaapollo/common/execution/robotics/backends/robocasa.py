@@ -281,8 +281,9 @@ def create_robocasa_environment(
 
     Imports stay inside the factory so base AlphaApollo does not require the
     RoboCasa runtime, MuJoCo, or NumPy merely to import execution contracts.
-    ``camera_height``/``camera_width`` default to the official create_env
-    resolution (128) when not provided.
+    ``camera_height``/``camera_width`` default to the raw ``create_env``
+    resolution (128) when not provided; the canonical profile pins the
+    official eval resolution 256 instead (see UPSTREAM.md).
     """
 
     if isinstance(simulator_seed, bool) or not isinstance(simulator_seed, int):

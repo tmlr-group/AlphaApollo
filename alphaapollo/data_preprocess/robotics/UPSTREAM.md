@@ -151,15 +151,18 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
   and hard-codes one embodiment converter; it is intentionally not used.
 - Embodiment: the `create_env` default `PandaOmron` with the composite
   controller (12-D action: 6-DoF EEF, gripper, 4-D base motion, mode
-  switch) at `control_freq=20`. The camera resolution is pinned at the
-  create_env default 128×128 (three cameras `robot0_agentview_left/right`,
-  `robot0_eye_in_hand`), but the pinned repo's own GR00T-convention gym
-  wrapper defaults to 256×256, so the reference fork's evaluation
-  resolution is *unconfirmed*: read it from the `robocasa-benchmark` eval
-  configs before the first scored run and record either confirmation or a
-  deviation here as a non-comparability. The visual-randomization defaults
-  (`generative_textures=None`, `randomize_cameras=False`, ...) are the
-  create_env defaults and need the same confirmation.
+  switch) at `control_freq=20`. Camera resolution — adjudicated
+  2026-09-02 from the reference forks — is **256×256**: the official π eval
+  (`robocasa-benchmark/openpi`, `examples/robocasa/main.py`) builds envs via
+  `gym.make("robocasa/<task>")` with no camera overrides, and the pinned
+  repo's GR00T-convention gym wrapper hardcodes 256×256
+  (`robocasa/wrappers/gym_wrapper.py`); the 128×128 figure is only the raw
+  `create_env` default, which no official eval uses. The canonical profile
+  and the render-resolution gate therefore pin 256 (the policy side resizes
+  with padding to 224 either way, matching the fork client). The
+  visual-randomization defaults (`generative_textures=None`,
+  `randomize_cameras=False`, ...) are the create_env defaults and still
+  need the same confirmation treatment.
 - Assets: kitchen scene/object assets (~10 GB) are downloaded at runtime
   via `python -m robocasa.scripts.download_kitchen_assets`
   (utexas.box.com); keep them on durable storage, never a wiped-on-reboot
@@ -238,7 +241,8 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
 - Real-runtime evidence (robocasa 1.0.1 + mujoco 3.3.1 + numpy 2.2.5, EGL on
   one A100): the backend's sample→replay→reset→step→oracle→close chain ran
   live for one atomic scenario (12-D PandaOmron actions, three 128×128
-  cameras with populated intrinsics, instruction reproducibility held
+  cameras with populated intrinsics — run before the 2026-09-02 resolution
+  adjudication above; the canonical profile now pins 256×256; instruction reproducibility held
   byte-identically across independent environments); the generator CLI
   produced a two-task composite snapshot whose rows re-derived identically;
   and `prepare_robocasa` consumed those real rows into a dataset whose

@@ -1718,8 +1718,10 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     official_resolution = {
         "libero": (256, 256),
         "liberopro": (256, 256),
-        # RoboCasa365's official create_env render resolution (UPSTREAM.md).
-        "robocasa": (128, 128),
+        # RoboCasa365's official eval render resolution: the reference-fork
+        # eval builds envs through the GR00T-convention gym wrapper, which
+        # hardcodes 256x256 (UPSTREAM.md records the adjudication).
+        "robocasa": (256, 256),
     }.get(profile.benchmark)
     if official_resolution is None:
         raise ConfigError(
