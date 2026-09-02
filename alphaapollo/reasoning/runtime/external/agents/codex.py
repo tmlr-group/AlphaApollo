@@ -285,6 +285,23 @@ class CodexSession:
             raise TypeError("portable codex exec does not accept an Environment capability")
         bind(**capability)
 
+    def prepare_initial_observation(
+        self,
+        observation: Any,
+        *,
+        prompt: str,
+        workspace: Path,
+    ) -> str:
+        """Forward rich input only to a Codex profile with a native media seam."""
+
+        prepare = getattr(self._delegate, "prepare_initial_observation", None)
+        if not callable(prepare):
+            raise TypeError("portable codex exec does not support a rich initial observation")
+        prepared = prepare(observation, prompt=prompt, workspace=workspace)
+        if not isinstance(prepared, str):
+            raise TypeError("Codex initial observation preparation must return a string prompt")
+        return prepared
+
     def run(
         self,
         task: AgentTask,

@@ -164,12 +164,23 @@ class _AppServer:
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
         self.bound: dict[str, Any] | None = None
+        self.initial_observations: list[tuple[object, str, Path]] = []
         self.run_calls: list[tuple[AgentTask, Path, object]] = []
         self.close_calls = 0
         self.instances.append(self)
 
     def bind_environment_capability(self, **capability: Any) -> None:
         self.bound = capability
+
+    def prepare_initial_observation(
+        self,
+        observation: object,
+        *,
+        prompt: str,
+        workspace: Path,
+    ) -> str:
+        self.initial_observations.append((observation, prompt, workspace))
+        return "Environment-owned prompt"
 
     def run(
         self,
@@ -364,6 +375,36 @@ def test_reviewed_facade_pins_release_and_keeps_provider_secret_host_only(
     assert app.close_calls == 1
     assert proxy.close_calls == 1
     assert release.close_calls == 1
+
+
+def test_reviewed_facade_forwards_rich_initial_observation_to_the_bound_app_server(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+) -> None:
+    del strict_dependencies
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    session = _session(tmp_path)
+    _bind(session, workspace)
+    observation = [
+        {"type": "text", "text": "Environment-owned prompt"},
+        {
+            "type": "image_url",
+            "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+        },
+    ]
+
+    prepared = session.prepare_initial_observation(
+        observation,
+        prompt="Original task prompt",
+        workspace=workspace,
+    )
+
+    app = _AppServer.instances[0]
+    assert prepared == "Environment-owned prompt"
+    assert app.initial_observations == [(observation, "Original task prompt", workspace)]
+    assert not list(workspace.glob(".alphaapollo-initial-content-*.json"))
+    session.close()
 
 
 def test_subscription_composes_host_auth_and_never_reads_api_key_environment(

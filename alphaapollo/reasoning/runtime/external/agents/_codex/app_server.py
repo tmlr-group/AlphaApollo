@@ -35,6 +35,7 @@ from urllib.parse import urlsplit
 
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.bridge.content import mcp_content_blocks
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME,
     mcp_tool_schema_sha256,
@@ -99,6 +100,12 @@ _EXPECTED_BWRAP_CONFIG_WARNING = (
     "will use the bundled bubblewrap in the meantime."
 )
 _MAX_PROTOCOL_TIMESTAMP_MS = (1 << 63) - 1
+_MAX_USER_INPUT_TEXT_CHARS = 1 << 20
+# ManagedCliProcess and the reviewed Responses proxy each accept at most 8 MiB.
+# App Server echoes user input in item notifications and adds the fixed tools to
+# provider requests, so retain 2 MiB for those envelopes instead of admitting
+# content that can only fail after launch.
+_MAX_CODEX_INITIAL_TURN_INPUT_BYTES = 6 * 1024 * 1024
 _MODEL_PROVIDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _SCHEMA_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _REASONING_EFFORTS = frozenset(
@@ -266,6 +273,56 @@ def _interrupted_provider_metadata(
     return metadata
 
 
+def _initial_observation_turn_input(
+    observation: Any,
+    *,
+    prompt: str,
+) -> tuple[tuple[dict[str, str], ...], str]:
+    """Project canonical rich content onto app-server-native turn input.
+
+    Inline data URLs are the only image transport accepted here. In particular,
+    a host artifact path must never cross into the Bubblewrap-visible request.
+    The shared MCP projection owns media validation and aggregate size bounds.
+    """
+
+    blocks = mcp_content_blocks(observation)
+    initial_prompt = prompt
+    turn_input: list[dict[str, str]] = []
+    first = blocks[0]
+    if first["type"] == "text" and first["text"].strip():
+        initial_prompt = first["text"]
+    else:
+        # Match Pi's attachment contract: an image-first observation retains
+        # the task prompt as the text that starts the model turn.
+        turn_input.append({"type": "text", "text": prompt})
+    for block in blocks:
+        if block["type"] == "text":
+            turn_input.append({"type": "text", "text": block["text"]})
+        else:
+            turn_input.append(
+                {
+                    "type": "image",
+                    "url": f"data:{block['mimeType']};base64,{block['data']}",
+                }
+            )
+    text_chars = sum(len(item["text"]) for item in turn_input if item["type"] == "text")
+    if text_chars > _MAX_USER_INPUT_TEXT_CHARS:
+        raise ValueError("Codex initial observation exceeds the app-server text limit")
+    encoded_bytes = 0
+    try:
+        for chunk in json.JSONEncoder(
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).iterencode(turn_input):
+            encoded_bytes += len(chunk.encode("utf-8"))
+            if encoded_bytes > _MAX_CODEX_INITIAL_TURN_INPUT_BYTES:
+                raise ValueError("Codex initial observation exceeds the app-server JSONL limit")
+    except UnicodeEncodeError as exc:
+        raise ValueError("Codex initial observation must be valid UTF-8") from exc
+    return tuple(turn_input), initial_prompt
+
+
 class CodexAppServerSession:
     """Run one strict app-server turn against one Runtime-owned Environment."""
 
@@ -337,6 +394,8 @@ class CodexAppServerSession:
         self._process_opener = process_opener
         self._capability: _EnvironmentCapability | None = None
         self._process: ManagedCliProcess | None = None
+        self._initial_turn_input: tuple[dict[str, str], ...] | None = None
+        self._initial_prompt: str | None = None
         self._closed = False
         self._ran = False
         self._lock = threading.RLock()
@@ -374,6 +433,46 @@ class CodexAppServerSession:
             if self._capability is not None:
                 raise RuntimeError("Codex app-server capability is already bound")
             self._capability = capability
+
+    def prepare_initial_observation(
+        self,
+        observation: Any,
+        *,
+        prompt: str,
+        workspace: Path,
+    ) -> str:
+        """Bind rich Environment content to this Episode's first app-server turn."""
+
+        if not isinstance(prompt, str):
+            raise TypeError("prompt must be a string")
+        if not isinstance(workspace, Path):
+            raise TypeError("workspace must be a Path")
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("CodexAppServerSession is closed")
+            if self._ran:
+                raise RuntimeError("initial observation cannot be prepared after run")
+            capability = self._capability
+            if capability is None:
+                raise RuntimeError(
+                    "Codex app-server requires a bound Environment capability before "
+                    "preparing its initial observation"
+                )
+            if capability.descriptor_path.parent.absolute() != workspace.absolute():
+                raise ValueError(
+                    "initial observation workspace must own the task-socket descriptor"
+                )
+            if self._initial_turn_input is not None:
+                raise RuntimeError(
+                    "CodexAppServerSession already has a pending initial observation"
+                )
+            turn_input, initial_prompt = _initial_observation_turn_input(
+                observation,
+                prompt=prompt,
+            )
+            self._initial_turn_input = turn_input
+            self._initial_prompt = initial_prompt
+        return initial_prompt
 
     def run(
         self,
@@ -413,7 +512,17 @@ class CodexAppServerSession:
                 )
             if capability.descriptor_path.parent.absolute() != workspace.absolute():
                 raise ValueError("task-socket descriptor must belong to the task workspace")
+            if self._initial_prompt is not None and task.prompt != self._initial_prompt:
+                raise ValueError("AgentTask.prompt does not match the prepared initial observation")
+            turn_input = self._initial_turn_input
+            if turn_input is None:
+                turn_input = ({"type": "text", "text": task.prompt},)
             self._ran = True
+            # One session runs one Episode. Relinquish the potentially large
+            # inline frames here so cancellation or launch failure cannot leave
+            # a second retained copy on the reusable session object.
+            self._initial_turn_input = None
+            self._initial_prompt = None
 
         if cancel is not None and cancel.is_set():
             return ExternalRunOutcome(
@@ -460,6 +569,7 @@ class CodexAppServerSession:
         driver = _AppServerDriver(
             process,
             task=task,
+            turn_input=turn_input,
             capability=capability,
             auth_mode=self._auth_mode,
             subscription_auth=self._subscription_auth,
@@ -487,6 +597,8 @@ class CodexAppServerSession:
 
         with self._lock:
             self._closed = True
+            self._initial_turn_input = None
+            self._initial_prompt = None
             process = self._process
         if process is not None:
             process.close()
@@ -529,6 +641,7 @@ class _AppServerDriver:
         process: ManagedCliProcess,
         *,
         task: AgentTask,
+        turn_input: Sequence[Mapping[str, str]],
         capability: _EnvironmentCapability,
         auth_mode: str,
         subscription_auth: CodexSubscriptionAuth | None,
@@ -544,6 +657,7 @@ class _AppServerDriver:
     ) -> None:
         self._process = process
         self._task = task
+        self._turn_input = tuple(dict(item) for item in turn_input)
         self._capability = capability
         self._auth_mode = auth_mode
         self._subscription_auth = subscription_auth
@@ -561,6 +675,7 @@ class _AppServerDriver:
         self._turn_id: str | None = None
         self._active_items: dict[str, str] = {}
         self._completed_items: dict[str, Mapping[str, Any]] = {}
+        self._last_terminal_agent_message_id: str | None = None
         self._events: list[ExternalEvent] = []
         self._final_text = ""
         self._token_usage: dict[str, Any] | None = None
@@ -808,11 +923,12 @@ class _AppServerDriver:
         return announced_id
 
     def _start_and_drive_turn(self, thread_id: str) -> tuple[str, Mapping[str, Any]]:
+        turn_input, self._turn_input = [dict(item) for item in self._turn_input], ()
         request_id = self._send_request(
             "turn/start",
             {
                 "threadId": thread_id,
-                "input": [{"type": "text", "text": self._task.prompt}],
+                "input": turn_input,
                 "model": self._model,
                 "effort": self._reasoning_effort,
                 "cwd": str(_SANDBOX_WORKSPACE),
@@ -1000,9 +1116,14 @@ class _AppServerDriver:
         self._completed_items[item_id] = copy.deepcopy(dict(item))
         if item_type == "agentMessage":
             text = _required_text(item, "text", "completed agentMessage")
+            phase = item.get("phase")
+            if phase not in (None, "commentary", "final_answer"):
+                raise CodexAppServerError("completed agentMessage has an invalid phase")
             if text:
                 self._events.append(ExternalEvent(kind="message", content=text, raw=item))
                 self._final_text = text
+            if phase != "commentary" and text.strip():
+                self._last_terminal_agent_message_id = item_id
         elif item_type == "reasoning":
             text = _reasoning_text(item)
             if text:
@@ -1032,25 +1153,41 @@ class _AppServerDriver:
         raw_items = turn.get("items")
         if isinstance(raw_items, (str, bytes)) or not isinstance(raw_items, Sequence):
             raise CodexAppServerError("turn/completed items must be a sequence")
-        completed_ids: list[str] = []
-        for raw_item in raw_items:
-            if not isinstance(raw_item, Mapping):
-                raise CodexAppServerError("turn/completed contains a non-object item")
-            item_id, _item_type = self._validate_item(raw_item, completed=True)
-            completed_ids.append(item_id)
+        items_view = turn.get("itemsView")
+        expected_agent_id = self._last_terminal_agent_message_id
+        if expected_agent_id is None:
+            if items_view != "notLoaded" or raw_items:
+                raise CodexAppServerError(
+                    "turn/completed without a final agentMessage must use an empty notLoaded view"
+                )
+        elif items_view == "summary":
+            if len(raw_items) != 1 or not isinstance(raw_items[0], Mapping):
+                raise CodexAppServerError("turn/completed summary must contain one agentMessage")
+            raw_item = raw_items[0]
+            item_id, item_type = self._validate_item(raw_item, completed=True)
+            if item_type != "agentMessage":
+                raise CodexAppServerError("turn/completed summary must contain one agentMessage")
+            if item_id != expected_agent_id:
+                raise CodexAppServerError(
+                    "turn/completed summary is not the last final agentMessage"
+                )
             notification_item = self._completed_items.get(item_id)
-            if notification_item is not None and not _json_exact_equal(
-                dict(raw_item),
-                notification_item,
-            ):
+            if notification_item is None:
+                raise CodexAppServerError(
+                    "turn/completed summary was not emitted as an item notification"
+                )
+            if not _json_exact_equal(dict(raw_item), notification_item):
                 raise CodexAppServerError(
                     "turn/completed item changed after its completed notification"
                 )
-        if len(set(completed_ids)) != len(completed_ids):
-            raise CodexAppServerError("turn/completed contains duplicate item ids")
-        if set(completed_ids) != set(self._completed_items):
+            self._final_text = _required_text(
+                raw_item,
+                "text",
+                "turn/completed summary agentMessage",
+            )
+        else:
             raise CodexAppServerError(
-                "turn/completed items do not match the completed notification stream"
+                "turn/completed with a final agentMessage must use the summary view"
             )
         return turn
 
@@ -1059,6 +1196,8 @@ class _AppServerDriver:
 
         if turn.get("error") is not None:
             raise CodexAppServerError("interrupted turn/completed carried an error")
+        if turn.get("itemsView") != "notLoaded":
+            raise CodexAppServerError("interrupted turn/completed must use the notLoaded view")
         raw_items = turn.get("items")
         if isinstance(raw_items, (str, bytes)) or not isinstance(raw_items, Sequence):
             raise CodexAppServerError("interrupted turn/completed items must be a sequence")

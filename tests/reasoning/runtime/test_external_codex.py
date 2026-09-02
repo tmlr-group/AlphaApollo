@@ -114,6 +114,25 @@ class TestArgv:
 
 
 class TestPromptHandling:
+    def test_portable_exec_rejects_rich_observations_before_starting(self, tmp_path: Path) -> None:
+        recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
+        session = CodexSession(runner=recorder)
+
+        with pytest.raises(TypeError, match="portable codex exec does not support"):
+            session.prepare_initial_observation(
+                [
+                    {"type": "text", "text": "inspect"},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+                    },
+                ],
+                prompt="fallback",
+                workspace=tmp_path,
+            )
+
+        assert recorder.argv == []
+
     def test_system_prompt_is_inlined_because_codex_has_no_system_flag(self) -> None:
         recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
         outcome = CodexSession(runner=recorder).run(_task(), workspace=Path("/tmp"))

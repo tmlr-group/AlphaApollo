@@ -12,6 +12,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ import pytest
 
 from alphaapollo.reasoning.robotics import EVALUATION_TOOL_IDS
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.agents._codex import app_server as app_server_module
 from alphaapollo.reasoning.runtime.external.agents._codex.app_server import (
     CodexAppServerError,
     CodexAppServerSession,
@@ -364,6 +366,7 @@ def _turn_completed(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 "id": TURN_ID,
                 "status": "completed",
                 "error": None,
+                "itemsView": "summary" if items else "notLoaded",
                 "items": [dict(item) for item in items],
             },
         },
@@ -376,6 +379,7 @@ def _turn_interrupted(
     turn_id: str = TURN_ID,
     error: object = None,
     items: Sequence[Mapping[str, Any]] = (),
+    items_view: str = "notLoaded",
 ) -> dict[str, Any]:
     return {
         "method": "turn/completed",
@@ -385,6 +389,7 @@ def _turn_interrupted(
                 "id": turn_id,
                 "status": "interrupted",
                 "error": error,
+                "itemsView": items_view,
                 "items": [dict(item) for item in items],
             },
         },
@@ -420,7 +425,7 @@ def _successful_stream() -> list[str]:
         ),
         _line(_item_notification("item/completed", agent_completed)),
         _line(_usage_notification()),
-        _line(_turn_completed((mcp_completed, agent_completed))),
+        _line(_turn_completed((agent_completed,))),
     ]
 
 
@@ -449,7 +454,7 @@ def _subscription_stream(
         _line(_item_notification("item/started", agent_started)),
         _line(_item_notification("item/completed", agent_completed)),
         _line(_usage_notification()),
-        _line(_turn_completed((mcp_completed, agent_completed))),
+        _line(_turn_completed((agent_completed,))),
     ]
 
 
@@ -624,22 +629,214 @@ def test_app_server_drives_the_strict_mcp_only_lifecycle(
     assert process.close_calls == 1
 
 
+def test_rich_initial_observation_uses_ordered_native_turn_input_without_a_sidecar(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    image = "iVBORw0KGgo="
+    observation = [
+        {"type": "text", "text": "Place the cup in the drawer."},
+        {"type": "text", "text": '{"episode_steps_used":0}'},
+        {"type": "text", "text": "AGENTVIEW"},
+        {
+            "type": "image_url",
+            "image_url": {"url": f"data:image/png;base64,{image}"},
+        },
+    ]
+    user_item = {
+        "id": "user-1",
+        "type": "userMessage",
+        "content": [
+            {"type": "text", "text": "Place the cup in the drawer."},
+            {"type": "text", "text": '{"episode_steps_used":0}'},
+            {"type": "text", "text": "AGENTVIEW"},
+            {"type": "image", "url": f"data:image/png;base64,{image}"},
+        ],
+    }
+    stream = _successful_stream()
+    turn_started_index = next(
+        index
+        for index, line in enumerate(stream)
+        if json.loads(line).get("method") == "turn/started"
+    )
+    stream[turn_started_index + 1 : turn_started_index + 1] = [
+        _line(_item_notification("item/started", user_item)),
+        _line(_item_notification("item/completed", user_item)),
+    ]
+    process = _FakeManagedProcess(stream)
+    session, _opener = _session(process, bound_capability)
+
+    prepared = session.prepare_initial_observation(
+        observation,
+        prompt=_task().prompt,
+        workspace=tmp_path,
+    )
+    outcome = session.run(replace(_task(), prompt=prepared), workspace=tmp_path)
+
+    sent = [json.loads(line) for line in process.writes]
+    turn_start = next(message for message in sent if message.get("method") == "turn/start")
+    assert prepared == "Place the cup in the drawer."
+    assert turn_start["params"]["input"] == [
+        {"type": "text", "text": "Place the cup in the drawer."},
+        {"type": "text", "text": '{"episode_steps_used":0}'},
+        {"type": "text", "text": "AGENTVIEW"},
+        {"type": "image", "url": f"data:image/png;base64,{image}"},
+    ]
+    assert str(tmp_path) not in repr(turn_start["params"]["input"])
+    assert image not in repr(outcome)
+    assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
+
+
+@pytest.mark.parametrize(
+    ("observation", "match"),
+    [
+        (
+            [{"type": "localImage", "path": "/private/camera.png"}],
+            "unsupported content block type",
+        ),
+        (
+            [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "https://example.invalid/camera.png"},
+                }
+            ],
+            "inline data URL",
+        ),
+        (
+            [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,not-base64"},
+                }
+            ],
+            "invalid base64",
+        ),
+    ],
+)
+def test_rich_initial_observation_rejects_paths_or_malformed_images_before_launch(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    observation: object,
+    match: str,
+) -> None:
+    process = _FakeManagedProcess(_successful_stream())
+    session, opener = _session(process, bound_capability)
+
+    with pytest.raises(ValueError, match=match):
+        session.prepare_initial_observation(
+            observation,
+            prompt=_task().prompt,
+            workspace=tmp_path,
+        )
+
+    assert opener.calls == []
+    assert process.writes == []
+    assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
+    session.close()
+
+
+def test_rich_initial_observation_enforces_pinned_app_server_text_limit(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _FakeManagedProcess(_successful_stream())
+    session, opener = _session(process, bound_capability)
+    monkeypatch.setattr(app_server_module, "_MAX_USER_INPUT_TEXT_CHARS", 4)
+
+    with pytest.raises(ValueError, match="app-server text limit"):
+        session.prepare_initial_observation(
+            [{"type": "text", "text": "12345"}],
+            prompt="fallback",
+            workspace=tmp_path,
+        )
+
+    assert opener.calls == []
+    session.close()
+
+
+def test_rich_initial_observation_leaves_room_for_echoed_jsonl_envelope(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = _FakeManagedProcess(_successful_stream())
+    session, opener = _session(process, bound_capability)
+    monkeypatch.setattr(app_server_module, "_MAX_CODEX_INITIAL_TURN_INPUT_BYTES", 32)
+
+    with pytest.raises(ValueError, match="app-server JSONL limit"):
+        session.prepare_initial_observation(
+            [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+                }
+            ],
+            prompt="fallback",
+            workspace=tmp_path,
+        )
+
+    assert opener.calls == []
+    session.close()
+
+
+def test_rich_initial_observation_rejects_non_utf8_text_before_launch(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(_successful_stream())
+    session, opener = _session(process, bound_capability)
+
+    with pytest.raises(ValueError, match="valid UTF-8"):
+        session.prepare_initial_observation(
+            [{"type": "text", "text": "invalid-surrogate-\ud800"}],
+            prompt="fallback",
+            workspace=tmp_path,
+        )
+
+    assert opener.calls == []
+    session.close()
+
+
+def test_prepared_initial_observation_is_single_use_and_prompt_bound(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(_successful_stream())
+    session, opener = _session(process, bound_capability)
+    observation = [{"type": "text", "text": "Environment-owned prompt"}]
+
+    prepared = session.prepare_initial_observation(
+        observation,
+        prompt=_task().prompt,
+        workspace=tmp_path,
+    )
+    with pytest.raises(RuntimeError, match="already has a pending"):
+        session.prepare_initial_observation(
+            observation,
+            prompt=_task().prompt,
+            workspace=tmp_path,
+        )
+    with pytest.raises(ValueError, match="does not match the prepared"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert prepared == "Environment-owned prompt"
+    assert opener.calls == []
+    session.close()
+
+
 def test_app_server_rejects_a_contradictory_terminal_item_snapshot(
     tmp_path: Path,
     bound_capability: Mapping[str, Any],
 ) -> None:
     lines = _successful_stream()
-    _mcp_started, mcp_completed = _mcp_items()
     _agent_started, agent_completed = _agent_items()
     contradictory = {
-        **mcp_completed,
-        "tool": "vla_act",
-        "result": {
-            "content": [{"type": "text", "text": '{"ok":false}'}],
-            "structuredContent": {"ok": False},
-        },
+        **agent_completed,
+        "text": "different terminal message",
     }
-    lines[-1] = _line(_turn_completed((contradictory, agent_completed)))
+    lines[-1] = _line(_turn_completed((contradictory,)))
     process = _FakeManagedProcess(lines)
     session, _opener = _session(process, bound_capability)
 
@@ -649,21 +846,114 @@ def test_app_server_rejects_a_contradictory_terminal_item_snapshot(
     assert process.close_calls == 1
 
 
+def test_app_server_requires_the_pinned_terminal_summary_view(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _successful_stream()
+    terminal = json.loads(lines[-1])
+    del terminal["params"]["turn"]["itemsView"]
+    lines[-1] = _line(terminal)
+    process = _FakeManagedProcess(lines)
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="must use the summary view"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_app_server_terminal_summary_must_match_the_last_final_agent_message(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _successful_stream()
+    _agent_started, first_completed = _agent_items()
+    second_started = {
+        "id": "message-2",
+        "type": "agentMessage",
+        "text": "",
+        "phase": "final_answer",
+    }
+    second_completed = {**second_started, "text": "actually final"}
+    terminal_index = len(lines) - 1
+    lines[terminal_index:terminal_index] = [
+        _line(_item_notification("item/started", second_started)),
+        _line(_item_notification("item/completed", second_completed)),
+    ]
+    lines[-1] = _line(_turn_completed((first_completed,)))
+    process = _FakeManagedProcess(lines)
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="not the last final agentMessage"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_app_server_terminal_cannot_hide_a_completed_final_agent_message(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _successful_stream()
+    lines[-1] = _line(_turn_completed(()))
+    process = _FakeManagedProcess(lines)
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="must use the summary view"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_app_server_terminal_summary_restores_the_authoritative_final_text(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _successful_stream()
+    whitespace_started = {
+        "id": "message-2",
+        "type": "agentMessage",
+        "text": "",
+        "phase": None,
+    }
+    whitespace_completed = {**whitespace_started, "text": "  "}
+    terminal_index = len(lines) - 1
+    lines[terminal_index:terminal_index] = [
+        _line(_item_notification("item/started", whitespace_started)),
+        _line(_item_notification("item/completed", whitespace_completed)),
+    ]
+    process = _FakeManagedProcess(lines)
+    session, _opener = _session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.final_text == "done"
+    assert process.close_calls == 1
+
+
 def test_app_server_terminal_snapshot_compares_json_types_exactly(
     tmp_path: Path,
     bound_capability: Mapping[str, Any],
 ) -> None:
     lines = _successful_stream()
-    _mcp_started, mcp_completed = _mcp_items()
-    _agent_started, agent_completed = _agent_items()
+    agent_started, agent_completed = _agent_items()
+    agent_started["delivery"] = {"async": True}
+    agent_completed["delivery"] = {"async": True}
+    for index, line in enumerate(lines):
+        message = json.loads(line)
+        if message.get("method") in {"item/started", "item/completed"}:
+            item = message["params"]["item"]
+            if item.get("id") == agent_completed["id"]:
+                message["params"]["item"] = (
+                    agent_started if message["method"] == "item/started" else agent_completed
+                )
+                lines[index] = _line(message)
     type_changed = {
-        **mcp_completed,
-        "result": {
-            **mcp_completed["result"],
-            "structuredContent": {"ok": 1},
-        },
+        **agent_completed,
+        "delivery": {"async": 1},
     }
-    lines[-1] = _line(_turn_completed((type_changed, agent_completed)))
+    lines[-1] = _line(_turn_completed((type_changed,)))
     process = _FakeManagedProcess(lines)
     session, _opener = _session(process, bound_capability)
 
@@ -1160,6 +1450,7 @@ def test_interrupted_turn_without_a_process_verdict_fails_closed(
         (_turn_interrupted(thread_id="another-thread"), "another thread"),
         (_turn_interrupted(turn_id="another-turn"), "another turn"),
         (_turn_interrupted(error={"message": "boom"}), "carried an error"),
+        (_turn_interrupted(items_view="summary"), "notLoaded view"),
         (
             _turn_interrupted(items=({"id": "builtin", "type": "commandExecution"},)),
             "must not contain items",

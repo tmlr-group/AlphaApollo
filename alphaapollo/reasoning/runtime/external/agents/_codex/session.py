@@ -319,6 +319,30 @@ class ReviewedCodexSession:
             self._app_server = app_server
             self._responses_proxy = proxy
 
+    def prepare_initial_observation(
+        self,
+        observation: Any,
+        *,
+        prompt: str,
+        workspace: Path,
+    ) -> str:
+        """Project rich Environment content onto the bound app-server turn."""
+
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("ReviewedCodexSession is closed")
+            app_server = self._app_server
+        if app_server is None:
+            raise RuntimeError(
+                "reviewed Codex requires an Environment capability before preparing "
+                "its initial observation"
+            )
+        return app_server.prepare_initial_observation(
+            observation,
+            prompt=prompt,
+            workspace=workspace,
+        )
+
     def run(
         self,
         task: AgentTask,
