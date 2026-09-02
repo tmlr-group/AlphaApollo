@@ -9,6 +9,7 @@ from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_ROOT = _PROJECT_ROOT / "alphaapollo"
+_ALPHALOOP_ROOT = _PROJECT_ROOT / "alphaloop"
 _COMMON_ROOT = _PACKAGE_ROOT / "common"
 _DATA_PREPROCESS_ROOT = _PACKAGE_ROOT / "data_preprocess"
 _REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
@@ -137,12 +138,17 @@ def _imports(path: Path, *, package_root: Path = _PACKAGE_ROOT) -> list[str]:
     return names
 
 
-def _find_violations(root: Path, forbidden: set[str]) -> list[str]:
+def _find_violations(
+    root: Path,
+    forbidden: set[str],
+    *,
+    package_root: Path = _PACKAGE_ROOT,
+) -> list[str]:
     violations: list[str] = []
     for path in root.rglob("*.py"):
-        for name in _imports(path):
+        for name in _imports(path, package_root=package_root):
             if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden):
-                violations.append(f"{path.relative_to(_PACKAGE_ROOT)}: {name}")
+                violations.append(f"{path.relative_to(package_root)}: {name}")
     return violations
 
 
@@ -181,6 +187,42 @@ def test_task_environment_provenance_is_retained() -> None:
 
 def test_common_has_no_product_line_imports() -> None:
     assert _find_violations(_COMMON_ROOT, _COMMON_FORBIDDEN) == []
+
+
+def test_alphaloop_has_no_alphaapollo_imports() -> None:
+    assert (
+        _find_violations(
+            _ALPHALOOP_ROOT,
+            {"alphaapollo"},
+            package_root=_ALPHALOOP_ROOT,
+        )
+        == []
+    )
+
+
+def test_only_optimization_application_imports_alphaloop() -> None:
+    violations = _find_violations(_PACKAGE_ROOT, {"alphaloop"})
+    outside_application = [
+        violation
+        for violation in violations
+        if not violation.startswith("applications/optimization/")
+    ]
+    assert outside_application == []
+
+
+def test_alphaloop_imports_without_alphaapollo() -> None:
+    script = """
+import sys
+sys.modules['alphaapollo'] = None
+import alphaloop
+import alphaloop.optimization
+print('OK')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "OK"
 
 
 def test_data_preparation_has_no_runtime_or_workflow_imports() -> None:
