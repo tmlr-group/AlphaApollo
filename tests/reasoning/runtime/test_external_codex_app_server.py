@@ -268,6 +268,17 @@ def _sandbox_config_warning() -> dict[str, Any]:
     }
 
 
+def _warning(
+    *,
+    message: str = "reviewed non-fatal warning",
+    thread_id: object = THREAD_ID,
+) -> dict[str, Any]:
+    return {
+        "method": "warning",
+        "params": {"message": message, "threadId": thread_id},
+    }
+
+
 def _mcp_status(status: str) -> dict[str, Any]:
     return {
         "method": "mcpServer/startupStatus/updated",
@@ -404,11 +415,14 @@ def _successful_stream() -> list[str]:
         _line(_sandbox_config_warning()),
         _line(_remote_control_disabled()),
         _line(_mcp_status("starting")),
+        _line(_warning(message="thread-start warning")),
         _line(_thread_response()),
         _line(_thread_started()),
         _line(_mcp_status("ready")),
+        _line(_warning(message="pre-turn warning")),
         _line(_turn_response()),
         _line(_turn_started()),
+        _line({"method": "warning", "params": {"message": "global turn warning"}}),
         _line(_item_notification("item/started", mcp_started)),
         _line(_item_notification("item/completed", mcp_completed)),
         _line(_item_notification("item/started", agent_started)),
@@ -572,6 +586,10 @@ def test_app_server_drives_the_strict_mcp_only_lifecycle(
         "reasoning_tokens": 3,
     }
     assert outcome.provider_metadata["sandbox_config_warning_verified"] is True
+    assert outcome.provider_metadata["warning_notifications"] == 3
+    assert "thread-start warning" not in repr(outcome.provider_metadata)
+    assert "pre-turn warning" not in repr(outcome.provider_metadata)
+    assert "global turn warning" not in repr(outcome.provider_metadata)
     assert outcome.provider_metadata["auth_mode"] == "api_key"
     assert "codex_auth_protocol" not in outcome.provider_metadata
     assert opener.calls == [
@@ -1018,6 +1036,25 @@ def test_subscription_mode_logs_in_with_task_local_tokens_and_disables_websocket
     assert outcome.provider_metadata["codex_auth_protocol"] == "chatgptAuthTokens"
 
 
+def test_subscription_login_accepts_a_global_warning_without_retaining_its_message(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _subscription_stream()
+    lines.insert(
+        2,
+        _line(_warning(message="subscription login warning", thread_id=None)),
+    )
+    process = _FakeManagedProcess(lines)
+    session, _opener, _auth = _subscription_session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.provider_metadata["warning_notifications"] == 1
+    assert "subscription login warning" not in repr(outcome.provider_metadata)
+    assert process.close_calls == 1
+
+
 def test_subscription_mode_requires_the_pinned_login_completion_shape(
     tmp_path: Path,
     bound_capability: Mapping[str, Any],
@@ -1237,6 +1274,54 @@ def test_app_server_rejects_server_requests_and_unknown_notifications(
     session, _opener = _session(process, bound_capability)
 
     with pytest.raises(CodexAppServerError, match=message):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({}, "invalid shape"),
+        ({"message": "ok", "unexpected": True}, "invalid shape"),
+        ({"message": "  ", "threadId": THREAD_ID}, "invalid message"),
+        ({"message": 7, "threadId": THREAD_ID}, "invalid message"),
+        ({"message": "bad\0message", "threadId": THREAD_ID}, "invalid message"),
+        ({"message": "ok", "threadId": 7}, "invalid thread id"),
+        ({"message": "ok", "threadId": ""}, "invalid thread id"),
+        ({"message": "ok", "threadId": "another-thread"}, "another thread"),
+    ],
+)
+def test_app_server_rejects_malformed_or_cross_thread_warnings(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    params: Mapping[str, Any],
+    message: str,
+) -> None:
+    process = _FakeManagedProcess(
+        [*_protocol_prefix(), _line({"method": "warning", "params": params})]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match=message):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_app_server_rejects_a_warning_for_an_unannounced_thread(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _successful_stream()
+    warning_index = next(
+        index for index, line in enumerate(lines) if json.loads(line).get("method") == "warning"
+    )
+    lines[warning_index] = _line(_warning(message="cross-thread", thread_id="another-thread"))
+    process = _FakeManagedProcess(lines)
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="another thread"):
         session.run(_task(), workspace=tmp_path)
 
     assert process.close_calls == 1
@@ -1501,7 +1586,11 @@ def test_shared_process_timeout_returns_a_typed_partial_outcome(
     bound_capability: Mapping[str, Any],
 ) -> None:
     process = _FakeManagedProcess(
-        [*_protocol_prefix(), None],
+        [
+            *_protocol_prefix(),
+            _line(_warning(message="warning before timeout")),
+            None,
+        ],
         termination_reason="timeout",
     )
     session, _opener = _session(process, bound_capability, timeout_s=17)
@@ -1518,6 +1607,8 @@ def test_shared_process_timeout_returns_a_typed_partial_outcome(
     assert outcome.provider_metadata["cli_version"] == VERSION
     assert outcome.provider_metadata["thread_id"] == THREAD_ID
     assert outcome.provider_metadata["turn_id"] == TURN_ID
+    assert outcome.provider_metadata["warning_notifications"] == 1
+    assert "warning before timeout" not in repr(outcome.provider_metadata)
     assert "cancelled_by_runtime" not in outcome.provider_metadata
     assert process.close_calls == 1
 

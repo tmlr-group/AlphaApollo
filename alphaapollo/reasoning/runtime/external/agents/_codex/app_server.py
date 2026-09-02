@@ -141,6 +141,7 @@ _TURN_NOTIFICATION_METHODS = frozenset(
         "thread/tokenUsage/updated",
         "remoteControl/status/changed",
         "mcpServer/startupStatus/updated",
+        "warning",
         *_ITEM_DELTA_TYPES,
     }
 )
@@ -242,11 +243,18 @@ def _interrupted_provider_metadata(
     partial_stream: bool = False,
     user_agent: str | None = None,
     cli_version: str | None = None,
+    warning_notifications: int = 0,
 ) -> dict[str, Any]:
     """Record only interruption facts observed before the process stopped."""
 
     if termination_reason not in _TYPED_PROCESS_INTERRUPTION_REASONS:
         raise ValueError("app-server interruption must be cancellation or timeout")
+    if (
+        isinstance(warning_notifications, bool)
+        or not isinstance(warning_notifications, int)
+        or warning_notifications < 0
+    ):
+        raise ValueError("warning notification count must be a non-negative integer")
 
     metadata: dict[str, Any] = {
         "protocol": "codex_app_server_v2",
@@ -259,6 +267,7 @@ def _interrupted_provider_metadata(
         "partial_stream": partial_stream,
         "app_server_initialized": app_server_initialized,
         "mcp_ready": mcp_ready,
+        "warning_notifications": warning_notifications,
     }
     if auth_mode == "subscription":
         metadata["codex_auth_protocol"] = "chatgptAuthTokens"
@@ -686,6 +695,8 @@ class _AppServerDriver:
         self._mcp_ready = False
         self._mcp_thread_id: str | None = None
         self._sandbox_config_warning_seen = False
+        self._warning_notifications = 0
+        self._pending_warning_thread_id: str | None = None
         self._subscription_account_id: str | None = None
         self._subscription_refresh_count = 0
 
@@ -731,6 +742,7 @@ class _AppServerDriver:
                     "mcp_schema_sha256": self._capability.schema_sha256,
                     "turn_status": completed_turn["status"],
                     "sandbox_config_warning_verified": self._sandbox_config_warning_seen,
+                    "warning_notifications": self._warning_notifications,
                     **(
                         {
                             "codex_auth_protocol": "chatgptAuthTokens",
@@ -762,6 +774,7 @@ class _AppServerDriver:
                     partial_stream=True,
                     user_agent=self._validated_user_agent,
                     cli_version=self._validated_cli_version,
+                    warning_notifications=self._warning_notifications,
                 ),
             )
 
@@ -800,6 +813,9 @@ class _AppServerDriver:
                 response_seen = True
                 continue
             method, notification = _notification(message)
+            if method == "warning":
+                self._handle_warning(notification)
+                continue
             if method == "account/login/completed" and not completed_seen:
                 if notification != {
                     "loginId": None,
@@ -895,6 +911,14 @@ class _AppServerDriver:
                     )
             else:
                 method, params = _notification(message)
+                if method == "warning":
+                    expected_thread_id = announced_id
+                    if expected_thread_id is None and response is not None:
+                        expected_thread_id = _nested_identifier(
+                            response, "thread", "thread/start response"
+                        )
+                    self._handle_warning(params, expected_thread_id=expected_thread_id)
+                    continue
                 if method == "configWarning":
                     self._handle_sandbox_config_warning(params)
                     continue
@@ -918,6 +942,12 @@ class _AppServerDriver:
                             "thread/started id does not match thread/start response"
                         )
         self._thread_id = announced_id
+        if (
+            self._pending_warning_thread_id is not None
+            and self._pending_warning_thread_id != announced_id
+        ):
+            raise CodexAppServerError("app-server warning referred to another thread")
+        self._pending_warning_thread_id = None
         if self._mcp_thread_id is not None and self._mcp_thread_id != announced_id:
             raise CodexAppServerError("MCP startup status referred to another thread")
         return announced_id
@@ -955,7 +985,9 @@ class _AppServerDriver:
                     raise CodexAppServerError("turn/started id does not match turn/start response")
             else:
                 method, params = _notification(message)
-                if method == "remoteControl/status/changed":
+                if method == "warning":
+                    self._handle_warning(params)
+                elif method == "remoteControl/status/changed":
                     self._handle_remote_control_status(params)
                 elif method == "mcpServer/startupStatus/updated":
                     self._handle_mcp_startup_status(params, turn_request_sent=True)
@@ -999,6 +1031,9 @@ class _AppServerDriver:
     ) -> Mapping[str, Any] | None:
         if method == "turn/started":
             raise CodexAppServerError("turn/started was emitted more than once")
+        if method == "warning":
+            self._handle_warning(params)
+            return None
         if method == "item/started":
             self._handle_item_started(params)
             return None
@@ -1050,6 +1085,31 @@ class _AppServerDriver:
         ):
             raise CodexAppServerError("Codex emitted an unexpected sandbox config warning")
         self._sandbox_config_warning_seen = True
+
+    def _handle_warning(
+        self,
+        params: Mapping[str, Any],
+        *,
+        expected_thread_id: str | None = None,
+    ) -> None:
+        if set(params) not in ({"message"}, {"message", "threadId"}):
+            raise CodexAppServerError("Codex warning notification has an invalid shape")
+        message = params.get("message")
+        if not isinstance(message, str) or not message.strip() or "\0" in message:
+            raise CodexAppServerError("Codex warning notification has an invalid message")
+        thread_id = params.get("threadId")
+        if thread_id is not None:
+            if not isinstance(thread_id, str) or not thread_id:
+                raise CodexAppServerError("Codex warning notification has an invalid thread id")
+            bound_thread_id = expected_thread_id or self._thread_id
+            if bound_thread_id is not None:
+                if thread_id != bound_thread_id:
+                    raise CodexAppServerError("app-server warning referred to another thread")
+            elif self._pending_warning_thread_id is None:
+                self._pending_warning_thread_id = thread_id
+            elif thread_id != self._pending_warning_thread_id:
+                raise CodexAppServerError("app-server warning changed its pending thread id")
+        self._warning_notifications += 1
 
     def _handle_mcp_startup_status(
         self,
