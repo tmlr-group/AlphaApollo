@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import types
 from pathlib import Path
 
 import pytest
@@ -24,6 +26,10 @@ from alphaloop.optimizers.aflow.optimizer import AFlowWorkflowOptimizer
 from alphaloop.optimizers.aflow.search import (
     _load_search_result,
     run_aflow_search,
+)
+from alphaloop.optimizers.aflow.upstream import (
+    AFlowUpstream,
+    run_official_optimizer,
 )
 from alphaloop.ports.sampling import MessageLLM
 
@@ -168,6 +174,43 @@ def test_official_optimizer_controls_the_complete_workflow_search(tmp_path: Path
     assert result.records[-1].avg_cost == 0.25
     assert result.records[-1].total_cost == 1.5
     assert "complete AlphaApollo WorkflowConfig" in llm.prompts[0]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_official_optimizer_closes_created_loops_and_restores_previous_loop(fail: bool) -> None:
+    module = types.ModuleType("fake_aflow_optimizer")
+    module.asyncio = asyncio
+
+    class Optimizer:
+        def __init__(self) -> None:
+            self.loops: list[asyncio.AbstractEventLoop] = []
+
+        def optimize(self, mode: str) -> None:
+            assert mode == "Graph"
+            for _ in range(2):
+                loop = module.asyncio.new_event_loop()
+                module.asyncio.set_event_loop(loop)
+                loop.run_until_complete(module.asyncio.sleep(0))
+                self.loops.append(loop)
+            if fail:
+                raise RuntimeError("upstream failure")
+
+    upstream = AFlowUpstream(module, Optimizer, object, Exception, "a" * 64)
+    optimizer = Optimizer()
+    previous_loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(previous_loop)
+    try:
+        if fail:
+            with pytest.raises(RuntimeError, match="upstream failure"):
+                run_official_optimizer(upstream, optimizer, "Graph")
+        else:
+            run_official_optimizer(upstream, optimizer, "Graph")
+
+        assert asyncio.get_event_loop() is previous_loop
+        assert all(loop.is_closed() for loop in optimizer.loops)
+    finally:
+        asyncio.set_event_loop(None)
+        previous_loop.close()
 
 
 def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_path: Path) -> None:

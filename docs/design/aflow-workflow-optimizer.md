@@ -53,6 +53,8 @@ collide with an earlier trial.
 The search record fingerprints every Python source beneath the caller-supplied
 AFlow checkout's `scripts/` directory. This content digest identifies the code that
 was actually loaded even when the checkout is an archive without Git metadata.
+Event loops created by the official optimizer are scoped to one search and closed
+when that search returns; the caller's event-loop binding is left unchanged.
 
 The budget includes AFlow's incumbent measurements and child measurements. One search
 round with one validation therefore requires two trials. When the configured rounds

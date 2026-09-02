@@ -25,6 +25,7 @@ from alphaloop.optimizers.aflow.upstream import (
     BoundedExperienceUtils,
     instantiate_official_optimizer,
     load_upstream_aflow,
+    run_official_optimizer,
 )
 from alphaloop.ports.sampling import MessageLLM
 
@@ -98,7 +99,7 @@ def run_aflow_search(
         proposal_attempt_limit,
     )
 
-    optimizer.optimize("Graph")
+    run_official_optimizer(upstream, optimizer, "Graph")
     return _load_search_result(graph_utils, artifact_adapter, 1, upstream.source_digest)
 
 

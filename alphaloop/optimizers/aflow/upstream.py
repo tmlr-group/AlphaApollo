@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import sys
 import types
@@ -30,6 +31,31 @@ class AFlowUpstream:
     graph_utils_type: type
     format_error_type: type[Exception]
     source_digest: str
+
+
+class _TrackedAsyncio:
+    """Delegate asyncio while retaining every loop created by upstream AFlow."""
+
+    def __init__(self, delegate: types.ModuleType) -> None:
+        self._delegate = delegate
+        self._current_loop: asyncio.AbstractEventLoop | None = None
+        self.created_loops: list[asyncio.AbstractEventLoop] = []
+
+    def new_event_loop(self) -> asyncio.AbstractEventLoop:
+        loop = self._delegate.new_event_loop()
+        self.created_loops.append(loop)
+        return loop
+
+    def set_event_loop(self, loop: asyncio.AbstractEventLoop | None) -> None:
+        self._current_loop = loop
+
+    def get_event_loop(self) -> asyncio.AbstractEventLoop:
+        if self._current_loop is None:
+            return self._delegate.get_event_loop()
+        return self._current_loop
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        return getattr(self._delegate, name)
 
 
 @contextmanager
@@ -212,10 +238,30 @@ def instantiate_official_optimizer(
         module.create_llm_instance = original_factory
 
 
+def run_official_optimizer(upstream: AFlowUpstream, optimizer, mode: str) -> None:  # noqa: ANN001
+    """Run upstream optimization without leaking its event-loop lifecycle."""
+
+    module = upstream.optimizer_module
+    original_asyncio = getattr(module, "asyncio", None)
+    if original_asyncio is not asyncio:
+        raise AFlowAdapterError("official AFlow optimizer has an unsupported asyncio binding")
+
+    tracked_asyncio = _TrackedAsyncio(asyncio)
+    module.asyncio = tracked_asyncio
+    try:
+        optimizer.optimize(mode)
+    finally:
+        module.asyncio = original_asyncio
+        for loop in tracked_asyncio.created_loops:
+            if not loop.is_closed():
+                loop.close()
+
+
 __all__ = [
     "AFlowAdapterError",
     "AFlowUpstream",
     "BoundedExperienceUtils",
     "instantiate_official_optimizer",
     "load_upstream_aflow",
+    "run_official_optimizer",
 ]
