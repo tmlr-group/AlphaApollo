@@ -42,11 +42,11 @@ class SearchTrialFeedback:
 
         if evidence.status != "complete" or evidence.score is None:
             raise ValueError(evidence.error or "search trial did not complete")
-        if not evidence.workflow_digest:
+        if not evidence.artifact_digest:
             raise ValueError("search trial has no artifact digest")
         return cls(
             candidate_id=evidence.candidate_id,
-            artifact_digest=evidence.workflow_digest,
+            artifact_digest=evidence.artifact_digest,
             score=evidence.score,
             cost_seconds=evidence.cost.wall_seconds,
         )

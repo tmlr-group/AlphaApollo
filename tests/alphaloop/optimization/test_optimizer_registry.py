@@ -26,20 +26,17 @@ def test_capabilities_reject_before_optional_import(monkeypatch) -> None:
     assert imported == []
 
 
-def test_registry_keeps_optional_dependencies_lazy() -> None:
+def test_registry_keeps_optional_dependencies_lazy_and_refuses_tools() -> None:
     registry = OptimizerRegistry(builtin_optimizer_specs())
     optional_modules_before = {
         name for name in sys.modules if name == "textgrad" or name.startswith("skillopt")
     }
 
-    assert (
-        registry.resolve(
-            "optimize_anything",
-            artifact_kind="tool",
-            media_type="text/plain",
-        ).__name__
-        == "optimize_anything"
-    )
+    with pytest.raises(ValueError, match="artifact kind"):
+        registry.resolve("optimize_anything", artifact_kind="tool", media_type="text/plain")
+    assert registry.resolve(
+        "optimize_anything", artifact_kind="prompt", media_type="text/plain"
+    ).__name__ == "optimize_anything"
     optional_modules_after = {
         name for name in sys.modules if name == "textgrad" or name.startswith("skillopt")
     }

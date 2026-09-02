@@ -55,7 +55,7 @@ class PromptPatch:
 
 @dataclass(frozen=True, slots=True)
 class ReasoningModuleVersion:
-    """Identity, lineage, and artifact location for one executable module."""
+    """Identity, lineage, and location for one provider-owned artifact."""
 
     version_id: str
     parent_version_id: str | None
@@ -73,6 +73,12 @@ class ReasoningModuleVersion:
             raise ValueError("parent_version_id must be None or non-empty")
         if self.parent_version_id == self.version_id:
             raise ValueError("a version cannot be its own parent")
+
+    @property
+    def artifact_digest(self) -> str:
+        """Provider-neutral projection of the legacy serialized field name."""
+
+        return self.workflow_digest
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,6 +238,11 @@ class ReasoningModuleAdapter(Protocol):
         candidate_id: str,
     ) -> ReasoningModuleVersion: ...
 
+
+
+class ArtifactEvaluator(Protocol):
+    """Evaluate a version without gaining mutation or materialization authority."""
+
     def evaluate(
         self,
         version: ReasoningModuleVersion,
@@ -264,7 +275,7 @@ class WorkflowOptimizer(Protocol[CandidateT]):
 
 
 class WorkflowReasoningModuleAdapter(Protocol[CandidateT]):
-    """Materialization and existing execution required by the Workflow controller."""
+    """Provider-owned validation and materialization used by the controller."""
 
     def read_config(self, version: ReasoningModuleVersion) -> CandidateT: ...
 
@@ -283,9 +294,3 @@ class WorkflowReasoningModuleAdapter(Protocol[CandidateT]):
         candidate: CandidateT,
         candidate_id: str,
     ) -> ReasoningModuleVersion: ...
-
-    def evaluate(
-        self,
-        version: ReasoningModuleVersion,
-        candidate_id: str,
-    ) -> ExecutionEvidence: ...

@@ -36,6 +36,8 @@ class ExecutionEvidence:
     candidate_id: str
     status: str
     workflow_digest: str | None = None
+    execution_digest: str | None = None
+    evaluator_digest: str | None = None
     score: float | None = None
     rewards: tuple[float, ...] = ()
     successes: tuple[bool, ...] = ()
@@ -58,6 +60,16 @@ class ExecutionEvidence:
                 raise TypeError("score must be numeric")
             if not math.isfinite(self.score):
                 raise ValueError("score must be finite")
+        for name in ("workflow_digest", "execution_digest", "evaluator_digest"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{name} must be None or non-empty")
+
+    @property
+    def artifact_digest(self) -> str | None:
+        """Provider-neutral projection of the legacy serialized field name."""
+
+        return self.workflow_digest
 
 
 __all__ = ["ExecutionCost", "ExecutionEvidence"]

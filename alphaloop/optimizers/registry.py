@@ -75,7 +75,7 @@ def builtin_optimizer_specs() -> tuple[OptimizerSpec, ...]:
             "optimize_anything",
             "alphaloop.optimizers.optimize_anything:optimize_anything",
             OptimizerCapabilities(
-                frozenset({"prompt", "workflow", "skill", "tool"}),
+                frozenset({"prompt", "workflow", "skill"}),
                 text,
                 supports_multi_component=True,
                 accepts_diagnostic_feedback=True,

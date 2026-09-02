@@ -3,6 +3,7 @@
 from alphaloop.evaluation import ExecutionCost, SearchTrialFeedback
 from alphaloop.optimization.contracts import (
     OPTIMIZATION_INTERFACE_VERSION,
+    ArtifactEvaluator,
     CandidateProposal,
     ExecutionEvidence,
     OptimizationResult,
@@ -27,6 +28,7 @@ from alphaloop.optimization.controller import (
 
 __all__ = [
     "CandidateProposal",
+    "ArtifactEvaluator",
     "ExecutionCost",
     "ExecutionEvidence",
     "OptimizationResult",

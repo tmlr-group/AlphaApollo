@@ -6,6 +6,7 @@ from typing import Any
 
 from alphaloop.evaluation import SearchTrialFeedback
 from alphaloop.optimization.contracts import (
+    ArtifactEvaluator,
     ExecutionEvidence,
     OptimizationResult,
     PromptOperator,
@@ -23,9 +24,16 @@ from alphaloop.optimization.gate import gate_decision
 class PromptOptimizationController:
     """Propose a text patch, materialize a child, and retain or roll it back."""
 
-    def __init__(self, operator: PromptOperator, adapter: ReasoningModuleAdapter) -> None:
+    def __init__(
+        self,
+        operator: PromptOperator,
+        adapter: ReasoningModuleAdapter,
+        *,
+        promotion_evaluator: ArtifactEvaluator | None = None,
+    ) -> None:
         self._operator = operator
         self._adapter = adapter
+        self._promotion_evaluator = promotion_evaluator or _legacy_evaluator(adapter)
 
     def run(self, incumbent_version: ReasoningModuleVersion) -> OptimizationResult:
         incumbent_text = self._adapter.read_prompt(incumbent_version, self._operator.target)
@@ -58,7 +66,7 @@ class PromptOptimizationController:
         version: ReasoningModuleVersion,
         candidate_id: str,
     ) -> ExecutionEvidence:
-        return _evaluate_version(self._adapter, version, candidate_id)
+        return _evaluate_version(self._promotion_evaluator, version, candidate_id)
 
 
 class WorkflowTrialBudgetExceeded(RuntimeError):
@@ -74,12 +82,14 @@ class _MeteredWorkflowTrialEvaluator:
         incumbent_version: ReasoningModuleVersion,
         incumbent_config: Any,
         adapter: WorkflowReasoningModuleAdapter,
+        search_evaluator: ArtifactEvaluator,
         budget: WorkflowOptimizationBudget,
         mutation_policy: object,
     ) -> None:
         self._incumbent_version = incumbent_version
         self._incumbent_config = incumbent_config
         self._adapter = adapter
+        self._search_evaluator = search_evaluator
         self._budget = budget
         self._mutation_policy = mutation_policy
         self._trials_used = 0
@@ -106,7 +116,7 @@ class _MeteredWorkflowTrialEvaluator:
             candidate,
             execution_id,
         )
-        evidence = _evaluate_version(self._adapter, version, execution_id)
+        evidence = _evaluate_version(self._search_evaluator, version, execution_id)
         return SearchTrialFeedback.from_execution(evidence)
 
 
@@ -120,6 +130,8 @@ class WorkflowOptimizationController:
         *,
         budget: WorkflowOptimizationBudget,
         mutation_policy: object,
+        search_evaluator: ArtifactEvaluator | None = None,
+        promotion_evaluator: ArtifactEvaluator | None = None,
     ) -> None:
         method_id = optimizer.method_id
         if not isinstance(method_id, str) or not method_id.strip():
@@ -127,6 +139,8 @@ class WorkflowOptimizationController:
         self._optimizer = optimizer
         self._method_id = method_id
         self._adapter = adapter
+        self._search_evaluator = search_evaluator or _legacy_evaluator(adapter)
+        self._promotion_evaluator = promotion_evaluator or _legacy_evaluator(adapter)
         self._budget = budget
         self._mutation_policy = mutation_policy
 
@@ -139,6 +153,7 @@ class WorkflowOptimizationController:
             incumbent_version=incumbent_version,
             incumbent_config=incumbent_config,
             adapter=self._adapter,
+            search_evaluator=self._search_evaluator,
             budget=self._budget,
             mutation_policy=self._mutation_policy,
         )
@@ -208,8 +223,12 @@ class WorkflowOptimizationController:
                 workflow_digest=candidate_digest,
                 trial_count=trials.trials_used,
             )
-        incumbent = _evaluate_workflow_version(self._adapter, incumbent_version, "incumbent")
-        candidate = _evaluate_workflow_version(self._adapter, candidate_version, "candidate")
+        incumbent = _evaluate_workflow_version(
+            self._promotion_evaluator, incumbent_version, "incumbent"
+        )
+        candidate = _evaluate_workflow_version(
+            self._promotion_evaluator, candidate_version, "candidate"
+        )
         selected, reason = gate_decision(incumbent, candidate)
         return WorkflowOptimizationResult(
             selected=selected,
@@ -274,22 +293,22 @@ class WorkflowOptimizationController:
 
 
 def _evaluate_version(
-    adapter: ReasoningModuleAdapter | WorkflowReasoningModuleAdapter,
+    evaluator: ArtifactEvaluator,
     version: ReasoningModuleVersion,
     candidate_id: str,
 ) -> ExecutionEvidence:
     try:
-        evidence = adapter.evaluate(version, candidate_id)
+        evidence = evaluator.evaluate(version, candidate_id)
     except Exception as exc:  # noqa: BLE001 - experiment boundary must fail closed
         return ExecutionEvidence(
             candidate_id=candidate_id,
             status="failed",
-            workflow_digest=version.workflow_digest,
+            workflow_digest=version.artifact_digest,
             error=f"{type(exc).__name__}: {exc}",
         )
     if evidence.candidate_id != candidate_id:
         raise ValueError(f"adapter returned {evidence.candidate_id!r} for {candidate_id!r}")
-    if evidence.workflow_digest != version.workflow_digest:
+    if evidence.artifact_digest != version.artifact_digest:
         raise ValueError("evaluation evidence does not match the requested module version")
     return evidence
 
@@ -319,18 +338,27 @@ def _materialize_validated_workflow(
 
 
 def _evaluate_workflow_version(
-    adapter: WorkflowReasoningModuleAdapter,
+    evaluator: ArtifactEvaluator,
     version: ReasoningModuleVersion,
     candidate_id: str,
 ) -> ExecutionEvidence:
     """Convert malformed adapter evidence into failed promotion evidence."""
 
     try:
-        return _evaluate_version(adapter, version, candidate_id)
+        return _evaluate_version(evaluator, version, candidate_id)
     except Exception as exc:  # noqa: BLE001 - Workflow promotion must fail closed
         return ExecutionEvidence(
             candidate_id=candidate_id,
             status="failed",
-            workflow_digest=version.workflow_digest,
+            workflow_digest=version.artifact_digest,
             error=f"{type(exc).__name__}: {exc}",
         )
+
+
+def _legacy_evaluator(adapter: object) -> ArtifactEvaluator:
+    """Keep old integrations working while new compositions inject authority explicitly."""
+
+    evaluate = getattr(adapter, "evaluate", None)
+    if not callable(evaluate):
+        raise TypeError("an explicit evaluator is required")
+    return adapter  # type: ignore[return-value]
