@@ -417,18 +417,21 @@ def test_cgal_replay_shows_every_attempt_and_truthful_rollback() -> None:
     view = next(build_math_view(path) for path in MATH_RUNS if path.parent.name == "cgal-remeshing")
     solutions = view["replay_cases"][0]["solutions"]
 
-    assert len(solutions) == 9  # initialized baseline plus eight measured attempts
+    assert len(solutions) == 9  # initialized baseline plus eight recorded attempts
     assert [solution["status"] for solution in solutions[1:]] == [
         "regressed",
-        "regressed",
+        "invalid",
+        "invalid",
+        "invalid",
         "regressed",
         "invalid",
         "regressed",
-        "regressed",
-        "regressed",
-        "regressed",
+        "invalid",
     ]
-    assert solutions[4]["candidate"]["self_intersects"] is True
+    assert [
+        solution["candidate"] and solution["candidate"]["bad_triangles"]
+        for solution in solutions[1:]
+    ] == [2348, None, None, None, 2359, None, 2362, None]
     assert all(solution["best_score"] == solutions[0]["best_score"] for solution in solutions)
 
     page = render(
@@ -438,7 +441,8 @@ def test_cgal_replay_shows_every_attempt_and_truthful_rollback() -> None:
         vla_bundle=VLA,
     )
     assert "METRIC-DRIVEN WIREFRAME · RECORDED VALUES ARE AUTHORITATIVE" in page
-    assert "Every attempt was measured; regressions and the invalid mesh were rolled back." in page
+    assert "3 of 8 attempts produced measured candidates" in page
+    assert "a successful tool call produces one complete candidate mesh" in page
     assert all(f'id="math-step-{iteration}"' in page for iteration in range(1, 9))
 
 

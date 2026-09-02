@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -230,9 +232,25 @@ def replay_payload(
 
 
 def write_demo_javascript(payload: dict[str, Any], path: Path) -> None:
+    public_payload = deepcopy(payload)
+    for round_ in public_payload.get("rounds", []):
+        for field in ("agent_summary", "error"):
+            value = round_.get(field)
+            if isinstance(value, str):
+                round_[field] = _redact_candidate_workspace_path(value)
     path.parent.mkdir(parents=True, exist_ok=True)
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    encoded = json.dumps(public_payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     path.write_text(f"window.ALPHAAPOLLO_MATH_RUN={encoded};\n", encoding="utf-8")
+
+
+def _redact_candidate_workspace_path(value: str) -> str:
+    """Keep published replay text useful without exposing an operator workspace."""
+
+    return re.sub(
+        r"/(?:[^/)\s'\"`]+/)+(candidate\.ply(?:\.cgal\.json)?)",
+        r"\1",
+        value,
+    )
 
 
 def _number(metrics: dict[str, Any], name: str) -> float:

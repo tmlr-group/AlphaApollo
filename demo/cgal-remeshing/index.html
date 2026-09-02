@@ -14,41 +14,41 @@
       <h1>把 3D 模型表面的坏三角形修好，但不让模型走样</h1>
       <p><i></i>红色表示过细、过尖的三角形；目标是让红色更少，同时守住模型外形。</p>
     </div>
-    <div class="trace">CGAL 6.1.1 · 演示过程</div>
+    <div class="trace" id="run-meta">加载真实运行…</div>
   </header>
 
   <main>
     <section class="story panel">
       <div class="section-head">
         <div><span class="index">01</span><h2>问题是什么？这一轮修好了吗？</h2></div>
-        <strong id="round-label">尝试 10 / 10</strong>
+        <strong id="round-label">加载中</strong>
       </div>
 
       <div class="problem-line">
         <p><b>一个 3D 模型由 50,000 个小三角形拼成。</b>过细、过尖的三角形会让后续几何计算不稳定。</p>
-        <div class="total-result"><small>整个演示结果</small><strong>2,310 <i>→</i> 2,248</strong><b>少了 62 个（2.7%）</b></div>
+        <div class="total-result" id="total-result"><small>真实 Workflow 最终结果</small><strong><span id="total-start">—</span> <i>→</i> <span id="total-end">—</span></strong><b id="total-outcome">加载中</b></div>
       </div>
 
       <div class="comparison">
-        <div class="mesh-label old"><small>修改前 · 当前最好网格</small><strong id="current-best-score">2,268</strong><span>个坏三角形</span></div>
+        <div class="mesh-label old"><small>修改前 · 当前最好网格</small><strong id="current-best-score">—</strong><span>个坏三角形</span></div>
         <div class="tool-arrow"><span>CGAL</span><b>真正修改网格</b><i>→</i></div>
-        <div class="mesh-label new"><small>修改后 · 本轮新网格</small><strong id="candidate-score">2,248</strong><span>个坏三角形</span></div>
+        <div class="mesh-label new"><small id="candidate-label">修改后 · 本轮新网格</small><strong id="candidate-score">—</strong><span>个坏三角形</span></div>
         <canvas id="mesh" aria-label="同一局部网格修改前后对比"></canvas>
         <div class="mesh-note">局部放大示意：红色是细长坏三角形；全局数字来自演示轨迹</div>
       </div>
 
       <div class="decision-card" id="decision-card">
-        <mark id="decision">本轮更好，保留新网格</mark>
-        <div><strong id="decision-sentence">坏三角形少了 20 个</strong><span id="decision-reason">而且模型外形、洞和连接关系都通过检查</span></div>
+        <mark id="decision">加载中</mark>
+        <div><strong id="decision-sentence">正在读取真实 Workflow 数据</strong><span id="decision-reason">数据来自 AlphaApollo Verifier</span></div>
       </div>
 
       <div class="chart-block">
-        <div class="chart-title"><span><i class="candidate"></i>每轮试出的新网格</span><span><i class="best"></i>真正保留下来的最好网格</span><b>数字越低越好</b></div>
+        <div class="chart-title"><span><i class="candidate"></i>测得的新网格</span><span><i class="best"></i>真正保留的网格</span><span class="invalid-key">× 无工具产物</span><b>数字越低越好</b></div>
         <svg id="curve" viewBox="0 0 720 135" role="img" aria-label="每轮坏三角形数量"></svg>
       </div>
 
       <div class="timeline" id="timeline"></div>
-      <div class="controls"><button id="prev" aria-label="上一轮">←</button><button id="play">▶ 从头播放</button><button id="next" aria-label="下一轮">→</button><input id="step" type="range" min="0" value="10" aria-label="轮次"></div>
+      <div class="controls"><button id="prev" aria-label="上一轮">←</button><button id="play">▶ 从头播放</button><button id="next" aria-label="下一轮">→</button><input id="step" type="range" min="0" value="0" aria-label="轮次"></div>
     </section>
 
     <aside class="roles panel">
@@ -60,25 +60,25 @@
         <article class="flow-node agent">
           <span>① 策略选择器 · 只出主意</span>
           <b>决定下一轮怎么试</b>
-          <p id="strategy">扩大处理范围，并改变网格重排方式</p>
+          <p id="strategy">加载中</p>
         </article>
         <div class="arrow">↓ 参数</div>
         <article class="flow-node cgal">
           <span>② CGAL · 真正动手</span>
           <b>重排局部三角形，生成本轮新网格</b>
-          <p class="io">当前最好网格 + 参数　→　<strong>本轮新网格</strong></p>
-          <div class="tool-metrics"><em><small>最多处理</small><strong id="batch">2,000 条边</strong></em><em><small>目标边长</small><strong id="scale">原来的 0.95 倍</strong></em></div>
+          <p class="io">当前最好网格 + 参数　→　<strong id="tool-output">本轮新网格</strong></p>
+          <div class="tool-metrics"><em><small>最多处理</small><strong id="batch">—</strong></em><em><small>目标边长</small><strong id="scale">—</strong></em></div>
         </article>
         <div class="arrow">↓ 新网格</div>
         <article class="flow-node verifier">
           <span>③ 结果检查器 · 决定留不留</span>
           <b>先看是否变好，再确认模型没有改坏</b>
           <div class="checks">
-            <em class="primary"><small>坏三角形</small><strong id="verified-score">2,248</strong></em>
-            <em><small>三角形总数</small><strong>仍为 50,000 ✓</strong></em>
-            <em><small>洞和连接关系</small><strong>没有变化 ✓</strong></em>
-            <em><small>整体外形偏差</small><strong id="surface-error">低于上限 ✓</strong></em>
-            <em><small>棱角位置偏移</small><strong id="feature-drift">低于上限 ✓</strong></em>
+            <em class="primary"><small>坏三角形</small><strong id="verified-score">—</strong></em>
+            <em><small>三角形总数</small><strong id="face-check">—</strong></em>
+            <em><small>洞和连接关系</small><strong id="topology-check">—</strong></em>
+            <em><small>整体外形偏差</small><strong id="surface-error">—</strong></em>
+            <em><small>棱角位置偏移</small><strong id="feature-drift">—</strong></em>
           </div>
         </article>
       </div>
@@ -90,12 +90,12 @@
 
       <div class="plain-note">
         <b>一句话总结</b>
-        <p>AlphaApollo 决定“怎么试”，CGAL 负责“真的改”，检查器决定“留不留”。</p>
+        <p id="run-summary">AlphaApollo 决定“怎么试”，CGAL 负责“真的改”，检查器决定“留不留”。</p>
       </div>
     </aside>
   </main>
 
-  <script src="data.js"></script>
+  <script src="../bundles/math/cgal-remeshing/run-data.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

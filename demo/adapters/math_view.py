@@ -376,11 +376,17 @@ def _build_cgal_view(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
         if iteration != previous_iteration + 1:
             raise ValueError(f"CGAL Math replay rounds must be contiguous: {path}")
         previous_iteration = iteration
-        candidate = _cgal_metrics(raw.get("candidate_metrics"), f"round {iteration}", path)
+        raw_candidate = raw.get("candidate_metrics")
+        candidate = (
+            None
+            if raw_candidate is None
+            else _cgal_metrics(raw_candidate, f"round {iteration}", path)
+        )
         retained = _cgal_metrics(raw.get("retained_metrics"), f"round {iteration} retained", path)
-        candidate = {**candidate, "strategy": raw.get("strategy") or {}}
+        if candidate is not None:
+            candidate = {**candidate, "strategy": raw.get("strategy") or {}}
         status = "invalid" if raw.get("status") == "rejected-invalid-mesh" else raw.get("status")
-        candidate_score = candidate["approx_symmetric_error"]
+        candidate_score = None if candidate is None else candidate["approx_symmetric_error"]
         best_score = retained["approx_symmetric_error"]
         case["solutions"].append(
             {
@@ -390,8 +396,10 @@ def _build_cgal_view(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 "best": retained,
                 "candidate_score": candidate_score,
                 "best_score": best_score,
-                "candidate_improvement": _percent_reduction(
-                    baseline["approx_symmetric_error"], candidate_score
+                "candidate_improvement": (
+                    None
+                    if candidate_score is None
+                    else _percent_reduction(baseline["approx_symmetric_error"], candidate_score)
                 ),
                 "best_improvement": _percent_reduction(
                     baseline["approx_symmetric_error"], best_score
@@ -411,8 +419,10 @@ def _build_cgal_view(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 "evaluation_seconds": raw.get("evaluation_seconds"),
                 "candidate_score": candidate_score,
                 "best_score": best_score,
-                "candidate_improvement": _percent_reduction(
-                    baseline["approx_symmetric_error"], candidate_score
+                "candidate_improvement": (
+                    None
+                    if candidate_score is None
+                    else _percent_reduction(baseline["approx_symmetric_error"], candidate_score)
                 ),
                 "best_improvement": _percent_reduction(
                     baseline["approx_symmetric_error"], best_score
@@ -625,10 +635,13 @@ def _benchmark_outcome(
                 "improved",
                 f"The retained mesh has {bad:,} poor triangles after independent verification.",
             )
+        attempts = case["solutions"][1:]
+        measured = sum(solution.get("candidate") is not None for solution in attempts)
         return (
             "BASELINE RETAINED",
             "incomplete",
-            "Every attempt was measured; regressions and the invalid mesh were rolled back.",
+            f"{measured} of {len(attempts)} attempts produced measured candidates; "
+            "all measured regressions were rolled back.",
         )
 
     improved = best_score < baseline_score

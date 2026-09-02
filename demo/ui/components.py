@@ -1517,8 +1517,8 @@ def math_workflow(view: dict | None) -> str:
     if view["task_type"] == "cgal":
         proposal_node = (
             "Call the CGAL tool",
-            "The solver records bounded controls and produces one complete candidate mesh "
-            "for each round.",
+            "The solver records bounded controls; a successful tool call produces one "
+            "complete candidate mesh for that round.",
         )
         evaluation_node = (
             "Measure independently",
