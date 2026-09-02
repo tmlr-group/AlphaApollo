@@ -299,6 +299,19 @@ def test_webshop_can_inject_its_own_promotion_evidence_builder(
     assert calls["kwargs"]["evaluator_id"] == "webshop-protected-v1"
 
 
+def test_custom_evaluator_identity_requires_its_implementation(tmp_path: Path) -> None:
+    base = _config(tmp_path)
+    artifacts = WorkflowArtifactAdapter(base)
+
+    with pytest.raises(ValueError, match="requires an injected evidence_builder"):
+        WorkflowEvaluator(
+            artifacts,
+            base,
+            output_root=tmp_path / "promotion",
+            evaluator_id="undeclared-private-evaluator",
+        )
+
+
 def test_text_opt_trial_uses_candidate_local_complete_workflow(
     tmp_path: Path,
     monkeypatch,

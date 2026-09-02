@@ -260,6 +260,10 @@ class WorkflowEvaluator:
             raise TypeError("run_config must be a RunConfig")
         if not isinstance(evaluator_id, str) or not evaluator_id.strip():
             raise ValueError("evaluator_id must be non-empty")
+        if evidence_builder is None and evaluator_id != "terminal-transition-mean-v1":
+            raise ValueError(
+                f"evaluator {evaluator_id!r} requires an injected evidence_builder"
+            )
         if evidence_builder is not None and not callable(evidence_builder):
             raise TypeError("evidence_builder must be callable")
         self._artifacts = artifacts

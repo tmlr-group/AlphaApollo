@@ -187,6 +187,8 @@ class WorkflowPromptSampler:
     ) -> None:
         if not isinstance(evaluator_id, str) or not evaluator_id.strip():
             raise ValueError("evaluator_id must be non-empty")
+        if score_result is None and evaluator_id != "terminal-transition-mean-v1":
+            raise ValueError(f"evaluator {evaluator_id!r} requires an injected score_result")
         if score_result is not None and not callable(score_result):
             raise TypeError("score_result must be callable")
         self._evaluator = WorkflowPromptEvaluator(
