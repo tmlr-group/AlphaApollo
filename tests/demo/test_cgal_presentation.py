@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PRESENTATION = ROOT / "demo" / "cgal-remeshing"
 RUN_DATA = ROOT / "demo" / "bundles" / "math" / "cgal-remeshing" / "run-data.js"
+EVOLUTION_GIF = PRESENTATION / "assets" / "solution-evolution.gif"
 
 
 def _data() -> dict:
@@ -49,6 +50,16 @@ def test_presentation_makes_selection_decisions_explicit() -> None:
     assert "candidate_metrics?.bad_triangles" in script
     assert "drawMeshPane" in script
     assert "本轮实际变化" in script
+    assert "rounds.slice(0, active + 1)" in script
+
+
+def test_readme_embeds_a_compact_solution_evolution_gif() -> None:
+    readme = (PRESENTATION / "README.md").read_text(encoding="utf-8")
+    payload = EVOLUTION_GIF.read_bytes()
+
+    assert "![Real CGAL solution evolution](assets/solution-evolution.gif)" in readme
+    assert payload.startswith((b"GIF87a", b"GIF89a"))
+    assert len(payload) < 1_000_000
 
 
 def test_presentation_uses_the_published_real_workflow_trace() -> None:

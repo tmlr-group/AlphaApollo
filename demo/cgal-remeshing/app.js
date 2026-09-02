@@ -150,7 +150,7 @@
     const maximum = rawMax + padding;
     const x = (index) => left + index * (right - left) / finalIndex;
     const y = (value) => bottom - (value - minimum) / (maximum - minimum) * (bottom - top);
-    const retainedPath = rounds.map((round, index) =>
+    const retainedPath = rounds.slice(0, active + 1).map((round, index) =>
       `${index ? "L" : "M"}${x(index).toFixed(1)},${y(round.retained_metrics.bad_triangles).toFixed(1)}`
     ).join(" ");
     const grid = [0, .5, 1].map((ratio) => {
@@ -159,6 +159,7 @@
       return `<g class="grid"><line x1="${left}" y1="${lineY}" x2="${right}" y2="${lineY}"/><text x="${left - 12}" y="${lineY + 4}" text-anchor="end">${format.format(value)}</text></g>`;
     }).join("");
     const candidates = rounds.map((round, index) => {
+      if (index > active) return "";
       const value = candidateValue(round);
       if (value === null) {
         return `<g class="missing" data-round="${index}"><path d="M${x(index)-4},${bottom-4}l8,8m0,-8l-8,8"/></g>`;
@@ -271,7 +272,10 @@
     el["score-candidate"].textContent = candidate === null ? "—" : format.format(candidate);
     el["score-retained"].textContent = format.format(round.retained_metrics.bad_triangles);
     el.step.value = String(active);
-    [...el.timeline.children].forEach((button, buttonIndex) => button.classList.toggle("active", buttonIndex === active));
+    [...el.timeline.children].forEach((button, buttonIndex) => {
+      button.classList.toggle("active", buttonIndex === active);
+      button.classList.toggle("future", buttonIndex > active);
+    });
     setDecision(round, previous);
     setStrategy(round);
     setChecks(round, previous);

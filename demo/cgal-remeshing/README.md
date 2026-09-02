@@ -1,5 +1,7 @@
 # Focused CGAL presentation
 
+![Real CGAL solution evolution](assets/solution-evolution.gif)
+
 This standalone page answers two questions with a native AlphaApollo Workflow replay:
 
 1. how the retained 50,000-face mesh improves over eight measured rounds;

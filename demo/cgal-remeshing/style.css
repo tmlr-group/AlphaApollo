@@ -133,6 +133,7 @@ button, input { font: inherit; }
 .timeline button.regressed b { color: var(--amber); }
 .timeline button.invalid b, .timeline button.rejected-invalid-mesh b { color: var(--red); }
 .timeline button.active { border-color: var(--blue); background: rgba(74, 124, 197, .15); color: #fff; }
+.timeline button.future { opacity: .32; }
 .controls { display: grid; grid-template-columns: 36px 122px 36px 1fr; align-items: center; gap: 7px; }
 .controls button { height: 30px; border: 1px solid var(--line); border-radius: 6px; background: #111925; color: #dfe7f2; cursor: pointer; }
 .controls #play { color: var(--blue); }
