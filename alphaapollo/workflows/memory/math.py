@@ -569,7 +569,7 @@ class MathMemorySession(WorkflowMemorySession):
         branch_index: int,
         output: object,
     ) -> object:
-        """Return the original best evaluated result after exactly the budget."""
+        """Return the best evaluated result when either execution bound ends."""
 
         if not isinstance(output, AgentResult):
             raise TypeError("MathMemory can finalize only an AgentResult")
@@ -577,11 +577,8 @@ class MathMemorySession(WorkflowMemorySession):
             state = self._state(workflow_input, branch_index)
             if state.pending is not None:
                 raise RuntimeError("MathMemory cannot finalize an unobserved selection")
-            if state.evaluations != self.candidate_budget:
-                raise RuntimeError(
-                    f"MathMemory requires exactly {self.candidate_budget} evaluated solutions; "
-                    f"observed {state.evaluations}"
-                )
+            if state.evaluations == 0:
+                raise RuntimeError("MathMemory cannot finalize without an evaluated candidate")
             assert state.results is not None
             assert state.rewards is not None
             if state.finalized_id is None:
@@ -600,11 +597,30 @@ class MathMemorySession(WorkflowMemorySession):
                         "input_id": workflow_input.input_id,
                         "branch_index": branch_index,
                         "candidate_budget": self.candidate_budget,
+                        "evaluated_candidates": state.evaluations,
+                        "termination_reason": (
+                            "candidate_budget"
+                            if state.evaluations >= self.candidate_budget
+                            else "workflow"
+                        ),
                         "candidate_id": selected_id,
                         "reward": state.rewards[selected_id],
                     }
                 )
             return state.results[state.finalized_id]
+
+    def is_complete(
+        self,
+        workflow_input: WorkflowInput,
+        *,
+        branch_index: int,
+    ) -> bool:
+        """Report when the configured candidate upper bound has been consumed."""
+
+        super().is_complete(workflow_input, branch_index=branch_index)
+        with self._search_lock:
+            state = self._state(workflow_input, branch_index)
+            return state.evaluations >= self.candidate_budget
 
     def provenance_steps(
         self,

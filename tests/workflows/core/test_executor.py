@@ -776,6 +776,34 @@ def test_workflow_result_retains_agent_and_verifier_trajectory_ids() -> None:
     assert any(":verify:" in task_id for task_id in result.trajectory_refs)
 
 
+def test_memory_completion_hook_must_return_bool() -> None:
+    class InvalidCompletionMemory:
+        def render_context(self, *_args: object, **_kwargs: object) -> str:
+            return ""
+
+        def task_metadata(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+            return {}
+
+        def observe_output(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        def is_complete(self, *_args: object, **_kwargs: object) -> str:
+            return "yes"
+
+        def provenance_steps(self, *_args: object, **_kwargs: object) -> tuple[()]:
+            return ()
+
+    executor = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(_branching_config())),
+        runtimes={"runtime": FakeRuntime(lambda _task: "answer")},
+        verifiers={"judge": FakeVerifier(lambda _request: "pass")},
+        memory=InvalidCompletionMemory(),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="is_complete.*bool"):
+        executor.run(WorkflowInput(input_id="one", problem="problem"))
+
+
 def test_memory_finalizer_cannot_invent_an_output_outside_workflow_history() -> None:
     class InventingMemory:
         def render_context(self, *_args: object, **_kwargs: object) -> str:
@@ -786,6 +814,9 @@ def test_memory_finalizer_cannot_invent_an_output_outside_workflow_history() -> 
 
         def observe_output(self, *_args: object, **_kwargs: object) -> None:
             return None
+
+        def is_complete(self, *_args: object, **_kwargs: object) -> bool:
+            return False
 
         def provenance_steps(self, *_args: object, **_kwargs: object) -> tuple[()]:
             return ()
@@ -826,6 +857,9 @@ def test_memory_provenance_cannot_impersonate_a_configured_step() -> None:
 
         def observe_output(self, *_args: object, **_kwargs: object) -> None:
             return None
+
+        def is_complete(self, *_args: object, **_kwargs: object) -> bool:
+            return False
 
         def provenance_steps(
             self,

@@ -342,7 +342,7 @@ def test_invalid_solution_consumes_budget_but_does_not_enter_population(
     )
 
 
-def test_finalization_returns_original_best_result_and_enforces_exact_budget(
+def test_finalization_returns_original_best_result_at_candidate_budget(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -352,8 +352,6 @@ def test_finalization_returns_original_best_result_and_enforces_exact_budget(
 
     session.render_context(item, branch_index=0, step_id="seed", prompt="first")
     session.observe_output(item, branch_index=0, step_id="seed", output=results[0])
-    with pytest.raises(RuntimeError, match="exactly 3"):
-        session.finalize_output(item, branch_index=0, output=results[0])
 
     for result in results[1:]:
         session.render_context(item, branch_index=0, step_id="evolve", prompt="next")
@@ -509,11 +507,73 @@ def test_search_state_is_isolated_by_input_and_branch(
     assert [len(database.programs) for database in databases] == [2, 2, 2]
 
 
-def test_executor_finalizes_to_an_earlier_canonical_candidate(
+def test_executor_stops_when_math_candidate_budget_is_reached(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session, _database = _session(tmp_path, monkeypatch, budget=2)
+    session, _database = _session(tmp_path, monkeypatch, budget=1)
+    emitted: list[AgentResult] = []
+
+    class Runtime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            results = [
+                _result_with_raw_response(
+                    task.task_id,
+                    1.2,
+                    raw_response=("<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE"),
+                )
+                for task in tasks
+            ]
+            emitted.extend(results)
+            return results
+
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "math_topk",
+                "roles": [{"id": "solver", "target": "solver", "system_prompt": "write code"}],
+                "steps": [
+                    {"id": "seed", "kind": "agent", "role": "solver"},
+                    {
+                        "id": "final",
+                        "kind": "agent",
+                        "role": "solver",
+                        "output": True,
+                    },
+                ],
+                "entry_step": "seed",
+                "transitions": [{"source": "seed", "target": "final"}],
+            }
+        )
+    )
+
+    result = WorkflowExecutor(
+        workflow,
+        runtimes={"solver": Runtime()},
+        verifiers={},
+        memory=session,
+    ).run(WorkflowInput(input_id="packing", problem="pack circles"))
+
+    assert len(emitted) == 1
+    assert result.output is not None
+    assert result.output.task_id == emitted[0].task_id
+    assert result.selected_step_id == "seed"
+    assert [step.step_id for step in result.steps] == ["initial_program", "seed"]
+    selected = [
+        json.loads(line)
+        for line in session.journal_path.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["kind"] == "math_candidate_selected"
+    ]
+    assert selected[0]["evaluated_candidates"] == 1
+    assert selected[0]["termination_reason"] == "candidate_budget"
+
+
+def test_executor_finalizes_when_workflow_ends_before_candidate_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, _database = _session(tmp_path, monkeypatch, budget=3)
     emitted: list[AgentResult] = []
 
     class Runtime(AgentRuntime):
@@ -563,6 +623,13 @@ def test_executor_finalizes_to_an_earlier_canonical_candidate(
     assert result.output.task_id == emitted[0].task_id
     assert result.output.final_text == emitted[0].turns[-1].environment_transition.executed_action
     assert result.selected_step_id == "seed"
+    selected = [
+        json.loads(line)
+        for line in session.journal_path.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["kind"] == "math_candidate_selected"
+    ]
+    assert selected[0]["evaluated_candidates"] == 2
+    assert selected[0]["termination_reason"] == "workflow"
 
 
 def test_executor_finalizes_to_the_canonical_initial_program(

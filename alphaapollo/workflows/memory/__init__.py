@@ -388,6 +388,27 @@ class WorkflowMemorySession:
             raise ValueError("branch_index must be a non-negative integer")
         return output
 
+    def is_complete(
+        self,
+        workflow_input: WorkflowInput,
+        *,
+        branch_index: int,
+    ) -> bool:
+        """Return whether a memory-owned lifecycle reached its own bound.
+
+        Ordinary memory never shortens the configured Workflow. Candidate-search
+        memory may report that its independently configured candidate budget was
+        consumed; the Workflow executor remains responsible for ending the slot.
+        """
+
+        if not isinstance(workflow_input, WorkflowInput):
+            raise TypeError("workflow_input must be a WorkflowInput")
+        if isinstance(branch_index, bool) or not isinstance(branch_index, int):
+            raise TypeError("branch_index must be an int")
+        if branch_index < 0:
+            raise ValueError("branch_index must be non-negative")
+        return False
+
     def provenance_steps(
         self,
         workflow_input: WorkflowInput,

@@ -379,6 +379,18 @@ class WorkflowExecutor:
             slot.completed = True
             return
 
+        if self._memory is not None:
+            memory_complete = self._memory.is_complete(
+                slot.workflow_input,
+                branch_index=slot.branch_index,
+            )
+            if not isinstance(memory_complete, bool):
+                raise WorkflowExecutionError("workflow memory is_complete() must return a bool")
+            if memory_complete:
+                slot.output = output
+                slot.completed = True
+                return
+
         transition = self._select_transition(slot, output)
         if transition is None:
             slot.completed = True
