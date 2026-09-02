@@ -2,11 +2,17 @@
 
 ## Ownership
 
-The provider-neutral loader, source fingerprint, bounded regeneration policy, and
-official-controller construction live in `alphaloop.optimizers.aflow`. They know
-nothing about AlphaApollo. The removable `AFlowWorkflowOptimizer` composition lives
-in `alphaapollo.applications.optimization`; it supplies AlphaApollo's Workflow codec,
-validation, trial projection, and optimizer prompt contract.
+The provider-neutral loader, source fingerprint, bounded regeneration policy,
+official-controller construction, and `AFlowWorkflowOptimizer` live in
+`alphaloop.optimizers.aflow`. They know nothing about AlphaApollo and depend on the
+method-local `AFlowArtifactAdapter` protocol. A provider supplies serialization,
+validation, digesting, candidate parsing, and representation-specific proposal
+instructions through that port.
+
+AlphaApollo's implementation is the Workflow artifact adapter under
+`alphaapollo.applications.optimization.adapters.workflow`. It contains no AFlow
+search or optimizer class. The sibling prompt adapter exposes only the prompt view
+needed by prompt optimizers; AFlow does not get a special application-layer branch.
 
 Together they preserve AFlow's parent selection, LLM expansion, experience updates,
 repeated validation, and convergence behavior. AFlow owns only this method-local
@@ -23,7 +29,8 @@ it cannot promote its internal winner.
 
 ```text
 incumbent RunConfig
-    -> AFlowWorkflowOptimizer.optimize(...)
+    -> AlphaApollo WorkflowArtifactAdapter
+    -> AlphaLoop AFlowWorkflowOptimizer.optimize(...)
     -> official AFlow Optimizer.optimize("Graph")
     -> complete WorkflowConfig JSON child
     -> candidate RunConfig using the incumbent fixed envelope
@@ -66,3 +73,11 @@ results ledger is intentionally unsupported because cached scores would bypass t
 current controller budget and execution-evidence binding. AFlow's internal best score
 is search evidence only; the normal final gate independently reruns the incumbent and
 candidate before promotion.
+
+## Artifact support
+
+The AlphaApollo optimization application currently supports prompt and Workflow
+artifacts. Tool optimization is intentionally absent: tool registration and Workflow
+tool grants do not yet constitute a standalone versioned tool artifact that can be
+materialized and evaluated safely. A future tool adapter should be added only after
+those canonical lifecycle contracts exist.

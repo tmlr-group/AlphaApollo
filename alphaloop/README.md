@@ -42,14 +42,19 @@ The API key is read only from the environment and is excluded from Workflow dige
 - `optimization/contracts.py`: immutable module versions, text-only prompt patches, and evidence.
 - `optimization/controller.py`: fixed propose, materialize, evaluate, and retain/rollback flow.
 - `optimization/gate.py`: fixed evidence gate for accepting or rejecting a candidate.
-- `text_opt/`: TextGrad, GEPA, ComBEE, and SkillOpt implementations.
-- `alphaapollo.applications.optimization`: native Workflow configuration,
-  materialization, execution, evidence translation, and the CLI composition root.
+- `optimizers/`: provider-neutral TextGrad, GEPA, ComBEE, SkillOpt, OptimizeAnything,
+  and AFlow implementations.
+- `text_opt/`: the compatibility configuration entry point for text optimization.
+- `alphaapollo.applications.optimization.adapters.prompt`: AlphaApollo's prompt
+  projection, materialization, and evaluation adapter.
+- `alphaapollo.applications.optimization.adapters.workflow`: AlphaApollo's native
+  Workflow codec, mutation policy, execution, and evidence translation.
+- `alphaapollo.applications.optimization.main`: the CLI composition root.
 - `optimization/tracker.py` and `optimization/selection.py`: documented deferred
   boundaries; they intentionally expose no unimplemented behavior.
 
 Workflow optimizers implement the method-neutral `WorkflowOptimizer` protocol. Iterative
-methods receive a metered trial evaluator that reuses `WorkflowRunner`; candidate methods
+methods receive a metered trial evaluator that reuses `WorkflowArtifactAdapter`; candidate methods
 cannot replace the dataset, runtimes, verifiers, Environment, output, execution, or scorer.
 The controller assigns each trial a monotonic execution ID, so repeated optimizer-provided
 candidate labels cannot overwrite an earlier trial's artifacts or evaluation evidence.

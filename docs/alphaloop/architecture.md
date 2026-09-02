@@ -18,11 +18,21 @@ alphaapollo
   learning/              model-weight learning only
   workflows/             executable Workflow schema and validation
   applications/
-    optimization/        AlphaLoop <-> AlphaApollo codecs and composition
+    optimization/
+      adapters/
+        prompt.py         prompt projection, materialization, and evaluation
+        workflow/         Workflow codec, mutation policy, and execution
+      config.py           application configuration
+      main.py             composition root
 ```
 
 The application layer may be replaced by another provider's bridge. No AlphaLoop
 module imports AlphaApollo, and AlphaApollo core modules do not import AlphaLoop.
+It currently advertises exactly two supported artifact kinds: `prompt` and
+`workflow`. AlphaApollo has native tool specifications and tool grants, but it does
+not yet have an independent, versioned tool artifact with materialization and
+evaluation semantics. Consequently there is no placeholder `tool.py`; tool
+optimization remains unsupported until that lifecycle is designed.
 
 ## Evaluation authority
 
@@ -38,9 +48,11 @@ best candidate is therefore a proposal, never a promotion decision.
   contracts live under `evaluation` and `ports`.
 - OptimizeAnything is a common frontend under `alphaloop.optimizers`; it records
   both frontend and selected engine and does not own another promotion lifecycle.
-- AFlow source loading and bounded upstream mechanics live under
-  `alphaloop.optimizers.aflow`; AlphaApollo Workflow serialization and execution
-  live under application composition.
+- AFlow source loading, bounded upstream mechanics, optimizer, and its
+  `AFlowArtifactAdapter` port live under `alphaloop.optimizers.aflow`. The port is
+  provider-neutral; AlphaApollo's Workflow adapter implements it structurally.
+  AlphaApollo Workflow serialization, mutation validation, materialization, and
+  execution remain under application composition.
 - Optional dependencies are method-specific and loaded lazily after capability
   matching.
 
