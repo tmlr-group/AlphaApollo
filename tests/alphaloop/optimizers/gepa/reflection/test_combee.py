@@ -1,4 +1,4 @@
-"""Deterministic tests for AlphaApollo's GEPA ReflectionLM strategy."""
+"""Deterministic tests for AlphaLoop's GEPA ReflectionLM strategy."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import time
 from types import SimpleNamespace
 
 import pytest
+
+pytest.importorskip("gepa")
 
 from alphaapollo.common.generation import (
     BATCH_EXECUTION_CLIENT_CONCURRENT,
