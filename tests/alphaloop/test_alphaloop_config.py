@@ -114,9 +114,10 @@ def test_output_override_preserves_datasets_and_rebinds_outputs(tmp_path: Path) 
     assert rebound.search.run_config.dataset.path == config.search.run_config.dataset.path
     assert rebound.promotion.run_config.dataset.path == config.promotion.run_config.dataset.path
     assert rebound.search.run_config.output.directory == (tmp_path / "different/search").resolve()
-    assert rebound.promotion.run_config.output.directory == (
-        tmp_path / "different/promotion"
-    ).resolve()
+    assert (
+        rebound.promotion.run_config.output.directory
+        == (tmp_path / "different/promotion").resolve()
+    )
 
 
 def test_circle_packing_recipe_is_an_example_not_an_application_resource(

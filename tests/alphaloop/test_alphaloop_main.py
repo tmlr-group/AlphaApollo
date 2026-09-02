@@ -72,9 +72,7 @@ def test_main_composes_the_prompt_optimization_vertical_slice(monkeypatch, tmp_p
             calls["evaluator"] = (artifacts, value, kwargs)
 
     class FakeSampler:
-        def __init__(
-            self, value, *, role_id, inputs, output_root, evaluator_id, score_result
-        ):  # noqa: ANN001
+        def __init__(self, value, *, role_id, inputs, output_root, evaluator_id, score_result):  # noqa: ANN001
             calls["sampler"] = (
                 value,
                 role_id,

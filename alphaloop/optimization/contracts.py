@@ -239,7 +239,6 @@ class ReasoningModuleAdapter(Protocol):
     ) -> ReasoningModuleVersion: ...
 
 
-
 class ArtifactEvaluator(Protocol):
     """Evaluate a version without gaining mutation or materialization authority."""
 

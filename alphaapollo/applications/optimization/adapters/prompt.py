@@ -228,9 +228,7 @@ class WorkflowPromptSampler:
         score, feedback = self._score_result(result)
         cost = _execution_cost(results, wall_seconds=wall_seconds)
         with self._score_lock:
-            self._pending_scores[(problem, agent.final_text)].append(
-                (score, feedback)
-            )
+            self._pending_scores[(problem, agent.final_text)].append((score, feedback))
             self._execution_cost = _sum_cost(self._execution_cost, cost)
         return TaskSample(
             completion=agent.final_text,

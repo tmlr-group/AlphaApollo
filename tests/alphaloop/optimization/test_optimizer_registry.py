@@ -34,9 +34,12 @@ def test_registry_keeps_optional_dependencies_lazy_and_refuses_tools() -> None:
 
     with pytest.raises(ValueError, match="artifact kind"):
         registry.resolve("optimize_anything", artifact_kind="tool", media_type="text/plain")
-    assert registry.resolve(
-        "optimize_anything", artifact_kind="prompt", media_type="text/plain"
-    ).__name__ == "optimize_anything"
+    assert (
+        registry.resolve(
+            "optimize_anything", artifact_kind="prompt", media_type="text/plain"
+        ).__name__
+        == "optimize_anything"
+    )
     optional_modules_after = {
         name for name in sys.modules if name == "textgrad" or name.startswith("skillopt")
     }

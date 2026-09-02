@@ -84,9 +84,9 @@ def test_promotion_uses_the_explicit_evaluator_not_the_artifact_adapter() -> Non
     adapter = _Adapter({})
     evaluator = _Adapter({"incumbent": 0.4, "candidate": 0.6})
 
-    result = PromptOptimizationController(
-        _Operator(), adapter, promotion_evaluator=evaluator
-    ).run(_INCUMBENT)
+    result = PromptOptimizationController(_Operator(), adapter, promotion_evaluator=evaluator).run(
+        _INCUMBENT
+    )
 
     assert result.promoted is True
     assert adapter.calls == []

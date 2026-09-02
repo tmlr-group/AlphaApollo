@@ -219,9 +219,7 @@ def test_load_split_rejects_rows_missing_problem(row) -> None:
 
 
 def test_load_split_accepts_evaluator_owned_rows_without_gold() -> None:
-    assert _load_split([{"problem": "Compute 0+1."}]) == [
-        {"problem": "Compute 0+1."}
-    ]
+    assert _load_split([{"problem": "Compute 0+1."}]) == [{"problem": "Compute 0+1."}]
 
 
 def test_load_split_rejects_boolean_slice_bounds(tmp_path) -> None:
