@@ -253,7 +253,12 @@ def run_search(manifest: Path, *, dry_run: bool = False) -> None:
     if not os.environ.get("ALPHAAPOLLO_API_KEY", "").strip() and not dry_run:
         raise ValueError("ALPHAAPOLLO_API_KEY must be set")
     for arm in _read_arms(manifest.resolve()):
-        command = [sys.executable, "-m", "alphaapollo.applications.optimization.main", str(arm.config)]
+        command = [
+            sys.executable,
+            "-m",
+            "alphaapollo.applications.optimization.main",
+            str(arm.config),
+        ]
         if dry_run:
             print(" ".join(command))
             continue
