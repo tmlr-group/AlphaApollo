@@ -23,6 +23,15 @@ from alphaapollo.common.generation.vla.adapters.libero_openpi import (
     LiberoOpenPIEvidenceError,
     LiberoOpenPIProtocolError,
 )
+from alphaapollo.common.generation.vla.adapters.robocasa_openpi import (
+    ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+    RoboCasaOpenPIAdapter,
+    RoboCasaOpenPIAdapterError,
+    RoboCasaOpenPIAdapterIdentity,
+    RoboCasaOpenPICompatibilityError,
+    RoboCasaOpenPIEvidenceError,
+    RoboCasaOpenPIProtocolError,
+)
 
 __all__ = [
     "LIBERO_OPENPI_ADAPTER_IDENTITY",
@@ -32,4 +41,11 @@ __all__ = [
     "LiberoOpenPICompatibilityError",
     "LiberoOpenPIEvidenceError",
     "LiberoOpenPIProtocolError",
+    "ROBOCASA_OPENPI_ADAPTER_IDENTITY",
+    "RoboCasaOpenPIAdapter",
+    "RoboCasaOpenPIAdapterError",
+    "RoboCasaOpenPIAdapterIdentity",
+    "RoboCasaOpenPICompatibilityError",
+    "RoboCasaOpenPIEvidenceError",
+    "RoboCasaOpenPIProtocolError",
 ]

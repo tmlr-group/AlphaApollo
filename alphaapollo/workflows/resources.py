@@ -1707,6 +1707,28 @@ def _validate_evaluation_profile_ownership(config: RunConfig) -> None:
         )
 
 
+def _openpi_adapter_for_benchmark(benchmark: str) -> tuple[object, object]:
+    """The pinned OpenPI adapter (identity, class) a benchmark evaluates with."""
+
+    from alphaapollo.common.generation.vla import (
+        LIBERO_OPENPI_ADAPTER_IDENTITY,
+        ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+        LiberoOpenPIAdapter,
+        RoboCasaOpenPIAdapter,
+    )
+
+    selected = {
+        "libero": (LIBERO_OPENPI_ADAPTER_IDENTITY, LiberoOpenPIAdapter),
+        "liberopro": (LIBERO_OPENPI_ADAPTER_IDENTITY, LiberoOpenPIAdapter),
+        "robocasa": (ROBOCASA_OPENPI_ADAPTER_IDENTITY, RoboCasaOpenPIAdapter),
+    }.get(benchmark)
+    if selected is None:
+        raise ConfigError(
+            f"robotics evaluation has no pinned OpenPI adapter for benchmark {benchmark!r}"
+        )
+    return selected
+
+
 def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     _validate_evaluation_profile_ownership(config)
     profile = config.evaluation_profile
@@ -1765,13 +1787,12 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             "evaluation_profile.invalid_episode_retries=0 because the current Backend "
             "cannot replay the same seeded task environment for an invalid retry"
         )
-    from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
-
-    adapter_identity = LIBERO_OPENPI_ADAPTER_IDENTITY
+    adapter_identity = _openpi_adapter_for_benchmark(profile.benchmark)[0]
     if profile.prediction_horizon != adapter_identity.native_action_chunk_size:
         raise ConfigError(
-            "evaluation_profile.prediction_horizon must match the OpenPI adapter native "
-            f"chunk size {adapter_identity.native_action_chunk_size}"
+            "evaluation_profile.prediction_horizon must match the "
+            f"{profile.benchmark!r} OpenPI adapter native chunk size "
+            f"{adapter_identity.native_action_chunk_size}"
         )
     if options.get("artifact_root") is None:
         raise ConfigError("real robotics evaluation requires environment.options.artifact_root")
@@ -1792,7 +1813,7 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
         )
     if config.deployment is None:
         raise ConfigError(f"robotics evaluation {driver_type} driver requires deployment")
-    _openpi_deployment_spec(config.deployment)
+    _openpi_deployment_spec(config.deployment, adapter_identity=adapter_identity)
 
     if driver_type == "direct":
         _closed_options(
@@ -1952,7 +1973,11 @@ class _OpenPIDeploymentSpec:
     api_key_env: str | None = None
 
 
-def _openpi_deployment_spec(resource: ResourceConfig) -> _OpenPIDeploymentSpec:
+def _openpi_deployment_spec(
+    resource: ResourceConfig,
+    *,
+    adapter_identity: object | None = None,
+) -> _OpenPIDeploymentSpec:
     if resource.type != "openpi":
         raise ConfigError("deployment.type must be 'openpi'")
     raw = _closed_options(
@@ -2011,9 +2036,11 @@ def _openpi_deployment_spec(resource: ResourceConfig) -> _OpenPIDeploymentSpec:
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
 
-    from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
+    if adapter_identity is None:
+        from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
 
-    adapter = LIBERO_OPENPI_ADAPTER_IDENTITY
+        adapter_identity = LIBERO_OPENPI_ADAPTER_IDENTITY
+    adapter = adapter_identity
     required_identity = {
         "openpi_source_revision": adapter.openpi_source_revision,
         "policy_config": adapter.policy_config,
@@ -2304,7 +2331,10 @@ def compose_robotics_evaluation_resources(
         )
 
     assert config.deployment is not None and config.evaluation_profile is not None
-    deployment = _openpi_deployment_spec(config.deployment)
+    adapter_identity, adapter_class = _openpi_adapter_for_benchmark(
+        config.evaluation_profile.benchmark
+    )
+    deployment = _openpi_deployment_spec(config.deployment, adapter_identity=adapter_identity)
     owned: list[object] = []
     try:
         api_key = _deployment_api_key(deployment)
@@ -2312,11 +2342,7 @@ def compose_robotics_evaluation_resources(
         if managed is not None:
             owned.append(managed)
         from alphaapollo.common.execution.workspace import ArtifactStore
-        from alphaapollo.common.generation.vla import (
-            LIBERO_OPENPI_ADAPTER_IDENTITY,
-            LiberoOpenPIAdapter,
-            OpenPIClientPolicy,
-        )
+        from alphaapollo.common.generation.vla import OpenPIClientPolicy
 
         policy_options: dict[str, Any] = {
             "host": deployment.host,
@@ -2333,7 +2359,7 @@ def compose_robotics_evaluation_resources(
         )
         owned.append(policy)
         store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
-        adapter = LiberoOpenPIAdapter(policy=policy, load_artifact=store.get)
+        adapter = adapter_class(policy=policy, load_artifact=store.get)
         fatal_adapter = RunScopedVLAAdapter(adapter, close_policy=policy.close)
         profile = config.evaluation_profile
         deployment_identity, verified = _resolved_openpi_identity(policy, deployment, managed)
@@ -2544,7 +2570,7 @@ def compose_robotics_evaluation_resources(
         return RobotEvaluationResources(
             driver=evaluation_method,
             method=method,
-            adapter_identity=LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict(),
+            adapter_identity=adapter_identity.to_dict(),
             deployment_identity=deployment_identity,
             backend_identity=backend_identity,
             checkpoint_identity_verified=verified,
