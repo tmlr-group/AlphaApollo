@@ -1,10 +1,9 @@
 """Supported contracts and controller for reasoning-module optimization."""
 
-from alphaloop.evaluation import SearchTrialFeedback
+from alphaloop.evaluation import ExecutionCost, SearchTrialFeedback
 from alphaloop.optimization.contracts import (
     OPTIMIZATION_INTERFACE_VERSION,
     CandidateProposal,
-    ExecutionCost,
     ExecutionEvidence,
     OptimizationResult,
     PromptOperator,
