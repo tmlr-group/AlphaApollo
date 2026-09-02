@@ -26,7 +26,7 @@ import pytest
 import yaml
 
 from alphaloop.text_opt.main_text_opt import _cfg, _load_split
-from alphaloop.text_opt.run_state import _callable_descriptor
+from alphaloop.orchestration.run_identity import _callable_descriptor
 
 
 def test_load_split_accepts_canonical_aime_answer_field(tmp_path) -> None:
@@ -84,9 +84,7 @@ def test_example_config_declares_disjoint_aime_splits() -> None:
     loading rows.
     """
 
-    config_path = (
-        Path(__file__).parents[3] / "alphaapollo/learning/text_opt/configs/text_opt_aime.yaml"
-    )
+    config_path = Path(__file__).parents[3] / "alphaloop/text_opt/configs/text_opt_aime.yaml"
     root = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     cfg = root["alphaloop"]["text_opt"]
 
@@ -156,29 +154,31 @@ def test_main_entry_dispatches_all_official_backends(
             "calls": {"task": 0, "reflection": 0, "verify": 0},
         }
 
-    module_name = f"alphaloop.text_opt.optimizers.{optimizer_name}"
+    module_name = {
+        "textgrad": "alphaloop.optimizers.textgrad",
+        "gepa": "alphaloop.optimizers.gepa.engine",
+        "skillopt": "alphaloop.optimizers.skillopt.optimizer",
+    }[optimizer_name]
     optimizer_module = types.ModuleType(module_name)
     optimizer_module.optimize_text = fake_optimize_text
     monkeypatch.setitem(sys.modules, module_name, optimizer_module)
     config = {
-        "alphaapollo": {
-            "learning": {
-                "text_opt": {
-                    "optimizer": optimizer_name,
-                    "optimizer_config": {"objective": "test objective"},
-                    "steps": 2,
-                    "batch_size": 1,
-                    "seed_text": "seed",
-                    "endpoint": {
-                        "base_url": "http://localhost:1/v1",
-                        "model": "fake",
-                    },
-                    "budget": {"wall_time_s": 100},
-                    "data": {
-                        "train": [{"problem": "train", "gold": "1"}],
-                        "val": [{"problem": "val", "gold": "2"}],
-                    },
-                }
+        "alphaloop": {
+            "text_opt": {
+                "optimizer": optimizer_name,
+                "optimizer_config": {"objective": "test objective"},
+                "steps": 2,
+                "batch_size": 1,
+                "seed_text": "seed",
+                "endpoint": {
+                    "base_url": "http://localhost:1/v1",
+                    "model": "fake",
+                },
+                "budget": {"wall_time_s": 100},
+                "data": {
+                    "train": [{"problem": "train", "gold": "1"}],
+                    "val": [{"problem": "val", "gold": "2"}],
+                },
             }
         }
     }
@@ -232,12 +232,10 @@ def test_config_rejects_unknown_text_opt_fields() -> None:
     with pytest.raises(ValueError, match="batch_szie"):
         _cfg(
             {
-                "alphaapollo": {
-                    "learning": {
-                        "text_opt": {
-                            "seed_text": "seed",
-                            "batch_szie": 1,
-                        }
+                "alphaloop": {
+                    "text_opt": {
+                        "seed_text": "seed",
+                        "batch_szie": 1,
                     }
                 }
             }
@@ -260,18 +258,16 @@ def test_main_entry_rejects_empty_validation_before_constructing_models(
     from alphaloop.text_opt.main_text_opt import main_entry
 
     config = {
-        "alphaapollo": {
-            "learning": {
-                "text_opt": {
-                    "optimizer": "textgrad",
-                    "steps": 1,
-                    "seed_text": "seed",
-                    "endpoint": {"base_url": "http://localhost:1/v1", "model": "fake"},
-                    "data": {
-                        "train": [{"problem": "train", "gold": "1"}],
-                        "val": [],
-                    },
-                }
+        "alphaloop": {
+            "text_opt": {
+                "optimizer": "textgrad",
+                "steps": 1,
+                "seed_text": "seed",
+                "endpoint": {"base_url": "http://localhost:1/v1", "model": "fake"},
+                "data": {
+                    "train": [{"problem": "train", "gold": "1"}],
+                    "val": [],
+                },
             }
         }
     }

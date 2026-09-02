@@ -24,7 +24,7 @@ def text_digest(text: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class RolePromptTarget:
-    """One inline role system-prompt slot in an AlphaApollo Workflow."""
+    """One inline role system-prompt slot in an provider Workflow."""
 
     role_id: str
 

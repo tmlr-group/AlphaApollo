@@ -17,7 +17,7 @@
 
 The official full-rewrite ReflACT pipeline owns reflection, update, validation,
 and keep-best behavior. Its optimizer-model call is temporarily bridged to the
-injected AlphaApollo task sampler and reflection model so budgets and Qwen thinking
+injected AlphaLoop task sampler and reflection model so budgets and Qwen thinking
 configuration remain authoritative.
 """
 
@@ -34,23 +34,23 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from alphaloop.text_opt.budget import (
+from alphaloop.orchestration.budget import (
     Budget,
     BudgetExceeded,
     Meter,
     MeteredLLM,
     MeteredTaskSampler,
 )
-from alphaloop.text_opt.fitness import (
+from alphaloop.evaluation.fitness import (
     DataInst,
     ScoreFn,
     validate_score_result,
 )
-from alphaloop.text_opt.optimizers._skillopt_prompts import (
+from alphaloop.optimizers.skillopt.prompts import (
     load_prompt as _load_packaging_fallback_prompt,
 )
-from alphaloop.text_opt.run_state import build_run_manifest, prepare_run_directory
-from alphaloop.text_opt.sampling import (
+from alphaloop.orchestration.run_identity import build_run_manifest, prepare_run_directory
+from alphaloop.ports.sampling import (
     MessageLLM,
     TaskSampler,
     UnscorableTaskSample,
@@ -101,7 +101,7 @@ def _bridge_optimizer_model(
             )
         except BudgetExceeded as exc:
             # SkillOpt intentionally catches ordinary model exceptions and
-            # falls back. A run-level AlphaApollo cap must not be downgraded to
+            # falls back. A run-level AlphaLoop cap must not be downgraded to
             # an optimizer fallback, so carry it through a private BaseException
             # and translate it back at the adapter boundary.
             raise _SkillOptBudgetAbort(exc) from exc
@@ -416,12 +416,12 @@ def _run(
     cfg: dict[str, Any] = {
         "out_root": str(out_root),
         "skill_init": str(seed_path),
-        "env": "alphaapollo_text_opt",
+        "env": "alphaloop_text_opt",
         "model_backend": "azure_openai",
         "optimizer_backend": "openai_chat",
         "target_backend": "openai_chat",
-        "optimizer_model": "alphaapollo-reflection-session-llm",
-        "target_model": "alphaapollo-task-session-llm",
+        "optimizer_model": "alphaloop-reflection-session-llm",
+        "target_model": "alphaloop-task-session-llm",
         "reasoning_effort": "",
         "rewrite_reasoning_effort": "",
         "rewrite_max_completion_tokens": budget.max_tokens,
@@ -469,7 +469,7 @@ def _run(
 
     best_path = out_root / "best_skill.md"
     best_text = best_path.read_text(encoding="utf-8") if best_path.exists() else seed_text
-    summary["alphaapollo_trajectory_locations"] = list(task.trajectory_locations)
+    summary["alphaloop_trajectory_locations"] = list(task.trajectory_locations)
     return best_text, summary, meter, stop_reason
 
 
@@ -559,7 +559,7 @@ def optimize_text(
             batch_size=batch_size,
         )
     else:
-        with tempfile.TemporaryDirectory(prefix="alphaapollo-skillopt-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="alphaloop-skillopt-") as tmp:
             best_text, summary, meter, stop_reason = _run(
                 out_root=Path(tmp),
                 seed_text=seed_text,
@@ -590,5 +590,5 @@ def optimize_text(
         "call_accounting": meter.audit(),
         "run_dir": persisted_run_dir,
         "skillopt_summary": summary,
-        "trajectory_locations": list(summary.get("alphaapollo_trajectory_locations", [])),
+        "trajectory_locations": list(summary.get("alphaloop_trajectory_locations", [])),
     }

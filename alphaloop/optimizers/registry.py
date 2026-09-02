@@ -54,21 +54,21 @@ def builtin_optimizer_specs() -> tuple[OptimizerSpec, ...]:
     return (
         OptimizerSpec(
             "gepa",
-            "alphaloop.text_opt.optimizers.gepa:optimize_text",
+            "alphaloop.optimizers.gepa.engine:optimize_text",
             OptimizerCapabilities(
                 frozenset({"prompt"}), text, accepts_diagnostic_feedback=True
             ),
         ),
         OptimizerSpec(
             "textgrad",
-            "alphaloop.text_opt.optimizers.textgrad:optimize_text",
+            "alphaloop.optimizers.textgrad:optimize_text",
             OptimizerCapabilities(
                 frozenset({"prompt"}), text, accepts_diagnostic_feedback=True
             ),
         ),
         OptimizerSpec(
             "skillopt",
-            "alphaloop.text_opt.optimizers.skillopt:optimize_text",
+            "alphaloop.optimizers.skillopt.optimizer:optimize_text",
             OptimizerCapabilities(
                 frozenset({"skill"}), text, accepts_diagnostic_feedback=True
             ),

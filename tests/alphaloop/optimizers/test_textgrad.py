@@ -21,8 +21,8 @@ from __future__ import annotations
 
 import pytest
 
-from alphaloop.text_opt.budget import Budget, BudgetExceeded, Meter
-from alphaloop.text_opt.fitness import DataInst
+from alphaloop.orchestration.budget import Budget, BudgetExceeded, Meter
+from alphaloop.evaluation.fitness import DataInst
 
 pytest.importorskip("textgrad")
 
@@ -86,7 +86,7 @@ class RecordingReflectionLLM:
 
 
 def test_score_completed_after_deadline_raises_budget_error() -> None:
-    from alphaloop.text_opt.optimizers.textgrad import _score_completion
+    from alphaloop.optimizers.textgrad import _score_completion
 
     clock = {"now": 0.0}
     meter = Meter(Budget(verify_calls=1, wall_time_s=1.0), now=lambda: clock["now"])
@@ -100,7 +100,7 @@ def test_score_completed_after_deadline_raises_budget_error() -> None:
 
 
 def test_rejects_coerced_role_description() -> None:
-    from alphaloop.text_opt.optimizers.textgrad import optimize_text
+    from alphaloop.optimizers.textgrad import optimize_text
 
     with pytest.raises(TypeError, match="role_description"):
         optimize_text(
@@ -133,7 +133,7 @@ def _val_sum(prompt: str) -> float:
 
 
 def test_keep_best_lifts_a_failing_seed() -> None:
-    from alphaloop.text_opt.optimizers.textgrad import optimize_text
+    from alphaloop.optimizers.textgrad import optimize_text
 
     assert _val_sum(_SEED) == 0.0, "seed must fail before optimization"
     best_text, extras = optimize_text(
@@ -152,7 +152,7 @@ def test_keep_best_lifts_a_failing_seed() -> None:
 
 def test_equal_validation_score_keeps_candidate_like_upstream_textgrad() -> None:
     """The official validation gate reverts only regressions, not score ties."""
-    from alphaloop.text_opt.optimizers.textgrad import optimize_text
+    from alphaloop.optimizers.textgrad import optimize_text
 
     class AlwaysWrongTaskLLM:
         def propose(self, messages: list[dict[str, str]]) -> str:  # noqa: ARG002
@@ -173,7 +173,7 @@ def test_equal_validation_score_keeps_candidate_like_upstream_textgrad() -> None
 
 
 def test_validation_regression_rolls_back_and_records_retained_score() -> None:
-    from alphaloop.text_opt.optimizers.textgrad import optimize_text
+    from alphaloop.optimizers.textgrad import optimize_text
 
     class RegressingReflectionLLM:
         def propose(self, messages: list[dict[str, str]]) -> str:  # noqa: ARG002
@@ -195,7 +195,7 @@ def test_validation_regression_rolls_back_and_records_retained_score() -> None:
 
 def test_score_scale_does_not_trigger_an_unconfigured_early_stop() -> None:
     """TextGrad runs the requested steps; ScoreFn has no universal 1.0 ceiling."""
-    from alphaloop.text_opt.optimizers.textgrad import optimize_text
+    from alphaloop.optimizers.textgrad import optimize_text
 
     trainset: list[DataInst] = [{"problem": "train", "gold": "unused"}]
     valset: list[DataInst] = [{"problem": "val", "gold": "unused"}]
@@ -224,7 +224,7 @@ def test_score_scale_does_not_trigger_an_unconfigured_early_stop() -> None:
 
 
 def test_feedback_reaches_the_reflection_prompt() -> None:
-    from alphaloop.text_opt.optimizers.textgrad import optimize_text
+    from alphaloop.optimizers.textgrad import optimize_text
 
     reflection = RecordingReflectionLLM()
     optimize_text(
@@ -242,7 +242,7 @@ def test_feedback_reaches_the_reflection_prompt() -> None:
 
 def test_qa_graph_exposes_question_and_completion_but_not_gold_source() -> None:
     """Match TextGrad's question -> response -> loss graph without GT leakage."""
-    from alphaloop.text_opt.optimizers.textgrad import optimize_text
+    from alphaloop.optimizers.textgrad import optimize_text
 
     problem = "TRAIN-QUESTION-SENTINEL: explain why the candidate is invalid."
     completion = "MODEL-COMPLETION-SENTINEL: candidate 999 is unsupported."
@@ -278,7 +278,7 @@ def test_qa_graph_exposes_question_and_completion_but_not_gold_source() -> None:
 
 
 def test_one_step_uses_a_textgrad_minibatch_not_the_whole_trainset() -> None:
-    from alphaloop.text_opt.optimizers.textgrad import optimize_text
+    from alphaloop.optimizers.textgrad import optimize_text
 
     trainset: list[DataInst] = [
         {"problem": f"MINIBATCH-QUESTION-{index}", "gold": f"gold-{index}"} for index in range(5)
@@ -311,7 +311,7 @@ def test_one_step_uses_a_textgrad_minibatch_not_the_whole_trainset() -> None:
 
 
 def test_budget_stops_the_run() -> None:
-    from alphaloop.text_opt.optimizers.textgrad import optimize_text
+    from alphaloop.optimizers.textgrad import optimize_text
 
     _, extras = optimize_text(
         seed_text=_SEED,
@@ -327,7 +327,7 @@ def test_budget_stops_the_run() -> None:
 
 
 def test_initial_validation_budget_exhaustion_returns_stop_reason() -> None:
-    from alphaloop.text_opt.optimizers.textgrad import optimize_text
+    from alphaloop.optimizers.textgrad import optimize_text
 
     _, extras = optimize_text(
         seed_text=_SEED,
@@ -346,7 +346,7 @@ def test_initial_validation_budget_exhaustion_returns_stop_reason() -> None:
 
 
 def test_exhausted_verify_budget_does_not_spend_task_call() -> None:
-    from alphaloop.text_opt.optimizers.textgrad import optimize_text
+    from alphaloop.optimizers.textgrad import optimize_text
 
     task = CountingTaskLLM()
     _, extras = optimize_text(
@@ -367,7 +367,7 @@ def test_exhausted_verify_budget_does_not_spend_task_call() -> None:
 def test_backward_engine_is_restored_after_run() -> None:
     import textgrad as tg
 
-    from alphaloop.text_opt.optimizers.textgrad import optimize_text
+    from alphaloop.optimizers.textgrad import optimize_text
 
     previous = tg.SingletonBackwardEngine().get_engine()
     optimize_text(

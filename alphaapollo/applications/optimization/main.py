@@ -21,7 +21,7 @@ from alphaapollo.applications.optimization.workflow_runtime import (
 )
 from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
 from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
-from alphaloop.text_opt.sampling import MessageLLM
+from alphaloop.ports.sampling import MessageLLM
 from alphaapollo.workflows.data import load_prepared_inputs
 from alphaloop.optimization import (
     OPTIMIZATION_INTERFACE_VERSION,

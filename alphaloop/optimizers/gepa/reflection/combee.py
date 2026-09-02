@@ -1,8 +1,8 @@
-"""AlphaApollo compatibility implementation of upstream GEPA ComBEE.
+"""AlphaLoop integration of upstream GEPA ComBEE.
 
 The pinned GEPA 0.1.4 release does not contain current-main ComBEE. This module
 implements the current two-wave ``ReflectionLM`` behavior behind 0.1.4's public
-reflection seam while AlphaApollo retains authority over budgets and transport.
+reflection seam while AlphaLoop retains authority over budgets and transport.
 Reference: gepa-ai/gepa commit 67da814e33328e6714c3636428d03c86adb66cd7.
 """
 
@@ -20,8 +20,8 @@ from gepa.proposer.reflective_mutation.base import LanguageModel
 from gepa.proposer.reflective_mutation.reflection_lm import ReflectionProposal
 from gepa.strategies.instruction_proposal import InstructionProposalSignature
 
-from alphaloop.text_opt.sampling import BATCH_EXECUTION_SEQUENTIAL
-from alphaloop.text_opt.optimizers.combee_controller import (
+from alphaloop.ports.sampling import BATCH_EXECUTION_SEQUENTIAL
+from alphaloop.optimizers.gepa.reflection.controller import (
     BatchTimingObservation,
     ComBEEBatchController,
 )
@@ -146,7 +146,7 @@ class _WaveCall:
     completion_id: _CompletionId
 
 
-class AlphaApolloComBEEReflectionLM:
+class AlphaLoopComBEEReflectionLM:
     """Failure-atomic, retryable two-wave ComBEE reflection."""
 
     def __init__(
@@ -231,13 +231,13 @@ class AlphaApolloComBEEReflectionLM:
         candidate: dict[str, str],
         reflective_dataset: Mapping[str, Sequence[Mapping[str, Any]]],
         components_to_update: list[str],
-    ) -> tuple[ReflectionProposal, AlphaApolloComBEEReflectionLM]:
+    ) -> tuple[ReflectionProposal, AlphaLoopComBEEReflectionLM]:
         return self.reflect_many([(candidate, reflective_dataset, components_to_update)])[0]
 
     def reflect_many(
         self,
         jobs: list[ReflectionJob],
-    ) -> list[tuple[ReflectionProposal, AlphaApolloComBEEReflectionLM]]:
+    ) -> list[tuple[ReflectionProposal, AlphaLoopComBEEReflectionLM]]:
         """Reflect jobs transactionally, retaining cache state only after failure."""
 
         fingerprint = _batch_fingerprint(jobs)
@@ -277,7 +277,7 @@ class AlphaApolloComBEEReflectionLM:
     def _reflect_two_wave(
         self,
         jobs: list[ReflectionJob],
-    ) -> list[tuple[ReflectionProposal, AlphaApolloComBEEReflectionLM]]:
+    ) -> list[tuple[ReflectionProposal, AlphaLoopComBEEReflectionLM]]:
         plans, wave1 = self._plan_jobs(jobs)
         self._active_phase = "map"
         self._apply_wave(wave1, phase="map")
@@ -312,7 +312,7 @@ class AlphaApolloComBEEReflectionLM:
     def _reflect_sequential(
         self,
         jobs: list[ReflectionJob],
-    ) -> list[tuple[ReflectionProposal, AlphaApolloComBEEReflectionLM]]:
+    ) -> list[tuple[ReflectionProposal, AlphaLoopComBEEReflectionLM]]:
         plans, wave1 = self._plan_jobs(jobs)
         calls_by_plan: dict[tuple[int, int], list[_WaveCall]] = {}
         for call in wave1:
@@ -502,7 +502,7 @@ class AlphaApolloComBEEReflectionLM:
         self,
         jobs: list[ReflectionJob],
         plans: list[_Plan],
-    ) -> list[tuple[ReflectionProposal, AlphaApolloComBEEReflectionLM]]:
+    ) -> list[tuple[ReflectionProposal, AlphaLoopComBEEReflectionLM]]:
         proposals = [ReflectionProposal(new_texts={}) for _ in jobs]
         for plan in plans:
             proposal = proposals[plan.job_idx]
@@ -729,7 +729,7 @@ def _digest(value: Any) -> str:
 
 
 __all__ = [
-    "AlphaApolloComBEEReflectionLM",
+    "AlphaLoopComBEEReflectionLM",
     "build_reflection_template",
     "contextualize_reflection_template",
     "validate_reflection_templates",

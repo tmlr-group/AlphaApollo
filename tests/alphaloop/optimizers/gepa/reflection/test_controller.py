@@ -8,13 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaloop.text_opt.budget import Budget, Meter
-from alphaloop.text_opt.optimizers.combee_controller import (
+from alphaloop.orchestration.budget import Budget, Meter
+from alphaloop.optimizers.gepa.reflection.controller import (
     BatchControllerConfig,
     BatchTimingObservation,
     ComBEEBatchController,
 )
-from alphaloop.text_opt.optimizers.combee_sampling import (
+from alphaloop.optimizers.gepa.reflection.sampling import (
     AdaptiveFeedbackBatchSampler,
 )
 

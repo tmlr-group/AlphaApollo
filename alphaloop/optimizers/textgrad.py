@@ -17,7 +17,7 @@
 
 Zero textgrad edits: the reflective gradient machinery (textual backward pass +
 TGD mutation) is owned by the library. This module contributes exactly the two
-pieces textgrad leaves open, wired to AlphaApollo seams, plus the outer loop and
+pieces textgrad leaves open, wired to AlphaLoop ports, plus the outer loop and
 budget enforcement that TextGrad does not provide.
 
 Locked adapter contract (Xiao review #111.5):
@@ -55,15 +55,15 @@ from textgrad.autograd import StringBasedFunction
 from textgrad.engine.base import EngineLM
 from textgrad.optimizer import TextualGradientDescent
 
-from alphaloop.text_opt.budget import (
+from alphaloop.orchestration.budget import (
     Budget,
     BudgetExceeded,
     Meter,
     MeteredLLM,
     MeteredTaskSampler,
 )
-from alphaloop.text_opt.fitness import DataInst, ScoreFn, validate_score_result
-from alphaloop.text_opt.sampling import (
+from alphaloop.evaluation.fitness import DataInst, ScoreFn, validate_score_result
+from alphaloop.ports.sampling import (
     MessageLLM,
     TaskSampler,
     UnscorableTaskSample,
@@ -78,7 +78,7 @@ class _ReflectionEngine(EngineLM):
 
     def __init__(self, llm: MessageLLM) -> None:
         self._llm = llm
-        self.model_string = "alphaapollo-reflection-llm"
+        self.model_string = "alphaloop-reflection-llm"
 
     def generate(self, prompt: str, system_prompt: str | None = None, **kwargs: Any) -> str:
         messages: list[dict[str, str]] = []
@@ -97,7 +97,7 @@ class _TaskSamplerEngine(EngineLM):
     def __init__(self, sampler: MeteredTaskSampler, *, before_generate: Callable[[], None]) -> None:
         self._sampler = sampler
         self._before_generate = before_generate
-        self.model_string = "alphaapollo-agent-runtime"
+        self.model_string = "alphaloop-agent-runtime"
 
     def generate(self, prompt: str, system_prompt: str | None = None, **kwargs: Any) -> str:
         del kwargs

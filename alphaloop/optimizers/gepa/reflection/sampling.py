@@ -6,7 +6,7 @@ import hashlib
 import random
 from typing import Any
 
-from alphaloop.text_opt.optimizers.combee_controller import (
+from alphaloop.optimizers.gepa.reflection.controller import (
     ComBEEBatchController,
 )
 

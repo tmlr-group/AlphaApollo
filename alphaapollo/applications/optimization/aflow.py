@@ -8,7 +8,7 @@ from pathlib import Path
 from alphaloop.optimizers.aflow import AFlowAdapterError
 from alphaloop.optimizers.capabilities import OptimizerCapabilities
 from alphaloop.optimizers.registry import OptimizerSpec
-from alphaloop.text_opt.sampling import MessageLLM
+from alphaloop.ports.sampling import MessageLLM
 from alphaapollo.workflows.config import RunConfig, config_digest
 from alphaapollo.applications.optimization.aflow_contracts import WorkflowEvaluation
 from alphaapollo.applications.optimization.aflow_search import _run_aflow_search

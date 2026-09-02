@@ -13,4 +13,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Text optimization with official TextGrad, GEPA, and SkillOpt adapters."""
+"""Configuration entry point for AlphaLoop text optimization."""

@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from alphaloop.text_opt.budget import (
+from alphaloop.orchestration.budget import (
     Budget,
     BudgetExceeded,
     Meter,
@@ -29,7 +29,7 @@ from alphaloop.text_opt.budget import (
     MeteredTaskSampler,
 )
 from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
-from alphaloop.text_opt.sampling import TaskSample
+from alphaloop.ports.sampling import TaskSample
 
 
 class _EchoLLM:
@@ -523,7 +523,7 @@ def test_generation_message_llm_validates_every_batch_response(
     message: str,
 ) -> None:
     from alphaapollo.common.generation import GenerationResponse
-    from alphaloop.text_opt.sampling import MessageLLMError
+    from alphaloop.ports.sampling import MessageLLMError
 
     class Backend:
         def generate_batch(self, requests):  # noqa: ANN001, ANN201

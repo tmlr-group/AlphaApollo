@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaloop.text_opt.budget import Budget, BudgetExceeded, Meter
+from alphaloop.orchestration.budget import Budget, BudgetExceeded, Meter
 
 RUN_IDENTITY = {"test_endpoint": "fake-skillopt"}
 
@@ -173,7 +173,7 @@ def test_calls_official_reflact_trainer_with_metered_gold_free_adapter(
     )
     gold = "GROUND-TRUTH-SENTINEL"
 
-    from alphaloop.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.optimizers.skillopt.optimizer import optimize_text
 
     best, extras = optimize_text(
         seed_text="seed system prompt",
@@ -217,7 +217,7 @@ def test_restores_skillopt_model_bridge_after_training(monkeypatch, tmp_path) ->
     original_reflect_prompt = sys.modules["skillopt.gradient.reflect"].load_prompt
     original_aggregate_prompt = sys.modules["skillopt.gradient.aggregate"].load_prompt
 
-    from alphaloop.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.optimizers.skillopt.optimizer import optimize_text
 
     optimize_text(
         seed_text="seed",
@@ -245,7 +245,7 @@ def test_rejects_scores_outside_skillopt_normalized_contract(
 ) -> None:
     _install_fake_skillopt(monkeypatch)
 
-    from alphaloop.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.optimizers.skillopt.optimizer import optimize_text
 
     with pytest.raises(ValueError, match=r"in \[0, 1\]"):
         optimize_text(
@@ -269,7 +269,7 @@ def test_existing_run_state_requires_explicit_resume(monkeypatch, tmp_path) -> N
     run_dir.mkdir()
     (run_dir / "history.json").write_text("[]", encoding="utf-8")
 
-    from alphaloop.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.optimizers.skillopt.optimizer import optimize_text
 
     with pytest.raises(ValueError, match="resume=true"):
         optimize_text(
@@ -288,7 +288,7 @@ def test_existing_run_state_requires_explicit_resume(monkeypatch, tmp_path) -> N
 
 def test_skillopt_rejects_non_path_run_dir(monkeypatch) -> None:
     _install_fake_skillopt(monkeypatch)
-    from alphaloop.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.optimizers.skillopt.optimizer import optimize_text
 
     with pytest.raises(TypeError, match="run_dir"):
         optimize_text(
@@ -307,7 +307,7 @@ def test_skillopt_rejects_non_path_run_dir(monkeypatch) -> None:
 
 def test_skillopt_persisted_run_requires_identity(monkeypatch, tmp_path) -> None:
     _install_fake_skillopt(monkeypatch)
-    from alphaloop.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.optimizers.skillopt.optimizer import optimize_text
 
     with pytest.raises(ValueError, match="run_identity"):
         optimize_text(
@@ -325,7 +325,7 @@ def test_skillopt_persisted_run_requires_identity(monkeypatch, tmp_path) -> None
 
 def test_resume_rejects_state_from_different_seed(monkeypatch, tmp_path) -> None:
     _install_fake_skillopt(monkeypatch)
-    from alphaloop.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.optimizers.skillopt.optimizer import optimize_text
 
     run_dir = tmp_path / "resume-run"
     common = {
@@ -358,7 +358,7 @@ def test_resume_rejects_state_from_different_seed(monkeypatch, tmp_path) -> None
 
 def test_skillopt_resume_requires_run_dir(monkeypatch) -> None:
     _install_fake_skillopt(monkeypatch)
-    from alphaloop.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.optimizers.skillopt.optimizer import optimize_text
 
     with pytest.raises(ValueError, match="requires run_dir"):
         optimize_text(
@@ -376,7 +376,7 @@ def test_skillopt_resume_requires_run_dir(monkeypatch) -> None:
 
 def test_skillopt_resume_rejects_empty_history_without_runtime_state(monkeypatch, tmp_path) -> None:
     _install_fake_skillopt(monkeypatch)
-    from alphaloop.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.optimizers.skillopt.optimizer import optimize_text
 
     run_dir = tmp_path / "empty-history"
     common = {
@@ -403,7 +403,7 @@ def test_skillopt_resume_rejects_empty_history_without_runtime_state(monkeypatch
 
 
 def test_interrupted_summary_recovers_persisted_best_score(tmp_path) -> None:
-    from alphaloop.text_opt.optimizers.skillopt import (
+    from alphaloop.optimizers.skillopt.optimizer import (
         _recover_interrupted_summary,
     )
 
@@ -428,7 +428,7 @@ def test_interrupted_summary_recovers_persisted_best_score(tmp_path) -> None:
 
 
 def test_scoring_error_completed_after_deadline_raises_budget_error() -> None:
-    from alphaloop.text_opt.optimizers.skillopt import _score_completion
+    from alphaloop.optimizers.skillopt.optimizer import _score_completion
 
     clock = {"now": 0.0}
     meter = Meter(Budget(verify_calls=1, wall_time_s=1.0), now=lambda: clock["now"])

@@ -12,7 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import RLock
 
-from alphaloop.text_opt.sampling import MessageLLM
+from alphaloop.ports.sampling import MessageLLM
 
 _OFFICIAL_IMPORT_LOCK = RLock()
 

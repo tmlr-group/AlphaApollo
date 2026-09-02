@@ -25,10 +25,10 @@ from pathlib import Path
 from types import CodeType
 from typing import Any
 
-from alphaloop.text_opt.budget import Budget
-from alphaloop.text_opt.fitness import DataInst, ScoreFn
+from alphaloop.orchestration.budget import Budget
+from alphaloop.evaluation.fitness import DataInst, ScoreFn
 
-_MANIFEST_NAME = "alphaapollo_run_manifest.json"
+_MANIFEST_NAME = "alphaloop_run_manifest.json"
 
 
 def _canonical_bytes(value: Any) -> bytes:
@@ -163,7 +163,7 @@ def prepare_run_directory(
             )
         if not manifest_path.is_file():
             raise ValueError(
-                f"{backend} resume state has no AlphaApollo run manifest; refusing "
+                f"{backend} resume state has no AlphaLoop run manifest; refusing "
                 "unbound optimizer state"
             )
         try:

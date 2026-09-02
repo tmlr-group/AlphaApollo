@@ -12,7 +12,7 @@ alphaloop
   evaluation/            search feedback and protected promotion evidence
   optimization/          bounded controller and promotion gate
   optimizers/            lazy methods, capabilities, and upstream bridges
-  text_opt/              existing text-optimization lifecycle during migration
+  text_opt/              text-optimization configuration entry point
 
 alphaapollo
   learning/              model-weight learning only
@@ -33,8 +33,9 @@ best candidate is therefore a proposal, never a promotion decision.
 
 ## Method placement
 
-- GEPA, TextGrad, and SkillOpt implementations remain under `alphaloop.text_opt`
-  while their shared lifecycle is consolidated.
+- GEPA, TextGrad, and SkillOpt implementations live under `alphaloop.optimizers`.
+  Shared budgets and run identity live under `orchestration`; fitness and sampling
+  contracts live under `evaluation` and `ports`.
 - OptimizeAnything is a common frontend under `alphaloop.optimizers`; it records
   both frontend and selected engine and does not own another promotion lifecycle.
 - AFlow source loading and bounded upstream mechanics live under

@@ -15,7 +15,7 @@ from alphaapollo.common.generation import (
     GenerationRequest,
     SamplingOptions,
 )
-from alphaloop.text_opt.sampling import MessageLLMError, MessageLLMResult
+from alphaloop.ports.sampling import MessageLLMError, MessageLLMResult
 
 
 class GenerationMessageLLM:

@@ -15,14 +15,14 @@ from alphaapollo.common.generation import (
     BackendCapabilities,
     OpenAICompatibleGenerationBackend,
 )
-from alphaloop.text_opt.budget import Budget
-from alphaloop.text_opt.optimizers.combee import (
-    AlphaApolloComBEEReflectionLM,
+from alphaloop.orchestration.budget import Budget
+from alphaloop.optimizers.gepa.reflection.combee import (
+    AlphaLoopComBEEReflectionLM,
     build_reflection_template,
     contextualize_reflection_template,
 )
 from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
-from alphaloop.text_opt.sampling import TaskSample
+from alphaloop.ports.sampling import TaskSample
 
 
 class _RecordingLM:
@@ -66,7 +66,7 @@ def _records() -> list[dict[str, object]]:
 
 
 def _strategy(lm, *, seed: int = 7, batch: bool = True):  # noqa: ANN001, ANN202
-    return AlphaApolloComBEEReflectionLM(
+    return AlphaLoopComBEEReflectionLM(
         lm,
         reflection_prompt_template=build_reflection_template(
             objective="improve",
@@ -237,7 +237,7 @@ def test_failed_adaptive_trial_is_reported_to_controller() -> None:
             self.failures.append(failure)
 
     controller = Controller()
-    strategy = AlphaApolloComBEEReflectionLM(
+    strategy = AlphaLoopComBEEReflectionLM(
         FailingLM(),
         reflection_prompt_template=build_reflection_template(
             objective="improve",
@@ -401,7 +401,7 @@ def test_prompt_fingerprint_prevents_reuse_after_template_change() -> None:
 
 
 def test_require_concurrent_transport_fails_closed() -> None:
-    strategy = AlphaApolloComBEEReflectionLM(
+    strategy = AlphaLoopComBEEReflectionLM(
         _RecordingLM(),
         reflection_prompt_template=build_reflection_template(
             objective="improve",
@@ -430,7 +430,7 @@ def test_require_concurrent_transport_accepts_truthful_capability() -> None:
         batch_execution=BATCH_EXECUTION_CLIENT_CONCURRENT,
         max_concurrency=2,
     )
-    proposal, _ = AlphaApolloComBEEReflectionLM(
+    proposal, _ = AlphaLoopComBEEReflectionLM(
         lm,
         reflection_prompt_template=build_reflection_template(
             objective="improve",
@@ -468,11 +468,11 @@ def test_combee_rejects_coerced_configuration(kwargs, error) -> None:
     }
     options.update(kwargs)
     with pytest.raises(error):
-        AlphaApolloComBEEReflectionLM(lambda prompt: "```ok```", **options)
+        AlphaLoopComBEEReflectionLM(lambda prompt: "```ok```", **options)
 
 
 def test_official_gepa_engine_uses_combee_map_reduce() -> None:
-    from alphaloop.text_opt.optimizers.gepa import optimize_text
+    from alphaloop.optimizers.gepa.engine import optimize_text
 
     best, extras = optimize_text(
         seed_text="seed prompt",
@@ -506,7 +506,7 @@ def test_official_gepa_engine_uses_combee_map_reduce() -> None:
 
 
 def test_official_gepa_combee_budget_exhaustion_keeps_last_known_best() -> None:
-    from alphaloop.text_opt.optimizers.gepa import optimize_text
+    from alphaloop.optimizers.gepa.engine import optimize_text
 
     best, extras = optimize_text(
         seed_text="seed prompt",
@@ -606,7 +606,7 @@ def test_end_to_end_n16_has_real_map_overlap_budget_and_reloadable_state(tmp_pat
 
     task = RecordingTaskSampler()
     run_dir = tmp_path / "run"
-    from alphaloop.text_opt.optimizers.gepa import optimize_text
+    from alphaloop.optimizers.gepa.engine import optimize_text
 
     _, extras = optimize_text(
         seed_text="seed",
@@ -656,6 +656,6 @@ def test_end_to_end_n16_has_real_map_overlap_budget_and_reloadable_state(tmp_pat
     assert extras["call_accounting"]["outcomes"]["reflection"]["completed"] == 5
     assert len({problem for problem in task.problems if problem.startswith("independent-")}) == 16
     persisted = json.loads(
-        (run_dir / "alphaapollo_combee_controller.json").read_text(encoding="utf-8")
+        (run_dir / "alphaloop_combee_controller.json").read_text(encoding="utf-8")
     )
     assert persisted["selected_size"] == 16

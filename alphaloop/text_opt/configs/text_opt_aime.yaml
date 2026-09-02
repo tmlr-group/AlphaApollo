@@ -8,7 +8,7 @@ alphaloop:
     #   objective: Improve the AIME solver system prompt. # GEPA
     #   background: Use score feedback without ground-truth answers. # GEPA
     #   run_dir: /path/to/persisted/run # GEPA or SkillOpt
-    #   resume: false # requires state whose AlphaApollo run manifest matches
+    #   resume: false # requires state whose AlphaLoop run manifest matches
     #   reflection_strategy: combee # standard remains the default
     #   reflection_minibatch_size: 16
     #   evaluation: {parallel: false, max_workers: 1}

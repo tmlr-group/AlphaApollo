@@ -26,7 +26,7 @@ from alphaloop.optimizers.aflow import (
     instantiate_official_optimizer,
     load_upstream_aflow,
 )
-from alphaloop.text_opt.sampling import MessageLLM
+from alphaloop.ports.sampling import MessageLLM
 
 
 def _run_aflow_search(

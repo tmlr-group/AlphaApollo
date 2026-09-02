@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import pytest
 
-from alphaloop.text_opt.fitness import (
+from alphaloop.evaluation.fitness import (
     GroundTruthLeak,
     assert_no_ground_truth,
     redact,

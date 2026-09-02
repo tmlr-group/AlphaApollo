@@ -27,8 +27,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from alphaloop.text_opt.fitness import ScoreFn
-from alphaloop.text_opt.sampling import MessageLLM, TaskSampler
+from alphaloop.evaluation.fitness import ScoreFn
+from alphaloop.ports.sampling import MessageLLM, TaskSampler
 
 _CONFIG_FIELDS = {
     "optimizer",
@@ -123,7 +123,7 @@ def _resolve_seed_text(cfg: dict[str, Any]) -> tuple[str, str]:
 def _optimizer(name: str):
     if name == "textgrad":
         try:
-            from alphaloop.text_opt.optimizers.textgrad import optimize_text
+            from alphaloop.optimizers.textgrad import optimize_text
         except ModuleNotFoundError as exc:
             if exc.name != "textgrad":
                 raise
@@ -132,11 +132,11 @@ def _optimizer(name: str):
             ) from exc
         return optimize_text
     if name == "gepa":
-        from alphaloop.text_opt.optimizers.gepa import optimize_text
+        from alphaloop.optimizers.gepa.engine import optimize_text
 
         return optimize_text
     if name == "skillopt":
-        from alphaloop.text_opt.optimizers.skillopt import optimize_text
+        from alphaloop.optimizers.skillopt.optimizer import optimize_text
 
         return optimize_text
     raise ValueError(f"unknown optimizer '{name}'")
@@ -154,7 +154,7 @@ def main_entry(
 
     import yaml
 
-    from alphaloop.text_opt.budget import Budget
+    from alphaloop.orchestration.budget import Budget
 
     config_file = Path(config_path).resolve()
     root = yaml.safe_load(config_file.read_text(encoding="utf-8"))

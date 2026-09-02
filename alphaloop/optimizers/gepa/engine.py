@@ -28,25 +28,25 @@ from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Any
 
-from alphaloop.text_opt.sampling import BATCH_EXECUTION_SEQUENTIAL
-from alphaloop.text_opt.budget import (
+from alphaloop.ports.sampling import BATCH_EXECUTION_SEQUENTIAL
+from alphaloop.orchestration.budget import (
     Budget,
     BudgetExceeded,
     Meter,
     MeteredLLM,
     MeteredTaskSampler,
 )
-from alphaloop.text_opt.fitness import (
+from alphaloop.evaluation.fitness import (
     DataInst,
     ScoreFn,
     validate_score_result,
 )
-from alphaloop.text_opt.run_state import (
+from alphaloop.orchestration.run_identity import (
     build_run_manifest,
     component_identity_digest,
     prepare_run_directory,
 )
-from alphaloop.text_opt.sampling import (
+from alphaloop.ports.sampling import (
     MessageLLM,
     TaskSampler,
     UnscorableTaskSample,
@@ -92,7 +92,7 @@ def _messages(prompt: str | list[dict[str, Any]]) -> list[dict[str, str]]:
 
 
 class _GEPAReflectionModel:
-    """Route GEPA callable and batch reflection through AlphaApollo metering."""
+    """Route GEPA callable and batch reflection through AlphaLoop metering."""
 
     def __init__(self, reflection: MeteredLLM) -> None:
         self._reflection = reflection
@@ -133,7 +133,7 @@ class _GEPAReflectionModel:
 
 
 class _BestObserver:
-    """Retain the last completed GEPA best if a hard AlphaApollo cap fires."""
+    """Retain the last completed GEPA best if a hard AlphaLoop cap fires."""
 
     def __init__(self, seed_text: str) -> None:
         self.best_text = seed_text
@@ -214,7 +214,7 @@ def optimize_text(
     optimizer_config: dict[str, Any] | None = None,
     run_identity: Mapping[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Optimize one system prompt with official GEPA under AlphaApollo caps."""
+    """Optimize one system prompt with official GEPA under AlphaLoop caps."""
     if isinstance(steps, bool) or not isinstance(steps, int):
         raise TypeError("steps must be an integer")
     if steps < 0:
@@ -361,7 +361,7 @@ def optimize_text(
         raise TypeError("GEPA ComBEE batch_controller must be a mapping")
     controller_config = None
     if raw_batch_controller is not None:
-        from alphaloop.text_opt.optimizers.combee_controller import (
+        from alphaloop.optimizers.gepa.reflection.controller import (
             BatchControllerConfig,
         )
 
@@ -412,7 +412,7 @@ def optimize_text(
 
     resolved_map_prompt_template: str | dict[str, str] | None = None
     if reflection_strategy == "combee":
-        from alphaloop.text_opt.optimizers.combee import (
+        from alphaloop.optimizers.gepa.reflection.combee import (
             build_reflection_template,
             contextualize_reflection_template,
             validate_reflection_templates,
@@ -509,10 +509,10 @@ def optimize_text(
     batch_controller = None
     feedback_batch_sampler: Any = "epoch_shuffled"
     if controller_config is not None:
-        from alphaloop.text_opt.optimizers.combee_controller import (
+        from alphaloop.optimizers.gepa.reflection.controller import (
             ComBEEBatchController,
         )
-        from alphaloop.text_opt.optimizers.combee_sampling import (
+        from alphaloop.optimizers.gepa.reflection.sampling import (
             AdaptiveFeedbackBatchSampler,
         )
 
@@ -522,7 +522,7 @@ def optimize_text(
             backend_identity=reflection_identity or type(reflection_llm).__qualname__,
             meter=meter,
             state_path=(
-                Path(run_dir) / "alphaapollo_combee_controller.json"
+                Path(run_dir) / "alphaloop_combee_controller.json"
                 if run_dir is not None
                 else None
             ),
@@ -542,7 +542,7 @@ def optimize_text(
             ref_id = f"{split}:{index}"
             private_rows[ref_id] = inst
             # Never give GEPA the scorer-only ``gold`` field.
-            refs.append({"_alphaapollo_id": ref_id, "problem": str(inst["problem"])})
+            refs.append({"_alphaloop_id": ref_id, "problem": str(inst["problem"])})
         return refs
 
     train_refs = make_refs(trainset, "train")
@@ -555,8 +555,8 @@ def optimize_text(
     ) -> tuple[float, dict[str, Any]]:
         del kwargs
         if example is None:
-            raise ValueError("AlphaApollo GEPA evaluation requires an example")
-        inst = private_rows[example["_alphaapollo_id"]]
+            raise ValueError("AlphaLoop GEPA evaluation requires an example")
+        inst = private_rows[example["_alphaloop_id"]]
         try:
             return _score_one(
                 candidate=_candidate_text(candidate),
@@ -584,12 +584,12 @@ def optimize_text(
     )
     reflection_strategy_impl = None
     if reflection_strategy == "combee":
-        from alphaloop.text_opt.optimizers.combee import (
-            AlphaApolloComBEEReflectionLM,
+        from alphaloop.optimizers.gepa.reflection.combee import (
+            AlphaLoopComBEEReflectionLM,
         )
 
         assert resolved_map_prompt_template is not None
-        reflection_strategy_impl = AlphaApolloComBEEReflectionLM(
+        reflection_strategy_impl = AlphaLoopComBEEReflectionLM(
             reflection_model,
             reflection_prompt_template=resolved_map_prompt_template,
             duplication_factor=duplication_factor,

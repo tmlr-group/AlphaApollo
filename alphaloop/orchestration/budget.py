@@ -41,7 +41,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from alphaloop.text_opt.sampling import (
+from alphaloop.ports.sampling import (
     MessageLLM,
     MessageLLMResult,
     TaskSample,

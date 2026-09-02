@@ -12,7 +12,7 @@ from alphaapollo.applications.optimization.aflow_serialization import workflow_t
 from alphaapollo.applications.optimization.workflow_mutation import WorkflowMutationPolicy
 from alphaapollo.workflows.config import ConfigError, config_digest, parse_run_config
 from alphaloop.optimizers.aflow import AFlowAdapterError, BoundedExperienceUtils
-from alphaloop.text_opt.sampling import MessageLLM
+from alphaloop.ports.sampling import MessageLLM
 from alphaloop.optimization import (
     ExecutionEvidence,
     ReasoningModuleVersion,
