@@ -181,9 +181,12 @@ def test_complete_group_is_trainable_and_policy_mismatch_fails_closed() -> None:
         is GroupDecision.TRAIN
     )
 
-    mismatched = replace(
-        _complete(attempts[1]),
-        observed_policy=replace(POLICY, weights_version="step-5"),
+    mismatched_policy = replace(POLICY, weights_version="step-5")
+    mismatched = RolloutOutcome(
+        attempts[1],
+        OutcomeStatus.COMPLETE,
+        replace(_trajectory(attempts[1]), turns=(_turn(mismatched_policy),)),
+        mismatched_policy,
     )
     result = decide_group_eligibility(
         admission, (_complete(attempts[0]), mismatched), max_retries=0
@@ -241,9 +244,12 @@ def test_retryable_failure_requires_job_local_scope_and_is_bounded() -> None:
 def test_policy_version_mismatch_is_rejected_even_with_complete_provenance() -> None:
     attempt = _attempt()
     admission = RolloutGroupAdmission("group", (attempt.job,))
-    outcome = replace(
-        _complete(attempt),
-        observed_policy=replace(POLICY, weights_version="step-5"),
+    mismatched_policy = replace(POLICY, weights_version="step-5")
+    outcome = RolloutOutcome(
+        attempt,
+        OutcomeStatus.COMPLETE,
+        replace(_trajectory(attempt), turns=(_turn(mismatched_policy),)),
+        mismatched_policy,
     )
     result = decide_group_eligibility(admission, (outcome,), max_retries=0)
     assert result.decision is GroupDecision.DROP
