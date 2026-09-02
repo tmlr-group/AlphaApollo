@@ -52,32 +52,41 @@ _monotonic = time.monotonic
 VLA_ACT_SPEC = ToolSpec(
     tool_id="vla_act",
     description=(
-        "Ask the configured vision-language-action provider for a short "
-        "closed-loop action chunk and execute it on the robot, returning the "
-        "updated observation. Best for contact-rich skill segments such as "
-        "grasping or placing: delegate the skill, then verify the outcome from "
-        "the returned observation before continuing. Phrase the instruction as "
-        "the immediate objective in plain visual language. Prefer repeated "
-        "small calls over one long run so you can react between chunks."
+        "Run the learned manipulation policy on the robot for up to max_actions actions and return "
+        "the updated observation. The policy was fine-tuned on complete task instructions like the "
+        "one you were given and recognizes an instruction as a whole, so passing that instruction "
+        "exactly as given -- same words, casing and punctuation -- with the default budget is the "
+        "strongest call you can make, and calling again with the same instruction continues the "
+        "run from where it stopped. Rewordings, shortenings and sub-steps are outside its training "
+        "and usually leave it doing the original task or degrade it. The policy re-predicts from a "
+        "fresh camera frame every few actions, so a long budget is still closed-loop, and the call "
+        "ends early only when the episode ends. It never judges or reports success: the result "
+        "carries actions_executed and simulator_steps_executed beside the environment fields, and "
+        "the images that follow show the scene after the call."
     ),
     parameters=object_schema(
         {
             "instruction": {
                 "type": "string",
-                "description": "The immediate robot objective stated without provider names.",
+                "description": (
+                    "The task for the policy in plain language, without provider or model names. "
+                    "Pass the instruction you were given exactly as written, matching its casing "
+                    "and punctuation; the policy's text input is not normalized, and any other "
+                    "wording is outside its training."
+                ),
             },
             "max_actions": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": MAX_ACTIONS_LIMIT,
                 "description": (
-                    "Upper bound on VLA actions executed in this call "
-                    "(default 25, maximum 200). The tool re-predicts between "
-                    "chunks until the budget is spent or the episode ends, so "
-                    "one call completes a whole skill segment; prefer the "
-                    "default over small values. Simulator steps may exceed this "
-                    "count when the backend expands one action into several "
-                    "steps; the response reports both."
+                    "Upper bound on policy actions executed in this call. Omit it to use the run's "
+                    "default; the maximum in this schema is the ceiling the run enforces, and "
+                    "asking for more fails the call. Leave it at the default: the policy "
+                    "re-predicts from a fresh camera frame every few actions, so a long call is "
+                    "still closed-loop, and the call ends as soon as the episode ends. A smaller "
+                    "value only hands control back before the policy has completed what it "
+                    "started. The response reports actions_executed and simulator_steps_executed."
                 ),
             },
         },
@@ -111,12 +120,12 @@ def vla_act_spec(*, max_actions_limit: int = MAX_ACTIONS_LIMIT) -> ToolSpec:
     max_actions = parameters["properties"]["max_actions"]
     max_actions["maximum"] = limit
     max_actions["description"] = (
-        "Upper bound on VLA actions executed in this call "
-        f"(default and maximum {limit} for this run). The tool re-predicts "
-        "between chunks until the budget is spent or the episode ends, so one "
-        "call completes a whole skill segment; prefer the default over small "
-        "values. Simulator steps may exceed this count when the backend "
-        "expands one action into several steps; the response reports both."
+        f"Upper bound on policy actions executed in this call (default and maximum {limit} for "
+        "this run); asking for more fails the call. Leave it at the default: the policy "
+        "re-predicts from a fresh camera frame every few actions, so a long call is still "
+        "closed-loop, and the call ends as soon as the episode ends. A smaller value only hands "
+        "control back before the policy has completed what it started. The response reports "
+        "actions_executed and simulator_steps_executed."
     )
     return replace(VLA_ACT_SPEC, parameters=parameters)
 
