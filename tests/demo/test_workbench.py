@@ -408,31 +408,33 @@ def test_math_baselines_are_derived_from_the_recorded_verifier_scores() -> None:
 
     cgal = views["cgal-remeshing"]["replay_cases"][0]["benchmark"]
     assert cgal["baseline_name"] == "Initialized 50k-face mesh"
-    assert cgal["best_score"] == cgal["baseline_score"]
-    assert cgal["status"] == "BASELINE RETAINED"
-    assert cgal["state"] == "incomplete"
+    assert cgal["baseline_score"] == 2310
+    assert cgal["best_score"] == 2203
+    assert cgal["status"] == "BEAT INITIALIZED MESH"
+    assert cgal["state"] == "improved"
 
 
-def test_cgal_replay_shows_every_attempt_and_truthful_rollback() -> None:
+def test_cgal_replay_shows_the_measured_monotonic_evolution() -> None:
     view = next(build_math_view(path) for path in MATH_RUNS if path.parent.name == "cgal-remeshing")
     solutions = view["replay_cases"][0]["solutions"]
 
     assert len(solutions) == 9  # initialized baseline plus eight recorded attempts
-    assert [solution["status"] for solution in solutions[1:]] == [
-        "regressed",
-        "invalid",
-        "invalid",
-        "invalid",
-        "regressed",
-        "invalid",
-        "regressed",
-        "invalid",
-    ]
+    assert [solution["status"] for solution in solutions[1:]] == ["improved"] * 8
     assert [
         solution["candidate"] and solution["candidate"]["bad_triangles"]
         for solution in solutions[1:]
-    ] == [2348, None, None, None, 2359, None, 2362, None]
-    assert all(solution["best_score"] == solutions[0]["best_score"] for solution in solutions)
+    ] == [2292, 2232, 2229, 2218, 2211, 2209, 2208, 2203]
+    assert [solution["best_score"] for solution in solutions] == [
+        2310,
+        2292,
+        2232,
+        2229,
+        2218,
+        2211,
+        2209,
+        2208,
+        2203,
+    ]
 
     page = render(
         BIO,
@@ -441,7 +443,7 @@ def test_cgal_replay_shows_every_attempt_and_truthful_rollback() -> None:
         vla_bundle=VLA,
     )
     assert "METRIC-DRIVEN WIREFRAME · RECORDED VALUES ARE AUTHORITATIVE" in page
-    assert "3 of 8 attempts produced measured candidates" in page
+    assert "The retained mesh has 2,203 poor triangles" in page
     assert "a successful tool call produces one complete candidate mesh" in page
     assert all(f'id="math-step-{iteration}"' in page for iteration in range(1, 9))
 

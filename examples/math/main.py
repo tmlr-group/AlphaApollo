@@ -119,16 +119,14 @@ def configured_run(
     )
 
     runtime_options = raw["runtimes"]["solver"]["options"]
-    runtime_options["model"] = model or "Codex CLI default"
+    runtime_options["model"] = model or runtime_options["model"]
     runtime_options["workspace_root"] = str(workspace_root)
     runtime_options["reuse_workspace"] = True
     runtime_options["keep_workspaces"] = keep_workspaces
     session_options = runtime_options.setdefault("session", {})
     if agent_timeout_s is not None:
         session_options["timeout_s"] = agent_timeout_s
-    if model is None:
-        session_options.pop("model", None)
-    else:
+    if model is not None:
         session_options["model"] = model
 
     verifier_options = raw["verifiers"][task.verifier_key]["options"]["config"]
@@ -180,7 +178,8 @@ def run_task(
         {
             "run_id": run_id,
             "generated_at": datetime.now(timezone.utc).isoformat(),
-            "model": model or "Codex CLI configured default",
+            "model": str(config.runtimes["solver"].options["model"]),
+            "reasoning_effort": _reasoning_effort(config),
             "codex_cli": codex_version(),
             "trajectory_refs": list(result.trajectory_refs),
             "agent_invocations": len(retained),
@@ -210,6 +209,15 @@ def run_task(
         )
     )
     return run_root
+
+
+def _reasoning_effort(config: RunConfig) -> str | None:
+    session = config.runtimes["solver"].options.get("session", {})
+    for override in session.get("config_overrides", ()):
+        key, _, value = str(override).partition("=")
+        if key == "model_reasoning_effort":
+            return value.strip("\"'")
+    return None
 
 
 def _display_path(path: Path) -> str:

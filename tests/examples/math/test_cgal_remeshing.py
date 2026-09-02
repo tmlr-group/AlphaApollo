@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.common.execution.tools import ToolCatalog
+from alphaapollo.common.execution.tools import ToolCatalog, ToolResponse
 from alphaapollo.common.execution.tools.cgal import (
     CGAL_SURFACE_REMESH_SPEC,
     CGAL_SURFACE_REMESH_TOOL_ID,
@@ -32,6 +32,7 @@ from examples.math.cgal_remeshing.problem import (
 )
 from examples.math.cgal_remeshing.runner import CgalProcessError, CgalToolRunner
 from examples.math.cgal_remeshing.smoke import write_small_fixture
+from examples.math.cgal_remeshing.verifier import CgalFeedbackVerifier
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 SUITE_PATH = REPOSITORY_ROOT / "examples" / "math" / "cgal_remeshing" / "instances" / "suite.json"
@@ -83,6 +84,54 @@ def test_suite_and_strategy_have_one_strict_bounded_contract() -> None:
     assert strategy.batch_faces == 600
     with pytest.raises(StrategyError, match="fields must be exactly"):
         parse_strategy({**raw_strategy, "unexpected": True})
+
+
+class RecordingCandidateTool:
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, Any]] = []
+
+    def execute(self, request: Any, context: Any) -> ToolResponse:
+        self.calls.append((request, context))
+        return ToolResponse(call_id=request.call_id, tool_id=request.tool_id)
+
+
+def test_feedback_verifier_runs_cgal_after_the_agent_selects_controls(tmp_path: Path) -> None:
+    suite = load_suite(SUITE_PATH)
+    verifier = CgalFeedbackVerifier(
+        suite,
+        workspace=tmp_path / "agent",
+        algorithm_versions=tmp_path / "versions",
+        round_budget=8,
+        timeout_s=30,
+    )
+    tool = RecordingCandidateTool()
+    verifier._candidate_tool = tool
+    strategy = parse_strategy(
+        {
+            "algorithm": "calibrated first step",
+            "focus": "quality",
+            "batch_faces": 1200,
+            "target_edge_scale": 0.95,
+            "placement_policy": "bounded_normal_change",
+        }
+    )
+
+    verifier._generate_candidate(strategy, iteration=1)
+
+    assert len(tool.calls) == 1
+    request, context = tool.calls[0]
+    assert request.source == "workflow"
+    assert request.arguments == {
+        "input_mesh": "incumbent.ply",
+        "output_mesh": "candidate.ply",
+        "face_budget": 50_000,
+        "focus": "quality",
+        "batch_faces": 1200,
+        "target_edge_scale": 0.95,
+        "placement_policy": "bounded_normal_change",
+    }
+    assert context.actor == "optimizer"
+    assert context.timeout_s == 30
 
 
 def test_metric_rank_and_invariants_prefer_legal_lower_error() -> None:

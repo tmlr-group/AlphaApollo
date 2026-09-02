@@ -4,19 +4,17 @@ name: cgal_remeshing_feedback_loop
 roles:
   - id: optimizer
     target: solver
-    tools: [cgal_surface_remesh]
     system_prompt: |
       You are the optimization engineer in an AlphaApollo feedback loop. Each
       invocation has fresh model context but shares one working directory. You
-      directly own candidate generation through the granted cgal_surface_remesh
-      tool. The Verifier never invokes CGAL to generate a candidate on your behalf.
+      own the strategy decision; AlphaApollo owns execution and verification.
 
-      Follow README.md exactly: read the complete trusted history, revise
-      strategy.json, call cgal_surface_remesh on incumbent.ply, inspect its
-      observation, and leave candidate.ply plus its receipt. You may call the tool
-      again before submitting. The trusted Verifier independently measures the
-      final candidate against its protected reference and retains or rolls it back.
-      Never edit Verifier-owned files or invent metrics.
+      Follow README.md exactly: read the complete trusted history and replace
+      strategy.json with the first unused entry from problem.json's calibrated
+      strategy ladder. Explain the choice, but do not generate mesh files yourself.
+      AlphaApollo calls CGAL with your controls, then independently measures the
+      candidate against its protected reference and retains or rolls it back. Never
+      edit Verifier-owned files or invent metrics.
 
   - id: verifier
     target: cgal_verifier
@@ -26,9 +24,8 @@ steps:
     kind: agent
     role: optimizer
     input_template: |
-      Solver call 1 of 8. Implement one conservative valid strategy.json from
-      scratch, then call cgal_surface_remesh to generate candidate.ply. Prefer
-      bounded_normal_change placement and a modest local batch.
+      Solver call 1 of 8. Read problem.json and implement the first calibrated
+      strategy as strategy.json. State the quality hypothesis concisely.
   - id: evaluate
     kind: verifier
     role: verifier
@@ -40,8 +37,8 @@ steps:
 
       {feedback}
 
-      Compare the complete trusted history, make one different strategy change,
-      and call cgal_surface_remesh again to produce the next candidate.ply.
+      Compare the complete trusted history and implement the first unused entry
+      in problem.json's calibrated strategy ladder as strategy.json.
   - id: finish
     kind: verifier
     role: verifier

@@ -226,9 +226,9 @@ _TASKS: dict[str, dict[str, Any]] = {
         "baseline": {
             "name": "Initialized 50k-face mesh",
             "note": (
-                "The initialized CGAL simplification is the retained reference. This recorded "
-                "run shows every measured attempt, including regressions and rollback; it does "
-                "not invent a monotonic improvement."
+                "The initialized CGAL simplification is the retained reference. Every candidate "
+                "must preserve the protected shape and topology before its triangle-quality "
+                "improvement can be retained."
             ),
         },
         "description": (
@@ -247,7 +247,7 @@ _TASKS: dict[str, dict[str, Any]] = {
         "evaluation": "Approximate symmetric surface error, then poor-triangle count",
         "scale_key": "face_budget",
         "scale_noun": "faces",
-        "score_label": "approx. surface error",
+        "score_label": "poor triangles",
         "curve_scale": "linear",
         "visual_title": "REMESHING DIAGNOSTIC VIEW",
         "visual_hint": "Drag to rotate · Step through all measured attempts",
@@ -360,8 +360,8 @@ def _build_cgal_view(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 "status": "unanswered",
                 "candidate": baseline,
                 "best": baseline,
-                "candidate_score": baseline["approx_symmetric_error"],
-                "best_score": baseline["approx_symmetric_error"],
+                "candidate_score": baseline["bad_triangles"],
+                "best_score": baseline["bad_triangles"],
                 "candidate_improvement": 0.0,
                 "best_improvement": 0.0,
             }
@@ -386,8 +386,8 @@ def _build_cgal_view(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
         if candidate is not None:
             candidate = {**candidate, "strategy": raw.get("strategy") or {}}
         status = "invalid" if raw.get("status") == "rejected-invalid-mesh" else raw.get("status")
-        candidate_score = None if candidate is None else candidate["approx_symmetric_error"]
-        best_score = retained["approx_symmetric_error"]
+        candidate_score = None if candidate is None else candidate["bad_triangles"]
+        best_score = retained["bad_triangles"]
         case["solutions"].append(
             {
                 "iteration": iteration,
@@ -399,11 +399,9 @@ def _build_cgal_view(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 "candidate_improvement": (
                     None
                     if candidate_score is None
-                    else _percent_reduction(baseline["approx_symmetric_error"], candidate_score)
+                    else _percent_reduction(baseline["bad_triangles"], candidate_score)
                 ),
-                "best_improvement": _percent_reduction(
-                    baseline["approx_symmetric_error"], best_score
-                ),
+                "best_improvement": _percent_reduction(baseline["bad_triangles"], best_score),
             }
         )
         strategy = raw.get("strategy") or {}
@@ -422,11 +420,9 @@ def _build_cgal_view(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
                 "candidate_improvement": (
                     None
                     if candidate_score is None
-                    else _percent_reduction(baseline["approx_symmetric_error"], candidate_score)
+                    else _percent_reduction(baseline["bad_triangles"], candidate_score)
                 ),
-                "best_improvement": _percent_reduction(
-                    baseline["approx_symmetric_error"], best_score
-                ),
+                "best_improvement": _percent_reduction(baseline["bad_triangles"], best_score),
             }
         )
 

@@ -18,35 +18,34 @@ def _data() -> dict:
     return json.loads(match.group(1))
 
 
-def test_presentation_explains_the_task_and_tool_in_beginner_language() -> None:
+def test_presentation_explains_the_task_and_pipeline_concisely() -> None:
     page = (PRESENTATION / "index.html").read_text(encoding="utf-8")
 
-    assert "把 3D 模型表面的坏三角形修好，但不让模型走样" in page
-    assert "一个 3D 模型由 50,000 个小三角形拼成" in page
-    assert "过细、过尖的三角形会让后续几何计算不稳定" in page
-    assert "修改前 · 当前最好网格" in page
-    assert "修改后 · 本轮新网格" in page
-    assert "CGAL · 真正动手" in page
-    assert "三角形总数" in page
-    assert "洞和连接关系" in page
-    assert "整体外形偏差" in page
-    assert "棱角位置偏移" in page
-    assert "如果没有 CGAL" in page
-    assert "没有可测量的新结果" in page
+    assert "保形网格优化" in page
+    assert "最小角 &lt; 15° 的劣质三角形" in page
+    assert "Stanford Armadillo" in page
+    assert "外形误差不增加" in page
+    assert "拓扑不变" in page
+    assert "无自相交" in page
+    assert "真实优化轨迹" in page
+    assert "gpt-5.6-sol · high" in page
+    assert "生成真实候选网格" in page
+    assert "独立计算质量与约束" in page
+    assert "只保留更优合法解" in page
+    assert "没有 CGAL，策略只是一段文本" in page
     assert "unified-nav" not in page
-    assert page.count("<h2>") == 2
+    assert "<canvas" not in page
 
 
-def test_presentation_makes_accept_and_rollback_reason_explicit() -> None:
+def test_presentation_makes_selection_decisions_explicit() -> None:
     script = (PRESENTATION / "app.js").read_text(encoding="utf-8")
 
-    assert "本轮更好，保留新网格" in script
-    assert "本轮变差，丢弃新网格" in script
-    assert "没有工具产物，本轮无效" in script
-    assert "坏三角形少了" in script
-    assert "坏三角形多了" in script
-    assert "真正保留的网格不变" in script
-    assert "lastMeasuredRound()" in script
+    assert "接受候选 · 改善" in script
+    assert "拒绝候选 · 保留上一版" in script
+    assert "未产生候选" in script
+    assert "所有硬约束通过" in script
+    assert "Verifier 检测到非法几何变化" in script
+    assert "candidate_metrics?.bad_triangles" in script
 
 
 def test_presentation_uses_the_published_real_workflow_trace() -> None:
@@ -54,30 +53,31 @@ def test_presentation_uses_the_published_real_workflow_trace() -> None:
     rounds = data["rounds"]
 
     assert data["schema_version"] == 2
-    assert data["run"]["run_id"] == "20260902T091149903363Z"
-    assert data["run"]["model"] == "Codex CLI configured default"
+    assert data["run"]["run_id"] == "20260902T104327334396Z"
+    assert data["run"]["model"] == "gpt-5.6-sol"
+    assert data["run"]["reasoning_effort"] == "high"
     assert data["run"]["codex_cli"] == "codex-cli 0.149.0"
     assert data["run"]["agent_invocations"] == 8
     assert len(data["run"]["trajectory_refs"]) == 8
     assert len(rounds) == 8
-    assert [round_["status"] for round_ in rounds] == [
-        "regressed",
-        "invalid",
-        "invalid",
-        "invalid",
-        "regressed",
-        "invalid",
-        "regressed",
-        "invalid",
-    ]
+    assert [round_["status"] for round_ in rounds] == ["improved"] * 8
     assert [
         round_["candidate_metrics"] and round_["candidate_metrics"]["bad_triangles"]
         for round_ in rounds
-    ] == [2348, None, None, None, 2359, None, 2362, None]
-    assert [round_["retained_metrics"]["bad_triangles"] for round_ in rounds] == [2310] * 8
-    assert sum(round_["tool_receipt"] is not None for round_ in rounds) == 3
+    ] == [2292, 2232, 2229, 2218, 2211, 2209, 2208, 2203]
+    assert [round_["retained_metrics"]["bad_triangles"] for round_ in rounds] == [
+        2292,
+        2232,
+        2229,
+        2218,
+        2211,
+        2209,
+        2208,
+        2203,
+    ]
+    assert sum(round_["tool_receipt"] is not None for round_ in rounds) == 8
     assert data["baseline"]["bad_triangles"] == 2310
-    assert data["retained_best"]["bad_triangles"] == 2310
+    assert data["retained_best"]["bad_triangles"] == 2203
 
 
 def test_published_trace_does_not_leak_a_local_workspace_path() -> None:

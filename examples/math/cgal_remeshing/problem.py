@@ -237,17 +237,18 @@ def write_demo_javascript(payload: dict[str, Any], path: Path) -> None:
         for field in ("agent_summary", "error"):
             value = round_.get(field)
             if isinstance(value, str):
-                round_[field] = _redact_candidate_workspace_path(value)
+                round_[field] = _redact_workspace_paths(value)
     path.parent.mkdir(parents=True, exist_ok=True)
     encoded = json.dumps(public_payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     path.write_text(f"window.ALPHAAPOLLO_MATH_RUN={encoded};\n", encoding="utf-8")
 
 
-def _redact_candidate_workspace_path(value: str) -> str:
+def _redact_workspace_paths(value: str) -> str:
     """Keep published replay text useful without exposing an operator workspace."""
 
     return re.sub(
-        r"/(?:[^/)\s'\"`]+/)+(candidate\.ply(?:\.cgal\.json)?)",
+        r"/(?:[^/)\s'\"`]+/)+((?:candidate|incumbent)\.ply(?:\.cgal\.json)?|"
+        r"(?:strategy|problem|experiment_history|last_evaluation)\.json)",
         r"\1",
         value,
     )

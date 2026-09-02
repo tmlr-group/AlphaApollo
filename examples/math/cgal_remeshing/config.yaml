@@ -11,16 +11,17 @@ runtimes:
     type: external
     options:
       agent: codex
-      model: Codex CLI default
+      model: gpt-5.6-sol
       concurrency: 1
       reuse_workspace: true
       keep_workspaces: true
       workspace_root: runs/math/cgal-remeshing/workspaces
       session:
         timeout_s: 900
-        # Current headless Codex approves MCP calls through --approve-for-me;
-        # the CGAL adapter itself confines paths and runs in networkless Podman.
-        sandbox: null
+        model: gpt-5.6-sol
+        sandbox: workspace-write
+        config_overrides:
+          - 'model_reasoning_effort="high"'
 verifiers:
   cgal_verifier:
     type: custom
