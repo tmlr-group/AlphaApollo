@@ -91,6 +91,24 @@ def math_search_name(workflow_name: str) -> str:
         ) from exc
 
 
+def validate_math_memory_composition(
+    config: MemoryConfig,
+    *,
+    workflow_name: str,
+    environment_type: str,
+) -> None:
+    """Reject an unusable MathMemory recipe before resources are constructed."""
+
+    if environment_type != "circle_packing":
+        raise ValueError("MathMemory requires environment.type='circle_packing'")
+    settings = _validated_math_memory_settings(config, workflow_name=workflow_name)
+    _validated_skydiscover_database_config(
+        settings.search_name,
+        settings.database_options,
+        Path("."),
+    )
+
+
 class MathMemoryAdapter:
     """Project evaluated Math candidates into the shared memory contract."""
 
@@ -157,6 +175,15 @@ class MathMemoryAdapter:
             ),
             lifetime=MemoryLifetime.PERSISTENT if self._cross_run else MemoryLifetime.RUN,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _MathMemorySettings:
+    search_name: str
+    options: Mapping[str, Any]
+    database_options: Mapping[str, Any]
+    initial_program_path: Path
+    initial_program: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,37 +268,17 @@ class MathMemorySession(WorkflowMemorySession):
         environment_factory: Callable[[AgentTask], object],
         runtime: object,
     ) -> None:
-        if config.adapter != "math":
-            raise ValueError("MathMemorySession requires memory.adapter='math'")
-        self.search_name = math_search_name(workflow_name)
-        options = _validated_options(config.options)
+        settings = _validated_math_memory_settings(config, workflow_name=workflow_name)
+        self.search_name = settings.search_name
+        options = settings.options
         self.candidate_budget = int(options.get("candidate_budget", 10))
         self.num_context_programs = int(options.get("num_context_programs", 4))
         self.random_seed = int(options.get("random_seed", 0))
         self.retry_times = int(options.get("retry_times", 3))
         self.max_context_chars = int(options.get("max_context_chars", 400_000))
-        self.database_options = options.get("database", {})
-        if self.search_name == "adaevolve":
-            ada_attempts = (
-                1 + int(self.database_options.get("max_error_retries", 2))
-                if bool(self.database_options.get("enable_error_retry", True))
-                else 1
-            )
-            if self.retry_times != ada_attempts:
-                raise ValueError(
-                    "memory.options.retry_times must equal AdaEvolve's native total "
-                    f"attempt count ({ada_attempts})"
-                )
-        initial_program_path = Path(str(options["initial_program_path"]))
-        try:
-            self.initial_program = initial_program_path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise RuntimeError(
-                f"could not read Math initial program {initial_program_path}: {exc}"
-            ) from exc
-        if not self.initial_program.strip():
-            raise ValueError("Math initial program must be non-empty")
-        self.initial_program_path = initial_program_path
+        self.database_options = settings.database_options
+        self.initial_program = settings.initial_program
+        self.initial_program_path = settings.initial_program_path
         self.initial_program_sha256 = hashlib.sha256(
             self.initial_program.encode("utf-8")
         ).hexdigest()
@@ -1147,6 +1154,45 @@ class MathMemorySession(WorkflowMemorySession):
         )
 
 
+def _validated_math_memory_settings(
+    config: MemoryConfig,
+    *,
+    workflow_name: str,
+) -> _MathMemorySettings:
+    if config.adapter != "math":
+        raise ValueError("MathMemory requires memory.adapter='math'")
+    search_name = math_search_name(workflow_name)
+    options = _validated_options(config.options)
+    database_options = options["database"]
+    if search_name == "adaevolve":
+        ada_attempts = (
+            1 + int(database_options.get("max_error_retries", 2))
+            if bool(database_options.get("enable_error_retry", True))
+            else 1
+        )
+        if options.get("retry_times", 3) != ada_attempts:
+            raise ValueError(
+                "memory.options.retry_times must equal AdaEvolve's native total "
+                f"attempt count ({ada_attempts})"
+            )
+    initial_program_path = Path(options["initial_program_path"])
+    try:
+        initial_program = initial_program_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(
+            f"could not read Math initial program {initial_program_path}: {exc}"
+        ) from exc
+    if not initial_program.strip():
+        raise ValueError("Math initial program must be non-empty")
+    return _MathMemorySettings(
+        search_name=search_name,
+        options=options,
+        database_options=database_options,
+        initial_program_path=initial_program_path,
+        initial_program=initial_program,
+    )
+
+
 def _validated_options(value: Mapping[str, object]) -> dict[str, Any]:
     options = _thaw_json(value)
     unknown = sorted(set(options) - _ROOT_OPTION_KEYS)
@@ -1179,6 +1225,19 @@ def _load_skydiscover_database(
     options: Mapping[str, object],
     checkpoint_path: Path,
 ) -> tuple[object, type]:
+    config, database_type, program_type = _validated_skydiscover_database_config(
+        search_name,
+        options,
+        checkpoint_path,
+    )
+    return database_type(search_name, config), program_type
+
+
+def _validated_skydiscover_database_config(
+    search_name: str,
+    options: Mapping[str, object],
+    checkpoint_path: Path,
+) -> tuple[object, type, type]:
     try:
         from skydiscover.config import (
             AdaEvolveDatabaseConfig,
@@ -1219,7 +1278,7 @@ def _load_skydiscover_database(
         log_prompts=True,
         **dict(options),
     )
-    return database_type(search_name, config), Program
+    return config, database_type, Program
 
 
 def _load_skydiscover_prompt_builder(

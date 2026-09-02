@@ -575,11 +575,28 @@ class _AgentVerifierSpec:
     config: AgentVerifierConfig
 
 
+def _validate_math_memory_composition(config: RunConfig) -> None:
+    memory = config.memory
+    if memory is None or memory.adapter != "math":
+        return
+    from alphaapollo.workflows.memory.math import validate_math_memory_composition
+
+    try:
+        validate_math_memory_composition(
+            memory,
+            workflow_name=config.workflow.name,
+            environment_type=config.environment.type,
+        )
+    except (TypeError, ValueError, RuntimeError) as exc:
+        raise ConfigError(f"invalid MathMemory composition: {exc}") from exc
+
+
 def _validate_composition_config(
     config: RunConfig,
 ) -> dict[str, _AgentVerifierSpec | None]:
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
+    _validate_math_memory_composition(config)
     for name, resource in config.runtimes.items():
         _validate_runtime_resource(name, resource)
     _validate_environment_resource(config.environment)

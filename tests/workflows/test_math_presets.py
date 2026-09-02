@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.workflows.config import _thaw_json, load_run_config, load_workflow_config
+from alphaapollo.workflows.resources import validate_composition_config
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
 PRESET_ROOT = REPOSITORY_ROOT / "alphaapollo" / "configs" / "preset" / "math"
@@ -68,6 +69,13 @@ def test_circle_packing_math_example_uses_official_policy_and_twenty_rounds(
     assert config.execution.samples == 1
     assert config.execution.limit == 1
     assert config.workflow.ensemble is None
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_circle_packing_math_example_is_a_valid_composition(method: str) -> None:
+    pytest.importorskip("skydiscover")
+
+    validate_composition_config(load_run_config(EXAMPLE_ROOT / f"{method}.yaml"))
 
 
 def test_only_complete_math_search_methods_are_packaged() -> None:

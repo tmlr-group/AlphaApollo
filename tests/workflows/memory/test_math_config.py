@@ -9,6 +9,7 @@ import pytest
 from alphaapollo.workflows.config import ConfigError, config_digest, parse_run_config
 from alphaapollo.workflows.memory.adapter import build_workflow_memory_adapter
 from alphaapollo.workflows.memory.math import MathMemoryAdapter, math_search_name
+from alphaapollo.workflows.resources import compose_resources, validate_composition_config
 
 
 def _run_config(memory: dict[str, object]) -> dict[str, object]:
@@ -36,7 +37,17 @@ def _run_config(memory: dict[str, object]) -> dict[str, object]:
             "transitions": [],
         },
         "dataset": {"path": "tasks.jsonl"},
-        "runtimes": {"solver": {"type": "fake"}},
+        "runtimes": {
+            "solver": {
+                "type": "alphaapollo",
+                "options": {
+                    "backend": {"type": "fake"},
+                    "model": "offline-model",
+                    "sampling": {"temperature": 0.0, "max_tokens": 64},
+                    "max_turns": 1,
+                },
+            }
+        },
         "verifiers": {},
         "environment": {"type": "default"},
         "output": {"directory": "runs"},
@@ -122,6 +133,96 @@ def test_math_workflow_name_is_the_only_algorithm_selector() -> None:
         math_search_name("math_gepa_native")
     with pytest.raises(ValueError, match="supported Math workflow"):
         math_search_name("math_evox")
+
+
+def test_math_composition_requires_circle_packing_before_resource_creation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initial_program = tmp_path / "initial_program.py"
+    initial_program.write_text("def run_packing():\n    return 1\n", encoding="utf-8")
+    config = parse_run_config(
+        _run_config(
+            {
+                "adapter": "math",
+                "options": {"initial_program_path": str(initial_program)},
+            }
+        ),
+        base_dir=tmp_path,
+    )
+
+    created = False
+
+    def must_not_create(*_args: object, **_kwargs: object) -> object:
+        nonlocal created
+        created = True
+        raise AssertionError("runtime must not be created for invalid MathMemory config")
+
+    monkeypatch.setattr("alphaapollo.workflows.resources._build_runtime", must_not_create)
+
+    with pytest.raises(ConfigError, match="environment.type='circle_packing'"):
+        compose_resources(config)
+
+    assert created is False
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"candidate_budget": 0}, "candidate_budget"),
+        ({}, "initial_program_path"),
+    ],
+)
+def test_math_composition_rejects_invalid_root_options(
+    tmp_path: Path,
+    options: dict[str, object],
+    message: str,
+) -> None:
+    raw = _run_config({"adapter": "math", "options": options})
+    raw["environment"] = {"type": "circle_packing"}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    with pytest.raises(ConfigError, match=message):
+        validate_composition_config(config)
+
+
+def test_math_composition_rejects_unsupported_workflow(tmp_path: Path) -> None:
+    initial_program = tmp_path / "initial_program.py"
+    initial_program.write_text("def run_packing():\n    return 1\n", encoding="utf-8")
+    raw = _run_config(
+        {
+            "adapter": "math",
+            "options": {"initial_program_path": str(initial_program)},
+        }
+    )
+    workflow = raw["workflow"]
+    assert isinstance(workflow, dict)
+    workflow["name"] = "math_gepa_native"
+    raw["environment"] = {"type": "circle_packing"}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    with pytest.raises(ConfigError, match="supported Math workflow"):
+        validate_composition_config(config)
+
+
+def test_math_composition_rejects_unknown_database_options(tmp_path: Path) -> None:
+    pytest.importorskip("skydiscover")
+    initial_program = tmp_path / "initial_program.py"
+    initial_program.write_text("def run_packing():\n    return 1\n", encoding="utf-8")
+    raw = _run_config(
+        {
+            "adapter": "math",
+            "options": {
+                "initial_program_path": str(initial_program),
+                "database": {"unknown_option": True},
+            },
+        }
+    )
+    raw["environment"] = {"type": "circle_packing"}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    with pytest.raises(ConfigError, match="unknown topk database options"):
+        validate_composition_config(config)
 
 
 def test_builtin_factory_registers_math_without_importing_skydiscover() -> None:
