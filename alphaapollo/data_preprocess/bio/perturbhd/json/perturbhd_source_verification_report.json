@@ -114,6 +114,7 @@
         "gate-a",
         "gate-b",
         "representative",
+        "split-generation",
         "all"
       ],
       "title": "Scope",

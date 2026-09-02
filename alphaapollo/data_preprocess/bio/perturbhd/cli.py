@@ -25,6 +25,7 @@ from .source_and_splits import (
     verify_sources,
     write_json_atomic,
 )
+from .split_generation import generate_owned_split_manifests
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -38,7 +39,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     verify.add_argument("--output-root", type=Path, required=True)
     verify.add_argument(
         "--scope",
-        choices=("gate-a", "gate-b", "representative", "all"),
+        choices=("gate-a", "gate-b", "representative", "split-generation", "all"),
         default="all",
     )
     conform = commands.add_parser("conform", help="compare canonical metrics to official artifacts")
@@ -55,6 +56,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     splits.add_argument("--reference-split-build", type=Path)
     splits.add_argument("--environment-digest")
     splits.add_argument("--output-root", type=Path, required=True)
+    owned_splits = build_commands.add_parser(
+        "owned-splits",
+        help="generate content-bound official splits with cell-gears",
+    )
+    owned_splits.add_argument("--cache-root", type=Path, required=True)
+    owned_splits.add_argument("--output-root", type=Path, required=True)
     unit = build_commands.add_parser("unit", help="reconstruct one raw evaluation unit")
     unit.add_argument("--unit", choices=(REPRESENTATIVE_UNIT,), required=True)
     unit.add_argument("--cache-root", type=Path, required=True)
@@ -137,6 +144,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.output_root,
                 environment_digest=args.environment_digest,
             )
+        report_path = args.output_root / "split-build" / "reports" / "split-build.json"
+        print(
+            json.dumps(
+                {
+                    "status": report.status,
+                    "manifests": len(report.manifests),
+                    "report": str(report_path),
+                },
+                sort_keys=True,
+            )
+        )
+        return {"passed": 0, "inconclusive": 2, "failed": 1}[report.status]
+    if args.command == "build" and args.build_command == "owned-splits":
+        report = generate_owned_split_manifests(
+            args.cache_root,
+            args.output_root,
+        )
         report_path = args.output_root / "split-build" / "reports" / "split-build.json"
         print(
             json.dumps(

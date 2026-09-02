@@ -117,6 +117,32 @@
       "sha256": "sha256:27e48f776cda235ad5b63acaecc3136853ee79c6447d883ce2b070a4d2d47b75",
       "source_id": "msigdb-h-all-2023-1-hs",
       "uri": "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2023.1.Hs/h.all.v2023.1.Hs.symbols.gmt"
+    },
+    {
+      "expected_size": 9462558,
+      "filename": "gene2go.pkl",
+      "identity_status": "verified",
+      "license_id": "CC0-1.0",
+      "license_status": "known",
+      "policy": {"cache": true, "ci_download": false, "redistribute": true, "user_supplied": false},
+      "revision": null,
+      "role": "split-resource",
+      "sha256": "sha256:f145c5e84a53048d87942a417d870a4f2d8db50200b96e492b358c13aba8c771",
+      "source_id": "gears-gene2go",
+      "uri": "https://dataverse.harvard.edu/api/access/datafile/6153417"
+    },
+    {
+      "expected_size": 558811,
+      "filename": "essential_all_data_pert_genes.pkl",
+      "identity_status": "verified",
+      "license_id": "CC0-1.0",
+      "license_status": "known",
+      "policy": {"cache": true, "ci_download": false, "redistribute": true, "user_supplied": false},
+      "revision": null,
+      "role": "split-resource",
+      "sha256": "sha256:46c3dfe354d8ad5c0da22c69f3d0ca451987b1a61ed9d984279b22b9565ff8d7",
+      "source_id": "gears-essential-pert-genes",
+      "uri": "https://dataverse.harvard.edu/api/access/datafile/6934320"
     }
   ],
   "schema_version": 1,

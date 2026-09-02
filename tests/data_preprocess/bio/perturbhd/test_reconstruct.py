@@ -19,6 +19,7 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     ANALYSIS_ARCHIVE_DIGEST,
     DATASET_IDS,
     GATE_B_SOURCE_IDS,
+    SPLIT_GENERATION_SOURCE_IDS,
     PerturbHDSourceVerificationReport,
     PerturbHDSplitManifest,
     SourceVerificationEntry,
@@ -46,7 +47,7 @@ def test_source_registry_separates_verified_identity_from_license_status() -> No
     registry = load_source_registry()
     entries = {entry.source_id: entry for entry in registry.entries}
 
-    assert len(entries) == 9
+    assert len(entries) == 11
     assert entries["analysis-data"].expected_size == 130_762_332
     assert entries["analysis-data"].identity_status == "verified"
     assert entries["analysis-data"].license_id == "CC-BY-4.0"
@@ -61,6 +62,29 @@ def test_source_registry_separates_verified_identity_from_license_status() -> No
     )
     assert hallmark.identity_status == "verified"
     assert hallmark.license_id == "CC-BY-4.0"
+    assert entries["gears-gene2go"].sha256 == (
+        "sha256:f145c5e84a53048d87942a417d870a4f2d8db50200b96e492b358c13aba8c771"
+    )
+    assert entries["gears-gene2go"].license_id == "CC0-1.0"
+    assert entries["gears-essential-pert-genes"].sha256 == (
+        "sha256:46c3dfe354d8ad5c0da22c69f3d0ca451987b1a61ed9d984279b22b9565ff8d7"
+    )
+    assert entries["gears-essential-pert-genes"].license_id == "CC0-1.0"
+
+
+def test_split_generation_scope_contains_only_owned_runner_inputs(tmp_path: Path) -> None:
+    registry = load_source_registry()
+    entries = {entry.source_id: entry for entry in registry.entries}
+    for source_id in SPLIT_GENERATION_SOURCE_IDS:
+        entry = entries[source_id]
+        path = tmp_path / "downloads" / source_id / entry.filename
+        path.parent.mkdir(parents=True)
+        path.write_bytes(source_id.encode())
+
+    report = verify_sources(tmp_path, scope="split-generation")
+
+    assert {entry.source_id for entry in report.entries} == set(SPLIT_GENERATION_SOURCE_IDS)
+    assert "perturb-hd-repository" not in {entry.source_id for entry in report.entries}
 
 
 @pytest.mark.parametrize(

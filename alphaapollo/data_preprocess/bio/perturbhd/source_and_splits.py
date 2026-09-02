@@ -33,10 +33,12 @@ from .contracts import (
     GATE_B_SOURCE_IDS,
     REPRESENTATIVE_SOURCE_IDS,
     SOURCE_IDS,
+    SPLIT_GENERATION_SOURCE_IDS,
     PerturbHDSourceEntry,
     PerturbHDSourceRegistry,
     PerturbHDSourceVerificationReport,
     PerturbHDSplitBuildReport,
+    PerturbHDSplitGenerationReceipt,
     PerturbHDSplitManifest,
     SourceVerificationEntry,
     SplitManifestEvidence,
@@ -55,6 +57,7 @@ _ALLOWED_DOWNLOAD_HOST_SUFFIXES = (
     "broadinstitute.org",
     "figshare.com",
     "nih.gov",
+    "dataverse.harvard.edu",
 )
 
 
@@ -78,6 +81,58 @@ def source_path(entry: PerturbHDSourceEntry, cache_root: Path) -> Path:
     if entry.filename is None:
         raise ValueError(f"source {entry.source_id} is a revision, not a file")
     return Path(cache_root).expanduser().resolve() / "downloads" / entry.source_id / entry.filename
+
+
+def validate_owned_split_reference(
+    split_build: Path,
+    split_report: PerturbHDSplitBuildReport,
+    split_receipt: PerturbHDSplitGenerationReceipt,
+) -> None:
+    """Resolve every owned manifest to the published pinned-archive reference."""
+
+    split_build = Path(split_build)
+    reference_root = split_build / "reference"
+    reference_report = load_contract(
+        reference_root / "reports" / "split-build.json",
+        PerturbHDSplitBuildReport,
+    )
+    if (
+        reference_report.digest != split_receipt.reference_split_build_digest
+        or split_report.reference_split_build_digest != reference_report.digest
+        or reference_report.status != "inconclusive"
+        or reference_report.analysis_archive_digest != ANALYSIS_ARCHIVE_DIGEST
+        or reference_report.source_registry_digest != split_report.source_registry_digest
+        or {item.evidence_source for item in reference_report.manifests} != {"artifact-derived"}
+    ):
+        raise ValueError("owned split reference report does not match its receipt")
+    owned_evidence = {item.unit_id: item for item in split_report.manifests}
+    reference_evidence = {item.unit_id: item for item in reference_report.manifests}
+    expected_units = {
+        unit_id(dataset_id, seed) for dataset_id in DATASET_IDS for seed in range(1, 4)
+    }
+    if set(owned_evidence) != expected_units or set(reference_evidence) != expected_units:
+        raise ValueError("owned split reference does not contain exactly twelve units")
+    for identity in sorted(expected_units):
+        owned_manifest = load_contract(
+            split_build / "splits" / f"{identity}.json",
+            PerturbHDSplitManifest,
+        )
+        reference_manifest = load_contract(
+            reference_root / "splits" / f"{identity}.json",
+            PerturbHDSplitManifest,
+        )
+        owned = owned_evidence[identity]
+        reference = reference_evidence[identity]
+        if (
+            owned.manifest_digest != owned_manifest.digest
+            or owned.reference_manifest_digest != reference_manifest.digest
+            or owned.membership_match is not True
+            or reference.manifest_digest != reference_manifest.digest
+            or reference.member_count != len(reference_manifest.members)
+            or reference_manifest.evidence_source != "artifact-derived"
+            or owned_manifest.members != reference_manifest.members
+        ):
+            raise ValueError("owned split manifest does not match its published reference")
 
 
 def acquire_source(source_id: str, cache_root: Path) -> Path:
@@ -202,13 +257,14 @@ def _unlink_if_inode(directory: int, name: str, expected: os.stat_result) -> Non
 def verify_sources(
     cache_root: Path,
     *,
-    scope: Literal["gate-a", "gate-b", "representative", "all"] = "all",
+    scope: Literal["gate-a", "gate-b", "representative", "split-generation", "all"] = "all",
 ) -> PerturbHDSourceVerificationReport:
     registry = load_source_registry()
     selected = {
         "gate-a": set(GATE_A_SOURCE_IDS),
         "gate-b": set(GATE_B_SOURCE_IDS),
         "representative": set(REPRESENTATIVE_SOURCE_IDS),
+        "split-generation": set(SPLIT_GENERATION_SOURCE_IDS),
         "all": set(SOURCE_IDS),
     }[scope]
     evidence: list[SourceVerificationEntry] = []
@@ -558,6 +614,19 @@ def representative_verification_failure(
         source_ids=REPRESENTATIVE_SOURCE_IDS,
         accepted_scopes={"representative", "all"},
         scope_name="representative Gate B",
+    )
+
+
+def split_generation_verification_failure(
+    registry: PerturbHDSourceRegistry,
+    verification: PerturbHDSourceVerificationReport,
+) -> str | None:
+    return _source_verification_failure(
+        registry,
+        verification,
+        source_ids=SPLIT_GENERATION_SOURCE_IDS,
+        accepted_scopes={"split-generation", "all"},
+        scope_name="split generation",
     )
 
 
@@ -1012,6 +1081,8 @@ __all__ = [
     "gate_b_verification_failure",
     "load_source_registry",
     "source_path",
+    "split_generation_verification_failure",
+    "validate_owned_split_reference",
     "verify_sources",
     "write_json_atomic",
 ]

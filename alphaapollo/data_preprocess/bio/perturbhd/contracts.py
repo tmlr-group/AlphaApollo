@@ -74,6 +74,8 @@ SOURCE_IDS = (
     "nadig-hepg2",
     "nadig-jurkat",
     "msigdb-h-all-2023-1-hs",
+    "gears-gene2go",
+    "gears-essential-pert-genes",
 )
 GATE_A_SOURCE_IDS = ("perturb-hd-repository", "analysis-data")
 GATE_B_SOURCE_IDS = (
@@ -90,7 +92,18 @@ REPRESENTATIVE_SOURCE_IDS = (
     "nadig-hepg2",
     "msigdb-h-all-2023-1-hs",
 )
-FREEZE_SOURCE_IDS = tuple(dict.fromkeys((*GATE_A_SOURCE_IDS, *GATE_B_SOURCE_IDS)))
+SPLIT_GENERATION_SOURCE_IDS = (
+    "analysis-data",
+    "replogle-k562-essential",
+    "replogle-rpe1-essential",
+    "nadig-hepg2",
+    "nadig-jurkat",
+    "gears-gene2go",
+    "gears-essential-pert-genes",
+)
+FREEZE_SOURCE_IDS = tuple(
+    dict.fromkeys((*GATE_A_SOURCE_IDS, *GATE_B_SOURCE_IDS, *SPLIT_GENERATION_SOURCE_IDS))
+)
 _IMAGE_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}\Z")
 
 StrictModel = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
@@ -119,6 +132,53 @@ def canonical_digest(value: object) -> str:
         sort_keys=True,
     ).encode()
     return f"sha256:{hashlib.sha256(payload).hexdigest()}"
+
+
+SPLIT_RUNNER_REVISION = "sha256:cf6cafb0757345afcdfa7a72ede687c2d51080ca0cdba695027cae95afbf93f5"
+SPLIT_ENVIRONMENT_IDENTITY = {
+    "platform": "Linux",
+    "machine": "x86_64",
+    "python": "3.10.12",
+    "packages": (
+        ("anndata", "0.11.4", "6ebe71cc3a6eb343f91e80e9e05114b6c86f2e42fef990383eef9004a4b50981"),
+        ("cell-gears", "0.1.2", "7cb529328fdc8226301030a2bfecb8ff246fec0842d495d962ce837359f667af"),
+        ("dcor", "0.7", "4b9d491f31ae8f72cf8c12cc949a265581b56708b8a23acb6f52718852aa050d"),
+        ("h5py", "3.16.0", "47d8f5ccc3b10e8c9590deee559143aea403f6bd859a2e3e4773daa83f26faf1"),
+        ("networkx", "3.3", "f518a745b032ee92ccc8af3675fbbdcf4559523fceed5ca5d3755c70d22a47d9"),
+        ("numpy", "1.26.4", "1297f1b60849a94a938b07383e16bde9f7f4245c1e0cb28415f0cd5b581defc5"),
+        ("pandas", "2.2.2", "d5a9db001347e3cde366e652d299b680551328ece34300e1adb0abb7fc485569"),
+        (
+            "pyarrow",
+            "25.0.1",
+            "f5523fef16d009f602d7324f54b67c683446e756b2f3c7fe5b5e6c70551009e8",
+        ),
+        (
+            "pydantic",
+            "2.13.5",
+            "4a9e961aefe675588976a4441c09f6576ae323f396d570f773e8fddbac8ac072",
+        ),
+        (
+            "pydantic-core",
+            "2.46.5",
+            "ba17ef66de59e8163d7f88ceaa1126a51e0713687c75cf405a67227f91b7946c",
+        ),
+        ("scanpy", "1.10.2", "4fd9032b3d7e8ef9631e9ce31f6c96751fc7279540563b68915e1cfbfdbddc80"),
+        (
+            "scikit-learn",
+            "1.5.1",
+            "0cd28dede34b7f17262f7f451af814db8fe5896138522594a1ccdd077b51579b",
+        ),
+        ("scipy", "1.14.1", "ac09c776c340e14b2a3550dc9ad97c7f8c96461684f98f6b30e286cb96f7cc68"),
+        ("torch", "2.13.0", "605b5039eba92e3d763a2c849e912df2e6c9b7393cac20c4f418de0c230ca237"),
+        (
+            "torch-geometric",
+            "2.8.0.post1",
+            "9dcef375650eea6e3dbf781e1845cad99b726ccf8c1e7a69f7a444a1f4401265",
+        ),
+        ("tqdm", "4.66.5", "ef1841b6fe829bf3ebdf9c10379eea868d87e67d7713c99f47ece452faaae601"),
+    ),
+}
+SPLIT_ENVIRONMENT_DIGEST = canonical_digest(SPLIT_ENVIRONMENT_IDENTITY)
 
 
 def file_digest(path: Path) -> str:
@@ -260,7 +320,7 @@ class PerturbHDSourceEntry(BaseModel):
     model_config = StrictModel
 
     source_id: Identifier
-    role: Literal["code", "official-analysis", "raw-data", "pathway-data"]
+    role: Literal["code", "official-analysis", "raw-data", "pathway-data", "split-resource"]
     uri: Annotated[str, Field(pattern=r"^https://")]
     checkout_path: NonEmpty | None = None
     filename: NonEmpty | None = None
@@ -347,7 +407,7 @@ class PerturbHDSourceVerificationReport(BaseModel):
     model_config = StrictModel
 
     schema_version: Literal[1] = SCHEMA_VERSION
-    scope: Literal["gate-a", "gate-b", "representative", "all"]
+    scope: Literal["gate-a", "gate-b", "representative", "split-generation", "all"]
     status: Literal["passed", "failed", "inconclusive"]
     source_registry_digest: Digest
     entries: tuple[SourceVerificationEntry, ...] = Field(min_length=1)
@@ -361,6 +421,7 @@ class PerturbHDSourceVerificationReport(BaseModel):
             "gate-a": set(GATE_A_SOURCE_IDS),
             "gate-b": set(GATE_B_SOURCE_IDS),
             "representative": set(REPRESENTATIVE_SOURCE_IDS),
+            "split-generation": set(SPLIT_GENERATION_SOURCE_IDS),
             "all": set(SOURCE_IDS),
         }[self.scope]
         if set(source_ids) != expected_sources:
@@ -433,6 +494,10 @@ class PerturbHDSplitGenerationReceipt(BaseModel):
             raise ValueError("split generation receipt contains duplicate units")
         if set(observed) != expected or len(observed) != 12:
             raise ValueError("split generation receipt must contain exactly twelve units")
+        if self.runner_revision != SPLIT_RUNNER_REVISION:
+            raise ValueError("split generation receipt does not use the owned runner revision")
+        if self.environment_digest != SPLIT_ENVIRONMENT_DIGEST:
+            raise ValueError("split generation receipt does not use the reviewed environment")
         return self
 
     @property
@@ -1474,6 +1539,10 @@ __all__ = [
     "PROTECTED_FIELDS",
     "PUBLIC_FIELDS",
     "REPRESENTATIVE_SOURCE_IDS",
+    "SPLIT_ENVIRONMENT_DIGEST",
+    "SPLIT_ENVIRONMENT_IDENTITY",
+    "SPLIT_GENERATION_SOURCE_IDS",
+    "SPLIT_RUNNER_REVISION",
     "SCHEMA_MODELS",
     "SOURCE_IDS",
     "CandidateIndexRow",

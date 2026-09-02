@@ -16,6 +16,7 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     GATE_B_SOURCE_IDS,
     PROTECTED_FIELDS,
     PUBLIC_FIELDS,
+    SPLIT_GENERATION_SOURCE_IDS,
     CandidateIndexRow,
     PerturbHDCandidateIndex,
     PerturbHDEvaluatorBinding,
@@ -196,6 +197,14 @@ def test_passed_split_build_with_missing_owned_receipt_is_inconclusive(
         source_registry_digest=registry.digest,
         entries=tuple(_source_evidence(registry, source_id) for source_id in GATE_B_SOURCE_IDS),
     )
+    split_source = PerturbHDSourceVerificationReport(
+        scope="split-generation",
+        status="passed",
+        source_registry_digest=registry.digest,
+        entries=tuple(
+            _source_evidence(registry, source_id) for source_id in SPLIT_GENERATION_SOURCE_IDS
+        ),
+    )
     reports = {
         "gate_a": SimpleNamespace(
             status="passed",
@@ -206,7 +215,7 @@ def test_passed_split_build_with_missing_owned_receipt_is_inconclusive(
             status="passed",
             digest=_digest("splits"),
             source_registry_digest=registry.digest,
-            source_verification_report_digest=source.digest,
+            source_verification_report_digest=split_source.digest,
             split_generation_receipt_digest=_digest("missing-receipt"),
             reference_split_build_digest=_digest("reference"),
         ),
@@ -232,6 +241,8 @@ def test_passed_split_build_with_missing_owned_receipt_is_inconclusive(
         if name == "split_generation_receipt":
             missing.add("split_generation_receipt_missing")
             return None
+        if name == "split_source_verification":
+            return split_source
         if name.endswith("source_verification"):
             return source
         return reports[name]
@@ -289,7 +300,15 @@ def test_ready_path_publishes_exact_twelve_unit_handoff(tmp_path: Path) -> None:
         entries=tuple(_source_evidence(registry, source_id) for source_id in GATE_B_SOURCE_IDS),
     )
     scale_source_digest = scale_source.digest
-    split_source_digest = scale_source_digest
+    split_source = PerturbHDSourceVerificationReport(
+        scope="split-generation",
+        status="passed",
+        source_registry_digest=registry.digest,
+        entries=tuple(
+            _source_evidence(registry, source_id) for source_id in SPLIT_GENERATION_SOURCE_IDS
+        ),
+    )
+    split_source_digest = split_source.digest
     gate_b_source = PerturbHDSourceVerificationReport(
         scope="representative",
         status="passed",
@@ -367,7 +386,7 @@ def test_ready_path_publishes_exact_twelve_unit_handoff(tmp_path: Path) -> None:
         if name == "scale_source_verification":
             return scale_source
         if name == "split_source_verification":
-            return scale_source
+            return split_source
         if name == "split_generation_receipt":
             return split_receipt
         if name == "gate_b_source_verification":
@@ -387,6 +406,7 @@ def test_ready_path_publishes_exact_twelve_unit_handoff(tmp_path: Path) -> None:
             "alphaapollo.data_preprocess.bio.perturbhd.freeze._load_freeze_unit",
             side_effect=units,
         ),
+        patch("alphaapollo.data_preprocess.bio.perturbhd.freeze.validate_owned_split_reference"),
         patch(
             "alphaapollo.data_preprocess.bio.perturbhd.freeze.load_contract",
             side_effect=[

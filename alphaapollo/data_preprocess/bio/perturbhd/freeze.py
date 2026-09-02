@@ -51,6 +51,8 @@ from .source_and_splits import (
     gate_b_verification_failure,
     load_source_registry,
     representative_verification_failure,
+    split_generation_verification_failure,
+    validate_owned_split_reference,
     write_json_atomic,
 )
 
@@ -163,7 +165,7 @@ def freeze_perturbhd(
             or split_source.source_registry_digest != registry.digest
             or (
                 split_report.status == "passed"
-                and gate_b_verification_failure(registry, split_source) is not None
+                and split_generation_verification_failure(registry, split_source) is not None
             )
         ):
             failures.add("split_source_lineage_mismatch")
@@ -179,6 +181,13 @@ def freeze_perturbhd(
             )
         ):
             failures.add("split_receipt_lineage_mismatch")
+        if split_report.status == "passed" and split_receipt is not None:
+            try:
+                validate_owned_split_reference(split_build, split_report, split_receipt)
+            except FileNotFoundError:
+                missing.add("split_reference_missing")
+            except (RuntimeError, TypeError, ValueError):
+                failures.add("split_reference_invalid")
     if gate_b is not None:
         gate_b_source = _load_evidence(
             Path(reconstruction_report).parent / "source-verification.json",

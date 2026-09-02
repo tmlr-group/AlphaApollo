@@ -21,6 +21,10 @@ from .contracts import (
     REPRESENTATIVE_SOURCE_IDS,
     SCHEMA_MODELS,
     SOURCE_IDS,
+    SPLIT_ENVIRONMENT_DIGEST,
+    SPLIT_ENVIRONMENT_IDENTITY,
+    SPLIT_GENERATION_SOURCE_IDS,
+    SPLIT_RUNNER_REVISION,
     CandidateIndexRow,
     PerturbHDCandidateIndex,
     PerturbHDConformanceCell,
@@ -85,6 +89,7 @@ from .source_and_splits import (
     load_source_registry,
     verify_sources,
 )
+from .split_generation import generate_owned_split_manifests
 
 __all__ = [
     "ANALYSIS_ARCHIVE_DIGEST",
@@ -105,6 +110,10 @@ __all__ = [
     "REPRESENTATIVE_UNIT",
     "SCHEMA_MODELS",
     "SOURCE_IDS",
+    "SPLIT_ENVIRONMENT_DIGEST",
+    "SPLIT_ENVIRONMENT_IDENTITY",
+    "SPLIT_GENERATION_SOURCE_IDS",
+    "SPLIT_RUNNER_REVISION",
     "CandidateIndexRow",
     "PerturbHDCandidateIndex",
     "PerturbHDConformanceCell",
@@ -146,6 +155,7 @@ __all__ = [
     "canonical_digest",
     "file_digest",
     "freeze_perturbhd",
+    "generate_owned_split_manifests",
     "load_conformance_report",
     "load_contract",
     "load_source_registry",

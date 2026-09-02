@@ -10,6 +10,8 @@ from alphaapollo.data_preprocess.bio.perturbhd import (
     OFFICIAL_EVALUATED_STREAMS,
     PROTECTED_FIELDS,
     PUBLIC_FIELDS,
+    SPLIT_ENVIRONMENT_DIGEST,
+    SPLIT_RUNNER_REVISION,
     CandidateIndexRow,
     PerturbHDCandidateIndex,
     PerturbHDEvaluatorBinding,
@@ -225,8 +227,8 @@ def test_official_split_build_requires_owned_generation_receipt() -> None:
     receipt = PerturbHDSplitGenerationReceipt(
         status="passed",
         generator_revision="cell-gears==0.1.2",
-        runner_revision=SHA_A,
-        environment_digest=SHA_B,
+        runner_revision=SPLIT_RUNNER_REVISION,
+        environment_digest=SPLIT_ENVIRONMENT_DIGEST,
         source_verification_report_digest=SHA_C,
         reference_split_build_digest=SHA_A,
         units=units,
@@ -265,6 +267,11 @@ def test_official_split_build_requires_owned_generation_receipt() -> None:
     )
 
     assert report.status == "passed"
+
+    with pytest.raises(ValueError, match="owned runner revision"):
+        PerturbHDSplitGenerationReceipt.model_validate(
+            receipt.model_copy(update={"runner_revision": SHA_A}).model_dump()
+        )
 
 
 def test_evaluator_binding_rejects_mutable_image_tags() -> None:

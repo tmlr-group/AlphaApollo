@@ -57,6 +57,8 @@ from .contracts import (
 from .source_and_splits import (
     load_source_registry,
     source_path,
+    split_generation_verification_failure,
+    validate_owned_split_reference,
     verify_sources,
     write_json_atomic,
 )
@@ -450,6 +452,7 @@ def _run_raw_gate(
         split_build / "reports" / "split-generation-receipt.json",
         PerturbHDSplitGenerationReceipt,
     )
+    validate_owned_split_reference(split_build, split_report, split_receipt)
     receipt_units = {item.unit_id: item for item in split_receipt.units}
     receipt_unit = receipt_units.get(unit_identity)
     source_entries = {item.source_id: item for item in split_source_report.entries}
@@ -458,8 +461,9 @@ def _run_raw_gate(
         split_report.status != "passed"
         or split_report.source_registry_digest != registry.digest
         or split_source_report.status != "passed"
-        or split_source_report.scope not in {"gate-b", "all"}
+        or split_source_report.scope not in {"split-generation", "all"}
         or split_source_report.source_registry_digest != registry.digest
+        or split_generation_verification_failure(registry, split_source_report) is not None
         or split_report.source_verification_report_digest != split_source_report.digest
         or split_report.split_generation_receipt_digest != split_receipt.digest
         or split_report.reference_split_build_digest != split_receipt.reference_split_build_digest

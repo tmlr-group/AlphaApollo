@@ -161,6 +161,7 @@ Podman starts. Recorded values are provenance, not a second override path.
 - `alphaapollo.data_preprocess.bio.perturbhd.contracts` owns the versioned public, coordinator-only, protected, evidence, and freeze contracts.
 - `alphaapollo.data_preprocess.bio.perturbhd.conformance` owns official-archive Gate A replay.
 - `alphaapollo.data_preprocess.bio.perturbhd.source_and_splits` owns source verification and the split evidence built from it.
+- `alphaapollo.data_preprocess.bio.perturbhd.split_generation` owns content-bound official `cell-gears` split generation and its receipt.
 - `alphaapollo.data_preprocess.bio.perturbhd.reconstruction` owns raw Gate B and twelve-unit reconstruction.
 - `alphaapollo.data_preprocess.bio.perturbhd.evaluator_image` seals protected labels into a digest-pinned OCI evaluator.
 - `alphaapollo.data_preprocess.bio.perturbhd.freeze` emits the final decision and the Ready-only public handoff.
@@ -192,17 +193,14 @@ python -m alphaapollo.data_preprocess.bio.perturbhd conform \
   --archive "$ARCHIVE" --output-root "$OUT" --strategy tabpfn_100pcs
 
 python -m alphaapollo.data_preprocess.bio.perturbhd build splits \
-  --archive "$ARCHIVE" --output-root "$OUT"
+  --archive "$ARCHIVE" --output-root "$OUT/split-reference"
 
-# In the isolated cell-gears==0.1.2 environment, import generated pickles
-# against the artifact-derived reference. This remains Inconclusive until an
-# owned runner produces a content-bound generation receipt.
-python -m alphaapollo.data_preprocess.bio.perturbhd build splits \
-  --split-root "$GENERATED_SPLITS" \
-  --source-verification-report "$OUT/reports/source-verification.json" \
-  --reference-split-build "$OUT/split-reference/split-build" \
-  --environment-digest "$SPLIT_ENVIRONMENT_DIGEST" \
-  --output-root "$OUT/split-import"
+# Run only inside the exact reviewed cell-gears environment. The runner derives
+# its code/environment identities and rebuilds the reference from the pinned
+# analysis archive in CACHE; callers cannot provide any provenance identity.
+python -m alphaapollo.data_preprocess.bio.perturbhd build owned-splits \
+  --cache-root "$CACHE" \
+  --output-root "$OUT"
 
 python -m alphaapollo.data_preprocess.bio.perturbhd build unit \
   --unit nadig_hepg2_essential_full-seed1 \
