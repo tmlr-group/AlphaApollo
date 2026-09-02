@@ -1,0 +1,172 @@
+"""Bounded official-AFlow implementation of AlphaLoop's WorkflowOptimizer seam."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from pathlib import Path
+
+from alphaloop.optimizers.aflow import AFlowAdapterError
+from alphaloop.text_opt.sampling import MessageLLM
+from alphaapollo.workflows.config import RunConfig, config_digest
+from alphaapollo.applications.optimization.aflow_contracts import WorkflowEvaluation
+from alphaapollo.applications.optimization.aflow_search import _run_aflow_search
+from alphaloop.optimization.contracts import (
+    ExecutionEvidence,
+    WorkflowCandidateProposal,
+    WorkflowOptimizationBudget,
+    WorkflowTrialEvaluator,
+)
+
+
+class AFlowWorkflowOptimizer:
+    """Use official AFlow search while delegating every trial to AlphaLoop."""
+
+    method_id = "aflow"
+
+    def __init__(
+        self,
+        *,
+        aflow_root: str | Path,
+        optimizer_llm: MessageLLM,
+        workspace: str | Path,
+        rounds: int = 8,
+        sample: int = 4,
+        validation_rounds: int = 1,
+        check_convergence: bool = False,
+        proposal_attempt_limit: int = 10,
+    ) -> None:
+        self._aflow_root = aflow_root
+        self._optimizer_llm = optimizer_llm
+        self._workspace = workspace
+        self._rounds = rounds
+        self._sample = sample
+        self._validation_rounds = validation_rounds
+        self._check_convergence = check_convergence
+        self._proposal_attempt_limit = proposal_attempt_limit
+
+    def optimize(
+        self,
+        incumbent: RunConfig,
+        *,
+        budget: WorkflowOptimizationBudget,
+        evaluate_trial: WorkflowTrialEvaluator,
+    ) -> WorkflowCandidateProposal:
+        """Search within the controller's execution budget and return one proposal."""
+
+        if not isinstance(incumbent, RunConfig):
+            raise TypeError("incumbent must be a RunConfig")
+        if not isinstance(budget, WorkflowOptimizationBudget):
+            raise TypeError("budget must be a WorkflowOptimizationBudget")
+        if (
+            isinstance(self._validation_rounds, bool)
+            or not isinstance(self._validation_rounds, int)
+            or self._validation_rounds <= 0
+        ):
+            raise ValueError("validation_rounds must be a positive integer")
+        if isinstance(self._rounds, bool) or not isinstance(self._rounds, int):
+            raise TypeError("rounds must be an integer")
+        if self._rounds <= 0:
+            raise ValueError("rounds must be positive")
+
+        remaining = budget.max_trials - evaluate_trial.trials_used
+        affordable_rounds = remaining // self._validation_rounds - 1
+        if affordable_rounds < 1:
+            minimum = 2 * self._validation_rounds
+            raise AFlowAdapterError(
+                f"AFlow requires at least {minimum} trials for one incumbent and one child "
+                f"measurement; {remaining} remain"
+            )
+        rounds = min(self._rounds, affordable_rounds)
+        trial_evidence: list[ExecutionEvidence] = []
+        trial_errors: list[Exception] = []
+
+        def evaluate(candidate: RunConfig, candidate_id: str) -> WorkflowEvaluation:
+            try:
+                evidence = evaluate_trial.evaluate(candidate, candidate_id=candidate_id)
+                if not isinstance(evidence, ExecutionEvidence):
+                    raise TypeError("WorkflowTrialEvaluator must return ExecutionEvidence")
+                trial_evidence.append(evidence)
+                if evidence.status != "complete" or evidence.score is None:
+                    raise AFlowAdapterError(
+                        f"AFlow trial {evidence.candidate_id!r} failed: "
+                        f"{evidence.error or 'no score'}"
+                    )
+                return WorkflowEvaluation(
+                    candidate_id=evidence.candidate_id,
+                    proposal_label=candidate_id,
+                    score=evidence.score,
+                    avg_cost=evidence.cost.wall_seconds,
+                    total_cost=evidence.cost.wall_seconds,
+                )
+            except Exception as exc:
+                trial_errors.append(exc)
+                raise
+
+        search = _run_aflow_search(
+            incumbent,
+            evaluate,
+            aflow_root=self._aflow_root,
+            optimizer_llm=self._optimizer_llm,
+            workspace=self._workspace,
+            rounds=rounds,
+            sample=self._sample,
+            validation_rounds=self._validation_rounds,
+            check_convergence=self._check_convergence,
+            proposal_attempt_limit=self._proposal_attempt_limit,
+        )
+        if trial_errors:
+            # Official AFlow catches callback exceptions at its outer-round boundary.
+            # Restore the controller-visible failure instead of misreporting a failed
+            # trial as a normal unchanged incumbent.
+            raise trial_errors[0]
+        measured_children = [
+            record for record in search.records if record.round_index > 1 and record.scores
+        ]
+        if not measured_children:
+            errors = [record.error for record in search.records if record.error]
+            detail = errors[-1] if errors else "no child evaluation evidence"
+            raise AFlowAdapterError(f"AFlow produced no measured child Workflow: {detail}")
+        best_digest = config_digest(search.best_config)
+        if best_digest not in {evidence.workflow_digest for evidence in trial_evidence}:
+            raise AFlowAdapterError("AFlow selected a Workflow without controller trial evidence")
+        best_record = next(
+            (
+                record
+                for record in reversed(search.records)
+                if record.candidate_digest == best_digest and record.scores
+            ),
+            None,
+        )
+        if best_record is None:
+            raise AFlowAdapterError("AFlow selected a Workflow without a measured round record")
+        change = best_record.change
+        mutation_record = {
+            "round": best_record.round_index,
+            "parent_round": best_record.parent_round,
+            "parent_digest": best_record.parent_digest,
+            "kind": change.kind if change is not None else "no_change",
+            "paths": list(change.paths) if change is not None else [],
+        }
+        rounds_run = sum(record.round_index > 1 for record in search.records)
+        return WorkflowCandidateProposal(
+            method_id=self.method_id,
+            parent_workflow_digest=config_digest(incumbent),
+            candidate_config=search.best_config,
+            mutation_record=mutation_record,
+            search_record={
+                "rounds_requested": self._rounds,
+                "rounds_planned": rounds,
+                "rounds_run": rounds_run,
+                "validation_rounds": self._validation_rounds,
+                "trial_count": len(trial_evidence),
+                "initial_score": search.initial_score,
+                "best_score": search.best_score,
+                "aflow_source_digest": search.upstream_digest,
+                "workspace": str(search.workspace),
+                "records": [asdict(record) for record in search.records],
+                "trial_evidence": [asdict(evidence) for evidence in trial_evidence],
+            },
+        )
+
+
+__all__ = ["AFlowWorkflowOptimizer"]

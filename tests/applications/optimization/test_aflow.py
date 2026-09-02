@@ -1,0 +1,514 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from alphaapollo.applications.optimization.aflow import AFlowWorkflowOptimizer
+from alphaapollo.applications.optimization.aflow_contracts import WorkflowEvaluation
+from alphaapollo.applications.optimization.aflow_search import _run_aflow_search
+from alphaapollo.applications.optimization.aflow_serialization import workflow_to_json
+from alphaapollo.applications.optimization.workflow_mutation import WorkflowMutationPolicy
+from alphaapollo.workflows.config import ConfigError, config_digest, parse_run_config
+from alphaloop.optimizers.aflow import AFlowAdapterError, BoundedExperienceUtils
+from alphaloop.text_opt.sampling import MessageLLM
+from alphaloop.optimization import (
+    ExecutionEvidence,
+    ReasoningModuleVersion,
+    WorkflowOptimizationBudget,
+    WorkflowOptimizationController,
+)
+
+
+class _StaticLLM:
+    def __init__(self, response: str) -> None:
+        self.response = response
+        self.prompts: list[str] = []
+
+    def propose(self, messages):  # noqa: ANN001, ANN201 - MessageLLM protocol fixture
+        self.prompts.append(messages[-1]["content"])
+        return self.response
+
+
+def _config(tmp_path: Path):  # noqa: ANN202 - compact integration fixture
+    return parse_run_config(
+        {
+            "version": 1,
+            "workflow": {
+                "version": 1,
+                "name": "toy-workflow",
+                "roles": [
+                    {
+                        "id": "solver",
+                        "target": "solver",
+                        "system_prompt": "Solve.",
+                        "tools": [],
+                    },
+                    {
+                        "id": "reviewer",
+                        "target": "solver",
+                        "system_prompt": "Review.",
+                        "tools": [],
+                    },
+                ],
+                "steps": [
+                    {"id": "solve", "kind": "agent", "role": "solver"},
+                    {"id": "final", "kind": "agent", "role": "reviewer", "output": True},
+                ],
+                "entry_step": "solve",
+                "transitions": [{"source": "solve", "target": "final"}],
+            },
+            "dataset": {"path": "tasks.jsonl"},
+            "runtimes": {
+                "solver": {
+                    "type": "alphaapollo",
+                    "options": {
+                        "backend": {
+                            "type": "openai_compatible",
+                            "options": {
+                                "base_url": "http://localhost/v1",
+                                "api_key": "test",
+                            },
+                        },
+                        "model": "test-model",
+                    },
+                }
+            },
+            "verifiers": {},
+            "environment": {
+                "type": "default",
+                "options": {
+                    "max_steps": 8,
+                    "max_tool_calls": 4,
+                    "tool_timeout_s": 30,
+                    "execution_mode": "isolated",
+                    "feedback_mode": "differentiated",
+                    "enable_python_code": False,
+                },
+            },
+            "output": {"directory": str(tmp_path / "output"), "format": "jsonl"},
+        },
+        base_dir=tmp_path,
+    )
+
+
+def _candidate_xml(config) -> str:  # noqa: ANN001
+    raw = json.loads(workflow_to_json(config.workflow))
+    raw["steps"].append(
+        {
+            "id": "review",
+            "kind": "agent",
+            "role": "reviewer",
+            "input_template": "Review the complete upstream result.\n\n{previous_output}",
+            "candidate_from": None,
+            "output": False,
+        }
+    )
+    raw["transitions"] = [
+        {"source": "solve", "target": "review", "condition": "always", "max_iterations": None},
+        {"source": "review", "target": "final", "condition": "always", "max_iterations": None},
+    ]
+    graph = json.dumps(raw, ensure_ascii=False)
+    return (
+        "<modification>Add one review step between solve and final.</modification>"
+        f"<graph>{graph}</graph><prompt></prompt>"
+    )
+
+
+def test_official_optimizer_controls_the_complete_workflow_search(tmp_path: Path) -> None:
+    base = _config(tmp_path)
+    upstream = _write_fake_aflow(tmp_path / "aflow")
+    llm = _StaticLLM(_candidate_xml(base))
+    assert isinstance(llm, MessageLLM)
+
+    result = _run_aflow_search(
+        base,
+        lambda config, candidate_id: WorkflowEvaluation(
+            candidate_id=candidate_id,
+            proposal_label=candidate_id,
+            score=float(len(config.workflow.steps)),
+            avg_cost=0.25,
+            total_cost=0.25 * len(config.workflow.steps),
+        ),
+        aflow_root=upstream,
+        optimizer_llm=llm,
+        workspace=tmp_path / "search",
+        rounds=1,
+        validation_rounds=2,
+    )
+
+    official_root = tmp_path / "search" / "AlphaApollo"
+    assert (official_root / "official-optimize-called").read_text() == "Graph"
+    assert result.initial_score == 2.0
+    assert result.best_score == 3.0
+    assert len(result.upstream_digest) == 64
+    assert [step.id for step in result.best_config.workflow.steps] == ["solve", "final", "review"]
+    assert result.records[-1].scores == (3.0, 3.0)
+    assert result.records[-1].trial_ids == (
+        "aflow-round-000002-repeat-001",
+        "aflow-round-000002-repeat-002",
+    )
+    assert result.records[-1].avg_cost == 0.25
+    assert result.records[-1].total_cost == 1.5
+    assert "complete AlphaApollo WorkflowConfig" in llm.prompts[0]
+
+
+def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_path: Path) -> None:
+    incumbent = _config(tmp_path)
+    upstream = _write_fake_aflow(tmp_path / "aflow")
+    optimizer = AFlowWorkflowOptimizer(
+        aflow_root=upstream,
+        optimizer_llm=_StaticLLM(_candidate_xml(incumbent)),
+        workspace=tmp_path / "search",
+        rounds=1,
+        validation_rounds=1,
+    )
+
+    class Adapter:
+        def __init__(self) -> None:
+            digest = config_digest(incumbent)
+            self.seed = ReasoningModuleVersion("seed", None, "artifact://seed", digest)
+            self.configs = {self.seed.artifact_ref: incumbent}
+            self.materialized: list[str] = []
+            self.evaluated: list[str] = []
+
+        def read_config(self, version):  # noqa: ANN001, ANN201
+            return self.configs[version.artifact_ref]
+
+        def materialize_workflow(self, parent, candidate, candidate_id):  # noqa: ANN001, ANN201
+            self.materialized.append(candidate_id)
+            version = ReasoningModuleVersion(
+                f"version-{candidate_id}",
+                parent.version_id,
+                f"artifact://{candidate_id}",
+                config_digest(candidate),
+            )
+            self.configs[version.artifact_ref] = candidate
+            return version
+
+        def evaluate(self, version, candidate_id):  # noqa: ANN001, ANN201
+            self.evaluated.append(candidate_id)
+            config = self.read_config(version)
+            return ExecutionEvidence(
+                candidate_id,
+                "complete",
+                workflow_digest=version.workflow_digest,
+                score=float(len(config.workflow.steps)),
+            )
+
+    adapter = Adapter()
+    controller = WorkflowOptimizationController(
+        optimizer,
+        adapter,
+        budget=WorkflowOptimizationBudget(2),
+        mutation_policy=WorkflowMutationPolicy(
+            frozenset({"workflow.steps", "workflow.transitions"})
+        ),
+    )
+
+    result = controller.run(adapter.seed)
+
+    assert result.promoted is True
+    assert result.reason == "higher_promotion_score"
+    assert result.method_id == "aflow"
+    assert result.trial_count == 2
+    assert result.proposal is not None
+    assert [step.id for step in result.proposal.candidate_config.workflow.steps] == [
+        "solve",
+        "final",
+        "review",
+    ]
+    assert adapter.materialized == [
+        "trial-000001-aflow-round-000001-repeat-001",
+        "trial-000002-aflow-round-000002-repeat-001",
+        "candidate",
+    ]
+    assert adapter.evaluated == [
+        "trial-000001-aflow-round-000001-repeat-001",
+        "trial-000002-aflow-round-000002-repeat-001",
+        "incumbent",
+        "candidate",
+    ]
+
+
+def test_invalid_complete_workflow_fails_before_evaluation(tmp_path: Path) -> None:
+    base = _config(tmp_path)
+    upstream = _write_fake_aflow(tmp_path / "aflow")
+    raw = json.loads(workflow_to_json(base.workflow))
+    raw["roles"][0]["tools"] = ["python"]
+    llm = _StaticLLM(
+        "<modification>Change tools.</modification>"
+        f"<graph>{json.dumps(raw)}</graph><prompt></prompt>"
+    )
+    evaluated: list[int] = []
+
+    def evaluator(config, candidate_id):  # noqa: ANN001, ANN202
+        assert candidate_id.startswith("aflow-round-")
+        evaluated.append(len(config.workflow.steps))
+        return WorkflowEvaluation(candidate_id, candidate_id, 1.0)
+
+    with pytest.raises(ConfigError, match="exactly one semantic modification"):
+        _run_aflow_search(
+            base,
+            evaluator,
+            aflow_root=upstream,
+            optimizer_llm=llm,
+            workspace=tmp_path / "search",
+            rounds=1,
+        )
+
+    assert evaluated == [2]
+
+
+def test_incompatible_upstream_checkout_fails_closed(tmp_path: Path) -> None:
+    with pytest.raises(AFlowAdapterError, match="has no scripts directory"):
+        _run_aflow_search(
+            _config(tmp_path),
+            lambda _config, candidate_id: WorkflowEvaluation(
+                candidate_id,
+                candidate_id,
+                1.0,
+            ),
+            aflow_root=tmp_path / "not-aflow",
+            optimizer_llm=_StaticLLM(""),
+            workspace=tmp_path / "search",
+            rounds=1,
+        )
+
+
+def test_duplicate_proposal_regeneration_is_bounded() -> None:
+    class RejectAll:
+        @staticmethod
+        def check_modification(*_args, **_kwargs):  # noqa: ANN002, ANN003, ANN205
+            return False
+
+    experience = BoundedExperienceUtils(RejectAll(), proposal_attempt_limit=2)
+
+    assert experience.check_modification({}, "same", 1) is False
+    with pytest.raises(AFlowAdapterError, match="exhausted 2"):
+        experience.check_modification({}, "same", 1)
+
+
+def _write_fake_aflow(root: Path) -> Path:
+    files = {
+        "scripts/__init__.py": "",
+        "scripts/optimizer_utils/__init__.py": "",
+        "scripts/formatter.py": _FORMATTER,
+        "scripts/optimizer_utils/graph_utils.py": _GRAPH_UTILS,
+        "scripts/optimizer_utils/data_utils.py": _DATA_UTILS,
+        "scripts/optimizer_utils/experience_utils.py": _EXPERIENCE_UTILS,
+        "scripts/optimizer_utils/convergence_utils.py": _CONVERGENCE_UTILS,
+        "scripts/optimizer.py": _OPTIMIZER,
+    }
+    for relative, content in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    return root
+
+
+_FORMATTER = r"""
+import re
+
+class FormatError(Exception):
+    pass
+
+class XmlFormatter:
+    @classmethod
+    def from_model(cls, model):
+        return cls()
+
+    def prepare_prompt(self, prompt):
+        return prompt
+
+    def validate_response(self, response):
+        fields = {
+            name: value.strip()
+            for name, value in re.findall(r"<(\w+)>(.*?)</\1>", response, re.S)
+        }
+        return ({"modification", "graph", "prompt"} <= set(fields), fields)
+
+    def format_error_message(self):
+        return "invalid XML"
+"""
+
+_GRAPH_UTILS = r"""
+from pathlib import Path
+
+class GraphUtils:
+    def __init__(self, root_path):
+        self.root_path = root_path
+
+    def create_graph_optimize_prompt(
+        self, experience, score, graph, prompt, operator_description, type, log_data
+    ):
+        return (
+            f"score={score}\ngraph={graph}\noperators={operator_description}"
+            f"\nexperience={experience}\nlog={log_data}"
+        )
+"""
+
+_DATA_UTILS = r"""
+import json
+from pathlib import Path
+
+class DataUtils:
+    def __init__(self, root_path):
+        self.root_path = Path(root_path)
+
+    def load_results(self, path):
+        target = Path(path) / "results.json"
+        return json.loads(target.read_text()) if target.exists() else []
+
+    def get_top_rounds(self, sample):
+        rows = self.load_results(self.root_path / "workflows")
+        scores = {}
+        for row in rows:
+            scores.setdefault(row["round"], []).append(row["score"])
+        return [
+            {"round": round_index, "score": sum(values) / len(values)}
+            for round_index, values in sorted(
+                scores.items(), key=lambda item: -sum(item[1]) / len(item[1])
+            )
+        ][:sample]
+
+    def select_round(self, rows):
+        return rows[0]
+
+    def load_log(self, round_index):
+        return ""
+
+    def create_result_data(self, round, score, avg_cost, total_cost):
+        return {"round": round, "score": score, "avg_cost": avg_cost, "total_cost": total_cost}
+
+    def get_results_file_path(self, graph_path):
+        return str(Path(graph_path) / "results.json")
+
+    def save_results(self, path, data):
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data))
+"""
+
+_EXPERIENCE_UTILS = r"""
+import json
+from pathlib import Path
+
+class ExperienceUtils:
+    def __init__(self, root_path):
+        self.root_path = Path(root_path)
+
+    def load_experience(self):
+        return {}
+
+    def format_experience(self, processed, round_index):
+        return "No experience."
+
+    def check_modification(self, processed, modification, round_index):
+        return True
+
+    def create_experience_data(self, sample, modification):
+        return {
+            "father node": sample["round"],
+            "modification": modification,
+            "before": sample["score"],
+        }
+
+    def update_experience(self, directory, experience, score):
+        experience.update({"after": score, "succeed": score > experience["before"]})
+        Path(directory, "experience.json").write_text(json.dumps(experience))
+"""
+
+_CONVERGENCE_UTILS = r"""
+class ConvergenceUtils:
+    def __init__(self, root_path):
+        self.root_path = root_path
+
+    def check_convergence(self, top_k=3):
+        return False, None, None
+
+    def print_results(self):
+        pass
+"""
+
+_OPTIMIZER = r"""
+import asyncio
+from pathlib import Path
+from pydantic import BaseModel
+from scripts.formatter import XmlFormatter
+from scripts.optimizer_utils.graph_utils import GraphUtils
+from scripts.optimizer_utils.data_utils import DataUtils
+from scripts.optimizer_utils.experience_utils import ExperienceUtils
+from scripts.optimizer_utils.convergence_utils import ConvergenceUtils
+
+def create_llm_instance(config):
+    raise AssertionError("AlphaApollo must inject its optimizer LLM")
+
+class GraphOptimize(BaseModel):
+    modification: str = ""
+    graph: str = ""
+    prompt: str = ""
+
+class Optimizer:
+    def __init__(self, dataset, question_type, opt_llm_config, exec_llm_config, operators, sample,
+                 check_convergence=False, optimized_path=None, initial_round=1, max_rounds=20,
+                 validation_rounds=5):
+        self.optimize_llm = create_llm_instance(opt_llm_config)
+        self.execute_llm_config = exec_llm_config
+        self.dataset = dataset
+        self.type = question_type
+        self.operators = operators
+        self.sample = sample
+        self.check_convergence = check_convergence
+        self.root_path = f"{optimized_path}/{dataset}"
+        self.round = initial_round
+        self.max_rounds = max_rounds
+        self.validation_rounds = validation_rounds
+        self.graph_utils = GraphUtils(self.root_path)
+        self.data_utils = DataUtils(self.root_path)
+        self.experience_utils = ExperienceUtils(self.root_path)
+        self.convergence_utils = ConvergenceUtils(self.root_path)
+
+    def optimize(self, mode="Graph"):
+        Path(self.root_path).mkdir(parents=True, exist_ok=True)
+        Path(self.root_path, "official-optimize-called").write_text(mode)
+        for _ in range(self.max_rounds):
+            asyncio.run(self._optimize_graph())
+            self.round += 1
+
+    async def _optimize_graph(self):
+        graph_path = f"{self.root_path}/workflows"
+        data = self.data_utils.load_results(graph_path)
+        if self.round == 1:
+            directory = self.graph_utils.create_round_directory(graph_path, self.round)
+            self.graph = self.graph_utils.load_graph(self.round, graph_path)
+            await self.evaluation_utils.evaluate_graph(
+                self, directory, self.validation_rounds, data, initial=True
+            )
+        directory = self.graph_utils.create_round_directory(graph_path, self.round + 1)
+        sample = self.data_utils.select_round(self.data_utils.get_top_rounds(self.sample))
+        prompt_text, graph_text = self.graph_utils.read_graph_files(sample["round"], graph_path)
+        graph = self.graph_utils.extract_solve_graph(graph_text)
+        processed = self.experience_utils.load_experience()
+        experience = self.experience_utils.format_experience(processed, sample["round"])
+        operator_description = self.graph_utils.load_operators_description(self.operators)
+        log_data = self.data_utils.load_log(sample["round"])
+        prompt = self.graph_utils.create_graph_optimize_prompt(
+            experience, sample["score"], graph[0], prompt_text, operator_description,
+            self.type, log_data
+        )
+        response = await self.optimize_llm.call_with_format(
+            prompt, XmlFormatter.from_model(GraphOptimize)
+        )
+        assert self.experience_utils.check_modification(
+            processed, response["modification"], sample["round"]
+        )
+        self.graph_utils.write_graph_files(directory, response, self.round + 1, self.dataset)
+        experience = self.experience_utils.create_experience_data(sample, response["modification"])
+        self.graph = self.graph_utils.load_graph(self.round + 1, graph_path)
+        score = await self.evaluation_utils.evaluate_graph(
+            self, directory, self.validation_rounds, data, initial=False
+        )
+        self.experience_utils.update_experience(directory, experience, score)
+"""

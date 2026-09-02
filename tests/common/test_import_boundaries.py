@@ -216,6 +216,7 @@ import sys
 sys.modules['alphaapollo'] = None
 import alphaloop
 import alphaloop.optimization
+import alphaloop.optimizers.aflow
 print('OK')
 """
     result = subprocess.run(
