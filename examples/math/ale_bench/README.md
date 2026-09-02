@@ -2,9 +2,11 @@
 
 This package maps ALE-Bench tasks and official judge results onto
 AlphaApollo's `WorkflowInput` and `Verifier` contracts. It does not vendor or
-download any upstream source, task archive, generated instance, or judge image.
+automatically download any upstream source, task archive, generated instance,
+or judge image. Manually provisioned official inputs stay in ignored directories
+inside this package.
 
-## External inputs
+## Repository-local official inputs
 
 Use the [official ALE-Bench dataset](https://huggingface.co/datasets/SakanaAI/ALE-Bench)
 as an explicit `data_dir`. The dataset is CC BY-ND 4.0, so the loader preserves
@@ -22,13 +24,24 @@ asset-bundle hash plus hashes of the catalog, statement, and task archive are
 recorded in every input. Private seeds and judge data never enter
 model-accessible files.
 
-The verifier targets [SakanaAI/ALE-Bench](https://github.com/SakanaAI/ALE-Bench)
-release `v1.6.1`, commit
-`f7d927906dc1dcd860ee086e4560d576438b1354` (Apache-2.0):
+From the AlphaApollo repository root, clone the official evaluator into this
+package's ignored `upstream/` directory. The adapter targets release `v1.6.1`,
+commit `f7d927906dc1dcd860ee086e4560d576438b1354` (Apache-2.0):
 
 ```bash
-python -m pip install \
-  "git+https://github.com/SakanaAI/ALE-Bench.git@f7d927906dc1dcd860ee086e4560d576438b1354"
+git clone https://github.com/SakanaAI/ALE-Bench.git \
+  examples/math/ale_bench/upstream
+git -C examples/math/ale_bench/upstream checkout --detach \
+  f7d927906dc1dcd860ee086e4560d576438b1354
+python -m pip install -e examples/math/ale_bench/upstream
+```
+
+Download the official dataset directly into the ignored package-local
+`data/` directory:
+
+```bash
+hf download SakanaAI/ALE-Bench --repo-type dataset \
+  --local-dir examples/math/ale_bench/data
 ```
 
 Real scoring also requires Docker and the judge images documented upstream.
@@ -40,12 +53,6 @@ Only `ale_bench.data` is redirected to that cache while a session starts; the
 process-wide Python temporary-directory setting is never changed. The archive
 is rehashed before and after every score so mutated seeds, tools, or standings
 cannot be reported under stale provenance.
-
-Expose an already-downloaded dataset through the ignored adapter path:
-
-```bash
-ln -s /absolute/path/to/ALE-Bench-data examples/math/ale_bench/data
-```
 
 ## Use
 

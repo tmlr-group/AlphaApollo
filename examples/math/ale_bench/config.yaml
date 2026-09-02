@@ -24,6 +24,7 @@ verifiers:
       name: math.ale_bench
       config:
         source_revision: f7d927906dc1dcd860ee086e4560d576438b1354
+        # Official archives are provisioned here and ignored by Git.
         data_dir: examples/math/ale_bench/data
 environment:
   type: none

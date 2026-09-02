@@ -31,9 +31,10 @@ onto AlphaApollo's native `WorkflowInput` and `Verifier` contracts:
 | [`algotune/`](algotune/) | 154 | Correctness-gated official timing harness | Speedup over the reference |
 
 Each package contains `problem.py`, `verifier.py`, `config.yaml`,
-`workflow.yaml`, and one README. `load_tasks()` reads a separately provisioned,
-pinned upstream source; no official suite, generated data, or runtime cache is
-vendored. The package README gives the exact revision and one-task command.
+`workflow.yaml`, and one README. `load_tasks()` reads separately provisioned,
+pinned official inputs from the package's ignored `upstream/` or `data/`
+directory; no official suite, generated data, or runtime cache is vendored. The
+package README gives the exact revision and one-task command.
 
 All three results expose validity, benchmark success, raw metrics, a
 higher-is-better task score, evaluator settings, and provenance. Evaluator

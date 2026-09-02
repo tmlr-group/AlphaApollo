@@ -282,12 +282,24 @@ def test_verifier_cleanup_is_scoped_to_its_public_asset_directories(tmp_path: Pa
     assert not second_directory.exists()
 
 
-def test_recipe_keeps_external_data_explicit_and_submission_rules_in_workflow() -> None:
+def test_recipe_keeps_official_inputs_under_ignored_package_paths() -> None:
     run_config = read_config_mapping(PACKAGE_ROOT / "config.yaml")
     verifier_config = run_config["verifiers"]["ale_bench_verifier"]["options"]["config"]
     assert verifier_config["data_dir"] == "examples/math/ale_bench/data"
+    ignored_paths = set((PACKAGE_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
+    assert {"/data", "/upstream"} <= ignored_paths
+
+    setup = (PACKAGE_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "examples/math/ale_bench/upstream" in setup
+    assert "--local-dir examples/math/ale_bench/data" in setup
+    assert "ln -s" not in setup
+
     assert not (PACKAGE_ROOT / "instances").exists()
     assert not (PACKAGE_ROOT / "official").exists()
+
+
+def test_submission_rules_remain_in_workflow() -> None:
+    run_config = read_config_mapping(PACKAGE_ROOT / "config.yaml")
 
     runtime_options = run_config["runtimes"]["solver"]["options"]
     assert {"keep_workspaces", "reuse_workspace", "workspace_root"}.isdisjoint(runtime_options)
