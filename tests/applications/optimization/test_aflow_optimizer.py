@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.applications.optimization.adapters.workflow import WorkflowArtifactAdapter
-from alphaapollo.workflows.config import RunConfig, config_digest, parse_run_config
+from alphaapollo.workflows.config import RunConfig, parse_run_config
 from alphaloop.artifacts import ArtifactMutation
 from alphaloop.optimization import (
     SearchTrialFeedback,
@@ -130,7 +130,7 @@ def test_optimizer_returns_controller_proposal_and_method_owned_search_record(
                     1,
                     None,
                     None,
-                    config_digest(config),
+                    WorkflowArtifactAdapter.candidate_digest(config),
                     "Initial Apollo Workflow",
                     None,
                     (incumbent_trial.candidate_id,),
@@ -142,8 +142,8 @@ def test_optimizer_returns_controller_proposal_and_method_owned_search_record(
                 AFlowSearchRecord(
                     2,
                     1,
-                    config_digest(config),
-                    config_digest(candidate),
+                    WorkflowArtifactAdapter.candidate_digest(config),
+                    WorkflowArtifactAdapter.candidate_digest(candidate),
                     "Improve the solver prompt",
                     ArtifactMutation("prompt", ("roles[solver].system_prompt",)),
                     (candidate_trial.candidate_id,),
@@ -166,12 +166,12 @@ def test_optimizer_returns_controller_proposal_and_method_owned_search_record(
     )
 
     assert proposal.method_id == "aflow"
-    assert proposal.parent_workflow_digest == config_digest(incumbent)
+    assert proposal.parent_workflow_digest == WorkflowArtifactAdapter.candidate_digest(incumbent)
     assert proposal.candidate_config == candidate
     assert proposal.mutation_record == {
         "round": 2,
         "parent_round": 1,
-        "parent_digest": config_digest(incumbent),
+        "parent_digest": WorkflowArtifactAdapter.candidate_digest(incumbent),
         "kind": "prompt",
         "paths": ["roles[solver].system_prompt"],
     }
@@ -236,7 +236,7 @@ def test_optimizer_restores_trial_failure_swallowed_by_official_aflow(
                     1,
                     None,
                     None,
-                    config_digest(config),
+                    WorkflowArtifactAdapter.candidate_digest(config),
                     "Initial Apollo Workflow",
                     None,
                     (),
@@ -281,7 +281,7 @@ def test_optimizer_rejects_trial_evidence_assigned_to_the_wrong_round(
                     1,
                     None,
                     None,
-                    config_digest(config),
+                    WorkflowArtifactAdapter.candidate_digest(config),
                     "Initial Apollo Workflow",
                     None,
                     (candidate_trial.candidate_id,),
@@ -293,8 +293,8 @@ def test_optimizer_rejects_trial_evidence_assigned_to_the_wrong_round(
                 AFlowSearchRecord(
                     2,
                     1,
-                    config_digest(config),
-                    config_digest(candidate),
+                    WorkflowArtifactAdapter.candidate_digest(config),
+                    WorkflowArtifactAdapter.candidate_digest(candidate),
                     "Change solver prompt",
                     ArtifactMutation("prompt", ("roles[solver].system_prompt",)),
                     (incumbent_trial.candidate_id,),
@@ -335,7 +335,7 @@ def test_optimizer_rejects_a_search_with_no_measured_child(
                     1,
                     None,
                     None,
-                    config_digest(config),
+                    WorkflowArtifactAdapter.candidate_digest(config),
                     "Initial Apollo Workflow",
                     None,
                     (incumbent_trial.candidate_id,),
