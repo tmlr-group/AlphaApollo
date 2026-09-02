@@ -54,8 +54,8 @@ def compare_scheduled_rollouts(expected: Any, actual: Any) -> tuple[Compatibilit
     differences = list(compare_trajectory_batches(expected.trajectories, actual.trajectories))
     differences.extend(
         _differences(
-            [_outcome_semantics(outcome) for outcome in expected.outcomes],
-            [_outcome_semantics(outcome) for outcome in actual.outcomes],
+            _normalized_outcomes(expected.outcomes),
+            _normalized_outcomes(actual.outcomes),
             path="outcomes",
         )
     )
@@ -135,6 +135,19 @@ def _outcome_semantics(outcome: Any) -> dict[str, Any]:
         "failure_reason": failure.reason if failure is not None else None,
         "failure_stage": failure.stage if failure is not None else None,
     }
+
+
+def _normalized_outcomes(outcomes: Sequence[Any]) -> list[dict[str, Any]]:
+    """Order terminal outcomes by the stable attempt identity, not completion time."""
+
+    return sorted(
+        (_outcome_semantics(outcome) for outcome in outcomes),
+        key=lambda outcome: (
+            outcome["group_id"],
+            outcome["sample_id"],
+            outcome["attempt_id"],
+        ),
+    )
 
 
 def _mapping_differences(

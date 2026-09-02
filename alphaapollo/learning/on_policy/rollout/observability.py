@@ -104,18 +104,15 @@ RolloutObserver = Callable[[RolloutEvent], None]
 def emit_event(
     observer: RolloutObserver | None,
     event: RolloutEvent,
-    *,
-    fail_closed: bool = False,
 ) -> None:
-    """Notify an optional observer without changing rollout semantics by default."""
+    """Notify an optional observer without changing rollout semantics."""
 
     if observer is None:
         return
     try:
         observer(event)
     except Exception:
-        if fail_closed:
-            raise
+        return
 
 
 def event_for_attempt(attempt: RolloutAttempt, *, stage: str, **values: Any) -> RolloutEvent:
@@ -136,9 +133,8 @@ def event_for_attempt(attempt: RolloutAttempt, *, stage: str, **values: Any) -> 
 class RuntimeObserverAdapter:
     """Translate Reasoning stage events onto Learning rollout identities."""
 
-    def __init__(self, observer: RolloutObserver | None, *, fail_closed: bool = False) -> None:
+    def __init__(self, observer: RolloutObserver | None) -> None:
         self._observer = observer
-        self._fail_closed = fail_closed
 
     def __call__(self, event: RuntimeStageEvent) -> None:
         for task in event.tasks:
@@ -161,7 +157,6 @@ class RuntimeObserverAdapter:
                     requested_weights_version=task.requested_weights_version,
                     seconds=event.seconds,
                 ),
-                fail_closed=self._fail_closed,
             )
 
 
@@ -254,14 +249,9 @@ def emit_stage_for_attempts(
     *,
     stage: str,
     seconds: float,
-    fail_closed: bool = False,
 ) -> None:
     for attempt in attempts:
-        emit_event(
-            observer,
-            event_for_attempt(attempt, stage=stage, seconds=seconds),
-            fail_closed=fail_closed,
-        )
+        emit_event(observer, event_for_attempt(attempt, stage=stage, seconds=seconds))
 
 
 __all__ = [

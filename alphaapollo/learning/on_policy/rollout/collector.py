@@ -112,7 +112,6 @@ class TrajectoryCollector:
         self.trajectory_postprocessor = None
         self._rollout_is_train = True
         self._rollout_observer: RolloutObserver | None = None
-        self._observer_fail_closed = False
 
     def set_generation_backend(self, backend: Any) -> None:
         """Inject Learning's live rollout backend into the Reasoning producer."""
@@ -122,26 +121,19 @@ class TrajectoryCollector:
             tokenizer=self.tokenizer,
             config=self.config,
             observer=self._rollout_observer,
-            observer_fail_closed=self._observer_fail_closed,
         )
 
     def set_rollout_observer(
         self,
         observer: RolloutObserver | None,
-        *,
-        fail_closed: bool = False,
     ) -> None:
         """Install optional rollout events before injecting the Generation backend."""
 
         if observer is not None and not callable(observer):
             raise TypeError("observer must be callable when provided")
-        if not isinstance(fail_closed, bool):
-            raise TypeError("fail_closed must be a bool")
         self._rollout_observer = observer
-        self._observer_fail_closed = fail_closed
         if self.reasoning_consumer is not None:
             self.reasoning_consumer.observer = observer
-            self.reasoning_consumer.observer_fail_closed = fail_closed
 
     def set_trajectory_postprocessor(self, postprocessor) -> None:
         """Set the one shared algorithm hook over Learning trajectory records."""
@@ -250,7 +242,6 @@ class TrajectoryCollector:
                 attempts,
                 stage="collate",
                 seconds=time.perf_counter() - started,
-                fail_closed=getattr(self, "_observer_fail_closed", False),
             )
             return result
         except Exception as exc:
@@ -263,7 +254,6 @@ class TrajectoryCollector:
                         failure_scope=FailureScope.BATCH_FATAL,
                         failure_reason=type(exc).__name__,
                     ),
-                    fail_closed=False,
                 )
             raise
 

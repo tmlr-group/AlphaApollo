@@ -69,13 +69,11 @@ class SequentialRolloutScheduler:
         self,
         *,
         observer: RolloutObserver | None = None,
-        observer_fail_closed: bool = False,
         max_retries: int = 0,
     ) -> None:
         if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
             raise ValueError("max_retries must be a non-negative integer")
         self.observer = observer
-        self.observer_fail_closed = observer_fail_closed
         self.max_retries = max_retries
 
     def run(
@@ -103,7 +101,6 @@ class SequentialRolloutScheduler:
                 attempts,
                 stage="evaluate",
                 seconds=time.perf_counter() - started,
-                fail_closed=self.observer_fail_closed,
             )
             outcomes = self._complete_outcomes(attempts, trajectories)
             for outcome in outcomes:
@@ -115,7 +112,6 @@ class SequentialRolloutScheduler:
                         stage="complete",
                         observed_weights_version=outcome.observed_policy.weights_version,
                     ),
-                    fail_closed=self.observer_fail_closed,
                 )
             current_stage = "eligibility"
             eligibility = tuple(
@@ -177,7 +173,7 @@ class SequentialRolloutScheduler:
                 outcomes=outcomes,
             ) from exc
         finally:
-            self._emit_in_flight(attempts, 0, stage="complete", fail_closed=False)
+            self._emit_in_flight(attempts, 0, stage="complete")
 
     def retry_attempt(
         self,
@@ -200,13 +196,11 @@ class SequentialRolloutScheduler:
         count: int,
         *,
         stage: str,
-        fail_closed: bool | None = None,
     ) -> None:
         for attempt in attempts:
             emit_event(
                 self.observer,
                 event_for_attempt(attempt, stage=stage, in_flight=count),
-                fail_closed=self.observer_fail_closed if fail_closed is None else fail_closed,
             )
 
     def _emit_failure(self, attempts: Sequence[RolloutAttempt], failure: RolloutFailure) -> None:
@@ -219,7 +213,6 @@ class SequentialRolloutScheduler:
                     failure_scope=failure.scope,
                     failure_reason=failure.reason,
                 ),
-                fail_closed=False,
             )
 
     @staticmethod

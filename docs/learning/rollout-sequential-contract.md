@@ -22,8 +22,8 @@ its cancellation outcomes are accounting records, never fabricated trajectories.
 The optional observer emits raw, stable-identity events. Metrics are absent when
 their source is unavailable. In particular, the sequential baseline has no queue,
 so it does not invent queue wait, queue size, backpressure, trainer-idle, or
-worker-idle values. Observer exceptions are isolated unless fail-closed behavior
-is explicitly requested.
+worker-idle values. Observer exceptions are always isolated from rollout,
+eligibility, collation, and training behavior.
 
 For a reproducible raw baseline, install `JsonlRolloutObserver(path)` on the
 `TrajectoryCollector` with `set_rollout_observer(...)` before setting the

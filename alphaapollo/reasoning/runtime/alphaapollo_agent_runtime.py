@@ -377,7 +377,6 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         provider_options: Mapping[str, Any] | None = None,
         image_history_messages: int | None = None,
         observer: RuntimeObserver | None = None,
-        observer_fail_closed: bool = False,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be non-empty")
@@ -419,8 +418,6 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             raise TypeError("backend must expose generate_batch()")
         if observer is not None and not callable(observer):
             raise TypeError("observer must be callable when provided")
-        if not isinstance(observer_fail_closed, bool):
-            raise TypeError("observer_fail_closed must be a bool")
         if environment_projector is not None:
             _require_projector(environment_projector)
 
@@ -442,7 +439,6 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         self._tool_choice = tool_choice
         self._provider_options = copy.deepcopy(dict(provider_options or {}))
         self._observer = observer
-        self._observer_fail_closed = observer_fail_closed
         if seed is not None and "seed" not in self._provider_options:
             self._provider_options["seed"] = seed
 
@@ -561,8 +557,7 @@ class AlphaApolloAgentRuntime(AgentRuntime):
         try:
             self._observer(RuntimeStageEvent(stage=stage, tasks=tuple(tasks), seconds=seconds))
         except Exception:
-            if self._observer_fail_closed:
-                raise
+            return
 
     def _make_environment_batch(self, tasks: Sequence[AgentTask]) -> _EnvironmentBatch:
         if self._environment_batch_factory is not None:

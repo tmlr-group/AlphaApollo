@@ -58,17 +58,13 @@ class ReasoningRolloutConsumer:
         tokenizer: Any,
         config: Any,
         observer: RolloutObserver | None = None,
-        observer_fail_closed: bool = False,
     ) -> None:
         if observer is not None and not callable(observer):
             raise TypeError("observer must be callable when provided")
-        if not isinstance(observer_fail_closed, bool):
-            raise TypeError("observer_fail_closed must be a bool")
         self.backend = backend
         self.tokenizer = tokenizer
         self.config = config
         self.observer = observer
-        self.observer_fail_closed = observer_fail_closed
         self.last_scheduled_rollout: ScheduledRollout | None = None
 
     def collect(
@@ -153,15 +149,10 @@ class ReasoningRolloutConsumer:
             max_turns=int(self.config.env.max_steps),
             seed=None,
             provider_options=sampling["provider_options"],
-            observer=RuntimeObserverAdapter(
-                self.observer,
-                fail_closed=self.observer_fail_closed,
-            ),
-            observer_fail_closed=self.observer_fail_closed,
+            observer=RuntimeObserverAdapter(self.observer),
         )
         scheduler = SequentialRolloutScheduler(
             observer=self.observer,
-            observer_fail_closed=self.observer_fail_closed,
         )
         scheduled = scheduler.run(
             groups,

@@ -1644,6 +1644,19 @@ def test_task_execution_policy_is_explicit_and_validated() -> None:
         AgentTask("task", "system", "prompt", sample_id=True)
     with pytest.raises(TypeError, match="sampling_seed"):
         AgentTask("task", "system", "prompt", sampling_seed="7")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="rollout identity fields must be supplied together"):
+        AgentTask("task", "system", "prompt", job_id="job")
+
+    task = AgentTask(
+        "task",
+        "system",
+        "prompt",
+        job_id="job",
+        group_id="group",
+        attempt_id="attempt",
+        requested_weights_version="step-1",
+    )
+    assert task.attempt_id == "attempt"
 
 
 @pytest.mark.parametrize("temperature", [True, math.inf, -math.inf, math.nan, "0.5"])

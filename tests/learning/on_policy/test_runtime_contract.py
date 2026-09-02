@@ -263,7 +263,6 @@ def test_gather_preserves_per_trajectory_success_separately_from_batch_rate() ->
     collector = object.__new__(TrajectoryCollector)
     collector.config = {"alphaapollo": {"normalize_by_length": False}}
     collector._rollout_observer = observability_module.RolloutMetricsObserver()
-    collector._observer_fail_closed = False
     trajectories = [
         [_rollout_row("success"), _rollout_row("success")],
         [_rollout_row("failure")],

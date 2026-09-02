@@ -416,16 +416,10 @@ def test_cancellation_preserves_cancellation_semantics_and_terminal_accounting()
     assert captured.value.outcomes[0].trajectory is None
 
 
-def test_observer_is_absent_safe_and_failure_isolated_unless_fail_closed() -> None:
+def test_observer_is_absent_safe_and_unconditionally_failure_isolated() -> None:
     event = RolloutEvent("j", "a", "t", "g", 0, "init", "v")
     emit_event(None, event)
     emit_event(lambda _event: (_ for _ in ()).throw(RuntimeError("observer")), event)
-    with pytest.raises(RuntimeError, match="observer"):
-        emit_event(
-            lambda _event: (_ for _ in ()).throw(RuntimeError("observer")),
-            event,
-            fail_closed=True,
-        )
 
 
 def test_jsonl_baseline_records_raw_available_values_only(tmp_path) -> None:
@@ -448,7 +442,7 @@ def test_in_memory_observer_bounds_raw_events_without_losing_metrics() -> None:
     assert observer.snapshot()["rollout/observer_dropped_events"] == 1.0
 
 
-def test_fail_closed_observer_rejects_before_execution_with_terminal_accounting() -> None:
+def test_observer_failure_does_not_change_scheduler_results() -> None:
     attempt = _attempt()
     admission = RolloutGroupAdmission("group", (attempt.job,))
     executed = False
@@ -456,22 +450,21 @@ def test_fail_closed_observer_rejects_before_execution_with_terminal_accounting(
     def execute(_active):
         nonlocal executed
         executed = True
-        return ()
+        return (SimpleNamespace(task_id=attempt.job.trajectory_id),)
 
     scheduler = SequentialRolloutScheduler(
         observer=lambda _event: (_ for _ in ()).throw(RuntimeError("observer")),
-        observer_fail_closed=True,
     )
-    with pytest.raises(RolloutBatchError) as captured:
-        scheduler.run(
-            (admission,),
-            (attempt,),
-            execute=execute,
-            evaluate=lambda _results: pytest.fail("evaluation must not run"),
-        )
+    scheduled = scheduler.run(
+        (admission,),
+        (attempt,),
+        execute=execute,
+        evaluate=lambda _results: LearningTrajectoryBatch((_trajectory(attempt),)),
+    )
 
-    assert executed is False
-    assert captured.value.outcomes[0].status is OutcomeStatus.CANCELLED
+    assert executed is True
+    assert scheduled.trajectories == LearningTrajectoryBatch((_trajectory(attempt),))
+    assert scheduled.outcomes[0].status is OutcomeStatus.COMPLETE
 
 
 def test_compatibility_oracle_reports_identity_and_semantic_changes() -> None:
@@ -520,6 +513,32 @@ def test_compatibility_oracle_covers_outcomes_and_group_eligibility() -> None:
         "eligibility[0][1]",
         "eligibility[0][2]",
     ]
+
+
+def test_compatibility_oracle_ignores_outcome_completion_order() -> None:
+    first = _attempt(0, group_id="group-a")
+    second = _attempt(1, group_id="group-b")
+    outcomes = (_complete(first), _complete(second))
+    eligibility = tuple(
+        decide_group_eligibility(
+            RolloutGroupAdmission(attempt.job.group_id, (attempt.job,)),
+            outcomes,
+            max_retries=0,
+        )
+        for attempt in (first, second)
+    )
+    expected = SimpleNamespace(
+        trajectories=LearningTrajectoryBatch((_trajectory(first), _trajectory(second))),
+        outcomes=outcomes,
+        eligibility=eligibility,
+    )
+    reordered = SimpleNamespace(
+        trajectories=expected.trajectories,
+        outcomes=tuple(reversed(outcomes)),
+        eligibility=eligibility,
+    )
+
+    assert compare_scheduled_rollouts(expected, reordered) == ()
 
 
 def test_compatibility_oracle_covers_trainer_visible_rollout_batch() -> None:

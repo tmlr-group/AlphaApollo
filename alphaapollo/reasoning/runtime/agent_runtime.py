@@ -127,10 +127,21 @@ class AgentTask:
     def __post_init__(self) -> None:
         if not isinstance(self.task_id, str) or not self.task_id.strip():
             raise ValueError("task_id must be a non-empty string")
-        for name in ("job_id", "group_id", "attempt_id", "requested_weights_version"):
+        rollout_identity_names = (
+            "job_id",
+            "group_id",
+            "attempt_id",
+            "requested_weights_version",
+        )
+        for name in rollout_identity_names:
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError(f"{name} must be a non-empty string when provided")
+        rollout_identity = tuple(getattr(self, name) for name in rollout_identity_names)
+        if any(value is not None for value in rollout_identity) and any(
+            value is None for value in rollout_identity
+        ):
+            raise ValueError("rollout identity fields must be supplied together")
         for name in ("system", "prompt"):
             if not isinstance(getattr(self, name), str):
                 raise TypeError(f"{name} must be a string")

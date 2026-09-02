@@ -224,6 +224,29 @@ def test_reasoning_consumer_batches_active_trajectories_and_preserves_signals():
     assert not any("queue_" in name for name in metrics)
 
 
+def test_observer_failure_cannot_change_consumer_results() -> None:
+    consumer = ReasoningRolloutConsumer(
+        backend=_Backend(),
+        tokenizer=SimpleNamespace(pad_token_id=0),
+        config=_config(),
+        observer=lambda _event: (_ for _ in ()).throw(RuntimeError("observer")),
+    )
+    batch = SimpleNamespace(
+        batch=np.zeros((1, 1)),
+        non_tensor_batch={"env_kwargs": np.asarray([{"case": 1}], dtype=object)},
+    )
+
+    trajectories = consumer.collect(
+        batch,
+        EnvironmentProvider(_Pool(), lambda slot, payload: _Environment(slot, payload)),
+        group_size=1,
+        validate=False,
+    )
+
+    assert len(trajectories.trajectories) == 1
+    assert trajectories.trajectories[0].termination_reason == "success"
+
+
 def test_model_and_environment_seed_streams_are_independent() -> None:
     backend = _Backend()
     consumer = ReasoningRolloutConsumer(
