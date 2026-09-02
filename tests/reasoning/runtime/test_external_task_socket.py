@@ -571,11 +571,42 @@ def test_runtime_environment_serves_standard_mcp_and_latches_terminal(
             expected_episode_id="robot-episode",
         ) as client:
             _initialize(client)
-            listed = _request(client, "list", "tools/list")
+            listed = _request(
+                client,
+                "list",
+                "tools/list",
+                _meta={"progressToken": "list-tools"},
+            )
             tools = listed["result"]["tools"]
             assert [tool["name"] for tool in tools] == ["bash"]
             assert listed["result"]["_meta"]["alphaapollo/schema_sha256"] == (owner.schema_sha256)
             assert owner.schema_sha256 == mcp_tool_schema_sha256(tools)
+
+            malformed_list_metadata = _request(
+                client,
+                "malformed-list-metadata",
+                "tools/list",
+                _meta=[],
+            )
+            assert malformed_list_metadata["error"]["code"] == -32602
+            assert malformed_list_metadata["error"]["message"] == (
+                "MCP tools/list _meta must be an object"
+            )
+            paginated_list = _request(
+                client,
+                "paginated-list",
+                "tools/list",
+                cursor="unexpected-page",
+            )
+            assert paginated_list["error"]["code"] == -32602
+            unknown_list_parameter = _request(
+                client,
+                "unknown-list-parameter",
+                "tools/list",
+                _meta={},
+                unexpected=True,
+            )
+            assert unknown_list_parameter["error"]["code"] == -32602
 
             unknown_method = _request(client, "unknown-method", "resources/list")
             assert unknown_method["error"]["code"] == -32601
@@ -727,7 +758,12 @@ def test_stdio_relay_forwards_unwrapped_mcp_json_rpc_without_an_external_process
             },
         },
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {"_meta": {"progressToken": "list-tools"}},
+        },
         {"jsonrpc": "2.0", "id": 3, "method": "ping", "params": {}},
     )
     source = io.BytesIO(

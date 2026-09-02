@@ -279,11 +279,18 @@ class _MCPTaskSocketSession:
         if method == "tools/list":
             if is_notification:
                 raise ValueError("MCP tools/list must be a JSON-RPC request")
-            if set(params) - {"cursor"}:
+            if set(params) - {"cursor", "_meta"}:
                 return _json_rpc_error(
                     request_id,
                     _INVALID_PARAMS,
                     "MCP tools/list has unknown params",
+                )
+            metadata = params.get("_meta")
+            if "_meta" in params and not isinstance(metadata, Mapping):
+                return _json_rpc_error(
+                    request_id,
+                    _INVALID_PARAMS,
+                    "MCP tools/list _meta must be an object",
                 )
             cursor = params.get("cursor")
             if cursor is not None:
