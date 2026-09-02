@@ -8,13 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.learning.text_opt.budget import Budget, Meter
-from alphaapollo.learning.text_opt.optimizers.combee_controller import (
+from alphaloop.text_opt.budget import Budget, Meter
+from alphaloop.text_opt.optimizers.combee_controller import (
     BatchControllerConfig,
     BatchTimingObservation,
     ComBEEBatchController,
 )
-from alphaapollo.learning.text_opt.optimizers.combee_sampling import (
+from alphaloop.text_opt.optimizers.combee_sampling import (
     AdaptiveFeedbackBatchSampler,
 )
 

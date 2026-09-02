@@ -108,7 +108,7 @@ def test_packaged_circle_packing_gepa_is_the_only_recipe(
     source = files("alphaapollo.applications.optimization.configs").joinpath("circle_packing_gepa.yaml")
     config = load_config(Path(str(source)))
     recipe = yaml.safe_load(config.source.read_text(encoding="utf-8"))
-    text_opt = recipe["alphaapollo"]["learning"]["text_opt"]
+    text_opt = recipe["alphaloop"]["text_opt"]
 
     assert config.run_config.workflow.roles[0].id == "solver"
     assert config.run_config.workflow.roles[0].system_prompt == text_opt["seed_text"]

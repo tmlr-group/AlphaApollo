@@ -25,8 +25,8 @@ from pathlib import Path
 from types import CodeType
 from typing import Any
 
-from alphaapollo.learning.text_opt.budget import Budget
-from alphaapollo.learning.text_opt.fitness import DataInst, ScoreFn
+from alphaloop.text_opt.budget import Budget
+from alphaloop.text_opt.fitness import DataInst, ScoreFn
 
 _MANIFEST_NAME = "alphaapollo_run_manifest.json"
 

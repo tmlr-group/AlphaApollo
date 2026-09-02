@@ -42,7 +42,7 @@ def test_generate_writes_the_frozen_16_arm_design(
 
     for arm in arms:
         recipe = yaml.safe_load(arm.config.read_text(encoding="utf-8"))
-        text_opt = recipe["alphaapollo"]["learning"]["text_opt"]
+        text_opt = recipe["alphaloop"]["text_opt"]
         optimizer = text_opt["optimizer_config"]
         assert text_opt["steps"] == 20
         assert text_opt["batch_size"] == 4

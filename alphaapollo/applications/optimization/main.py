@@ -20,7 +20,8 @@ from alphaapollo.applications.optimization.workflow_runtime import (
     WorkflowRunner,
 )
 from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
-from alphaapollo.learning.text_opt.sampling import GenerationMessageLLM, MessageLLM
+from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
+from alphaloop.text_opt.sampling import MessageLLM
 from alphaapollo.workflows.data import load_prepared_inputs
 from alphaloop.optimization import (
     OPTIMIZATION_INTERFACE_VERSION,
@@ -100,12 +101,12 @@ def _load_reflection_recipe(path: Path) -> _ReflectionRecipe:
 
     root = yaml.safe_load(path.read_text(encoding="utf-8"))
     node: object = root
-    for key in ("alphaapollo", "learning", "text_opt"):
+    for key in ("alphaloop", "text_opt"):
         if not isinstance(node, dict):
-            raise ValueError("config has no alphaapollo.learning.text_opt.* block")
+            raise ValueError("config has no alphaloop.text_opt.* block")
         node = node.get(key)
     if not isinstance(node, dict):
-        raise ValueError("config has no alphaapollo.learning.text_opt.* block")
+        raise ValueError("config has no alphaloop.text_opt.* block")
     endpoint = node.get("reflection_endpoint", node.get("endpoint"))
     budget = node.get("budget")
     if not isinstance(endpoint, dict) or not isinstance(budget, dict):

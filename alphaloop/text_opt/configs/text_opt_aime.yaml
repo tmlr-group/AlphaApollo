@@ -1,0 +1,80 @@
+# Unified TextOpt config. AlphaLoop owns artifact-search configuration under
+# alphaloop.text_opt.*. Install the extra for the selected optimizer backend.
+alphaloop:
+  text_opt:
+    optimizer: textgrad            # textgrad | gepa | skillopt
+    # Backend-specific options are optional:
+    # optimizer_config:
+    #   objective: Improve the AIME solver system prompt. # GEPA
+    #   background: Use score feedback without ground-truth answers. # GEPA
+    #   run_dir: /path/to/persisted/run # GEPA or SkillOpt
+    #   resume: false # requires state whose AlphaApollo run manifest matches
+    #   reflection_strategy: combee # standard remains the default
+    #   reflection_minibatch_size: 16
+    #   evaluation: {parallel: false, max_workers: 1}
+    #   combee:
+    #     duplication_factor: 2
+    #     batch_reflection: true
+    #     require_concurrent_transport: true
+    #     map_prompt_template: null # string or per-component mapping
+    #     aggregation_prompt_template: null
+    #     retry: {cache_completed_calls: true, restore_rng_on_failure: true}
+    #     batch_controller:
+    #       mode: adaptive
+    #       candidate_sizes: [4, 9, 16, 25]
+    steps: 1                       # requested candidate-update steps
+    batch_size: 3                  # TextGrad paper/default prompt-optimization minibatch
+    # Current production no-tool solver prompt from Reasoning. It is explicit
+    # here so TextOpt does not modify or depend on the Workflow definition.
+    seed_text: >-
+      You are a careful mathematician. Solve the problem step by step and put the
+      final answer in \boxed{...}. Only the boxed value is graded.
+
+    # Endpoint metadata is consumed by the caller-provided TaskSampler.
+    endpoint:
+      base_url: http://127.0.0.1:10088/v1
+      model: Qwen3.5-27B-local
+      model_source: Qwen/Qwen3.5-27B
+      server_implementation: vllm==0.23.0 # external OpenAI-compatible server
+      api_key: EMPTY
+      temperature: 0.0             # greedy requests; budget.seed is client-side only
+      enable_thinking: false       # D-19a: bare answer within the token budget
+      request_timeout_s: 7200      # allow worst-case 32768-token generations to finish
+    reflection_endpoint:           # stronger optimizer path; still the same pinned model
+      base_url: http://127.0.0.1:10088/v1
+      model: Qwen3.5-27B-local
+      model_source: Qwen/Qwen3.5-27B
+      server_implementation: vllm==0.23.0
+      api_key: EMPTY
+      temperature: 0.0
+      # Qwen needs reasoning to follow TextGrad's tag protocol. The session
+      # adapter removes inline <think> content before official TGD parses it.
+      enable_thinking: true
+      request_timeout_s: 7200
+      max_concurrency: 1           # >1 enables bounded client-concurrent batches
+
+    budget:                        # enforced, matched vs the seed baseline
+      task_calls: 100
+      reflection_calls: 10
+      verify_calls: 100
+      # The server context must exceed this by the rendered prompt length
+      # (the A100 smoke test used a 40960-token server context).
+      max_tokens: 32768
+      wall_time_s: 7200
+      seed: 0
+
+    # Paths resolve relative to this config file. Gold is no longer bundled with
+    # the package; build the dataset first and point these at its public
+    # projection, e.g.
+    #   python -m alphaapollo.data_preprocess.prepare_aime \
+    #     --data-source <local-or-hub-source> --dataset-name aime2024_30 \
+    #     --format jsonl --output-root data
+    data:
+      train:
+        path: ../../../../data/aime2024_30/v1/public/train.jsonl
+        start: 0
+        stop: 20
+      val:
+        path: ../../../../data/aime2024_30/v1/public/train.jsonl
+        start: 20
+        stop: 30

@@ -55,15 +55,15 @@ from textgrad.autograd import StringBasedFunction
 from textgrad.engine.base import EngineLM
 from textgrad.optimizer import TextualGradientDescent
 
-from alphaapollo.learning.text_opt.budget import (
+from alphaloop.text_opt.budget import (
     Budget,
     BudgetExceeded,
     Meter,
     MeteredLLM,
     MeteredTaskSampler,
 )
-from alphaapollo.learning.text_opt.fitness import DataInst, ScoreFn, validate_score_result
-from alphaapollo.learning.text_opt.sampling import (
+from alphaloop.text_opt.fitness import DataInst, ScoreFn, validate_score_result
+from alphaloop.text_opt.sampling import (
     MessageLLM,
     TaskSampler,
     UnscorableTaskSample,

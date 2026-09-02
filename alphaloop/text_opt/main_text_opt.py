@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Learning-owned configuration and dispatch for text optimization.
+"""AlphaLoop-owned configuration and dispatch for text optimization.
 
 Callers inject task sampling, reflection, and scoring implementations while
 all three optimizers continue to use their official package APIs.
@@ -27,8 +27,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.learning.text_opt.fitness import ScoreFn
-from alphaapollo.learning.text_opt.sampling import MessageLLM, TaskSampler
+from alphaloop.text_opt.fitness import ScoreFn
+from alphaloop.text_opt.sampling import MessageLLM, TaskSampler
 
 _CONFIG_FIELDS = {
     "optimizer",
@@ -45,12 +45,12 @@ _CONFIG_FIELDS = {
 
 def _cfg(root: dict[str, Any]) -> dict[str, Any]:
     node = root
-    for key in ("alphaapollo", "learning", "text_opt"):
+    for key in ("alphaloop", "text_opt"):
         if not isinstance(node, dict):
-            raise ValueError("config has no alphaapollo.learning.text_opt.* block")
+            raise ValueError("config has no alphaloop.text_opt.* block")
         node = node.get(key, {})
     if not isinstance(node, dict) or not node:
-        raise ValueError("config has no alphaapollo.learning.text_opt.* block")
+        raise ValueError("config has no alphaloop.text_opt.* block")
     unknown = set(node) - _CONFIG_FIELDS
     if unknown:
         raise ValueError(f"unknown text_opt config fields: {sorted(unknown)}")
@@ -123,7 +123,7 @@ def _resolve_seed_text(cfg: dict[str, Any]) -> tuple[str, str]:
 def _optimizer(name: str):
     if name == "textgrad":
         try:
-            from alphaapollo.learning.text_opt.optimizers.textgrad import optimize_text
+            from alphaloop.text_opt.optimizers.textgrad import optimize_text
         except ModuleNotFoundError as exc:
             if exc.name != "textgrad":
                 raise
@@ -132,11 +132,11 @@ def _optimizer(name: str):
             ) from exc
         return optimize_text
     if name == "gepa":
-        from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+        from alphaloop.text_opt.optimizers.gepa import optimize_text
 
         return optimize_text
     if name == "skillopt":
-        from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
+        from alphaloop.text_opt.optimizers.skillopt import optimize_text
 
         return optimize_text
     raise ValueError(f"unknown optimizer '{name}'")
@@ -154,7 +154,7 @@ def main_entry(
 
     import yaml
 
-    from alphaapollo.learning.text_opt.budget import Budget
+    from alphaloop.text_opt.budget import Budget
 
     config_file = Path(config_path).resolve()
     root = yaml.safe_load(config_file.read_text(encoding="utf-8"))

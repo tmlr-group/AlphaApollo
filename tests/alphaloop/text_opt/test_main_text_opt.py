@@ -25,8 +25,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from alphaapollo.learning.text_opt.main_text_opt import _cfg, _load_split
-from alphaapollo.learning.text_opt.run_state import _callable_descriptor
+from alphaloop.text_opt.main_text_opt import _cfg, _load_split
+from alphaloop.text_opt.run_state import _callable_descriptor
 
 
 def test_load_split_accepts_canonical_aime_answer_field(tmp_path) -> None:
@@ -88,7 +88,7 @@ def test_example_config_declares_disjoint_aime_splits() -> None:
         Path(__file__).parents[3] / "alphaapollo/learning/text_opt/configs/text_opt_aime.yaml"
     )
     root = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    cfg = root["alphaapollo"]["learning"]["text_opt"]
+    cfg = root["alphaloop"]["text_opt"]
 
     train = cfg["data"]["train"]
     val = cfg["data"]["val"]
@@ -132,7 +132,7 @@ def test_main_entry_dispatches_all_official_backends(
     tmp_path,
     optimizer_name,
 ) -> None:
-    import alphaapollo.learning.text_opt.main_text_opt as main_module
+    import alphaloop.text_opt.main_text_opt as main_module
 
     received: dict = {}
 
@@ -147,7 +147,7 @@ def test_main_entry_dispatches_all_official_backends(
             "calls": {"task": 0, "reflection": 0, "verify": 0},
         }
 
-    module_name = f"alphaapollo.learning.text_opt.optimizers.{optimizer_name}"
+    module_name = f"alphaloop.text_opt.optimizers.{optimizer_name}"
     optimizer_module = types.ModuleType(module_name)
     optimizer_module.optimize_text = fake_optimize_text
     monkeypatch.setitem(sys.modules, module_name, optimizer_module)
@@ -248,7 +248,7 @@ def test_scorer_fingerprint_is_independent_of_install_path() -> None:
 def test_main_entry_rejects_empty_validation_before_constructing_models(
     tmp_path,
 ) -> None:
-    from alphaapollo.learning.text_opt.main_text_opt import main_entry
+    from alphaloop.text_opt.main_text_opt import main_entry
 
     config = {
         "alphaapollo": {

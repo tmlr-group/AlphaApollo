@@ -64,42 +64,41 @@ run:
     resume: false
   scoring: null
 
-alphaapollo:
-  learning:
-    text_opt:
-      optimizer: gepa
-      steps: 10
-      batch_size: 1
-      seed_text: *seed_prompt
-      endpoint:
-        base_url: http://127.0.0.1:8001/v1
-        model: gpt-5.6-luna
-        temperature: 0.2
-        enable_thinking: false
-        request_timeout_s: 1200
-      reflection_endpoint:
-        base_url: http://127.0.0.1:8001/v1
-        model: gpt-5.6-terra
-        temperature: 0.7
-        enable_thinking: false
-        request_timeout_s: 1200
-      budget:
-        task_calls: 32
-        reflection_calls: 10
-        verify_calls: 32
-        max_tokens: 32768
-        wall_time_s: 7200
-        seed: 0
-      data:
-        train: [*circle_task]
-        val: [*circle_task]
-      optimizer_config:
-        reflection_strategy: combee
-        combee:
-          duplication_factor: 2
-          batch_reflection: true
-        objective: Improve the solver system prompt so the complete Workflow produces a valid circle-packing program with higher trusted reward.
-        background: Preserve the exact program interface and XML tags. Prefer robust deterministic constructions, check boundary and non-overlap constraints, and maximize the independently recomputed radius sum.
-        reflection_minibatch_size: 1
-        candidate_selection_strategy: pareto
-        cache_evaluation: false
+alphaloop:
+  text_opt:
+    optimizer: gepa
+    steps: 10
+    batch_size: 1
+    seed_text: *seed_prompt
+    endpoint:
+      base_url: http://127.0.0.1:8001/v1
+      model: gpt-5.6-luna
+      temperature: 0.2
+      enable_thinking: false
+      request_timeout_s: 1200
+    reflection_endpoint:
+      base_url: http://127.0.0.1:8001/v1
+      model: gpt-5.6-terra
+      temperature: 0.7
+      enable_thinking: false
+      request_timeout_s: 1200
+    budget:
+      task_calls: 32
+      reflection_calls: 10
+      verify_calls: 32
+      max_tokens: 32768
+      wall_time_s: 7200
+      seed: 0
+    data:
+      train: [*circle_task]
+      val: [*circle_task]
+    optimizer_config:
+      reflection_strategy: combee
+      combee:
+        duplication_factor: 2
+        batch_reflection: true
+      objective: Improve the solver system prompt so the complete Workflow produces a valid circle-packing program with higher trusted reward.
+      background: Preserve the exact program interface and XML tags. Prefer robust deterministic constructions, check boundary and non-overlap constraints, and maximize the independently recomputed radius sum.
+      reflection_minibatch_size: 1
+      candidate_selection_strategy: pareto
+      cache_evaluation: false

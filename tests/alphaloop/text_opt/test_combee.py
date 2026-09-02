@@ -15,13 +15,14 @@ from alphaapollo.common.generation import (
     BackendCapabilities,
     OpenAICompatibleGenerationBackend,
 )
-from alphaapollo.learning.text_opt.budget import Budget
-from alphaapollo.learning.text_opt.optimizers.combee import (
+from alphaloop.text_opt.budget import Budget
+from alphaloop.text_opt.optimizers.combee import (
     AlphaApolloComBEEReflectionLM,
     build_reflection_template,
     contextualize_reflection_template,
 )
-from alphaapollo.learning.text_opt.sampling import GenerationMessageLLM, TaskSample
+from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
+from alphaloop.text_opt.sampling import TaskSample
 
 
 class _RecordingLM:
@@ -471,7 +472,7 @@ def test_combee_rejects_coerced_configuration(kwargs, error) -> None:
 
 
 def test_official_gepa_engine_uses_combee_map_reduce() -> None:
-    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+    from alphaloop.text_opt.optimizers.gepa import optimize_text
 
     best, extras = optimize_text(
         seed_text="seed prompt",
@@ -505,7 +506,7 @@ def test_official_gepa_engine_uses_combee_map_reduce() -> None:
 
 
 def test_official_gepa_combee_budget_exhaustion_keeps_last_known_best() -> None:
-    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+    from alphaloop.text_opt.optimizers.gepa import optimize_text
 
     best, extras = optimize_text(
         seed_text="seed prompt",
@@ -605,7 +606,7 @@ def test_end_to_end_n16_has_real_map_overlap_budget_and_reloadable_state(tmp_pat
 
     task = RecordingTaskSampler()
     run_dir = tmp_path / "run"
-    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+    from alphaloop.text_opt.optimizers.gepa import optimize_text
 
     _, extras = optimize_text(
         seed_text="seed",

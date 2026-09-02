@@ -17,8 +17,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.generation import BATCH_EXECUTION_SEQUENTIAL
-from alphaapollo.learning.text_opt.budget import BudgetExceeded, Meter
+from alphaloop.text_opt.sampling import BATCH_EXECUTION_SEQUENTIAL
+from alphaloop.text_opt.budget import BudgetExceeded, Meter
 
 _SOURCE_IDENTITY = {
     "paper": "arXiv:2604.04247#section-3.3",

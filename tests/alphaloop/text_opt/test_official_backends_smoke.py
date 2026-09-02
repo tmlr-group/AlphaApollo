@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from alphaapollo.learning.text_opt.budget import Budget
+from alphaloop.text_opt.budget import Budget
 
 pytest.importorskip("gepa")
 pytest.importorskip("skillopt")
@@ -108,7 +108,7 @@ def _budget() -> Budget:
 
 
 def test_official_gepa_one_step_improves_candidate() -> None:
-    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+    from alphaloop.text_opt.optimizers.gepa import optimize_text
 
     best, extras = optimize_text(
         seed_text="seed prompt",
@@ -128,7 +128,7 @@ def test_official_gepa_one_step_improves_candidate() -> None:
 
 
 def test_official_gepa_reflection_budget_stops_run() -> None:
-    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+    from alphaloop.text_opt.optimizers.gepa import optimize_text
 
     best, extras = optimize_text(
         seed_text="seed prompt",
@@ -153,7 +153,7 @@ def test_official_gepa_reflection_budget_stops_run() -> None:
 
 
 def test_official_gepa_resumes_bound_state(tmp_path) -> None:
-    from alphaapollo.learning.text_opt.optimizers.gepa import optimize_text
+    from alphaloop.text_opt.optimizers.gepa import optimize_text
 
     run_dir = tmp_path / "gepa-resume"
     common = {
@@ -190,7 +190,7 @@ def test_official_gepa_resumes_bound_state(tmp_path) -> None:
 
 
 def test_official_skillopt_one_step_reaches_accept_new_best(tmp_path) -> None:
-    from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.text_opt.optimizers.skillopt import optimize_text
 
     best, extras = optimize_text(
         seed_text="seed prompt",
@@ -213,7 +213,7 @@ def test_official_skillopt_one_step_reaches_accept_new_best(tmp_path) -> None:
 
 
 def test_official_skillopt_resumes_from_runtime_state(tmp_path) -> None:
-    from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.text_opt.optimizers.skillopt import optimize_text
 
     run_dir = tmp_path / "skillopt-resume"
     common = {
@@ -244,7 +244,7 @@ def test_official_skillopt_resumes_from_runtime_state(tmp_path) -> None:
 
 
 def test_official_skillopt_reflects_on_success_and_failure(tmp_path) -> None:
-    from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.text_opt.optimizers.skillopt import optimize_text
 
     reflection = MixedSkillOptReflectionLLM()
     best, extras = optimize_text(
@@ -281,7 +281,7 @@ def test_official_skillopt_reflects_on_success_and_failure(tmp_path) -> None:
 
 
 def test_official_skillopt_reflection_budget_stops_run(tmp_path) -> None:
-    from alphaapollo.learning.text_opt.optimizers.skillopt import optimize_text
+    from alphaloop.text_opt.optimizers.skillopt import optimize_text
 
     best, extras = optimize_text(
         seed_text="seed prompt",

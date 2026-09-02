@@ -18,7 +18,7 @@ _FIELDS = {
     "output_directory",
     "tasks",
     "run",
-    "alphaapollo",
+    "alphaloop",
 }
 _TASK_FIELDS = {"task_id", "problem", "gold"}
 

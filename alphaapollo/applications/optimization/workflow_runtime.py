@@ -14,7 +14,7 @@ from threading import Lock
 from typing import Any, cast
 
 from alphaapollo.common.environment import EnvironmentTransition
-from alphaapollo.learning.text_opt.sampling import TaskSample
+from alphaloop.text_opt.sampling import TaskSample
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows.config import OutputConfig, RunConfig, config_digest

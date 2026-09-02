@@ -113,18 +113,17 @@ def test_cli_builds_reflection_backend_and_persists_result(
     text_opt = tmp_path / "text-opt.yaml"
     text_opt.write_text(
         """
-alphaapollo:
-  learning:
-    text_opt:
-      endpoint: {base_url: http://task/v1, model: task}
-      reflection_endpoint:
-        base_url: http://reflection/v1
-        model: terra
-        temperature: 0.7
-        request_timeout_s: 42
-        max_retries: 0
-        max_concurrency: 4
-      budget: {max_tokens: 32768}
+alphaloop:
+  text_opt:
+    endpoint: {base_url: http://task/v1, model: task}
+    reflection_endpoint:
+      base_url: http://reflection/v1
+      model: terra
+      temperature: 0.7
+      request_timeout_s: 42
+      max_retries: 0
+      max_concurrency: 4
+    budget: {max_tokens: 32768}
 """.lstrip(),
         encoding="utf-8",
     )

@@ -106,7 +106,7 @@ def _arm_recipe(
         resume=False,
     )
 
-    text_opt = recipe["alphaapollo"]["learning"]["text_opt"]
+    text_opt = recipe["alphaloop"]["text_opt"]
     text_opt.update(steps=20, batch_size=4)
     text_opt["endpoint"].update(
         base_url=base_url,
@@ -263,7 +263,7 @@ def run_search(manifest: Path, *, dry_run: bool = False) -> None:
         import yaml
 
         recipe = yaml.safe_load(arm.config.read_text(encoding="utf-8"))
-        base_url = recipe["alphaapollo"]["learning"]["text_opt"]["reflection_endpoint"]["base_url"]
+        base_url = recipe["alphaloop"]["text_opt"]["reflection_endpoint"]["base_url"]
         environment = os.environ.copy()
         environment["ALPHAAPOLLO_BASE_URL"] = base_url
         with (arm.arm_root / "driver.stdout.log").open("w", encoding="utf-8") as stdout:
@@ -363,7 +363,7 @@ def _checkpoint_prompts(arm: Arm) -> dict[str, str]:
     result_path = arm.arm_root / "alphaloop/optimization-result.json"
     result = json.loads(result_path.read_text(encoding="utf-8"))
     config = yaml.safe_load(arm.config.read_text(encoding="utf-8"))
-    optimizer = config["alphaapollo"]["learning"]["text_opt"]["optimizer_config"]
+    optimizer = config["alphaloop"]["text_opt"]["optimizer_config"]
     state = GEPAState.load(str(Path(optimizer["run_dir"])))
     snapshot = GEPAResult.from_state(state, str_candidate_key="current_candidate")
 

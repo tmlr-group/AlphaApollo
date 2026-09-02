@@ -20,8 +20,8 @@ from gepa.proposer.reflective_mutation.base import LanguageModel
 from gepa.proposer.reflective_mutation.reflection_lm import ReflectionProposal
 from gepa.strategies.instruction_proposal import InstructionProposalSignature
 
-from alphaapollo.common.generation import BATCH_EXECUTION_SEQUENTIAL
-from alphaapollo.learning.text_opt.optimizers.combee_controller import (
+from alphaloop.text_opt.sampling import BATCH_EXECUTION_SEQUENTIAL
+from alphaloop.text_opt.optimizers.combee_controller import (
     BatchTimingObservation,
     ComBEEBatchController,
 )

@@ -17,7 +17,7 @@
 
 "No budget cap" is replaced by an explicit, enforced budget so that a
 seed-vs-optimized comparison is genuinely matched. The knobs live under
-``alphaapollo.learning.text_opt.budget.*``:
+``alphaloop.text_opt.budget.*``:
 
   - ``task_calls``       task-model completions
   - ``reflection_calls`` reflection-model (textual-gradient) completions
@@ -41,7 +41,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from alphaapollo.learning.text_opt.sampling import (
+from alphaloop.text_opt.sampling import (
     MessageLLM,
     MessageLLMResult,
     TaskSample,

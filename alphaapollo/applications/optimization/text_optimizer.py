@@ -7,9 +7,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.learning.text_opt.fitness import ScoreFn
-from alphaapollo.learning.text_opt.main_text_opt import main_entry
-from alphaapollo.learning.text_opt.sampling import MessageLLM, TaskSampler
+from alphaloop.text_opt.fitness import ScoreFn
+from alphaloop.text_opt.main_text_opt import main_entry
+from alphaloop.text_opt.sampling import MessageLLM, TaskSampler
 from alphaloop.optimization import (
     CandidateProposal,
     ExecutionCost,
@@ -83,12 +83,12 @@ def _configured_seed_text(config_path: str) -> str:
 
     root = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
     node: object = root
-    for key in ("alphaapollo", "learning", "text_opt"):
+    for key in ("alphaloop", "text_opt"):
         if not isinstance(node, dict):
-            raise ValueError("config has no alphaapollo.learning.text_opt.* block")
+            raise ValueError("config has no alphaloop.text_opt.* block")
         node = node.get(key)
     if not isinstance(node, dict):
-        raise ValueError("config has no alphaapollo.learning.text_opt.* block")
+        raise ValueError("config has no alphaloop.text_opt.* block")
     seed_text = node.get("seed_text")
     if not isinstance(seed_text, str) or not seed_text.strip():
         raise ValueError("config requires non-empty seed_text")

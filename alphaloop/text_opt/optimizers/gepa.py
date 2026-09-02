@@ -15,7 +15,7 @@
 
 """GEPA adapter over the official :func:`gepa.optimize_anything` API.
 
-GEPA owns candidate selection, reflection, and Pareto search. AlphaApollo owns
+GEPA owns candidate selection, reflection, and Pareto search. AlphaLoop owns
 the task-model seam, fitness, ground-truth boundary, and hard compute budget.
 Only gold-free example references are handed to GEPA; the scorer resolves the
 private source row inside this adapter.
@@ -28,25 +28,25 @@ from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.generation import BATCH_EXECUTION_SEQUENTIAL
-from alphaapollo.learning.text_opt.budget import (
+from alphaloop.text_opt.sampling import BATCH_EXECUTION_SEQUENTIAL
+from alphaloop.text_opt.budget import (
     Budget,
     BudgetExceeded,
     Meter,
     MeteredLLM,
     MeteredTaskSampler,
 )
-from alphaapollo.learning.text_opt.fitness import (
+from alphaloop.text_opt.fitness import (
     DataInst,
     ScoreFn,
     validate_score_result,
 )
-from alphaapollo.learning.text_opt.run_state import (
+from alphaloop.text_opt.run_state import (
     build_run_manifest,
     component_identity_digest,
     prepare_run_directory,
 )
-from alphaapollo.learning.text_opt.sampling import (
+from alphaloop.text_opt.sampling import (
     MessageLLM,
     TaskSampler,
     UnscorableTaskSample,
@@ -361,7 +361,7 @@ def optimize_text(
         raise TypeError("GEPA ComBEE batch_controller must be a mapping")
     controller_config = None
     if raw_batch_controller is not None:
-        from alphaapollo.learning.text_opt.optimizers.combee_controller import (
+        from alphaloop.text_opt.optimizers.combee_controller import (
             BatchControllerConfig,
         )
 
@@ -412,7 +412,7 @@ def optimize_text(
 
     resolved_map_prompt_template: str | dict[str, str] | None = None
     if reflection_strategy == "combee":
-        from alphaapollo.learning.text_opt.optimizers.combee import (
+        from alphaloop.text_opt.optimizers.combee import (
             build_reflection_template,
             contextualize_reflection_template,
             validate_reflection_templates,
@@ -509,10 +509,10 @@ def optimize_text(
     batch_controller = None
     feedback_batch_sampler: Any = "epoch_shuffled"
     if controller_config is not None:
-        from alphaapollo.learning.text_opt.optimizers.combee_controller import (
+        from alphaloop.text_opt.optimizers.combee_controller import (
             ComBEEBatchController,
         )
-        from alphaapollo.learning.text_opt.optimizers.combee_sampling import (
+        from alphaloop.text_opt.optimizers.combee_sampling import (
             AdaptiveFeedbackBatchSampler,
         )
 
@@ -584,7 +584,7 @@ def optimize_text(
     )
     reflection_strategy_impl = None
     if reflection_strategy == "combee":
-        from alphaapollo.learning.text_opt.optimizers.combee import (
+        from alphaloop.text_opt.optimizers.combee import (
             AlphaApolloComBEEReflectionLM,
         )
 

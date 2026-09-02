@@ -149,6 +149,7 @@ include-package-data = true
 [tool.setuptools.package-data]
 "alphaapollo.configs" = ["*.yaml", "*/*.yaml"]
 "alphaapollo.applications.optimization.configs" = ["*.yaml", "*/*.yaml"]
+"alphaloop.text_opt.configs" = ["*.yaml", "*/*.yaml"]
 "alphaapollo.common.artifacts" = ["json/*.json"]
 "alphaapollo.common.execution.tools" = ["json/*.json"]
 "alphaapollo.common.trajectory" = ["json/*.json"]

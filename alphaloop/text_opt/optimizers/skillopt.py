@@ -34,23 +34,23 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.learning.text_opt.budget import (
+from alphaloop.text_opt.budget import (
     Budget,
     BudgetExceeded,
     Meter,
     MeteredLLM,
     MeteredTaskSampler,
 )
-from alphaapollo.learning.text_opt.fitness import (
+from alphaloop.text_opt.fitness import (
     DataInst,
     ScoreFn,
     validate_score_result,
 )
-from alphaapollo.learning.text_opt.optimizers._skillopt_prompts import (
+from alphaloop.text_opt.optimizers._skillopt_prompts import (
     load_prompt as _load_packaging_fallback_prompt,
 )
-from alphaapollo.learning.text_opt.run_state import build_run_manifest, prepare_run_directory
-from alphaapollo.learning.text_opt.sampling import (
+from alphaloop.text_opt.run_state import build_run_manifest, prepare_run_directory
+from alphaloop.text_opt.sampling import (
     MessageLLM,
     TaskSampler,
     UnscorableTaskSample,

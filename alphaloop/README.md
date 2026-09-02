@@ -39,14 +39,11 @@ The API key is read only from the environment and is excluded from Workflow dige
 - `optimization/contracts.py`: immutable module versions, text-only prompt patches, and evidence.
 - `optimization/controller.py`: fixed propose, materialize, evaluate, and retain/rollback flow.
 - `optimization/gate.py`: fixed evidence gate for accepting or rejecting a candidate.
-- `operators/text.py`: adapter over the existing one-string TextOpt implementation.
-- `execution/runner.py`: version artifact resolution and native Workflow execution.
-- `config.py`: strict loading and task materialization paths for one-file recipes.
-- `configs/circle_packing_gepa.yaml`: the complete runnable Circle Packing + GEPA recipe.
-- `main.py`: compose and run one prompt-optimization iteration.
-- `operators/workflow.py`: controller-owned Workflow mutation allowlist and fixed-envelope validation.
-- `optimization/tracker.py`, `optimization/selection.py`, and `operators/tool.py`: documented
-  deferred boundaries; they intentionally expose no unimplemented behavior.
+- `text_opt/`: TextGrad, GEPA, ComBEE, and SkillOpt implementations.
+- `alphaapollo.applications.optimization`: native Workflow configuration,
+  materialization, execution, evidence translation, and the CLI composition root.
+- `optimization/tracker.py` and `optimization/selection.py`: documented deferred
+  boundaries; they intentionally expose no unimplemented behavior.
 
 Workflow optimizers implement the method-neutral `WorkflowOptimizer` protocol. Iterative
 methods receive a metered trial evaluator that reuses `WorkflowRunner`; candidate methods
