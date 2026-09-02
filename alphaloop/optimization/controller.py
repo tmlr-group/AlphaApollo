@@ -172,15 +172,23 @@ class WorkflowOptimizationController:
                 proposal=(proposal if isinstance(proposal, WorkflowCandidateProposal) else None),
                 trial_count=trials.trials_used,
             )
-        if (
-            self._adapter.candidate_digest(proposal.candidate_config)
-            == incumbent_version.workflow_digest
-        ):
+        try:
+            candidate_digest = self._adapter.candidate_digest(proposal.candidate_config)
+        except Exception as exc:  # noqa: BLE001 - provider identity boundary fails closed
+            return self._rejected(
+                incumbent_version,
+                reason="invalid_proposal",
+                error=f"{type(exc).__name__}: {exc}",
+                proposal=proposal,
+                trial_count=trials.trials_used,
+            )
+        if candidate_digest == incumbent_version.workflow_digest:
             return self._rejected(
                 incumbent_version,
                 reason="no_change",
                 error="candidate Workflow digest is unchanged",
                 proposal=proposal,
+                workflow_digest=candidate_digest,
                 trial_count=trials.trials_used,
             )
 
@@ -197,6 +205,7 @@ class WorkflowOptimizationController:
                 reason="materialization_failed",
                 error=f"{type(exc).__name__}: {exc}",
                 proposal=proposal,
+                workflow_digest=candidate_digest,
                 trial_count=trials.trials_used,
             )
         incumbent = _evaluate_workflow_version(self._adapter, incumbent_version, "incumbent")
@@ -244,13 +253,9 @@ class WorkflowOptimizationController:
         reason: str,
         error: str,
         proposal: WorkflowCandidateProposal | None = None,
+        workflow_digest: str | None = None,
         trial_count: int,
     ) -> WorkflowOptimizationResult:
-        workflow_digest = (
-            None
-            if proposal is None
-            else self._adapter.candidate_digest(proposal.candidate_config)
-        )
         return WorkflowOptimizationResult(
             selected="incumbent",
             selected_version=incumbent_version,

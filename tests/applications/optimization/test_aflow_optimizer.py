@@ -247,13 +247,73 @@ def test_optimizer_restores_trial_failure_swallowed_by_official_aflow(
         )
 
 
+def test_optimizer_rejects_trial_evidence_assigned_to_the_wrong_round(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    incumbent = _config(tmp_path)
+    role = replace(incumbent.workflow.roles[0], system_prompt="candidate prompt")
+    candidate = replace(incumbent, workflow=replace(incumbent.workflow, roles=(role,)))
+
+    def fake_search(config, evaluator, **_kwargs):  # noqa: ANN001, ANN202
+        incumbent_trial = evaluator(config, "incumbent-trial")
+        candidate_trial = evaluator(candidate, "candidate-trial")
+        return WorkflowSearchResult(
+            upstream_digest="a" * 64,
+            initial_score=0.4,
+            best_score=0.8,
+            best_config=candidate,
+            records=(
+                WorkflowSearchRecord(
+                    1,
+                    None,
+                    None,
+                    config_digest(config),
+                    "Initial Apollo Workflow",
+                    None,
+                    (candidate_trial.candidate_id,),
+                    (0.4,),
+                    0.0,
+                    0.0,
+                    True,
+                ),
+                WorkflowSearchRecord(
+                    2,
+                    1,
+                    config_digest(config),
+                    config_digest(candidate),
+                    "Change solver prompt",
+                    WorkflowChange("prompt", ("roles[solver].system_prompt",)),
+                    (incumbent_trial.candidate_id,),
+                    (0.8,),
+                    0.0,
+                    0.0,
+                    True,
+                ),
+            ),
+            workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
+        )
+
+    monkeypatch.setattr(
+        "alphaapollo.applications.optimization.aflow._run_aflow_search", fake_search
+    )
+
+    with pytest.raises(AFlowAdapterError, match="does not match its round Workflow"):
+        _optimizer(tmp_path).optimize(
+            incumbent,
+            budget=WorkflowOptimizationBudget(2),
+            evaluate_trial=_Trials([0.4, 0.8]),
+        )
+
+
 def test_optimizer_rejects_a_search_with_no_measured_child(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     incumbent = _config(tmp_path)
 
-    def fake_search(config, _evaluator, **_kwargs):  # noqa: ANN001, ANN202
+    def fake_search(config, evaluator, **_kwargs):  # noqa: ANN001, ANN202
+        incumbent_trial = evaluator(config, "incumbent-trial")
         return WorkflowSearchResult(
             upstream_digest="a" * 64,
             initial_score=0.4,
@@ -267,7 +327,7 @@ def test_optimizer_rejects_a_search_with_no_measured_child(
                     config_digest(config),
                     "Initial Apollo Workflow",
                     None,
-                    ("trial-000001-incumbent",),
+                    (incumbent_trial.candidate_id,),
                     (0.4,),
                     0.0,
                     0.0,
@@ -299,5 +359,5 @@ def test_optimizer_rejects_a_search_with_no_measured_child(
         _optimizer(tmp_path).optimize(
             incumbent,
             budget=WorkflowOptimizationBudget(2),
-            evaluate_trial=_Trials([]),
+            evaluate_trial=_Trials([0.4]),
         )

@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import asdict
 from pathlib import Path
 
-from alphaapollo.applications.optimization.aflow_contracts import WorkflowEvaluation
+from alphaapollo.applications.optimization.aflow_contracts import (
+    WorkflowEvaluation,
+    WorkflowSearchRecord,
+)
 from alphaapollo.applications.optimization.aflow_search import _run_aflow_search
 from alphaapollo.workflows.config import RunConfig, config_digest
 from alphaloop.optimization.contracts import (
@@ -117,6 +120,7 @@ class AFlowWorkflowOptimizer:
             # Restore the controller-visible failure instead of misreporting a failed
             # trial as a normal unchanged incumbent.
             raise trial_errors[0]
+        _validate_search_evidence(search.records, trial_evidence)
         measured_children = [
             record for record in search.records if record.round_index > 1 and record.scores
         ]
@@ -179,6 +183,30 @@ def aflow_optimizer_spec() -> OptimizerSpec:
             accepts_diagnostic_feedback=True,
         ),
     )
+
+
+def _validate_search_evidence(
+    records: tuple[WorkflowSearchRecord, ...],
+    trial_evidence: list[SearchTrialFeedback],
+) -> None:
+    """Bind every reconstructed AFlow score to its controller-issued artifact."""
+
+    evidence_by_id = {evidence.candidate_id: evidence for evidence in trial_evidence}
+    if len(evidence_by_id) != len(trial_evidence):
+        raise AFlowAdapterError("AFlow reused a controller trial identity")
+    for record in records:
+        if len(record.trial_ids) != len(record.scores):
+            raise AFlowAdapterError("AFlow round has mismatched trial identities and scores")
+        for trial_id in record.trial_ids:
+            evidence = evidence_by_id.get(trial_id)
+            if evidence is None:
+                raise AFlowAdapterError(
+                    f"AFlow round references unknown controller trial {trial_id!r}"
+                )
+            if evidence.artifact_digest != record.candidate_digest:
+                raise AFlowAdapterError(
+                    f"AFlow trial {trial_id!r} does not match its round Workflow"
+                )
 
 
 __all__ = ["AFlowWorkflowOptimizer", "aflow_optimizer_spec"]

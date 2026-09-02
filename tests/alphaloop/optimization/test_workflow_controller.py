@@ -304,6 +304,33 @@ def test_disallowed_workflow_field_change_fails_closed(tmp_path: Path) -> None:
     assert "workflow.roles" in str(result.candidate.error)
 
 
+def test_invalid_candidate_that_has_no_digest_still_returns_a_rejection(tmp_path: Path) -> None:
+    class InvalidCandidateOptimizer:
+        method_id = "invalid-candidate"
+
+        def optimize(self, incumbent, *, budget, evaluate_trial):  # noqa: ANN001, ANN201
+            del budget, evaluate_trial
+            return WorkflowCandidateProposal(
+                self.method_id,
+                config_digest(incumbent),
+                object(),
+            )
+
+    adapter = _Adapter(_config(tmp_path), {})
+
+    result = _controller(InvalidCandidateOptimizer(), adapter).run(adapter.seed)
+
+    assert result.selected_version == adapter.seed
+    assert result.reason == "invalid_proposal"
+    assert result.candidate is not None
+    assert result.candidate.workflow_digest is None
+    assert (
+        result.candidate.error == "TypeError: incumbent and candidate must be RunConfig instances"
+    )
+    assert adapter.materialized == []
+    assert adapter.evaluated == []
+
+
 def test_role_prompt_authority_changes_only_the_selected_inline_prompt(tmp_path: Path) -> None:
     incumbent = _config(tmp_path)
     candidate = _replace_role(incumbent, system_prompt="changed prompt")
