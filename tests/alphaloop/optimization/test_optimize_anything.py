@@ -122,3 +122,37 @@ def test_frontend_rejects_non_finite_score(monkeypatch) -> None:
             OptimizeAnythingRequest("seed", "improve", "gepa", 1),
             evaluate_trial=lambda _candidate: (0.0, {}),
         )
+
+
+@pytest.mark.parametrize(
+    ("run_dir", "error"),
+    [("", ValueError), ("   ", ValueError), (3, TypeError)],
+)
+def test_request_rejects_invalid_run_directory_before_upstream_import(
+    run_dir: object,
+    error: type[Exception],
+) -> None:
+    with pytest.raises(error, match="run_dir"):
+        OptimizeAnythingRequest("seed", "improve", "gepa", 1, run_dir=run_dir)  # type: ignore[arg-type]
+
+
+def test_frontend_rejects_non_mapping_engine_metadata(monkeypatch) -> None:
+    class FakeConfig:
+        def __init__(self, **_kwargs):  # noqa: ANN003
+            pass
+
+    module = ModuleType("gepa.optimize_anything")
+    module.OptimizeAnythingConfig = FakeConfig
+    module.optimize_anything = lambda *_args, **_kwargs: SimpleNamespace(
+        best_candidate="candidate",
+        best_score=1.0,
+        metadata=["not", "a", "mapping"],
+    )
+    monkeypatch.setitem(sys.modules, "gepa", ModuleType("gepa"))
+    monkeypatch.setitem(sys.modules, "gepa.optimize_anything", module)
+
+    with pytest.raises(TypeError, match="non-mapping metadata"):
+        optimize_anything(
+            OptimizeAnythingRequest("seed", "improve", "gepa", 1),
+            evaluate_trial=lambda _candidate: (0.0, {}),
+        )

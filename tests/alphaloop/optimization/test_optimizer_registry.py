@@ -4,7 +4,12 @@ import sys
 
 import pytest
 
-from alphaloop.optimizers import OptimizerRegistry, builtin_optimizer_specs
+from alphaloop.optimizers import (
+    OptimizerCapabilities,
+    OptimizerRegistry,
+    OptimizerSpec,
+    builtin_optimizer_specs,
+)
 
 
 def test_capabilities_reject_before_optional_import(monkeypatch) -> None:
@@ -39,3 +44,25 @@ def test_registry_keeps_optional_dependencies_lazy() -> None:
         name for name in sys.modules if name == "textgrad" or name.startswith("skillopt")
     }
     assert optional_modules_after == optional_modules_before
+
+
+@pytest.mark.parametrize("loader", [None, "module", "module:attribute:extra", " module:attr"])
+def test_optimizer_spec_rejects_malformed_loader_before_import(loader: object) -> None:
+    capabilities = OptimizerCapabilities(frozenset({"prompt"}), frozenset({"text/plain"}))
+    error = TypeError if loader is None else ValueError
+    with pytest.raises(error, match="loader"):
+        OptimizerSpec("bad", loader, capabilities)  # type: ignore[arg-type]
+
+
+def test_optimizer_spec_requires_typed_capabilities() -> None:
+    with pytest.raises(TypeError, match="capabilities"):
+        OptimizerSpec("bad", "module:attribute", object())  # type: ignore[arg-type]
+
+
+def test_optimizer_capability_flags_must_be_booleans() -> None:
+    with pytest.raises(TypeError, match="supports_multi_component"):
+        OptimizerCapabilities(
+            frozenset({"prompt"}),
+            frozenset({"text/plain"}),
+            supports_multi_component="yes",  # type: ignore[arg-type]
+        )

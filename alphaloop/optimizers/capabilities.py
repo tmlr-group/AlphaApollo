@@ -22,6 +22,13 @@ class OptimizerCapabilities:
                 not isinstance(value, str) or not value.strip() for value in values
             ):
                 raise ValueError(f"{name} must contain non-empty strings")
+        for name in (
+            "supports_multi_component",
+            "supports_multi_objective",
+            "accepts_diagnostic_feedback",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean")
 
     def require(self, *, artifact_kind: str, media_type: str) -> None:
         """Reject an unsupported pairing before optimizer import or execution."""

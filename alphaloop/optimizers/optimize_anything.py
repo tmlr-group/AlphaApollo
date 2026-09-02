@@ -37,6 +37,10 @@ class OptimizeAnythingRequest:
             raise TypeError("background must be a string")
         if not isinstance(self.engine_config, Mapping):
             raise TypeError("engine_config must be a mapping")
+        if self.run_dir is not None and not isinstance(self.run_dir, str):
+            raise TypeError("run_dir must be a string or None")
+        if isinstance(self.run_dir, str) and not self.run_dir.strip():
+            raise ValueError("run_dir must not be empty")
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,12 +104,15 @@ def optimize_anything(
         raise TypeError("OptimizeAnything engine returned a non-numeric score")
     if not isfinite(score):
         raise ValueError("OptimizeAnything engine returned a non-finite score")
+    metadata = getattr(result, "metadata", {}) or {}
+    if not isinstance(metadata, Mapping):
+        raise TypeError("OptimizeAnything engine returned non-mapping metadata")
     return OptimizeAnythingResult(
         candidate=candidate,
         score=float(score),
         frontend="optimize_anything",
         engine=request.engine,
-        metadata=dict(getattr(result, "metadata", {}) or {}),
+        metadata=dict(metadata),
     )
 
 

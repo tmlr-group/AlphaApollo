@@ -18,9 +18,13 @@ class OptimizerSpec:
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("name must be non-empty")
-        module, separator, attribute = self.loader.partition(":")
-        if not separator or not module or not attribute:
+        if not isinstance(self.loader, str):
+            raise TypeError("loader must be a string")
+        parts = self.loader.split(":")
+        if len(parts) != 2 or any(not part or part != part.strip() for part in parts):
             raise ValueError("loader must use 'module:attribute' syntax")
+        if not isinstance(self.capabilities, OptimizerCapabilities):
+            raise TypeError("capabilities must be OptimizerCapabilities")
 
     def load(self, *, artifact_kind: str, media_type: str) -> Any:
         self.capabilities.require(artifact_kind=artifact_kind, media_type=media_type)
