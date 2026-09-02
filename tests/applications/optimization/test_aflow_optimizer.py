@@ -5,18 +5,18 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.workflows.config import RunConfig, config_digest, parse_run_config
 from alphaapollo.applications.optimization.aflow import AFlowWorkflowOptimizer
 from alphaapollo.applications.optimization.aflow_contracts import (
     WorkflowChange,
     WorkflowSearchRecord,
     WorkflowSearchResult,
 )
-from alphaloop.optimizers.aflow import AFlowAdapterError
+from alphaapollo.workflows.config import RunConfig, config_digest, parse_run_config
 from alphaloop.optimization import (
     SearchTrialFeedback,
     WorkflowOptimizationBudget,
 )
+from alphaloop.optimizers.aflow import AFlowAdapterError
 
 
 class _LLM:

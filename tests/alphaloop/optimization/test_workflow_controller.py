@@ -5,15 +5,15 @@ from pathlib import Path
 
 import pytest
 
+from alphaapollo.applications.optimization.workflow_mutation import (
+    WorkflowMutationPolicy,
+    validate_workflow_candidate,
+)
 from alphaapollo.workflows.config import (
     ResourceConfig,
     RunConfig,
     config_digest,
     parse_run_config,
-)
-from alphaapollo.applications.optimization.workflow_mutation import (
-    WorkflowMutationPolicy,
-    validate_workflow_candidate,
 )
 from alphaloop.optimization import (
     ExecutionEvidence,

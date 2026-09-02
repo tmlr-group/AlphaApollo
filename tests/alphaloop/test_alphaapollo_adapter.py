@@ -6,16 +6,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.common.environment import EnvironmentTransition
-from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
-from alphaapollo.workflows.config import ResourceConfig, config_digest, parse_run_config
-from alphaapollo.workflows.records import StepResult, WorkflowInput, WorkflowResult
 from alphaapollo.applications.optimization.workflow_runtime import (
     WorkflowPromptEvaluator,
     WorkflowPromptSampler,
     WorkflowRunner,
     _circle_packing_evidence,
 )
+from alphaapollo.common.environment import EnvironmentTransition
+from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
+from alphaapollo.workflows.config import ResourceConfig, config_digest, parse_run_config
+from alphaapollo.workflows.records import StepResult, WorkflowInput, WorkflowResult
 from alphaloop.optimization import PromptPatch, RolePromptTarget, text_digest
 
 
@@ -219,7 +219,9 @@ def test_text_opt_trial_uses_candidate_local_complete_workflow(
         "alphaapollo.applications.optimization.workflow_runtime.validate_composition_config",
         fake_validate,
     )
-    monkeypatch.setattr("alphaapollo.applications.optimization.workflow_runtime.run_workflow", fake_run)
+    monkeypatch.setattr(
+        "alphaapollo.applications.optimization.workflow_runtime.run_workflow", fake_run
+    )
     sampler = WorkflowPromptSampler(
         config,
         role_id="solver",

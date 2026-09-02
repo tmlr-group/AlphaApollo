@@ -20,11 +20,11 @@ from gepa.proposer.reflective_mutation.base import LanguageModel
 from gepa.proposer.reflective_mutation.reflection_lm import ReflectionProposal
 from gepa.strategies.instruction_proposal import InstructionProposalSignature
 
-from alphaloop.ports.sampling import BATCH_EXECUTION_SEQUENTIAL
 from alphaloop.optimizers.gepa.reflection.controller import (
     BatchTimingObservation,
     ComBEEBatchController,
 )
+from alphaloop.ports.sampling import BATCH_EXECUTION_SEQUENTIAL
 
 _AGGREGATION_TEMPLATE = """The current text parameter is:
 ```

@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from typing import Any, Protocol, TypeVar
 
-from alphaloop.evaluation import ExecutionCost, ExecutionEvidence, SearchTrialFeedback
+from alphaloop.evaluation import ExecutionEvidence, SearchTrialFeedback
 
 OPTIMIZATION_INTERFACE_VERSION = "reasoning-module.prompt.v2"
 WORKFLOW_OPTIMIZATION_INTERFACE_VERSION = "reasoning-module.workflow.v1"

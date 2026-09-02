@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
 from alphaloop.orchestration.budget import (
     Budget,
     BudgetExceeded,
@@ -28,7 +29,6 @@ from alphaloop.orchestration.budget import (
     MeteredLLM,
     MeteredTaskSampler,
 )
-from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
 from alphaloop.ports.sampling import TaskSample
 
 

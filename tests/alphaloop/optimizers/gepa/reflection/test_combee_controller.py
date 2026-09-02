@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaloop.orchestration.budget import Budget, Meter
 from alphaloop.optimizers.gepa.reflection.controller import (
     BatchControllerConfig,
     BatchTimingObservation,
@@ -17,6 +16,7 @@ from alphaloop.optimizers.gepa.reflection.controller import (
 from alphaloop.optimizers.gepa.reflection.sampling import (
     AdaptiveFeedbackBatchSampler,
 )
+from alphaloop.orchestration.budget import Budget, Meter
 
 
 def _meter(**kwargs) -> Meter:  # noqa: ANN003

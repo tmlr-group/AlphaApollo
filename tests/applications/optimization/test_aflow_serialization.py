@@ -6,13 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.workflows.config import ConfigError, WorkflowConfig, parse_run_config
 from alphaapollo.applications.optimization.aflow_contracts import WorkflowEvaluation
 from alphaapollo.applications.optimization.aflow_serialization import (
     classify_workflow_change,
     materialize_workflow_candidate,
     workflow_to_json,
 )
+from alphaapollo.workflows.config import ConfigError, WorkflowConfig, parse_run_config
 
 
 def _config(tmp_path: Path):  # noqa: ANN202 - compact test fixture

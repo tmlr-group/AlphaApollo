@@ -11,19 +11,19 @@ import pytest
 
 pytest.importorskip("gepa")
 
+from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
 from alphaapollo.common.generation import (
     BATCH_EXECUTION_CLIENT_CONCURRENT,
     POLICY_SOURCE_REMOTE_ENGINE,
     BackendCapabilities,
     OpenAICompatibleGenerationBackend,
 )
-from alphaloop.orchestration.budget import Budget
 from alphaloop.optimizers.gepa.reflection.combee import (
     AlphaLoopComBEEReflectionLM,
     build_reflection_template,
     contextualize_reflection_template,
 )
-from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
+from alphaloop.orchestration.budget import Budget
 from alphaloop.ports.sampling import TaskSample
 
 

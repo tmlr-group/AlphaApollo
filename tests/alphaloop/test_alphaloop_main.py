@@ -4,8 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import alphaapollo.applications.optimization.main as main_module
-from alphaapollo.workflows.config import parse_run_config
 from alphaapollo.applications.optimization.config import AlphaLoopConfig, AlphaLoopTask
+from alphaapollo.workflows.config import parse_run_config
 
 
 def _run_config(tmp_path: Path):  # noqa: ANN202 - local typed fixture

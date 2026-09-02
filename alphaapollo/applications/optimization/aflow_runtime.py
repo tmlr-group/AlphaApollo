@@ -8,15 +8,14 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.workflows.config import RunConfig, config_digest, parse_workflow_config
-from alphaapollo.workflows.resources import validate_composition_config
-from alphaloop.optimizers.aflow import AFlowAdapterError
-
 from alphaapollo.applications.optimization.aflow_contracts import WorkflowEvaluation
 from alphaapollo.applications.optimization.aflow_serialization import (
     materialize_workflow_candidate,
     workflow_to_json,
 )
+from alphaapollo.workflows.config import RunConfig, config_digest, parse_workflow_config
+from alphaapollo.workflows.resources import validate_composition_config
+from alphaloop.optimizers.aflow import AFlowAdapterError
 
 AFlowTrialProjection = Callable[[RunConfig, str], WorkflowEvaluation]
 

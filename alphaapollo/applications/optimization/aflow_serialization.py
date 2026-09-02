@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, replace
 from typing import Any
 
+from alphaapollo.applications.optimization.aflow_contracts import WorkflowChange
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -14,8 +15,6 @@ from alphaapollo.workflows.config import (
     parse_workflow_config,
 )
 from alphaapollo.workflows.resources import validate_composition_config
-
-from alphaapollo.applications.optimization.aflow_contracts import WorkflowChange
 
 _ROLE_PROMPT_FIELDS = ("system_prompt", "input_template")
 _STEP_PROMPT_FIELDS = ("input_template",)

@@ -14,14 +14,13 @@ from alphaapollo.applications.optimization.config import (
     load_config,
     with_output_directory,
 )
+from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
 from alphaapollo.applications.optimization.text_optimizer import TextOptPromptOptimizer
 from alphaapollo.applications.optimization.workflow_runtime import (
     WorkflowPromptSampler,
     WorkflowRunner,
 )
 from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
-from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
-from alphaloop.ports.sampling import MessageLLM
 from alphaapollo.workflows.data import load_prepared_inputs
 from alphaloop.optimization import (
     OPTIMIZATION_INTERFACE_VERSION,
@@ -29,6 +28,7 @@ from alphaloop.optimization import (
     PromptOptimizationController,
     RolePromptTarget,
 )
+from alphaloop.ports.sampling import MessageLLM
 
 
 def main(

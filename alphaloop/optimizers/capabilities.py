@@ -18,7 +18,9 @@ class OptimizerCapabilities:
             values = getattr(self, name)
             if not isinstance(values, frozenset):
                 raise TypeError(f"{name} must be a frozenset")
-            if not values or any(not isinstance(value, str) or not value.strip() for value in values):
+            if not values or any(
+                not isinstance(value, str) or not value.strip() for value in values
+            ):
                 raise ValueError(f"{name} must contain non-empty strings")
 
     def require(self, *, artifact_kind: str, media_type: str) -> None:

@@ -40,20 +40,20 @@ def _write_config(tmp_path: Path, **overrides: object) -> Path:
         },
         "alphaloop": {
             "text_opt": {
-                    "optimizer": "gepa",
-                    "steps": 1,
-                    "batch_size": 1,
-                    "seed_text": "seed prompt",
-                    "endpoint": {"base_url": "http://task/v1", "model": "luna"},
-                    "reflection_endpoint": {
-                        "base_url": "http://reflection/v1",
-                        "model": "terra",
-                    },
-                    "budget": {"max_tokens": 32768},
-                    "data": {
-                        "train": [{"problem": "pack circles", "gold": "withheld"}],
-                        "val": [{"problem": "pack circles", "gold": "withheld"}],
-                    },
+                "optimizer": "gepa",
+                "steps": 1,
+                "batch_size": 1,
+                "seed_text": "seed prompt",
+                "endpoint": {"base_url": "http://task/v1", "model": "luna"},
+                "reflection_endpoint": {
+                    "base_url": "http://reflection/v1",
+                    "model": "terra",
+                },
+                "budget": {"max_tokens": 32768},
+                "data": {
+                    "train": [{"problem": "pack circles", "gold": "withheld"}],
+                    "val": [{"problem": "pack circles", "gold": "withheld"}],
+                },
             }
         },
     }
@@ -103,7 +103,9 @@ def test_packaged_circle_packing_gepa_is_the_only_recipe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ALPHAAPOLLO_API_KEY", "test-key")
-    source = files("alphaapollo.applications.optimization.configs").joinpath("circle_packing_gepa.yaml")
+    source = files("alphaapollo.applications.optimization.configs").joinpath(
+        "circle_packing_gepa.yaml"
+    )
     config = load_config(Path(str(source)))
     recipe = yaml.safe_load(config.source.read_text(encoding="utf-8"))
     text_opt = recipe["alphaloop"]["text_opt"]
@@ -111,6 +113,7 @@ def test_packaged_circle_packing_gepa_is_the_only_recipe(
     assert config.run_config.workflow.roles[0].id == "solver"
     assert config.run_config.workflow.roles[0].system_prompt == text_opt["seed_text"]
     assert config.tasks[0].problem == text_opt["data"]["train"][0]["problem"]
-    assert sorted(path.name for path in Path(str(files("alphaapollo.applications.optimization.configs"))).glob("*.yaml")) == [
-        "circle_packing_gepa.yaml"
-    ]
+    assert sorted(
+        path.name
+        for path in Path(str(files("alphaapollo.applications.optimization.configs"))).glob("*.yaml")
+    ) == ["circle_packing_gepa.yaml"]

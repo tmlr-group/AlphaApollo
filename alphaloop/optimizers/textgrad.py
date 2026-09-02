@@ -55,6 +55,7 @@ from textgrad.autograd import StringBasedFunction
 from textgrad.engine.base import EngineLM
 from textgrad.optimizer import TextualGradientDescent
 
+from alphaloop.evaluation.fitness import DataInst, ScoreFn, validate_score_result
 from alphaloop.orchestration.budget import (
     Budget,
     BudgetExceeded,
@@ -62,7 +63,6 @@ from alphaloop.orchestration.budget import (
     MeteredLLM,
     MeteredTaskSampler,
 )
-from alphaloop.evaluation.fitness import DataInst, ScoreFn, validate_score_result
 from alphaloop.ports.sampling import (
     MessageLLM,
     TaskSampler,

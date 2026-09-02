@@ -25,8 +25,8 @@ from pathlib import Path
 from types import CodeType
 from typing import Any
 
-from alphaloop.orchestration.budget import Budget
 from alphaloop.evaluation.fitness import DataInst, ScoreFn
+from alphaloop.orchestration.budget import Budget
 
 _MANIFEST_NAME = "alphaloop_run_manifest.json"
 

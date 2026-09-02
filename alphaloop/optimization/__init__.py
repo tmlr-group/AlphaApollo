@@ -1,5 +1,6 @@
 """Supported contracts and controller for reasoning-module optimization."""
 
+from alphaloop.evaluation import SearchTrialFeedback
 from alphaloop.optimization.contracts import (
     OPTIMIZATION_INTERFACE_VERSION,
     CandidateProposal,
@@ -19,7 +20,6 @@ from alphaloop.optimization.contracts import (
     WorkflowTrialEvaluator,
     text_digest,
 )
-from alphaloop.evaluation import SearchTrialFeedback
 from alphaloop.optimization.controller import (
     PromptOptimizationController,
     WorkflowOptimizationController,

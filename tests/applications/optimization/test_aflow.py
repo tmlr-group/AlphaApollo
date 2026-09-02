@@ -14,14 +14,14 @@ from alphaapollo.applications.optimization.workflow_mutation import (
     validate_workflow_candidate,
 )
 from alphaapollo.workflows.config import ConfigError, config_digest, parse_run_config
-from alphaloop.optimizers.aflow import AFlowAdapterError, BoundedExperienceUtils
-from alphaloop.ports.sampling import MessageLLM
 from alphaloop.optimization import (
     ExecutionEvidence,
     ReasoningModuleVersion,
     WorkflowOptimizationBudget,
     WorkflowOptimizationController,
 )
+from alphaloop.optimizers.aflow import AFlowAdapterError, BoundedExperienceUtils
+from alphaloop.ports.sampling import MessageLLM
 
 
 class _StaticLLM:

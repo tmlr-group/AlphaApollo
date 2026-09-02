@@ -17,8 +17,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaloop.ports.sampling import BATCH_EXECUTION_SEQUENTIAL
 from alphaloop.orchestration.budget import BudgetExceeded, Meter
+from alphaloop.ports.sampling import BATCH_EXECUTION_SEQUENTIAL
 
 _SOURCE_IDENTITY = {
     "paper": "arXiv:2604.04247#section-3.3",

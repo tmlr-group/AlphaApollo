@@ -25,8 +25,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from alphaloop.text_opt.main_text_opt import _cfg, _load_split
 from alphaloop.orchestration.run_identity import _callable_descriptor
+from alphaloop.text_opt.main_text_opt import _cfg, _load_split
 
 
 def test_load_split_accepts_canonical_aime_answer_field(tmp_path) -> None:

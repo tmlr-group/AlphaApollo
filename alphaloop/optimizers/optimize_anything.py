@@ -70,6 +70,8 @@ def optimize_anything(
     try:
         from gepa.optimize_anything import (
             OptimizeAnythingConfig,
+        )
+        from gepa.optimize_anything import (
             optimize_anything as upstream_optimize,
         )
     except (ImportError, AttributeError) as exc:

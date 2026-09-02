@@ -21,8 +21,8 @@ from __future__ import annotations
 
 import pytest
 
-from alphaloop.orchestration.budget import Budget, BudgetExceeded, Meter
 from alphaloop.evaluation.fitness import DataInst
+from alphaloop.orchestration.budget import Budget, BudgetExceeded, Meter
 
 pytest.importorskip("textgrad")
 

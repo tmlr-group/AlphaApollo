@@ -28,7 +28,11 @@ from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Any
 
-from alphaloop.ports.sampling import BATCH_EXECUTION_SEQUENTIAL
+from alphaloop.evaluation.fitness import (
+    DataInst,
+    ScoreFn,
+    validate_score_result,
+)
 from alphaloop.orchestration.budget import (
     Budget,
     BudgetExceeded,
@@ -36,17 +40,13 @@ from alphaloop.orchestration.budget import (
     MeteredLLM,
     MeteredTaskSampler,
 )
-from alphaloop.evaluation.fitness import (
-    DataInst,
-    ScoreFn,
-    validate_score_result,
-)
 from alphaloop.orchestration.run_identity import (
     build_run_manifest,
     component_identity_digest,
     prepare_run_directory,
 )
 from alphaloop.ports.sampling import (
+    BATCH_EXECUTION_SEQUENTIAL,
     MessageLLM,
     TaskSampler,
     UnscorableTaskSample,

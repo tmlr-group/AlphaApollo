@@ -5,19 +5,19 @@ from __future__ import annotations
 from dataclasses import asdict
 from pathlib import Path
 
-from alphaloop.optimizers.aflow import AFlowAdapterError
-from alphaloop.optimizers.capabilities import OptimizerCapabilities
-from alphaloop.optimizers.registry import OptimizerSpec
-from alphaloop.ports.sampling import MessageLLM
-from alphaapollo.workflows.config import RunConfig, config_digest
 from alphaapollo.applications.optimization.aflow_contracts import WorkflowEvaluation
 from alphaapollo.applications.optimization.aflow_search import _run_aflow_search
+from alphaapollo.workflows.config import RunConfig, config_digest
 from alphaloop.optimization.contracts import (
     SearchTrialFeedback,
     WorkflowCandidateProposal,
     WorkflowOptimizationBudget,
     WorkflowTrialEvaluator,
 )
+from alphaloop.optimizers.aflow import AFlowAdapterError
+from alphaloop.optimizers.capabilities import OptimizerCapabilities
+from alphaloop.optimizers.registry import OptimizerSpec
+from alphaloop.ports.sampling import MessageLLM
 
 
 class AFlowWorkflowOptimizer:

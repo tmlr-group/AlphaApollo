@@ -8,8 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from alphaloop.evaluation.fitness import ScoreFn
-from alphaloop.text_opt.main_text_opt import main_entry
-from alphaloop.ports.sampling import MessageLLM, TaskSampler
 from alphaloop.optimization import (
     CandidateProposal,
     ExecutionCost,
@@ -17,6 +15,8 @@ from alphaloop.optimization import (
     RolePromptTarget,
     text_digest,
 )
+from alphaloop.ports.sampling import MessageLLM, TaskSampler
+from alphaloop.text_opt.main_text_opt import main_entry
 
 
 class TextOptPromptOptimizer:
