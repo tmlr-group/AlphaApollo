@@ -63,7 +63,10 @@ def _fresh_directory(path: Path, *, name: str) -> Path:
 def _base_recipe() -> dict[str, Any]:
     import yaml
 
-    source = _repository_root() / "alphaloop/configs/circle_packing_gepa.yaml"
+    source = (
+        _repository_root()
+        / "alphaapollo/applications/optimization/configs/circle_packing_gepa.yaml"
+    )
     value = yaml.safe_load(source.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
         raise TypeError(f"AlphaLoop recipe is not a mapping: {source}")
