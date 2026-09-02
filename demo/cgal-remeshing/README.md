@@ -19,5 +19,7 @@ The independently verified poor-triangle count improves monotonically from 2,310
 remain valid.
 
 The page reads the same canonical replay as the shared math demo from
-`demo/bundles/math/cgal-remeshing/run-data.js`. The chart, controls, Verifier gates,
-round metrics, decisions, and provenance are recorded by the real Workflow run.
+`demo/bundles/math/cgal-remeshing/run-data.js`. Its baseline/current comparison is
+projected from all nine saved CGAL PLY snapshots: surface points, poor-triangle
+locations, and changed vertices advance together with the chart, strategy, Verifier
+gates, and selection decision.

@@ -189,6 +189,10 @@ def run_task(
             **usage(retained),
         }
     )
+    if task.name == "cgal-remeshing":
+        from examples.math.cgal_remeshing.preview import build_mesh_previews
+
+        payload["mesh_previews"] = build_mesh_previews(run_root / "algorithm-versions")
     evidence_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
         encoding="utf-8",

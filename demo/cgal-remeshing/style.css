@@ -87,16 +87,33 @@ button, input { font: inherit; }
 .headline-metric[data-state="retained"] b { color: var(--amber); }
 
 .analysis-grid { min-height: 0; display: grid; grid-template-columns: minmax(0, 1.62fr) minmax(410px, .78fr); gap: 12px; }
-.evolution { display: grid; grid-template-rows: auto minmax(200px, 1fr) auto auto; gap: 9px; padding: 17px 19px 14px; }
+.evolution { display: grid; grid-template-rows: auto minmax(240px, 1fr) auto auto; gap: 9px; padding: 17px 19px 14px; }
 .panel-head, .round-head { display: flex; align-items: center; justify-content: space-between; }
 .panel-head h2, .round-head h2 { margin: 2px 0 0; font-size: 16px; }
 .legend { display: flex; align-items: center; gap: 15px; color: var(--muted); font-size: 10px; }
-.legend span::before { content: ""; display: inline-block; width: 17px; height: 2px; margin-right: 6px; vertical-align: middle; }
-.legend .candidate::before { background: var(--amber); }
-.legend .retained::before { background: var(--teal); }
+.legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; vertical-align: -1px; }
+.legend .surface::before { background: #8ca1b9; }
+.legend .defect::before { background: var(--amber); }
+.legend .changed::before { background: var(--blue); box-shadow: 0 0 8px var(--blue); }
 .legend b { color: #68778a; font-weight: 600; }
-.chart-wrap { min-height: 0; border: 1px solid var(--line-soft); border-radius: 8px; background: rgba(5, 9, 15, .62); }
-#curve { display: block; width: 100%; height: 100%; min-height: 220px; }
+.evolution-stage { min-height: 0; display: grid; grid-template-columns: minmax(420px, 1.55fr) minmax(270px, .72fr); gap: 10px; }
+.solution-view, .metric-view { position: relative; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--line-soft); border-radius: 8px; background: rgba(5, 9, 15, .72); }
+.solution-title, .metric-title { position: absolute; z-index: 2; top: 11px; left: 13px; right: 13px; display: flex; justify-content: space-between; pointer-events: none; }
+.solution-title span, .metric-title span { color: #718399; font: 700 8px ui-monospace, monospace; letter-spacing: .12em; }
+.solution-title b, .metric-title b { color: #65758a; font: 600 8px ui-monospace, monospace; }
+#mesh-preview { display: block; width: 100%; height: 100%; }
+.mesh-label { position: absolute; z-index: 2; top: 34px; pointer-events: none; }
+.baseline-label { left: 15px; }
+.current-label { right: 15px; text-align: right; }
+.mesh-label small { display: block; color: #68798f; font: 700 8px ui-monospace, monospace; letter-spacing: .08em; }
+.mesh-label b { display: block; margin-top: 2px; color: #f0f4f9; font: 700 17px ui-monospace, monospace; }
+.current-label b { color: var(--teal); }
+.change-chip { position: absolute; z-index: 2; bottom: 11px; left: 50%; display: grid; grid-template-columns: auto auto; align-items: baseline; column-gap: 5px; min-width: 180px; padding: 7px 11px; border: 1px solid rgba(67,215,186,.28); border-radius: 7px; background: rgba(7,14,20,.86); transform: translateX(-50%); pointer-events: none; }
+.change-chip b { color: var(--teal); font: 750 18px ui-monospace, monospace; }
+.change-chip span { color: #9aabba; font-size: 9px; }
+.change-chip i { grid-column: 1 / -1; color: var(--blue); font: 600 8px ui-monospace, monospace; font-style: normal; }
+.chart-wrap { position: absolute; inset: 29px 0 0; min-height: 0; }
+#curve { display: block; width: 100%; height: 100%; min-height: 210px; }
 #curve .grid line { stroke: #202b3b; stroke-width: 1; stroke-dasharray: 3 5; }
 #curve .grid text, #curve .x-label { fill: #65758a; font: 10px ui-monospace, monospace; }
 #curve .retained-line { fill: none; stroke: var(--teal); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 5px rgba(67, 215, 186, .2)); }
@@ -171,7 +188,8 @@ button, input { font: inherit; }
   .constraints { flex-wrap: wrap; }
   .headline-metric { padding: 10px 0 0; border: 0; border-top: 1px solid var(--line); }
   .analysis-grid { grid-template-columns: 1fr; }
-  .evolution { min-height: 520px; }
+  .evolution { min-height: 720px; }
+  .evolution-stage { grid-template-columns: 1fr; grid-template-rows: 360px 250px; }
   .pipeline { grid-template-columns: 1fr; }
   .pipeline-flow { grid-template-columns: 1fr; }
   .pipeline-flow > i { transform: rotate(90deg); text-align: center; }

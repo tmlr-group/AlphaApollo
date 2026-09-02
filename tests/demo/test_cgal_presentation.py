@@ -27,14 +27,15 @@ def test_presentation_explains_the_task_and_pipeline_concisely() -> None:
     assert "外形误差不增加" in page
     assert "拓扑不变" in page
     assert "无自相交" in page
-    assert "真实优化轨迹" in page
+    assert "解与指标同步演进" in page
+    assert "REAL MESH SNAPSHOTS" in page
+    assert '<canvas id="mesh-preview">' in page
     assert "gpt-5.6-sol · high" in page
     assert "生成真实候选网格" in page
     assert "独立计算质量与约束" in page
     assert "只保留更优合法解" in page
     assert "没有 CGAL，策略只是一段文本" in page
     assert "unified-nav" not in page
-    assert "<canvas" not in page
 
 
 def test_presentation_makes_selection_decisions_explicit() -> None:
@@ -46,6 +47,8 @@ def test_presentation_makes_selection_decisions_explicit() -> None:
     assert "所有硬约束通过" in script
     assert "Verifier 检测到非法几何变化" in script
     assert "candidate_metrics?.bad_triangles" in script
+    assert "drawMeshPane" in script
+    assert "本轮实际变化" in script
 
 
 def test_presentation_uses_the_published_real_workflow_trace() -> None:
@@ -78,6 +81,27 @@ def test_presentation_uses_the_published_real_workflow_trace() -> None:
     assert sum(round_["tool_receipt"] is not None for round_ in rounds) == 8
     assert data["baseline"]["bad_triangles"] == 2310
     assert data["retained_best"]["bad_triangles"] == 2203
+    previews = data["mesh_previews"]
+    assert previews["source"] == "real binary PLY snapshots emitted by CGAL"
+    assert [preview["iteration"] for preview in previews["rounds"]] == list(range(9))
+    assert [preview["bad_triangles"] for preview in previews["rounds"]] == [
+        2310,
+        2292,
+        2232,
+        2229,
+        2218,
+        2211,
+        2209,
+        2208,
+        2203,
+    ]
+    assert all(preview["surface"] for preview in previews["rounds"])
+    assert all(preview["defects"] for preview in previews["rounds"])
+    assert previews["rounds"][0]["changed"] == []
+    assert all(preview["changed"] for preview in previews["rounds"][1:])
+    assert [preview["snapshot_sha256"] for preview in previews["rounds"][1:]] == [
+        round_["snapshot_sha256"] for round_ in rounds
+    ]
 
 
 def test_published_trace_does_not_leak_a_local_workspace_path() -> None:

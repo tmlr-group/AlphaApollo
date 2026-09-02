@@ -7,6 +7,10 @@
   }
 
   const baseline = replay.baseline;
+  const previews = replay.mesh_previews;
+  if (!previews || !Array.isArray(previews.rounds) || previews.rounds.length !== replay.rounds.length + 1) {
+    throw new Error("CGAL presentation requires real baseline-to-round mesh previews");
+  }
   const rounds = [{
     iteration: 0,
     status: "baseline",
@@ -22,7 +26,9 @@
     "timeline", "prev", "play", "next", "step", "round-label", "round-status",
     "score-before", "score-candidate", "score-retained", "decision-card", "decision",
     "decision-reason", "focus", "batch", "scale", "policy", "surface-check",
-    "topology-check", "face-check", "intersection-check", "run-summary",
+    "topology-check", "face-check", "intersection-check", "run-summary", "mesh-preview",
+    "mesh-source", "mesh-baseline-score", "mesh-round-label", "mesh-current-score",
+    "mesh-resolved", "mesh-changed",
   ];
   const el = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
   let active = finalIndex;
@@ -129,8 +135,8 @@
   }
 
   function drawChart() {
-    const left = 62;
-    const right = 866;
+    const left = 48;
+    const right = 358;
     const top = 28;
     const bottom = 225;
     const values = rounds.flatMap((round) => [
@@ -167,6 +173,92 @@
     });
   }
 
+  function canvasPoint(preview, offset, pane) {
+    const paddingX = pane.width * .08;
+    const paddingY = pane.height * .08;
+    return [
+      pane.x + paddingX + preview[offset] / 1000 * (pane.width - paddingX * 2),
+      pane.y + paddingY + (1 - preview[offset + 1] / 1000) * (pane.height - paddingY * 2),
+    ];
+  }
+
+  function drawMeshPane(context, preview, pane, showChanges) {
+    context.save();
+    context.beginPath();
+    context.rect(pane.x, pane.y, pane.width, pane.height);
+    context.clip();
+
+    for (let index = 0; index < preview.surface.length; index += 3) {
+      const [x, y] = canvasPoint(preview.surface, index, pane);
+      const depth = preview.surface[index + 2] / 1000;
+      context.fillStyle = `rgba(135, 157, 181, ${(.18 + depth * .32).toFixed(2)})`;
+      context.fillRect(x, y, 1.15, 1.15);
+    }
+    for (let index = 0; index < preview.defects.length; index += 3) {
+      const [x, y] = canvasPoint(preview.defects, index, pane);
+      const severity = preview.defects[index + 2] / 255;
+      context.fillStyle = severity > .55 ? "rgba(237,113,128,.72)" : "rgba(233,184,107,.58)";
+      const size = 1.2 + severity * 1.25;
+      context.fillRect(x - size / 2, y - size / 2, size, size);
+    }
+    if (showChanges) {
+      context.fillStyle = "rgba(111,168,255,.82)";
+      context.shadowColor = "rgba(111,168,255,.75)";
+      context.shadowBlur = 7;
+      for (let index = 0; index < preview.changed.length; index += 3) {
+        const [x, y] = canvasPoint(preview.changed, index, pane);
+        context.beginPath();
+        context.arc(x, y, 2.1, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+    context.restore();
+  }
+
+  function drawMesh() {
+    const canvas = el["mesh-preview"];
+    const bounds = canvas.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(bounds.width * pixelRatio);
+    canvas.height = Math.round(bounds.height * pixelRatio);
+    const context = canvas.getContext("2d");
+    context.scale(pixelRatio, pixelRatio);
+    context.clearRect(0, 0, bounds.width, bounds.height);
+
+    const gutter = 24;
+    const top = 59;
+    const bottom = 45;
+    const paneWidth = (bounds.width - gutter) / 2;
+    const paneHeight = Math.max(40, bounds.height - top - bottom);
+    const baselinePane = {x: 0, y: top, width: paneWidth, height: paneHeight};
+    const currentPane = {x: paneWidth + gutter, y: top, width: paneWidth, height: paneHeight};
+    context.fillStyle = "rgba(255,255,255,.025)";
+    context.fillRect(currentPane.x, 0, currentPane.width, bounds.height);
+    context.strokeStyle = "rgba(70,87,108,.45)";
+    context.setLineDash([3, 5]);
+    context.beginPath();
+    context.moveTo(paneWidth + gutter / 2, 47);
+    context.lineTo(paneWidth + gutter / 2, bounds.height - 38);
+    context.stroke();
+    context.setLineDash([]);
+
+    drawMeshPane(context, previews.rounds[0], baselinePane, false);
+    drawMeshPane(context, previews.rounds[active], currentPane, active > 0);
+  }
+
+  function setMeshDetails(index) {
+    const preview = previews.rounds[index];
+    const resolved = previews.rounds[0].bad_triangles - preview.bad_triangles;
+    el["mesh-source"].textContent = `${format.format(preview.vertices)} vertices · ${format.format(preview.faces)} faces`;
+    el["mesh-baseline-score"].textContent = format.format(previews.rounds[0].bad_triangles);
+    el["mesh-round-label"].textContent = index === 0 ? "起点副本 · BASELINE" : `当前保留解 · ROUND ${String(index).padStart(2, "0")}`;
+    el["mesh-current-score"].textContent = format.format(preview.bad_triangles);
+    el["mesh-resolved"].textContent = format.format(resolved);
+    el["mesh-changed"].textContent = index === 0 ? "等待首轮 CGAL 优化" : `本轮实际变化 ${format.format(preview.changed.length / 3)} vertices`;
+    drawMesh();
+  }
+
   function setRound(index) {
     active = Math.max(0, Math.min(finalIndex, index));
     const round = rounds[active];
@@ -183,6 +275,7 @@
     setDecision(round, previous);
     setStrategy(round);
     setChecks(round, previous);
+    setMeshDetails(active);
     drawChart();
   }
 
@@ -213,4 +306,5 @@
 
   initializeSummary();
   setRound(active);
+  new ResizeObserver(drawMesh).observe(el["mesh-preview"]);
 })();

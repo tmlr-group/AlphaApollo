@@ -37,10 +37,25 @@
     <section class="analysis-grid">
       <article class="evolution panel">
         <div class="panel-head">
-          <div><span class="eyebrow">SOLUTION EVOLUTION</span><h2>真实优化轨迹</h2></div>
-          <div class="legend"><span class="candidate">本轮候选</span><span class="retained">保留结果</span><b>↓ 越低越好</b></div>
+          <div><span class="eyebrow">SOLUTION EVOLUTION</span><h2>解与指标同步演进</h2></div>
+          <div class="legend"><span class="surface">真实网格</span><span class="defect">劣质三角形</span><span class="changed">本轮变化</span></div>
         </div>
-        <div class="chart-wrap"><svg id="curve" viewBox="0 0 900 280" role="img" aria-label="每轮劣质三角形数量"></svg></div>
+        <div class="evolution-stage">
+          <section class="solution-view" aria-label="真实 CGAL 网格逐轮对比">
+            <div class="solution-title">
+              <span>REAL MESH SNAPSHOTS</span>
+              <b id="mesh-source">读取 CGAL 产物…</b>
+            </div>
+            <canvas id="mesh-preview"></canvas>
+            <div class="mesh-label baseline-label"><small>起点 · BASELINE</small><b id="mesh-baseline-score">—</b></div>
+            <div class="mesh-label current-label"><small id="mesh-round-label">当前解</small><b id="mesh-current-score">—</b></div>
+            <div class="change-chip"><b id="mesh-resolved">—</b><span>个劣质面已消除</span><i id="mesh-changed">—</i></div>
+          </section>
+          <section class="metric-view">
+            <div class="metric-title"><span>QUALITY METRIC</span><b>&lt;15° triangles · 越低越好</b></div>
+            <div class="chart-wrap"><svg id="curve" viewBox="0 0 380 280" role="img" aria-label="每轮劣质三角形数量"></svg></div>
+          </section>
+        </div>
         <div class="timeline" id="timeline"></div>
         <div class="controls">
           <button id="prev" aria-label="上一轮">←</button>
