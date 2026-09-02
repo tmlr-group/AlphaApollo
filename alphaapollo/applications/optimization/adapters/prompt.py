@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict, deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from hashlib import sha256
 from itertools import count
@@ -26,7 +26,7 @@ from alphaapollo.applications.optimization.adapters.workflow.runtime import (
     terminal_transition_evidence,
 )
 from alphaapollo.workflows.config import RunConfig
-from alphaapollo.workflows.records import WorkflowInput
+from alphaapollo.workflows.records import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run_workflow
 from alphaloop.evaluation.fitness import ScoreFn
@@ -183,9 +183,12 @@ class WorkflowPromptSampler:
         inputs: Sequence[WorkflowInput],
         output_root: Path,
         evaluator_id: str = "terminal-transition-mean-v1",
+        score_result: Callable[[WorkflowResult], tuple[float, str]] | None = None,
     ) -> None:
-        if evaluator_id != "terminal-transition-mean-v1":
-            raise ValueError(f"unsupported Workflow evaluator {evaluator_id!r}")
+        if not isinstance(evaluator_id, str) or not evaluator_id.strip():
+            raise ValueError("evaluator_id must be non-empty")
+        if score_result is not None and not callable(score_result):
+            raise TypeError("score_result must be callable")
         self._evaluator = WorkflowPromptEvaluator(
             base_config,
             role_id=role_id,
@@ -196,6 +199,7 @@ class WorkflowPromptSampler:
         self._pending_scores: dict[tuple[str, str], deque[tuple[float, str]]] = defaultdict(deque)
         self._score_lock = Lock()
         self._execution_cost = ExecutionCost()
+        self._score_result = score_result or _terminal_search_feedback
 
     def sample(self, system_prompt: str, problem: str) -> TaskSample:
         try:
@@ -221,12 +225,11 @@ class WorkflowPromptSampler:
         if agent is None:
             raise ValueError("TextOpt Workflow trial produced no agent output")
 
-        transition = _terminal_transition(result)
-        feedback = f"Reward: {transition.reward:.6g}; success: {transition.success}."
+        score, feedback = self._score_result(result)
         cost = _execution_cost(results, wall_seconds=wall_seconds)
         with self._score_lock:
             self._pending_scores[(problem, agent.final_text)].append(
-                (float(transition.reward), feedback)
+                (score, feedback)
             )
             self._execution_cost = _sum_cost(self._execution_cost, cost)
         return TaskSample(
@@ -262,6 +265,14 @@ class WorkflowPromptSampler:
 
         with self._score_lock:
             return self._execution_cost
+
+
+def _terminal_search_feedback(result: WorkflowResult) -> tuple[float, str]:
+    transition = _terminal_transition(result)
+    return (
+        float(transition.reward),
+        f"Reward: {transition.reward:.6g}; success: {transition.success}.",
+    )
 
 
 def _configured_seed_text(config_path: str) -> str:

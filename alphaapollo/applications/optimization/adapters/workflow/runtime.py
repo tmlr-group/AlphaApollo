@@ -8,7 +8,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 
 from alphaapollo.applications.optimization.adapters.workflow.mutation import (
     WorkflowMutationPolicy,
@@ -36,6 +36,21 @@ from alphaloop.optimization import (
 )
 
 _CANDIDATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+class WorkflowEvidenceBuilder(Protocol):
+    """Translate provider results into evaluator-owned promotion evidence."""
+
+    def __call__(
+        self,
+        candidate_id: str,
+        artifact_digest: str,
+        config: RunConfig,
+        results: list[WorkflowResult],
+        *,
+        evaluator_id: str,
+        wall_seconds: float,
+    ) -> ExecutionEvidence: ...
 
 
 class WorkflowArtifactAdapter:
@@ -237,6 +252,7 @@ class WorkflowEvaluator:
         output_root: Path,
         inputs: Sequence[WorkflowInput] | None = None,
         evaluator_id: str = "terminal-transition-mean-v1",
+        evidence_builder: WorkflowEvidenceBuilder | None = None,
     ) -> None:
         if not isinstance(artifacts, WorkflowArtifactAdapter):
             raise TypeError("artifacts must be a WorkflowArtifactAdapter")
@@ -244,13 +260,14 @@ class WorkflowEvaluator:
             raise TypeError("run_config must be a RunConfig")
         if not isinstance(evaluator_id, str) or not evaluator_id.strip():
             raise ValueError("evaluator_id must be non-empty")
-        if evaluator_id != "terminal-transition-mean-v1":
-            raise ValueError(f"unsupported Workflow evaluator {evaluator_id!r}")
+        if evidence_builder is not None and not callable(evidence_builder):
+            raise TypeError("evidence_builder must be callable")
         self._artifacts = artifacts
         self._run_config = run_config
         self._output_root = Path(output_root)
         self._inputs = tuple(inputs) if inputs is not None else None
         self._evaluator_id = evaluator_id
+        self._evidence_builder = evidence_builder or terminal_transition_evidence
 
     def evaluate(
         self,
@@ -266,7 +283,7 @@ class WorkflowEvaluator:
         started = time.monotonic()
         results = run_workflow(config, inputs=self._inputs)
         wall_seconds = time.monotonic() - started
-        evidence = terminal_transition_evidence(
+        evidence = self._evidence_builder(
             candidate_id,
             version.artifact_digest,
             config,

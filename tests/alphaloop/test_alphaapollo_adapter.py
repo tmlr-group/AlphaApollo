@@ -13,13 +13,14 @@ from alphaapollo.applications.optimization.adapters.prompt import (
 )
 from alphaapollo.applications.optimization.adapters.workflow.runtime import (
     WorkflowArtifactAdapter,
+    WorkflowEvaluator,
     terminal_transition_evidence,
 )
 from alphaapollo.common.environment import EnvironmentTransition
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.workflows.config import ResourceConfig, parse_run_config
 from alphaapollo.workflows.records import StepResult, WorkflowInput, WorkflowResult
-from alphaloop.optimization import PromptPatch, RolePromptTarget, text_digest
+from alphaloop.optimization import ExecutionEvidence, PromptPatch, RolePromptTarget, text_digest
 
 
 def _config(tmp_path: Path):  # noqa: ANN202 - test fixture helper
@@ -228,8 +229,8 @@ def test_extracts_circle_score_cost_and_complete_trajectory_reference(tmp_path: 
     assert evidence.cost.wall_seconds == 1.25
 
 
-def test_terminal_evidence_is_environment_neutral(tmp_path: Path) -> None:
-    config = replace(_config(tmp_path), environment=ResourceConfig("text_only"))
+def test_terminal_evidence_accepts_webshop_results(tmp_path: Path) -> None:
+    config = replace(_config(tmp_path), environment=ResourceConfig("webshop"))
 
     evidence = terminal_transition_evidence(
         "candidate",
@@ -246,7 +247,7 @@ def test_workflow_identity_excludes_environment_dataset_and_output(tmp_path: Pat
     base = _config(tmp_path)
     other_binding = replace(
         base,
-        environment=ResourceConfig("text_only"),
+        environment=ResourceConfig("webshop"),
         dataset=replace(base.dataset, path=tmp_path / "other.jsonl"),
         output=replace(base.output, directory=tmp_path / "other-output"),
     )
@@ -254,6 +255,48 @@ def test_workflow_identity_excludes_environment_dataset_and_output(tmp_path: Pat
     assert WorkflowArtifactAdapter.candidate_digest(base) == (
         WorkflowArtifactAdapter.candidate_digest(other_binding)
     )
+
+
+def test_webshop_can_inject_its_own_promotion_evidence_builder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = _config(tmp_path)
+    webshop = replace(base, environment=ResourceConfig("webshop"))
+    artifacts = WorkflowArtifactAdapter(base)
+    calls: dict[str, object] = {}
+
+    def build(candidate_id, artifact_digest, config, results, **kwargs):  # noqa: ANN001, ANN003
+        calls.update(config=config, results=results, kwargs=kwargs)
+        return ExecutionEvidence(
+            candidate_id,
+            "complete",
+            workflow_digest=artifact_digest,
+            evaluator_digest="webshop-evaluator-digest",
+            score=0.75,
+        )
+
+    monkeypatch.setattr(
+        "alphaapollo.applications.optimization.adapters.workflow.runtime.validate_composition_config",
+        lambda _config: None,
+    )
+    monkeypatch.setattr(
+        "alphaapollo.applications.optimization.adapters.workflow.runtime.run_workflow",
+        lambda _config, *, inputs: [_result(0.1)],
+    )
+    evaluator = WorkflowEvaluator(
+        artifacts,
+        webshop,
+        output_root=tmp_path / "webshop-promotion",
+        inputs=(WorkflowInput("shop", "buy item"),),
+        evaluator_id="webshop-protected-v1",
+        evidence_builder=build,
+    )
+
+    evidence = evaluator.evaluate(artifacts.seed_version, "candidate")
+
+    assert evidence.score == 0.75
+    assert calls["config"].environment.type == "webshop"
+    assert calls["kwargs"]["evaluator_id"] == "webshop-protected-v1"
 
 
 def test_text_opt_trial_uses_candidate_local_complete_workflow(

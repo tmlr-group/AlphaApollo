@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from alphaapollo.applications.optimization.adapters.prompt import (
 )
 from alphaapollo.applications.optimization.adapters.workflow import (
     WorkflowArtifactAdapter,
+    WorkflowEvidenceBuilder,
     WorkflowEvaluator,
 )
 from alphaapollo.applications.optimization.config import (
@@ -26,6 +28,7 @@ from alphaapollo.applications.optimization.config import (
 from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
 from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
 from alphaapollo.workflows.data import load_prepared_inputs
+from alphaapollo.workflows.records import WorkflowResult
 from alphaloop.optimization import (
     OPTIMIZATION_INTERFACE_VERSION,
     OptimizationResult,
@@ -39,6 +42,8 @@ def main(
     config: AlphaLoopConfig | str | Path,
     *,
     reflection_llm: MessageLLM,
+    search_score_result: Callable[[WorkflowResult], tuple[float, str]] | None = None,
+    promotion_evidence_builder: WorkflowEvidenceBuilder | None = None,
 ) -> OptimizationResult:
     """Optimize one Workflow prompt and return the gate's auditable result."""
 
@@ -52,6 +57,7 @@ def main(
         promotion_config,
         output_root=promotion_config.output.directory,
         evaluator_id=resolved.promotion.evaluator_id,
+        evidence_builder=promotion_evidence_builder,
     )
     prompt_adapter = PromptArtifactAdapter(workflow_adapter)
     sampler = WorkflowPromptSampler(
@@ -60,6 +66,7 @@ def main(
         inputs=inputs,
         output_root=resolved.output_directory / "search",
         evaluator_id=resolved.search.evaluator_id,
+        score_result=search_score_result,
     )
     operator = TextOptPromptOptimizer(
         str(resolved.source),

@@ -80,6 +80,19 @@ def test_promotes_only_a_strictly_better_candidate_version() -> None:
     assert adapter.calls == [("v1", "incumbent"), ("v2", "candidate")]
 
 
+def test_promotion_uses_the_explicit_evaluator_not_the_artifact_adapter() -> None:
+    adapter = _Adapter({})
+    evaluator = _Adapter({"incumbent": 0.4, "candidate": 0.6})
+
+    result = PromptOptimizationController(
+        _Operator(), adapter, promotion_evaluator=evaluator
+    ).run(_INCUMBENT)
+
+    assert result.promoted is True
+    assert adapter.calls == []
+    assert evaluator.calls == [("v1", "incumbent"), ("v2", "candidate")]
+
+
 def test_tie_keeps_incumbent_version() -> None:
     result = PromptOptimizationController(
         _Operator(),

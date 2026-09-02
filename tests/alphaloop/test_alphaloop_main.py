@@ -73,9 +73,16 @@ def test_main_composes_the_prompt_optimization_vertical_slice(monkeypatch, tmp_p
 
     class FakeSampler:
         def __init__(
-            self, value, *, role_id, inputs, output_root, evaluator_id
+            self, value, *, role_id, inputs, output_root, evaluator_id, score_result
         ):  # noqa: ANN001
-            calls["sampler"] = (value, role_id, inputs, output_root, evaluator_id)
+            calls["sampler"] = (
+                value,
+                role_id,
+                inputs,
+                output_root,
+                evaluator_id,
+                score_result,
+            )
 
         def score(self, data_inst, completion):  # noqa: ANN001, ANN201
             raise AssertionError("not called during composition")
@@ -113,6 +120,7 @@ def test_main_composes_the_prompt_optimization_vertical_slice(monkeypatch, tmp_p
         inputs,
         tmp_path / "output/search",
         "public-v1",
+        None,
     )
     operator_path, operator_kwargs = calls["operator"]
     assert operator_path == str(source)

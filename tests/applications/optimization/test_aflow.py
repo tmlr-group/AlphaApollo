@@ -13,7 +13,7 @@ from alphaapollo.applications.optimization.adapters.workflow.mutation import (
     validate_workflow_candidate,
 )
 from alphaapollo.applications.optimization.adapters.workflow.serialization import workflow_to_json
-from alphaapollo.workflows.config import ConfigError, config_digest, parse_run_config
+from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaloop.optimization import (
     ExecutionEvidence,
     ReasoningModuleVersion,
