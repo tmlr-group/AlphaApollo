@@ -120,12 +120,14 @@ class ApolloWorkflowGraphUtils:
             "transition, entry_step, and ensemble setting required by the child Workflow. "
             "Where the upstream prompt mentions Python code, imports, prompt_custom, or lines "
             "of code, treat those as representation-specific examples superseded by this JSON "
-            "contract. Apollo input_template values may use the placeholders already accepted "
+            "contract. Step input_template values may use the placeholders already accepted "
             "by the supplied parent Workflow. "
-            "Make exactly one semantic modification relative to the supplied parent. Prompts "
-            "are stored inside role.system_prompt, role.input_template, or step.input_template, "
+            "Make exactly one semantic modification relative to the supplied parent. Preserve "
+            "role identities and every role field except one selected system_prompt. Prompts "
+            "are stored inside role.system_prompt or step.input_template, "
             "so emit an empty <prompt></prompt>. Do not modify resource targets, role model "
-            "overrides, tool grants, prompt_ref identities, output formats, datasets, runtimes, "
+            "overrides, role input_template values, tool grants, prompt_ref identities, output "
+            "formats, datasets, runtimes, "
             "verifiers, the Environment, evaluator, execution budget, or executable code."
         )
 

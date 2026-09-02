@@ -259,7 +259,7 @@ def test_invalid_complete_workflow_fails_before_evaluation(tmp_path: Path) -> No
         evaluated.append(len(config.workflow.steps))
         return WorkflowEvaluation(candidate_id, candidate_id, 1.0)
 
-    with pytest.raises(ConfigError, match="exactly one semantic modification"):
+    with pytest.raises(ConfigError, match="fixed role fields"):
         _run_aflow_search(
             base,
             evaluator,

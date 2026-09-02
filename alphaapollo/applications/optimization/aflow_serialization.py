@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, replace
 from typing import Any
 
 from alphaapollo.applications.optimization.aflow_contracts import WorkflowChange
 from alphaapollo.workflows.config import (
     ConfigError,
+    RoleConfig,
     RunConfig,
     WorkflowConfig,
     parse_workflow_config,
 )
 from alphaapollo.workflows.resources import validate_composition_config
 
-_ROLE_PROMPT_FIELDS = ("system_prompt", "input_template")
+_ROLE_PROMPT_FIELDS = ("system_prompt",)
+_ROLE_FIXED_FIELDS = tuple(
+    item.name for item in fields(RoleConfig) if item.name not in {"id", *_ROLE_PROMPT_FIELDS}
+)
 _STEP_PROMPT_FIELDS = ("input_template",)
 _STEP_STRUCTURAL_FIELDS = ("kind", "role", "candidate_from", "output")
 
@@ -74,17 +78,25 @@ def classify_workflow_change(parent: WorkflowConfig, child: WorkflowConfig) -> W
     transition_paths: list[str] = []
     ensemble_paths: list[str] = []
 
+    parent_role_ids = tuple(role.id for role in parent.roles)
+    child_role_ids = tuple(role.id for role in child.roles)
+    if child_role_ids != parent_role_ids:
+        raise ConfigError("AFlow child must preserve role identities and order")
     parent_roles = {role.id: role for role in parent.roles}
     child_roles = {role.id: role for role in child.roles}
-    added_roles = sorted(set(child_roles) - set(parent_roles))
-    removed_roles = sorted(set(parent_roles) - set(child_roles))
-    topology_paths.extend(f"roles[{role_id}]" for role_id in (*added_roles, *removed_roles))
     for role_id in sorted(set(parent_roles) & set(child_roles)):
         before = parent_roles[role_id]
         after = child_roles[role_id]
         for field in _ROLE_PROMPT_FIELDS:
             if getattr(before, field) != getattr(after, field):
                 prompt_paths.append(f"roles[{role_id}].{field}")
+        fixed_changes = [
+            f"roles[{role_id}].{field}"
+            for field in _ROLE_FIXED_FIELDS
+            if getattr(before, field) != getattr(after, field)
+        ]
+        if fixed_changes:
+            raise ConfigError(f"AFlow child changes fixed role fields: {fixed_changes}")
 
     parent_steps = {step.id: step for step in parent.steps}
     child_steps = {step.id: step for step in child.steps}
@@ -132,8 +144,6 @@ def classify_workflow_change(parent: WorkflowConfig, child: WorkflowConfig) -> W
     if kind == "topology":
         if len(added_steps) > 1 or len(removed_steps) > 1:
             raise ConfigError("AFlow topology expansion may add or remove at most one step")
-        if len(added_roles) > 1 or len(removed_roles) > 1:
-            raise ConfigError("AFlow topology expansion may add or remove at most one role")
     return WorkflowChange(kind=kind, paths=tuple(paths))
 
 

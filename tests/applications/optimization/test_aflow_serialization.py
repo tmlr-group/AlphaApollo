@@ -142,7 +142,28 @@ def test_candidate_rejects_change_outside_aflow_search_families(tmp_path: Path) 
     raw = _workflow_mapping(base)
     raw["roles"][0]["tools"] = ["python"]
 
-    with pytest.raises(ConfigError, match="exactly one semantic modification"):
+    with pytest.raises(ConfigError, match="fixed role fields"):
+        materialize_workflow_candidate(base, base.workflow, raw)
+
+
+def test_candidate_rejects_role_input_template_that_policy_cannot_authorize(
+    tmp_path: Path,
+) -> None:
+    base = _config(tmp_path)
+    raw = _workflow_mapping(base)
+    raw["roles"][0]["input_template"] = "Rewrite this task: {problem}"
+
+    with pytest.raises(ConfigError, match="fixed role fields"):
+        materialize_workflow_candidate(base, base.workflow, raw)
+
+
+def test_candidate_rejects_role_topology_that_policy_cannot_authorize(tmp_path: Path) -> None:
+    base = _config(tmp_path)
+    raw = _workflow_mapping(base)
+    raw["roles"][0]["id"] = "renamed-solver"
+    raw["steps"][0]["role"] = "renamed-solver"
+
+    with pytest.raises(ConfigError, match="preserve role identities"):
         materialize_workflow_candidate(base, base.workflow, raw)
 
 
