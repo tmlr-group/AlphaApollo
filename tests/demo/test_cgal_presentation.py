@@ -17,21 +17,34 @@ def _data() -> dict:
     return json.loads(match.group(1))
 
 
-def test_presentation_answers_only_the_two_meeting_questions() -> None:
+def test_presentation_explains_the_task_and_tool_in_beginner_language() -> None:
     page = (PRESENTATION / "index.html").read_text(encoding="utf-8")
 
-    assert "每轮解发生了什么？" in page
-    assert "CGAL 到底做了什么？" in page
-    assert "减少薄、尖、扭曲的三角形" in page
-    assert "poor triangles ↓" in page
-    assert "50k faces" in page
-    assert "topology" in page
-    assert "surface error" in page
-    assert "feature drift" in page
-    assert "candidate.ply" in page
+    assert "把 3D 模型表面的坏三角形修好，但不让模型走样" in page
+    assert "一个 3D 模型由 50,000 个小三角形拼成" in page
+    assert "过细、过尖的三角形会让后续几何计算不稳定" in page
+    assert "修改前 · 当前最好网格" in page
+    assert "修改后 · 本轮新网格" in page
+    assert "CGAL · 真正动手" in page
+    assert "三角形总数" in page
+    assert "洞和连接关系" in page
+    assert "整体外形偏差" in page
+    assert "棱角位置偏移" in page
     assert "如果没有 CGAL" in page
+    assert "没有可测量的新结果" in page
     assert "unified-nav" not in page
     assert page.count("<h2>") == 2
+
+
+def test_presentation_makes_accept_and_rollback_reason_explicit() -> None:
+    script = (PRESENTATION / "app.js").read_text(encoding="utf-8")
+
+    assert "本轮更好，保留新网格" in script
+    assert "本轮变差，丢弃新网格" in script
+    assert "坏三角形少了" in script
+    assert "坏三角形多了" in script
+    assert "真正保留的网格不变" in script
+    assert "setRound(finalIndex)" in script
 
 
 def test_presentation_uses_a_long_honestly_labelled_demo_trace() -> None:

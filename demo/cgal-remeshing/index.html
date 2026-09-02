@@ -3,68 +3,94 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>CGAL Mesh Evolution</title>
+  <title>CGAL 网格修复演示</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand"><span class="mark">A</span><b>AlphaApollo × CGAL</b></div>
-    <div class="title"><h1>修复坏三角形，但不能改坏模型</h1><p>目标：poor triangles ↓　约束：50,000 faces · 拓扑合法 · 表面误差不增加</p></div>
-    <div class="measured"><i></i> CGAL 6.1.1 · DEMO TRACE</div>
+    <div class="title">
+      <h1>把 3D 模型表面的坏三角形修好，但不让模型走样</h1>
+      <p><i></i>红色表示过细、过尖的三角形；目标是让红色更少，同时守住模型外形。</p>
+    </div>
+    <div class="trace">CGAL 6.1.1 · 演示过程</div>
   </header>
 
   <main>
-    <section class="evolution panel">
+    <section class="story panel">
       <div class="section-head">
-        <div><span class="index">01</span><h2>每轮解发生了什么？</h2></div>
-        <strong id="round-label">初始解</strong>
+        <div><span class="index">01</span><h2>问题是什么？这一轮修好了吗？</h2></div>
+        <strong id="round-label">尝试 10 / 10</strong>
       </div>
 
-      <div class="mesh-stage">
-        <canvas id="mesh" aria-label="CGAL remeshing diagnostic view"></canvas>
-        <div class="mesh-overlay top-left"><span>当前候选</span><b id="candidate-score">2,310</b><small>质量较差的三角形</small></div>
-        <div class="mesh-overlay top-right" id="decision">初始基线</div>
-        <div class="mesh-note">诊断网格视图 · 真实 CGAL 锚点 + 构造过渡轮次</div>
+      <div class="problem-line">
+        <p><b>一个 3D 模型由 50,000 个小三角形拼成。</b>过细、过尖的三角形会让后续几何计算不稳定。</p>
+        <div class="total-result"><small>整个演示结果</small><strong>2,310 <i>→</i> 2,248</strong><b>少了 62 个（2.7%）</b></div>
+      </div>
+
+      <div class="comparison">
+        <div class="mesh-label old"><small>修改前 · 当前最好网格</small><strong id="current-best-score">2,268</strong><span>个坏三角形</span></div>
+        <div class="tool-arrow"><span>CGAL</span><b>真正修改网格</b><i>→</i></div>
+        <div class="mesh-label new"><small>修改后 · 本轮新网格</small><strong id="candidate-score">2,248</strong><span>个坏三角形</span></div>
+        <canvas id="mesh" aria-label="同一局部网格修改前后对比"></canvas>
+        <div class="mesh-note">局部放大示意：红色是细长坏三角形；全局数字来自演示轨迹</div>
+      </div>
+
+      <div class="decision-card" id="decision-card">
+        <mark id="decision">本轮更好，保留新网格</mark>
+        <div><strong id="decision-sentence">坏三角形少了 20 个</strong><span id="decision-reason">而且模型外形、洞和连接关系都通过检查</span></div>
       </div>
 
       <div class="chart-block">
-        <div class="chart-title"><span><i class="candidate"></i>候选解</span><span><i class="best"></i>保留解</span><b>越低越好</b></div>
-        <svg id="curve" viewBox="0 0 720 170" role="img" aria-label="Poor triangles by round"></svg>
+        <div class="chart-title"><span><i class="candidate"></i>每轮试出的新网格</span><span><i class="best"></i>真正保留下来的最好网格</span><b>数字越低越好</b></div>
+        <svg id="curve" viewBox="0 0 720 135" role="img" aria-label="每轮坏三角形数量"></svg>
       </div>
 
       <div class="timeline" id="timeline"></div>
-      <div class="controls"><button id="prev" aria-label="Previous round">←</button><button id="play">▶ 播放演进</button><button id="next" aria-label="Next round">→</button><input id="step" type="range" min="0" value="0" aria-label="Round"></div>
+      <div class="controls"><button id="prev" aria-label="上一轮">←</button><button id="play">▶ 从头播放</button><button id="next" aria-label="下一轮">→</button><input id="step" type="range" min="0" value="10" aria-label="轮次"></div>
     </section>
 
-    <aside class="tool panel">
+    <aside class="roles panel">
       <div class="section-head">
-        <div><span class="index">02</span><h2>CGAL 到底做了什么？</h2></div>
+        <div><span class="index">02</span><h2>谁在做什么？为什么需要 CGAL？</h2></div>
       </div>
 
-      <article class="problem-card">
-        <span>问题</span>
-        <b>减少薄、尖、扭曲的三角形</b>
-        <p>这些坏三角形会让后续几何计算不稳定，但修复时必须守住形状与拓扑。</p>
-        <div><em><small>优化指标</small><strong>poor triangles ↓</strong></em><em><small>硬约束</small><strong>50k faces</strong></em><em><small>硬约束</small><strong>形状受控 / 拓扑不变</strong></em></div>
-      </article>
-
       <div class="flow">
-        <article class="flow-node agent"><span>AGENT</span><b>选择下一步策略</b><code id="strategy">baseline</code></article>
-        <div class="arrow">↓</div>
-        <article class="flow-node cgal"><span>CGAL TOOL · 几何执行引擎</span><b>把参数策略变成 candidate.ply</b><small class="io">incumbent.ply + 参数　→　candidate.ply</small><div class="tool-metrics"><em><small>batch</small><strong id="batch">—</strong></em><em><small>edge scale</small><strong id="scale">—</strong></em><em><small>faces</small><strong>50k</strong></em></div></article>
-        <div class="arrow">↓</div>
-        <article class="flow-node verifier"><span>VERIFIER · 独立裁判</span><b>检查目标与约束，再决定是否保留</b><div class="checks"><em><small>poor triangles</small><strong id="verified-score">2,310</strong></em><em><small>faces</small><strong>50k ✓</strong></em><em><small>topology</small><strong>valid ✓</strong></em><em><small>surface error</small><strong id="surface-error">0.1913 ✓</strong></em><em><small>feature drift</small><strong id="feature-drift">+0.0% ✓</strong></em></div><mark id="verdict">基线</mark></article>
+        <article class="flow-node agent">
+          <span>① 策略选择器 · 只出主意</span>
+          <b>决定下一轮怎么试</b>
+          <p id="strategy">扩大处理范围，并改变网格重排方式</p>
+        </article>
+        <div class="arrow">↓ 参数</div>
+        <article class="flow-node cgal">
+          <span>② CGAL · 真正动手</span>
+          <b>重排局部三角形，生成本轮新网格</b>
+          <p class="io">当前最好网格 + 参数　→　<strong>本轮新网格</strong></p>
+          <div class="tool-metrics"><em><small>最多处理</small><strong id="batch">2,000 条边</strong></em><em><small>目标边长</small><strong id="scale">原来的 0.95 倍</strong></em></div>
+        </article>
+        <div class="arrow">↓ 新网格</div>
+        <article class="flow-node verifier">
+          <span>③ 结果检查器 · 决定留不留</span>
+          <b>先看是否变好，再确认模型没有改坏</b>
+          <div class="checks">
+            <em class="primary"><small>坏三角形</small><strong id="verified-score">2,248</strong></em>
+            <em><small>三角形总数</small><strong>仍为 50,000 ✓</strong></em>
+            <em><small>洞和连接关系</small><strong>没有变化 ✓</strong></em>
+            <em><small>整体外形偏差</small><strong id="surface-error">低于上限 ✓</strong></em>
+            <em><small>棱角位置偏移</small><strong id="feature-drift">低于上限 ✓</strong></em>
+          </div>
+        </article>
       </div>
 
       <div class="without-tool">
         <span>如果没有 CGAL</span>
-        <div><b>只有参数想法</b><i>→</i><b>没有 candidate.ply</b><i>→</i><b>指标不会变化</b></div>
+        <div><b>可以提出修改想法</b><i>→</i><b>但没有新的 3D 网格</b><i>→</i><b>也就没有可测量的新结果</b></div>
       </div>
 
-      <div class="takeaway">
-        <span>本轮发生了什么</span>
-        <p id="takeaway">从 50,000 面的受信基线开始。</p>
+      <div class="plain-note">
+        <b>一句话总结</b>
+        <p>AlphaApollo 决定“怎么试”，CGAL 负责“真的改”，检查器决定“留不留”。</p>
       </div>
     </aside>
   </main>
