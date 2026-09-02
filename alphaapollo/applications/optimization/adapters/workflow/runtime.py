@@ -26,7 +26,7 @@ from alphaapollo.workflows.config import OutputConfig, RunConfig, config_digest
 from alphaapollo.workflows.records import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run_workflow
-from alphaloop.optimization import (
+from alphahebe.optimization import (
     ExecutionCost,
     ExecutionEvidence,
     PromptPatch,

@@ -3,7 +3,7 @@ defaults:
 
 version: 2
 mutable_role: solver
-output_directory: ../../../runs/alphaloop_circle_packing_gepa
+output_directory: ../../../runs/alphahebe_circle_packing_gepa
 
 search:
   dataset:
@@ -27,7 +27,7 @@ run:
   version: 1
   workflow:
     version: 1
-    name: alphaloop_circle_packing
+    name: alphahebe_circle_packing
     roles:
       - id: solver
         target: solver
@@ -54,7 +54,7 @@ run:
             max_retries: 5
             timeout: 1200
             return_token_ids: false
-        model: ${oc.env:ALPHALOOP_EXECUTION_MODEL,gpt-5.6-luna}
+        model: ${oc.env:ALPHAHEBE_EXECUTION_MODEL,gpt-5.6-luna}
         tools: []
         sampling:
           temperature: 0.2
@@ -66,7 +66,7 @@ run:
   environment:
     type: circle_packing
     options:
-      sandbox_image: ${oc.env:ALPHALOOP_CIRCLE_PACKING_IMAGE,alphaapollo-circle-packing:py311}
+      sandbox_image: ${oc.env:ALPHAHEBE_CIRCLE_PACKING_IMAGE,alphaapollo-circle-packing:py311}
       timeout_s: 600
   execution:
     samples: 1
@@ -76,7 +76,7 @@ run:
     resume: false
   scoring: null
 
-alphaloop:
+alphahebe:
   text_opt:
     optimizer: gepa
     steps: 10

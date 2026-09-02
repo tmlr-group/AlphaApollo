@@ -7,17 +7,17 @@ import pytest
 
 from alphaapollo.applications.optimization.adapters.workflow import WorkflowArtifactAdapter
 from alphaapollo.workflows.config import RunConfig, parse_run_config
-from alphaloop.artifacts import ArtifactMutation
-from alphaloop.optimization import (
+from alphahebe.artifacts import ArtifactMutation
+from alphahebe.optimization import (
     SearchTrialFeedback,
     WorkflowOptimizationBudget,
 )
-from alphaloop.optimizers.aflow import AFlowAdapterError
-from alphaloop.optimizers.aflow.contracts import (
+from alphahebe.optimizers.aflow import AFlowAdapterError
+from alphahebe.optimizers.aflow.contracts import (
     AFlowSearchRecord,
     AFlowSearchResult,
 )
-from alphaloop.optimizers.aflow.optimizer import AFlowWorkflowOptimizer
+from alphahebe.optimizers.aflow.optimizer import AFlowWorkflowOptimizer
 
 
 class _LLM:
@@ -156,7 +156,7 @@ def test_optimizer_returns_controller_proposal_and_method_owned_search_record(
             workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
         )
 
-    monkeypatch.setattr("alphaloop.optimizers.aflow.optimizer.run_aflow_search", fake_search)
+    monkeypatch.setattr("alphahebe.optimizers.aflow.optimizer.run_aflow_search", fake_search)
     trials = _Trials([0.4, 0.8])
 
     proposal = _optimizer(tmp_path).optimize(
@@ -205,7 +205,7 @@ def test_failed_controller_trial_never_becomes_an_aflow_numeric_score(
         evaluator(config, "aflow-round-000001-repeat-001")
         raise AssertionError("failed evidence must stop before AFlow receives a score")
 
-    monkeypatch.setattr("alphaloop.optimizers.aflow.optimizer.run_aflow_search", fake_search)
+    monkeypatch.setattr("alphahebe.optimizers.aflow.optimizer.run_aflow_search", fake_search)
 
     with pytest.raises(AFlowAdapterError, match="sandbox failed"):
         _optimizer(tmp_path).optimize(
@@ -250,7 +250,7 @@ def test_optimizer_restores_trial_failure_swallowed_by_official_aflow(
             workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
         )
 
-    monkeypatch.setattr("alphaloop.optimizers.aflow.optimizer.run_aflow_search", fake_search)
+    monkeypatch.setattr("alphahebe.optimizers.aflow.optimizer.run_aflow_search", fake_search)
 
     with pytest.raises(AFlowAdapterError, match="sandbox failed"):
         _optimizer(tmp_path).optimize(
@@ -307,7 +307,7 @@ def test_optimizer_rejects_trial_evidence_assigned_to_the_wrong_round(
             workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
         )
 
-    monkeypatch.setattr("alphaloop.optimizers.aflow.optimizer.run_aflow_search", fake_search)
+    monkeypatch.setattr("alphahebe.optimizers.aflow.optimizer.run_aflow_search", fake_search)
 
     with pytest.raises(AFlowAdapterError, match="does not match its round artifact"):
         _optimizer(tmp_path).optimize(
@@ -362,7 +362,7 @@ def test_optimizer_rejects_a_search_with_no_measured_child(
             workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
         )
 
-    monkeypatch.setattr("alphaloop.optimizers.aflow.optimizer.run_aflow_search", fake_search)
+    monkeypatch.setattr("alphahebe.optimizers.aflow.optimizer.run_aflow_search", fake_search)
 
     with pytest.raises(AFlowAdapterError, match="invalid generated Workflow"):
         _optimizer(tmp_path).optimize(

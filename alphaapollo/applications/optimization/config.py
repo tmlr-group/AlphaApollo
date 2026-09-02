@@ -1,4 +1,4 @@
-"""Load a provider-neutral AlphaLoop/AlphaApollo optimization composition."""
+"""Load a provider-neutral AlphaHebe/AlphaApollo optimization composition."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 
 from alphaapollo.workflows.config import RunConfig, compose_config_mapping, parse_run_config
 
-_FIELDS = {"version", "mutable_role", "output_directory", "run", "search", "promotion", "alphaloop"}
+_FIELDS = {"version", "mutable_role", "output_directory", "run", "search", "promotion", "alphahebe"}
 _BINDING_FIELDS = {"dataset", "evaluator"}
 
 
@@ -27,7 +27,7 @@ class EvaluationBinding:
 
 
 @dataclass(frozen=True, slots=True)
-class AlphaLoopConfig:
+class AlphaHebeConfig:
     """Composition with separate public-search and protected-evaluation runs."""
 
     source: Path
@@ -39,7 +39,7 @@ class AlphaLoopConfig:
 
     def __post_init__(self) -> None:
         if self.version != 2:
-            raise ValueError("AlphaLoop config version must be 2")
+            raise ValueError("AlphaHebe config version must be 2")
         if not isinstance(self.source, Path):
             raise TypeError("source must be a Path")
         if not isinstance(self.search, EvaluationBinding):
@@ -58,17 +58,17 @@ class AlphaLoopConfig:
         return self.search.run_config
 
 
-def load_config(path: str | Path) -> AlphaLoopConfig:
+def load_config(path: str | Path) -> AlphaHebeConfig:
     """Load common execution settings plus explicit search and promotion bindings."""
 
     source = Path(path).resolve()
     raw = compose_config_mapping(source)
     unknown = sorted(set(raw) - _FIELDS)
     if unknown:
-        raise ValueError(f"unknown AlphaLoop config fields: {unknown}")
+        raise ValueError(f"unknown AlphaHebe config fields: {unknown}")
     missing = sorted(_FIELDS - set(raw))
     if missing:
-        raise ValueError(f"missing AlphaLoop config fields: {missing}")
+        raise ValueError(f"missing AlphaHebe config fields: {missing}")
     version = raw["version"]
     if version != 2:
         raise ValueError("version must be 2")
@@ -84,7 +84,7 @@ def load_config(path: str | Path) -> AlphaLoopConfig:
         raise ValueError(
             f"run fields belong to evaluation bindings and must be omitted: {forbidden}"
         )
-    return AlphaLoopConfig(
+    return AlphaHebeConfig(
         source=source,
         search=_binding(run, raw["search"], source, output_directory / "search"),
         promotion=_binding(run, raw["promotion"], source, output_directory / "promotion"),
@@ -94,7 +94,7 @@ def load_config(path: str | Path) -> AlphaLoopConfig:
     )
 
 
-def with_output_directory(config: AlphaLoopConfig, directory: Path) -> AlphaLoopConfig:
+def with_output_directory(config: AlphaHebeConfig, directory: Path) -> AlphaHebeConfig:
     """Rebind generated outputs without changing either dataset or artifact identity."""
 
     resolved = directory.resolve()
@@ -151,4 +151,4 @@ def _path(value: object, source: Path, field: str) -> Path:
     return (source.parent / path).resolve() if not path.is_absolute() else path.resolve()
 
 
-__all__ = ["AlphaLoopConfig", "EvaluationBinding", "load_config", "with_output_directory"]
+__all__ = ["AlphaHebeConfig", "EvaluationBinding", "load_config", "with_output_directory"]

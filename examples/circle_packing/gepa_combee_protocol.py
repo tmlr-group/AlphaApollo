@@ -66,7 +66,7 @@ def _base_recipe() -> dict[str, Any]:
     source = _repository_root() / "examples/circle_packing/configs/optimization_gepa.yaml"
     value = yaml.safe_load(source.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
-        raise TypeError(f"AlphaLoop recipe is not a mapping: {source}")
+        raise TypeError(f"AlphaHebe recipe is not a mapping: {source}")
     return value
 
 
@@ -85,7 +85,7 @@ def _arm_recipe(
     sandbox_image: str,
 ) -> dict[str, Any]:
     recipe = deepcopy(dict(base))
-    recipe["output_directory"] = str(arm.arm_root / "alphaloop")
+    recipe["output_directory"] = str(arm.arm_root / "alphahebe")
 
     run = recipe["run"]
     solver = run["runtimes"]["solver"]["options"]
@@ -106,7 +106,7 @@ def _arm_recipe(
         resume=False,
     )
 
-    text_opt = recipe["alphaloop"]["text_opt"]
+    text_opt = recipe["alphahebe"]["text_opt"]
     text_opt.update(steps=20, batch_size=4)
     text_opt["endpoint"].update(
         base_url=base_url,
@@ -268,7 +268,7 @@ def run_search(manifest: Path, *, dry_run: bool = False) -> None:
         import yaml
 
         recipe = yaml.safe_load(arm.config.read_text(encoding="utf-8"))
-        base_url = recipe["alphaloop"]["text_opt"]["reflection_endpoint"]["base_url"]
+        base_url = recipe["alphahebe"]["text_opt"]["reflection_endpoint"]["base_url"]
         environment = os.environ.copy()
         environment["ALPHAAPOLLO_BASE_URL"] = base_url
         with (arm.arm_root / "driver.stdout.log").open("w", encoding="utf-8") as stdout:
@@ -365,10 +365,10 @@ def _checkpoint_prompts(arm: Arm) -> dict[str, str]:
     from gepa.core.result import GEPAResult
     from gepa.core.state import GEPAState
 
-    result_path = arm.arm_root / "alphaloop/optimization-result.json"
+    result_path = arm.arm_root / "alphahebe/optimization-result.json"
     result = json.loads(result_path.read_text(encoding="utf-8"))
     config = yaml.safe_load(arm.config.read_text(encoding="utf-8"))
-    optimizer = config["alphaloop"]["text_opt"]["optimizer_config"]
+    optimizer = config["alphahebe"]["text_opt"]["optimizer_config"]
     state = GEPAState.load(str(Path(optimizer["run_dir"])))
     snapshot = GEPAResult.from_state(state, str_candidate_key="current_candidate")
 
@@ -377,7 +377,7 @@ def _checkpoint_prompts(arm: Arm) -> dict[str, str]:
     elif result["selected"] == "incumbent":
         selected_text = config["run"]["workflow"]["roles"][0]["system_prompt"]
     else:
-        raise ValueError(f"unknown AlphaLoop selection in {result_path}")
+        raise ValueError(f"unknown AlphaHebe selection in {result_path}")
     best = snapshot.best_candidate
     if not isinstance(best, str):
         raise TypeError("GEPA best candidate did not unwrap to text")

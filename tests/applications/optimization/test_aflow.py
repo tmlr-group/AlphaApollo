@@ -14,24 +14,24 @@ from alphaapollo.applications.optimization.adapters.workflow.mutation import (
 )
 from alphaapollo.applications.optimization.adapters.workflow.serialization import workflow_to_json
 from alphaapollo.workflows.config import ConfigError, parse_run_config
-from alphaloop.optimization import (
+from alphahebe.optimization import (
     ExecutionEvidence,
     ReasoningModuleVersion,
     WorkflowOptimizationBudget,
     WorkflowOptimizationController,
 )
-from alphaloop.optimizers.aflow import AFlowAdapterError, BoundedExperienceUtils
-from alphaloop.optimizers.aflow.contracts import AFlowEvaluation
-from alphaloop.optimizers.aflow.optimizer import AFlowWorkflowOptimizer
-from alphaloop.optimizers.aflow.search import (
+from alphahebe.optimizers.aflow import AFlowAdapterError, BoundedExperienceUtils
+from alphahebe.optimizers.aflow.contracts import AFlowEvaluation
+from alphahebe.optimizers.aflow.optimizer import AFlowWorkflowOptimizer
+from alphahebe.optimizers.aflow.search import (
     _load_search_result,
     run_aflow_search,
 )
-from alphaloop.optimizers.aflow.upstream import (
+from alphahebe.optimizers.aflow.upstream import (
     AFlowUpstream,
     run_official_optimizer,
 )
-from alphaloop.ports.sampling import MessageLLM
+from alphahebe.ports.sampling import MessageLLM
 
 
 class _StaticLLM:

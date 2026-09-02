@@ -1,6 +1,6 @@
 # AlphaApollo optimization application
 
-This package composes provider-neutral AlphaLoop optimizers with AlphaApollo's
+This package composes provider-neutral AlphaHebe optimizers with AlphaApollo's
 native artifacts. It is integration code, not another optimizer framework.
 
 ## Supported artifacts
@@ -12,7 +12,7 @@ native artifacts. It is integration code, not another optimizer framework.
 
 `config.py`, `generation_sampling.py`, and `main.py` configure and assemble those
 adapters. Optimizer implementations, including AFlow, stay under
-`alphaloop.optimizers`.
+`alphahebe.optimizers`.
 
 Tool optimization is not currently supported. AlphaApollo has tool specifications
 and Workflow tool grants, but no independent versioned tool artifact with canonical

@@ -29,8 +29,8 @@ from alphaapollo.workflows.config import RunConfig
 from alphaapollo.workflows.records import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run_workflow
-from alphaloop.evaluation.fitness import ScoreFn
-from alphaloop.optimization import (
+from alphahebe.evaluation.fitness import ScoreFn
+from alphahebe.optimization import (
     CandidateProposal,
     ExecutionCost,
     ExecutionEvidence,
@@ -39,8 +39,8 @@ from alphaloop.optimization import (
     RolePromptTarget,
     text_digest,
 )
-from alphaloop.ports.sampling import MessageLLM, TaskSample, TaskSampler
-from alphaloop.text_opt.main_text_opt import main_entry
+from alphahebe.ports.sampling import MessageLLM, TaskSample, TaskSampler
+from alphahebe.text_opt.main_text_opt import main_entry
 
 
 class PromptArtifactAdapter:
@@ -282,12 +282,12 @@ def _configured_seed_text(config_path: str) -> str:
 
     root = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
     node: object = root
-    for key in ("alphaloop", "text_opt"):
+    for key in ("alphahebe", "text_opt"):
         if not isinstance(node, dict):
-            raise ValueError("config has no alphaloop.text_opt.* block")
+            raise ValueError("config has no alphahebe.text_opt.* block")
         node = node.get(key)
     if not isinstance(node, dict):
-        raise ValueError("config has no alphaloop.text_opt.* block")
+        raise ValueError("config has no alphahebe.text_opt.* block")
     seed_text = node.get("seed_text")
     if not isinstance(seed_text, str) or not seed_text.strip():
         raise ValueError("config requires non-empty seed_text")

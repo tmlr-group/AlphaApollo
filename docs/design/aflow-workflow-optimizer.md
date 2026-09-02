@@ -4,7 +4,7 @@
 
 The provider-neutral loader, source fingerprint, bounded regeneration policy,
 official-controller construction, and `AFlowWorkflowOptimizer` live in
-`alphaloop.optimizers.aflow`. They know nothing about AlphaApollo and depend on the
+`alphahebe.optimizers.aflow`. They know nothing about AlphaApollo and depend on the
 method-local `AFlowArtifactAdapter` protocol. A provider supplies serialization,
 validation, digesting, candidate parsing, and representation-specific proposal
 instructions through that port.
@@ -19,7 +19,7 @@ repeated validation, and convergence behavior. AFlow owns only this method-local
 search behavior and its diagnostic workspace.
 
 AlphaApollo's immutable `RunConfig` remains the only executable Workflow
-representation. AlphaLoop's `WorkflowOptimizationController` owns the trial budget,
+representation. AlphaHebe's `WorkflowOptimizationController` owns the trial budget,
 allowed-field policy, materialization, lineage, execution identities, final matched
 incumbent/candidate evaluation, and `gate_decision`. The optimizer cannot change the
 dataset, runtimes, verifiers, Environment, output, execution, or scorer envelope, and
@@ -30,7 +30,7 @@ it cannot promote its internal winner.
 ```text
 incumbent RunConfig
     -> AlphaApollo WorkflowArtifactAdapter
-    -> AlphaLoop AFlowWorkflowOptimizer.optimize(...)
+    -> AlphaHebe AFlowWorkflowOptimizer.optimize(...)
     -> official AFlow Optimizer.optimize("Graph")
     -> complete WorkflowConfig JSON child
     -> candidate RunConfig using the incumbent fixed envelope

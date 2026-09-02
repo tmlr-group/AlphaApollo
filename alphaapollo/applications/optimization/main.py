@@ -1,4 +1,4 @@
-"""Compose AlphaLoop prompt optimization with the AlphaApollo Workflow runtime."""
+"""Compose AlphaHebe prompt optimization with the AlphaApollo Workflow runtime."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from alphaapollo.applications.optimization.adapters.workflow import (
     WorkflowEvidenceBuilder,
 )
 from alphaapollo.applications.optimization.config import (
-    AlphaLoopConfig,
+    AlphaHebeConfig,
     load_config,
     with_output_directory,
 )
@@ -29,17 +29,17 @@ from alphaapollo.applications.optimization.generation_sampling import Generation
 from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
 from alphaapollo.workflows.data import load_prepared_inputs
 from alphaapollo.workflows.records import WorkflowResult
-from alphaloop.optimization import (
+from alphahebe.optimization import (
     OPTIMIZATION_INTERFACE_VERSION,
     OptimizationResult,
     PromptOptimizationController,
     RolePromptTarget,
 )
-from alphaloop.ports.sampling import MessageLLM
+from alphahebe.ports.sampling import MessageLLM
 
 
 def main(
-    config: AlphaLoopConfig | str | Path,
+    config: AlphaHebeConfig | str | Path,
     *,
     reflection_llm: MessageLLM,
     search_score_result: Callable[[WorkflowResult], tuple[float, str]] | None = None,
@@ -107,12 +107,12 @@ def _load_reflection_recipe(path: Path) -> _ReflectionRecipe:
 
     root = yaml.safe_load(path.read_text(encoding="utf-8"))
     node: object = root
-    for key in ("alphaloop", "text_opt"):
+    for key in ("alphahebe", "text_opt"):
         if not isinstance(node, dict):
-            raise ValueError("config has no alphaloop.text_opt.* block")
+            raise ValueError("config has no alphahebe.text_opt.* block")
         node = node.get(key)
     if not isinstance(node, dict):
-        raise ValueError("config has no alphaloop.text_opt.* block")
+        raise ValueError("config has no alphahebe.text_opt.* block")
     endpoint = node.get("reflection_endpoint", node.get("endpoint"))
     budget = node.get("budget")
     if not isinstance(endpoint, dict) or not isinstance(budget, dict):
@@ -185,7 +185,7 @@ def _write_result(result: OptimizationResult, output_directory: Path) -> Path:
 
 def _cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", type=Path, help="AlphaLoop composition YAML")
+    parser.add_argument("config", type=Path, help="AlphaHebe composition YAML")
     parser.add_argument(
         "--output-directory",
         type=Path,

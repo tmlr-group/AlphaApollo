@@ -9,7 +9,7 @@ from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_ROOT = _PROJECT_ROOT / "alphaapollo"
-_ALPHALOOP_ROOT = _PROJECT_ROOT / "alphaloop"
+_ALPHAHEBE_ROOT = _PROJECT_ROOT / "alphahebe"
 _COMMON_ROOT = _PACKAGE_ROOT / "common"
 _DATA_PREPROCESS_ROOT = _PACKAGE_ROOT / "data_preprocess"
 _REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
@@ -189,19 +189,19 @@ def test_common_has_no_product_line_imports() -> None:
     assert _find_violations(_COMMON_ROOT, _COMMON_FORBIDDEN) == []
 
 
-def test_alphaloop_has_no_alphaapollo_imports() -> None:
+def test_alphahebe_has_no_alphaapollo_imports() -> None:
     assert (
         _find_violations(
-            _ALPHALOOP_ROOT,
+            _ALPHAHEBE_ROOT,
             {"alphaapollo"},
-            package_root=_ALPHALOOP_ROOT,
+            package_root=_ALPHAHEBE_ROOT,
         )
         == []
     )
 
 
-def test_only_optimization_application_imports_alphaloop() -> None:
-    violations = _find_violations(_PACKAGE_ROOT, {"alphaloop"})
+def test_only_optimization_application_imports_alphahebe() -> None:
+    violations = _find_violations(_PACKAGE_ROOT, {"alphahebe"})
     outside_application = [
         violation
         for violation in violations
@@ -210,13 +210,13 @@ def test_only_optimization_application_imports_alphaloop() -> None:
     assert outside_application == []
 
 
-def test_alphaloop_imports_without_alphaapollo() -> None:
+def test_alphahebe_imports_without_alphaapollo() -> None:
     script = """
 import sys
 sys.modules['alphaapollo'] = None
-import alphaloop
-import alphaloop.optimization
-import alphaloop.optimizers.aflow
+import alphahebe
+import alphahebe.optimization
+import alphahebe.optimizers.aflow
 print('OK')
 """
     result = subprocess.run(
