@@ -323,10 +323,12 @@ def test_success_without_a_validated_live_model_request_fails_closed(
     session.close()
 
 
-def test_process_cancellation_still_checks_the_proxy_for_independent_failures(
+@pytest.mark.parametrize("termination_reason", ["cancelled", "timeout"])
+def test_process_interruption_still_checks_the_proxy_for_independent_failures(
     tmp_path: Path,
     strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
     monkeypatch: pytest.MonkeyPatch,
+    termination_reason: str,
 ) -> None:
     del strict_dependencies
     workspace = tmp_path / "workspace"
@@ -335,7 +337,7 @@ def test_process_cancellation_still_checks_the_proxy_for_independent_failures(
     _bind(session, workspace)
     _Proxy.fail = True
 
-    def cancelled(
+    def interrupted(
         app_server: _AppServer,
         task: AgentTask,
         *,
@@ -345,11 +347,15 @@ def test_process_cancellation_still_checks_the_proxy_for_independent_failures(
         app_server.run_calls.append((task, workspace, cancel))
         return ExternalRunOutcome(
             final_text="",
-            termination_reason="cancelled",
-            provider_metadata={"cancelled_by_runtime": True},
+            termination_reason=termination_reason,
+            provider_metadata=(
+                {"cancelled_by_runtime": True}
+                if termination_reason == "cancelled"
+                else {"timeout_s": 900}
+            ),
         )
 
-    monkeypatch.setattr(_AppServer, "run", cancelled)
+    monkeypatch.setattr(_AppServer, "run", interrupted)
 
     with pytest.raises(RuntimeError, match="host proxy failed"):
         session.run(
@@ -367,13 +373,16 @@ def test_process_cancellation_still_checks_the_proxy_for_independent_failures(
     session.close()
 
 
-def test_runtime_operator_cancellation_cleans_both_episode_sockets_and_workspace(
+@pytest.mark.parametrize("termination_reason", ["cancelled", "timeout"])
+def test_runtime_process_interruption_cleans_both_episode_sockets_and_workspace(
     tmp_path: Path,
     strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
     monkeypatch: pytest.MonkeyPatch,
+    termination_reason: str,
 ) -> None:
     del strict_dependencies
     entered = threading.Event()
+    release = threading.Event()
     environments: list[Any] = []
     results: list[Any] = []
     errors: list[BaseException] = []
@@ -417,12 +426,12 @@ def test_runtime_operator_cancellation_cleans_both_episode_sockets_and_workspace
             return EnvironmentInitResult(observation=None)
 
         def step(self, _action: object) -> None:
-            raise AssertionError("operator cancellation must not step the Environment")
+            raise AssertionError("process interruption must not step the Environment")
 
         def close(self) -> None:
             self.closed = True
 
-    def cancelled(
+    def interrupted(
         app_server: _AppServer,
         task: AgentTask,
         *,
@@ -432,16 +441,23 @@ def test_runtime_operator_cancellation_cleans_both_episode_sockets_and_workspace
         app_server.run_calls.append((task, workspace, cancel))
         assert isinstance(cancel, threading.Event)
         entered.set()
-        assert cancel.wait(timeout=5)
+        if termination_reason == "cancelled":
+            assert cancel.wait(timeout=5)
+        else:
+            assert release.wait(timeout=5)
         return ExternalRunOutcome(
             final_text="",
-            termination_reason="cancelled",
-            provider_metadata={"cancelled_by_runtime": True},
+            termination_reason=termination_reason,
+            provider_metadata=(
+                {"cancelled_by_runtime": True}
+                if termination_reason == "cancelled"
+                else {"timeout_s": 900}
+            ),
         )
 
     monkeypatch.setattr(session_module, "HostResponsesModelProxy", SocketProxy)
-    monkeypatch.setattr(_AppServer, "run", cancelled)
-    root_owner = tempfile.TemporaryDirectory(prefix="aa-cancel-", dir="/tmp")
+    monkeypatch.setattr(_AppServer, "run", interrupted)
+    root_owner = tempfile.TemporaryDirectory(prefix="aa-interrupt-", dir="/tmp")
     workspace_root = Path(root_owner.name)
     runtime = ExternalAgentRuntime(
         lambda: _session(tmp_path),
@@ -481,12 +497,17 @@ def test_runtime_operator_cancellation_cleans_both_episode_sockets_and_workspace
     assert proxy.descriptor_path.is_file()
     assert proxy.socket_path.is_socket()
 
-    runtime.terminate("operator_cancelled")
+    if termination_reason == "cancelled":
+        runtime.terminate("operator_cancelled")
+    else:
+        release.set()
     worker.join(timeout=5)
 
     assert not worker.is_alive()
     assert errors == []
-    assert len(results) == 1 and results[0].termination_reason == "cancelled"
+    assert len(results) == 1 and results[0].termination_reason == termination_reason
+    if termination_reason == "timeout":
+        assert results[0].metadata["external"]["timeout_s"] == 900
     assert proxy.raise_calls == 1
     assert proxy.close_calls == 1
     assert app_server.close_calls == 1
@@ -497,6 +518,7 @@ def test_runtime_operator_cancellation_cleans_both_episode_sockets_and_workspace
     assert not proxy.socket_path.exists()
     assert not workspace.exists()
     assert workspace_root.is_dir() and list(workspace_root.iterdir()) == []
+    runtime.close()
     root_owner.cleanup()
 
 

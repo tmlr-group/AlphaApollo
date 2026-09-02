@@ -291,6 +291,27 @@ def _turn_completed(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _turn_interrupted(
+    *,
+    thread_id: str = THREAD_ID,
+    turn_id: str = TURN_ID,
+    error: object = None,
+    items: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    return {
+        "method": "turn/completed",
+        "params": {
+            "threadId": thread_id,
+            "turn": {
+                "id": turn_id,
+                "status": "interrupted",
+                "error": error,
+                "items": [dict(item) for item in items],
+            },
+        },
+    }
+
+
 def _successful_stream() -> list[str]:
     mcp_started, mcp_completed = _mcp_items()
     agent_started, agent_completed = _agent_items()
@@ -636,21 +657,178 @@ def test_shared_process_cancellation_returns_a_typed_partial_outcome(
     assert process.close_calls == 1
 
 
-def test_pre_initialize_cancellation_does_not_claim_unobserved_runtime_identity(
+@pytest.mark.parametrize("termination_reason", ["cancelled", "timeout"])
+def test_correlated_interrupted_turn_uses_the_shared_process_verdict(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    termination_reason: str,
+) -> None:
+    mcp_started, _mcp_completed = _mcp_items()
+    process = _FakeManagedProcess(
+        [
+            *_protocol_prefix(),
+            _line(_item_notification("item/started", mcp_started)),
+            _line(_turn_interrupted()),
+        ],
+        termination_reason=termination_reason,
+    )
+    session, _opener = _session(process, bound_capability, timeout_s=17)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.termination_reason == termination_reason
+    assert outcome.events == ()
+    assert outcome.provider_metadata["partial_stream"] is True
+    assert outcome.provider_metadata["app_server_initialized"] is True
+    assert outcome.provider_metadata["mcp_ready"] is True
+    assert outcome.provider_metadata["user_agent"] == USER_AGENT
+    assert outcome.provider_metadata["cli_version"] == VERSION
+    assert outcome.provider_metadata["thread_id"] == THREAD_ID
+    assert outcome.provider_metadata["turn_id"] == TURN_ID
+    if termination_reason == "timeout":
+        assert outcome.provider_metadata["timeout_s"] == 17
+        assert "cancelled_by_runtime" not in outcome.provider_metadata
+    else:
+        assert outcome.provider_metadata["cancelled_by_runtime"] is True
+        assert "timeout_s" not in outcome.provider_metadata
+    assert process.close_calls == 1
+
+
+def test_interrupted_turn_without_a_process_verdict_fails_closed(
     tmp_path: Path,
     bound_capability: Mapping[str, Any],
 ) -> None:
-    process = _FakeManagedProcess([None], termination_reason="cancelled")
+    process = _FakeManagedProcess(
+        [*_protocol_prefix(), _line(_turn_interrupted())],
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="turn was interrupted"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize("termination_reason", ["cancelled", "timeout"])
+@pytest.mark.parametrize(
+    ("record", "message"),
+    [
+        (_turn_interrupted(thread_id="another-thread"), "another thread"),
+        (_turn_interrupted(turn_id="another-turn"), "another turn"),
+        (_turn_interrupted(error={"message": "boom"}), "carried an error"),
+        (
+            _turn_interrupted(items=({"id": "builtin", "type": "commandExecution"},)),
+            "must not contain items",
+        ),
+    ],
+)
+def test_process_verdict_does_not_cover_an_invalid_interrupted_turn(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    termination_reason: str,
+    record: Mapping[str, Any],
+    message: str,
+) -> None:
+    process = _FakeManagedProcess(
+        [*_protocol_prefix(), _line(record)],
+        termination_reason=termination_reason,
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match=message):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize("termination_reason", ["cancelled", "timeout"])
+def test_process_verdict_does_not_cover_a_failed_turn(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    termination_reason: str,
+) -> None:
+    record = _turn_interrupted(error={"message": "upstream failed"})
+    record["params"]["turn"]["status"] = "failed"
+    process = _FakeManagedProcess(
+        [*_protocol_prefix(), _line(record)],
+        termination_reason=termination_reason,
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="failed or was interrupted"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_shared_process_timeout_returns_a_typed_partial_outcome(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(
+        [*_protocol_prefix(), None],
+        termination_reason="timeout",
+    )
+    session, _opener = _session(process, bound_capability, timeout_s=17)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.termination_reason == "timeout"
+    assert outcome.final_text == ""
+    assert outcome.provider_metadata["timeout_s"] == 17
+    assert outcome.provider_metadata["partial_stream"] is True
+    assert outcome.provider_metadata["app_server_initialized"] is True
+    assert outcome.provider_metadata["mcp_ready"] is True
+    assert outcome.provider_metadata["user_agent"] == USER_AGENT
+    assert outcome.provider_metadata["cli_version"] == VERSION
+    assert outcome.provider_metadata["thread_id"] == THREAD_ID
+    assert outcome.provider_metadata["turn_id"] == TURN_ID
+    assert "cancelled_by_runtime" not in outcome.provider_metadata
+    assert process.close_calls == 1
+
+
+def test_shared_process_timeout_is_authoritative_over_a_complete_stream(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(
+        _successful_stream(),
+        termination_reason="timeout",
+    )
+    session, _opener = _session(process, bound_capability, timeout_s=23)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.termination_reason == "timeout"
+    assert outcome.final_text == "done"
+    assert outcome.provider_metadata["timeout_s"] == 23
+    assert outcome.provider_metadata["partial_stream"] is True
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize("termination_reason", ["cancelled", "timeout"])
+def test_pre_initialize_interruption_does_not_claim_unobserved_runtime_identity(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    termination_reason: str,
+) -> None:
+    process = _FakeManagedProcess([None], termination_reason=termination_reason)
     session, _opener = _session(process, bound_capability)
 
     outcome = session.run(_task(), workspace=tmp_path)
 
-    assert outcome.termination_reason == "cancelled"
+    assert outcome.termination_reason == termination_reason
     assert outcome.provider_metadata["partial_stream"] is True
     assert outcome.provider_metadata["app_server_initialized"] is False
     assert outcome.provider_metadata["mcp_ready"] is False
     assert "user_agent" not in outcome.provider_metadata
     assert "cli_version" not in outcome.provider_metadata
+    if termination_reason == "timeout":
+        assert outcome.provider_metadata["timeout_s"] == 600
+        assert "cancelled_by_runtime" not in outcome.provider_metadata
+    else:
+        assert outcome.provider_metadata["cancelled_by_runtime"] is True
+        assert "timeout_s" not in outcome.provider_metadata
     assert process.close_calls == 1
 
 
@@ -712,11 +890,13 @@ def test_launch_cancellation_race_returns_the_same_typed_outcome(
     session.close()
 
 
-def test_cancellation_verdict_does_not_hide_a_malformed_completed_record(
+@pytest.mark.parametrize("termination_reason", ["cancelled", "timeout"])
+def test_interruption_verdict_does_not_hide_a_malformed_completed_record(
     tmp_path: Path,
     bound_capability: Mapping[str, Any],
+    termination_reason: str,
 ) -> None:
-    process = _FakeManagedProcess(["{not json"], termination_reason="cancelled")
+    process = _FakeManagedProcess(["{not json"], termination_reason=termination_reason)
     session, _opener = _session(process, bound_capability)
 
     with pytest.raises(CodexAppServerError, match="malformed JSON"):
@@ -867,6 +1047,75 @@ time.sleep(60)
         stop.set()
         session.close()
         worker.join(timeout=5)
+
+
+def test_real_app_server_timeout_reaps_its_complete_process_group(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    pid_path = tmp_path / "timed-out-app-server-pids"
+    script = r"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+
+pid_path = pathlib.Path(sys.argv[1])
+user_agent = sys.argv[2]
+
+initialize = json.loads(sys.stdin.readline())
+print(json.dumps({
+    "id": initialize["id"],
+    "result": {
+        "codexHome": "/home/agent/.codex",
+        "platformFamily": "unix",
+        "platformOs": "linux",
+        "userAgent": user_agent,
+    },
+}, separators=(",", ":")), flush=True)
+json.loads(sys.stdin.readline())
+json.loads(sys.stdin.readline())
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+pid_path.write_text(f"{os.getpid()}\n{child.pid}\n")
+time.sleep(60)
+"""
+    session = CodexAppServerSession(
+        model=MODEL,
+        expected_version=VERSION,
+        expected_user_agent=USER_AGENT,
+        launch_argv=(
+            sys.executable,
+            "-u",
+            "-c",
+            script,
+            str(pid_path),
+            USER_AGENT,
+        ),
+        process_opener=open_cli_process,
+        timeout_s=2,
+    )
+    session.bind_environment_capability(**bound_capability)
+
+    try:
+        outcome = session.run(_task(), workspace=tmp_path)
+    finally:
+        # ManagedCliProcess remains the only signal/reap owner even if an
+        # assertion below fails; the test never sends a raw cleanup signal.
+        session.close()
+
+    pids = tuple(int(line) for line in pid_path.read_text().splitlines())
+    assert len(pids) == 2
+    assert outcome.termination_reason == "timeout"
+    assert outcome.provider_metadata["timeout_s"] == 2
+    assert outcome.provider_metadata["partial_stream"] is True
+    assert outcome.provider_metadata["app_server_initialized"] is True
+    assert outcome.provider_metadata["mcp_ready"] is False
+    assert outcome.provider_metadata["user_agent"] == USER_AGENT
+    assert "cli_version" not in outcome.provider_metadata
+    assert "cancelled_by_runtime" not in outcome.provider_metadata
+    assert all(_pid_exited(pid, timeout_s=5) for pid in pids)
 
 
 def _pid_exited(pid: int, *, timeout_s: float) -> bool:

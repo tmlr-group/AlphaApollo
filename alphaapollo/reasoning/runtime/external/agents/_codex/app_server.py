@@ -104,14 +104,21 @@ _TURN_NOTIFICATION_METHODS = frozenset(
         *_ITEM_DELTA_TYPES,
     }
 )
+_TYPED_PROCESS_INTERRUPTION_REASONS = frozenset({"cancelled", "timeout"})
 
 
 class CodexAppServerError(RuntimeError):
     """The reviewed Codex process or its app-server protocol failed closed."""
 
 
-class _CodexAppServerCancelled(CodexAppServerError):
-    """The shared process owner cancelled this app-server invocation."""
+class _CodexAppServerInterrupted(CodexAppServerError):
+    """The shared process owner interrupted this app-server invocation."""
+
+    def __init__(self, termination_reason: str, message: str) -> None:
+        if termination_reason not in _TYPED_PROCESS_INTERRUPTION_REASONS:
+            raise ValueError("app-server interruption must be cancellation or timeout")
+        super().__init__(message)
+        self.termination_reason = termination_reason
 
 
 class CodexProcessOpener(Protocol):
@@ -138,9 +145,11 @@ class _EnvironmentCapability:
     tools: tuple[dict[str, Any], ...]
 
 
-def _cancelled_provider_metadata(
+def _interrupted_provider_metadata(
     capability: _EnvironmentCapability,
     *,
+    termination_reason: str,
+    timeout_s: float,
     thread_id: str | None = None,
     turn_id: str | None = None,
     app_server_initialized: bool = False,
@@ -149,7 +158,10 @@ def _cancelled_provider_metadata(
     user_agent: str | None = None,
     cli_version: str | None = None,
 ) -> dict[str, Any]:
-    """Record only cancellation facts observed before the process stopped."""
+    """Record only interruption facts observed before the process stopped."""
+
+    if termination_reason not in _TYPED_PROCESS_INTERRUPTION_REASONS:
+        raise ValueError("app-server interruption must be cancellation or timeout")
 
     metadata: dict[str, Any] = {
         "protocol": "codex_app_server_v2",
@@ -157,12 +169,15 @@ def _cancelled_provider_metadata(
         "turn_id": turn_id,
         "episode_id": capability.episode_id,
         "mcp_schema_sha256": capability.schema_sha256,
-        "turn_status": "cancelled",
-        "cancelled_by_runtime": True,
+        "turn_status": termination_reason,
         "partial_stream": partial_stream,
         "app_server_initialized": app_server_initialized,
         "mcp_ready": mcp_ready,
     }
+    if termination_reason == "cancelled":
+        metadata["cancelled_by_runtime"] = True
+    else:
+        metadata["timeout_s"] = timeout_s
     if user_agent is not None:
         metadata["user_agent"] = user_agent
     if cli_version is not None:
@@ -309,7 +324,11 @@ class CodexAppServerSession:
             return ExternalRunOutcome(
                 final_text="",
                 termination_reason="cancelled",
-                provider_metadata=_cancelled_provider_metadata(capability),
+                provider_metadata=_interrupted_provider_metadata(
+                    capability,
+                    termination_reason="cancelled",
+                    timeout_s=self._timeout_s,
+                ),
             )
         try:
             process = self._process_opener(
@@ -323,7 +342,11 @@ class CodexAppServerSession:
             return ExternalRunOutcome(
                 final_text="",
                 termination_reason="cancelled",
-                provider_metadata=_cancelled_provider_metadata(capability),
+                provider_metadata=_interrupted_provider_metadata(
+                    capability,
+                    termination_reason="cancelled",
+                    timeout_s=self._timeout_s,
+                ),
             )
         try:
             _require_managed_process_surface(process)
@@ -349,6 +372,7 @@ class CodexAppServerSession:
             expected_version=self._expected_version,
             expected_user_agent=self._expected_user_agent,
             expected_codex_home=self._expected_codex_home,
+            timeout_s=self._timeout_s,
         )
         primary_error: BaseException | None = None
         try:
@@ -415,6 +439,7 @@ class _AppServerDriver:
         expected_version: str,
         expected_user_agent: str,
         expected_codex_home: PurePosixPath,
+        timeout_s: float,
     ) -> None:
         self._process = process
         self._task = task
@@ -427,6 +452,7 @@ class _AppServerDriver:
         self._expected_version = expected_version
         self._expected_user_agent = expected_user_agent
         self._expected_codex_home = expected_codex_home
+        self._timeout_s = timeout_s
         self._next_request_id = 1
         self._thread_id: str | None = None
         self._turn_id: str | None = None
@@ -462,6 +488,7 @@ class _AppServerDriver:
 
             thread_id = self._start_thread()
             turn_id, completed_turn = self._start_and_drive_turn(thread_id)
+            self._raise_if_process_interrupted("after completing the turn")
             usage = _normalized_usage(self._token_usage)
             return ExternalRunOutcome(
                 final_text=self._final_text,
@@ -478,17 +505,19 @@ class _AppServerDriver:
                     "turn_status": completed_turn["status"],
                 },
             )
-        except _CodexAppServerCancelled:
-            # Cancellation is typed only at the one point where cli.py, the
-            # process-group owner, has made that verdict authoritative. A
-            # malformed message or any other protocol error still escapes.
+        except _CodexAppServerInterrupted as exc:
+            # The interruption is typed only after cli.py, the process-group
+            # owner, has made its verdict authoritative. A malformed message or
+            # any other protocol error still escapes.
             return ExternalRunOutcome(
                 final_text=self._final_text,
                 events=tuple(self._events),
-                termination_reason="cancelled",
+                termination_reason=exc.termination_reason,
                 usage=_normalized_usage(self._token_usage),
-                provider_metadata=_cancelled_provider_metadata(
+                provider_metadata=_interrupted_provider_metadata(
                     self._capability,
+                    termination_reason=exc.termination_reason,
+                    timeout_s=self._timeout_s,
                     thread_id=self._thread_id,
                     turn_id=self._turn_id,
                     app_server_initialized=self._app_server_initialized,
@@ -791,7 +820,10 @@ class _AppServerDriver:
         turn = _required_mapping(params, "turn", "turn/completed")
         if _required_text(turn, "id", "turn/completed turn") != self._turn_id:
             raise CodexAppServerError("turn/completed referred to another turn")
-        if turn.get("status") != "completed" or turn.get("error") not in (None, {}):
+        status = _required_text(turn, "status", "turn/completed turn")
+        if status == "interrupted":
+            self._handle_interrupted_turn(turn)
+        if status != "completed" or turn.get("error") not in (None, {}):
             raise CodexAppServerError("Codex app-server turn failed or was interrupted")
         if self._active_items:
             raise CodexAppServerError("turn/completed left app-server items in progress")
@@ -819,6 +851,22 @@ class _AppServerDriver:
                 "turn/completed items do not match the completed notification stream"
             )
         return turn
+
+    def _handle_interrupted_turn(self, turn: Mapping[str, Any]) -> None:
+        """Honor an upstream abort only when the process owner also interrupted it."""
+
+        if turn.get("error") is not None:
+            raise CodexAppServerError("interrupted turn/completed carried an error")
+        raw_items = turn.get("items")
+        if isinstance(raw_items, (str, bytes)) or not isinstance(raw_items, Sequence):
+            raise CodexAppServerError("interrupted turn/completed items must be a sequence")
+        if raw_items:
+            # rust-v0.151.0 emits an empty NotLoaded item view for TurnAborted.
+            # Refuse any claimed item instead of letting a malformed or
+            # forbidden tool record inherit the process-level verdict.
+            raise CodexAppServerError("interrupted turn/completed must not contain items")
+        self._raise_if_process_interrupted("after receiving an interrupted turn")
+        raise CodexAppServerError("Codex app-server turn was interrupted")
 
     def _validate_item(self, item: Mapping[str, Any], *, completed: bool) -> tuple[str, str]:
         where = "completed app-server item" if completed else "started app-server item"
@@ -921,10 +969,7 @@ class _AppServerDriver:
         try:
             self._process.write_line(line)
         except BaseException as exc:
-            if self._process.termination_reason == "cancelled":
-                raise _CodexAppServerCancelled(
-                    "Codex app-server was cancelled while writing"
-                ) from exc
+            self._raise_if_process_interrupted("while writing", cause=exc)
             raise CodexAppServerError("failed to write an app-server JSONL message") from exc
 
     def _read_response(self, request_id: int) -> Mapping[str, Any]:
@@ -955,15 +1000,11 @@ class _AppServerDriver:
         try:
             line = self._process.read_line()
         except BaseException as exc:
-            if self._process.termination_reason == "cancelled":
-                raise _CodexAppServerCancelled(
-                    "Codex app-server was cancelled while reading"
-                ) from exc
+            self._raise_if_process_interrupted("while reading", cause=exc)
             raise CodexAppServerError("failed to read the app-server JSONL stream") from exc
         if line is None:
             reason = self._process.termination_reason
-            if reason == "cancelled":
-                raise _CodexAppServerCancelled("Codex app-server was cancelled")
+            self._raise_if_process_interrupted("at end of stream")
             suffix = f" after {reason}" if reason is not None else ""
             raise CodexAppServerError(f"Codex app-server reached unexpected EOF{suffix}")
         try:
@@ -992,6 +1033,24 @@ class _AppServerDriver:
         if "id" not in message:
             raise CodexAppServerError("app-server message is neither response nor notification")
         return message
+
+    def _raise_if_process_interrupted(
+        self,
+        where: str,
+        *,
+        cause: BaseException | None = None,
+    ) -> None:
+        reason = self._process.termination_reason
+        if reason not in _TYPED_PROCESS_INTERRUPTION_REASONS:
+            return
+        verdict = "cancelled" if reason == "cancelled" else "timed out"
+        error = _CodexAppServerInterrupted(
+            reason,
+            f"Codex app-server was {verdict} {where}",
+        )
+        if cause is None:
+            raise error
+        raise error from cause
 
 
 def _validate_environment_capability(
