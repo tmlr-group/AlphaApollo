@@ -144,6 +144,17 @@ handshake must then agree with the manifest. Any manifest, artifact, launcher,
 handshake, MCP-startup, approval, built-in-tool, or proxy discrepancy aborts the
 Episode without retrying on `codex exec`, the host, or Podman.
 
+The canonical source tuple for the first reviewed operator release is upstream
+Codex `0.151.0` at revision
+`78c290807ce710180111df227df3b7a4fe845452`, official tag-source SHA-256
+`17f37b9c2f98e00ce297b813355a1b41cd22882c3def89be84a250069bff0a02`, and
+[`alphaapollo-codex-0.151.0-mcp-only-lock-v4.patch`](releases/codex/0.151.0/alphaapollo-codex-0.151.0-mcp-only-lock-v4.patch)
+with SHA-256
+`0e803edb4c033be0d5e687e2e940f859cf073fd197327c5e9ab5c9978f71f8d6`.
+The patch contains the MCP-only router delta plus workspace-version-only
+`Cargo.lock` normalization needed for the locked build. The executable and its
+build environment remain operator-owned external artifacts.
+
 Composition preflight records the Bubblewrap version and executable digest.
 Every Episode copies that exact candidate into a sealed executable snapshot,
 checks its digest before the version probe, and starts the same snapshot through
