@@ -59,7 +59,7 @@ class AFlowWorkflowOptimizer(Generic[CandidateT]):
         incumbent: CandidateT,
         *,
         budget: WorkflowOptimizationBudget,
-        evaluate_trial: WorkflowTrialEvaluator,
+        evaluate_trial: WorkflowTrialEvaluator[CandidateT],
     ) -> WorkflowCandidateProposal:
         """Search within the controller's execution budget and return one proposal."""
 

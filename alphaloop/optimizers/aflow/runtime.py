@@ -170,7 +170,7 @@ class AFlowGraphUtils(Generic[CandidateT]):
 class AFlowEvaluationUtils(Generic[CandidateT]):
     """Evaluate candidates while writing AFlow-compatible score evidence."""
 
-    def __init__(self, evaluator: AFlowTrialProjection) -> None:
+    def __init__(self, evaluator: AFlowTrialProjection[CandidateT]) -> None:
         if not callable(evaluator):
             raise TypeError("evaluator must be callable")
         self._evaluator = evaluator
