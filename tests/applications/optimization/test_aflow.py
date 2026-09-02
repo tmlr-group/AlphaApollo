@@ -7,7 +7,10 @@ import pytest
 
 from alphaapollo.applications.optimization.aflow import AFlowWorkflowOptimizer
 from alphaapollo.applications.optimization.aflow_contracts import WorkflowEvaluation
-from alphaapollo.applications.optimization.aflow_search import _run_aflow_search
+from alphaapollo.applications.optimization.aflow_search import (
+    _load_search_result,
+    _run_aflow_search,
+)
 from alphaapollo.applications.optimization.aflow_serialization import workflow_to_json
 from alphaapollo.applications.optimization.workflow_mutation import (
     WorkflowMutationPolicy,
@@ -299,6 +302,79 @@ def test_duplicate_proposal_regeneration_is_bounded() -> None:
     assert experience.check_modification({}, "same", 1) is False
     with pytest.raises(AFlowAdapterError, match="exhausted 2"):
         experience.check_modification({}, "same", 1)
+
+
+@pytest.mark.parametrize(
+    "row_update",
+    [
+        {"round": True},
+        {"round": 1.5},
+        {"score": "1.0"},
+        {"avg_cost": -0.1},
+    ],
+)
+def test_search_result_rejects_malformed_durable_rows(
+    tmp_path: Path,
+    row_update: dict[str, object],
+) -> None:
+    base = _config(tmp_path)
+    workflows = tmp_path / "workflows"
+    round_dir = workflows / "round_1"
+    round_dir.mkdir(parents=True)
+    (round_dir / "workflow.json").write_text("{}", encoding="utf-8")
+    row = {
+        "round": 1,
+        "score": 1.0,
+        "avg_cost": 0.0,
+        "total_cost": 0.0,
+        "candidate_id": "trial-1",
+    }
+    row.update(row_update)
+    (workflows / "results.json").write_text(json.dumps([row]), encoding="utf-8")
+
+    class GraphUtils:
+        workflows_path = workflows
+
+        @staticmethod
+        def load_graph(round_index, workflows_path):  # noqa: ANN001, ANN205
+            assert round_index == 1
+            assert workflows_path == workflows
+            return base
+
+    with pytest.raises(AFlowAdapterError, match="result row 0"):
+        _load_search_result(GraphUtils(), base, 1, "a" * 64)
+
+
+def test_search_result_rejects_non_boolean_acceptance_evidence(tmp_path: Path) -> None:
+    base = _config(tmp_path)
+    workflows = tmp_path / "workflows"
+    for round_index in (1, 2):
+        round_dir = workflows / f"round_{round_index}"
+        round_dir.mkdir(parents=True)
+        (round_dir / "workflow.json").write_text("{}", encoding="utf-8")
+    (workflows / "round_2" / "experience.json").write_text(
+        json.dumps({"succeed": "false"}),
+        encoding="utf-8",
+    )
+    rows = [
+        {
+            "round": round_index,
+            "score": float(round_index),
+            "candidate_id": f"trial-{round_index}",
+        }
+        for round_index in (1, 2)
+    ]
+    (workflows / "results.json").write_text(json.dumps(rows), encoding="utf-8")
+
+    class GraphUtils:
+        workflows_path = workflows
+
+        @staticmethod
+        def load_graph(_round_index, _workflows_path):  # noqa: ANN001, ANN205
+            return base
+
+    with pytest.raises(AFlowAdapterError, match="non-boolean succeed"):
+        _load_search_result(GraphUtils(), base, 1, "a" * 64)
 
 
 def _write_fake_aflow(root: Path) -> Path:

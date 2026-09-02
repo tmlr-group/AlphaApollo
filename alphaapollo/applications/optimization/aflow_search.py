@@ -120,17 +120,21 @@ def _load_search_result(
         if not isinstance(raw, Mapping):
             raise AFlowAdapterError(f"AFlow result row {index} is not an object")
         try:
-            round_index = int(raw["round"])
-            score = float(raw["score"])
-            avg_cost = float(raw.get("avg_cost", 0.0))
-            total_cost = float(raw.get("total_cost", 0.0))
+            round_index = _positive_round(raw["round"], where=f"result row {index}")
+            score = _finite_number(raw["score"], where=f"result row {index} score")
+            avg_cost = _finite_number(
+                raw.get("avg_cost", 0.0), where=f"result row {index} avg_cost"
+            )
+            total_cost = _finite_number(
+                raw.get("total_cost", 0.0), where=f"result row {index} total_cost"
+            )
             candidate_id = raw["candidate_id"]
         except (KeyError, TypeError, ValueError) as exc:
             raise AFlowAdapterError(f"AFlow result row {index} is malformed: {exc}") from exc
         if not isinstance(candidate_id, str) or not candidate_id.strip():
             raise AFlowAdapterError(f"AFlow result row {index} has no trial identity")
-        if not all(math.isfinite(value) for value in (score, avg_cost, total_cost)):
-            raise AFlowAdapterError(f"AFlow result row {index} contains non-finite evidence")
+        if avg_cost < 0 or total_cost < 0:
+            raise AFlowAdapterError(f"AFlow result row {index} contains negative cost evidence")
         rows_by_round[round_index].append(
             {
                 "candidate_id": candidate_id,
@@ -195,7 +199,12 @@ def _load_search_result(
         means[round_index] = sum(scores) / len(scores)
         parent_round, parent_digest = _read_parent(round_dir / "parent.json")
         experience = _read_json(round_dir / "experience.json")
-        accepted = round_index == initial_round or bool(experience.get("succeed", False))
+        succeed = experience.get("succeed", False)
+        if not isinstance(succeed, bool):
+            raise AFlowAdapterError(
+                f"AFlow experience {round_dir / 'experience.json'} has non-boolean succeed"
+            )
+        accepted = round_index == initial_round or succeed
         records.append(
             WorkflowSearchRecord(
                 round_index=round_index,
@@ -227,9 +236,27 @@ def _load_search_result(
 
 def _round_number(path: Path) -> int:
     try:
-        return int(path.name.removeprefix("round_"))
-    except ValueError as exc:
+        return _positive_round(
+            int(path.name.removeprefix("round_")),
+            where=f"round directory {path}",
+        )
+    except (TypeError, ValueError) as exc:
         raise AFlowAdapterError(f"invalid AFlow round directory: {path}") from exc
+
+
+def _positive_round(value: object, *, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{where} must contain a positive integer round")
+    return value
+
+
+def _finite_number(value: object, *, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{where} must be numeric")
+    normalized = float(value)
+    if not math.isfinite(normalized):
+        raise ValueError(f"{where} must be finite")
+    return normalized
 
 
 def _read_json(path: Path) -> dict[str, object]:
@@ -257,10 +284,14 @@ def _read_parent(path: Path) -> tuple[int | None, str | None]:
         return None, None
     round_value = raw.get("round")
     digest = raw.get("digest")
-    return (
-        int(round_value) if isinstance(round_value, int) else None,
-        digest if isinstance(digest, str) else None,
-    )
+    if round_value is not None:
+        try:
+            round_value = _positive_round(round_value, where=f"parent evidence {path}")
+        except (TypeError, ValueError) as exc:
+            raise AFlowAdapterError(str(exc)) from exc
+    if digest is not None and (not isinstance(digest, str) or not digest.strip()):
+        raise AFlowAdapterError(f"parent evidence {path} has an invalid digest")
+    return round_value, digest
 
 
 def _read_change(path: Path) -> WorkflowChange | None:
