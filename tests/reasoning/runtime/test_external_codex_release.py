@@ -24,6 +24,14 @@ from alphaapollo.reasoning.runtime.external.agents._codex.release import (
 _REVISION = "1" * 40
 _SOURCE_SHA256 = "2" * 64
 _PATCH_SHA256 = "3" * 64
+_ALPHAAPOLLO_REVISION = "4" * 40
+_RELAY_SOURCE_SHA256 = "5" * 64
+_SUPERVISOR_SOURCE_SHA256 = "6" * 64
+_LAUNCHER_SOURCE_SHA256 = "7" * 64
+_STATICX_PATCH_SHA256 = "9b2f7bd271168f898f8ba91aed140b8f31740f2a304c1ad51afb03bab6efe124"
+_STATICX_WHEEL_SHA256 = "9" * 64
+_STATICX_REVISION = "3da03dd6e2166ed862b82e44c3bd0dc98b5ceee5"
+_STATICX_SOURCE_SHA256 = "d2cd98ac4df176b00a2d8add0e4685b7b1b37941e7f69eaa9c4ee18ee5efac04"
 
 
 def _host_is_linux_x86_64_glibc(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -61,7 +69,7 @@ def _write_release(
             "sandboxPath": f"/runtime/bin/{role}",
         }
     manifest = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "upstream": {
             "repository": "https://github.com/openai/codex",
             "version": "0.151.0-alpha.7.2",
@@ -72,6 +80,50 @@ def _write_release(
             "identity": "alphaapollo-mcp-only-v1",
             "scope": "mcp-only",
             "sha256": _PATCH_SHA256,
+        },
+        "entrypoint": {
+            "alphaapollo": {
+                "repository": "https://github.com/tmlr-group/AlphaApollo",
+                "revision": _ALPHAAPOLLO_REVISION,
+            },
+            "sources": {
+                "relay": {
+                    "path": (
+                        "docs/reasoning/releases/codex/0.151.0/entrypoints/"
+                        "alphaapollo_release_relay.py"
+                    ),
+                    "sha256": _RELAY_SOURCE_SHA256,
+                },
+                "supervisor": {
+                    "path": (
+                        "docs/reasoning/releases/codex/0.151.0/entrypoints/"
+                        "alphaapollo_codex_supervisor.py"
+                    ),
+                    "sha256": _SUPERVISOR_SOURCE_SHA256,
+                },
+                "launcher": {
+                    "path": (
+                        "docs/reasoning/releases/codex/0.151.0/entrypoints/static_bundle_launcher.c"
+                    ),
+                    "sha256": _LAUNCHER_SOURCE_SHA256,
+                },
+            },
+            "staticx": {
+                "repository": "https://github.com/JonathonReinhart/staticx",
+                "version": "0.14.2",
+                "revision": _STATICX_REVISION,
+                "sourceSha256": _STATICX_SOURCE_SHA256,
+                "patch": {
+                    "identity": "alphaapollo-staticx-sealed-fd-v1",
+                    "scope": "sealed-inherited-fd",
+                    "path": (
+                        "docs/reasoning/releases/codex/0.151.0/entrypoints/"
+                        "alphaapollo-staticx-0.14.2-sealed-fd-v1.patch"
+                    ),
+                    "sha256": _STATICX_PATCH_SHA256,
+                },
+                "patchedWheelSha256": _STATICX_WHEEL_SHA256,
+            },
         },
         "platform": {
             "os": "linux",
@@ -112,6 +164,22 @@ def test_verified_release_keeps_exact_artifacts_open_and_metadata_path_free(
     assert release.upstream_version == "0.151.0-alpha.7.2"
     assert release.upstream_revision == _REVISION
     assert release.patch_identity == "alphaapollo-mcp-only-v1"
+    assert release.entrypoint_identity == {
+        "alphaapollo_revision": _ALPHAAPOLLO_REVISION,
+        "source_sha256": {
+            "relay": _RELAY_SOURCE_SHA256,
+            "supervisor": _SUPERVISOR_SOURCE_SHA256,
+            "launcher": _LAUNCHER_SOURCE_SHA256,
+        },
+        "staticx": {
+            "version": "0.14.2",
+            "revision": _STATICX_REVISION,
+            "source_sha256": _STATICX_SOURCE_SHA256,
+            "patch_identity": "alphaapollo-staticx-sealed-fd-v1",
+            "patch_sha256": _STATICX_PATCH_SHA256,
+            "patched_wheel_sha256": _STATICX_WHEEL_SHA256,
+        },
+    }
     assert release.expected_version == "0.151.0-alpha.7.2"
     assert release.expected_user_agent == "codex_cli_rs/0.151.0-alpha.7.2"
     assert [artifact.role for artifact in release.artifacts] == [
@@ -139,9 +207,11 @@ def test_verified_release_keeps_exact_artifacts_open_and_metadata_path_free(
         "artifactSha256": True,
         "artifactMode": True,
         "immutableArtifactSnapshot": True,
+        "entrypointProvenanceSchema": True,
         "platform": True,
         "pinnedFileDescriptors": True,
     }
+    assert metadata["entrypoint"] == manifest["entrypoint"]
     assert metadata["artifacts"]["codex"]["sandboxPath"] == "/runtime/bin/codex"
     expected_manifest_bytes = manifest_path.read_bytes()
     assert release.manifest_sha256 == hashlib.sha256(expected_manifest_bytes).hexdigest()
@@ -173,6 +243,26 @@ def test_verified_release_keeps_exact_artifacts_open_and_metadata_path_free(
             "unknown keys",
         ),
         (
+            "entrypoint",
+            lambda value: value.update({"builder": "unreviewed"}),
+            "unknown keys",
+        ),
+        (
+            "staticx",
+            lambda value: value.pop("patchedWheelSha256"),
+            "missing required keys",
+        ),
+        (
+            "staticx_patch",
+            lambda value: value.update({"notes": "not closed"}),
+            "unknown keys",
+        ),
+        (
+            "relay_source",
+            lambda value: value.update({"hostPath": "/tmp/untrusted"}),
+            "unknown keys",
+        ),
+        (
             "platform",
             lambda value: value.pop("libc"),
             "missing required keys",
@@ -199,11 +289,88 @@ def test_manifest_rejects_unknown_and_missing_keys_at_every_level(
     _host_is_linux_x86_64_glibc(monkeypatch)
     manifest_path, release_root, manifest, _content = _write_release(tmp_path)
     target = manifest
-    if section in {"upstream", "patch", "platform", "expected"}:
+    if section in {"upstream", "patch", "entrypoint", "platform", "expected"}:
         target = manifest[section]
+    elif section == "staticx":
+        target = manifest["entrypoint"]["staticx"]
+    elif section == "staticx_patch":
+        target = manifest["entrypoint"]["staticx"]["patch"]
+    elif section == "relay_source":
+        target = manifest["entrypoint"]["sources"]["relay"]
     elif section == "codex":
         target = manifest["artifacts"]["codex"]
     mutation(target)
+    _write_manifest(manifest_path, manifest)
+
+    with pytest.raises(CodexReleaseError, match=message):
+        verify_codex_release(manifest_path, release_root=release_root)
+
+
+def test_manifest_v1_is_rejected_because_it_omits_entrypoint_provenance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _host_is_linux_x86_64_glibc(monkeypatch)
+    manifest_path, release_root, manifest, _content = _write_release(tmp_path)
+    manifest["schemaVersion"] = 1
+    _write_manifest(manifest_path, manifest)
+
+    with pytest.raises(CodexReleaseError, match="schemaVersion must be 2"):
+        verify_codex_release(manifest_path, release_root=release_root)
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value", "message"),
+    [
+        (
+            "alphaapollo",
+            "repository",
+            "https://example.invalid/alphaapollo",
+            "official AlphaApollo",
+        ),
+        (
+            "relay_source",
+            "path",
+            "docs/unreviewed-relay.py",
+            "canonical reviewed source path",
+        ),
+        ("staticx", "repository", "https://example.invalid/staticx", "official StaticX"),
+        ("staticx", "version", "0.14.3", "version must be 0.14.2"),
+        ("staticx", "revision", "a" * 40, "not the reviewed revision"),
+        ("staticx", "sourceSha256", "b" * 64, "not the reviewed source"),
+        (
+            "staticx_patch",
+            "identity",
+            "unreviewed-staticx-patch",
+            "patch.identity must be alphaapollo-staticx-sealed-fd-v1",
+        ),
+        ("staticx_patch", "scope", "arbitrary", "scope must be 'sealed-inherited-fd'"),
+        (
+            "staticx_patch",
+            "path",
+            "docs/unreviewed-staticx.patch",
+            "canonical reviewed patch path",
+        ),
+        ("staticx_patch", "sha256", "8" * 64, "not the reviewed patch"),
+    ],
+)
+def test_entrypoint_provenance_is_canonical(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    section: str,
+    field: str,
+    value: str,
+    message: str,
+) -> None:
+    _host_is_linux_x86_64_glibc(monkeypatch)
+    manifest_path, release_root, manifest, _content = _write_release(tmp_path)
+    targets = {
+        "alphaapollo": manifest["entrypoint"]["alphaapollo"],
+        "relay_source": manifest["entrypoint"]["sources"]["relay"],
+        "staticx": manifest["entrypoint"]["staticx"],
+        "staticx_patch": manifest["entrypoint"]["staticx"]["patch"],
+    }
+    targets[section][field] = value
     _write_manifest(manifest_path, manifest)
 
     with pytest.raises(CodexReleaseError, match=message):

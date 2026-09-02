@@ -68,9 +68,11 @@ _READ_CHUNK_BYTES = 64 * 1024
 _LOCAL_ONLY_HEADERS = frozenset(
     {
         "authorization",
+        "chatgpt-account-id",
         "connection",
         "content-length",
         "host",
+        "x-openai-internal-codex-responses-lite",
     }
 )
 _FORBIDDEN_HTTP_HEADERS = frozenset(

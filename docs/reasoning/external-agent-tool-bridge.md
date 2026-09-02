@@ -128,21 +128,50 @@ route.
 The #421 Robotics condition is a closed exception to the portable
 `codex exec` path described below. It runs a reviewed native
 `codex app-server` release under Bubblewrap and is selected by
-`examples/robotics/configs/runs/libero_openpi_pi05_codex_agentic.yaml`.
+`examples/robotics/configs/runs/libero_openpi_pi05_codex_agentic.yaml` for
+API-key auth or
+`examples/robotics/configs/runs/libero_openpi_pi05_codex_agentic_subscription.yaml`
+for ChatGPT subscription auth.
 The configuration fixes the model, reasoning effort, turn/action budgets,
 exact nine-tool grant, SAM3 provider identity, launcher limits, and provider
 protocol. Changing any of them is a composition error, not a new condition
 silently accepted under the same name.
 
-The release manifest is the executable authority. It records the upstream
-repository, version, revision, and source digest; one MCP-only patch identity
-and digest; the Linux platform; the Codex, relay, and supervisor artifact
-digests, modes, and sandbox paths; and the expected live version and user-agent
-identities. Verification opens each artifact without following symlinks and
-passes the already-verified descriptors into Bubblewrap. The app-server
-handshake must then agree with the manifest. Any manifest, artifact, launcher,
-handshake, MCP-startup, approval, built-in-tool, or proxy discrepancy aborts the
-Episode without retrying on `codex exec`, the host, or Podman.
+`session.auth_mode` is required and accepts exactly `api_key` or
+`subscription`. The latter is the public configuration value;
+`chatgptAuthTokens` is only the pinned App Server protocol name recorded in
+metadata. The mode and its provider mapping are validated before launch, and a
+credential, provider, or protocol failure never falls back to the other mode,
+the host, `codex exec`, or Podman. The subscription leaf fixes this mapping:
+
+```yaml
+session:
+  profile: mcp-only-app-server-v1
+  auth_mode: subscription
+  timeout_s: 900
+  reasoning_effort: low
+  release_manifest: ${oc.env:ALPHAAPOLLO_CODEX_RELEASE_MANIFEST}
+  release_root: ${oc.env:ALPHAAPOLLO_CODEX_RELEASE_ROOT}
+  provider:
+    credential_source: codex_auth_file
+    auth_file: ${oc.env:ALPHAAPOLLO_CODEX_AUTH_FILE}
+    endpoint_identity: chatgpt-codex-responses-v1
+    request_timeout_s: 300
+```
+
+The release manifest is the executable authority. Schema v2 records the
+upstream repository, version, revision, and source digest; one MCP-only patch
+identity and digest; the final AlphaApollo revision and canonical relay,
+supervisor, and launcher source digests; the reviewed StaticX source, patch,
+and rebuilt-wheel identities; the Linux platform; the Codex, relay, and
+supervisor artifact digests, modes, and sandbox paths; and the expected live
+version and user-agent identities. Schema v1 is rejected because it cannot
+prove the custom entrypoint source chain. Verification opens each artifact
+without following symlinks and passes the already-verified descriptors into
+Bubblewrap. The app-server handshake must then agree with the manifest. Any
+manifest, artifact, launcher, handshake, MCP-startup, approval, built-in-tool,
+or proxy discrepancy aborts the Episode without retrying on `codex exec`, the
+host, or Podman.
 
 The canonical source tuple for the first reviewed operator release is upstream
 Codex `0.151.0` at revision
@@ -155,6 +184,45 @@ The patch contains the MCP-only router delta plus workspace-version-only
 `Cargo.lock` normalization needed for the locked build. The executable and its
 build environment remain operator-owned external artifacts.
 
+The release-specific [relay](releases/codex/0.151.0/entrypoints/alphaapollo_release_relay.py),
+[supervisor](releases/codex/0.151.0/entrypoints/alphaapollo_codex_supervisor.py),
+and [static bundle launcher](releases/codex/0.151.0/entrypoints/static_bundle_launcher.c)
+sources are kept beside that delta so the complete trusted entrypoint is
+reviewable. The launcher embeds one frozen Python bundle at link time, copies
+it into a sealed anonymous file, and executes that descriptor. The inherited
+read-only descriptor gives the frozen bundle's reviewed bootloader a stable
+`/proc/self/fd` identity without exposing a same-UID-replaceable pathname. The
+bootloader accepts only a canonical numeric descriptor for a nonempty,
+executable regular file opened read-only with all write/grow/shrink/seal memfd
+seals, duplicates that descriptor for the wrapped program, and clears the
+private control variable. This indirection is required because a regular file
+projected by Bubblewrap's `--ro-bind-data` has no realpath-resolvable
+`/proc/self/exe` pathname.
+
+That bootloader delta is independently reviewable as
+[`alphaapollo-staticx-0.14.2-sealed-fd-v1.patch`](releases/codex/0.151.0/entrypoints/alphaapollo-staticx-0.14.2-sealed-fd-v1.patch),
+SHA-256
+`9b2f7bd271168f898f8ba91aed140b8f31740f2a304c1ad51afb03bab6efe124`.
+It applies to StaticX `0.14.2` revision
+`3da03dd6e2166ed862b82e44c3bd0dc98b5ceee5`, whose official tag archive has
+SHA-256
+`d2cd98ac4df176b00a2d8add0e4685b7b1b37941e7f69eaa9c4ee18ee5efac04`.
+The unmodified StaticX path remains unchanged when the private descriptor
+variable is absent. StaticX is GPL-2.0-or-later with its Bootloader Exception;
+the [source and modification notice](releases/codex/0.151.0/entrypoints/STATICX-NOTICE.md)
+and preserved upstream terms are in
+[`STATICX-LICENSE.txt`](releases/codex/0.151.0/entrypoints/STATICX-LICENSE.txt).
+
+For the reviewed build, apply the canonical patch to that exact source, build
+the bootloader with `BOOTLOADER_CC=musl-gcc` and the pinned offline Python
+wheelhouse, use the resulting patched StaticX wheel to wrap the relay and
+supervisor entrypoints, then link each frozen payload into the reviewed static
+launcher. Record the patched-wheel digest, the three source digests, the final
+AlphaApollo revision, and all three executable digests in manifest v2. The
+final outer executables, including their embedded bundles, remain closed
+operator-owned manifest artifacts and are neither built nor downloaded at
+Episode runtime.
+
 Composition preflight records the Bubblewrap version and executable digest.
 Every Episode copies that exact candidate into a sealed executable snapshot,
 checks its digest before the version probe, and starts the same snapshot through
@@ -166,9 +234,38 @@ connects only to `.alphaapollo-task.sock`, whose trusted endpoint advertises
 exactly `vla_act`, `set_gripper`, `retreat`, `move_to`, `rotate_wrist`,
 `view_env_state`, `segment`, `detect_objects`, and `finish`. The Responses relay
 accepts Codex's streaming HTTP request on sandbox loopback and carries the raw
-body/SSE stream to the host-only proxy. The host proxy owns the upstream
-provider URL and `CODEX_API_KEY`, fixes the model and tool schemas, applies
-bounds, and has no retry policy. Neither socket authorizes a destination chosen
+body/SSE stream to the host-only proxy. In `api_key` mode the host proxy owns
+the configured provider URL and `CODEX_API_KEY`. In `subscription` mode the
+only supported credential source is one explicitly selected absolute host
+`auth.json` path, and the host transport fixes the destination to
+`https://chatgpt.com/backend-api/codex/responses`. It does not accept a
+sandbox- or operator-selected ChatGPT destination.
+
+The subscription source accepts only a current-user, single-link regular file
+that is not a symlink and grants no group or world permission bits. It must
+contain a `chatgpt` login with one nonempty, consistent access token, refresh
+token, account id, and ID token. The file stays on the trusted host. It is
+never copied into the Episode workspace, and neither it nor the operator's
+`~/.codex` is mounted in Bubblewrap. OS-keyring state is not an implicit
+fallback for this explicit file-source profile.
+
+App Server receives only a fresh JWT-shaped task marker and an opaque
+per-Episode account marker through its experimental `chatgptAuthTokens`
+login. The local relay accepts and discards the sandbox's `authorization`,
+`chatgpt-account-id`, and
+`x-openai-internal-codex-responses-lite` headers. The host then injects the
+real access token, real fixed account id, and reviewed Responses-Lite value;
+none of those real values returns to the sandbox or enters run metadata.
+FedRAMP subscription accounts are currently rejected explicitly instead of
+silently omitting or trusting an `x-openai-fedramp` header.
+
+An upstream 401 may issue
+`account/chatgptAuthTokens/refresh`. The host re-reads the credential source
+for the same real account, requires a rotated access token, updates the
+host-side transport, and only then rotates the task marker and answers App
+Server. An unchanged token, account drift, malformed file, timeout, refresh
+error, or second 401 fails the turn and Episode before another robot action;
+there is no auth-mode fallback. Neither socket authorizes a destination chosen
 by the sandbox.
 
 The app-server thread sets approvals to `never`; the turn declares an external
@@ -186,6 +283,13 @@ binary is below the enforced floor; use a reviewed 0.12+ build and point
 `ALPHAAPOLLO_BWRAP` at it when it is not the `bwrap` on `PATH`. The operator
 entrypoint and required host inputs are documented in
 `examples/robotics/README.md`.
+
+Protocol, header-boundary, release, and isolation checks do not by themselves
+make this condition Ready. A real LIBERO + OpenPI + SAM3 diagnostic Episode is
+still required for each of `api_key` and `subscription`, together with
+separate full-stack timeout and cancellation runs that prove process, socket,
+workspace, Environment, and proxy cleanup. Those four acceptance runs have not
+yet been completed, so this documentation does not claim that #427 is Ready.
 
 `type: podman` is a transitional compatibility route for agent migrations that
 have not yet moved to Bubblewrap. It injects the same shared runner into the

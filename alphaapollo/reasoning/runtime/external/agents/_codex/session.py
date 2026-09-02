@@ -32,6 +32,11 @@ from alphaapollo.reasoning.runtime.external.agents._codex.app_server import (
 from alphaapollo.reasoning.runtime.external.agents._codex.release import (
     verify_codex_release,
 )
+from alphaapollo.reasoning.runtime.external.agents._codex.subscription import (
+    CHATGPT_SUBSCRIPTION_ENDPOINT_IDENTITY,
+    AuthFileSubscriptionCredentialSource,
+    HostCodexSubscription,
+)
 from alphaapollo.reasoning.runtime.external.bridge.model_proxy import (
     RESPONSES_MODEL_PROXY_DESCRIPTOR_NAME,
     RESPONSES_MODEL_PROXY_SOCKET_NAME,
@@ -58,7 +63,12 @@ _MODEL_PROXY_PORT = 8765
 _MODEL_PROXY_URL = f"http://127.0.0.1:{_MODEL_PROXY_PORT}/v1"
 _SANDBOX_WORKSPACE = PurePosixPath("/workspace")
 _SANDBOX_CODEX_HOME = PurePosixPath("/home/agent/.codex")
-_PROVIDER_KEYS = frozenset({"base_url", "api_key_env", "endpoint_identity", "request_timeout_s"})
+_API_KEY_PROVIDER_KEYS = frozenset(
+    {"base_url", "api_key_env", "endpoint_identity", "request_timeout_s"}
+)
+_SUBSCRIPTION_PROVIDER_KEYS = frozenset(
+    {"credential_source", "auth_file", "endpoint_identity", "request_timeout_s"}
+)
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _BUBBLEWRAP_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 
@@ -70,6 +80,7 @@ class ReviewedCodexSession:
         self,
         *,
         profile: str,
+        auth_mode: str,
         model: str,
         timeout_s: float,
         reasoning_effort: str,
@@ -83,6 +94,8 @@ class ReviewedCodexSession:
     ) -> None:
         if profile != REVIEWED_CODEX_PROFILE:
             raise ValueError(f"unsupported reviewed Codex profile {profile!r}")
+        if not isinstance(auth_mode, str) or auth_mode not in {"api_key", "subscription"}:
+            raise ValueError("reviewed Codex auth_mode must be exactly 'api_key' or 'subscription'")
         if model != _REVIEWED_MODEL:
             raise ValueError(f"reviewed Codex model must be {_REVIEWED_MODEL!r}")
         if (
@@ -119,12 +132,15 @@ class ReviewedCodexSession:
         ):
             raise ValueError("reviewed Codex expected launcher SHA-256 is invalid")
         expected_launcher_version_tuple = tuple(int(part) for part in version_match.groups())
-        provider_options = _provider_options(provider)
-        api_key = os.environ.get(provider_options["api_key_env"])
-        if api_key is None or not api_key.strip():
-            raise ValueError("reviewed Codex provider credential is unavailable on the host")
-        provider_endpoint = _responses_endpoint(provider_options["base_url"])
-        provider_authorization = f"Bearer {api_key.strip()}"
+        provider_options = _provider_options(provider, auth_mode=auth_mode)
+        provider_endpoint: str | None = None
+        provider_authorization: str | None = None
+        if auth_mode == "api_key":
+            api_key = os.environ.get(provider_options["api_key_env"])
+            if api_key is None or not api_key.strip():
+                raise ValueError("reviewed Codex provider credential is unavailable on the host")
+            provider_endpoint = _responses_endpoint(provider_options["base_url"])
+            provider_authorization = f"Bearer {api_key.strip()}"
         provider_timeout_s = float(provider_options["request_timeout_s"])
         provider_identity = provider_options["endpoint_identity"]
 
@@ -132,6 +148,7 @@ class ReviewedCodexSession:
             Path(release_manifest),
             release_root=Path(release_root),
         )
+        subscription: HostCodexSubscription | None = None
         try:
             if (
                 not isinstance(expected_manifest_sha256, str)
@@ -148,11 +165,19 @@ class ReviewedCodexSession:
                 expected_version=expected_launcher_version_tuple,
                 expected_executable_sha256=expected_launcher_sha256,
             )
+            if auth_mode == "subscription":
+                source = AuthFileSubscriptionCredentialSource(provider_options["auth_file"])
+                try:
+                    subscription = HostCodexSubscription(source)
+                except BaseException:
+                    source.close()
+                    raise
         except BaseException:
             release.close()
             raise
 
         self._profile = profile
+        self._auth_mode = auth_mode
         self._model = model
         self._timeout_s = timeout_s
         self._reasoning_effort = reasoning_effort
@@ -162,6 +187,10 @@ class ReviewedCodexSession:
         self._provider_authorization = provider_authorization
         self._provider_timeout_s = provider_timeout_s
         self._provider_identity = provider_identity
+        self._provider_credential_source = (
+            "api_key_env" if auth_mode == "api_key" else "codex_auth_file"
+        )
+        self._subscription = subscription
         self._app_server: CodexAppServerSession | None = None
         self._responses_proxy: HostResponsesModelProxy | None = None
         self._closed = False
@@ -177,6 +206,7 @@ class ReviewedCodexSession:
             "upstream_revision": self._release.upstream_revision,
             "patch_identity": self._release.patch_identity,
             "patch_sha256": self._release.patch_sha256,
+            "entrypoint": self._release.entrypoint_identity,
         }
 
     def bind_environment_capability(
@@ -202,11 +232,19 @@ class ReviewedCodexSession:
         response_descriptor = workspace / RESPONSES_MODEL_PROXY_DESCRIPTOR_NAME
         response_socket = workspace / RESPONSES_MODEL_PROXY_SOCKET_NAME
         limits = ResponsesModelProxyLimits(request_timeout_s=self._provider_timeout_s)
-        transport = FixedHttpResponsesTransport(
-            endpoint=self._provider_endpoint,
-            authorization=self._provider_authorization,
-            allow_insecure_loopback=_is_loopback_http(self._provider_endpoint),
-        )
+        subscription_auth = self._subscription
+        if self._auth_mode == "api_key":
+            assert self._provider_endpoint is not None
+            assert self._provider_authorization is not None
+            transport = FixedHttpResponsesTransport(
+                endpoint=self._provider_endpoint,
+                authorization=self._provider_authorization,
+                allow_insecure_loopback=_is_loopback_http(self._provider_endpoint),
+            )
+        else:
+            if subscription_auth is None:
+                raise RuntimeError("subscription authority is unavailable")
+            transport = subscription_auth.transport
         try:
             proxy = HostResponsesModelProxy(
                 episode_id=episode_id,
@@ -247,6 +285,7 @@ class ReviewedCodexSession:
         )
         try:
             app_server = CodexAppServerSession(
+                auth_mode=self._auth_mode,
                 model=self._model,
                 expected_version=release.expected_version,
                 expected_user_agent=release.expected_user_agent,
@@ -257,6 +296,7 @@ class ReviewedCodexSession:
                 mcp_relay=release.relay_artifact.sandbox_path,
                 expected_codex_home=_SANDBOX_CODEX_HOME,
                 timeout_s=self._timeout_s,
+                subscription_auth=subscription_auth,
                 process_opener=self._runner.open,
             )
             app_server.bind_environment_capability(
@@ -298,14 +338,23 @@ class ReviewedCodexSession:
 
         outcome = app_server.run(task, workspace=workspace, cancel=cancel)
         proxy.raise_if_failed()
+        if self._subscription is not None:
+            self._subscription.raise_if_failed()
         validated_request_count = proxy.validated_request_count
         if outcome.termination_reason == "final" and validated_request_count < 1:
             raise RuntimeError("reviewed Codex completed without a validated live model request")
         metadata = {
             **dict(outcome.provider_metadata),
             "profile": self._profile,
+            "auth_mode": self._auth_mode,
+            **(
+                {"codex_auth_protocol": "chatgptAuthTokens"}
+                if self._auth_mode == "subscription"
+                else {}
+            ),
             "release_manifest_sha256": self._release.manifest_sha256,
             "provider_endpoint_identity": self._provider_identity,
+            "provider_credential_source": self._provider_credential_source,
             "provider_retries": 0,
             "validated_model_request_count": validated_request_count,
             "first_model_request_verified": validated_request_count > 0,
@@ -328,7 +377,7 @@ class ReviewedCodexSession:
             app_server, self._app_server = self._app_server, None
             proxy, self._responses_proxy = self._responses_proxy, None
         error: BaseException | None = None
-        for resource in (app_server, proxy, self._release):
+        for resource in (app_server, proxy, self._subscription, self._release):
             if resource is None:
                 continue
             try:
@@ -339,17 +388,35 @@ class ReviewedCodexSession:
             raise error
 
 
-def _provider_options(value: Mapping[str, Any]) -> dict[str, Any]:
+def _provider_options(value: Mapping[str, Any], *, auth_mode: str) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise TypeError("reviewed Codex provider must be a mapping")
     options = dict(value)
-    if set(options) != _PROVIDER_KEYS:
-        raise ValueError("reviewed Codex provider fields do not match the closed profile")
-    if options.get("endpoint_identity") != "openai-responses-v1":
-        raise ValueError("reviewed Codex provider endpoint identity is unsupported")
-    api_key_env = options.get("api_key_env")
-    if api_key_env != "CODEX_API_KEY":
-        raise ValueError("reviewed Codex provider credential name is fixed")
+    expected_keys = (
+        _API_KEY_PROVIDER_KEYS if auth_mode == "api_key" else _SUBSCRIPTION_PROVIDER_KEYS
+    )
+    if set(options) != expected_keys:
+        raise ValueError(
+            f"reviewed Codex {auth_mode} provider fields do not match the closed profile"
+        )
+    if auth_mode == "api_key":
+        if options.get("endpoint_identity") != "openai-responses-v1":
+            raise ValueError("reviewed Codex API-key provider endpoint identity is unsupported")
+        if options.get("api_key_env") != "CODEX_API_KEY":
+            raise ValueError("reviewed Codex provider credential name is fixed")
+    else:
+        if options.get("credential_source") != "codex_auth_file":
+            raise ValueError("reviewed Codex subscription credential source is unsupported")
+        if options.get("endpoint_identity") != CHATGPT_SUBSCRIPTION_ENDPOINT_IDENTITY:
+            raise ValueError("reviewed Codex subscription endpoint identity is unsupported")
+        auth_file = options.get("auth_file")
+        if (
+            not isinstance(auth_file, str)
+            or not auth_file.strip()
+            or not Path(auth_file).is_absolute()
+            or Path(auth_file) == Path(Path(auth_file).anchor)
+        ):
+            raise ValueError("reviewed Codex subscription auth_file must be absolute")
     timeout = options.get("request_timeout_s")
     if (
         isinstance(timeout, bool)

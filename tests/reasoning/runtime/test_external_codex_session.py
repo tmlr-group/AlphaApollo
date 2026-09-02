@@ -39,6 +39,22 @@ class _Release:
         self.upstream_revision = "2" * 40
         self.patch_identity = "alphaapollo-mcp-only-v1"
         self.patch_sha256 = "3" * 64
+        self.entrypoint_identity = {
+            "alphaapollo_revision": "4" * 40,
+            "source_sha256": {
+                "relay": "5" * 64,
+                "supervisor": "6" * 64,
+                "launcher": "7" * 64,
+            },
+            "staticx": {
+                "version": "0.14.2",
+                "revision": "8" * 40,
+                "source_sha256": "9" * 64,
+                "patch_identity": "alphaapollo-staticx-sealed-fd-v1",
+                "patch_sha256": "a" * 64,
+                "patched_wheel_sha256": "b" * 64,
+            },
+        }
         self.expected_version = "0.151.0-alpha.7.2"
         self.expected_user_agent = "codex_cli_rs/0.151.0-alpha.7.2"
         self._fds: list[int] = []
@@ -81,6 +97,45 @@ class _Transport:
 
     def close(self) -> None:
         self.close_calls += 1
+
+
+class _SubscriptionSource:
+    fail = False
+    instances: list[_SubscriptionSource] = []
+
+    def __init__(self, auth_file: Path | str) -> None:
+        self.auth_file = Path(auth_file)
+        self.raise_calls = 0
+        self.close_calls = 0
+        self.instances.append(self)
+
+    def raise_if_failed(self) -> None:
+        self.raise_calls += 1
+        if self.fail:
+            raise RuntimeError("host subscription credential source failed")
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+class _Subscription:
+    instances: list[_Subscription] = []
+
+    def __init__(self, source: _SubscriptionSource) -> None:
+        self.source = source
+        self.transport = _Transport(source=source)
+        self.raise_calls = 0
+        self.close_calls = 0
+        self.instances.append(self)
+
+    def raise_if_failed(self) -> None:
+        self.raise_calls += 1
+        self.source.raise_if_failed()
+
+    def close(self) -> None:
+        self.close_calls += 1
+        self.transport.close()
+        self.source.close()
 
 
 class _Proxy:
@@ -149,11 +204,26 @@ def strict_dependencies(
     _Proxy.fail = False
     _Proxy.validated_request_count = 1
     _AppServer.instances = []
+    _SubscriptionSource.fail = False
+    _SubscriptionSource.instances = []
+    _Subscription.instances = []
     monkeypatch.setenv("CODEX_API_KEY", "provider-secret-value")
     monkeypatch.setattr(session_module, "verify_codex_release", verify)
     monkeypatch.setattr(session_module, "FixedHttpResponsesTransport", _Transport)
     monkeypatch.setattr(session_module, "HostResponsesModelProxy", _Proxy)
     monkeypatch.setattr(session_module, "CodexAppServerSession", _AppServer)
+    monkeypatch.setattr(
+        session_module,
+        "AuthFileSubscriptionCredentialSource",
+        _SubscriptionSource,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        session_module,
+        "HostCodexSubscription",
+        _Subscription,
+        raising=False,
+    )
     return release, verified
 
 
@@ -167,14 +237,15 @@ def _runner(**changes: Any) -> BubblewrapCliRunner:
     return BubblewrapCliRunner(**options)
 
 
-def _session(
+def _session_options(
     tmp_path: Path,
     *,
     runner: BubblewrapCliRunner | None = None,
     **changes: Any,
-) -> CodexSession:
+) -> dict[str, Any]:
     options: dict[str, Any] = {
         "profile": "mcp-only-app-server-v1",
+        "auth_mode": "api_key",
         "model": "gpt-5.6-luna",
         "timeout_s": 900,
         "reasoning_effort": "low",
@@ -192,7 +263,27 @@ def _session(
         "expected_launcher_sha256": "a" * 64,
     }
     options.update(changes)
-    return CodexSession(**options)
+    return options
+
+
+def _session(
+    tmp_path: Path,
+    *,
+    runner: BubblewrapCliRunner | None = None,
+    **changes: Any,
+) -> CodexSession:
+    return CodexSession(**_session_options(tmp_path, runner=runner, **changes))
+
+
+def _subscription_provider(tmp_path: Path, **changes: Any) -> dict[str, Any]:
+    provider = {
+        "credential_source": "codex_auth_file",
+        "auth_file": str(tmp_path / "auth.json"),
+        "endpoint_identity": "chatgpt-codex-responses-v1",
+        "request_timeout_s": 300,
+    }
+    provider.update(changes)
+    return provider
 
 
 def _tools() -> tuple[dict[str, Any], ...]:
@@ -247,6 +338,8 @@ def test_reviewed_facade_pins_release_and_keeps_provider_secret_host_only(
     proxy = _Proxy.instances[0]
     runner = app.kwargs["process_opener"].__self__
     assert len(runner.pinned_runtime_assets) == 3
+    assert app.kwargs["auth_mode"] == "api_key"
+    assert app.kwargs["subscription_auth"] is None
     assert app.kwargs["mcp_relay"] == PurePosixPath("/runtime/bin/relay")
     assert app.bound is not None and app.bound["tools"] == _tools()
     launch_argv = app.kwargs["launch_argv"]
@@ -260,6 +353,8 @@ def test_reviewed_facade_pins_release_and_keeps_provider_secret_host_only(
     assert "provider-secret-value" not in serialized
     assert "provider.example" not in repr(app.kwargs)
     assert outcome.provider_metadata["profile"] == "mcp-only-app-server-v1"
+    assert outcome.provider_metadata["auth_mode"] == "api_key"
+    assert "codex_auth_protocol" not in outcome.provider_metadata
     assert outcome.provider_metadata["release_manifest_sha256"] == "1" * 64
     assert outcome.provider_metadata["validated_model_request_count"] == 1
     assert outcome.provider_metadata["first_model_request_verified"] is True
@@ -269,6 +364,98 @@ def test_reviewed_facade_pins_release_and_keeps_provider_secret_host_only(
     assert app.close_calls == 1
     assert proxy.close_calls == 1
     assert release.close_calls == 1
+
+
+def test_subscription_composes_host_auth_and_never_reads_api_key_environment(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release, verified = strict_dependencies
+    monkeypatch.delenv("CODEX_API_KEY")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    session = _session(
+        tmp_path,
+        auth_mode="subscription",
+        provider=_subscription_provider(tmp_path),
+    )
+
+    _bind(session, workspace)
+    outcome = session.run(
+        AgentTask(
+            task_id="episode-1",
+            system="Use only the robot tools.",
+            prompt="Move the object.",
+            model="gpt-5.6-luna",
+            tools=EVALUATION_TOOL_IDS,
+        ),
+        workspace=workspace,
+    )
+
+    assert verified == [(tmp_path / "codex-release.json", tmp_path / "release")]
+    assert len(_SubscriptionSource.instances) == 1
+    source = _SubscriptionSource.instances[0]
+    subscription = _Subscription.instances[0]
+    app = _AppServer.instances[0]
+    proxy = _Proxy.instances[0]
+    assert source.auth_file == tmp_path / "auth.json"
+    assert app.kwargs["auth_mode"] == "subscription"
+    assert app.kwargs["subscription_auth"] is subscription
+    assert proxy.kwargs["transport"] is subscription.transport
+    assert outcome.provider_metadata["auth_mode"] == "subscription"
+    assert outcome.provider_metadata["codex_auth_protocol"] == "chatgptAuthTokens"
+    assert outcome.provider_metadata["provider_endpoint_identity"] == "chatgpt-codex-responses-v1"
+    serialized = repr((session, app.kwargs, proxy.kwargs, outcome.provider_metadata))
+    assert "CODEX_API_KEY" not in serialized
+    assert "provider-secret-value" not in serialized
+
+    session.close()
+    session.close()
+    assert app.close_calls == 1
+    assert proxy.close_calls == 1
+    assert subscription.close_calls == 1
+    assert subscription.transport.close_calls == 1
+    assert source.close_calls == 1
+    assert release.close_calls == 1
+
+
+def test_subscription_source_failure_prevents_publishing_success_and_closes(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del strict_dependencies
+    monkeypatch.delenv("CODEX_API_KEY")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    session = _session(
+        tmp_path,
+        auth_mode="subscription",
+        provider=_subscription_provider(tmp_path),
+    )
+    _bind(session, workspace)
+    _SubscriptionSource.fail = True
+
+    with pytest.raises(RuntimeError, match="subscription credential source failed"):
+        session.run(
+            AgentTask(
+                task_id="episode-1",
+                system="Use tools.",
+                prompt="Move.",
+                model="gpt-5.6-luna",
+                tools=EVALUATION_TOOL_IDS,
+            ),
+            workspace=workspace,
+        )
+
+    subscription = _Subscription.instances[0]
+    source = _SubscriptionSource.instances[0]
+    assert subscription.raise_calls == 1
+    assert source.raise_calls == 1
+    session.close()
+    assert subscription.close_calls == 1
+    assert source.close_calls == 1
 
 
 def test_proxy_failure_prevents_a_successful_outcome(
@@ -540,6 +727,119 @@ def test_reviewed_facade_rejects_launcher_authority_drift(
         _session(tmp_path, runner=runner)
     if release.close_calls == 0:
         release.close()
+
+
+def test_reviewed_facade_requires_an_explicit_auth_mode(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+) -> None:
+    release, verified = strict_dependencies
+    options = _session_options(tmp_path)
+    options.pop("auth_mode")
+
+    with pytest.raises(TypeError, match="auth_mode"):
+        session_module.ReviewedCodexSession(**options)
+
+    assert verified == []
+    release.close()
+
+
+@pytest.mark.parametrize("auth_mode", ["", "apikey", "chatgpt_subscription", "chatgptAuthTokens"])
+def test_reviewed_facade_rejects_any_other_public_auth_mode(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+    auth_mode: str,
+) -> None:
+    release, verified = strict_dependencies
+
+    with pytest.raises(ValueError, match="auth_mode"):
+        _session(tmp_path, auth_mode=auth_mode)
+
+    assert verified == []
+    release.close()
+
+
+@pytest.mark.parametrize(
+    ("auth_mode", "provider"),
+    [
+        (
+            "api_key",
+            {
+                "base_url": "https://provider.example/v1",
+                "api_key_env": "CODEX_API_KEY",
+                "endpoint_identity": "openai-responses-v1",
+                "request_timeout_s": 300,
+                "auth_file": "/safe/auth.json",
+            },
+        ),
+        (
+            "api_key",
+            {
+                "credential_source": "codex_auth_file",
+                "auth_file": "/safe/auth.json",
+                "endpoint_identity": "chatgpt-codex-responses-v1",
+                "request_timeout_s": 300,
+            },
+        ),
+        (
+            "subscription",
+            {
+                "credential_source": "codex_auth_file",
+                "auth_file": "/safe/auth.json",
+                "endpoint_identity": "chatgpt-codex-responses-v1",
+                "request_timeout_s": 300,
+                "api_key_env": "CODEX_API_KEY",
+            },
+        ),
+        (
+            "subscription",
+            {
+                "base_url": "https://provider.example/v1",
+                "api_key_env": "CODEX_API_KEY",
+                "endpoint_identity": "openai-responses-v1",
+                "request_timeout_s": 300,
+            },
+        ),
+    ],
+)
+def test_reviewed_facade_rejects_cross_mode_or_extra_provider_fields(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+    auth_mode: str,
+    provider: Mapping[str, Any],
+) -> None:
+    release, verified = strict_dependencies
+
+    with pytest.raises(ValueError, match="provider fields"):
+        _session(tmp_path, auth_mode=auth_mode, provider=provider)
+
+    assert verified == []
+    release.close()
+
+
+@pytest.mark.parametrize(
+    ("changes", "match"),
+    [
+        ({"credential_source": "environment"}, "credential source"),
+        ({"auth_file": "auth.json"}, "absolute"),
+        ({"endpoint_identity": "openai-responses-v1"}, "endpoint identity"),
+        ({"request_timeout_s": 301}, "provider timeout"),
+    ],
+)
+def test_reviewed_subscription_rejects_frozen_provider_value_drift(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+    changes: Mapping[str, Any],
+    match: str,
+) -> None:
+    release, verified = strict_dependencies
+    provider = _subscription_provider(tmp_path, **dict(changes))
+
+    with pytest.raises(ValueError, match=match):
+        _session(tmp_path, auth_mode="subscription", provider=provider)
+
+    assert verified == []
+    release.close()
 
 
 @pytest.mark.parametrize(

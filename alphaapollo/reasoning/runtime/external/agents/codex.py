@@ -194,6 +194,7 @@ class CodexSession:
         env: Mapping[str, str] | None = None,
         runner: CliRunner | None = None,
         profile: str | None = None,
+        auth_mode: str | None = None,
         reasoning_effort: str | None = None,
         release_manifest: str | Path | None = None,
         release_root: str | Path | None = None,
@@ -204,6 +205,7 @@ class CodexSession:
     ) -> None:
         if profile is None:
             reviewed_only = {
+                "auth_mode": auth_mode,
                 "reasoning_effort": reasoning_effort,
                 "release_manifest": release_manifest,
                 "release_root": release_root,
@@ -249,6 +251,7 @@ class CodexSession:
             raise ValueError("reviewed Codex profile cannot configure portable codex exec fields")
         self._delegate = ReviewedCodexSession(
             profile=profile,
+            auth_mode=auth_mode,
             model=model,
             timeout_s=timeout_s,
             reasoning_effort=reasoning_effort,

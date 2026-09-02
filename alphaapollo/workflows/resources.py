@@ -115,8 +115,11 @@ _CODEX_ROBOTICS_SESSION_TIMEOUT_S = 900.0
 _CODEX_ROBOTICS_PROVIDER_TIMEOUT_S = 300.0
 _CODEX_ROBOTICS_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 _CODEX_ROBOTICS_PROFILE = "mcp-only-app-server-v1"
-_CODEX_ROBOTICS_PROVIDER_ENDPOINT_IDENTITY = "openai-responses-v1"
+_CODEX_ROBOTICS_AUTH_MODES = frozenset({"api_key", "subscription"})
+_CODEX_ROBOTICS_API_KEY_ENDPOINT_IDENTITY = "openai-responses-v1"
 _CODEX_ROBOTICS_PROVIDER_KEY_ENV = "CODEX_API_KEY"
+_CODEX_ROBOTICS_SUBSCRIPTION_CREDENTIAL_SOURCE = "codex_auth_file"
+_CODEX_ROBOTICS_SUBSCRIPTION_PROTOCOL = "chatgptAuthTokens"
 _CODEX_ROBOTICS_TOOL_IDS = EVALUATION_TOOL_IDS
 _CODEX_ROBOTICS_PERCEPTION_PROVIDER = "sam3-hf"
 _CODEX_ROBOTICS_PERCEPTION_MODEL = "facebook/sam3"
@@ -2099,6 +2102,7 @@ def _validate_codex_robotics_runtime(
         runtime_options.get("session", {}),
         allowed={
             "profile",
+            "auth_mode",
             "timeout_s",
             "reasoning_effort",
             "release_manifest",
@@ -2107,6 +2111,7 @@ def _validate_codex_robotics_runtime(
         },
         required={
             "profile",
+            "auth_mode",
             "timeout_s",
             "reasoning_effort",
             "release_manifest",
@@ -2118,6 +2123,12 @@ def _validate_codex_robotics_runtime(
     if session["profile"] != _CODEX_ROBOTICS_PROFILE:
         raise ConfigError(
             f"external Codex robotics requires session.profile={_CODEX_ROBOTICS_PROFILE!r}"
+        )
+    auth_mode = session["auth_mode"]
+    if not isinstance(auth_mode, str) or auth_mode not in _CODEX_ROBOTICS_AUTH_MODES:
+        raise ConfigError(
+            "external Codex robotics requires session.auth_mode to be exactly "
+            "'api_key' or 'subscription'"
         )
     if (
         _positive_finite_number(session["timeout_s"], f"{where}.options.session.timeout_s")
@@ -2140,7 +2151,11 @@ def _validate_codex_robotics_runtime(
         session["release_root"],
         where=f"{where}.options.session.release_root",
     )
-    _validate_codex_provider(session["provider"], where=f"{where}.options.session.provider")
+    _validate_codex_provider(
+        session["provider"],
+        auth_mode=auth_mode,
+        where=f"{where}.options.session.provider",
+    )
 
 
 def _absolute_non_root_path(value: object, *, where: str) -> Path:
@@ -2152,13 +2167,53 @@ def _absolute_non_root_path(value: object, *, where: str) -> Path:
     return path
 
 
-def _validate_codex_provider(value: object, *, where: str) -> None:
-    provider = _closed_options(
-        value,
-        allowed={"base_url", "api_key_env", "endpoint_identity", "request_timeout_s"},
-        required={"base_url", "api_key_env", "endpoint_identity", "request_timeout_s"},
-        where=where,
-    )
+def _validate_codex_provider(value: object, *, auth_mode: object, where: str) -> None:
+    if auth_mode == "api_key":
+        provider = _closed_options(
+            value,
+            allowed={"base_url", "api_key_env", "endpoint_identity", "request_timeout_s"},
+            required={"base_url", "api_key_env", "endpoint_identity", "request_timeout_s"},
+            where=where,
+        )
+    elif auth_mode == "subscription":
+        provider = _closed_options(
+            value,
+            allowed={
+                "credential_source",
+                "auth_file",
+                "endpoint_identity",
+                "request_timeout_s",
+            },
+            required={
+                "credential_source",
+                "auth_file",
+                "endpoint_identity",
+                "request_timeout_s",
+            },
+            where=where,
+        )
+    else:
+        raise ConfigError(
+            "external Codex robotics requires session.auth_mode to be exactly "
+            "'api_key' or 'subscription'"
+        )
+    if (
+        _positive_finite_number(
+            provider["request_timeout_s"],
+            f"{where}.request_timeout_s",
+        )
+        != _CODEX_ROBOTICS_PROVIDER_TIMEOUT_S
+    ):
+        raise ConfigError(
+            f"{where}.request_timeout_s must be {int(_CODEX_ROBOTICS_PROVIDER_TIMEOUT_S)}"
+        )
+    if auth_mode == "api_key":
+        _validate_codex_api_key_provider(provider, where=where)
+    else:
+        _validate_codex_subscription_provider(provider, where=where)
+
+
+def _validate_codex_api_key_provider(provider: Mapping[str, Any], *, where: str) -> None:
     base_url = provider["base_url"]
     try:
         parsed = urlsplit(base_url) if isinstance(base_url, str) else None
@@ -2189,20 +2244,38 @@ def _validate_codex_provider(value: object, *, where: str) -> None:
             "external Codex robotics requires non-empty host environment variable "
             f"{_CODEX_ROBOTICS_PROVIDER_KEY_ENV}"
         )
-    if provider["endpoint_identity"] != _CODEX_ROBOTICS_PROVIDER_ENDPOINT_IDENTITY:
+    if provider["endpoint_identity"] != _CODEX_ROBOTICS_API_KEY_ENDPOINT_IDENTITY:
         raise ConfigError(
-            f"{where}.endpoint_identity must be {_CODEX_ROBOTICS_PROVIDER_ENDPOINT_IDENTITY!r}"
+            f"{where}.endpoint_identity must be {_CODEX_ROBOTICS_API_KEY_ENDPOINT_IDENTITY!r}"
         )
-    if (
-        _positive_finite_number(
-            provider["request_timeout_s"],
-            f"{where}.request_timeout_s",
-        )
-        != _CODEX_ROBOTICS_PROVIDER_TIMEOUT_S
-    ):
+
+
+def _validate_codex_subscription_provider(
+    provider: Mapping[str, Any],
+    *,
+    where: str,
+) -> None:
+    from alphaapollo.reasoning.runtime.external.agents._codex.subscription import (
+        CHATGPT_SUBSCRIPTION_ENDPOINT_IDENTITY,
+        SubscriptionCredentialError,
+        probe_subscription_auth_file,
+    )
+
+    if provider["credential_source"] != _CODEX_ROBOTICS_SUBSCRIPTION_CREDENTIAL_SOURCE:
         raise ConfigError(
-            f"{where}.request_timeout_s must be {int(_CODEX_ROBOTICS_PROVIDER_TIMEOUT_S)}"
+            f"{where}.credential_source must be {_CODEX_ROBOTICS_SUBSCRIPTION_CREDENTIAL_SOURCE!r}"
         )
+    if provider["endpoint_identity"] != CHATGPT_SUBSCRIPTION_ENDPOINT_IDENTITY:
+        raise ConfigError(
+            f"{where}.endpoint_identity must be {CHATGPT_SUBSCRIPTION_ENDPOINT_IDENTITY!r}"
+        )
+    auth_file = _absolute_non_root_path(provider["auth_file"], where=f"{where}.auth_file")
+    try:
+        probe_subscription_auth_file(auth_file)
+    except (OSError, SubscriptionCredentialError, TypeError, ValueError):
+        raise ConfigError(
+            "external Codex subscription could not validate its secure host auth file"
+        ) from None
 
 
 def _validate_codex_robotics_perception(perception: object) -> None:
@@ -2282,6 +2355,7 @@ def _preflight_codex_robotics_runtime(
             "upstream_source_sha256": release.upstream_source_sha256,
             "patch_identity": release.patch_identity,
             "patch_sha256": release.patch_sha256,
+            "entrypoint": release.entrypoint_identity,
             "platform": {
                 "os": release.platform_os,
                 "architecture": release.platform_architecture,
@@ -2301,6 +2375,7 @@ def _preflight_codex_robotics_runtime(
                 "artifact_sha256": True,
                 "artifact_mode": True,
                 "immutable_artifact_snapshot": True,
+                "entrypoint_provenance_schema": True,
                 "platform": True,
                 "pinned_file_descriptors": True,
             },
@@ -2915,6 +2990,11 @@ def compose_robotics_evaluation_resources(
                     if codex_mcp_schema_sha256 is None:
                         raise RuntimeError("external Codex MCP schema identity was not resolved")
                     provider = session["provider"]
+                    codex_auth_identity = {"auth_mode": session["auth_mode"]}
+                    if session["auth_mode"] == "subscription":
+                        codex_auth_identity["codex_auth_protocol"] = (
+                            _CODEX_ROBOTICS_SUBSCRIPTION_PROTOCOL
+                        )
                     generation_identity = {
                         "type": "external",
                         "agent": _CODEX_ROBOTICS_AGENT,
@@ -2925,6 +3005,7 @@ def compose_robotics_evaluation_resources(
                         "requested_model_label": runtime_options["model"],
                         "config": {
                             "profile": session["profile"],
+                            **codex_auth_identity,
                             "session_timeout_s": session["timeout_s"],
                             "post_termination_grace_s": runtime_options.get(
                                 "post_termination_grace_s", 30
@@ -3019,6 +3100,7 @@ def compose_robotics_evaluation_resources(
                     session_timeout_s=session["timeout_s"],
                     tool_schema_sha256=codex_mcp_schema_sha256,
                     release_manifest_sha256=codex_preflight_identity["release"]["manifest_sha256"],
+                    **codex_auth_identity,
                 )
             # Memory changes what the model is shown, so two runs differing only
             # in it are not the same method. The key is added only when memory

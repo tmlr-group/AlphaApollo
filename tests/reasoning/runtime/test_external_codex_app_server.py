@@ -22,6 +22,7 @@ from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.agents._codex.app_server import (
     CodexAppServerError,
     CodexAppServerSession,
+    CodexSubscriptionTokens,
 )
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME,
@@ -40,10 +41,19 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalRunOutc
 MODEL = "gpt-5.6-sol"
 VERSION = "0.151.0-alpha.7.2"
 USER_AGENT = "codex_cli_rs/0.151.0-alpha.7.2"
+BWRAP_CONFIG_WARNING = (
+    "Codex could not find bubblewrap on PATH. Install bubblewrap with your OS package "
+    "manager. See the sandbox prerequisites: "
+    "https://developers.openai.com/codex/concepts/sandboxing#prerequisites. Codex "
+    "will use the bundled bubblewrap in the meantime."
+)
 EPISODE_ID = "robot-episode-7"
 THREAD_ID = "019-thread"
 TURN_ID = "019-turn"
 PUBLIC_SOCKET = Path("/run/alphaapollo/task.sock")
+RELAY_ACCESS_TOKEN = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJlcGlzb2RlLTcifQ.relay"
+REFRESHED_RELAY_ACCESS_TOKEN = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJlcGlzb2RlLTctcmVmcmVzaGVkIn0.relay"
+OPAQUE_ACCOUNT_ID = "episode-account-marker-7"
 LAUNCH_ARGV = (
     "/runtime/bin/alphaapollo-codex-supervisor",
     "--relay-port",
@@ -115,8 +125,47 @@ class _FakeOpener:
         return self.process
 
 
+class _FakeSubscriptionAuth:
+    def __init__(
+        self,
+        *,
+        refresh_error: BaseException | None = None,
+        plan_type: str | None = "pro",
+    ) -> None:
+        self.login_calls = 0
+        self.refresh_calls: list[dict[str, str]] = []
+        self.refresh_error = refresh_error
+        self.plan_type = plan_type
+
+    def login_tokens(self) -> CodexSubscriptionTokens:
+        self.login_calls += 1
+        return CodexSubscriptionTokens(
+            access_token=RELAY_ACCESS_TOKEN,
+            account_id=OPAQUE_ACCOUNT_ID,
+            plan_type=self.plan_type,
+        )
+
+    def refresh_tokens(
+        self,
+        *,
+        reason: str,
+        previous_account_id: str,
+    ) -> CodexSubscriptionTokens:
+        self.refresh_calls.append({"reason": reason, "previous_account_id": previous_account_id})
+        if self.refresh_error is not None:
+            raise self.refresh_error
+        return CodexSubscriptionTokens(
+            access_token=REFRESHED_RELAY_ACCESS_TOKEN,
+            account_id=OPAQUE_ACCOUNT_ID,
+            plan_type=self.plan_type,
+        )
+
+
 def _line(message: Mapping[str, Any]) -> str:
-    return json.dumps(dict(message), separators=(",", ":"))
+    record = dict(message)
+    if "method" in record and "id" not in record:
+        record.setdefault("emittedAtMs", 1)
+    return json.dumps(record, separators=(",", ":"))
 
 
 def _tools() -> tuple[dict[str, Any], ...]:
@@ -157,9 +206,32 @@ def _initialize_response(*, user_agent: str = USER_AGENT) -> dict[str, Any]:
     }
 
 
-def _thread_response(*, version: str = VERSION) -> dict[str, Any]:
+def _login_response() -> dict[str, Any]:
+    return {"id": 2, "result": {"type": "chatgptAuthTokens"}}
+
+
+def _login_completed() -> dict[str, Any]:
     return {
-        "id": 2,
+        "method": "account/login/completed",
+        "params": {
+            "loginId": None,
+            "success": True,
+            "error": None,
+            "onboardingEntrypoint": None,
+        },
+    }
+
+
+def _account_updated(*, plan_type: str | None = "pro") -> dict[str, Any]:
+    return {
+        "method": "account/updated",
+        "params": {"authMode": "chatgptAuthTokens", "planType": plan_type},
+    }
+
+
+def _thread_response(*, version: str = VERSION, request_id: int = 2) -> dict[str, Any]:
+    return {
+        "id": request_id,
         "result": {
             "thread": _thread_record(version=version),
             "model": MODEL,
@@ -187,6 +259,13 @@ def _remote_control_disabled() -> dict[str, Any]:
     }
 
 
+def _sandbox_config_warning() -> dict[str, Any]:
+    return {
+        "method": "configWarning",
+        "params": {"summary": BWRAP_CONFIG_WARNING, "details": None},
+    }
+
+
 def _mcp_status(status: str) -> dict[str, Any]:
     return {
         "method": "mcpServer/startupStatus/updated",
@@ -200,9 +279,9 @@ def _mcp_status(status: str) -> dict[str, Any]:
     }
 
 
-def _turn_response() -> dict[str, Any]:
+def _turn_response(*, request_id: int = 3) -> dict[str, Any]:
     return {
-        "id": 3,
+        "id": request_id,
         "result": {"turn": {"id": TURN_ID, "status": "inProgress", "items": []}},
     }
 
@@ -317,6 +396,7 @@ def _successful_stream() -> list[str]:
     agent_started, agent_completed = _agent_items()
     return [
         _line(_initialize_response()),
+        _line(_sandbox_config_warning()),
         _line(_remote_control_disabled()),
         _line(_mcp_status("starting")),
         _line(_thread_response()),
@@ -344,9 +424,39 @@ def _successful_stream() -> list[str]:
     ]
 
 
+def _subscription_stream(
+    *extra_turn_messages: Mapping[str, Any],
+    plan_type: str | None = "pro",
+) -> list[str]:
+    mcp_started, mcp_completed = _mcp_items()
+    agent_started, agent_completed = _agent_items()
+    return [
+        _line(_initialize_response()),
+        _line(_login_response()),
+        _line(_login_completed()),
+        _line(_account_updated(plan_type=plan_type)),
+        _line(_sandbox_config_warning()),
+        _line(_remote_control_disabled()),
+        _line(_mcp_status("starting")),
+        _line(_thread_response(request_id=3)),
+        _line(_thread_started()),
+        _line(_mcp_status("ready")),
+        _line(_turn_response(request_id=4)),
+        _line(_turn_started()),
+        *(_line(message) for message in extra_turn_messages),
+        _line(_item_notification("item/started", mcp_started)),
+        _line(_item_notification("item/completed", mcp_completed)),
+        _line(_item_notification("item/started", agent_started)),
+        _line(_item_notification("item/completed", agent_completed)),
+        _line(_usage_notification()),
+        _line(_turn_completed((mcp_completed, agent_completed))),
+    ]
+
+
 def _protocol_prefix() -> list[str]:
     return [
         _line(_initialize_response()),
+        _line(_sandbox_config_warning()),
         _line(_mcp_status("starting")),
         _line(_thread_response()),
         _line(_thread_started()),
@@ -392,6 +502,8 @@ def _session(
     opener = _FakeOpener(process)
     options = {
         "model": MODEL,
+        "auth_mode": "api_key",
+        "subscription_auth": None,
         "expected_version": VERSION,
         "expected_user_agent": USER_AGENT,
         "launch_argv": LAUNCH_ARGV,
@@ -401,6 +513,22 @@ def _session(
     session = CodexAppServerSession(**options)
     session.bind_environment_capability(**capability)
     return session, opener
+
+
+def _subscription_session(
+    process: _FakeManagedProcess,
+    capability: Mapping[str, Any],
+    *,
+    subscription_auth: _FakeSubscriptionAuth | None = None,
+) -> tuple[CodexAppServerSession, _FakeOpener, _FakeSubscriptionAuth]:
+    auth = subscription_auth or _FakeSubscriptionAuth()
+    session, opener = _session(
+        process,
+        capability,
+        auth_mode="subscription",
+        subscription_auth=auth,
+    )
+    return session, opener, auth
 
 
 def _task(*, tools: Sequence[str] = EVALUATION_TOOL_IDS) -> AgentTask:
@@ -438,6 +566,9 @@ def test_app_server_drives_the_strict_mcp_only_lifecycle(
         "cached_input_tokens": 2,
         "reasoning_tokens": 3,
     }
+    assert outcome.provider_metadata["sandbox_config_warning_verified"] is True
+    assert outcome.provider_metadata["auth_mode"] == "api_key"
+    assert "codex_auth_protocol" not in outcome.provider_metadata
     assert opener.calls == [
         {
             "argv": LAUNCH_ARGV,
@@ -455,7 +586,7 @@ def test_app_server_drives_the_strict_mcp_only_lifecycle(
         "turn/start",
     ]
     assert all("jsonrpc" not in message for message in sent)
-    assert "params" not in sent[1] and "id" not in sent[1]
+    assert sent[1] == {"method": "initialized", "params": {}}
     thread = sent[2]["params"]
     assert thread["developerInstructions"] == _task().system
     assert thread["approvalPolicy"] == "never"
@@ -559,6 +690,221 @@ def test_thread_start_omits_experimental_fields_without_capability(
     assert "environments" not in thread_start["params"]
 
 
+def test_subscription_mode_logs_in_with_task_local_tokens_and_disables_websockets(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(_subscription_stream())
+    session, _opener, auth = _subscription_session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    sent = [json.loads(line) for line in process.writes]
+    assert [message["method"] for message in sent] == [
+        "initialize",
+        "initialized",
+        "account/login/start",
+        "thread/start",
+        "turn/start",
+    ]
+    assert sent[0]["params"]["capabilities"]["experimentalApi"] is True
+    assert sent[2] == {
+        "id": 2,
+        "method": "account/login/start",
+        "params": {
+            "type": "chatgptAuthTokens",
+            "accessToken": RELAY_ACCESS_TOKEN,
+            "chatgptAccountId": OPAQUE_ACCOUNT_ID,
+            "chatgptPlanType": "pro",
+        },
+    }
+    provider = sent[3]["params"]["config"]["model_providers"]["alphaapollo"]
+    assert provider["requires_openai_auth"] is True
+    assert provider["supports_websockets"] is False
+    assert provider["wire_api"] == "responses"
+    assert auth.login_calls == 1
+    assert auth.refresh_calls == []
+    assert outcome.provider_metadata["auth_mode"] == "subscription"
+    assert outcome.provider_metadata["codex_auth_protocol"] == "chatgptAuthTokens"
+
+
+def test_subscription_mode_requires_the_pinned_login_completion_shape(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _subscription_stream()
+    lines[2] = _line(
+        {
+            "method": "account/login/completed",
+            "params": {"loginId": None, "success": True, "error": None},
+        }
+    )
+    process = _FakeManagedProcess(lines)
+    session, _opener, _auth = _subscription_session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="login did not complete successfully"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_subscription_mode_accepts_pinned_unknown_plan_normalization(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(_subscription_stream(plan_type="unknown"))
+    auth = _FakeSubscriptionAuth(plan_type=None)
+    session, _opener, _auth = _subscription_session(
+        process,
+        bound_capability,
+        subscription_auth=auth,
+    )
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    login = next(
+        message
+        for message in map(json.loads, process.writes)
+        if message.get("method") == "account/login/start"
+    )
+    assert "chatgptPlanType" not in login["params"]
+    assert outcome.termination_reason == "final"
+
+
+@pytest.mark.parametrize("refresh_id", [71, "refresh-71"])
+def test_subscription_mode_refreshes_only_the_current_opaque_account(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    refresh_id: int | str,
+) -> None:
+    process = _FakeManagedProcess(
+        _subscription_stream(
+            {
+                "id": refresh_id,
+                "method": "account/chatgptAuthTokens/refresh",
+                "params": {
+                    "reason": "unauthorized",
+                    "previousAccountId": OPAQUE_ACCOUNT_ID,
+                },
+            }
+        )
+    )
+    session, _opener, auth = _subscription_session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.termination_reason == "final"
+    assert auth.refresh_calls == [
+        {
+            "reason": "unauthorized",
+            "previous_account_id": OPAQUE_ACCOUNT_ID,
+        }
+    ]
+    refresh_responses = [
+        message for message in map(json.loads, process.writes) if message.get("id") == refresh_id
+    ]
+    assert refresh_responses == [
+        {
+            "id": refresh_id,
+            "result": {
+                "accessToken": REFRESHED_RELAY_ACCESS_TOKEN,
+                "chatgptAccountId": OPAQUE_ACCOUNT_ID,
+                "chatgptPlanType": "pro",
+            },
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"reason": "expired", "previousAccountId": OPAQUE_ACCOUNT_ID},
+        {"reason": "unauthorized"},
+        {
+            "reason": "unauthorized",
+            "previousAccountId": OPAQUE_ACCOUNT_ID,
+            "unexpected": True,
+        },
+        {"reason": "unauthorized", "previousAccountId": "another-account"},
+    ],
+)
+def test_subscription_mode_rejects_invalid_refresh_requests(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    params: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(
+        _subscription_stream(
+            {
+                "id": 72,
+                "method": "account/chatgptAuthTokens/refresh",
+                "params": params,
+            }
+        )
+    )
+    session, _opener, auth = _subscription_session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="refresh"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert auth.refresh_calls == []
+    assert process.close_calls == 1
+
+
+def test_subscription_refresh_callback_failure_fails_closed_and_redacts_details(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    refresh_id = 73
+    secret_detail = "host access token refresh exploded"
+    process = _FakeManagedProcess(
+        _subscription_stream(
+            {
+                "id": refresh_id,
+                "method": "account/chatgptAuthTokens/refresh",
+                "params": {
+                    "reason": "unauthorized",
+                    "previousAccountId": OPAQUE_ACCOUNT_ID,
+                },
+            }
+        )
+    )
+    auth = _FakeSubscriptionAuth(refresh_error=RuntimeError(secret_detail))
+    session, _opener, auth = _subscription_session(
+        process,
+        bound_capability,
+        subscription_auth=auth,
+    )
+
+    with pytest.raises(CodexAppServerError, match="subscription credential refresh failed"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert auth.refresh_calls == [
+        {
+            "reason": "unauthorized",
+            "previous_account_id": OPAQUE_ACCOUNT_ID,
+        }
+    ]
+    assert all(secret_detail not in line for line in process.writes)
+    assert process.close_calls == 1
+
+
+def test_subscription_mode_still_rejects_unknown_server_requests(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(
+        _subscription_stream({"id": 74, "method": "future/serverRequest", "params": {}})
+    )
+    session, _opener, auth = _subscription_session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="forbidden server request"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert auth.refresh_calls == []
+    assert process.close_calls == 1
+
+
 @pytest.mark.parametrize("item_type", ["commandExecution", "fileChange", "webSearch"])
 def test_app_server_rejects_builtin_action_items_and_reaps(
     tmp_path: Path,
@@ -601,6 +947,104 @@ def test_app_server_rejects_server_requests_and_unknown_notifications(
     session, _opener = _session(process, bound_capability)
 
     with pytest.raises(CodexAppServerError, match=message):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    "params, message",
+    [
+        (
+            {"summary": "some other warning", "details": None},
+            "unexpected sandbox config warning",
+        ),
+        (
+            {"summary": BWRAP_CONFIG_WARNING, "details": "unexpected detail"},
+            "unexpected sandbox config warning",
+        ),
+        (
+            {"summary": BWRAP_CONFIG_WARNING, "details": None, "path": "/tmp"},
+            "invalid shape",
+        ),
+    ],
+)
+def test_app_server_rejects_any_other_config_warning(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    params: Mapping[str, Any],
+    message: str,
+) -> None:
+    process = _FakeManagedProcess(
+        [
+            _line(_initialize_response()),
+            _line({"method": "configWarning", "params": params}),
+        ]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match=message):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_app_server_rejects_duplicate_sandbox_config_warning(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(
+        [
+            _line(_initialize_response()),
+            _line(_sandbox_config_warning()),
+            _line(_sandbox_config_warning()),
+        ]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="more than once"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize("timestamp", [None, True, 0, -1, 1.5, 1 << 63])
+def test_app_server_rejects_invalid_notification_timestamp(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    timestamp: object,
+) -> None:
+    status = _mcp_status("starting")
+    status["emittedAtMs"] = timestamp
+    process = _FakeManagedProcess(
+        [
+            _line(_initialize_response()),
+            _line(_sandbox_config_warning()),
+            json.dumps(status, separators=(",", ":")),
+        ]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="invalid emittedAtMs"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_app_server_rejects_missing_notification_timestamp(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(
+        [
+            _line(_initialize_response()),
+            _line(_sandbox_config_warning()),
+            json.dumps(_mcp_status("starting"), separators=(",", ":")),
+        ]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="invalid emittedAtMs"):
         session.run(_task(), workspace=tmp_path)
 
     assert process.close_calls == 1
@@ -921,12 +1365,14 @@ import time
 
 pid_path = pathlib.Path(sys.argv[1])
 ready_path = pathlib.Path(sys.argv[2])
-version, user_agent, model, thread_id, turn_id, server_name = sys.argv[3:]
+version, user_agent, model, thread_id, turn_id, server_name, bwrap_warning = sys.argv[3:]
 
 def receive():
     return json.loads(sys.stdin.readline())
 
 def emit(message):
+    if "method" in message and "id" not in message:
+        message["emittedAtMs"] = 1
     print(json.dumps(message, separators=(",", ":")), flush=True)
 
 initialize = receive()
@@ -940,6 +1386,10 @@ emit({
     },
 })
 receive()
+emit({
+    "method": "configWarning",
+    "params": {"summary": bwrap_warning, "details": None},
+})
 thread_start = receive()
 thread = {
     "id": thread_id,
@@ -988,6 +1438,7 @@ time.sleep(60)
     stop = threading.Event()
     session = CodexAppServerSession(
         model=MODEL,
+        auth_mode="api_key",
         expected_version=VERSION,
         expected_user_agent=USER_AGENT,
         launch_argv=(
@@ -1003,6 +1454,7 @@ time.sleep(60)
             THREAD_ID,
             TURN_ID,
             BRIDGE_SERVER_NAME,
+            BWRAP_CONFIG_WARNING,
         ),
         process_opener=open_cli_process,
         timeout_s=30,
@@ -1083,6 +1535,7 @@ time.sleep(60)
 """
     session = CodexAppServerSession(
         model=MODEL,
+        auth_mode="api_key",
         expected_version=VERSION,
         expected_user_agent=USER_AGENT,
         launch_argv=(
@@ -1256,6 +1709,7 @@ def test_capability_requires_exact_catalog_order_and_digest(
     opener = _FakeOpener(process)
     session = CodexAppServerSession(
         model=MODEL,
+        auth_mode="api_key",
         expected_version=VERSION,
         expected_user_agent=USER_AGENT,
         process_opener=opener,
@@ -1297,6 +1751,7 @@ def test_model_proxy_url_cannot_carry_credentials_or_leave_loopback() -> None:
         with pytest.raises(ValueError, match="model_proxy_url"):
             CodexAppServerSession(
                 model=MODEL,
+                auth_mode="api_key",
                 expected_version=VERSION,
                 expected_user_agent=USER_AGENT,
                 model_proxy_url=url,

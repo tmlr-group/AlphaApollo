@@ -407,13 +407,14 @@ def _http_request(
     *,
     method: str = "POST",
     path: str = "/v1/responses",
+    authorization: str = "Bearer sandbox-placeholder-not-provider-key",
     extra_headers: tuple[tuple[str, str], ...] = (),
 ) -> bytes:
     headers = (
         ("Host", "127.0.0.1:8765"),
         ("Accept", "text/event-stream"),
         ("Content-Type", "application/json"),
-        ("Authorization", "Bearer sandbox-placeholder-not-provider-key"),
+        ("Authorization", authorization),
         ("Content-Length", str(len(body))),
         *extra_headers,
     )
@@ -468,7 +469,16 @@ def test_real_uds_and_relay_preserve_body_sse_and_safe_headers(tmp_path: Path) -
             episode_id=EPISODE_ID,
             limits=ResponsesModelProxyLimits(),
         )
-        response = _relay_request(relay, _http_request(body))
+        response = _relay_request(
+            relay,
+            _http_request(
+                body,
+                extra_headers=(
+                    ("ChatGPT-Account-Id", "sandbox-opaque-account-marker"),
+                    ("X-OpenAI-Internal-Codex-Responses-Lite", "sandbox-routing-marker"),
+                ),
+            ),
+        )
 
         head, returned_body = response.split(b"\r\n\r\n", 1)
         assert head.startswith(b"HTTP/1.1 200 OK\r\n")
@@ -494,6 +504,8 @@ def test_real_uds_and_relay_preserve_body_sse_and_safe_headers(tmp_path: Path) -
             "content-type": "application/json",
         }
         assert b"sandbox-placeholder-not-provider-key" not in upstream_request.body
+        assert "sandbox-opaque-account-marker" not in repr(upstream_request)
+        assert "sandbox-routing-marker" not in repr(upstream_request)
 
     assert transport.close_calls == 1
     assert transport.response_close_calls == 1
@@ -729,6 +741,70 @@ def test_relay_rejects_method_path_chunking_and_unreviewed_headers_without_uds(
     expected_statuses = (b"HTTP/1.1 400", b"HTTP/1.1 404", b"HTTP/1.1 405")
     assert all(response.startswith(expected_statuses) for response in responses)
     assert transport.requests == []
+
+
+@pytest.mark.parametrize(
+    "extra_headers",
+    [
+        (("authorization", "Bearer duplicate-sandbox-token"),),
+        (
+            ("ChatGPT-Account-Id", "opaque-account-a"),
+            ("chatgpt-account-id", "opaque-account-b"),
+        ),
+        (
+            ("X-OpenAI-Internal-Codex-Responses-Lite", "marker-a"),
+            ("x-openai-internal-codex-responses-lite", "marker-b"),
+        ),
+    ],
+)
+def test_relay_rejects_duplicate_local_only_headers_without_uds(
+    tmp_path: Path,
+    extra_headers: tuple[tuple[str, str], ...],
+) -> None:
+    relay = StrictResponsesRelay(
+        descriptor_path=tmp_path / "unused-descriptor.json",
+        episode_id=EPISODE_ID,
+    )
+
+    response = _relay_request(relay, _http_request(_body(), extra_headers=extra_headers))
+
+    assert response.startswith(b"HTTP/1.1 400 Bad Request")
+
+
+@pytest.mark.parametrize(
+    ("authorization", "extra_headers"),
+    [
+        ("Bearer sandbox-token\0suffix", ()),
+        (
+            "Bearer sandbox-token",
+            (("ChatGPT-Account-Id", "opaque-account\0suffix"),),
+        ),
+        (
+            "Bearer sandbox-token",
+            (("X-OpenAI-Internal-Codex-Responses-Lite", "marker\0suffix"),),
+        ),
+    ],
+)
+def test_relay_rejects_malformed_local_only_header_values_without_uds(
+    tmp_path: Path,
+    authorization: str,
+    extra_headers: tuple[tuple[str, str], ...],
+) -> None:
+    relay = StrictResponsesRelay(
+        descriptor_path=tmp_path / "unused-descriptor.json",
+        episode_id=EPISODE_ID,
+    )
+
+    response = _relay_request(
+        relay,
+        _http_request(
+            _body(),
+            authorization=authorization,
+            extra_headers=extra_headers,
+        ),
+    )
+
+    assert response.startswith(b"HTTP/1.1 400 Bad Request")
 
 
 def test_relay_turns_host_policy_rejection_into_http_403(tmp_path: Path) -> None:

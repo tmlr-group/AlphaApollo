@@ -1,1 +1,4 @@
 *.sh text eol=lf
+# Unified-diff context blank lines intentionally contain their one-byte prefix.
+docs/reasoning/releases/codex/0.151.0/alphaapollo-codex-0.151.0-mcp-only-lock-v4.patch -whitespace
+docs/reasoning/releases/codex/0.151.0/entrypoints/alphaapollo-staticx-0.14.2-sealed-fd-v1.patch -whitespace

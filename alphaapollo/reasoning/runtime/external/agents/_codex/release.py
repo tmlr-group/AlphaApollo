@@ -37,14 +37,55 @@ __all__ = [
     "verify_codex_release",
 ]
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _UPSTREAM_REPOSITORY = "https://github.com/openai/codex"
+_ALPHAAPOLLO_REPOSITORY = "https://github.com/tmlr-group/AlphaApollo"
+_STATICX_REPOSITORY = "https://github.com/JonathonReinhart/staticx"
+_STATICX_VERSION = "0.14.2"
+_STATICX_REVISION = "3da03dd6e2166ed862b82e44c3bd0dc98b5ceee5"
+_STATICX_SOURCE_SHA256 = "d2cd98ac4df176b00a2d8add0e4685b7b1b37941e7f69eaa9c4ee18ee5efac04"
+_STATICX_PATCH_IDENTITY = "alphaapollo-staticx-sealed-fd-v1"
+_STATICX_PATCH_SCOPE = "sealed-inherited-fd"
+_STATICX_PATCH_PATH = (
+    "docs/reasoning/releases/codex/0.151.0/entrypoints/"
+    "alphaapollo-staticx-0.14.2-sealed-fd-v1.patch"
+)
+_STATICX_PATCH_SHA256 = "9b2f7bd271168f898f8ba91aed140b8f31740f2a304c1ad51afb03bab6efe124"
 _ARTIFACT_ROLES = ("codex", "relay", "supervisor")
+_ENTRYPOINT_SOURCE_PATHS = {
+    "relay": ("docs/reasoning/releases/codex/0.151.0/entrypoints/alphaapollo_release_relay.py"),
+    "supervisor": (
+        "docs/reasoning/releases/codex/0.151.0/entrypoints/alphaapollo_codex_supervisor.py"
+    ),
+    "launcher": ("docs/reasoning/releases/codex/0.151.0/entrypoints/static_bundle_launcher.c"),
+}
 _TOP_LEVEL_KEYS = frozenset(
-    {"schemaVersion", "upstream", "patch", "platform", "artifacts", "expected"}
+    {
+        "schemaVersion",
+        "upstream",
+        "patch",
+        "entrypoint",
+        "platform",
+        "artifacts",
+        "expected",
+    }
 )
 _UPSTREAM_KEYS = frozenset({"repository", "version", "revision", "sourceSha256"})
 _PATCH_KEYS = frozenset({"identity", "scope", "sha256"})
+_ENTRYPOINT_KEYS = frozenset({"alphaapollo", "sources", "staticx"})
+_ENTRYPOINT_ALPHAAPOLLO_KEYS = frozenset({"repository", "revision"})
+_ENTRYPOINT_SOURCE_KEYS = frozenset({"path", "sha256"})
+_ENTRYPOINT_STATICX_PATCH_KEYS = frozenset({"identity", "scope", "path", "sha256"})
+_ENTRYPOINT_STATICX_KEYS = frozenset(
+    {
+        "repository",
+        "version",
+        "revision",
+        "sourceSha256",
+        "patch",
+        "patchedWheelSha256",
+    }
+)
 _PLATFORM_KEYS = frozenset({"os", "architecture", "libc"})
 _ARTIFACT_KEYS = frozenset({"basename", "sha256", "mode", "sandboxPath"})
 _EXPECTED_KEYS = frozenset({"version", "userAgent"})
@@ -117,6 +158,34 @@ class _PatchManifest:
 
 
 @dataclass(frozen=True, slots=True)
+class _EntrypointSourceManifest:
+    path: str
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class _StaticxManifest:
+    repository: str
+    version: str
+    revision: str
+    source_sha256: str
+    patch_identity: str
+    patch_path: str
+    patch_sha256: str
+    patched_wheel_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class _EntrypointManifest:
+    alphaapollo_repository: str
+    alphaapollo_revision: str
+    relay_source: _EntrypointSourceManifest
+    supervisor_source: _EntrypointSourceManifest
+    launcher_source: _EntrypointSourceManifest
+    staticx: _StaticxManifest
+
+
+@dataclass(frozen=True, slots=True)
 class _PlatformManifest:
     os: str
     architecture: str
@@ -141,6 +210,7 @@ class _ExpectedManifest:
 class _CodexReleaseManifest:
     upstream: _UpstreamManifest
     patch: _PatchManifest
+    entrypoint: _EntrypointManifest
     platform: _PlatformManifest
     artifacts: Mapping[str, _ArtifactManifest]
     expected: _ExpectedManifest
@@ -196,6 +266,7 @@ class VerifiedCodexRelease:
     upstream_source_sha256: str
     patch_identity: str
     patch_sha256: str
+    _entrypoint: _EntrypointManifest = field(repr=False, compare=False)
     platform_os: str
     platform_architecture: str
     platform_libc: str
@@ -216,6 +287,67 @@ class VerifiedCodexRelease:
         """Return all verified artifacts ready for one Bubblewrap runner."""
 
         return tuple(artifact.runtime_asset for artifact in self.artifacts)
+
+    @property
+    def entrypoint_metadata(self) -> dict[str, Any]:
+        """Return the closed entrypoint source and StaticX build provenance."""
+
+        entrypoint = self._entrypoint
+        sources = {
+            role: {
+                "path": source.path,
+                "sha256": source.sha256,
+            }
+            for role, source in (
+                ("relay", entrypoint.relay_source),
+                ("supervisor", entrypoint.supervisor_source),
+                ("launcher", entrypoint.launcher_source),
+            )
+        }
+        staticx = entrypoint.staticx
+        return {
+            "alphaapollo": {
+                "repository": entrypoint.alphaapollo_repository,
+                "revision": entrypoint.alphaapollo_revision,
+            },
+            "sources": sources,
+            "staticx": {
+                "repository": staticx.repository,
+                "version": staticx.version,
+                "revision": staticx.revision,
+                "sourceSha256": staticx.source_sha256,
+                "patch": {
+                    "identity": staticx.patch_identity,
+                    "scope": _STATICX_PATCH_SCOPE,
+                    "path": staticx.patch_path,
+                    "sha256": staticx.patch_sha256,
+                },
+                "patchedWheelSha256": staticx.patched_wheel_sha256,
+            },
+        }
+
+    @property
+    def entrypoint_identity(self) -> dict[str, Any]:
+        """Return location-free entrypoint evidence for persisted run identity."""
+
+        entrypoint = self._entrypoint
+        staticx = entrypoint.staticx
+        return {
+            "alphaapollo_revision": entrypoint.alphaapollo_revision,
+            "source_sha256": {
+                "relay": entrypoint.relay_source.sha256,
+                "supervisor": entrypoint.supervisor_source.sha256,
+                "launcher": entrypoint.launcher_source.sha256,
+            },
+            "staticx": {
+                "version": staticx.version,
+                "revision": staticx.revision,
+                "source_sha256": staticx.source_sha256,
+                "patch_identity": staticx.patch_identity,
+                "patch_sha256": staticx.patch_sha256,
+                "patched_wheel_sha256": staticx.patched_wheel_sha256,
+            },
+        }
 
     @property
     def metadata(self) -> dict[str, Any]:
@@ -244,6 +376,7 @@ class VerifiedCodexRelease:
                 "scope": "mcp-only",
                 "sha256": self.patch_sha256,
             },
+            "entrypoint": self.entrypoint_metadata,
             "platform": {
                 "os": self.platform_os,
                 "architecture": self.platform_architecture,
@@ -259,6 +392,7 @@ class VerifiedCodexRelease:
                 "artifactSha256": True,
                 "artifactMode": True,
                 "immutableArtifactSnapshot": True,
+                "entrypointProvenanceSchema": True,
                 "platform": True,
                 "pinnedFileDescriptors": True,
             },
@@ -338,6 +472,7 @@ def verify_codex_release(
             upstream_source_sha256=manifest.upstream.source_sha256,
             patch_identity=manifest.patch.identity,
             patch_sha256=manifest.patch.sha256,
+            _entrypoint=manifest.entrypoint,
             platform_os=manifest.platform.os,
             platform_architecture=manifest.platform.architecture,
             platform_libc=manifest.platform.libc,
@@ -424,6 +559,8 @@ def _parse_manifest(payload: bytes) -> _CodexReleaseManifest:
         ),
     )
 
+    entrypoint = _parse_entrypoint(document["entrypoint"])
+
     platform_raw = _closed_mapping(
         document["platform"],
         _PLATFORM_KEYS,
@@ -474,9 +611,159 @@ def _parse_manifest(payload: bytes) -> _CodexReleaseManifest:
     return _CodexReleaseManifest(
         upstream=upstream,
         patch=patch,
+        entrypoint=entrypoint,
         platform=platform_manifest,
         artifacts=artifacts,
         expected=expected,
+    )
+
+
+def _parse_entrypoint(value: Any) -> _EntrypointManifest:
+    document = _closed_mapping(
+        value,
+        _ENTRYPOINT_KEYS,
+        where="Codex release manifest entrypoint",
+    )
+    alphaapollo_raw = _closed_mapping(
+        document["alphaapollo"],
+        _ENTRYPOINT_ALPHAAPOLLO_KEYS,
+        where="Codex release manifest entrypoint.alphaapollo",
+    )
+    alphaapollo_repository = _string(
+        alphaapollo_raw["repository"],
+        where="entrypoint.alphaapollo.repository",
+    )
+    if alphaapollo_repository != _ALPHAAPOLLO_REPOSITORY:
+        raise CodexReleaseError(
+            "entrypoint.alphaapollo.repository must be the official AlphaApollo repository"
+        )
+
+    sources_raw = _closed_mapping(
+        document["sources"],
+        frozenset(_ENTRYPOINT_SOURCE_PATHS),
+        where="Codex release manifest entrypoint.sources",
+    )
+    sources = {
+        role: _parse_entrypoint_source(sources_raw[role], role=role)
+        for role in _ENTRYPOINT_SOURCE_PATHS
+    }
+
+    staticx_raw = _closed_mapping(
+        document["staticx"],
+        _ENTRYPOINT_STATICX_KEYS,
+        where="Codex release manifest entrypoint.staticx",
+    )
+    staticx_repository = _string(
+        staticx_raw["repository"],
+        where="entrypoint.staticx.repository",
+    )
+    if staticx_repository != _STATICX_REPOSITORY:
+        raise CodexReleaseError(
+            "entrypoint.staticx.repository must be the official StaticX repository"
+        )
+    staticx_version = _matching_string(
+        staticx_raw["version"],
+        _VERSION,
+        where="entrypoint.staticx.version",
+    )
+    if staticx_version != _STATICX_VERSION:
+        raise CodexReleaseError(f"entrypoint.staticx.version must be {_STATICX_VERSION}")
+    staticx_revision = _matching_string(
+        staticx_raw["revision"],
+        _REVISION,
+        where="entrypoint.staticx.revision",
+    )
+    if staticx_revision != _STATICX_REVISION:
+        raise CodexReleaseError("entrypoint.staticx.revision is not the reviewed revision")
+    staticx_source_sha256 = _matching_string(
+        staticx_raw["sourceSha256"],
+        _SHA256,
+        where="entrypoint.staticx.sourceSha256",
+    )
+    if staticx_source_sha256 != _STATICX_SOURCE_SHA256:
+        raise CodexReleaseError("entrypoint.staticx.sourceSha256 is not the reviewed source")
+    staticx_patch_raw = _closed_mapping(
+        staticx_raw["patch"],
+        _ENTRYPOINT_STATICX_PATCH_KEYS,
+        where="Codex release manifest entrypoint.staticx.patch",
+    )
+    staticx_patch_identity = _matching_string(
+        staticx_patch_raw["identity"],
+        _IDENTITY,
+        where="entrypoint.staticx.patch.identity",
+    )
+    if staticx_patch_identity != _STATICX_PATCH_IDENTITY:
+        raise CodexReleaseError(
+            f"entrypoint.staticx.patch.identity must be {_STATICX_PATCH_IDENTITY}"
+        )
+    staticx_patch_scope = _string(
+        staticx_patch_raw["scope"],
+        where="entrypoint.staticx.patch.scope",
+    )
+    if staticx_patch_scope != _STATICX_PATCH_SCOPE:
+        raise CodexReleaseError(f"entrypoint.staticx.patch.scope must be {_STATICX_PATCH_SCOPE!r}")
+    staticx_patch_path = _string(
+        staticx_patch_raw["path"],
+        where="entrypoint.staticx.patch.path",
+    )
+    if staticx_patch_path != _STATICX_PATCH_PATH:
+        raise CodexReleaseError(
+            "entrypoint.staticx.patch.path must be the canonical reviewed patch path"
+        )
+    staticx_patch_sha256 = _matching_string(
+        staticx_patch_raw["sha256"],
+        _SHA256,
+        where="entrypoint.staticx.patch.sha256",
+    )
+    if staticx_patch_sha256 != _STATICX_PATCH_SHA256:
+        raise CodexReleaseError("entrypoint.staticx.patch.sha256 is not the reviewed patch")
+    staticx = _StaticxManifest(
+        repository=staticx_repository,
+        version=staticx_version,
+        revision=staticx_revision,
+        source_sha256=staticx_source_sha256,
+        patch_identity=staticx_patch_identity,
+        patch_path=staticx_patch_path,
+        patch_sha256=staticx_patch_sha256,
+        patched_wheel_sha256=_matching_string(
+            staticx_raw["patchedWheelSha256"],
+            _SHA256,
+            where="entrypoint.staticx.patchedWheelSha256",
+        ),
+    )
+    return _EntrypointManifest(
+        alphaapollo_repository=alphaapollo_repository,
+        alphaapollo_revision=_matching_string(
+            alphaapollo_raw["revision"],
+            _REVISION,
+            where="entrypoint.alphaapollo.revision",
+        ),
+        relay_source=sources["relay"],
+        supervisor_source=sources["supervisor"],
+        launcher_source=sources["launcher"],
+        staticx=staticx,
+    )
+
+
+def _parse_entrypoint_source(value: Any, *, role: str) -> _EntrypointSourceManifest:
+    document = _closed_mapping(
+        value,
+        _ENTRYPOINT_SOURCE_KEYS,
+        where=f"Codex release manifest entrypoint.sources.{role}",
+    )
+    path = _string(document["path"], where=f"entrypoint.sources.{role}.path")
+    expected_path = _ENTRYPOINT_SOURCE_PATHS[role]
+    if path != expected_path:
+        raise CodexReleaseError(
+            f"entrypoint.sources.{role}.path must be the canonical reviewed source path"
+        )
+    return _EntrypointSourceManifest(
+        path=path,
+        sha256=_matching_string(
+            document["sha256"],
+            _SHA256,
+            where=f"entrypoint.sources.{role}.sha256",
+        ),
     )
 
 

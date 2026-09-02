@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import secrets
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -56,16 +57,48 @@ from alphaapollo.reasoning.runtime.external_agent_runtime import (
 )
 
 __all__ = [
+    "CHATGPT_PLAN_TYPES",
     "CodexAppServerError",
     "CodexAppServerSession",
     "CodexProcessOpener",
+    "CodexSubscriptionAuth",
+    "CodexSubscriptionTokens",
 ]
+
+CHATGPT_PLAN_TYPES = frozenset(
+    {
+        "free",
+        "go",
+        "plus",
+        "pro",
+        "prolite",
+        "team",
+        "self_serve_business_prolite",
+        "self_serve_business_usage_based",
+        "business",
+        "ent26",
+        "enterprise_cbp_automation",
+        "enterprise_cbp_usage_based",
+        "enterprise",
+        "edu",
+        "edu_plus",
+        "edu_pro",
+        "unknown",
+    }
+)
 
 _SANDBOX_WORKSPACE = PurePosixPath("/workspace")
 _DEFAULT_LAUNCH_ARGV = ("codex", "app-server", "--stdio", "--strict-config")
 _DEFAULT_MCP_RELAY = PurePosixPath("/runtime/bin/alphaapollo-mcp-relay")
 _DEFAULT_CODEX_HOME = PurePosixPath("/home/agent/.codex")
 _DEFAULT_MODEL_PROXY_URL = "http://127.0.0.1:8787/v1"
+_EXPECTED_BWRAP_CONFIG_WARNING = (
+    "Codex could not find bubblewrap on PATH. Install bubblewrap with your OS package "
+    "manager. See the sandbox prerequisites: "
+    "https://developers.openai.com/codex/concepts/sandboxing#prerequisites. Codex "
+    "will use the bundled bubblewrap in the meantime."
+)
+_MAX_PROTOCOL_TIMESTAMP_MS = (1 << 63) - 1
 _MODEL_PROVIDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _SCHEMA_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _REASONING_EFFORTS = frozenset(
@@ -135,6 +168,50 @@ class CodexProcessOpener(Protocol):
     ) -> ManagedCliProcess: ...
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class CodexSubscriptionTokens:
+    """Task-local App Server auth markers, never real ChatGPT credentials."""
+
+    access_token: str
+    account_id: str
+    plan_type: str | None = None
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("access_token", self.access_token),
+            ("account_id", self.account_id),
+        ):
+            if (
+                not isinstance(value, str)
+                or not value.strip()
+                or any(character in value for character in "\r\n\0")
+            ):
+                raise ValueError(f"subscription {name} must be non-empty and line-safe")
+        if len(self.access_token.split(".")) != 3 or any(
+            not part for part in self.access_token.split(".")
+        ):
+            raise ValueError("subscription access_token must be JWT-shaped")
+        if self.plan_type is not None and (
+            not isinstance(self.plan_type, str)
+            or self.plan_type not in CHATGPT_PLAN_TYPES
+            or any(character in self.plan_type for character in "\r\n\0")
+        ):
+            raise ValueError("subscription plan_type is unsupported by the reviewed protocol")
+
+
+class CodexSubscriptionAuth(Protocol):
+    """Host-owned source of task-local tokens used by ``chatgptAuthTokens``."""
+
+    def login_tokens(self) -> CodexSubscriptionTokens: ...
+
+    def refresh_tokens(
+        self,
+        *,
+        reason: str,
+        previous_account_id: str,
+    ) -> CodexSubscriptionTokens: ...
+
+
 @dataclass(frozen=True, slots=True)
 class _EnvironmentCapability:
     descriptor_path: Path
@@ -148,6 +225,7 @@ class _EnvironmentCapability:
 def _interrupted_provider_metadata(
     capability: _EnvironmentCapability,
     *,
+    auth_mode: str,
     termination_reason: str,
     timeout_s: float,
     thread_id: str | None = None,
@@ -165,6 +243,7 @@ def _interrupted_provider_metadata(
 
     metadata: dict[str, Any] = {
         "protocol": "codex_app_server_v2",
+        "auth_mode": auth_mode,
         "thread_id": thread_id,
         "turn_id": turn_id,
         "episode_id": capability.episode_id,
@@ -174,6 +253,8 @@ def _interrupted_provider_metadata(
         "app_server_initialized": app_server_initialized,
         "mcp_ready": mcp_ready,
     }
+    if auth_mode == "subscription":
+        metadata["codex_auth_protocol"] = "chatgptAuthTokens"
     if termination_reason == "cancelled":
         metadata["cancelled_by_runtime"] = True
     else:
@@ -191,6 +272,7 @@ class CodexAppServerSession:
     def __init__(
         self,
         *,
+        auth_mode: str,
         model: str,
         expected_version: str,
         expected_user_agent: str,
@@ -201,8 +283,19 @@ class CodexAppServerSession:
         mcp_relay: PurePosixPath | str = _DEFAULT_MCP_RELAY,
         expected_codex_home: PurePosixPath | str = _DEFAULT_CODEX_HOME,
         timeout_s: float = 600.0,
+        subscription_auth: CodexSubscriptionAuth | None = None,
         process_opener: CodexProcessOpener = open_cli_process,
     ) -> None:
+        if not isinstance(auth_mode, str) or auth_mode not in {"api_key", "subscription"}:
+            raise ValueError("auth_mode must be exactly 'api_key' or 'subscription'")
+        if auth_mode == "api_key" and subscription_auth is not None:
+            raise ValueError("api_key auth_mode cannot configure subscription auth")
+        if auth_mode == "subscription" and (
+            subscription_auth is None
+            or not callable(getattr(subscription_auth, "login_tokens", None))
+            or not callable(getattr(subscription_auth, "refresh_tokens", None))
+        ):
+            raise TypeError("subscription auth_mode requires a CodexSubscriptionAuth source")
         self._model = _non_empty_text(model, "model")
         self._expected_version = _non_empty_text(expected_version, "expected_version")
         self._expected_user_agent = _non_empty_text(expected_user_agent, "expected_user_agent")
@@ -231,6 +324,8 @@ class CodexAppServerSession:
         if not callable(process_opener):
             raise TypeError("process_opener must be callable")
         self._launch_argv = command
+        self._auth_mode = auth_mode
+        self._subscription_auth = subscription_auth
         self._model_proxy_url = _loopback_http_url(model_proxy_url)
         self._model_provider = model_provider
         self._mcp_relay = _absolute_sandbox_path(mcp_relay, "mcp_relay")
@@ -326,6 +421,7 @@ class CodexAppServerSession:
                 termination_reason="cancelled",
                 provider_metadata=_interrupted_provider_metadata(
                     capability,
+                    auth_mode=self._auth_mode,
                     termination_reason="cancelled",
                     timeout_s=self._timeout_s,
                 ),
@@ -344,6 +440,7 @@ class CodexAppServerSession:
                 termination_reason="cancelled",
                 provider_metadata=_interrupted_provider_metadata(
                     capability,
+                    auth_mode=self._auth_mode,
                     termination_reason="cancelled",
                     timeout_s=self._timeout_s,
                 ),
@@ -364,6 +461,8 @@ class CodexAppServerSession:
             process,
             task=task,
             capability=capability,
+            auth_mode=self._auth_mode,
+            subscription_auth=self._subscription_auth,
             model=self._model,
             model_provider=self._model_provider,
             model_proxy_url=self._model_proxy_url,
@@ -431,6 +530,8 @@ class _AppServerDriver:
         *,
         task: AgentTask,
         capability: _EnvironmentCapability,
+        auth_mode: str,
+        subscription_auth: CodexSubscriptionAuth | None,
         model: str,
         model_provider: str,
         model_proxy_url: str,
@@ -444,6 +545,8 @@ class _AppServerDriver:
         self._process = process
         self._task = task
         self._capability = capability
+        self._auth_mode = auth_mode
+        self._subscription_auth = subscription_auth
         self._model = model
         self._model_provider = model_provider
         self._model_proxy_url = model_proxy_url
@@ -467,6 +570,9 @@ class _AppServerDriver:
         self._mcp_startup_seen = False
         self._mcp_ready = False
         self._mcp_thread_id: str | None = None
+        self._sandbox_config_warning_seen = False
+        self._subscription_account_id: str | None = None
+        self._subscription_refresh_count = 0
 
     def run(self) -> ExternalRunOutcome:
         try:
@@ -478,13 +584,18 @@ class _AppServerDriver:
                         "title": "AlphaApollo Robotics Evaluation",
                         "version": "1",
                     },
-                    "capabilities": {"experimentalApi": False},
+                    "capabilities": {
+                        "experimentalApi": self._auth_mode == "subscription",
+                        "requestAttestation": False,
+                    },
                 },
             )
             initialize = self._read_response(initialize_id)
             self._validate_initialize(initialize)
             self._send_notification("initialized")
             self._app_server_initialized = True
+            if self._auth_mode == "subscription":
+                self._authenticate_subscription()
 
             thread_id = self._start_thread()
             turn_id, completed_turn = self._start_and_drive_turn(thread_id)
@@ -497,12 +608,22 @@ class _AppServerDriver:
                 usage=usage,
                 provider_metadata={
                     "protocol": "codex_app_server_v2",
+                    "auth_mode": self._auth_mode,
                     "user_agent": self._expected_user_agent,
                     "thread_id": thread_id,
                     "turn_id": turn_id,
                     "episode_id": self._capability.episode_id,
                     "mcp_schema_sha256": self._capability.schema_sha256,
                     "turn_status": completed_turn["status"],
+                    "sandbox_config_warning_verified": self._sandbox_config_warning_seen,
+                    **(
+                        {
+                            "codex_auth_protocol": "chatgptAuthTokens",
+                            "subscription_refresh_count": self._subscription_refresh_count,
+                        }
+                        if self._auth_mode == "subscription"
+                        else {}
+                    ),
                 },
             )
         except _CodexAppServerInterrupted as exc:
@@ -516,6 +637,7 @@ class _AppServerDriver:
                 usage=_normalized_usage(self._token_usage),
                 provider_metadata=_interrupted_provider_metadata(
                     self._capability,
+                    auth_mode=self._auth_mode,
                     termination_reason=exc.termination_reason,
                     timeout_s=self._timeout_s,
                     thread_id=self._thread_id,
@@ -528,6 +650,64 @@ class _AppServerDriver:
                 ),
             )
 
+    def _authenticate_subscription(self) -> None:
+        auth = self._subscription_auth
+        if auth is None:
+            raise CodexAppServerError("subscription auth authority is unavailable")
+        try:
+            tokens = auth.login_tokens()
+        except BaseException:  # noqa: BLE001 - redact host credential failures
+            raise CodexAppServerError("subscription credential login failed") from None
+        if not isinstance(tokens, CodexSubscriptionTokens):
+            raise CodexAppServerError("subscription credential login returned invalid markers")
+        self._subscription_account_id = tokens.account_id
+        expected_plan_type = tokens.plan_type or "unknown"
+        params: dict[str, Any] = {
+            "type": "chatgptAuthTokens",
+            "accessToken": tokens.access_token,
+            "chatgptAccountId": tokens.account_id,
+        }
+        if tokens.plan_type is not None:
+            params["chatgptPlanType"] = tokens.plan_type
+        request_id = self._send_request("account/login/start", params)
+
+        response_seen = False
+        completed_seen = False
+        updated_seen = False
+        while not (response_seen and completed_seen and updated_seen):
+            message = self._read_message()
+            if _is_response(message):
+                if response_seen:
+                    raise CodexAppServerError("subscription login returned more than one response")
+                result = self._response_result(message, request_id)
+                if set(result) != {"type"} or result.get("type") != "chatgptAuthTokens":
+                    raise CodexAppServerError("subscription login response changed auth mode")
+                response_seen = True
+                continue
+            method, notification = _notification(message)
+            if method == "account/login/completed" and not completed_seen:
+                if notification != {
+                    "loginId": None,
+                    "success": True,
+                    "error": None,
+                    "onboardingEntrypoint": None,
+                }:
+                    raise CodexAppServerError("subscription login did not complete successfully")
+                completed_seen = True
+                continue
+            if method == "account/updated" and not updated_seen:
+                if set(notification) != {"authMode", "planType"}:
+                    raise CodexAppServerError("subscription account update has an invalid shape")
+                if notification.get("authMode") != "chatgptAuthTokens":
+                    raise CodexAppServerError("subscription account update changed auth mode")
+                if notification.get("planType") != expected_plan_type:
+                    raise CodexAppServerError("subscription account update changed plan identity")
+                updated_seen = True
+                continue
+            raise CodexAppServerError(
+                f"unexpected app-server notification during subscription login: {method!r}"
+            )
+
     def _start_thread(self) -> str:
         sandbox_descriptor = _SANDBOX_WORKSPACE / self._capability.descriptor_path.name
         config = {
@@ -536,7 +716,9 @@ class _AppServerDriver:
                     "name": "AlphaApollo model proxy",
                     "base_url": self._model_proxy_url,
                     "wire_api": "responses",
-                    "requires_openai_auth": False,
+                    "requires_openai_auth": self._auth_mode == "subscription",
+                    "supports_websockets": False,
+                    "supports_standalone_web_search": False,
                     "request_max_retries": 0,
                     "stream_max_retries": 0,
                 }
@@ -572,7 +754,12 @@ class _AppServerDriver:
         )
         response: Mapping[str, Any] | None = None
         announced_id: str | None = None
-        while response is None or announced_id is None or not self._mcp_ready:
+        while (
+            response is None
+            or announced_id is None
+            or not self._mcp_ready
+            or not self._sandbox_config_warning_seen
+        ):
             message = self._read_message()
             if _is_response(message):
                 if response is not None:
@@ -593,6 +780,9 @@ class _AppServerDriver:
                     )
             else:
                 method, params = _notification(message)
+                if method == "configWarning":
+                    self._handle_sandbox_config_warning(params)
+                    continue
                 if method == "remoteControl/status/changed":
                     self._handle_remote_control_status(params)
                     continue
@@ -732,6 +922,18 @@ class _AppServerDriver:
             raise CodexAppServerError("Codex app-server remote control must remain disabled")
         _required_text(params, "installationId", "remoteControl/status/changed")
         _required_text(params, "serverName", "remoteControl/status/changed")
+
+    def _handle_sandbox_config_warning(self, params: Mapping[str, Any]) -> None:
+        if self._sandbox_config_warning_seen:
+            raise CodexAppServerError("Codex emitted the sandbox config warning more than once")
+        if set(params) != {"summary", "details"}:
+            raise CodexAppServerError("Codex sandbox config warning has an invalid shape")
+        if (
+            params.get("summary") != _EXPECTED_BWRAP_CONFIG_WARNING
+            or params.get("details") is not None
+        ):
+            raise CodexAppServerError("Codex emitted an unexpected sandbox config warning")
+        self._sandbox_config_warning_seen = True
 
     def _handle_mcp_startup_status(
         self,
@@ -957,7 +1159,7 @@ class _AppServerDriver:
         return request_id
 
     def _send_notification(self, method: str) -> None:
-        self._write_message({"method": method})
+        self._write_message({"method": method, "params": {}})
 
     def _write_message(self, message: Mapping[str, Any]) -> None:
         line = json.dumps(
@@ -997,6 +1199,14 @@ class _AppServerDriver:
         return result
 
     def _read_message(self) -> Mapping[str, Any]:
+        while True:
+            message = self._read_raw_message()
+            if "method" in message and "id" in message:
+                self._handle_server_request(message)
+                continue
+            return message
+
+    def _read_raw_message(self) -> Mapping[str, Any]:
         try:
             line = self._process.read_line()
         except BaseException as exc:
@@ -1020,12 +1230,26 @@ class _AppServerDriver:
         if "jsonrpc" in message and message.get("jsonrpc") != "2.0":
             raise CodexAppServerError("app-server emitted an unsupported jsonrpc version")
         if "method" in message and "id" in message:
-            method = message.get("method")
-            raise CodexAppServerError(
-                f"Codex app-server issued forbidden server request {method!r}"
-            )
+            allowed = {"id", "method", "params"} | ({"jsonrpc"} if "jsonrpc" in message else set())
+            request_id = message.get("id")
+            if (
+                set(message) != allowed
+                or isinstance(request_id, bool)
+                or not isinstance(request_id, (int, str))
+                or not isinstance(message.get("method"), str)
+                or not isinstance(message.get("params"), Mapping)
+            ):
+                raise CodexAppServerError("app-server server request has an invalid shape")
+            return message
         if "method" in message:
-            allowed = {"method"} | ({"params"} if "params" in message else set())
+            emitted_at_ms = message.get("emittedAtMs")
+            if (
+                isinstance(emitted_at_ms, bool)
+                or not isinstance(emitted_at_ms, int)
+                or not 0 < emitted_at_ms <= _MAX_PROTOCOL_TIMESTAMP_MS
+            ):
+                raise CodexAppServerError("app-server notification has an invalid emittedAtMs")
+            allowed = {"method", "emittedAtMs"} | ({"params"} if "params" in message else set())
             allowed |= {"jsonrpc"} if "jsonrpc" in message else set()
             if set(message) != allowed:
                 raise CodexAppServerError("app-server notification has an invalid shape")
@@ -1033,6 +1257,60 @@ class _AppServerDriver:
         if "id" not in message:
             raise CodexAppServerError("app-server message is neither response nor notification")
         return message
+
+    def _handle_server_request(self, message: Mapping[str, Any]) -> None:
+        method = message.get("method")
+        if self._auth_mode != "subscription" or method != "account/chatgptAuthTokens/refresh":
+            raise CodexAppServerError(
+                f"Codex app-server issued forbidden server request {method!r}"
+            )
+        params = message.get("params")
+        assert isinstance(params, Mapping)
+        if set(params) != {"reason", "previousAccountId"}:
+            raise CodexAppServerError("subscription token refresh request has an invalid shape")
+        reason = params.get("reason")
+        previous_account_id = params.get("previousAccountId")
+        if (
+            reason != "unauthorized"
+            or not isinstance(previous_account_id, str)
+            or self._subscription_account_id is None
+            or not secrets.compare_digest(previous_account_id, self._subscription_account_id)
+        ):
+            raise CodexAppServerError("subscription token refresh request is unauthorized")
+        auth = self._subscription_auth
+        assert auth is not None
+        try:
+            tokens = auth.refresh_tokens(
+                reason=reason,
+                previous_account_id=previous_account_id,
+            )
+            if not isinstance(tokens, CodexSubscriptionTokens) or not secrets.compare_digest(
+                tokens.account_id,
+                previous_account_id,
+            ):
+                raise TypeError("subscription credential refresh returned invalid markers")
+        except BaseException:  # noqa: BLE001 - never expose credential authority errors
+            self._write_message(
+                {
+                    "id": message["id"],
+                    "error": {
+                        "code": -32000,
+                        "message": "subscription credential refresh failed",
+                    },
+                }
+            )
+            raise CodexAppServerError("subscription credential refresh failed") from None
+        self._write_message(
+            {
+                "id": message["id"],
+                "result": {
+                    "accessToken": tokens.access_token,
+                    "chatgptAccountId": tokens.account_id,
+                    "chatgptPlanType": tokens.plan_type,
+                },
+            }
+        )
+        self._subscription_refresh_count += 1
 
     def _raise_if_process_interrupted(
         self,
