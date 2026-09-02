@@ -298,12 +298,17 @@ class ReviewedCodexSession:
 
         outcome = app_server.run(task, workspace=workspace, cancel=cancel)
         proxy.raise_if_failed()
+        validated_request_count = proxy.validated_request_count
+        if outcome.termination_reason == "final" and validated_request_count < 1:
+            raise RuntimeError("reviewed Codex completed without a validated live model request")
         metadata = {
             **dict(outcome.provider_metadata),
             "profile": self._profile,
             "release_manifest_sha256": self._release.manifest_sha256,
             "provider_endpoint_identity": self._provider_identity,
             "provider_retries": 0,
+            "validated_model_request_count": validated_request_count,
+            "first_model_request_verified": validated_request_count > 0,
         }
         return ExternalRunOutcome(
             final_text=outcome.final_text,

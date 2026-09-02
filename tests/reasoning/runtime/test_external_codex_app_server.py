@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import threading
+import time
 from collections import deque
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -28,6 +31,11 @@ from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
     TASK_SOCKET_DESCRIPTOR_NAME,
     TASK_SOCKET_NAME,
 )
+from alphaapollo.reasoning.runtime.external.cli import (
+    CliProcessLaunchCancelled,
+    open_cli_process,
+)
+from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalRunOutcome
 
 MODEL = "gpt-5.6-sol"
 VERSION = "0.151.0-alpha.7.2"
@@ -581,7 +589,6 @@ def test_app_server_rejects_server_requests_and_unknown_notifications(
     "outputs, termination_reason, message",
     [
         ([None], None, "unexpected EOF"),
-        ([None], "cancelled", "unexpected EOF after cancelled"),
         ([TimeoutError("slow")], None, "failed to read"),
         ([RuntimeError("output exceeded")], "output_limited", "failed to read"),
         (["{not json"], None, "malformed JSON"),
@@ -602,6 +609,275 @@ def test_app_server_stream_failures_always_reap(
         session.run(_task(), workspace=tmp_path)
 
     assert process.close_calls == 1
+
+
+def test_shared_process_cancellation_returns_a_typed_partial_outcome(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(
+        [*_protocol_prefix(), None],
+        termination_reason="cancelled",
+    )
+    session, _opener = _session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.termination_reason == "cancelled"
+    assert outcome.final_text == ""
+    assert outcome.provider_metadata["cancelled_by_runtime"] is True
+    assert outcome.provider_metadata["partial_stream"] is True
+    assert outcome.provider_metadata["app_server_initialized"] is True
+    assert outcome.provider_metadata["mcp_ready"] is True
+    assert outcome.provider_metadata["user_agent"] == USER_AGENT
+    assert outcome.provider_metadata["cli_version"] == VERSION
+    assert outcome.provider_metadata["thread_id"] == THREAD_ID
+    assert outcome.provider_metadata["turn_id"] == TURN_ID
+    assert process.close_calls == 1
+
+
+def test_pre_initialize_cancellation_does_not_claim_unobserved_runtime_identity(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess([None], termination_reason="cancelled")
+    session, _opener = _session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.termination_reason == "cancelled"
+    assert outcome.provider_metadata["partial_stream"] is True
+    assert outcome.provider_metadata["app_server_initialized"] is False
+    assert outcome.provider_metadata["mcp_ready"] is False
+    assert "user_agent" not in outcome.provider_metadata
+    assert "cli_version" not in outcome.provider_metadata
+    assert process.close_calls == 1
+
+
+def test_pre_launch_cancellation_does_not_spawn_or_claim_runtime_identity(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(_successful_stream())
+    session, opener = _session(process, bound_capability)
+    stop = threading.Event()
+    stop.set()
+
+    outcome = session.run(_task(), workspace=tmp_path, cancel=stop)
+
+    assert outcome.termination_reason == "cancelled"
+    assert outcome.provider_metadata["partial_stream"] is False
+    assert outcome.provider_metadata["app_server_initialized"] is False
+    assert outcome.provider_metadata["mcp_ready"] is False
+    assert "user_agent" not in outcome.provider_metadata
+    assert "cli_version" not in outcome.provider_metadata
+    assert opener.calls == []
+    assert process.close_calls == 0
+    session.close()
+
+
+def test_launch_cancellation_race_returns_the_same_typed_outcome(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    stop = threading.Event()
+
+    def cancelled_opener(
+        _argv: Sequence[str],
+        *,
+        workspace: Path,
+        timeout_s: float,
+        env: Mapping[str, str] | None,
+        cancel: threading.Event | None = None,
+    ) -> _FakeManagedProcess:
+        del workspace, timeout_s, env
+        assert cancel is stop
+        stop.set()
+        raise CliProcessLaunchCancelled("interactive CLI process was cancelled before launch")
+
+    session, _unused = _session(
+        _FakeManagedProcess(_successful_stream()),
+        bound_capability,
+        process_opener=cancelled_opener,
+    )
+
+    outcome = session.run(_task(), workspace=tmp_path, cancel=stop)
+
+    assert outcome.termination_reason == "cancelled"
+    assert outcome.provider_metadata["partial_stream"] is False
+    assert outcome.provider_metadata["app_server_initialized"] is False
+    assert outcome.provider_metadata["mcp_ready"] is False
+    assert "user_agent" not in outcome.provider_metadata
+    assert "cli_version" not in outcome.provider_metadata
+    session.close()
+
+
+def test_cancellation_verdict_does_not_hide_a_malformed_completed_record(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess(["{not json"], termination_reason="cancelled")
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="malformed JSON"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+def test_real_app_server_cancellation_reaps_its_complete_process_group(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    pid_path = tmp_path / "app-server-pids"
+    ready_path = tmp_path / "app-server-ready"
+    script = r"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+
+pid_path = pathlib.Path(sys.argv[1])
+ready_path = pathlib.Path(sys.argv[2])
+version, user_agent, model, thread_id, turn_id, server_name = sys.argv[3:]
+
+def receive():
+    return json.loads(sys.stdin.readline())
+
+def emit(message):
+    print(json.dumps(message, separators=(",", ":")), flush=True)
+
+initialize = receive()
+emit({
+    "id": initialize["id"],
+    "result": {
+        "codexHome": "/home/agent/.codex",
+        "platformFamily": "unix",
+        "platformOs": "linux",
+        "userAgent": user_agent,
+    },
+})
+receive()
+thread_start = receive()
+thread = {
+    "id": thread_id,
+    "cliVersion": version,
+    "modelProvider": "alphaapollo",
+    "cwd": "/workspace",
+    "ephemeral": True,
+}
+emit({
+    "method": "mcpServer/startupStatus/updated",
+    "params": {
+        "name": server_name,
+        "status": "starting",
+        "threadId": thread_id,
+        "error": None,
+        "failureReason": None,
+    },
+})
+emit({
+    "id": thread_start["id"],
+    "result": {"thread": thread, "model": model, "modelProvider": "alphaapollo"},
+})
+emit({"method": "thread/started", "params": {"thread": thread}})
+emit({
+    "method": "mcpServer/startupStatus/updated",
+    "params": {
+        "name": server_name,
+        "status": "ready",
+        "threadId": thread_id,
+        "error": None,
+        "failureReason": None,
+    },
+})
+turn_start = receive()
+turn = {"id": turn_id, "status": "inProgress", "items": []}
+emit({"id": turn_start["id"], "result": {"turn": turn}})
+emit({
+    "method": "turn/started",
+    "params": {"threadId": thread_id, "turn": turn},
+})
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+pid_path.write_text(f"{os.getpid()}\n{child.pid}\n")
+ready_path.write_text("ready")
+time.sleep(60)
+"""
+    stop = threading.Event()
+    session = CodexAppServerSession(
+        model=MODEL,
+        expected_version=VERSION,
+        expected_user_agent=USER_AGENT,
+        launch_argv=(
+            sys.executable,
+            "-u",
+            "-c",
+            script,
+            str(pid_path),
+            str(ready_path),
+            VERSION,
+            USER_AGENT,
+            MODEL,
+            THREAD_ID,
+            TURN_ID,
+            BRIDGE_SERVER_NAME,
+        ),
+        process_opener=open_cli_process,
+        timeout_s=30,
+    )
+    session.bind_environment_capability(**bound_capability)
+    outcomes: list[ExternalRunOutcome] = []
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            outcomes.append(session.run(_task(), workspace=tmp_path, cancel=stop))
+        except BaseException as exc:  # noqa: BLE001 - asserted below
+            errors.append(exc)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    pids: tuple[int, ...] = ()
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                pids = tuple(int(line) for line in pid_path.read_text().splitlines())
+            except (FileNotFoundError, ValueError):
+                time.sleep(0.01)
+                continue
+            if ready_path.exists() and len(pids) == 2:
+                break
+        assert ready_path.exists() and len(pids) == 2
+
+        stop.set()
+        worker.join(timeout=5)
+
+        assert not worker.is_alive()
+        assert errors == []
+        assert len(outcomes) == 1
+        assert outcomes[0].termination_reason == "cancelled"
+        assert outcomes[0].provider_metadata["cancelled_by_runtime"] is True
+        assert outcomes[0].provider_metadata["app_server_initialized"] is True
+        assert outcomes[0].provider_metadata["mcp_ready"] is True
+        assert all(_pid_exited(pid, timeout_s=5) for pid in pids)
+    finally:
+        stop.set()
+        session.close()
+        worker.join(timeout=5)
+
+
+def _pid_exited(pid: int, *, timeout_s: float) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
 
 
 @pytest.mark.parametrize(

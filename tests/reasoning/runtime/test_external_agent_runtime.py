@@ -1226,6 +1226,98 @@ class TestRunBatchContract:
         with pytest.raises(RuntimeError, match="is closed"):
             runtime.run_batch([_task()])
 
+    def test_active_terminate_cancels_every_session_then_closes_on_batch_thread(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        entered = threading.Barrier(3)
+        release = threading.Event()
+        closed: list[str] = []
+        pre_cancelled: list[str] = []
+        workspaces: list[Path] = []
+        results: list[AgentResult] = []
+        errors: list[BaseException] = []
+        state_lock = threading.Lock()
+
+        class CancellableSession:
+            def __init__(self) -> None:
+                self.task_id: str | None = None
+
+            def run(
+                self,
+                task: AgentTask,
+                *,
+                workspace: Path,
+                cancel: threading.Event | None = None,
+            ) -> ExternalRunOutcome:
+                assert cancel is not None
+                self.task_id = task.task_id
+                with state_lock:
+                    workspaces.append(workspace)
+                    cancelled_before_run = cancel.is_set()
+                    if cancelled_before_run:
+                        pre_cancelled.append(task.task_id)
+                if not cancelled_before_run:
+                    entered.wait(timeout=5)
+                    assert cancel.wait(timeout=5)
+                    assert release.wait(timeout=5)
+                return ExternalRunOutcome(
+                    final_text="",
+                    termination_reason="cancelled",
+                    provider_metadata={"cancelled_by_runtime": True},
+                )
+
+            def close(self) -> None:
+                assert self.task_id is not None
+                with state_lock:
+                    closed.append(self.task_id)
+
+        root = tmp_path / "workspaces"
+        runtime = ExternalAgentRuntime(
+            CancellableSession,
+            agent="fake",
+            model="m",
+            workspace_root=root,
+            concurrency=2,
+        )
+
+        def run() -> None:
+            try:
+                results.extend(runtime.run_batch([_task("a"), _task("b"), _task("c")]))
+            except BaseException as exc:  # noqa: BLE001 - asserted below
+                errors.append(exc)
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        entered.wait(timeout=5)
+
+        runtime.terminate("operator_cancelled")
+
+        # terminate() only signals the batch. Its thread still owns session,
+        # socket, and workspace teardown after the session returns.
+        assert closed == []
+        assert all(workspace.is_dir() for workspace in workspaces)
+        with pytest.raises(RuntimeError, match="is closed"):
+            runtime.run_batch([_task("late")])
+        with pytest.raises(RuntimeError, match="is closed"):
+            runtime.configure_workspace_hooks(prepare=None, observe=None)
+        release.set()
+        worker.join(timeout=5)
+
+        assert not worker.is_alive()
+        assert errors == []
+        assert [result.task_id for result in results] == ["a", "b", "c"]
+        assert [result.termination_reason for result in results] == [
+            "cancelled",
+            "cancelled",
+            "cancelled",
+        ]
+        assert pre_cancelled == ["c"]
+        assert sorted(closed) == ["a", "b", "c"]
+        assert all(not workspace.exists() for workspace in workspaces)
+        assert root.is_dir() and list(root.iterdir()) == []
+        runtime.close()
+
 
 class TestWorkspaces:
     def test_each_task_gets_a_distinct_existing_workspace(self, tmp_path: Path) -> None:

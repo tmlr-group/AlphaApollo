@@ -41,6 +41,7 @@ from typing import Any, Protocol
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalRunOutcome
 
 __all__ = [
+    "CliProcessLaunchCancelled",
     "CliRun",
     "CliRunner",
     "CliSettings",
@@ -83,6 +84,10 @@ _MAX_QUEUED_PROCESS_RECORDS = 4096
 _MAX_PROCESS_RECORD_BYTES = 8 * 1024 * 1024
 
 _PROCESS_STREAM_CLOSED = object()
+
+
+class CliProcessLaunchCancelled(RuntimeError):
+    """An interactive process was cancelled before a child could be created."""
 
 
 class ManagedCliProcess:
@@ -533,7 +538,7 @@ def open_cli_process(
     if any(not callable(callback) for callback in callbacks):
         raise TypeError("CLI cleanup_callbacks entries must be callable")
     if cancel is not None and cancel.is_set():
-        raise RuntimeError("interactive CLI process was cancelled before launch")
+        raise CliProcessLaunchCancelled("interactive CLI process was cancelled before launch")
     try:
         process = subprocess.Popen(  # noqa: S603 - validated argv, no shell
             command,

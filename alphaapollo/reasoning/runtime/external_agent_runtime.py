@@ -282,8 +282,8 @@ def _bind_environment_capability(
 class _PostTerminationStop:
     """Arm one per-run cancellation Event after a bounded grace period."""
 
-    def __init__(self, grace_s: float) -> None:
-        self.event = threading.Event()
+    def __init__(self, grace_s: float, *, event: threading.Event | None = None) -> None:
+        self.event = event if event is not None else threading.Event()
         self._grace_s = grace_s
         self._lock = threading.Lock()
         self._armed = False
@@ -1164,6 +1164,8 @@ class ExternalAgentRuntime(AgentRuntime):
         )
         self._closed = False
         self._workspace_lock = threading.Lock()
+        self._accepting_batches = True
+        self._active_cancellations: set[threading.Event] = set()
         self._reused_root: Path | None = None
         self._cleanup_reused_root: Callable[[], None] | None = None
         self._reused_workspaces: set[Path] = set()
@@ -1177,20 +1179,19 @@ class ExternalAgentRuntime(AgentRuntime):
     ) -> None:
         """Bind one composition-owned per-task workspace lifecycle before execution."""
 
-        if self._closed:
-            raise RuntimeError("ExternalAgentRuntime is closed")
-        if self._workspace_prepare is not None or self._workspace_observe is not None:
-            raise RuntimeError("workspace hooks are already configured")
         if prepare is not None and not callable(prepare):
             raise TypeError("prepare must be callable when provided")
         if observe is not None and not callable(observe):
             raise TypeError("observe must be callable when provided")
-        self._workspace_prepare = prepare
-        self._workspace_observe = observe
+        with self._workspace_lock:
+            if self._closed or not self._accepting_batches:
+                raise RuntimeError("ExternalAgentRuntime is closed")
+            if self._workspace_prepare is not None or self._workspace_observe is not None:
+                raise RuntimeError("workspace hooks are already configured")
+            self._workspace_prepare = prepare
+            self._workspace_observe = observe
 
     def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
-        if self._closed:
-            raise RuntimeError("ExternalAgentRuntime is closed")
         if isinstance(tasks, (str, bytes)) or not isinstance(tasks, Sequence):
             raise TypeError("tasks must be a sequence of AgentTask")
         materialized = tuple(tasks)
@@ -1199,8 +1200,6 @@ class ExternalAgentRuntime(AgentRuntime):
         identities = [task.task_id for task in materialized]
         if len(set(identities)) != len(identities):
             raise ValueError("tasks must have unique task_id values")
-        if not materialized:
-            return []
         if self._environment_factory is None and any(task.task_payload for task in materialized):
             raise ValueError(
                 "task_payload requires environment_factory; an external agent session "
@@ -1214,7 +1213,19 @@ class ExternalAgentRuntime(AgentRuntime):
                 {"system": task.system, "prompt": task.prompt, "metadata": dict(task.metadata)}
             )
 
-        workspaces, cleanup_workspaces = self._prepare_workspaces(materialized)
+        with self._workspace_lock:
+            if self._closed or not self._accepting_batches:
+                raise RuntimeError("ExternalAgentRuntime is closed")
+            if not materialized:
+                return []
+            cancellation_events = tuple(threading.Event() for _ in materialized)
+            self._active_cancellations.update(cancellation_events)
+
+        try:
+            workspaces, cleanup_workspaces = self._prepare_workspaces(materialized)
+        except BaseException:
+            self._finish_batch(cancellation_events)
+            raise
         sessions: list[ExternalAgentSession] = []
         environments: list[Any] = []
         environments_lock = threading.Lock()
@@ -1264,7 +1275,10 @@ class ExternalAgentRuntime(AgentRuntime):
                             environment_socket as socket_bridge,
                         )
 
-                        post_termination_stop = _PostTerminationStop(self._post_termination_grace_s)
+                        post_termination_stop = _PostTerminationStop(
+                            self._post_termination_grace_s,
+                            event=cancellation_events[index],
+                        )
                         if self._environment_capability_transport == "mcp_task_socket":
                             episode_id = _new_environment_episode_id(task.task_id)
                             environment_socket = socket_bridge.RuntimeEnvironmentTaskSocket(
@@ -1312,11 +1326,7 @@ class ExternalAgentRuntime(AgentRuntime):
                         session,
                         session_task,
                         workspace=workspaces[index],
-                        cancel=(
-                            post_termination_stop.event
-                            if post_termination_stop is not None
-                            else None
-                        ),
+                        cancel=cancellation_events[index],
                     )
                     runtime_seconds = time.perf_counter() - started
                     # The process has returned; a grace timer is no longer
@@ -1442,35 +1452,88 @@ class ExternalAgentRuntime(AgentRuntime):
                         _add_exception_note(
                             primary_error, f"external-agent cleanup also failed: {cleanup_failure}"
                         )
+            runtime_close_error: BaseException | None = None
+            try:
+                self._finish_batch(cancellation_events)
+            except BaseException as exc:  # noqa: BLE001 - lifecycle cleanup is observable
+                runtime_close_error = exc
+            if primary_error is not None:
+                if runtime_close_error is not None:
+                    _add_exception_note(
+                        primary_error,
+                        f"external-agent Runtime cleanup also failed: {runtime_close_error}",
+                    )
             elif errors:
                 if cleanup_error is not None:
                     _add_exception_note(
                         errors[0], f"external-agent workspace cleanup also failed: {cleanup_error}"
                     )
+                if runtime_close_error is not None:
+                    _add_exception_note(
+                        errors[0],
+                        f"external-agent Runtime cleanup also failed: {runtime_close_error}",
+                    )
                 raise errors[0]
             elif cleanup_error is not None:
+                if runtime_close_error is not None:
+                    _add_exception_note(
+                        cleanup_error,
+                        f"external-agent Runtime cleanup also failed: {runtime_close_error}",
+                    )
                 raise cleanup_error
+            elif runtime_close_error is not None:
+                raise runtime_close_error
 
     def close(self) -> None:
         with self._workspace_lock:
             if self._closed:
                 return
-            if self._active_reused_workspaces:
+            if self._active_cancellations:
                 raise RuntimeError("cannot close ExternalAgentRuntime while a batch is active")
-            self._closed = True
-            if self._reuse_workspace and not self._keep_workspaces:
-                for workspace in self._reused_workspaces:
-                    self._remove_workspace_tree(workspace)
-                if self._cleanup_reused_root is not None:
-                    self._cleanup_reused_root()
-            self._reused_workspaces.clear()
-            self._active_reused_workspaces.clear()
-            self._reused_root = None
-            self._cleanup_reused_root = None
+            self._accepting_batches = False
+            self._close_idle_locked()
 
     def terminate(self, reason: str = "workflow_shutdown") -> None:
         del reason
-        self.close()
+        with self._workspace_lock:
+            if self._closed:
+                return
+            self._accepting_batches = False
+            active = tuple(self._active_cancellations)
+            if not active:
+                self._close_idle_locked()
+                return
+        # The shared CLI owner observes these Events and remains solely
+        # responsible for process-group termination and reaping. Session,
+        # socket, Environment, and workspace cleanup stay on the batch thread.
+        for cancel in active:
+            cancel.set()
+
+    def _finish_batch(self, cancellations: Sequence[threading.Event]) -> None:
+        """Retire one batch and complete a deferred terminate after cleanup."""
+
+        with self._workspace_lock:
+            self._active_cancellations.difference_update(cancellations)
+            if not self._active_cancellations and not self._accepting_batches:
+                self._close_idle_locked()
+
+    def _close_idle_locked(self) -> None:
+        """Close persistent workspace state while ``_workspace_lock`` is held."""
+
+        if self._closed:
+            return
+        if self._active_cancellations:
+            raise RuntimeError("cannot close ExternalAgentRuntime while a batch is active")
+        self._closed = True
+        if self._reuse_workspace and not self._keep_workspaces:
+            for workspace in self._reused_workspaces:
+                self._remove_workspace_tree(workspace)
+            if self._cleanup_reused_root is not None:
+                self._cleanup_reused_root()
+        self._reused_workspaces.clear()
+        self._active_reused_workspaces.clear()
+        self._reused_root = None
+        self._cleanup_reused_root = None
 
     def _workspace_base(self) -> tuple[Path, Callable[[], None]]:
         if self._workspace_root is not None:

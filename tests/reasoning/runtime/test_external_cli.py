@@ -21,6 +21,7 @@ import pytest
 
 from alphaapollo.reasoning.runtime.external import cli as cli_module
 from alphaapollo.reasoning.runtime.external.cli import (
+    CliProcessLaunchCancelled,
     CliRun,
     CliSettings,
     finalize_outcome,
@@ -1058,7 +1059,7 @@ def test_open_cli_process_rejects_a_pre_cancelled_launch(
         lambda *_args, **_kwargs: pytest.fail("pre-cancelled process must not spawn"),
     )
 
-    with pytest.raises(RuntimeError, match="cancelled before launch"):
+    with pytest.raises(CliProcessLaunchCancelled, match="cancelled before launch"):
         open_cli_process(
             ["agent"],
             workspace=tmp_path,

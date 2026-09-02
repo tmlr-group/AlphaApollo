@@ -42,7 +42,11 @@ from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
     TASK_SOCKET_DESCRIPTOR_NAME,
     TaskSocketDescriptor,
 )
-from alphaapollo.reasoning.runtime.external.cli import ManagedCliProcess, open_cli_process
+from alphaapollo.reasoning.runtime.external.cli import (
+    CliProcessLaunchCancelled,
+    ManagedCliProcess,
+    open_cli_process,
+)
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
@@ -106,6 +110,10 @@ class CodexAppServerError(RuntimeError):
     """The reviewed Codex process or its app-server protocol failed closed."""
 
 
+class _CodexAppServerCancelled(CodexAppServerError):
+    """The shared process owner cancelled this app-server invocation."""
+
+
 class CodexProcessOpener(Protocol):
     """The interactive launch seam implemented by ``BubblewrapCliRunner.open``."""
 
@@ -128,6 +136,38 @@ class _EnvironmentCapability:
     episode_id: str
     schema_sha256: str
     tools: tuple[dict[str, Any], ...]
+
+
+def _cancelled_provider_metadata(
+    capability: _EnvironmentCapability,
+    *,
+    thread_id: str | None = None,
+    turn_id: str | None = None,
+    app_server_initialized: bool = False,
+    mcp_ready: bool = False,
+    partial_stream: bool = False,
+    user_agent: str | None = None,
+    cli_version: str | None = None,
+) -> dict[str, Any]:
+    """Record only cancellation facts observed before the process stopped."""
+
+    metadata: dict[str, Any] = {
+        "protocol": "codex_app_server_v2",
+        "thread_id": thread_id,
+        "turn_id": turn_id,
+        "episode_id": capability.episode_id,
+        "mcp_schema_sha256": capability.schema_sha256,
+        "turn_status": "cancelled",
+        "cancelled_by_runtime": True,
+        "partial_stream": partial_stream,
+        "app_server_initialized": app_server_initialized,
+        "mcp_ready": mcp_ready,
+    }
+    if user_agent is not None:
+        metadata["user_agent"] = user_agent
+    if cli_version is not None:
+        metadata["cli_version"] = cli_version
+    return metadata
 
 
 class CodexAppServerSession:
@@ -265,13 +305,26 @@ class CodexAppServerSession:
                 raise ValueError("task-socket descriptor must belong to the task workspace")
             self._ran = True
 
-        process = self._process_opener(
-            self._launch_argv,
-            workspace=workspace,
-            timeout_s=self._timeout_s,
-            env={},
-            cancel=cancel,
-        )
+        if cancel is not None and cancel.is_set():
+            return ExternalRunOutcome(
+                final_text="",
+                termination_reason="cancelled",
+                provider_metadata=_cancelled_provider_metadata(capability),
+            )
+        try:
+            process = self._process_opener(
+                self._launch_argv,
+                workspace=workspace,
+                timeout_s=self._timeout_s,
+                env={},
+                cancel=cancel,
+            )
+        except CliProcessLaunchCancelled:
+            return ExternalRunOutcome(
+                final_text="",
+                termination_reason="cancelled",
+                provider_metadata=_cancelled_provider_metadata(capability),
+            )
         try:
             _require_managed_process_surface(process)
         except BaseException:
@@ -382,44 +435,69 @@ class _AppServerDriver:
         self._events: list[ExternalEvent] = []
         self._final_text = ""
         self._token_usage: dict[str, Any] | None = None
+        self._app_server_initialized = False
+        self._validated_user_agent: str | None = None
+        self._validated_cli_version: str | None = None
         self._mcp_startup_seen = False
         self._mcp_ready = False
         self._mcp_thread_id: str | None = None
 
     def run(self) -> ExternalRunOutcome:
-        initialize_id = self._send_request(
-            "initialize",
-            {
-                "clientInfo": {
-                    "name": "alphaapollo",
-                    "title": "AlphaApollo Robotics Evaluation",
-                    "version": "1",
+        try:
+            initialize_id = self._send_request(
+                "initialize",
+                {
+                    "clientInfo": {
+                        "name": "alphaapollo",
+                        "title": "AlphaApollo Robotics Evaluation",
+                        "version": "1",
+                    },
+                    "capabilities": {"experimentalApi": False},
                 },
-                "capabilities": {"experimentalApi": False},
-            },
-        )
-        initialize = self._read_response(initialize_id)
-        self._validate_initialize(initialize)
-        self._send_notification("initialized")
+            )
+            initialize = self._read_response(initialize_id)
+            self._validate_initialize(initialize)
+            self._send_notification("initialized")
+            self._app_server_initialized = True
 
-        thread_id = self._start_thread()
-        turn_id, completed_turn = self._start_and_drive_turn(thread_id)
-        usage = _normalized_usage(self._token_usage)
-        return ExternalRunOutcome(
-            final_text=self._final_text,
-            events=tuple(self._events),
-            termination_reason="final",
-            usage=usage,
-            provider_metadata={
-                "protocol": "codex_app_server_v2",
-                "user_agent": self._expected_user_agent,
-                "thread_id": thread_id,
-                "turn_id": turn_id,
-                "episode_id": self._capability.episode_id,
-                "mcp_schema_sha256": self._capability.schema_sha256,
-                "turn_status": completed_turn["status"],
-            },
-        )
+            thread_id = self._start_thread()
+            turn_id, completed_turn = self._start_and_drive_turn(thread_id)
+            usage = _normalized_usage(self._token_usage)
+            return ExternalRunOutcome(
+                final_text=self._final_text,
+                events=tuple(self._events),
+                termination_reason="final",
+                usage=usage,
+                provider_metadata={
+                    "protocol": "codex_app_server_v2",
+                    "user_agent": self._expected_user_agent,
+                    "thread_id": thread_id,
+                    "turn_id": turn_id,
+                    "episode_id": self._capability.episode_id,
+                    "mcp_schema_sha256": self._capability.schema_sha256,
+                    "turn_status": completed_turn["status"],
+                },
+            )
+        except _CodexAppServerCancelled:
+            # Cancellation is typed only at the one point where cli.py, the
+            # process-group owner, has made that verdict authoritative. A
+            # malformed message or any other protocol error still escapes.
+            return ExternalRunOutcome(
+                final_text=self._final_text,
+                events=tuple(self._events),
+                termination_reason="cancelled",
+                usage=_normalized_usage(self._token_usage),
+                provider_metadata=_cancelled_provider_metadata(
+                    self._capability,
+                    thread_id=self._thread_id,
+                    turn_id=self._turn_id,
+                    app_server_initialized=self._app_server_initialized,
+                    mcp_ready=self._mcp_ready,
+                    partial_stream=True,
+                    user_agent=self._validated_user_agent,
+                    cli_version=self._validated_cli_version,
+                ),
+            )
 
     def _start_thread(self) -> str:
         sandbox_descriptor = _SANDBOX_WORKSPACE / self._capability.descriptor_path.name
@@ -667,6 +745,9 @@ class _AppServerDriver:
             raise CodexAppServerError("Codex thread did not use the isolated workspace")
         if thread.get("ephemeral") is not True:
             raise CodexAppServerError("Codex thread is not ephemeral")
+        cli_version = thread.get("cliVersion")
+        assert isinstance(cli_version, str)
+        self._validated_cli_version = cli_version
 
     def _handle_item_started(self, params: Mapping[str, Any]) -> None:
         self._require_turn(params)
@@ -808,6 +889,9 @@ class _AppServerDriver:
             raise CodexAppServerError("Codex app-server is not the reviewed Linux platform")
         if result.get("codexHome") != str(self._expected_codex_home):
             raise CodexAppServerError("Codex app-server did not use the isolated empty home")
+        user_agent = result.get("userAgent")
+        assert isinstance(user_agent, str)
+        self._validated_user_agent = user_agent
 
     def _require_thread(self, params: Mapping[str, Any]) -> None:
         if _required_text(params, "threadId", "app-server notification") != self._thread_id:
@@ -828,15 +912,19 @@ class _AppServerDriver:
         self._write_message({"method": method})
 
     def _write_message(self, message: Mapping[str, Any]) -> None:
+        line = json.dumps(
+            dict(message),
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
         try:
-            line = json.dumps(
-                dict(message),
-                allow_nan=False,
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
             self._process.write_line(line)
         except BaseException as exc:
+            if self._process.termination_reason == "cancelled":
+                raise _CodexAppServerCancelled(
+                    "Codex app-server was cancelled while writing"
+                ) from exc
             raise CodexAppServerError("failed to write an app-server JSONL message") from exc
 
     def _read_response(self, request_id: int) -> Mapping[str, Any]:
@@ -867,9 +955,15 @@ class _AppServerDriver:
         try:
             line = self._process.read_line()
         except BaseException as exc:
+            if self._process.termination_reason == "cancelled":
+                raise _CodexAppServerCancelled(
+                    "Codex app-server was cancelled while reading"
+                ) from exc
             raise CodexAppServerError("failed to read the app-server JSONL stream") from exc
         if line is None:
             reason = self._process.termination_reason
+            if reason == "cancelled":
+                raise _CodexAppServerCancelled("Codex app-server was cancelled")
             suffix = f" after {reason}" if reason is not None else ""
             raise CodexAppServerError(f"Codex app-server reached unexpected EOF{suffix}")
         try:

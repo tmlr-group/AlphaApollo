@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import socket
+import ssl
 import threading
 import time
 from collections.abc import Iterable
@@ -18,6 +20,9 @@ import pytest
 
 from alphaapollo.reasoning.runtime.external.agents._codex.relay import (
     StrictResponsesRelay,
+)
+from alphaapollo.reasoning.runtime.external.bridge import (
+    responses_model_proxy as responses_proxy_module,
 )
 from alphaapollo.reasoning.runtime.external.bridge.model_proxy import (
     MODEL_PROXY_DESCRIPTOR_NAME,
@@ -578,6 +583,7 @@ def test_manifest_patch_contract_exposes_non_deferred_namespace_on_first_request
     assert frames[-1]["kind"] == "responses_end"
     assert len(transport.requests) == 1
     assert transport.requests[0].body == body
+    assert host.validated_request_count == 1
 
 
 @pytest.mark.parametrize("include_search_output", [False, True])
@@ -962,6 +968,7 @@ def test_client_disconnect_sets_the_host_cancel_event(tmp_path: Path) -> None:
         assert not thread.is_alive()
         assert errors == []
         assert len(transport.requests) == 1
+        host.raise_if_failed()
     finally:
         host.close()
 
@@ -1227,6 +1234,10 @@ def test_fixed_http_transport_streams_chunked_data_and_revokes_stalled_reads(
             ),
             cancel,
         )
+        with transport._lock:  # noqa: SLF001 - verify the live real-socket contract
+            (connection_owner,) = transport._connections  # noqa: SLF001
+        assert connection_owner.raw_socket is not None
+        assert connection_owner.raw_socket.gettimeout() == 5
 
         def read_body() -> None:
             assert response is not None
@@ -1336,15 +1347,18 @@ def test_fixed_http_transport_cancellation_revokes_a_stalled_request_write() -> 
 def test_fixed_http_transport_bounds_the_uncaptured_dial_phase(monkeypatch: Any) -> None:
     dial_timeouts: list[float] = []
 
-    def stalled_dial(
-        _address: tuple[str, int],
-        *,
-        timeout: float,
-        source_address: tuple[str, int] | None,
-    ) -> socket.socket:
-        assert source_address is None
-        dial_timeouts.append(timeout)
-        raise TimeoutError("dial stalled")
+    class _DialSocket:
+        def settimeout(self, timeout: float) -> None:
+            dial_timeouts.append(timeout)
+
+        def connect(self, _address: tuple[Any, ...]) -> None:
+            raise TimeoutError("dial stalled")
+
+        def shutdown(self, _how: int) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
 
     class _Connection:
         sock = None
@@ -1364,10 +1378,10 @@ def test_fixed_http_transport_bounds_the_uncaptured_dial_phase(monkeypatch: Any)
         def close(self) -> None:
             return None
 
-    monkeypatch.setattr("socket.create_connection", stalled_dial)
+    monkeypatch.setattr("socket.socket", lambda *_args: _DialSocket())
     monkeypatch.setattr("http.client.HTTPSConnection", _Connection)
     transport = FixedHttpResponsesTransport(
-        endpoint="https://provider.example/v1/responses",
+        endpoint="https://127.0.0.1/v1/responses",
         authorization="Bearer host-secret",
     )
     request = ResponsesUpstreamRequest(
@@ -1381,7 +1395,370 @@ def test_fixed_http_transport_bounds_the_uncaptured_dial_phase(monkeypatch: Any)
         transport.send(request, threading.Event())
     transport.close()
 
-    assert dial_timeouts == [1.0]
+    assert len(dial_timeouts) == 1
+    assert 0 < dial_timeouts[0] <= 1.0
+
+
+def test_fixed_http_transport_falls_back_to_the_next_resolved_address(
+    monkeypatch: Any,
+) -> None:
+    attempts: list[tuple[Any, ...]] = []
+
+    class _CandidateSocket:
+        def __init__(self, *, fails: bool) -> None:
+            self.fails = fails
+            self.closed = False
+            self.timeouts: list[float] = []
+
+        def settimeout(self, timeout: float) -> None:
+            self.timeouts.append(timeout)
+
+        def connect(self, address: tuple[Any, ...]) -> None:
+            attempts.append(address)
+            if self.fails:
+                time.sleep(self.timeouts[-1] + 0.001)
+                raise TimeoutError("first address was blackholed")
+
+        def shutdown(self, _how: int) -> None:
+            return None
+
+        def close(self) -> None:
+            self.closed = True
+
+    first = _CandidateSocket(fails=True)
+    second = _CandidateSocket(fails=False)
+    candidates = iter((first, second))
+    monkeypatch.setattr("socket.socket", lambda *_args: next(candidates))
+    monkeypatch.setattr(responses_proxy_module, "_TCP_FALLBACK_SLICE_S", 0.01)
+    monkeypatch.setattr(
+        responses_proxy_module,
+        "_resolve_endpoint_addresses",
+        lambda *_args, **_kwargs: (
+            (socket.AF_INET6, socket.SOCK_STREAM, 0, ("::1", 443, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 0, ("127.0.0.1", 443)),
+        ),
+    )
+    connection = responses_proxy_module.http.client.HTTPConnection(
+        "provider.example",
+        443,
+        timeout=3,
+    )
+    owner = responses_proxy_module._HttpConnectionOwner(connection)
+    responses_proxy_module._install_bounded_connector(
+        connection,
+        owner,
+        cancel=threading.Event(),
+        deadline=time.monotonic() + 2,
+    )
+
+    connected = connection._create_connection(  # noqa: SLF001 - exercise installed seam
+        ("provider.example", 443),
+        3,
+        None,
+    )
+    assert connected is second
+    assert attempts == [("::1", 443, 0, 0), ("127.0.0.1", 443)]
+    assert first.timeouts[0] == pytest.approx(0.01)
+    assert first.closed is True
+    assert owner.raw_socket is second
+    owner.close()
+    assert second.closed is True
+
+
+def test_fixed_https_transport_restores_the_request_timeout_after_handshake(
+    monkeypatch: Any,
+) -> None:
+    request_timeout_s = 7.0
+    raw_timeouts: list[float] = []
+    tls_timeouts: list[float] = []
+    requested = False
+
+    class _RawSocket:
+        def settimeout(self, timeout: float) -> None:
+            raw_timeouts.append(timeout)
+
+        def connect(self, _address: tuple[Any, ...]) -> None:
+            return None
+
+        def shutdown(self, _how: int) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    class _TlsSocket:
+        def settimeout(self, timeout: float) -> None:
+            tls_timeouts.append(timeout)
+
+        def do_handshake(self) -> None:
+            return None
+
+        def shutdown(self, _how: int) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    class _Response:
+        status = 200
+        reason = "OK"
+
+        def getheaders(self) -> list[tuple[str, str]]:
+            return [("Content-Type", "text/event-stream")]
+
+        def read1(self, _size: int) -> bytes:
+            return b""
+
+    tls_socket = _TlsSocket()
+
+    class _Connection:
+        sock = None
+
+        def __init__(self, host: str, port: int | None, timeout: float) -> None:
+            self.host = host
+            self.port = port or 443
+            self.timeout = timeout
+            self.source_address = None
+            self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+        def request(self, *_args: Any, **_kwargs: Any) -> None:
+            nonlocal requested
+            requested = True
+            assert self.sock is tls_socket
+            assert tls_timeouts[-1] == request_timeout_s
+
+        def getresponse(self) -> _Response:
+            return _Response()
+
+        def close(self) -> None:
+            return None
+
+    def wrap_socket(
+        _context: ssl.SSLContext,
+        raw_socket: Any,
+        *,
+        server_hostname: str,
+        do_handshake_on_connect: bool,
+    ) -> _TlsSocket:
+        assert isinstance(raw_socket, _RawSocket)
+        assert server_hostname == "127.0.0.1"
+        assert do_handshake_on_connect is False
+        return tls_socket
+
+    monkeypatch.setattr("socket.socket", lambda *_args: _RawSocket())
+    monkeypatch.setattr("http.client.HTTPSConnection", _Connection)
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap_socket)
+    transport = FixedHttpResponsesTransport(
+        endpoint="https://127.0.0.1/v1/responses",
+        authorization="Bearer host-secret",
+    )
+    response = transport.send(
+        ResponsesUpstreamRequest(
+            request_id="request-successful-tls",
+            body=_body(),
+            headers=(("content-type", "application/json"),),
+            timeout_s=request_timeout_s,
+        ),
+        threading.Event(),
+    )
+
+    assert requested is True
+    assert raw_timeouts and 0 < raw_timeouts[-1] <= 1
+    assert tls_timeouts[0] <= responses_proxy_module._TLS_HANDSHAKE_POLL_S
+    assert tls_timeouts[-1] == request_timeout_s
+    response.close()
+    transport.close()
+
+
+def test_fixed_http_transport_bounds_a_real_https_handshake_stall() -> None:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(5)
+    port = listener.getsockname()[1]
+    accepted = threading.Event()
+    release_server = threading.Event()
+
+    def accept_without_tls() -> None:
+        connection: socket.socket | None = None
+        try:
+            connection, _address = listener.accept()
+            accepted.set()
+            release_server.wait(5)
+        finally:
+            if connection is not None:
+                connection.close()
+            listener.close()
+
+    server = threading.Thread(target=accept_without_tls, daemon=True)
+    server.start()
+    transport = FixedHttpResponsesTransport(
+        endpoint=f"https://127.0.0.1:{port}/v1/responses",
+        authorization="Bearer host-secret",
+    )
+    cancel = threading.Event()
+    send_done = threading.Event()
+    send_errors: list[BaseException] = []
+
+    def send_request() -> None:
+        try:
+            transport.send(
+                ResponsesUpstreamRequest(
+                    request_id="request-stalled-tls",
+                    body=_body(),
+                    headers=(("content-type", "application/json"),),
+                    timeout_s=300,
+                ),
+                cancel,
+            )
+        except BaseException as exc:  # noqa: BLE001 - asserted via thread completion
+            send_errors.append(exc)
+        finally:
+            send_done.set()
+
+    sender = threading.Thread(target=send_request, daemon=True)
+    sender.start()
+    try:
+        assert accepted.wait(1)
+        started = time.monotonic()
+        cancel.set()
+        assert send_done.wait(2), "TLS cancellation must retire the connection owner"
+        assert time.monotonic() - started < 2
+        assert send_errors
+        sender.join(timeout=2)
+        assert not sender.is_alive()
+    finally:
+        cancel.set()
+        transport.close()
+        release_server.set()
+        sender.join(timeout=2)
+        server.join(timeout=2)
+
+
+def test_fixed_http_transport_terminates_a_stalled_dns_resolver(
+    monkeypatch: Any,
+    tmp_path: Path,
+) -> None:
+    resolver_runs: list[Any] = []
+    resolver_pid_path = tmp_path / "resolver.pid"
+    original_runner = responses_proxy_module.host_cli_runner
+
+    def record_run(*args: Any, **kwargs: Any) -> Any:
+        run = original_runner(*args, **kwargs)
+        resolver_runs.append(run)
+        return run
+
+    monkeypatch.setattr(
+        responses_proxy_module,
+        "_DNS_RESOLVER_PROGRAM",
+        "import os, pathlib, time; "
+        f"pathlib.Path({str(resolver_pid_path)!r}).write_text(str(os.getpid())); "
+        "time.sleep(60)",
+    )
+    monkeypatch.setattr(responses_proxy_module, "host_cli_runner", record_run)
+    transport = FixedHttpResponsesTransport(
+        endpoint="https://provider.example/v1/responses",
+        authorization="Bearer host-secret",
+    )
+    cancel = threading.Event()
+    send_done = threading.Event()
+    send_errors: list[BaseException] = []
+
+    def send_request() -> None:
+        try:
+            transport.send(
+                ResponsesUpstreamRequest(
+                    request_id="request-stalled-dns",
+                    body=_body(),
+                    headers=(("content-type", "application/json"),),
+                    timeout_s=300,
+                ),
+                cancel,
+            )
+        except BaseException as exc:  # noqa: BLE001 - asserted via thread completion
+            send_errors.append(exc)
+        finally:
+            send_done.set()
+
+    sender = threading.Thread(target=send_request, daemon=True)
+    sender.start()
+    try:
+        resolver_started_deadline = time.monotonic() + 2
+        while not resolver_pid_path.exists() and time.monotonic() < resolver_started_deadline:
+            time.sleep(0.01)
+        assert resolver_pid_path.exists(), "the real resolver child must start before cancellation"
+        resolver_pid = int(resolver_pid_path.read_text())
+        started = time.monotonic()
+        cancel.set()
+        assert send_done.wait(2), "DNS cancellation must terminate and reap its resolver"
+        assert time.monotonic() - started < 2
+        assert send_errors
+        assert resolver_runs and resolver_runs[0].cancelled is True
+        assert resolver_runs[0].cleanup_incomplete is False
+        with pytest.raises(ProcessLookupError):
+            os.kill(resolver_pid, 0)
+    finally:
+        cancel.set()
+        transport.close()
+        sender.join(timeout=2)
+
+
+def test_fixed_http_transport_times_out_and_reaps_a_stalled_dns_resolver(
+    monkeypatch: Any,
+    tmp_path: Path,
+) -> None:
+    resolver_runs: list[Any] = []
+    resolver_pid_path = tmp_path / "resolver.pid"
+    original_runner = responses_proxy_module.host_cli_runner
+
+    def record_run(*args: Any, **kwargs: Any) -> Any:
+        run = original_runner(*args, **kwargs)
+        resolver_runs.append(run)
+        return run
+
+    monkeypatch.setattr(
+        responses_proxy_module,
+        "_DNS_RESOLVER_PROGRAM",
+        "import os, pathlib, time; "
+        f"pathlib.Path({str(resolver_pid_path)!r}).write_text(str(os.getpid())); "
+        "time.sleep(60)",
+    )
+    monkeypatch.setattr(responses_proxy_module, "host_cli_runner", record_run)
+
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="resolution exceeded"):
+        responses_proxy_module._resolve_endpoint_addresses(
+            "provider.example",
+            443,
+            cancel=threading.Event(),
+            deadline=time.monotonic() + 0.5,
+        )
+
+    assert time.monotonic() - started < 2
+    assert resolver_runs and resolver_runs[0].timed_out is True
+    assert resolver_runs[0].cleanup_incomplete is False
+    assert resolver_pid_path.exists()
+    resolver_pid = int(resolver_pid_path.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(resolver_pid, 0)
+
+
+def test_fixed_http_transport_resolves_hostnames_in_the_bounded_helper() -> None:
+    addresses = responses_proxy_module._resolve_endpoint_addresses(
+        "localhost",
+        443,
+        cancel=threading.Event(),
+        deadline=time.monotonic() + 2,
+    )
+
+    assert addresses
+    assert all(
+        family in {socket.AF_INET, socket.AF_INET6}
+        and socktype == socket.SOCK_STREAM
+        and sockaddr[1] == 443
+        for family, socktype, _proto, sockaddr in addresses
+    )
 
 
 def test_fixed_http_transport_never_retries_a_failed_request(monkeypatch: Any) -> None:

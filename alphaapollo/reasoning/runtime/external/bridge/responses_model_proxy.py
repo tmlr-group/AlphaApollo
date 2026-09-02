@@ -24,11 +24,14 @@ import binascii
 import contextlib
 import hmac
 import http.client
+import ipaddress
 import json
 import math
 import queue
 import re
 import socket
+import ssl
+import sys
 import threading
 import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -41,6 +44,7 @@ from urllib.parse import SplitResult, urlsplit
 from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
     AuthenticatedTaskSocketServer,
 )
+from alphaapollo.reasoning.runtime.external.cli import host_cli_runner
 
 __all__ = [
     "RESPONSES_MODEL_PROXY_DESCRIPTOR_NAME",
@@ -86,8 +90,34 @@ _START_KIND = RESPONSES_MODEL_START_KIND
 _BODY_KIND = RESPONSES_MODEL_BODY_KIND
 _END_KIND = RESPONSES_MODEL_END_KIND
 _ERROR_KIND = RESPONSES_MODEL_ERROR_KIND
+# One absolute deadline covers endpoint resolution, TCP connect, and TLS setup.
 _HTTP_CONNECT_TIMEOUT_S = 1.0
 _HTTP_REVOKE_TIMEOUT_S = 2.0
+_TCP_FALLBACK_SLICE_S = 0.25
+_TLS_HANDSHAKE_POLL_S = 0.05
+_DNS_RESOLVER_MAX_OUTPUT_BYTES = 64 * 1024
+_DNS_RESOLVER_PROGRAM = """
+import json
+import socket
+import sys
+
+records = []
+seen = set()
+for family, socktype, proto, _canonname, sockaddr in socket.getaddrinfo(
+    sys.argv[1], int(sys.argv[2]), type=socket.SOCK_STREAM
+):
+    if family not in (socket.AF_INET, socket.AF_INET6):
+        continue
+    record = [family, socktype, proto, list(sockaddr)]
+    key = json.dumps(record, separators=(",", ":"))
+    if key in seen:
+        continue
+    seen.add(key)
+    records.append(record)
+    if len(records) == 32:
+        break
+sys.stdout.write(json.dumps(records, separators=(",", ":")))
+"""
 _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}")
 _HEADER_NAME_PATTERN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _FORWARDED_REQUEST_HEADERS = frozenset(
@@ -379,6 +409,14 @@ class _HttpConnectionOwner:
         _close_raw_socket(raw_socket)
         raise ResponsesModelProxyError("upstream HTTP connection was revoked")
 
+    def discard_raw_socket(self, raw_socket: socket.socket) -> None:
+        """Close one failed connection candidate through the lifecycle owner."""
+
+        with self._lock:
+            if self._socket is raw_socket:
+                self._socket = None
+        _close_raw_socket(raw_socket)
+
     @contextlib.contextmanager
     def io(self) -> Iterator[None]:
         """Mark an operation so close never races ``HTTPResponse`` internals."""
@@ -477,29 +515,229 @@ def _install_bounded_connector(
     connection: http.client.HTTPConnection,
     owner: _HttpConnectionOwner,
     *,
-    request_timeout_s: float,
+    cancel: threading.Event,
+    deadline: float,
 ) -> None:
-    """Bound the dial phase whose socket is not yet visible to cancellation."""
+    """Give HTTPConnection a bounded, cancellable DNS and TCP connector."""
 
     def create_connection(
         address: tuple[str, int],
         _timeout: object = None,
         source_address: tuple[str, int] | None = None,
     ) -> socket.socket:
-        raw_socket = socket.create_connection(
-            address,
-            timeout=min(float(request_timeout_s), _HTTP_CONNECT_TIMEOUT_S),
-            source_address=source_address,
+        addresses = _resolve_endpoint_addresses(
+            address[0],
+            address[1],
+            cancel=cancel,
+            deadline=deadline,
         )
-        try:
-            owner.capture_raw_socket(raw_socket)
-            raw_socket.settimeout(request_timeout_s)
-            return raw_socket
-        except BaseException:
-            _close_raw_socket(raw_socket)
-            raise
+        last_error: OSError | None = None
+        for index, (family, socktype, proto, sockaddr) in enumerate(addresses):
+            if cancel.is_set() or owner.revoked:
+                raise ResponsesModelProxyError("upstream HTTP connection was revoked")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("upstream HTTP connection exceeded its deadline")
+            # A blackholed first DNS answer must not consume the entire shared
+            # connect deadline and starve a healthy fallback address. The last
+            # candidate receives every remaining millisecond.
+            candidates_left = len(addresses) - index
+            candidate_timeout = (
+                remaining
+                if candidates_left == 1
+                else min(remaining / candidates_left, _TCP_FALLBACK_SLICE_S)
+            )
+            raw_socket: socket.socket | None = None
+            captured = False
+            try:
+                raw_socket = socket.socket(family, socktype, proto)
+                raw_socket.settimeout(candidate_timeout)
+                if source_address is not None:
+                    raw_socket.bind(source_address)
+                owner.capture_raw_socket(raw_socket)
+                captured = True
+                raw_socket.connect(sockaddr)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("upstream HTTP connection exceeded its deadline")
+                raw_socket.settimeout(remaining)
+                return raw_socket
+            except OSError as exc:
+                last_error = exc
+                if captured and raw_socket is not None:
+                    owner.discard_raw_socket(raw_socket)
+                elif raw_socket is not None:
+                    _close_raw_socket(raw_socket)
+        if last_error is not None:
+            raise last_error
+        raise ResponsesModelProxyError("upstream endpoint resolved no usable address")
 
     connection._create_connection = create_connection  # type: ignore[attr-defined]  # noqa: SLF001
+
+
+def _connect_http_connection(
+    connection: http.client.HTTPConnection,
+    owner: _HttpConnectionOwner,
+    *,
+    cancel: threading.Event,
+    deadline: float,
+) -> None:
+    """Connect once, exposing the live TLS socket to its owner before handshake."""
+
+    context = getattr(connection, "_context", None)
+    if not isinstance(context, ssl.SSLContext):
+        connection.connect()
+        owner.capture_socket()
+        return
+
+    raw_socket = connection._create_connection(  # type: ignore[attr-defined]  # noqa: SLF001
+        (connection.host, connection.port),
+        connection.timeout,
+        connection.source_address,
+    )
+    connection.sock = raw_socket
+    tunnel_host = getattr(connection, "_tunnel_host", None)
+    if tunnel_host:
+        connection._tunnel()  # noqa: SLF001 - mirror HTTPSConnection.connect
+    server_hostname = tunnel_host or connection.host
+    tls_socket = context.wrap_socket(
+        connection.sock,
+        server_hostname=server_hostname,
+        do_handshake_on_connect=False,
+    )
+    connection.sock = tls_socket
+    owner.capture_socket()
+    while True:
+        if cancel.is_set() or owner.revoked:
+            raise ResponsesModelProxyError("upstream TLS handshake was cancelled")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("upstream TLS handshake exceeded its deadline")
+        tls_socket.settimeout(min(_TLS_HANDSHAKE_POLL_S, remaining))
+        try:
+            tls_socket.do_handshake()
+            return
+        except (TimeoutError, ssl.SSLWantReadError, ssl.SSLWantWriteError):
+            continue
+
+
+def _resolve_endpoint_addresses(
+    host: str,
+    port: int,
+    *,
+    cancel: threading.Event,
+    deadline: float,
+) -> tuple[tuple[int, int, int, tuple[Any, ...]], ...]:
+    """Resolve a fixed endpoint without leaving an unkillable resolver thread."""
+
+    numeric = _numeric_endpoint_address(host, port)
+    if numeric is not None:
+        return (numeric,)
+    if cancel.is_set():
+        raise ResponsesModelProxyError("upstream endpoint resolution was cancelled")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("upstream endpoint resolution exceeded its deadline")
+    run = host_cli_runner(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            _DNS_RESOLVER_PROGRAM,
+            host,
+            str(port),
+        ],
+        prompt="",
+        workspace=Path(sys.executable).resolve().parent,
+        timeout_s=remaining,
+        env={"LANG": "C", "LC_ALL": "C"},
+        cancel=cancel,
+        max_output_bytes=_DNS_RESOLVER_MAX_OUTPUT_BYTES,
+    )
+    if run.cleanup_incomplete:
+        raise ResponsesModelProxyFatalError("upstream endpoint resolver cleanup did not complete")
+    if run.cancelled or cancel.is_set():
+        raise ResponsesModelProxyError("upstream endpoint resolution was cancelled")
+    if run.timed_out:
+        raise TimeoutError("upstream endpoint resolution exceeded its deadline")
+    if run.output_limited:
+        raise ResponsesModelProxyError("upstream endpoint resolution result is too large")
+    if run.returncode != 0:
+        raise ResponsesModelProxyError("upstream endpoint resolution failed")
+    return _decode_resolved_addresses(run.stdout.encode("utf-8"), port=port)
+
+
+def _numeric_endpoint_address(
+    host: str,
+    port: int,
+) -> tuple[int, int, int, tuple[Any, ...]] | None:
+    if "%" in host:
+        return None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if address.version == 4:
+        return (socket.AF_INET, socket.SOCK_STREAM, 0, (str(address), port))
+    return (socket.AF_INET6, socket.SOCK_STREAM, 0, (str(address), port, 0, 0))
+
+
+def _decode_resolved_addresses(
+    payload: bytes,
+    *,
+    port: int,
+) -> tuple[tuple[int, int, int, tuple[Any, ...]], ...]:
+    try:
+        records = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ResponsesModelProxyError("upstream endpoint resolver returned invalid data") from exc
+    if not isinstance(records, list) or not 1 <= len(records) <= 32:
+        raise ResponsesModelProxyError("upstream endpoint resolver returned invalid data")
+    addresses: list[tuple[int, int, int, tuple[Any, ...]]] = []
+    for record in records:
+        if not isinstance(record, list) or len(record) != 4:
+            raise ResponsesModelProxyError("upstream endpoint resolver returned invalid data")
+        family, socktype, proto, raw_sockaddr = record
+        if (
+            isinstance(family, bool)
+            or not isinstance(family, int)
+            or family not in {socket.AF_INET, socket.AF_INET6}
+            or isinstance(socktype, bool)
+            or not isinstance(socktype, int)
+            or socktype != socket.SOCK_STREAM
+            or isinstance(proto, bool)
+            or not isinstance(proto, int)
+            or proto < 0
+            or not isinstance(raw_sockaddr, list)
+        ):
+            raise ResponsesModelProxyError("upstream endpoint resolver returned invalid data")
+        expected_parts = 2 if family == socket.AF_INET else 4
+        if len(raw_sockaddr) != expected_parts:
+            raise ResponsesModelProxyError("upstream endpoint resolver returned invalid data")
+        address_text, resolved_port, *suffix = raw_sockaddr
+        if (
+            not isinstance(address_text, str)
+            or isinstance(resolved_port, bool)
+            or not isinstance(resolved_port, int)
+            or resolved_port != port
+            or any(
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+                for value in suffix
+            )
+        ):
+            raise ResponsesModelProxyError("upstream endpoint resolver returned invalid data")
+        try:
+            parsed_address = ipaddress.ip_address(address_text.split("%", 1)[0])
+        except ValueError as exc:
+            raise ResponsesModelProxyError(
+                "upstream endpoint resolver returned invalid data"
+            ) from exc
+        expected_version = 4 if family == socket.AF_INET else 6
+        if parsed_address.version != expected_version:
+            raise ResponsesModelProxyError("upstream endpoint resolver returned invalid data")
+        addresses.append((family, socktype, proto, tuple(raw_sockaddr)))
+    return tuple(addresses)
 
 
 class FixedHttpResponsesTransport:
@@ -555,11 +793,6 @@ class FixedHttpResponsesTransport:
             timeout=request.timeout_s,
         )
         owner = _HttpConnectionOwner(connection)
-        _install_bounded_connector(
-            connection,
-            owner,
-            request_timeout_s=request.timeout_s,
-        )
         with self._lock:
             if self._closed:
                 owner.close()
@@ -568,8 +801,25 @@ class FixedHttpResponsesTransport:
         owner.watch_cancel(cancel)
         try:
             with owner.io():
-                connection.connect()
-                owner.capture_socket()
+                connect_deadline = time.monotonic() + min(
+                    float(request.timeout_s),
+                    _HTTP_CONNECT_TIMEOUT_S,
+                )
+                _install_bounded_connector(
+                    connection,
+                    owner,
+                    cancel=cancel,
+                    deadline=connect_deadline,
+                )
+                _connect_http_connection(
+                    connection,
+                    owner,
+                    cancel=cancel,
+                    deadline=connect_deadline,
+                )
+                connected_socket = owner.raw_socket
+                if connected_socket is not None:
+                    connected_socket.settimeout(request.timeout_s)
                 outgoing = {name: value for name, value in request.headers}
                 outgoing.update(self._fixed_headers)
                 outgoing["authorization"] = self._authorization
@@ -739,6 +989,13 @@ class HostResponsesModelProxy:
         with self._lock:
             own = () if self._fatal_error is None else (self._fatal_error,)
         return (*own, *self._server.errors)
+
+    @property
+    def validated_request_count(self) -> int:
+        """Return how many live requests passed the closed Responses policy."""
+
+        with self._lock:
+            return self._request_count
 
     def raise_if_failed(self) -> None:
         errors = self.errors

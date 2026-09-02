@@ -6,6 +6,9 @@
 from __future__ import annotations
 
 import os
+import socket
+import tempfile
+import threading
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -13,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from alphaapollo.common.environment.base import EnvironmentInitResult
 from alphaapollo.reasoning.robotics.methods.agentic import EVALUATION_TOOL_IDS
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.agents import codex as codex_module
@@ -22,7 +26,10 @@ from alphaapollo.reasoning.runtime.external.launchers.bubblewrap import (
     BubblewrapCliRunner,
     PinnedRuntimeAsset,
 )
-from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalRunOutcome
+from alphaapollo.reasoning.runtime.external_agent_runtime import (
+    ExternalAgentRuntime,
+    ExternalRunOutcome,
+)
 
 
 class _Release:
@@ -78,14 +85,17 @@ class _Transport:
 
 class _Proxy:
     fail = False
+    validated_request_count = 1
     instances: list[_Proxy] = []
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
         self.close_calls = 0
+        self.raise_calls = 0
         self.instances.append(self)
 
     def raise_if_failed(self) -> None:
+        self.raise_calls += 1
         if self.fail:
             raise RuntimeError("host proxy failed")
 
@@ -137,6 +147,7 @@ def strict_dependencies(
 
     _Proxy.instances = []
     _Proxy.fail = False
+    _Proxy.validated_request_count = 1
     _AppServer.instances = []
     monkeypatch.setenv("CODEX_API_KEY", "provider-secret-value")
     monkeypatch.setattr(session_module, "verify_codex_release", verify)
@@ -250,6 +261,8 @@ def test_reviewed_facade_pins_release_and_keeps_provider_secret_host_only(
     assert "provider.example" not in repr(app.kwargs)
     assert outcome.provider_metadata["profile"] == "mcp-only-app-server-v1"
     assert outcome.provider_metadata["release_manifest_sha256"] == "1" * 64
+    assert outcome.provider_metadata["validated_model_request_count"] == 1
+    assert outcome.provider_metadata["first_model_request_verified"] is True
 
     session.close()
     session.close()
@@ -282,6 +295,209 @@ def test_proxy_failure_prevents_a_successful_outcome(
         )
 
     session.close()
+
+
+def test_success_without_a_validated_live_model_request_fails_closed(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+) -> None:
+    del strict_dependencies
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    session = _session(tmp_path)
+    _bind(session, workspace)
+    _Proxy.validated_request_count = 0
+
+    with pytest.raises(RuntimeError, match="without a validated live model request"):
+        session.run(
+            AgentTask(
+                task_id="episode-1",
+                system="Use tools.",
+                prompt="Move.",
+                model="gpt-5.6-luna",
+                tools=EVALUATION_TOOL_IDS,
+            ),
+            workspace=workspace,
+        )
+
+    session.close()
+
+
+def test_process_cancellation_still_checks_the_proxy_for_independent_failures(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del strict_dependencies
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    session = _session(tmp_path)
+    _bind(session, workspace)
+    _Proxy.fail = True
+
+    def cancelled(
+        app_server: _AppServer,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: object = None,
+    ) -> ExternalRunOutcome:
+        app_server.run_calls.append((task, workspace, cancel))
+        return ExternalRunOutcome(
+            final_text="",
+            termination_reason="cancelled",
+            provider_metadata={"cancelled_by_runtime": True},
+        )
+
+    monkeypatch.setattr(_AppServer, "run", cancelled)
+
+    with pytest.raises(RuntimeError, match="host proxy failed"):
+        session.run(
+            AgentTask(
+                task_id="episode-1",
+                system="Use tools.",
+                prompt="Move.",
+                model="gpt-5.6-luna",
+                tools=EVALUATION_TOOL_IDS,
+            ),
+            workspace=workspace,
+        )
+
+    assert _Proxy.instances[0].raise_calls == 1
+    session.close()
+
+
+def test_runtime_operator_cancellation_cleans_both_episode_sockets_and_workspace(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del strict_dependencies
+    entered = threading.Event()
+    environments: list[Any] = []
+    results: list[Any] = []
+    errors: list[BaseException] = []
+
+    class SocketProxy:
+        instances: list[SocketProxy] = []
+
+        def __init__(self, **kwargs: Any) -> None:
+            self.descriptor_path = Path(kwargs["descriptor_path"])
+            self.socket_path = Path(kwargs["socket_path"])
+            self.transport = kwargs["transport"]
+            self.validated_request_count = 0
+            self.raise_calls = 0
+            self.close_calls = 0
+            self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+            self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._socket.bind(str(self.socket_path))
+            self._socket.listen()
+            self.descriptor_path.write_text("{}", encoding="utf-8")
+            self.descriptor_path.chmod(0o600)
+            self.instances.append(self)
+
+        def raise_if_failed(self) -> None:
+            self.raise_calls += 1
+
+        def close(self) -> None:
+            if self.close_calls:
+                return
+            self.close_calls += 1
+            self._socket.close()
+            self.socket_path.unlink(missing_ok=True)
+            self.descriptor_path.unlink(missing_ok=True)
+            self.transport.close()
+
+    class Environment:
+        def __init__(self) -> None:
+            self.closed = False
+            environments.append(self)
+
+        def init(self, _context: object) -> EnvironmentInitResult:
+            return EnvironmentInitResult(observation=None)
+
+        def step(self, _action: object) -> None:
+            raise AssertionError("operator cancellation must not step the Environment")
+
+        def close(self) -> None:
+            self.closed = True
+
+    def cancelled(
+        app_server: _AppServer,
+        task: AgentTask,
+        *,
+        workspace: Path,
+        cancel: object = None,
+    ) -> ExternalRunOutcome:
+        app_server.run_calls.append((task, workspace, cancel))
+        assert isinstance(cancel, threading.Event)
+        entered.set()
+        assert cancel.wait(timeout=5)
+        return ExternalRunOutcome(
+            final_text="",
+            termination_reason="cancelled",
+            provider_metadata={"cancelled_by_runtime": True},
+        )
+
+    monkeypatch.setattr(session_module, "HostResponsesModelProxy", SocketProxy)
+    monkeypatch.setattr(_AppServer, "run", cancelled)
+    root_owner = tempfile.TemporaryDirectory(prefix="aa-cancel-", dir="/tmp")
+    workspace_root = Path(root_owner.name)
+    runtime = ExternalAgentRuntime(
+        lambda: _session(tmp_path),
+        agent="codex",
+        model="gpt-5.6-luna",
+        workspace_root=workspace_root,
+        environment_factory=lambda _task: Environment(),
+        environment_capability_transport="mcp_task_socket",
+        environment_tool_ids=EVALUATION_TOOL_IDS,
+        environment_task_socket_public_path=Path("/workspace/.alphaapollo-task.sock"),
+    )
+    task = AgentTask(
+        task_id="episode-1",
+        system="Use tools.",
+        prompt="Move.",
+        model="gpt-5.6-luna",
+        tools=EVALUATION_TOOL_IDS,
+    )
+
+    def run() -> None:
+        try:
+            results.append(runtime.run(task))
+        except BaseException as exc:  # noqa: BLE001 - asserted below
+            errors.append(exc)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert entered.wait(timeout=5), errors
+    app_server = _AppServer.instances[0]
+    assert app_server.bound is not None
+    task_descriptor = Path(app_server.bound["descriptor_path"])
+    task_socket = Path(app_server.bound["socket_path"])
+    proxy = SocketProxy.instances[0]
+    workspace = task_descriptor.parent
+    assert task_descriptor.is_file()
+    assert task_socket.is_socket()
+    assert proxy.descriptor_path.is_file()
+    assert proxy.socket_path.is_socket()
+
+    runtime.terminate("operator_cancelled")
+    worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert errors == []
+    assert len(results) == 1 and results[0].termination_reason == "cancelled"
+    assert proxy.raise_calls == 1
+    assert proxy.close_calls == 1
+    assert app_server.close_calls == 1
+    assert environments and environments[0].closed is True
+    assert not task_descriptor.exists()
+    assert not task_socket.exists()
+    assert not proxy.descriptor_path.exists()
+    assert not proxy.socket_path.exists()
+    assert not workspace.exists()
+    assert workspace_root.is_dir() and list(workspace_root.iterdir()) == []
+    root_owner.cleanup()
 
 
 @pytest.mark.parametrize(
