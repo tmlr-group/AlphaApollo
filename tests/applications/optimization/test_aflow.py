@@ -9,7 +9,10 @@ from alphaapollo.applications.optimization.aflow import AFlowWorkflowOptimizer
 from alphaapollo.applications.optimization.aflow_contracts import WorkflowEvaluation
 from alphaapollo.applications.optimization.aflow_search import _run_aflow_search
 from alphaapollo.applications.optimization.aflow_serialization import workflow_to_json
-from alphaapollo.applications.optimization.workflow_mutation import WorkflowMutationPolicy
+from alphaapollo.applications.optimization.workflow_mutation import (
+    WorkflowMutationPolicy,
+    validate_workflow_candidate,
+)
 from alphaapollo.workflows.config import ConfigError, config_digest, parse_run_config
 from alphaloop.optimizers.aflow import AFlowAdapterError, BoundedExperienceUtils
 from alphaloop.ports.sampling import MessageLLM
@@ -173,8 +176,16 @@ def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_pa
             self.materialized: list[str] = []
             self.evaluated: list[str] = []
 
-        def read_config(self, version):  # noqa: ANN001, ANN201
-            return self.configs[version.artifact_ref]
+            def read_config(self, version):  # noqa: ANN001, ANN201
+                return self.configs[version.artifact_ref]
+
+            @staticmethod
+            def candidate_digest(candidate):  # noqa: ANN001, ANN205
+                return config_digest(candidate)
+
+            @staticmethod
+            def validate_candidate(incumbent, candidate, mutation_policy):  # noqa: ANN001, ANN205
+                validate_workflow_candidate(incumbent, candidate, mutation_policy)
 
         def materialize_workflow(self, parent, candidate, candidate_id):  # noqa: ANN001, ANN201
             self.materialized.append(candidate_id)

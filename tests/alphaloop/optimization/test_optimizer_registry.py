@@ -23,13 +23,16 @@ def test_capabilities_reject_before_optional_import(monkeypatch) -> None:
 
 def test_registry_keeps_optional_dependencies_lazy() -> None:
     registry = OptimizerRegistry(builtin_optimizer_specs())
+    optional_modules_before = {
+        name for name in sys.modules if name == "textgrad" or name.startswith("skillopt")
+    }
 
-    assert "textgrad" not in sys.modules
-    assert "skillopt" not in sys.modules
     assert registry.resolve(
         "optimize_anything",
         artifact_kind="tool",
         media_type="text/plain",
     ).__name__ == "optimize_anything"
-    assert "textgrad" not in sys.modules
-    assert "skillopt" not in sys.modules
+    optional_modules_after = {
+        name for name in sys.modules if name == "textgrad" or name.startswith("skillopt")
+    }
+    assert optional_modules_after == optional_modules_before

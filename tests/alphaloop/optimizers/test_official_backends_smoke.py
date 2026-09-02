@@ -8,8 +8,8 @@ import pytest
 
 from alphaloop.orchestration.budget import Budget
 
-pytest.importorskip("gepa")
-pytest.importorskip("skillopt")
+pytest.importorskip("gepa.optimize_anything")
+pytest.importorskip("skillopt.datasets.base")
 
 RUN_IDENTITY = {"test_endpoint": "official-backend-smoke"}
 

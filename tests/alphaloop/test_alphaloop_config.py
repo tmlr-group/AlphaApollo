@@ -38,9 +38,8 @@ def _write_config(tmp_path: Path, **overrides: object) -> Path:
             "execution": {"samples": 1, "concurrency": 1, "resume": False},
             "scoring": None,
         },
-        "alphaapollo": {
-            "learning": {
-                "text_opt": {
+        "alphaloop": {
+            "text_opt": {
                     "optimizer": "gepa",
                     "steps": 1,
                     "batch_size": 1,
@@ -55,7 +54,6 @@ def _write_config(tmp_path: Path, **overrides: object) -> Path:
                         "train": [{"problem": "pack circles", "gold": "withheld"}],
                         "val": [{"problem": "pack circles", "gold": "withheld"}],
                     },
-                }
             }
         },
     }
