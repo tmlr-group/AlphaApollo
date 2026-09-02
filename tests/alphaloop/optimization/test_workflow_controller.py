@@ -73,6 +73,19 @@ class _Adapter:
     def read_config(self, version: ReasoningModuleVersion) -> RunConfig:
         return self.configs[version.artifact_ref]
 
+    @staticmethod
+    def candidate_digest(candidate: RunConfig) -> str:
+        return config_digest(candidate)
+
+    @staticmethod
+    def validate_candidate(
+        incumbent: RunConfig,
+        candidate: RunConfig,
+        mutation_policy: object,
+    ) -> None:
+        assert isinstance(mutation_policy, WorkflowMutationPolicy)
+        validate_workflow_candidate(incumbent, candidate, mutation_policy)
+
     def materialize_workflow(
         self,
         parent: ReasoningModuleVersion,

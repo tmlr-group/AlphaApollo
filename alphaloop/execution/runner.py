@@ -29,6 +29,7 @@ from alphaloop.optimization import (
     RolePromptTarget,
     text_digest,
 )
+from alphaloop.operators.workflow import WorkflowMutationPolicy, validate_workflow_candidate
 
 _CANDIDATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -58,6 +59,26 @@ class WorkflowRunner:
         """Return the immutable authoritative config for a module version."""
 
         return self._resolve(version)
+
+    @staticmethod
+    def candidate_digest(candidate: RunConfig) -> str:
+        """Return the native Workflow identity used by AlphaLoop."""
+
+        if not isinstance(candidate, RunConfig):
+            raise TypeError("candidate must be a RunConfig")
+        return config_digest(candidate)
+
+    @staticmethod
+    def validate_candidate(
+        incumbent: RunConfig,
+        candidate: RunConfig,
+        mutation_policy: object,
+    ) -> None:
+        """Apply AlphaApollo's native Workflow mutation policy."""
+
+        if not isinstance(mutation_policy, WorkflowMutationPolicy):
+            raise TypeError("mutation_policy must be a WorkflowMutationPolicy")
+        validate_workflow_candidate(incumbent, candidate, mutation_policy)
 
     def materialize(
         self,

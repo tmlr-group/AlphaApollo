@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-from alphaapollo.workflows.config import RunConfig, config_digest
-from alphaloop.operators.workflow import (
-    WorkflowMutationPolicy,
-    validate_workflow_candidate,
-)
+from typing import Any
 from alphaloop.optimization.contracts import (
     ExecutionEvidence,
     OptimizationResult,
@@ -74,10 +70,10 @@ class _MeteredWorkflowTrialEvaluator:
         self,
         *,
         incumbent_version: ReasoningModuleVersion,
-        incumbent_config: RunConfig,
+        incumbent_config: Any,
         adapter: WorkflowReasoningModuleAdapter,
         budget: WorkflowOptimizationBudget,
-        mutation_policy: WorkflowMutationPolicy,
+        mutation_policy: object,
     ) -> None:
         self._incumbent_version = incumbent_version
         self._incumbent_config = incumbent_config
@@ -90,8 +86,12 @@ class _MeteredWorkflowTrialEvaluator:
     def trials_used(self) -> int:
         return self._trials_used
 
-    def evaluate(self, candidate: RunConfig, *, candidate_id: str) -> ExecutionEvidence:
-        validate_workflow_candidate(self._incumbent_config, candidate, self._mutation_policy)
+    def evaluate(self, candidate: Any, *, candidate_id: str) -> ExecutionEvidence:
+        self._adapter.validate_candidate(
+            self._incumbent_config,
+            candidate,
+            self._mutation_policy,
+        )
         if self._trials_used >= self._budget.max_trials:
             raise WorkflowTrialBudgetExceeded(
                 f"Workflow trial budget exhausted ({self._budget.max_trials})"
@@ -116,7 +116,7 @@ class WorkflowOptimizationController:
         adapter: WorkflowReasoningModuleAdapter,
         *,
         budget: WorkflowOptimizationBudget,
-        mutation_policy: WorkflowMutationPolicy,
+        mutation_policy: object,
     ) -> None:
         method_id = optimizer.method_id
         if not isinstance(method_id, str) or not method_id.strip():
@@ -129,8 +129,8 @@ class WorkflowOptimizationController:
 
     def run(self, incumbent_version: ReasoningModuleVersion) -> WorkflowOptimizationResult:
         incumbent_config = self._adapter.read_config(incumbent_version)
-        if config_digest(incumbent_config) != incumbent_version.workflow_digest:
-            raise ValueError("incumbent RunConfig does not match its module version")
+        if self._adapter.candidate_digest(incumbent_config) != incumbent_version.workflow_digest:
+            raise ValueError("incumbent candidate does not match its module version")
 
         trials = _MeteredWorkflowTrialEvaluator(
             incumbent_version=incumbent_version,
@@ -169,7 +169,10 @@ class WorkflowOptimizationController:
                 proposal=(proposal if isinstance(proposal, WorkflowCandidateProposal) else None),
                 trial_count=trials.trials_used,
             )
-        if config_digest(proposal.candidate_config) == incumbent_version.workflow_digest:
+        if (
+            self._adapter.candidate_digest(proposal.candidate_config)
+            == incumbent_version.workflow_digest
+        ):
             return self._rejected(
                 incumbent_version,
                 reason="no_change",
@@ -212,7 +215,7 @@ class WorkflowOptimizationController:
     def _proposal_error(
         self,
         incumbent_version: ReasoningModuleVersion,
-        incumbent_config: RunConfig,
+        incumbent_config: Any,
         proposal: object,
     ) -> str | None:
         if not isinstance(proposal, WorkflowCandidateProposal):
@@ -222,7 +225,7 @@ class WorkflowOptimizationController:
         if proposal.parent_workflow_digest != incumbent_version.workflow_digest:
             return "proposal is stale for the incumbent Workflow"
         try:
-            validate_workflow_candidate(
+            self._adapter.validate_candidate(
                 incumbent_config,
                 proposal.candidate_config,
                 self._mutation_policy,
@@ -240,7 +243,11 @@ class WorkflowOptimizationController:
         proposal: WorkflowCandidateProposal | None = None,
         trial_count: int,
     ) -> WorkflowOptimizationResult:
-        workflow_digest = None if proposal is None else config_digest(proposal.candidate_config)
+        workflow_digest = (
+            None
+            if proposal is None
+            else self._adapter.candidate_digest(proposal.candidate_config)
+        )
         return WorkflowOptimizationResult(
             selected="incumbent",
             selected_version=incumbent_version,
@@ -282,12 +289,12 @@ def _evaluate_version(
 def _materialize_validated_workflow(
     adapter: WorkflowReasoningModuleAdapter,
     parent: ReasoningModuleVersion,
-    candidate: RunConfig,
+    candidate: Any,
     candidate_id: str,
 ) -> ReasoningModuleVersion:
     """Materialize one child and prove it still names the validated candidate."""
 
-    expected_digest = config_digest(candidate)
+    expected_digest = adapter.candidate_digest(candidate)
     version = adapter.materialize_workflow(parent, candidate, candidate_id)
     if not isinstance(version, ReasoningModuleVersion):
         raise TypeError("materialize_workflow must return a ReasoningModuleVersion")
@@ -296,12 +303,10 @@ def _materialize_validated_workflow(
     if version.workflow_digest != expected_digest:
         raise ValueError("materialized Workflow version has the wrong digest")
     resolved = adapter.read_config(version)
-    if not isinstance(resolved, RunConfig):
-        raise TypeError("materialized Workflow artifact must resolve to a RunConfig")
     if resolved != candidate:
-        raise ValueError("materialized Workflow artifact does not match the validated candidate")
-    if config_digest(resolved) != expected_digest:
-        raise ValueError("materialized Workflow artifact has the wrong digest")
+        raise ValueError("materialized artifact does not match the validated candidate")
+    if adapter.candidate_digest(resolved) != expected_digest:
+        raise ValueError("materialized artifact has the wrong digest")
     return version
 
 

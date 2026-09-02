@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from hashlib import sha256
-from typing import Any, Protocol
-
-from alphaapollo.workflows.config import RunConfig, config_digest
+from typing import Any, Protocol, TypeVar
 
 OPTIMIZATION_INTERFACE_VERSION = "reasoning-module.prompt.v2"
 WORKFLOW_OPTIMIZATION_INTERFACE_VERSION = "reasoning-module.workflow.v1"
+
+CandidateT = TypeVar("CandidateT")
 
 
 def text_digest(text: str) -> str:
@@ -173,11 +173,11 @@ class WorkflowOptimizationBudget:
 
 @dataclass(frozen=True, slots=True)
 class WorkflowCandidateProposal:
-    """One authoritative RunConfig candidate and its method-owned search record."""
+    """One provider-owned candidate and its method-owned search record."""
 
     method_id: str
     parent_workflow_digest: str
-    candidate_config: RunConfig = field(repr=False)
+    candidate_config: Any = field(repr=False)
     mutation_record: dict[str, Any] = field(default_factory=dict)
     search_record: dict[str, Any] = field(default_factory=dict)
 
@@ -186,8 +186,6 @@ class WorkflowCandidateProposal:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be non-empty")
-        if not isinstance(self.candidate_config, RunConfig):
-            raise TypeError("candidate_config must be a RunConfig")
         for name in ("mutation_record", "search_record"):
             if not isinstance(getattr(self, name), dict):
                 raise TypeError(f"{name} must be a dict")
@@ -235,7 +233,11 @@ class WorkflowOptimizationResult:
             record["proposal"] = {
                 "method_id": self.proposal.method_id,
                 "parent_workflow_digest": self.proposal.parent_workflow_digest,
-                "candidate_workflow_digest": config_digest(self.proposal.candidate_config),
+                "candidate_workflow_digest": (
+                    self.candidate_version.workflow_digest
+                    if self.candidate_version is not None
+                    else None
+                ),
                 "mutation_record": dict(self.proposal.mutation_record),
                 "search_record": dict(self.proposal.search_record),
             }
@@ -270,16 +272,16 @@ class ReasoningModuleAdapter(Protocol):
     ) -> ExecutionEvidence: ...
 
 
-class WorkflowTrialEvaluator(Protocol):
+class WorkflowTrialEvaluator(Protocol[CandidateT]):
     """AlphaLoop-owned capability for bounded intermediate Workflow trials."""
 
     @property
     def trials_used(self) -> int: ...
 
-    def evaluate(self, candidate: RunConfig, *, candidate_id: str) -> ExecutionEvidence: ...
+    def evaluate(self, candidate: CandidateT, *, candidate_id: str) -> ExecutionEvidence: ...
 
 
-class WorkflowOptimizer(Protocol):
+class WorkflowOptimizer(Protocol[CandidateT]):
     """Method-neutral proposal strategy with no promotion authority."""
 
     @property
@@ -287,22 +289,31 @@ class WorkflowOptimizer(Protocol):
 
     def optimize(
         self,
-        incumbent: RunConfig,
+        incumbent: CandidateT,
         *,
         budget: WorkflowOptimizationBudget,
-        evaluate_trial: WorkflowTrialEvaluator,
+        evaluate_trial: WorkflowTrialEvaluator[CandidateT],
     ) -> WorkflowCandidateProposal: ...
 
 
-class WorkflowReasoningModuleAdapter(Protocol):
+class WorkflowReasoningModuleAdapter(Protocol[CandidateT]):
     """Materialization and existing execution required by the Workflow controller."""
 
-    def read_config(self, version: ReasoningModuleVersion) -> RunConfig: ...
+    def read_config(self, version: ReasoningModuleVersion) -> CandidateT: ...
+
+    def candidate_digest(self, candidate: CandidateT) -> str: ...
+
+    def validate_candidate(
+        self,
+        incumbent: CandidateT,
+        candidate: CandidateT,
+        mutation_policy: object,
+    ) -> None: ...
 
     def materialize_workflow(
         self,
         parent: ReasoningModuleVersion,
-        candidate: RunConfig,
+        candidate: CandidateT,
         candidate_id: str,
     ) -> ReasoningModuleVersion: ...
 
