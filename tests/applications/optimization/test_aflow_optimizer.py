@@ -85,7 +85,7 @@ class _Trials:
             raise RuntimeError("sandbox failed")
         return SearchTrialFeedback(
             candidate_id=candidate_id,
-            artifact_digest=config_digest(candidate),
+            artifact_digest=WorkflowArtifactAdapter.candidate_digest(candidate),
             score=score,
             cost_seconds=0.25,
         )

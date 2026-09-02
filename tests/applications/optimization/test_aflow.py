@@ -227,7 +227,7 @@ def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_pa
 
     class Adapter:
         def __init__(self) -> None:
-            digest = config_digest(incumbent)
+            digest = WorkflowArtifactAdapter.candidate_digest(incumbent)
             self.seed = ReasoningModuleVersion("seed", None, "artifact://seed", digest)
             self.configs = {self.seed.artifact_ref: incumbent}
             self.materialized: list[str] = []
@@ -238,7 +238,7 @@ def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_pa
 
         @staticmethod
         def candidate_digest(candidate):  # noqa: ANN001, ANN205
-            return config_digest(candidate)
+            return WorkflowArtifactAdapter.candidate_digest(candidate)
 
         @staticmethod
         def validate_candidate(incumbent, candidate, mutation_policy):  # noqa: ANN001, ANN205
@@ -250,7 +250,7 @@ def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_pa
                 f"version-{candidate_id}",
                 parent.version_id,
                 f"artifact://{candidate_id}",
-                config_digest(candidate),
+                WorkflowArtifactAdapter.candidate_digest(candidate),
             )
             self.configs[version.artifact_ref] = candidate
             return version

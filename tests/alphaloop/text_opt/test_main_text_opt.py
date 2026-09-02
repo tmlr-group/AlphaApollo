@@ -208,15 +208,20 @@ def test_main_entry_dispatches_all_official_backends(
 
 
 @pytest.mark.parametrize(
-    "row, missing",
+    "row",
     [
-        ({"gold": "1"}, "problem"),
-        ({"problem": "Compute 0+1."}, "gold"),
+        {"gold": "1"},
     ],
 )
-def test_load_split_rejects_rows_missing_required_fields(row, missing) -> None:
-    with pytest.raises(ValueError, match=missing):
+def test_load_split_rejects_rows_missing_problem(row) -> None:
+    with pytest.raises(ValueError, match="problem"):
         _load_split([row])
+
+
+def test_load_split_accepts_evaluator_owned_rows_without_gold() -> None:
+    assert _load_split([{"problem": "Compute 0+1."}]) == [
+        {"problem": "Compute 0+1."}
+    ]
 
 
 def test_load_split_rejects_boolean_slice_bounds(tmp_path) -> None:
