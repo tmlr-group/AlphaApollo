@@ -1,34 +1,48 @@
-"""Evidence records for complete-Workflow optimization."""
+"""Provider-neutral records for bounded AFlow search."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Generic, Protocol, TypeVar
 
-from alphaapollo.workflows.config import RunConfig
+from alphaloop.artifacts import ArtifactMutation
 
-WorkflowChangeKind = Literal["prompt", "topology", "transition", "ensemble"]
+CandidateT = TypeVar("CandidateT")
+
+
+class AFlowArtifactAdapter(Protocol[CandidateT]):
+    """Provider operations required by AFlow's serialized search protocol."""
+
+    @property
+    def artifact_name(self) -> str: ...
+
+    @property
+    def operator_name(self) -> str: ...
+
+    def validate_artifact(self, candidate: CandidateT) -> None: ...
+
+    def artifact_digest(self, candidate: CandidateT) -> str: ...
+
+    def serialize_artifact(self, candidate: CandidateT) -> str: ...
+
+    def deserialize_artifact(self, serialized: str) -> CandidateT: ...
+
+    def parse_artifact(
+        self,
+        parent: CandidateT,
+        serialized: str,
+    ) -> tuple[CandidateT, ArtifactMutation]: ...
+
+    def operator_description(self) -> str: ...
+
+    def proposal_instructions(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
-class WorkflowChange:
-    """One semantic modification derived from complete parent and child Workflows."""
-
-    kind: WorkflowChangeKind
-    paths: tuple[str, ...]
-
-    def __post_init__(self) -> None:
-        if self.kind not in {"prompt", "topology", "transition", "ensemble"}:
-            raise ValueError(f"unsupported Workflow change kind: {self.kind!r}")
-        if not self.paths or any(not isinstance(path, str) or not path for path in self.paths):
-            raise ValueError("Workflow change paths must be non-empty strings")
-
-
-@dataclass(frozen=True, slots=True)
-class WorkflowEvaluation:
-    """One controller-issued Workflow trial projected into AFlow's ledger."""
+class AFlowEvaluation:
+    """One controller-issued artifact trial projected into AFlow's ledger."""
 
     candidate_id: str
     proposal_label: str
@@ -57,15 +71,15 @@ class WorkflowEvaluation:
 
 
 @dataclass(frozen=True, slots=True)
-class WorkflowSearchRecord:
-    """One complete AFlow round reconstructed from its durable workspace."""
+class AFlowSearchRecord:
+    """One AFlow round reconstructed from its durable workspace."""
 
     round_index: int
     parent_round: int | None
     parent_digest: str | None
     candidate_digest: str | None
     modification: str
-    change: WorkflowChange | None
+    change: ArtifactMutation | None
     trial_ids: tuple[str, ...]
     scores: tuple[float, ...]
     avg_cost: float
@@ -75,21 +89,20 @@ class WorkflowSearchRecord:
 
 
 @dataclass(frozen=True, slots=True)
-class WorkflowSearchResult:
-    """Best complete candidate and AFlow's auditable round evidence."""
+class AFlowSearchResult(Generic[CandidateT]):
+    """Best candidate and AFlow's auditable round evidence."""
 
     upstream_digest: str
     initial_score: float
     best_score: float
-    best_config: RunConfig
-    records: tuple[WorkflowSearchRecord, ...]
+    best_candidate: CandidateT
+    records: tuple[AFlowSearchRecord, ...]
     workspace: Path
 
 
 __all__ = [
-    "WorkflowChange",
-    "WorkflowChangeKind",
-    "WorkflowEvaluation",
-    "WorkflowSearchRecord",
-    "WorkflowSearchResult",
+    "AFlowArtifactAdapter",
+    "AFlowEvaluation",
+    "AFlowSearchRecord",
+    "AFlowSearchResult",
 ]

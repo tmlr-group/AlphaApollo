@@ -34,4 +34,18 @@ class ArtifactRef:
             raise TypeError("metadata must be a mapping")
 
 
-__all__ = ["ArtifactRef"]
+@dataclass(frozen=True, slots=True)
+class ArtifactMutation:
+    """One provider-classified semantic change to a serialized artifact."""
+
+    kind: str
+    paths: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, str) or not self.kind.strip():
+            raise ValueError("kind must be non-empty")
+        if not self.paths or any(not isinstance(path, str) or not path for path in self.paths):
+            raise ValueError("paths must contain non-empty strings")
+
+
+__all__ = ["ArtifactMutation", "ArtifactRef"]

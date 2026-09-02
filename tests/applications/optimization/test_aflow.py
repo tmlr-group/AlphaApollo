@@ -5,17 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.applications.optimization.aflow import AFlowWorkflowOptimizer
-from alphaapollo.applications.optimization.aflow_contracts import WorkflowEvaluation
-from alphaapollo.applications.optimization.aflow_search import (
-    _load_search_result,
-    _run_aflow_search,
-)
-from alphaapollo.applications.optimization.aflow_serialization import workflow_to_json
-from alphaapollo.applications.optimization.workflow_mutation import (
+from alphaapollo.applications.optimization.adapters.workflow import WorkflowArtifactAdapter
+from alphaapollo.applications.optimization.adapters.workflow.mutation import (
     WorkflowMutationPolicy,
     validate_workflow_candidate,
 )
+from alphaapollo.applications.optimization.adapters.workflow.serialization import workflow_to_json
 from alphaapollo.workflows.config import ConfigError, config_digest, parse_run_config
 from alphaloop.optimization import (
     ExecutionEvidence,
@@ -24,6 +19,12 @@ from alphaloop.optimization import (
     WorkflowOptimizationController,
 )
 from alphaloop.optimizers.aflow import AFlowAdapterError, BoundedExperienceUtils
+from alphaloop.optimizers.aflow.contracts import AFlowEvaluation
+from alphaloop.optimizers.aflow.optimizer import AFlowWorkflowOptimizer
+from alphaloop.optimizers.aflow.search import (
+    _load_search_result,
+    run_aflow_search,
+)
 from alphaloop.ports.sampling import MessageLLM
 
 
@@ -122,21 +123,26 @@ def _candidate_xml(config) -> str:  # noqa: ANN001
     )
 
 
+def _artifact_adapter(base, tmp_path: Path) -> WorkflowArtifactAdapter:  # noqa: ANN001
+    return WorkflowArtifactAdapter(base, output_root=tmp_path / "execution")
+
+
 def test_official_optimizer_controls_the_complete_workflow_search(tmp_path: Path) -> None:
     base = _config(tmp_path)
     upstream = _write_fake_aflow(tmp_path / "aflow")
     llm = _StaticLLM(_candidate_xml(base))
     assert isinstance(llm, MessageLLM)
 
-    result = _run_aflow_search(
+    result = run_aflow_search(
         base,
-        lambda config, candidate_id: WorkflowEvaluation(
+        lambda config, candidate_id: AFlowEvaluation(
             candidate_id=candidate_id,
             proposal_label=candidate_id,
             score=float(len(config.workflow.steps)),
             avg_cost=0.25,
             total_cost=0.25 * len(config.workflow.steps),
         ),
+        artifact_adapter=_artifact_adapter(base, tmp_path),
         aflow_root=upstream,
         optimizer_llm=llm,
         workspace=tmp_path / "search",
@@ -144,12 +150,16 @@ def test_official_optimizer_controls_the_complete_workflow_search(tmp_path: Path
         validation_rounds=2,
     )
 
-    official_root = tmp_path / "search" / "AlphaApollo"
+    official_root = tmp_path / "search" / "Workflow"
     assert (official_root / "official-optimize-called").read_text() == "Graph"
     assert result.initial_score == 2.0
     assert result.best_score == 3.0
     assert len(result.upstream_digest) == 64
-    assert [step.id for step in result.best_config.workflow.steps] == ["solve", "final", "review"]
+    assert [step.id for step in result.best_candidate.workflow.steps] == [
+        "solve",
+        "final",
+        "review",
+    ]
     assert result.records[-1].scores == (3.0, 3.0)
     assert result.records[-1].trial_ids == (
         "aflow-round-000002-repeat-001",
@@ -164,6 +174,7 @@ def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_pa
     incumbent = _config(tmp_path)
     upstream = _write_fake_aflow(tmp_path / "aflow")
     optimizer = AFlowWorkflowOptimizer(
+        artifact_adapter=_artifact_adapter(incumbent, tmp_path),
         aflow_root=upstream,
         optimizer_llm=_StaticLLM(_candidate_xml(incumbent)),
         workspace=tmp_path / "search",
@@ -260,12 +271,13 @@ def test_invalid_complete_workflow_fails_before_evaluation(tmp_path: Path) -> No
     def evaluator(config, candidate_id):  # noqa: ANN001, ANN202
         assert candidate_id.startswith("aflow-round-")
         evaluated.append(len(config.workflow.steps))
-        return WorkflowEvaluation(candidate_id, candidate_id, 1.0)
+        return AFlowEvaluation(candidate_id, candidate_id, 1.0)
 
     with pytest.raises(ConfigError, match="fixed role fields"):
-        _run_aflow_search(
+        run_aflow_search(
             base,
             evaluator,
+            artifact_adapter=_artifact_adapter(base, tmp_path),
             aflow_root=upstream,
             optimizer_llm=llm,
             workspace=tmp_path / "search",
@@ -276,14 +288,16 @@ def test_invalid_complete_workflow_fails_before_evaluation(tmp_path: Path) -> No
 
 
 def test_incompatible_upstream_checkout_fails_closed(tmp_path: Path) -> None:
+    base = _config(tmp_path)
     with pytest.raises(AFlowAdapterError, match="has no scripts directory"):
-        _run_aflow_search(
-            _config(tmp_path),
-            lambda _config, candidate_id: WorkflowEvaluation(
+        run_aflow_search(
+            base,
+            lambda _config, candidate_id: AFlowEvaluation(
                 candidate_id,
                 candidate_id,
                 1.0,
             ),
+            artifact_adapter=_artifact_adapter(base, tmp_path),
             aflow_root=tmp_path / "not-aflow",
             optimizer_llm=_StaticLLM(""),
             workspace=tmp_path / "search",
@@ -321,7 +335,7 @@ def test_search_result_rejects_malformed_durable_rows(
     workflows = tmp_path / "workflows"
     round_dir = workflows / "round_1"
     round_dir.mkdir(parents=True)
-    (round_dir / "workflow.json").write_text("{}", encoding="utf-8")
+    (round_dir / "artifact.txt").write_text("{}", encoding="utf-8")
     row = {
         "round": 1,
         "score": 1.0,
@@ -342,7 +356,7 @@ def test_search_result_rejects_malformed_durable_rows(
             return base
 
     with pytest.raises(AFlowAdapterError, match="result row 0"):
-        _load_search_result(GraphUtils(), base, 1, "a" * 64)
+        _load_search_result(GraphUtils(), _artifact_adapter(base, tmp_path), 1, "a" * 64)
 
 
 def test_search_result_rejects_non_boolean_acceptance_evidence(tmp_path: Path) -> None:
@@ -351,7 +365,7 @@ def test_search_result_rejects_non_boolean_acceptance_evidence(tmp_path: Path) -
     for round_index in (1, 2):
         round_dir = workflows / f"round_{round_index}"
         round_dir.mkdir(parents=True)
-        (round_dir / "workflow.json").write_text("{}", encoding="utf-8")
+        (round_dir / "artifact.txt").write_text("{}", encoding="utf-8")
     (workflows / "round_2" / "experience.json").write_text(
         json.dumps({"succeed": "false"}),
         encoding="utf-8",
@@ -374,7 +388,7 @@ def test_search_result_rejects_non_boolean_acceptance_evidence(tmp_path: Path) -
             return base
 
     with pytest.raises(AFlowAdapterError, match="non-boolean succeed"):
-        _load_search_result(GraphUtils(), base, 1, "a" * 64)
+        _load_search_result(GraphUtils(), _artifact_adapter(base, tmp_path), 1, "a" * 64)
 
 
 def _write_fake_aflow(root: Path) -> Path:

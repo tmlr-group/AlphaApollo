@@ -5,18 +5,19 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.applications.optimization.aflow import AFlowWorkflowOptimizer
-from alphaapollo.applications.optimization.aflow_contracts import (
-    WorkflowChange,
-    WorkflowSearchRecord,
-    WorkflowSearchResult,
-)
+from alphaapollo.applications.optimization.adapters.workflow import WorkflowArtifactAdapter
 from alphaapollo.workflows.config import RunConfig, config_digest, parse_run_config
+from alphaloop.artifacts import ArtifactMutation
 from alphaloop.optimization import (
     SearchTrialFeedback,
     WorkflowOptimizationBudget,
 )
 from alphaloop.optimizers.aflow import AFlowAdapterError
+from alphaloop.optimizers.aflow.contracts import (
+    AFlowSearchRecord,
+    AFlowSearchResult,
+)
+from alphaloop.optimizers.aflow.optimizer import AFlowWorkflowOptimizer
 
 
 class _LLM:
@@ -43,7 +44,21 @@ def _config(tmp_path: Path) -> RunConfig:
                 "entry_step": "solve",
             },
             "dataset": {"path": "tasks.jsonl"},
-            "runtimes": {"solver": {"type": "alphaapollo", "options": {}}},
+            "runtimes": {
+                "solver": {
+                    "type": "alphaapollo",
+                    "options": {
+                        "backend": {
+                            "type": "openai_compatible",
+                            "options": {
+                                "base_url": "http://localhost/v1",
+                                "api_key": "test",
+                            },
+                        },
+                        "model": "test-model",
+                    },
+                }
+            },
             "verifiers": {},
             "environment": {"type": "circle_packing", "options": {}},
             "output": {"directory": "output", "format": "jsonl"},
@@ -78,6 +93,10 @@ class _Trials:
 
 def _optimizer(tmp_path: Path) -> AFlowWorkflowOptimizer:
     return AFlowWorkflowOptimizer(
+        artifact_adapter=WorkflowArtifactAdapter(
+            _config(tmp_path),
+            output_root=tmp_path / "execution",
+        ),
         aflow_root=tmp_path / "aflow",
         optimizer_llm=_LLM(),
         workspace=tmp_path / "search",
@@ -101,13 +120,13 @@ def test_optimizer_returns_controller_proposal_and_method_owned_search_record(
         assert incumbent_trial.score == 0.4
         assert candidate_trial.score == 0.8
         assert kwargs["rounds"] == 1
-        return WorkflowSearchResult(
+        return AFlowSearchResult(
             upstream_digest="a" * 64,
             initial_score=0.4,
             best_score=0.8,
-            best_config=candidate,
+            best_candidate=candidate,
             records=(
-                WorkflowSearchRecord(
+                AFlowSearchRecord(
                     1,
                     None,
                     None,
@@ -120,13 +139,13 @@ def test_optimizer_returns_controller_proposal_and_method_owned_search_record(
                     0.25,
                     True,
                 ),
-                WorkflowSearchRecord(
+                AFlowSearchRecord(
                     2,
                     1,
                     config_digest(config),
                     config_digest(candidate),
                     "Improve the solver prompt",
-                    WorkflowChange("prompt", ("roles[solver].system_prompt",)),
+                    ArtifactMutation("prompt", ("roles[solver].system_prompt",)),
                     (candidate_trial.candidate_id,),
                     (0.8,),
                     0.25,
@@ -137,9 +156,7 @@ def test_optimizer_returns_controller_proposal_and_method_owned_search_record(
             workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
         )
 
-    monkeypatch.setattr(
-        "alphaapollo.applications.optimization.aflow._run_aflow_search", fake_search
-    )
+    monkeypatch.setattr("alphaloop.optimizers.aflow.optimizer.run_aflow_search", fake_search)
     trials = _Trials([0.4, 0.8])
 
     proposal = _optimizer(tmp_path).optimize(
@@ -188,9 +205,7 @@ def test_failed_controller_trial_never_becomes_an_aflow_numeric_score(
         evaluator(config, "aflow-round-000001-repeat-001")
         raise AssertionError("failed evidence must stop before AFlow receives a score")
 
-    monkeypatch.setattr(
-        "alphaapollo.applications.optimization.aflow._run_aflow_search", fake_search
-    )
+    monkeypatch.setattr("alphaloop.optimizers.aflow.optimizer.run_aflow_search", fake_search)
 
     with pytest.raises(AFlowAdapterError, match="sandbox failed"):
         _optimizer(tmp_path).optimize(
@@ -211,13 +226,13 @@ def test_optimizer_restores_trial_failure_swallowed_by_official_aflow(
             evaluator(config, "aflow-round-000001-repeat-001")
         except AFlowAdapterError:
             pass
-        return WorkflowSearchResult(
+        return AFlowSearchResult(
             upstream_digest="a" * 64,
             initial_score=0.0,
             best_score=0.0,
-            best_config=config,
+            best_candidate=config,
             records=(
-                WorkflowSearchRecord(
+                AFlowSearchRecord(
                     1,
                     None,
                     None,
@@ -235,9 +250,7 @@ def test_optimizer_restores_trial_failure_swallowed_by_official_aflow(
             workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
         )
 
-    monkeypatch.setattr(
-        "alphaapollo.applications.optimization.aflow._run_aflow_search", fake_search
-    )
+    monkeypatch.setattr("alphaloop.optimizers.aflow.optimizer.run_aflow_search", fake_search)
 
     with pytest.raises(AFlowAdapterError, match="sandbox failed"):
         _optimizer(tmp_path).optimize(
@@ -258,13 +271,13 @@ def test_optimizer_rejects_trial_evidence_assigned_to_the_wrong_round(
     def fake_search(config, evaluator, **_kwargs):  # noqa: ANN001, ANN202
         incumbent_trial = evaluator(config, "incumbent-trial")
         candidate_trial = evaluator(candidate, "candidate-trial")
-        return WorkflowSearchResult(
+        return AFlowSearchResult(
             upstream_digest="a" * 64,
             initial_score=0.4,
             best_score=0.8,
-            best_config=candidate,
+            best_candidate=candidate,
             records=(
-                WorkflowSearchRecord(
+                AFlowSearchRecord(
                     1,
                     None,
                     None,
@@ -277,13 +290,13 @@ def test_optimizer_rejects_trial_evidence_assigned_to_the_wrong_round(
                     0.0,
                     True,
                 ),
-                WorkflowSearchRecord(
+                AFlowSearchRecord(
                     2,
                     1,
                     config_digest(config),
                     config_digest(candidate),
                     "Change solver prompt",
-                    WorkflowChange("prompt", ("roles[solver].system_prompt",)),
+                    ArtifactMutation("prompt", ("roles[solver].system_prompt",)),
                     (incumbent_trial.candidate_id,),
                     (0.8,),
                     0.0,
@@ -294,11 +307,9 @@ def test_optimizer_rejects_trial_evidence_assigned_to_the_wrong_round(
             workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
         )
 
-    monkeypatch.setattr(
-        "alphaapollo.applications.optimization.aflow._run_aflow_search", fake_search
-    )
+    monkeypatch.setattr("alphaloop.optimizers.aflow.optimizer.run_aflow_search", fake_search)
 
-    with pytest.raises(AFlowAdapterError, match="does not match its round Workflow"):
+    with pytest.raises(AFlowAdapterError, match="does not match its round artifact"):
         _optimizer(tmp_path).optimize(
             incumbent,
             budget=WorkflowOptimizationBudget(2),
@@ -314,13 +325,13 @@ def test_optimizer_rejects_a_search_with_no_measured_child(
 
     def fake_search(config, evaluator, **_kwargs):  # noqa: ANN001, ANN202
         incumbent_trial = evaluator(config, "incumbent-trial")
-        return WorkflowSearchResult(
+        return AFlowSearchResult(
             upstream_digest="a" * 64,
             initial_score=0.4,
             best_score=0.4,
-            best_config=config,
+            best_candidate=config,
             records=(
-                WorkflowSearchRecord(
+                AFlowSearchRecord(
                     1,
                     None,
                     None,
@@ -333,7 +344,7 @@ def test_optimizer_rejects_a_search_with_no_measured_child(
                     0.0,
                     True,
                 ),
-                WorkflowSearchRecord(
+                AFlowSearchRecord(
                     2,
                     None,
                     None,
@@ -351,9 +362,7 @@ def test_optimizer_rejects_a_search_with_no_measured_child(
             workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
         )
 
-    monkeypatch.setattr(
-        "alphaapollo.applications.optimization.aflow._run_aflow_search", fake_search
-    )
+    monkeypatch.setattr("alphaloop.optimizers.aflow.optimizer.run_aflow_search", fake_search)
 
     with pytest.raises(AFlowAdapterError, match="invalid generated Workflow"):
         _optimizer(tmp_path).optimize(

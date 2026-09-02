@@ -1,38 +1,36 @@
-"""Inject AlphaApollo Workflow I/O into the upstream AFlow controller."""
+"""Adapt provider-neutral serialized artifacts to the upstream AFlow controller."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Generic, TypeVar
 
-from alphaapollo.applications.optimization.aflow_contracts import WorkflowEvaluation
-from alphaapollo.applications.optimization.aflow_serialization import (
-    materialize_workflow_candidate,
-    workflow_to_json,
-)
-from alphaapollo.workflows.config import RunConfig, config_digest, parse_workflow_config
-from alphaapollo.workflows.resources import validate_composition_config
-from alphaloop.optimizers.aflow import AFlowAdapterError
+from alphaloop.optimizers.aflow.contracts import AFlowArtifactAdapter, AFlowEvaluation
+from alphaloop.optimizers.aflow.upstream import AFlowAdapterError
 
-AFlowTrialProjection = Callable[[RunConfig, str], WorkflowEvaluation]
+CandidateT = TypeVar("CandidateT")
+AFlowTrialProjection = Callable[[CandidateT, str], AFlowEvaluation]
 
 
-class ApolloWorkflowGraphUtils:
-    """AFlow GraphUtils contract backed by complete Apollo Workflow JSON."""
+class AFlowGraphUtils(Generic[CandidateT]):
+    """AFlow GraphUtils contract backed by one serialized-artifact provider."""
 
     def __init__(
         self,
         root_path: str | Path,
-        fixture: RunConfig,
+        fixture: CandidateT,
         upstream_graph_utils,
+        artifact_adapter: AFlowArtifactAdapter[CandidateT],
     ) -> None:  # noqa: ANN001
         self.root_path = Path(root_path)
         self._fixture = fixture
         self._upstream = upstream_graph_utils
+        self._adapter = artifact_adapter
         self._selected_parent_round: int | None = None
+        self._adapter.validate_artifact(fixture)
 
     @property
     def workflows_path(self) -> Path:
@@ -42,57 +40,50 @@ class ApolloWorkflowGraphUtils:
         """Materialize the incumbent as AFlow's first complete search node."""
 
         if initial_round != 1:
-            target = self.workflows_path / f"round_{initial_round}" / "workflow.json"
+            target = self.workflows_path / f"round_{initial_round}" / "artifact.txt"
             if not target.is_file():
                 raise AFlowAdapterError(
-                    f"resume round {initial_round} has no complete Apollo Workflow: {target}"
+                    f"resume round {initial_round} has no complete artifact: {target}"
                 )
             return
         target = self.workflows_path / "round_1"
         result_path = self.workflows_path / "results.json"
-        if result_path.exists() or (target / "workflow.json").exists():
+        if result_path.exists() or (target / "artifact.txt").exists():
             raise AFlowAdapterError(
                 f"AFlow workspace already contains a run; use a new workspace: {self.root_path}"
             )
         target.mkdir(parents=True, exist_ok=True)
-        self._write_workflow(target, self._fixture)
-        (target / "modification.txt").write_text("Initial Apollo Workflow", encoding="utf-8")
+        self._write_artifact(target, self._fixture)
+        (target / "modification.txt").write_text(
+            f"Initial {self._adapter.artifact_name}", encoding="utf-8"
+        )
 
     def create_round_directory(self, graph_path: str | Path, round_number: int) -> str:
         directory = Path(graph_path) / f"round_{round_number}"
         directory.mkdir(parents=True, exist_ok=True)
         return str(directory)
 
-    def load_graph(self, round_number: int, workflows_path: str | Path) -> RunConfig:
-        source = Path(workflows_path) / f"round_{round_number}" / "workflow.json"
+    def load_graph(self, round_number: int, workflows_path: str | Path) -> CandidateT:
+        source = Path(workflows_path) / f"round_{round_number}" / "artifact.txt"
         try:
-            raw = json.loads(source.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise AFlowAdapterError(
-                f"could not load Apollo Workflow round {round_number}: {exc}"
-            ) from exc
-        workflow = parse_workflow_config(raw)
-        config = replace(self._fixture, workflow=workflow)
-        validate_composition_config(config)
-        return config
+            serialized = source.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise AFlowAdapterError(f"could not load artifact round {round_number}: {exc}") from exc
+        candidate = self._adapter.deserialize_artifact(serialized)
+        self._adapter.validate_artifact(candidate)
+        return candidate
 
     def read_graph_files(self, round_number: int, workflows_path: str | Path) -> tuple[str, str]:
         self._selected_parent_round = round_number
         config = self.load_graph(round_number, workflows_path)
-        return "", workflow_to_json(config.workflow)
+        return "", self._adapter.serialize_artifact(config)
 
     @staticmethod
     def extract_solve_graph(graph_load: str) -> list[str]:
         return [graph_load]
 
-    @staticmethod
-    def load_operators_description(_operators: list[str]) -> str:
-        return (
-            "ApolloWorkflow: return one complete AlphaApollo WorkflowConfig JSON object. "
-            "You may make one prompt, topology, transition/retry, or ensemble modification. "
-            "Every step must reference a declared role; every non-output step must route to "
-            "another step; exactly one reachable output step must be terminal."
-        )
+    def load_operators_description(self, _operators: list[str]) -> str:
+        return self._adapter.operator_description()
 
     def create_graph_optimize_prompt(
         self,
@@ -113,23 +104,7 @@ class ApolloWorkflowGraphUtils:
             type,
             log_data,
         )
-        return upstream + (
-            "\n\n# AlphaApollo representation contract\n"
-            "The <graph> field must be one complete AlphaApollo WorkflowConfig JSON object, "
-            "not Python and not a patch. Preserve version and name. Return every role, step, "
-            "transition, entry_step, and ensemble setting required by the child Workflow. "
-            "Where the upstream prompt mentions Python code, imports, prompt_custom, or lines "
-            "of code, treat those as representation-specific examples superseded by this JSON "
-            "contract. Step input_template values may use the placeholders already accepted "
-            "by the supplied parent Workflow. "
-            "Make exactly one semantic modification relative to the supplied parent. Preserve "
-            "role identities and every role field except one selected system_prompt. Prompts "
-            "are stored inside role.system_prompt or step.input_template, "
-            "so emit an empty <prompt></prompt>. Do not modify resource targets, role model "
-            "overrides, role input_template values, tool grants, prompt_ref identities, output "
-            "formats, datasets, runtimes, "
-            "verifiers, the Environment, evaluator, execution budget, or executable code."
-        )
+        return upstream + "\n\n" + self._adapter.proposal_instructions()
 
     def write_graph_files(
         self,
@@ -145,16 +120,12 @@ class ApolloWorkflowGraphUtils:
         if not isinstance(modification, str) or not modification.strip():
             raise AFlowAdapterError("AFlow response has no non-empty modification")
         if not isinstance(graph, str) or not graph.strip():
-            raise AFlowAdapterError("AFlow response has no complete Workflow graph")
+            raise AFlowAdapterError("AFlow response has no complete serialized artifact")
 
         target = Path(directory)
         parent = self.load_graph(self._selected_parent_round, self.workflows_path)
         try:
-            candidate, change = materialize_workflow_candidate(
-                self._fixture,
-                parent.workflow,
-                graph,
-            )
+            candidate, change = self._adapter.parse_artifact(parent, graph)
         except Exception as exc:
             target.mkdir(parents=True, exist_ok=True)
             (target / "error.json").write_text(
@@ -170,14 +141,14 @@ class ApolloWorkflowGraphUtils:
             raise
 
         target.mkdir(parents=True, exist_ok=True)
-        self._write_workflow(target, candidate)
+        self._write_artifact(target, candidate)
         (target / "modification.txt").write_text(modification.strip(), encoding="utf-8")
         (target / "prompt.txt").write_text(str(response.get("prompt", "")), encoding="utf-8")
         (target / "parent.json").write_text(
             json.dumps(
                 {
                     "round": self._selected_parent_round,
-                    "digest": config_digest(parent),
+                    "digest": self._adapter.artifact_digest(parent),
                 },
                 indent=2,
             ),
@@ -189,16 +160,15 @@ class ApolloWorkflowGraphUtils:
         )
         self._selected_parent_round = None
 
-    @staticmethod
-    def _write_workflow(directory: Path, config: RunConfig) -> None:
-        (directory / "workflow.json").write_text(
-            workflow_to_json(config.workflow) + "\n",
+    def _write_artifact(self, directory: Path, candidate: CandidateT) -> None:
+        (directory / "artifact.txt").write_text(
+            self._adapter.serialize_artifact(candidate).rstrip() + "\n",
             encoding="utf-8",
         )
 
 
-class ApolloWorkflowEvaluationUtils:
-    """Evaluate complete candidates while writing AFlow-compatible score evidence."""
+class AFlowEvaluationUtils(Generic[CandidateT]):
+    """Evaluate candidates while writing AFlow-compatible score evidence."""
 
     def __init__(self, evaluator: AFlowTrialProjection) -> None:
         if not callable(evaluator):
@@ -216,13 +186,13 @@ class ApolloWorkflowEvaluationUtils:
         if isinstance(validation_n, bool) or not isinstance(validation_n, int) or validation_n <= 0:
             raise ValueError("validation_rounds must be a positive integer")
         round_index = optimizer.round if initial else optimizer.round + 1
-        observations: list[WorkflowEvaluation] = []
+        observations: list[AFlowEvaluation] = []
         try:
             for repeat_index in range(validation_n):
                 proposal_label = f"aflow-round-{round_index:06d}-repeat-{repeat_index + 1:03d}"
                 observation = self._evaluator(optimizer.graph, proposal_label)
-                if not isinstance(observation, WorkflowEvaluation):
-                    raise TypeError("AFlow evaluator must return a WorkflowEvaluation")
+                if not isinstance(observation, AFlowEvaluation):
+                    raise TypeError("AFlow evaluator must return an AFlowEvaluation")
                 if observation.proposal_label != proposal_label:
                     raise ValueError("AFlow evaluator changed the optimizer trial label")
                 observations.append(observation)
@@ -260,13 +230,13 @@ class ApolloWorkflowEvaluationUtils:
 
     async def evaluate_graph_test(self, optimizer, directory, is_test=True):  # noqa: ANN001, ANN201, ARG002
         observation = self._evaluator(optimizer.graph, "aflow-test")
-        if not isinstance(observation, WorkflowEvaluation):
-            raise TypeError("AFlow evaluator must return a WorkflowEvaluation")
+        if not isinstance(observation, AFlowEvaluation):
+            raise TypeError("AFlow evaluator must return an AFlowEvaluation")
         return observation.score, observation.avg_cost, observation.total_cost
 
 
 __all__ = [
-    "ApolloWorkflowEvaluationUtils",
-    "ApolloWorkflowGraphUtils",
+    "AFlowEvaluationUtils",
+    "AFlowGraphUtils",
     "AFlowTrialProjection",
 ]

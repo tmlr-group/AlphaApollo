@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-import alphaapollo.applications.optimization.text_optimizer as adapter_module
-from alphaapollo.applications.optimization.text_optimizer import TextOptPromptOptimizer
+import alphaapollo.applications.optimization.adapters.prompt as adapter_module
+from alphaapollo.applications.optimization.adapters.prompt import TextOptPromptOptimizer
 from alphaloop.optimization import ExecutionCost, RolePromptTarget, text_digest
 
 

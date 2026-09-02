@@ -6,10 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.applications.optimization.workflow_runtime import (
+from alphaapollo.applications.optimization.adapters.prompt import (
+    PromptArtifactAdapter,
     WorkflowPromptEvaluator,
     WorkflowPromptSampler,
-    WorkflowRunner,
+)
+from alphaapollo.applications.optimization.adapters.workflow.runtime import (
+    WorkflowArtifactAdapter,
     _circle_packing_evidence,
 )
 from alphaapollo.common.environment import EnvironmentTransition
@@ -38,7 +41,21 @@ def _config(tmp_path: Path):  # noqa: ANN202 - test fixture helper
                 "entry_step": "solve",
             },
             "dataset": {"path": "tasks.jsonl"},
-            "runtimes": {"solver": {"type": "alphaapollo", "options": {}}},
+            "runtimes": {
+                "solver": {
+                    "type": "alphaapollo",
+                    "options": {
+                        "backend": {
+                            "type": "openai_compatible",
+                            "options": {
+                                "base_url": "http://localhost/v1",
+                                "api_key": "test",
+                            },
+                        },
+                        "model": "test-model",
+                    },
+                }
+            },
             "verifiers": {},
             "environment": {"type": "circle_packing", "options": {}},
             "output": {"directory": "base-output", "format": "jsonl"},
@@ -106,10 +123,10 @@ def test_materializes_a_prompt_patch_as_a_child_module_version(
 ) -> None:
     base = _config(tmp_path)
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.workflow_runtime.validate_composition_config",
+        "alphaapollo.applications.optimization.adapters.workflow.runtime.validate_composition_config",
         lambda _config: None,
     )
-    adapter = WorkflowRunner(base, output_root=tmp_path / "experiment")
+    adapter = WorkflowArtifactAdapter(base, output_root=tmp_path / "experiment")
     patch = PromptPatch(
         target=RolePromptTarget("solver"),
         before_digest=text_digest("seed prompt"),
@@ -125,16 +142,34 @@ def test_materializes_a_prompt_patch_as_a_child_module_version(
     assert adapter.read_prompt(adapter.seed_version, patch.target) == "seed prompt"
 
 
+def test_prompt_adapter_exposes_only_the_prompt_artifact_lifecycle(tmp_path: Path) -> None:
+    workflow = WorkflowArtifactAdapter(_config(tmp_path), output_root=tmp_path / "experiment")
+    adapter = PromptArtifactAdapter(workflow)
+    target = RolePromptTarget("solver")
+    patch = PromptPatch(
+        target=target,
+        before_digest=adapter.prompt_digest(adapter.seed_version, target),
+        after_text="new prompt",
+        operator="gepa",
+    )
+
+    candidate = adapter.materialize(adapter.seed_version, patch, "candidate")
+
+    assert adapter.read_prompt(adapter.seed_version, target) == "seed prompt"
+    assert adapter.read_prompt(candidate, target) == "new prompt"
+    assert adapter.prompt_digest(candidate, target) == text_digest("new prompt")
+
+
 def test_materializes_a_complete_workflow_as_a_child_module_version(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     base = _config(tmp_path)
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.workflow_runtime.validate_composition_config",
+        "alphaapollo.applications.optimization.adapters.workflow.runtime.validate_composition_config",
         lambda _config: None,
     )
-    adapter = WorkflowRunner(base, output_root=tmp_path / "experiment")
+    adapter = WorkflowArtifactAdapter(base, output_root=tmp_path / "experiment")
     candidate_config = replace(
         base,
         workflow=replace(base.workflow, name="candidate-workflow"),
@@ -153,7 +188,7 @@ def test_materializes_a_complete_workflow_as_a_child_module_version(
 
 
 def test_refuses_a_stale_prompt_patch(tmp_path: Path) -> None:
-    adapter = WorkflowRunner(
+    adapter = WorkflowArtifactAdapter(
         _config(tmp_path),
         output_root=tmp_path / "experiment",
     )
@@ -216,11 +251,11 @@ def test_text_opt_trial_uses_candidate_local_complete_workflow(
         return [_result(0.9)]
 
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.workflow_runtime.validate_composition_config",
+        "alphaapollo.applications.optimization.adapters.prompt.validate_composition_config",
         fake_validate,
     )
     monkeypatch.setattr(
-        "alphaapollo.applications.optimization.workflow_runtime.run_workflow", fake_run
+        "alphaapollo.applications.optimization.adapters.prompt.run_workflow", fake_run
     )
     sampler = WorkflowPromptSampler(
         config,

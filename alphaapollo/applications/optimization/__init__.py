@@ -1,8 +1,13 @@
-"""Run provider-neutral AlphaLoop optimization against AlphaApollo Workflows."""
+"""Compose provider-neutral AlphaLoop with AlphaApollo artifact adapters."""
 
-from alphaapollo.applications.optimization.aflow import (
-    AFlowWorkflowOptimizer,
-    aflow_optimizer_spec,
+from alphaapollo.applications.optimization.adapters import (
+    SUPPORTED_ARTIFACT_KINDS,
+    PromptArtifactAdapter,
+    WorkflowArtifactAdapter,
 )
 
-__all__ = ["AFlowWorkflowOptimizer", "aflow_optimizer_spec"]
+__all__ = [
+    "PromptArtifactAdapter",
+    "SUPPORTED_ARTIFACT_KINDS",
+    "WorkflowArtifactAdapter",
+]

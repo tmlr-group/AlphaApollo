@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import re
 import time
-from collections import defaultdict, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from hashlib import sha256
-from itertools import count
 from pathlib import Path
-from threading import Lock
-from typing import Any, cast
+from typing import cast
 
-from alphaapollo.applications.optimization.workflow_mutation import (
+from alphaapollo.applications.optimization.adapters.workflow.mutation import (
     WorkflowMutationPolicy,
     validate_workflow_candidate,
+)
+from alphaapollo.applications.optimization.adapters.workflow.serialization import (
+    deserialize_workflow_artifact,
+    parse_workflow_candidate,
+    workflow_to_json,
 )
 from alphaapollo.common.environment import EnvironmentTransition
 from alphaapollo.reasoning.runtime import AgentResult
@@ -32,15 +34,15 @@ from alphaloop.optimization import (
     RolePromptTarget,
     text_digest,
 )
-from alphaloop.ports.sampling import TaskSample
 
 _CANDIDATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
-class WorkflowRunner:
-    """Resolve version artifacts and execute them through native AlphaApollo APIs."""
+class WorkflowArtifactAdapter:
+    """Own AlphaApollo Workflow identity, mutation, materialization, and execution."""
 
     def __init__(self, base_config: RunConfig, *, output_root: Path) -> None:
+        self._base_config = base_config
         self._output_root = Path(output_root)
         digest = config_digest(base_config)
         self.seed_version = ReasoningModuleVersion(
@@ -50,6 +52,63 @@ class WorkflowRunner:
             workflow_digest=digest,
         )
         self._configs = {self.seed_version.artifact_ref: base_config}
+
+    @property
+    def artifact_name(self) -> str:
+        return "Workflow"
+
+    @property
+    def operator_name(self) -> str:
+        return "AlphaApolloWorkflow"
+
+    @staticmethod
+    def validate_artifact(candidate: RunConfig) -> None:
+        if not isinstance(candidate, RunConfig):
+            raise TypeError("candidate must be a RunConfig")
+        validate_composition_config(candidate)
+
+    @staticmethod
+    def artifact_digest(candidate: RunConfig) -> str:
+        return WorkflowArtifactAdapter.candidate_digest(candidate)
+
+    @staticmethod
+    def serialize_artifact(candidate: RunConfig) -> str:
+        WorkflowArtifactAdapter.validate_artifact(candidate)
+        return workflow_to_json(candidate.workflow)
+
+    def deserialize_artifact(self, serialized: str) -> RunConfig:
+        return deserialize_workflow_artifact(self._base_config, serialized)
+
+    def parse_artifact(self, parent: RunConfig, serialized: str):  # noqa: ANN201
+        return parse_workflow_candidate(self._base_config, parent.workflow, serialized)
+
+    @staticmethod
+    def operator_description() -> str:
+        return (
+            "AlphaApolloWorkflow: return one complete AlphaApollo WorkflowConfig JSON object. "
+            "You may make one prompt, topology, transition/retry, or ensemble modification. "
+            "Every step must reference a declared role; every non-output step must route to "
+            "another step; exactly one reachable output step must be terminal."
+        )
+
+    @staticmethod
+    def proposal_instructions() -> str:
+        return (
+            "# AlphaApollo representation contract\n"
+            "The <graph> field must be one complete AlphaApollo WorkflowConfig JSON object, "
+            "not Python and not a patch. Preserve version and name. Return every role, step, "
+            "transition, entry_step, and ensemble setting required by the child Workflow. "
+            "Where the upstream prompt mentions Python code, imports, prompt_custom, or lines "
+            "of code, treat those as representation-specific examples superseded by this JSON "
+            "contract. Step input_template values may use the placeholders already accepted "
+            "by the supplied parent Workflow. Make exactly one semantic modification relative "
+            "to the supplied parent. Preserve role identities and every role field except one "
+            "selected system_prompt. Prompts are stored inside role.system_prompt or "
+            "step.input_template, so emit an empty <prompt></prompt>. Do not modify resource "
+            "targets, role model overrides, role input_template values, tool grants, prompt_ref "
+            "identities, output formats, datasets, runtimes, verifiers, the Environment, "
+            "evaluator, execution budget, or executable code."
+        )
 
     def read_prompt(
         self,
@@ -174,131 +233,6 @@ class WorkflowRunner:
         if config_digest(config) != version.workflow_digest:
             raise ValueError("reasoning-module artifact digest does not match its version")
         return config
-
-
-class WorkflowPromptEvaluator:
-    """Materialize, validate, run, and score one candidate-local Workflow."""
-
-    def __init__(self, base_config: RunConfig, *, role_id: str, output_root: Path) -> None:
-        self._base_config = base_config
-        self._role_id = role_id
-        self._output_root = Path(output_root)
-        self.incumbent_text = _role_prompt(base_config, role_id)
-
-    def materialize(self, prompt: str, candidate_id: str) -> RunConfig:
-        if not isinstance(prompt, str) or not prompt.strip():
-            raise ValueError("candidate prompt must be non-empty")
-        if not _CANDIDATE_ID.fullmatch(candidate_id):
-            raise ValueError("candidate_id must be a safe path component")
-
-        config = _replace_role_prompt(self._base_config, role_id=self._role_id, prompt=prompt)
-        return _with_output(config, self._output_root, candidate_id)
-
-    def evaluate(self, prompt: str, candidate_id: str) -> ExecutionEvidence:
-        config = self.materialize(prompt, candidate_id)
-        validate_composition_config(config)
-        started = time.monotonic()
-        results = run_workflow(config)
-        wall_seconds = time.monotonic() - started
-        return _circle_packing_evidence(
-            candidate_id,
-            config,
-            results,
-            wall_seconds=wall_seconds,
-        )
-
-
-class WorkflowPromptSampler:
-    """Run each TextOpt prompt trial through a complete AlphaApollo Workflow."""
-
-    def __init__(
-        self,
-        base_config: RunConfig,
-        *,
-        role_id: str,
-        inputs: Sequence[WorkflowInput],
-        output_root: Path,
-    ) -> None:
-        if base_config.environment.type != "circle_packing":
-            raise ValueError("Workflow TextOpt trials require the Circle Packing environment")
-        self._evaluator = WorkflowPromptEvaluator(
-            base_config,
-            role_id=role_id,
-            output_root=output_root,
-        )
-        self._inputs = _inputs_by_problem(inputs)
-        self._trial_indexes = count()
-        self._pending_scores: dict[tuple[str, str], deque[tuple[float, str]]] = defaultdict(deque)
-        self._score_lock = Lock()
-        self._execution_cost = ExecutionCost()
-
-    def sample(self, system_prompt: str, problem: str) -> TaskSample:
-        try:
-            workflow_input = self._inputs[problem]
-        except KeyError as exc:
-            raise ValueError("TextOpt problem has no registered WorkflowInput") from exc
-
-        prompt_digest = sha256(f"{workflow_input.input_id}\0{system_prompt}".encode()).hexdigest()[
-            :12
-        ]
-        trial_id = f"search-{next(self._trial_indexes):06d}-{prompt_digest}"
-        config = self._evaluator.materialize(system_prompt, trial_id)
-        validate_composition_config(config)
-        started = time.monotonic()
-        results = run_workflow(config, inputs=[workflow_input])
-        wall_seconds = time.monotonic() - started
-        if len(results) != 1:
-            raise ValueError("one TextOpt task must produce exactly one Workflow result")
-        result = results[0]
-        if result.status != "completed" or result.output is None:
-            raise ValueError("TextOpt Workflow trial did not complete")
-        agent = _output_agent(result.output)
-        if agent is None:
-            raise ValueError("TextOpt Workflow trial produced no agent output")
-
-        transition = _terminal_transition(result)
-        feedback = (
-            f"Circle Packing reward: {transition.reward:.6g}; valid solution: {transition.success}."
-        )
-        cost = _execution_cost(results, wall_seconds=wall_seconds)
-        with self._score_lock:
-            self._pending_scores[(problem, agent.final_text)].append(
-                (float(transition.reward), feedback)
-            )
-            self._execution_cost = _sum_cost(self._execution_cost, cost)
-        return TaskSample(
-            completion=agent.final_text,
-            termination_reason=agent.termination_reason,
-            trajectory_location=str((config.output.directory / "trajectories.jsonl").resolve()),
-            usage={
-                "prompt_tokens": cost.prompt_tokens,
-                "completion_tokens": cost.completion_tokens,
-            },
-            runtime_result=result,
-        )
-
-    def score(self, data_inst: dict[str, Any], completion: str) -> tuple[float, str]:
-        """Return search feedback from the matching complete Workflow trial."""
-
-        problem = data_inst.get("problem")
-        if not isinstance(problem, str):
-            raise TypeError("TextOpt data instance must contain a string problem")
-        key = (problem, completion)
-        with self._score_lock:
-            pending = self._pending_scores.get(key)
-            if not pending:
-                raise ValueError("no complete Workflow trial matches this TextOpt score request")
-            score = pending.popleft()
-            if not pending:
-                self._pending_scores.pop(key, None)
-        return score
-
-    @property
-    def execution_cost(self) -> ExecutionCost:
-        """Cumulative complete-Workflow cost incurred during text search."""
-
-        with self._score_lock:
-            return self._execution_cost
 
 
 def _replace_role_prompt(config: RunConfig, *, role_id: str, prompt: str) -> RunConfig:

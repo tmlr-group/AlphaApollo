@@ -1,4 +1,4 @@
-"""Serialize and validate complete AlphaApollo Workflow candidates."""
+"""Serialize and validate complete AlphaApollo Workflow artifacts."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from collections.abc import Mapping
 from dataclasses import asdict, fields, replace
 from typing import Any
 
-from alphaapollo.applications.optimization.aflow_contracts import WorkflowChange
 from alphaapollo.workflows.config import (
     ConfigError,
     RoleConfig,
@@ -16,6 +15,7 @@ from alphaapollo.workflows.config import (
     parse_workflow_config,
 )
 from alphaapollo.workflows.resources import validate_composition_config
+from alphaloop.artifacts import ArtifactMutation
 
 _ROLE_PROMPT_FIELDS = ("system_prompt",)
 _ROLE_FIXED_FIELDS = tuple(
@@ -46,27 +46,41 @@ def workflow_to_json(workflow: WorkflowConfig) -> str:
     return json.dumps(workflow_to_mapping(workflow), ensure_ascii=False, indent=2, sort_keys=True)
 
 
-def materialize_workflow_candidate(
+def deserialize_workflow_artifact(fixture: RunConfig, serialized: str) -> RunConfig:
+    """Rebuild one complete RunConfig from its provider-owned Workflow payload."""
+
+    if not isinstance(fixture, RunConfig):
+        raise TypeError("fixture must be a RunConfig")
+    return _run_config_from_mapping(fixture, _candidate_mapping(serialized))
+
+
+def _run_config_from_mapping(fixture: RunConfig, raw: Mapping[str, Any]) -> RunConfig:
+    child = parse_workflow_config(raw)
+    complete = replace(fixture, workflow=child)
+    validate_composition_config(complete)
+    return complete
+
+
+def parse_workflow_candidate(
     fixture: RunConfig,
     parent: WorkflowConfig,
     candidate: str | Mapping[str, Any],
-) -> tuple[RunConfig, WorkflowChange]:
+) -> tuple[RunConfig, ArtifactMutation]:
     """Parse one complete child Workflow inside the fixed AlphaApollo run fixture."""
 
     if not isinstance(fixture, RunConfig):
         raise TypeError("fixture must be a RunConfig")
     if not isinstance(parent, WorkflowConfig):
         raise TypeError("parent must be a WorkflowConfig")
-    raw = _candidate_mapping(candidate)
-    child = parse_workflow_config(raw)
+    child = parse_workflow_config(_candidate_mapping(candidate))
     change = classify_workflow_change(parent, child)
     complete = replace(fixture, workflow=child)
     validate_composition_config(complete)
     return complete, change
 
 
-def classify_workflow_change(parent: WorkflowConfig, child: WorkflowConfig) -> WorkflowChange:
-    """Derive and enforce AFlow's one-semantic-modification contract."""
+def classify_workflow_change(parent: WorkflowConfig, child: WorkflowConfig) -> ArtifactMutation:
+    """Derive and enforce the one-semantic-modification search contract."""
 
     if not isinstance(parent, WorkflowConfig) or not isinstance(child, WorkflowConfig):
         raise TypeError("parent and child must be WorkflowConfig values")
@@ -81,7 +95,7 @@ def classify_workflow_change(parent: WorkflowConfig, child: WorkflowConfig) -> W
     parent_role_ids = tuple(role.id for role in parent.roles)
     child_role_ids = tuple(role.id for role in child.roles)
     if child_role_ids != parent_role_ids:
-        raise ConfigError("AFlow child must preserve role identities and order")
+        raise ConfigError("candidate must preserve role identities and order")
     parent_roles = {role.id: role for role in parent.roles}
     child_roles = {role.id: role for role in child.roles}
     for role_id in sorted(set(parent_roles) & set(child_roles)):
@@ -96,7 +110,7 @@ def classify_workflow_change(parent: WorkflowConfig, child: WorkflowConfig) -> W
             if getattr(before, field) != getattr(after, field)
         ]
         if fixed_changes:
-            raise ConfigError(f"AFlow child changes fixed role fields: {fixed_changes}")
+            raise ConfigError(f"candidate changes fixed role fields: {fixed_changes}")
 
     parent_steps = {step.id: step for step in parent.steps}
     child_steps = {step.id: step for step in child.steps}
@@ -135,16 +149,16 @@ def classify_workflow_change(parent: WorkflowConfig, child: WorkflowConfig) -> W
     if len(changed) != 1:
         names = [kind for kind, _ in changed]
         raise ConfigError(
-            f"AFlow child must contain exactly one semantic modification; changed families: {names}"
+            f"candidate must contain exactly one semantic modification; changed families: {names}"
         )
 
     kind, paths = changed[0]
     if kind == "prompt" and len(paths) != 1:
-        raise ConfigError("AFlow prompt expansion must change exactly one prompt field")
+        raise ConfigError("prompt expansion must change exactly one prompt field")
     if kind == "topology":
         if len(added_steps) > 1 or len(removed_steps) > 1:
-            raise ConfigError("AFlow topology expansion may add or remove at most one step")
-    return WorkflowChange(kind=kind, paths=tuple(paths))
+            raise ConfigError("topology expansion may add or remove at most one step")
+    return ArtifactMutation(kind=kind, paths=tuple(paths))
 
 
 def _candidate_mapping(candidate: str | Mapping[str, Any]) -> dict[str, Any]:
@@ -171,7 +185,8 @@ def _candidate_mapping(candidate: str | Mapping[str, Any]) -> dict[str, Any]:
 
 __all__ = [
     "classify_workflow_change",
-    "materialize_workflow_candidate",
+    "deserialize_workflow_artifact",
+    "parse_workflow_candidate",
     "workflow_to_json",
     "workflow_to_mapping",
 ]

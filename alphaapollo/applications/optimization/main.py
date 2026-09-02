@@ -9,17 +9,20 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from alphaapollo.applications.optimization.adapters.prompt import (
+    PromptArtifactAdapter,
+    TextOptPromptOptimizer,
+    WorkflowPromptSampler,
+)
+from alphaapollo.applications.optimization.adapters.workflow import (
+    WorkflowArtifactAdapter,
+)
 from alphaapollo.applications.optimization.config import (
     AlphaLoopConfig,
     load_config,
     with_output_directory,
 )
 from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
-from alphaapollo.applications.optimization.text_optimizer import TextOptPromptOptimizer
-from alphaapollo.applications.optimization.workflow_runtime import (
-    WorkflowPromptSampler,
-    WorkflowRunner,
-)
 from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
 from alphaapollo.workflows.data import load_prepared_inputs
 from alphaloop.optimization import (
@@ -42,10 +45,11 @@ def main(
     _materialize_tasks(resolved)
     workflow_config = resolved.run_config
     inputs = load_prepared_inputs(workflow_config)
-    runner = WorkflowRunner(
+    workflow_adapter = WorkflowArtifactAdapter(
         workflow_config,
         output_root=resolved.output_directory / "evaluation",
     )
+    prompt_adapter = PromptArtifactAdapter(workflow_adapter)
     sampler = WorkflowPromptSampler(
         workflow_config,
         role_id=resolved.mutable_role,
@@ -61,14 +65,14 @@ def main(
         run_identity={
             "interface_version": OPTIMIZATION_INTERFACE_VERSION,
             "config_sha256": hashlib.sha256(resolved.source.read_bytes()).hexdigest(),
-            "workflow_digest": runner.seed_version.workflow_digest,
+            "workflow_digest": workflow_adapter.seed_version.workflow_digest,
             "task_sha256": hashlib.sha256(
                 resolved.run_config.dataset.path.read_bytes()
             ).hexdigest(),
         },
     )
-    controller = PromptOptimizationController(operator, runner)
-    return controller.run(runner.seed_version)
+    controller = PromptOptimizationController(operator, prompt_adapter)
+    return controller.run(prompt_adapter.seed_version)
 
 
 def _materialize_tasks(config: AlphaLoopConfig) -> None:

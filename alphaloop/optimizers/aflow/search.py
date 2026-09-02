@@ -1,4 +1,4 @@
-"""Run the official AFlow controller over complete AlphaApollo Workflows."""
+"""Run the official AFlow controller over provider-owned serialized artifacts."""
 
 from __future__ import annotations
 
@@ -7,20 +7,20 @@ import math
 from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TypeVar
 
-from alphaapollo.applications.optimization.aflow_contracts import (
-    WorkflowChange,
-    WorkflowSearchRecord,
-    WorkflowSearchResult,
+from alphaloop.artifacts import ArtifactMutation
+from alphaloop.optimizers.aflow.contracts import (
+    AFlowArtifactAdapter,
+    AFlowSearchRecord,
+    AFlowSearchResult,
 )
-from alphaapollo.applications.optimization.aflow_runtime import (
+from alphaloop.optimizers.aflow.runtime import (
+    AFlowEvaluationUtils,
+    AFlowGraphUtils,
     AFlowTrialProjection,
-    ApolloWorkflowEvaluationUtils,
-    ApolloWorkflowGraphUtils,
 )
-from alphaapollo.workflows.config import RunConfig, config_digest
-from alphaapollo.workflows.resources import validate_composition_config
-from alphaloop.optimizers.aflow import (
+from alphaloop.optimizers.aflow.upstream import (
     AFlowAdapterError,
     BoundedExperienceUtils,
     instantiate_official_optimizer,
@@ -28,11 +28,14 @@ from alphaloop.optimizers.aflow import (
 )
 from alphaloop.ports.sampling import MessageLLM
 
+CandidateT = TypeVar("CandidateT")
 
-def _run_aflow_search(
-    config: RunConfig,
-    evaluator: AFlowTrialProjection,
+
+def run_aflow_search(
+    config: CandidateT,
+    evaluator: AFlowTrialProjection[CandidateT],
     *,
+    artifact_adapter: AFlowArtifactAdapter[CandidateT],
     aflow_root: str | Path,
     optimizer_llm: MessageLLM,
     workspace: str | Path,
@@ -41,13 +44,12 @@ def _run_aflow_search(
     validation_rounds: int = 1,
     check_convergence: bool = False,
     proposal_attempt_limit: int = 10,
-) -> WorkflowSearchResult:
-    """Call upstream ``Optimizer.optimize('Graph')`` with Apollo-owned I/O."""
+) -> AFlowSearchResult[CandidateT]:
+    """Call upstream ``Optimizer.optimize('Graph')`` through one artifact adapter."""
 
-    if not isinstance(config, RunConfig):
-        raise TypeError("config must be a RunConfig")
     if not callable(evaluator):
         raise TypeError("evaluator must be callable")
+    artifact_adapter.validate_artifact(config)
     for name, value in (
         ("rounds", rounds),
         ("sample", sample),
@@ -66,16 +68,15 @@ def _run_aflow_search(
     if not isinstance(workspace, (str, Path)):
         raise TypeError("workspace must be a path")
 
-    validate_composition_config(config)
     upstream = load_upstream_aflow(aflow_root)
     workspace_path = Path(workspace).expanduser().resolve()
     optimizer = instantiate_official_optimizer(
         upstream,
         optimizer_llm=optimizer_llm,
         workspace=workspace_path,
-        dataset="AlphaApollo",
+        dataset=artifact_adapter.artifact_name,
         question_type="code",
-        operators=("ApolloWorkflow",),
+        operators=(artifact_adapter.operator_name,),
         sample=sample,
         initial_round=1,
         max_rounds=rounds,
@@ -83,29 +84,30 @@ def _run_aflow_search(
         check_convergence=check_convergence,
     )
     official_graph_utils = upstream.graph_utils_type(optimizer.root_path)
-    graph_utils = ApolloWorkflowGraphUtils(
+    graph_utils = AFlowGraphUtils(
         optimizer.root_path,
         config,
         official_graph_utils,
+        artifact_adapter,
     )
     graph_utils.bootstrap(1)
     optimizer.graph_utils = graph_utils
-    optimizer.evaluation_utils = ApolloWorkflowEvaluationUtils(evaluator)
+    optimizer.evaluation_utils = AFlowEvaluationUtils(evaluator)
     optimizer.experience_utils = BoundedExperienceUtils(
         optimizer.experience_utils,
         proposal_attempt_limit,
     )
 
     optimizer.optimize("Graph")
-    return _load_search_result(graph_utils, config, 1, upstream.source_digest)
+    return _load_search_result(graph_utils, artifact_adapter, 1, upstream.source_digest)
 
 
 def _load_search_result(
-    graph_utils: ApolloWorkflowGraphUtils,
-    fixture: RunConfig,
+    graph_utils: AFlowGraphUtils[CandidateT],
+    artifact_adapter: AFlowArtifactAdapter[CandidateT],
     initial_round: int,
     upstream_digest: str,
-) -> WorkflowSearchResult:
+) -> AFlowSearchResult[CandidateT]:
     workflows_path = graph_utils.workflows_path
     results_path = workflows_path / "results.json"
     try:
@@ -144,18 +146,18 @@ def _load_search_result(
             }
         )
     if initial_round not in rows_by_round:
-        raise AFlowAdapterError("official AFlow did not evaluate the incumbent Workflow")
+        raise AFlowAdapterError("official AFlow did not evaluate the incumbent artifact")
 
-    records: list[WorkflowSearchRecord] = []
-    configs: dict[int, RunConfig] = {}
+    records: list[AFlowSearchRecord] = []
+    candidates: dict[int, CandidateT] = {}
     means: dict[int, float] = {}
     for round_dir in sorted(workflows_path.glob("round_*"), key=_round_number):
         round_index = _round_number(round_dir)
-        workflow_path = round_dir / "workflow.json"
-        if not workflow_path.is_file():
-            error = _read_error(round_dir) or "AFlow round ended without a materialized Workflow"
+        artifact_path = round_dir / "artifact.txt"
+        if not artifact_path.is_file():
+            error = _read_error(round_dir) or "AFlow round ended without a materialized artifact"
             records.append(
-                WorkflowSearchRecord(
+                AFlowSearchRecord(
                     round_index=round_index,
                     parent_round=None,
                     parent_digest=None,
@@ -172,18 +174,18 @@ def _load_search_result(
             )
             continue
 
-        config = graph_utils.load_graph(round_index, workflows_path)
-        configs[round_index] = config
+        candidate = graph_utils.load_graph(round_index, workflows_path)
+        candidates[round_index] = candidate
         rows = rows_by_round.get(round_index, [])
         scores = tuple(row["score"] for row in rows)
         if not scores:
             error = _read_error(round_dir) or "candidate was materialized but never evaluated"
             records.append(
-                WorkflowSearchRecord(
+                AFlowSearchRecord(
                     round_index=round_index,
                     parent_round=None,
                     parent_digest=None,
-                    candidate_digest=config_digest(config),
+                    candidate_digest=artifact_adapter.artifact_digest(candidate),
                     modification=_read_text(round_dir / "modification.txt"),
                     change=_read_change(round_dir / "change.json"),
                     trial_ids=(),
@@ -206,11 +208,11 @@ def _load_search_result(
             )
         accepted = round_index == initial_round or succeed
         records.append(
-            WorkflowSearchRecord(
+            AFlowSearchRecord(
                 round_index=round_index,
                 parent_round=parent_round,
                 parent_digest=parent_digest,
-                candidate_digest=config_digest(config),
+                candidate_digest=artifact_adapter.artifact_digest(candidate),
                 modification=_read_text(round_dir / "modification.txt"),
                 change=_read_change(round_dir / "change.json"),
                 trial_ids=tuple(str(row["candidate_id"]) for row in rows),
@@ -222,13 +224,13 @@ def _load_search_result(
         )
 
     if not means:
-        raise AFlowAdapterError("official AFlow did not produce any measured Workflow")
+        raise AFlowAdapterError("official AFlow did not produce any measured artifact")
     best_round = max(means, key=means.get)
-    return WorkflowSearchResult(
+    return AFlowSearchResult(
         upstream_digest=upstream_digest,
         initial_score=means[initial_round],
         best_score=means[best_round],
-        best_config=configs[best_round],
+        best_candidate=candidates[best_round],
         records=tuple(records),
         workspace=workflows_path,
     )
@@ -294,15 +296,15 @@ def _read_parent(path: Path) -> tuple[int | None, str | None]:
     return round_value, digest
 
 
-def _read_change(path: Path) -> WorkflowChange | None:
+def _read_change(path: Path) -> ArtifactMutation | None:
     raw = _read_json(path)
     if not raw:
         return None
     kind = raw.get("kind")
     paths = raw.get("paths")
     if not isinstance(kind, str) or not isinstance(paths, list):
-        raise AFlowAdapterError(f"invalid Workflow change evidence: {path}")
-    return WorkflowChange(kind=kind, paths=tuple(paths))  # type: ignore[arg-type]
+        raise AFlowAdapterError(f"invalid artifact change evidence: {path}")
+    return ArtifactMutation(kind=kind, paths=tuple(paths))  # type: ignore[arg-type]
 
 
 def _read_error(directory: Path) -> str | None:
@@ -314,4 +316,4 @@ def _read_error(directory: Path) -> str | None:
     return None
 
 
-__all__ = []
+__all__ = ["run_aflow_search"]

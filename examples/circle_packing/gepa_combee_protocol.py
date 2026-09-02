@@ -416,7 +416,7 @@ def run_reevaluation(manifest: Path, *, dry_run: bool = False) -> Path:
         raise ValueError(f"reevaluation output already exists: {output.parent}")
     output.parent.mkdir(parents=True)
 
-    from alphaapollo.applications.optimization.workflow_runtime import WorkflowPromptEvaluator
+    from alphaapollo.applications.optimization.adapters.prompt import WorkflowPromptEvaluator
 
     arm_index = {(arm.experiment, arm.pair, arm.method): arm for arm in arms}
     prompts = {key: _checkpoint_prompts(arm) for key, arm in arm_index.items()}

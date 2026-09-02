@@ -4,33 +4,37 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from pathlib import Path
+from typing import Generic, TypeVar
 
-from alphaapollo.applications.optimization.aflow_contracts import (
-    WorkflowEvaluation,
-    WorkflowSearchRecord,
-)
-from alphaapollo.applications.optimization.aflow_search import _run_aflow_search
-from alphaapollo.workflows.config import RunConfig, config_digest
 from alphaloop.optimization.contracts import (
     SearchTrialFeedback,
     WorkflowCandidateProposal,
     WorkflowOptimizationBudget,
     WorkflowTrialEvaluator,
 )
-from alphaloop.optimizers.aflow import AFlowAdapterError
+from alphaloop.optimizers.aflow.contracts import (
+    AFlowArtifactAdapter,
+    AFlowEvaluation,
+    AFlowSearchRecord,
+)
+from alphaloop.optimizers.aflow.search import run_aflow_search
+from alphaloop.optimizers.aflow.upstream import AFlowAdapterError
 from alphaloop.optimizers.capabilities import OptimizerCapabilities
 from alphaloop.optimizers.registry import OptimizerSpec
 from alphaloop.ports.sampling import MessageLLM
 
+CandidateT = TypeVar("CandidateT")
 
-class AFlowWorkflowOptimizer:
-    """Use official AFlow search while delegating every trial to AlphaLoop."""
+
+class AFlowWorkflowOptimizer(Generic[CandidateT]):
+    """Use official AFlow search with a provider-owned Workflow artifact adapter."""
 
     method_id = "aflow"
 
     def __init__(
         self,
         *,
+        artifact_adapter: AFlowArtifactAdapter[CandidateT],
         aflow_root: str | Path,
         optimizer_llm: MessageLLM,
         workspace: str | Path,
@@ -40,6 +44,7 @@ class AFlowWorkflowOptimizer:
         check_convergence: bool = False,
         proposal_attempt_limit: int = 10,
     ) -> None:
+        self._artifact_adapter = artifact_adapter
         self._aflow_root = aflow_root
         self._optimizer_llm = optimizer_llm
         self._workspace = workspace
@@ -51,15 +56,14 @@ class AFlowWorkflowOptimizer:
 
     def optimize(
         self,
-        incumbent: RunConfig,
+        incumbent: CandidateT,
         *,
         budget: WorkflowOptimizationBudget,
         evaluate_trial: WorkflowTrialEvaluator,
     ) -> WorkflowCandidateProposal:
         """Search within the controller's execution budget and return one proposal."""
 
-        if not isinstance(incumbent, RunConfig):
-            raise TypeError("incumbent must be a RunConfig")
+        self._artifact_adapter.validate_artifact(incumbent)
         if not isinstance(budget, WorkflowOptimizationBudget):
             raise TypeError("budget must be a WorkflowOptimizationBudget")
         if (
@@ -85,13 +89,13 @@ class AFlowWorkflowOptimizer:
         trial_evidence: list[SearchTrialFeedback] = []
         trial_errors: list[Exception] = []
 
-        def evaluate(candidate: RunConfig, candidate_id: str) -> WorkflowEvaluation:
+        def evaluate(candidate: CandidateT, candidate_id: str) -> AFlowEvaluation:
             try:
                 evidence = evaluate_trial.evaluate(candidate, candidate_id=candidate_id)
                 if not isinstance(evidence, SearchTrialFeedback):
                     raise TypeError("WorkflowTrialEvaluator must return SearchTrialFeedback")
                 trial_evidence.append(evidence)
-                return WorkflowEvaluation(
+                return AFlowEvaluation(
                     candidate_id=evidence.candidate_id,
                     proposal_label=candidate_id,
                     score=evidence.score,
@@ -103,9 +107,10 @@ class AFlowWorkflowOptimizer:
                 trial_errors.append(error)
                 raise error from exc
 
-        search = _run_aflow_search(
+        search = run_aflow_search(
             incumbent,
             evaluate,
+            artifact_adapter=self._artifact_adapter,
             aflow_root=self._aflow_root,
             optimizer_llm=self._optimizer_llm,
             workspace=self._workspace,
@@ -127,10 +132,10 @@ class AFlowWorkflowOptimizer:
         if not measured_children:
             errors = [record.error for record in search.records if record.error]
             detail = errors[-1] if errors else "no child evaluation evidence"
-            raise AFlowAdapterError(f"AFlow produced no measured child Workflow: {detail}")
-        best_digest = config_digest(search.best_config)
+            raise AFlowAdapterError(f"AFlow produced no measured child artifact: {detail}")
+        best_digest = self._artifact_adapter.artifact_digest(search.best_candidate)
         if best_digest not in {evidence.artifact_digest for evidence in trial_evidence}:
-            raise AFlowAdapterError("AFlow selected a Workflow without controller trial evidence")
+            raise AFlowAdapterError("AFlow selected an artifact without controller trial evidence")
         best_record = next(
             (
                 record
@@ -140,7 +145,7 @@ class AFlowWorkflowOptimizer:
             None,
         )
         if best_record is None:
-            raise AFlowAdapterError("AFlow selected a Workflow without a measured round record")
+            raise AFlowAdapterError("AFlow selected an artifact without a measured round record")
         change = best_record.change
         mutation_record = {
             "round": best_record.round_index,
@@ -152,8 +157,8 @@ class AFlowWorkflowOptimizer:
         rounds_run = sum(record.round_index > 1 for record in search.records)
         return WorkflowCandidateProposal(
             method_id=self.method_id,
-            parent_workflow_digest=config_digest(incumbent),
-            candidate_config=search.best_config,
+            parent_workflow_digest=self._artifact_adapter.artifact_digest(incumbent),
+            candidate_config=search.best_candidate,
             mutation_record=mutation_record,
             search_record={
                 "rounds_requested": self._rounds,
@@ -171,22 +176,22 @@ class AFlowWorkflowOptimizer:
         )
 
 
-def aflow_optimizer_spec() -> OptimizerSpec:
-    """Declare the capabilities of this AlphaApollo-specific AFlow bridge."""
+def aflow_optimizer_spec(*, media_type: str = "application/json") -> OptimizerSpec:
+    """Declare AFlow's serialized-Workflow capability without naming a provider."""
 
     return OptimizerSpec(
         "aflow",
-        "alphaapollo.applications.optimization.aflow:AFlowWorkflowOptimizer",
+        "alphaloop.optimizers.aflow.optimizer:AFlowWorkflowOptimizer",
         OptimizerCapabilities(
             artifact_kinds=frozenset({"workflow"}),
-            media_types=frozenset({"application/vnd.alphaapollo.workflow+python"}),
+            media_types=frozenset({media_type}),
             accepts_diagnostic_feedback=True,
         ),
     )
 
 
 def _validate_search_evidence(
-    records: tuple[WorkflowSearchRecord, ...],
+    records: tuple[AFlowSearchRecord, ...],
     trial_evidence: list[SearchTrialFeedback],
 ) -> None:
     """Bind every reconstructed AFlow score to its controller-issued artifact."""
@@ -205,7 +210,7 @@ def _validate_search_evidence(
                 )
             if evidence.artifact_digest != record.candidate_digest:
                 raise AFlowAdapterError(
-                    f"AFlow trial {trial_id!r} does not match its round Workflow"
+                    f"AFlow trial {trial_id!r} does not match its round artifact"
                 )
 
 

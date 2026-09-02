@@ -70,6 +70,11 @@ def test_main_composes_the_prompt_optimization_vertical_slice(monkeypatch, tmp_p
         def score(self, data_inst, completion):  # noqa: ANN001, ANN201
             raise AssertionError("not called during composition")
 
+    class FakePromptAdapter:
+        def __init__(self, workflow):  # noqa: ANN001
+            calls["prompt_adapter"] = workflow
+            self.seed_version = workflow.seed_version
+
     class FakeOperator:
         def __init__(self, path, **kwargs):  # noqa: ANN001
             calls["operator"] = (path, kwargs)
@@ -82,13 +87,15 @@ def test_main_composes_the_prompt_optimization_vertical_slice(monkeypatch, tmp_p
             calls["version"] = version
             return result
 
-    monkeypatch.setattr(main_module, "WorkflowRunner", FakeRunner)
+    monkeypatch.setattr(main_module, "WorkflowArtifactAdapter", FakeRunner)
+    monkeypatch.setattr(main_module, "PromptArtifactAdapter", FakePromptAdapter)
     monkeypatch.setattr(main_module, "WorkflowPromptSampler", FakeSampler)
     monkeypatch.setattr(main_module, "TextOptPromptOptimizer", FakeOperator)
     monkeypatch.setattr(main_module, "PromptOptimizationController", FakeController)
 
     assert main_module.main(config, reflection_llm=SimpleNamespace()) is result
     assert calls["runner"] == (workflow_config, tmp_path / "output/evaluation")
+    assert calls["prompt_adapter"].seed_version is seed_version
     assert calls["sampler"] == (
         workflow_config,
         "solver",
