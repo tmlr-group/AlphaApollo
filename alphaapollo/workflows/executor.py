@@ -36,6 +36,7 @@ from alphaapollo.workflows.records import (
     Workflow,
     WorkflowInput,
     WorkflowResult,
+    WorkflowResumeStep,
     WorkflowStepOutput,
 )
 from alphaapollo.workflows.selection import select_result
@@ -114,7 +115,7 @@ class WorkflowExecutor:
         if not materialized:
             return []
         _validate_unique_input_ids(materialized)
-        active = [
+        all_slots = tuple(
             _ExecutionSlot(
                 input_index=input_index,
                 workflow_input=workflow_input,
@@ -123,8 +124,11 @@ class WorkflowExecutor:
             )
             for input_index, workflow_input in enumerate(materialized)
             for branch_index in range(self.workflow.ensemble_replicas)
-        ]
-        all_slots = tuple(active)
+        )
+        if self._memory is not None:
+            for slot in all_slots:
+                self._restore_memory_execution(slot)
+        active = [slot for slot in all_slots if not slot.completed]
 
         while active:
             grouped: dict[tuple[str, str, str], list[_ExecutionSlot]] = {}
@@ -309,6 +313,102 @@ class WorkflowExecutor:
             )
         )
 
+    def _restore_memory_execution(self, slot: _ExecutionSlot) -> None:
+        """Replay memory-owned durable steps through the configured graph."""
+
+        assert self._memory is not None
+        resume_steps = getattr(self._memory, "resume_steps", None)
+        if resume_steps is None:
+            return
+        if not callable(resume_steps):
+            raise WorkflowExecutionError("workflow memory resume_steps must be callable")
+        recovered = resume_steps(
+            slot.workflow_input,
+            branch_index=slot.branch_index,
+        )
+        if not isinstance(recovered, tuple) or not all(
+            isinstance(item, WorkflowResumeStep) for item in recovered
+        ):
+            raise WorkflowExecutionError(
+                "workflow memory resume_steps() must return a tuple of WorkflowResumeStep records"
+            )
+        if not recovered:
+            return
+
+        self._record_memory_provenance(slot)
+        for index, item in enumerate(recovered):
+            if slot.completed:
+                raise WorkflowExecutionError(
+                    "workflow memory resume steps continue after a terminal Workflow state"
+                )
+            step = self.workflow.get_step(slot.current_step)
+            if item.step_id != step.id:
+                raise WorkflowExecutionError(
+                    "workflow memory resume step does not match the configured Workflow cursor"
+                )
+            iteration = slot.step_counts.get(step.id, 0) + 1
+            if item.iteration != iteration:
+                raise WorkflowExecutionError(
+                    "workflow memory resume step has a non-contiguous iteration"
+                )
+            if step.kind != "agent":
+                raise WorkflowExecutionError(
+                    "workflow memory may resume only configured agent steps"
+                )
+            expected_id = _invocation_id(slot, step.id, iteration)
+            if item.output.task_id != expected_id:
+                raise WorkflowExecutionError(
+                    "workflow memory resume output identity does not match its configured step"
+                )
+
+            slot.step_counts[step.id] = iteration
+            slot.executions += 1
+            if slot.executions > self.workflow.execution_limit:
+                raise WorkflowExecutionError(
+                    "workflow memory resume steps exceed the Workflow execution bound"
+                )
+            slot.history.append(
+                StepResult(
+                    input_id=slot.workflow_input.input_id,
+                    step_id=step.id,
+                    role=step.role,
+                    iteration=iteration,
+                    branch_index=slot.branch_index,
+                    output=item.output,
+                )
+            )
+
+            if step.output:
+                slot.output = item.output
+                slot.completed = True
+                continue
+            if index == len(recovered) - 1 and self._memory_complete(slot):
+                slot.output = item.output
+                slot.completed = True
+                continue
+            transition = self._select_transition(slot, item.output)
+            if transition is None:
+                slot.completed = True
+                continue
+            transition_index, target = transition
+            slot.transition_counts[transition_index] = (
+                slot.transition_counts.get(transition_index, 0) + 1
+            )
+            if target is None:
+                slot.completed = True
+            else:
+                slot.current_step = target
+
+    def _memory_complete(self, slot: _ExecutionSlot) -> bool:
+        assert self._memory is not None
+        complete = self._memory.is_complete(
+            slot.workflow_input,
+            branch_index=slot.branch_index,
+        )
+        if not isinstance(complete, bool):
+            raise WorkflowExecutionError("workflow memory is_complete() must return a bool")
+        return complete
+
     def _verification_request(self, slot: _ExecutionSlot) -> VerificationRequest:
         step = self.workflow.get_step(slot.current_step)
         iteration = slot.step_counts.get(step.id, 0) + 1
@@ -380,13 +480,7 @@ class WorkflowExecutor:
             return
 
         if self._memory is not None:
-            memory_complete = self._memory.is_complete(
-                slot.workflow_input,
-                branch_index=slot.branch_index,
-            )
-            if not isinstance(memory_complete, bool):
-                raise WorkflowExecutionError("workflow memory is_complete() must return a bool")
-            if memory_complete:
+            if self._memory_complete(slot):
                 slot.output = output
                 slot.completed = True
                 return

@@ -35,7 +35,7 @@ from alphaapollo.workflows.memory.adapter import (
     WorkflowMemoryContext,
     build_workflow_memory_adapter,
 )
-from alphaapollo.workflows.records import StepResult, WorkflowInput
+from alphaapollo.workflows.records import StepResult, WorkflowInput, WorkflowResumeStep
 
 WORKFLOW_MEMORY_HEADER = "# Workflow memory (untrusted prior evidence)"
 WORKFLOW_SCRATCHPAD_HEADER = "# Branch scratchpad (trusted own notes)"
@@ -428,6 +428,27 @@ class WorkflowMemorySession:
             raise TypeError("workflow_input must be a WorkflowInput")
         if isinstance(branch_index, bool) or not isinstance(branch_index, int) or branch_index < 0:
             raise ValueError("branch_index must be a non-negative integer")
+        return ()
+
+    def resume_steps(
+        self,
+        workflow_input: WorkflowInput,
+        *,
+        branch_index: int,
+    ) -> tuple[WorkflowResumeStep, ...]:
+        """Return durable configured-step results from an interrupted execution.
+
+        Ordinary memory has no execution cursor to restore. A bounded search
+        memory may expose prior results, but the executor independently replays
+        and validates their topology, iteration, and typed execution identity.
+        """
+
+        if not isinstance(workflow_input, WorkflowInput):
+            raise TypeError("workflow_input must be a WorkflowInput")
+        if isinstance(branch_index, bool) or not isinstance(branch_index, int):
+            raise TypeError("branch_index must be an int")
+        if branch_index < 0:
+            raise ValueError("branch_index must be non-negative")
         return ()
 
     def write(self, entry: MemoryEntry) -> str:

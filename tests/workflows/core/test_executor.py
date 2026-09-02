@@ -22,7 +22,12 @@ from alphaapollo.reasoning.verification import (
 )
 from alphaapollo.workflows.config import parse_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutionError, WorkflowExecutor
-from alphaapollo.workflows.records import StepResult, Workflow, WorkflowInput
+from alphaapollo.workflows.records import (
+    StepResult,
+    Workflow,
+    WorkflowInput,
+    WorkflowResumeStep,
+)
 
 
 class FakeRuntime(AgentRuntime):
@@ -801,6 +806,47 @@ def test_memory_completion_hook_must_return_bool() -> None:
     )
 
     with pytest.raises(WorkflowExecutionError, match="is_complete.*bool"):
+        executor.run(WorkflowInput(input_id="one", problem="problem"))
+
+
+def test_memory_resume_cannot_change_configured_execution_identity() -> None:
+    class MismatchedResumeMemory:
+        def resume_steps(
+            self,
+            *_args: object,
+            **_kwargs: object,
+        ) -> tuple[WorkflowResumeStep, ...]:
+            return (
+                WorkflowResumeStep(
+                    step_id="solve",
+                    iteration=1,
+                    output=AgentResult(task_id="different", final_text="invented"),
+                ),
+            )
+
+        def provenance_steps(self, *_args: object, **_kwargs: object) -> tuple[()]:
+            return ()
+
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "memory_resume",
+                "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
+                "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
+                "entry_step": "solve",
+                "transitions": [],
+            }
+        )
+    )
+    executor = WorkflowExecutor(
+        workflow,
+        runtimes={"runtime": FakeRuntime(lambda _task: "answer")},
+        verifiers={},
+        memory=MismatchedResumeMemory(),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="output identity"):
         executor.run(WorkflowInput(input_id="one", problem="problem"))
 
 

@@ -12,6 +12,7 @@ import pytest
 
 import alphaapollo.workflows.memory.math as math_memory
 from alphaapollo.common.environment.base import EnvironmentInitResult, EnvironmentTransition
+from alphaapollo.common.generation import GenerationRequest, GenerationResponse, SamplingOptions
 from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask, AgentTurn
 from alphaapollo.workflows.config import MemoryConfig, parse_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutor
@@ -122,6 +123,26 @@ class FakeAdaDatabase(FakeDatabase):
         self.end_calls.append(iteration)
 
 
+class RejectingFakeDatabase(FakeDatabase):
+    def add(
+        self,
+        program: FakeProgram,
+        iteration: int | None = None,
+        parent_id: str | None = None,
+        target_island: int | None = None,
+        **_kwargs: object,
+    ) -> str:
+        if self.programs:
+            self.added.append((program, iteration, parent_id, target_island))
+            return program.id
+        return super().add(
+            program,
+            iteration=iteration,
+            parent_id=parent_id,
+            target_island=target_island,
+        )
+
+
 class StagnatingFakeAdaDatabase(FakeAdaDatabase):
     def __init__(self) -> None:
         super().__init__("adaevolve")
@@ -183,8 +204,17 @@ def _result_with_raw_response(
         turns=(
             AgentTurn(
                 index=0,
-                generation_request=object(),
-                generation_response=object(),
+                generation_request=GenerationRequest(
+                    request_id=task_id,
+                    model="test-model",
+                    messages=({"role": "user", "content": "test"},),
+                    sampling=SamplingOptions(temperature=0.0, max_tokens=32),
+                ),
+                generation_response=GenerationResponse(
+                    request_id=task_id,
+                    content=final_text,
+                    finish_reason="stop",
+                ),
                 environment_transition=transition,
             ),
         ),
@@ -318,10 +348,11 @@ def test_math_checkpoint_path_is_isolated_by_run_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     checkpoint_paths: list[Path] = []
+    databases: dict[Path, FakeDatabase] = {}
 
     def load_database(search_name: str, _options: object, path: Path):
         checkpoint_paths.append(path)
-        return FakeDatabase(search_name), FakeProgram
+        return databases.setdefault(path, FakeDatabase(search_name)), FakeProgram
 
     monkeypatch.setattr(
         "alphaapollo.workflows.memory.math._load_skydiscover_database",
@@ -363,6 +394,354 @@ def test_math_checkpoint_path_is_isolated_by_run_id(
 
     assert checkpoint_paths[0] != checkpoint_paths[1]
     assert checkpoint_paths[0] == checkpoint_paths[2]
+
+
+def test_math_checkpoint_resume_replays_history_and_continues_workflow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_session, database = _session(tmp_path, monkeypatch, budget=2)
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+    first_session.render_context(
+        item,
+        branch_index=0,
+        step_id="seed",
+        prompt="first",
+    )
+    first = _result("packing:branch-0:seed:iteration-1", 0.9)
+    first_session.observe_output(
+        item,
+        branch_index=0,
+        step_id="seed",
+        output=first,
+    )
+
+    resumed_session = MathMemorySession(
+        first_session.config,
+        workflow_name="math_topk",
+        run_id="run-1",
+        journal_path=first_session.journal_path,
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+    emitted: list[AgentResult] = []
+
+    class Runtime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            assert [task.task_id for task in tasks] == ["packing:branch-0:final:iteration-1"]
+            results = [_result(tasks[0].task_id, 0.8)]
+            emitted.extend(results)
+            return results
+
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "math_topk",
+                "roles": [
+                    {
+                        "id": "optimizer",
+                        "target": "solver",
+                        "system_prompt": "write code",
+                    }
+                ],
+                "steps": [
+                    {"id": "seed", "kind": "agent", "role": "optimizer"},
+                    {
+                        "id": "final",
+                        "kind": "agent",
+                        "role": "optimizer",
+                        "output": True,
+                    },
+                ],
+                "entry_step": "seed",
+                "transitions": [{"source": "seed", "target": "final"}],
+            }
+        )
+    )
+
+    result = WorkflowExecutor(
+        workflow,
+        runtimes={"solver": Runtime()},
+        verifiers={},
+        memory=resumed_session,
+    ).run(item)
+
+    assert len(emitted) == 1
+    assert result.output is not None
+    assert result.output.task_id == first.task_id
+    assert result.selected_step_id == "seed"
+    assert [step.step_id for step in result.steps] == [
+        "initial_program",
+        "seed",
+        "final",
+    ]
+    assert result.steps[1].output == first
+    assert database.saved
+
+    completed_session = MathMemorySession(
+        first_session.config,
+        workflow_name="math_topk",
+        run_id="run-1",
+        journal_path=first_session.journal_path,
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+
+    class UnexpectedRuntime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            raise AssertionError(f"completed checkpoint reran tasks: {tasks!r}")
+
+    completed = WorkflowExecutor(
+        workflow,
+        runtimes={"solver": UnexpectedRuntime()},
+        verifiers={},
+        memory=completed_session,
+    ).run(item)
+    assert completed.output is not None
+    assert completed.output.task_id == first.task_id
+    assert completed.steps == result.steps
+    selected = [
+        json.loads(line)
+        for line in first_session.journal_path.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["kind"] == "math_candidate_selected"
+    ]
+    assert len(selected) == 1
+
+
+def test_math_checkpoint_resume_reuses_an_unobserved_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_session, database = _session(tmp_path, monkeypatch, budget=2)
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+
+    first_context = first_session.render_context(
+        item,
+        branch_index=0,
+        step_id="seed",
+        prompt="first",
+    )
+    assert database.sample_calls == 1
+
+    resumed_session = MathMemorySession(
+        first_session.config,
+        workflow_name="math_topk",
+        run_id="run-1",
+        journal_path=first_session.journal_path,
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+    with pytest.raises(RuntimeError, match="configured Workflow cursor"):
+        resumed_session.render_context(
+            item,
+            branch_index=0,
+            step_id="final",
+            prompt="wrong cursor",
+        )
+    resumed_context = resumed_session.render_context(
+        item,
+        branch_index=0,
+        step_id="seed",
+        prompt="first",
+    )
+
+    assert resumed_context == first_context
+    assert database.sample_calls == 1
+
+
+def test_math_checkpoint_is_bound_to_the_full_workflow_input(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_session, _database = _session(tmp_path, monkeypatch, budget=2)
+    first_session.render_context(
+        WorkflowInput(input_id="packing", problem="pack circles"),
+        branch_index=0,
+        step_id="seed",
+        prompt="first",
+    )
+    resumed_session = MathMemorySession(
+        first_session.config,
+        workflow_name="math_topk",
+        run_id="run-1",
+        journal_path=first_session.journal_path,
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+
+    with pytest.raises(RuntimeError, match="configuration binding"):
+        resumed_session.render_context(
+            WorkflowInput(input_id="packing", problem="a different packing task"),
+            branch_index=0,
+            step_id="seed",
+            prompt="first",
+        )
+
+
+def test_math_checkpoint_resume_advances_an_interrupted_retry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_session, database = _session(tmp_path, monkeypatch, budget=2)
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+    first_session.render_context(
+        item,
+        branch_index=0,
+        step_id="evolve",
+        prompt="first",
+    )
+    first_session.observe_output(
+        item,
+        branch_index=0,
+        step_id="evolve",
+        output=_result("packing:branch-0:evolve:iteration-1", 0.0, success=False),
+    )
+
+    resumed_session = MathMemorySession(
+        first_session.config,
+        workflow_name="math_topk",
+        run_id="run-1",
+        journal_path=first_session.journal_path,
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+    resumed_session.render_context(
+        item,
+        branch_index=0,
+        step_id="evolve",
+        prompt="retry",
+    )
+
+    sampled = [
+        json.loads(line)
+        for line in resumed_session.journal_path.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["kind"] == "math_candidate_sampled"
+    ]
+    assert database.sample_calls == 1
+    assert sampled[-1]["candidate_index"] == 1
+    assert sampled[-1]["logical_iteration"] == 1
+    assert sampled[-1]["attempt_number"] == 2
+    assert sampled[-1]["selection_reused"] is True
+
+
+def test_math_checkpoint_fails_closed_when_database_is_ahead_of_journal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_session, _database = _session(tmp_path, monkeypatch, budget=2)
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+    first_session.render_context(
+        item,
+        branch_index=0,
+        step_id="seed",
+        prompt="first",
+    )
+    first_session.observe_output(
+        item,
+        branch_index=0,
+        step_id="seed",
+        output=_result("packing:branch-0:seed:iteration-1", 0.9),
+    )
+    records = [
+        json.loads(line)
+        for line in first_session.journal_path.read_text(encoding="utf-8").splitlines()
+    ]
+    records = [record for record in records if record["kind"] != "math_candidate_observed"]
+    first_session.journal_path.write_text(
+        "".join(f"{json.dumps(record, sort_keys=True)}\n" for record in records),
+        encoding="utf-8",
+    )
+
+    resumed_session = MathMemorySession(
+        first_session.config,
+        workflow_name="math_topk",
+        run_id="run-1",
+        journal_path=first_session.journal_path,
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+
+    with pytest.raises(RuntimeError, match="without canonical journal evidence"):
+        resumed_session.render_context(
+            item,
+            branch_index=0,
+            step_id="seed",
+            prompt="first",
+        )
+
+
+def test_math_checkpoint_fails_closed_when_journal_is_ahead_of_database(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_session, database = _session(tmp_path, monkeypatch, budget=2)
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+    first_session.render_context(
+        item,
+        branch_index=0,
+        step_id="seed",
+        prompt="first",
+    )
+    database.programs.clear()
+
+    resumed_session = MathMemorySession(
+        first_session.config,
+        workflow_name="math_topk",
+        run_id="run-1",
+        journal_path=first_session.journal_path,
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+
+    with pytest.raises(RuntimeError, match="initial checkpoint"):
+        resumed_session.render_context(
+            item,
+            branch_index=0,
+            step_id="seed",
+            prompt="first",
+        )
+
+
+def test_math_checkpoint_restores_a_valid_candidate_rejected_by_search_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = RejectingFakeDatabase("topk")
+    first_session, _database = _session(
+        tmp_path,
+        monkeypatch,
+        database=database,
+        budget=1,
+    )
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+    first_session.render_context(
+        item,
+        branch_index=0,
+        step_id="seed",
+        prompt="first",
+    )
+    candidate = _result("packing:branch-0:seed:iteration-1", 0.9)
+    first_session.observe_output(
+        item,
+        branch_index=0,
+        step_id="seed",
+        output=candidate,
+    )
+
+    resumed_session = MathMemorySession(
+        first_session.config,
+        workflow_name="math_topk",
+        run_id="run-1",
+        journal_path=first_session.journal_path,
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+
+    assert [step.output.task_id for step in resumed_session.resume_steps(item, branch_index=0)] == [
+        candidate.task_id
+    ]
+    assert candidate.task_id not in database.programs
 
 
 def test_invalid_solution_consumes_budget_but_does_not_enter_population(
@@ -790,13 +1169,31 @@ def test_pinned_skydiscover_database_executes_real_two_candidate_lifecycle(
     )
     assert "SEARCH" in initial_context
     session.observe_output(item, branch_index=0, step_id="evolve", output=first)
-    context = session.render_context(
+    resumed_session = MathMemorySession(
+        session.config,
+        workflow_name=workflow_name,
+        run_id="real-upstream",
+        journal_path=session.journal_path,
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+    assert [step.output.task_id for step in resumed_session.resume_steps(item, branch_index=0)] == [
+        first.task_id
+    ]
+    context = resumed_session.render_context(
         item,
         branch_index=0,
         step_id="final",
         prompt="next",
     )
-    session.observe_output(item, branch_index=0, step_id="final", output=second)
+    resumed_session.observe_output(item, branch_index=0, step_id="final", output=second)
 
     assert "SEARCH" in context
-    assert session.finalize_output(item, branch_index=0, output=second) is second
+    if workflow_name == "math_best_of_n":
+        sampled = [
+            json.loads(line)
+            for line in resumed_session.journal_path.read_text(encoding="utf-8").splitlines()
+            if json.loads(line)["kind"] == "math_candidate_sampled"
+        ]
+        assert sampled[0]["parent_id"] == sampled[1]["parent_id"]
+    assert resumed_session.finalize_output(item, branch_index=0, output=second) == second

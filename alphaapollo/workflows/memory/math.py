@@ -16,12 +16,19 @@ import random
 import re
 import threading
 import uuid
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, fields, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.generation import GenerationRequest, GenerationResponse, SamplingOptions
+from alphaapollo.common.environment.base import EnvironmentTransition
+from alphaapollo.common.generation import (
+    GenerationRequest,
+    GenerationResponse,
+    Provenance,
+    SamplingOptions,
+    ToolCall,
+)
 from alphaapollo.evolving.memory import (
     MemoryEntry,
     MemoryKind,
@@ -33,8 +40,9 @@ from alphaapollo.reasoning.runtime import AgentResult, AgentTask, AgentTurn
 from alphaapollo.reasoning.runtime.environment_lifecycle import invoke_environment_init
 from alphaapollo.workflows.config import MemoryConfig, _thaw_json
 from alphaapollo.workflows.memory import WorkflowMemorySession
+from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records
 from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
-from alphaapollo.workflows.records import StepResult, WorkflowInput
+from alphaapollo.workflows.records import StepResult, WorkflowInput, WorkflowResumeStep
 
 SKYDISCOVER_COMMIT = "dc10ece02c55f49fd2f20cc1b5355fab4d8ba9e9"
 
@@ -214,6 +222,9 @@ class _SearchState:
     finalized_id: str | None = None
     ada_seeded: bool = False
     initial_candidate_id: str | None = None
+    recovered_steps: tuple[WorkflowResumeStep, ...] = ()
+    pending_recovered: bool = False
+    recovered_pending_step_id: str | None = None
 
     def __post_init__(self) -> None:
         self.results = {} if self.results is None else self.results
@@ -282,6 +293,25 @@ class MathMemorySession(WorkflowMemorySession):
         self.initial_program_sha256 = hashlib.sha256(
             self.initial_program.encode("utf-8")
         ).hexdigest()
+        checkpoint_config = {
+            "workflow_name": workflow_name,
+            "search_name": self.search_name,
+            "candidate_budget": self.candidate_budget,
+            "num_context_programs": self.num_context_programs,
+            "random_seed": self.random_seed,
+            "retry_times": self.retry_times,
+            "max_context_chars": self.max_context_chars,
+            "database": self.database_options,
+            "initial_program_sha256": self.initial_program_sha256,
+        }
+        self.checkpoint_config_sha256 = hashlib.sha256(
+            json.dumps(
+                checkpoint_config,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
         self._environment_factory = environment_factory
         self._runtime = runtime
         self._prompt_builder = _load_skydiscover_prompt_builder(
@@ -312,6 +342,11 @@ class MathMemorySession(WorkflowMemorySession):
         del prompt  # Search selection is reward/population based, not semantic similarity.
         with self._search_lock:
             state = self._state(workflow_input, branch_index)
+            if state.pending_recovered and state.recovered_pending_step_id != step_id:
+                raise RuntimeError(
+                    "MathMemory checkpoint pending selection does not match "
+                    "the configured Workflow cursor"
+                )
             if state.evaluations >= self.candidate_budget:
                 raise RuntimeError(
                     f"MathMemory candidate budget of {self.candidate_budget} is exhausted"
@@ -367,16 +402,21 @@ class MathMemorySession(WorkflowMemorySession):
                     f"MathMemory context is {len(rendered)} characters, exceeding the "
                     f"configured cap of {self.max_context_chars}"
                 )
-            if state.pending.paradigm:
+            if state.pending.paradigm and not state.pending_recovered:
                 use_paradigm = getattr(state.database, "use_paradigm", None)
                 if callable(use_paradigm):
                     use_paradigm()
-            self._journal_selection(
-                workflow_input,
-                branch_index=branch_index,
-                step_id=step_id,
-                state=state,
-            )
+            if state.pending_recovered:
+                state.pending_recovered = False
+                state.recovered_pending_step_id = None
+            else:
+                self._save_database(state, state.evaluations)
+                self._journal_selection(
+                    workflow_input,
+                    branch_index=branch_index,
+                    step_id=step_id,
+                    state=state,
+                )
             return rendered
 
     def task_metadata(
@@ -448,6 +488,7 @@ class MathMemorySession(WorkflowMemorySession):
             state.results[output.task_id] = canonical_output
             state.rewards[output.task_id] = reward
             pending = state.pending
+            admitted = False
 
             if valid:
                 parent = _programs(state.database).get(pending.parent_id)
@@ -489,8 +530,10 @@ class MathMemorySession(WorkflowMemorySession):
                         parent_id=pending.parent_id,
                     ),
                 )
+                admitted = output.task_id in _programs(state.database)
                 assert state.program_sources is not None
-                state.program_sources[program.id] = output.task_id
+                if admitted:
+                    state.program_sources[program.id] = output.task_id
                 state.last_error = None
             else:
                 state.last_error = error
@@ -558,6 +601,7 @@ class MathMemorySession(WorkflowMemorySession):
                     "reward": reward,
                     "metrics": metrics,
                     "valid": valid,
+                    "admitted": admitted,
                     "error": error,
                     "raw_response_sha256": hashlib.sha256(
                         output.final_text.encode("utf-8")
@@ -565,6 +609,8 @@ class MathMemorySession(WorkflowMemorySession):
                     "evaluated_solution_sha256": hashlib.sha256(
                         canonical_output.final_text.encode("utf-8")
                     ).hexdigest(),
+                    "random_state": _random_state_record(state.random_state),
+                    "result": _agent_result_record(canonical_output),
                 }
             )
             return entry_id
@@ -658,6 +704,18 @@ class MathMemorySession(WorkflowMemorySession):
                 ),
             )
 
+    def resume_steps(
+        self,
+        workflow_input: WorkflowInput,
+        *,
+        branch_index: int,
+    ) -> tuple[WorkflowResumeStep, ...]:
+        """Expose checkpoint-bound configured steps for executor replay."""
+
+        super().resume_steps(workflow_input, branch_index=branch_index)
+        with self._search_lock:
+            return self._state(workflow_input, branch_index).recovered_steps
+
     def _state(self, workflow_input: WorkflowInput, branch_index: int) -> _SearchState:
         key = (workflow_input.input_id, branch_index)
         existing = self._states.get(key)
@@ -690,24 +748,433 @@ class MathMemorySession(WorkflowMemorySession):
                 search_random_state = random.getstate()
             finally:
                 random.setstate(process_state)
-        if _programs(database):
-            raise RuntimeError(
-                "MathMemory found a partial search checkpoint without the in-process "
-                "AlphaApollo trajectory bindings required for canonical final selection"
-            )
         state = _SearchState(
             database=database,
             program_type=program_type,
             checkpoint_path=checkpoint,
             random_state=search_random_state,
         )
-        self._seed_initial_program(
-            workflow_input,
-            branch_index=branch_index,
-            state=state,
+        events = self._search_events(workflow_input, branch_index=branch_index)
+        has_checkpoint_evidence = any(
+            isinstance(event.get("kind"), str) and event["kind"].startswith("math_")
+            for _line_number, event in events
         )
+        if _programs(database) or has_checkpoint_evidence:
+            self._restore_search_state(
+                workflow_input,
+                branch_index=branch_index,
+                state=state,
+                events=events,
+            )
+        else:
+            self._seed_initial_program(
+                workflow_input,
+                branch_index=branch_index,
+                state=state,
+            )
         self._states[key] = state
         return state
+
+    def _restore_search_state(
+        self,
+        workflow_input: WorkflowInput,
+        *,
+        branch_index: int,
+        state: _SearchState,
+        events: Sequence[tuple[int, Mapping[str, object]]],
+    ) -> None:
+        """Restore one completed-attempt prefix against its saved database."""
+        initial_events = [
+            (line_number, event)
+            for line_number, event in events
+            if event.get("kind") == "math_initial_candidate_observed"
+        ]
+        if not initial_events:
+            raise RuntimeError("MathMemory checkpoint has no canonical initial-candidate binding")
+        initial_line, initial_event = initial_events[-1]
+        if (
+            initial_event.get("workflow_name") != self.workflow_name
+            or initial_event.get("search_name") != self.search_name
+            or initial_event.get("candidate_budget") != self.candidate_budget
+            or initial_event.get("checkpoint_config_sha256") != self.checkpoint_config_sha256
+            or initial_event.get("workflow_input_sha256") != _workflow_input_sha256(workflow_input)
+        ):
+            raise RuntimeError("MathMemory checkpoint configuration binding does not match")
+        initial_result = _result_from_journal(initial_event, line_number=initial_line)
+        initial_id = _required_event_text(
+            initial_event,
+            "candidate_id",
+            line_number=initial_line,
+        )
+        expected_initial_id = (
+            f"{workflow_input.input_id}:branch-{branch_index}:"
+            f"initial-program:{self.initial_program_sha256[:16]}"
+        )
+        if initial_result.task_id != initial_id or initial_id != expected_initial_id:
+            raise RuntimeError("MathMemory initial checkpoint identity does not match its result")
+
+        programs = _programs(state.database)
+        initial_program = programs.get(initial_id)
+        if (
+            initial_program is None
+            or initial_program.solution.strip() != self.initial_program.strip()
+        ):
+            raise RuntimeError(
+                "MathMemory initial checkpoint does not match the configured initial program"
+            )
+        initial_reward, initial_metrics, initial_valid, _initial_error = _candidate_evidence(
+            initial_result
+        )
+        if (
+            not initial_valid
+            or initial_event.get("program_id") != initial_id
+            or initial_event.get("source_sha256") != self.initial_program_sha256
+            or initial_event.get("reward") != initial_reward
+            or initial_event.get("metrics") != initial_metrics
+            or initial_event.get("valid") is not True
+        ):
+            raise RuntimeError("MathMemory checkpoint has invalid initial-candidate evidence")
+        initial_metadata = getattr(initial_program, "metadata", None)
+        initial_program_metrics = getattr(initial_program, "metrics", None)
+        if (
+            not isinstance(initial_metadata, Mapping)
+            or initial_metadata.get("alphaapollo_candidate_id") != initial_id
+            or initial_metadata.get("alphaapollo_initial_program_sha256")
+            != self.initial_program_sha256
+            or not isinstance(initial_program_metrics, Mapping)
+            or dict(initial_program_metrics) != initial_metrics
+        ):
+            raise RuntimeError(
+                "MathMemory initial search program does not match its journal evidence"
+            )
+        assert state.results is not None
+        assert state.rewards is not None
+        assert state.program_sources is not None
+        assert state.failed_attempts is not None
+        state.results[initial_id] = initial_result
+        state.rewards[initial_id] = initial_reward
+        state.program_sources[initial_id] = initial_id
+        state.initial_candidate_id = initial_id
+        state.logical_iteration = 1
+        state.random_state = _random_state_from_record(
+            initial_event.get("random_state"),
+            line_number=initial_line,
+        )
+
+        recovered: list[WorkflowResumeStep] = []
+        step_counts: dict[str, int] = {}
+        candidate_position = -1
+        candidate_events: list[tuple[int, Mapping[str, object]]] = []
+        sampled_events: list[tuple[int, int, Mapping[str, object]]] = []
+        for position, (line_number, event) in enumerate(events):
+            kind = event.get("kind")
+            if kind == "math_candidate_sampled":
+                if event.get("search_name") != self.search_name:
+                    raise RuntimeError(
+                        "MathMemory checkpoint search policy does not match configuration"
+                    )
+                sampled_events.append((position, line_number, event))
+                continue
+            if kind != "math_candidate_observed":
+                continue
+            candidate_events.append((line_number, event))
+            candidate_index = _required_event_int(
+                event,
+                "candidate_index",
+                line_number=line_number,
+                minimum=0,
+            )
+            if (
+                candidate_index != len(candidate_events) - 1
+                or candidate_index >= self.candidate_budget
+            ):
+                raise RuntimeError("MathMemory checkpoint candidate indices are not contiguous")
+            result = _result_from_journal(event, line_number=line_number)
+            candidate_id = _required_event_text(
+                event,
+                "candidate_id",
+                line_number=line_number,
+            )
+            if result.task_id != candidate_id or candidate_id in state.results:
+                raise RuntimeError("MathMemory checkpoint contains a duplicate candidate identity")
+            step_id = _required_event_text(event, "step_id", line_number=line_number)
+            logical_iteration = _required_event_int(
+                event,
+                "logical_iteration",
+                line_number=line_number,
+                minimum=1,
+            )
+            attempt_number = _required_event_int(
+                event,
+                "attempt_number",
+                line_number=line_number,
+                minimum=1,
+            )
+            if (
+                logical_iteration != state.logical_iteration
+                or attempt_number != state.pending_attempts + 1
+                or attempt_number > self.retry_times
+            ):
+                raise RuntimeError("MathMemory checkpoint candidate lifecycle is not contiguous")
+            matching_samples = [
+                (sample_line, sample)
+                for sample_position, sample_line, sample in sampled_events
+                if sample_position < position
+                and sample.get("candidate_index") == candidate_index
+                and sample.get("logical_iteration") == logical_iteration
+                and sample.get("attempt_number") == attempt_number
+                and sample.get("step_id") == step_id
+            ]
+            if not matching_samples:
+                raise RuntimeError("MathMemory checkpoint candidate has no sampled-context binding")
+            sample_line, sample = matching_samples[-1]
+            sampled_context = _sampled_context_from_record(
+                sample,
+                programs=programs,
+                line_number=sample_line,
+            )
+            if event.get("parent_id") != sampled_context.parent_id or event.get("context_ids") != [
+                program_id for _label, program_id in sampled_context.context_info
+            ]:
+                raise RuntimeError(
+                    "MathMemory checkpoint candidate does not match its sampled context"
+                )
+            reward, metrics, valid, error = _candidate_evidence(result)
+            if (
+                event.get("reward") != reward
+                or event.get("metrics") != metrics
+                or event.get("valid") is not valid
+                or event.get("error") != error
+            ):
+                raise RuntimeError(
+                    "MathMemory checkpoint evidence does not match its canonical result"
+                )
+            raw_sha = hashlib.sha256(_raw_model_response(result).encode("utf-8")).hexdigest()
+            solution_sha = hashlib.sha256(result.final_text.encode("utf-8")).hexdigest()
+            if (
+                event.get("raw_response_sha256") != raw_sha
+                or event.get("evaluated_solution_sha256") != solution_sha
+            ):
+                raise RuntimeError("MathMemory checkpoint result digest mismatch")
+
+            admitted = event.get("admitted")
+            if not isinstance(admitted, bool) or admitted and not valid:
+                raise RuntimeError(
+                    f"MathMemory checkpoint line {line_number} has invalid admission evidence"
+                )
+            state.results[candidate_id] = result
+            state.rewards[candidate_id] = reward
+            if valid:
+                program = programs.get(candidate_id)
+                if admitted != (program is not None):
+                    raise RuntimeError(
+                        "MathMemory checkpoint admission does not match the search database"
+                    )
+                if program is not None:
+                    _validate_recovered_program(
+                        program,
+                        candidate_id=candidate_id,
+                        step_id=step_id,
+                        parent_id=event.get("parent_id"),
+                        solution=_solution_text(result.final_text),
+                        metrics=metrics,
+                    )
+                    state.program_sources[candidate_id] = candidate_id
+                state.last_error = None
+            else:
+                if candidate_id in programs:
+                    raise RuntimeError(
+                        "MathMemory invalid checkpoint candidate entered the search database"
+                    )
+                state.last_error = error
+                state.failed_attempts.append(
+                    {
+                        "solution": result.final_text,
+                        "llm_response": _raw_model_response(result),
+                        "metrics": metrics,
+                        "metadata": {
+                            "error": error,
+                            "attempt_number": event.get("attempt_number"),
+                        },
+                    }
+                )
+
+            step_counts[step_id] = step_counts.get(step_id, 0) + 1
+            recovered.append(
+                WorkflowResumeStep(
+                    step_id=step_id,
+                    iteration=step_counts[step_id],
+                    output=result,
+                )
+            )
+            iteration_finished = event.get("iteration_finished")
+            expected_iteration_finished = (
+                valid
+                or attempt_number >= self.retry_times
+                or candidate_index + 1 >= self.candidate_budget
+            )
+            if (
+                not isinstance(iteration_finished, bool)
+                or iteration_finished is not expected_iteration_finished
+            ):
+                raise RuntimeError(
+                    f"MathMemory checkpoint line {line_number} has invalid iteration_finished"
+                )
+            state.evaluations = candidate_index + 1
+            state.logical_iteration = logical_iteration + int(iteration_finished)
+            state.pending_attempts = 0 if iteration_finished else attempt_number
+            if iteration_finished:
+                state.last_error = None
+                state.failed_attempts.clear()
+            state.random_state = _random_state_from_record(
+                event.get("random_state"),
+                line_number=line_number,
+            )
+            candidate_position = position
+
+        pending_event: tuple[int, Mapping[str, object]] | None = None
+        pending_was_journaled = False
+        later_samples = [
+            (line_number, event)
+            for position, line_number, event in sampled_events
+            if position > candidate_position
+        ]
+        if later_samples:
+            pending_event = later_samples[-1]
+            pending_was_journaled = True
+        elif candidate_events:
+            last_line, last_candidate = candidate_events[-1]
+            if (
+                last_candidate.get("iteration_finished") is False
+                and self.search_name != "adaevolve"
+            ):
+                index = last_candidate.get("candidate_index")
+                attempt = last_candidate.get("attempt_number")
+                matches = [
+                    (line_number, event)
+                    for _position, line_number, event in sampled_events
+                    if event.get("candidate_index") == index
+                    and event.get("attempt_number") == attempt
+                ]
+                if not matches:
+                    raise RuntimeError(
+                        f"MathMemory checkpoint line {last_line} has no sampled parent binding"
+                    )
+                pending_event = matches[-1]
+
+        if pending_event is not None:
+            pending_line, event = pending_event
+            state.pending = _sampled_context_from_record(
+                event,
+                programs=programs,
+                line_number=pending_line,
+            )
+            if pending_was_journaled:
+                pending_index = _required_event_int(
+                    event,
+                    "candidate_index",
+                    line_number=pending_line,
+                    minimum=0,
+                )
+                pending_iteration = _required_event_int(
+                    event,
+                    "logical_iteration",
+                    line_number=pending_line,
+                    minimum=1,
+                )
+                pending_attempt = _required_event_int(
+                    event,
+                    "attempt_number",
+                    line_number=pending_line,
+                    minimum=1,
+                )
+                if (
+                    pending_index != state.evaluations
+                    or pending_iteration != state.logical_iteration
+                    or pending_attempt != state.pending_attempts + 1
+                ):
+                    raise RuntimeError("MathMemory checkpoint pending selection is not contiguous")
+                state.random_state = _random_state_from_record(
+                    event.get("random_state"),
+                    line_number=pending_line,
+                )
+                state.pending_recovered = True
+                state.recovered_pending_step_id = _required_event_text(
+                    event,
+                    "step_id",
+                    line_number=pending_line,
+                )
+
+        if self.search_name == "best_of_n":
+            _restore_best_of_n_state(
+                state.database,
+                events=events,
+                programs=programs,
+            )
+        selected_events = [
+            (line_number, event)
+            for line_number, event in events
+            if event.get("kind") == "math_candidate_selected"
+        ]
+        if len(selected_events) > 1:
+            raise RuntimeError("MathMemory checkpoint contains duplicate final selections")
+        if selected_events:
+            selected_line, selected_event = selected_events[0]
+            selected_id = _required_event_text(
+                selected_event,
+                "candidate_id",
+                line_number=selected_line,
+            )
+            if (
+                selected_id not in state.results
+                or selected_event.get("reward") != state.rewards[selected_id]
+                or selected_event.get("evaluated_candidates") != state.evaluations
+                or selected_event.get("candidate_budget") != self.candidate_budget
+                or selected_event.get("termination_reason")
+                != (
+                    "candidate_budget" if state.evaluations >= self.candidate_budget else "workflow"
+                )
+            ):
+                raise RuntimeError(
+                    "MathMemory checkpoint final selection does not match candidate evidence"
+                )
+            state.finalized_id = selected_id
+        for program_id, program in programs.items():
+            metadata = getattr(program, "metadata", None)
+            candidate_id = (
+                metadata.get("alphaapollo_candidate_id") if isinstance(metadata, Mapping) else None
+            )
+            if candidate_id is None:
+                continue
+            if not isinstance(candidate_id, str) or candidate_id not in state.results:
+                raise RuntimeError(
+                    "MathMemory search database contains a candidate without "
+                    "canonical journal evidence"
+                )
+            state.program_sources[program_id] = candidate_id
+        state.recovered_steps = tuple(recovered)
+
+    def _search_events(
+        self,
+        workflow_input: WorkflowInput,
+        *,
+        branch_index: int,
+    ) -> tuple[tuple[int, Mapping[str, object]], ...]:
+        if not self.journal_path.exists():
+            return ()
+        try:
+            records = read_journal_records(self.journal_path)
+        except JournalDecodeError as exc:
+            raise RuntimeError(
+                f"invalid workflow memory journal at line {exc.line_number}"
+            ) from exc
+        return tuple(
+            (record.line_number, record.value)
+            for record in records
+            if record.value.get("run_id") == self.run_id
+            and record.value.get("input_id") == workflow_input.input_id
+            and record.value.get("branch_index") == branch_index
+        )
 
     def _seed_initial_program(
         self,
@@ -744,6 +1211,7 @@ class MathMemorySession(WorkflowMemorySession):
         )
         state.database.initial_program_id = program.id  # type: ignore[attr-defined]
         state.database.initial_program_score = reward  # type: ignore[attr-defined]
+        self._save_database(state, 0)
         assert state.results is not None
         assert state.rewards is not None
         assert state.program_sources is not None
@@ -762,6 +1230,11 @@ class MathMemorySession(WorkflowMemorySession):
         self._append_journal(
             {
                 "kind": "math_initial_candidate_observed",
+                "workflow_name": self.workflow_name,
+                "search_name": self.search_name,
+                "candidate_budget": self.candidate_budget,
+                "checkpoint_config_sha256": self.checkpoint_config_sha256,
+                "workflow_input_sha256": _workflow_input_sha256(workflow_input),
                 "input_id": workflow_input.input_id,
                 "branch_index": branch_index,
                 "candidate_id": candidate_id,
@@ -772,6 +1245,8 @@ class MathMemorySession(WorkflowMemorySession):
                 "reward": reward,
                 "metrics": metrics,
                 "valid": True,
+                "random_state": _random_state_record(state.random_state),
+                "result": _agent_result_record(result),
             }
         )
 
@@ -1055,6 +1530,7 @@ class MathMemorySession(WorkflowMemorySession):
         )
         if paradigms:
             set_paradigms(paradigms)
+            self._save_database(state, state.evaluations)
         self._append_journal(
             {
                 "kind": "math_ada_paradigms_set",
@@ -1151,6 +1627,7 @@ class MathMemorySession(WorkflowMemorySession):
                 ],
                 "sampling_mode": state.pending.sampling_mode,
                 "paradigm": _thaw_json(state.pending.paradigm),
+                "random_state": _random_state_record(state.random_state),
             }
         )
 
@@ -1231,7 +1708,13 @@ def _load_skydiscover_database(
         options,
         checkpoint_path,
     )
-    return database_type(search_name, config), program_type
+    load_path = getattr(config, "db_path", None)
+    construction_config = replace(config, db_path=None)
+    database = database_type(search_name, construction_config)
+    construction_config.db_path = load_path  # type: ignore[attr-defined]
+    if load_path is not None and checkpoint_path.exists():
+        database.load(load_path)
+    return database, program_type
 
 
 def _validated_skydiscover_database_config(
@@ -1337,6 +1820,74 @@ def _programs(database: object) -> dict[str, Any]:
     return value
 
 
+def _validate_recovered_program(
+    program: object,
+    *,
+    candidate_id: str,
+    step_id: str,
+    parent_id: object,
+    solution: str,
+    metrics: Mapping[str, object],
+) -> None:
+    metadata = getattr(program, "metadata", None)
+    program_metrics = getattr(program, "metrics", None)
+    if (
+        getattr(program, "id", None) != candidate_id
+        or getattr(program, "solution", None) != solution
+        or getattr(program, "parent_id", None) != parent_id
+        or not isinstance(program_metrics, Mapping)
+        or dict(program_metrics) != dict(metrics)
+        or not isinstance(metadata, Mapping)
+        or metadata.get("alphaapollo_candidate_id") != candidate_id
+        or metadata.get("alphaapollo_step_id") != step_id
+    ):
+        raise RuntimeError(
+            "MathMemory search program does not match its canonical journal evidence"
+        )
+
+
+def _restore_best_of_n_state(
+    database: object,
+    *,
+    events: Sequence[tuple[int, Mapping[str, object]]],
+    programs: Mapping[str, object],
+) -> None:
+    """Replay the two native counters that BestOfN does not persist itself."""
+
+    n = getattr(database, "n", None)
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise RuntimeError("pinned BestOfN database has an invalid reuse bound")
+    current_parent_id: str | None = None
+    parent_iteration_count = 0
+    for line_number, event in events:
+        kind = event.get("kind")
+        if kind == "math_candidate_sampled":
+            parent_id = _required_event_text(
+                event,
+                "parent_id",
+                line_number=line_number,
+            )
+            if (
+                current_parent_id is None
+                or parent_iteration_count >= n
+                or current_parent_id not in programs
+            ):
+                current_parent_id = parent_id
+                parent_iteration_count = 0
+            elif parent_id != current_parent_id:
+                raise RuntimeError(
+                    "MathMemory BestOfN checkpoint changed parent before its reuse bound"
+                )
+        elif kind == "math_candidate_observed" and event.get("valid") is True:
+            if current_parent_id is None:
+                raise RuntimeError(
+                    "MathMemory BestOfN checkpoint observed a candidate before selection"
+                )
+            parent_iteration_count += 1
+    database.current_parent_id = current_parent_id  # type: ignore[attr-defined]
+    database.parent_iteration_count = parent_iteration_count  # type: ignore[attr-defined]
+
+
 def _normalize_parent(value: object) -> tuple[str, Any]:
     if isinstance(value, Mapping):
         if len(value) != 1:
@@ -1420,6 +1971,287 @@ def _canonical_candidate_result(output: AgentResult) -> AgentResult:
         }
     )
     return replace(output, final_text=action, metadata=metadata)
+
+
+def _agent_result_record(result: AgentResult) -> dict[str, object]:
+    """Serialize the stable typed trajectory without executable object payloads."""
+
+    value = _json_record(result, where="AgentResult")
+    if not isinstance(value, Mapping):
+        raise TypeError("AgentResult snapshot must be a mapping")
+    return {"version": 1, "value": value}
+
+
+def _result_from_journal(
+    event: Mapping[str, object],
+    *,
+    line_number: int,
+) -> AgentResult:
+    try:
+        snapshot = _required_mapping(event.get("result"), where="result")
+        if snapshot.get("version") != 1:
+            raise ValueError("unsupported result snapshot version")
+        result_values = dict(_required_mapping(snapshot.get("value"), where="result.value"))
+        turn_values = result_values.pop("turns")
+        if isinstance(turn_values, (str, bytes)) or not isinstance(turn_values, Sequence):
+            raise TypeError("result turns must be a sequence")
+        turns: list[AgentTurn] = []
+        for turn_value in turn_values:
+            turn_fields = dict(_required_mapping(turn_value, where="result.turn"))
+            request_fields = dict(
+                _required_mapping(
+                    turn_fields.pop("generation_request"),
+                    where="result.turn.generation_request",
+                )
+            )
+            messages = request_fields.get("messages")
+            tools = request_fields.get("tools", ())
+            if isinstance(messages, (str, bytes)) or not isinstance(messages, Sequence):
+                raise TypeError("generation request messages must be a sequence")
+            if isinstance(tools, (str, bytes)) or not isinstance(tools, Sequence):
+                raise TypeError("generation request tools must be a sequence")
+            request_fields["messages"] = tuple(messages)
+            request_fields["tools"] = tuple(tools)
+            request_fields["sampling"] = SamplingOptions(
+                **dict(
+                    _required_mapping(
+                        request_fields["sampling"],
+                        where="result.turn.generation_request.sampling",
+                    )
+                )
+            )
+            response_fields = dict(
+                _required_mapping(
+                    turn_fields.pop("generation_response"),
+                    where="result.turn.generation_response",
+                )
+            )
+            response_fields["tool_calls"] = tuple(
+                ToolCall(**dict(_required_mapping(item, where="generation tool call")))
+                for item in response_fields.get("tool_calls", ())
+            )
+            provenance = response_fields.get("provenance")
+            if provenance is not None:
+                response_fields["provenance"] = Provenance(
+                    **dict(
+                        _required_mapping(
+                            provenance,
+                            where="generation provenance",
+                        )
+                    )
+                )
+            request = GenerationRequest(**request_fields)
+            response = GenerationResponse(**response_fields)
+            if response.request_id != request.request_id:
+                raise ValueError("generation response identity does not match its request")
+            transition = EnvironmentTransition(
+                **dict(
+                    _required_mapping(
+                        turn_fields.pop("environment_transition"),
+                        where="result.turn.environment_transition",
+                    )
+                )
+            )
+            turns.append(
+                AgentTurn(
+                    generation_request=request,
+                    generation_response=response,
+                    environment_transition=transition,
+                    **turn_fields,
+                )
+            )
+        result_values.pop("output_truncated", None)
+        return AgentResult(turns=tuple(turns), **result_values)
+    except (KeyError, OverflowError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            f"MathMemory checkpoint line {line_number} has an invalid result snapshot"
+        ) from exc
+
+
+def _sampled_context_from_record(
+    event: Mapping[str, object],
+    *,
+    programs: Mapping[str, object],
+    line_number: int,
+) -> _SampledContext:
+    parent_id = _required_event_text(event, "parent_id", line_number=line_number)
+    if parent_id not in programs:
+        raise RuntimeError(f"MathMemory checkpoint line {line_number} selects a missing parent")
+    context_value = event.get("context")
+    if isinstance(context_value, (str, bytes)) or not isinstance(context_value, Sequence):
+        raise RuntimeError(f"MathMemory checkpoint line {line_number} has invalid context bindings")
+    context_info: list[tuple[str, str]] = []
+    for value in context_value:
+        item = _required_mapping(value, where="sampled context")
+        label = _required_record_string(item, "label")
+        program_id = _required_record_text(item, "program_id")
+        if program_id not in programs:
+            raise RuntimeError(
+                f"MathMemory checkpoint line {line_number} references missing context"
+            )
+        context_info.append((label, program_id))
+    sibling_value = event.get("sibling_ids", ())
+    if isinstance(sibling_value, (str, bytes)) or not isinstance(sibling_value, Sequence):
+        raise RuntimeError(f"MathMemory checkpoint line {line_number} has invalid sibling bindings")
+    sibling_ids = tuple(sibling_value)
+    if any(not isinstance(item, str) or item not in programs for item in sibling_ids):
+        raise RuntimeError(f"MathMemory checkpoint line {line_number} references a missing sibling")
+    paradigm = event.get("paradigm")
+    if paradigm is not None and not isinstance(paradigm, Mapping):
+        raise RuntimeError(f"MathMemory checkpoint line {line_number} has invalid paradigm")
+    return _SampledContext(
+        parent_id=parent_id,
+        parent_label=_required_event_string(
+            event,
+            "parent_label",
+            line_number=line_number,
+        ),
+        context_info=tuple(context_info),
+        paradigm=None if paradigm is None else dict(paradigm),
+        sibling_ids=sibling_ids,
+        sampling_mode=_optional_record_text(event, "sampling_mode"),
+    )
+
+
+def _raw_model_response(result: AgentResult) -> str:
+    if result.turns:
+        content = getattr(result.turns[-1].generation_response, "content", None)
+        if isinstance(content, str):
+            return content
+    return result.final_text
+
+
+def _random_state_record(value: object) -> object:
+    return _json_record(value, where="random state")
+
+
+def _workflow_input_sha256(workflow_input: WorkflowInput) -> str:
+    value = _json_record(workflow_input, where="WorkflowInput")
+    return hashlib.sha256(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _random_state_from_record(value: object, *, line_number: int) -> object:
+    def tuples(item: object) -> object:
+        if isinstance(item, list):
+            return tuple(tuples(child) for child in item)
+        return item
+
+    state = tuples(value)
+    try:
+        probe = random.Random()
+        probe.setstate(state)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(
+            f"MathMemory checkpoint line {line_number} has invalid random state"
+        ) from exc
+    return state
+
+
+def _json_record(value: object, *, where: str) -> object:
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{where} contains a non-finite float")
+        return value
+    renderer = getattr(value, "to_dict", None)
+    if callable(renderer):
+        return _json_record(renderer(), where=where)
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            item.name: _json_record(
+                getattr(value, item.name),
+                where=f"{where}.{item.name}",
+            )
+            for item in fields(value)
+        }
+    if isinstance(value, Mapping):
+        if any(not isinstance(key, str) for key in value):
+            raise TypeError(f"{where} mapping keys must be strings")
+        return {key: _json_record(item, where=f"{where}.{key}") for key, item in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return [_json_record(item, where=where) for item in value]
+    raise TypeError(f"{where} contains unsupported {type(value).__name__}")
+
+
+def _required_mapping(value: object, *, where: str) -> Mapping[str, object]:
+    if not isinstance(value, Mapping) or any(not isinstance(key, str) for key in value):
+        raise TypeError(f"{where} must be a string-keyed mapping")
+    return value
+
+
+def _required_record_text(
+    record: Mapping[str, object],
+    name: str,
+) -> str:
+    value = record.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise TypeError(f"{name} must be a non-empty string")
+    return value
+
+
+def _required_record_string(
+    record: Mapping[str, object],
+    name: str,
+) -> str:
+    value = record.get(name)
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    return value
+
+
+def _optional_record_text(
+    record: Mapping[str, object],
+    name: str,
+) -> str | None:
+    value = record.get(name)
+    if value is not None and not isinstance(value, str):
+        raise TypeError(f"{name} must be a string or null")
+    return value
+
+
+def _required_event_text(
+    event: Mapping[str, object],
+    name: str,
+    *,
+    line_number: int,
+) -> str:
+    try:
+        return _required_record_text(event, name)
+    except TypeError as exc:
+        raise RuntimeError(f"MathMemory checkpoint line {line_number} has invalid {name}") from exc
+
+
+def _required_event_string(
+    event: Mapping[str, object],
+    name: str,
+    *,
+    line_number: int,
+) -> str:
+    try:
+        return _required_record_string(event, name)
+    except TypeError as exc:
+        raise RuntimeError(f"MathMemory checkpoint line {line_number} has invalid {name}") from exc
+
+
+def _required_event_int(
+    event: Mapping[str, object],
+    name: str,
+    *,
+    line_number: int,
+    minimum: int,
+) -> int:
+    value = event.get(name)
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise RuntimeError(f"MathMemory checkpoint line {line_number} has invalid {name}")
+    return value
 
 
 def _solution_text(value: str) -> str:
