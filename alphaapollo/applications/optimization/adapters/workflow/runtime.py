@@ -1,4 +1,4 @@
-"""Materialize and execute AlphaLoop candidates with AlphaApollo."""
+"""Adapt AlphaApollo Workflow artifacts and evaluate them through explicit bindings."""
 
 from __future__ import annotations
 
@@ -39,12 +39,16 @@ _CANDIDATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 class WorkflowArtifactAdapter:
-    """Own AlphaApollo Workflow identity, mutation, materialization, and execution."""
+    """Own AlphaApollo Workflow identity, validation, and materialization only."""
 
-    def __init__(self, base_config: RunConfig, *, output_root: Path) -> None:
+    def __init__(self, base_config: RunConfig, *, output_root: Path | None = None) -> None:
         self._base_config = base_config
-        self._output_root = Path(output_root)
-        digest = config_digest(base_config)
+        self._legacy_evaluator = (
+            WorkflowEvaluator(self, base_config, output_root=output_root)
+            if output_root is not None
+            else None
+        )
+        digest = self.candidate_digest(base_config)
         self.seed_version = ReasoningModuleVersion(
             version_id=f"v-{digest}",
             parent_version_id=None,
@@ -124,11 +128,11 @@ class WorkflowArtifactAdapter:
 
     @staticmethod
     def candidate_digest(candidate: RunConfig) -> str:
-        """Return the native Workflow identity used by AlphaLoop."""
+        """Return identity for mutable Workflow content, excluding its run binding."""
 
         if not isinstance(candidate, RunConfig):
             raise TypeError("candidate must be a RunConfig")
-        return config_digest(candidate)
+        return sha256(workflow_to_json(candidate.workflow).encode("utf-8")).hexdigest()
 
     @staticmethod
     def validate_candidate(
@@ -161,7 +165,7 @@ class WorkflowArtifactAdapter:
             prompt=patch.after_text,
         )
         validate_composition_config(candidate_config)
-        digest = config_digest(candidate_config)
+        digest = self.candidate_digest(candidate_config)
         lineage_digest = sha256(
             f"{parent.version_id}\0{candidate_id}\0{digest}".encode()
         ).hexdigest()[:12]
@@ -189,7 +193,7 @@ class WorkflowArtifactAdapter:
         if not isinstance(candidate, RunConfig):
             raise TypeError("candidate must be a RunConfig")
         validate_composition_config(candidate)
-        digest = config_digest(candidate)
+        digest = self.candidate_digest(candidate)
         lineage_digest = sha256(
             f"{parent.version_id}\0{candidate_id}\0{digest}".encode()
         ).hexdigest()[:12]
@@ -208,31 +212,71 @@ class WorkflowArtifactAdapter:
         version: ReasoningModuleVersion,
         candidate_id: str,
     ) -> ExecutionEvidence:
-        if not _CANDIDATE_ID.fullmatch(candidate_id):
-            raise ValueError("candidate_id must be a safe path component")
-        config = _with_output(self._resolve(version), self._output_root, candidate_id)
-        validate_composition_config(config)
-        started = time.monotonic()
-        results = run_workflow(config)
-        wall_seconds = time.monotonic() - started
-        evidence = _circle_packing_evidence(
-            candidate_id,
-            config,
-            results,
-            wall_seconds=wall_seconds,
-        )
-        if evidence.workflow_digest != version.workflow_digest:
-            raise ValueError("executed Workflow does not match the requested module version")
-        return evidence
+        if self._legacy_evaluator is None:
+            raise TypeError("evaluation requires an explicit WorkflowEvaluator")
+        return self._legacy_evaluator.evaluate(version, candidate_id)
 
     def _resolve(self, version: ReasoningModuleVersion) -> RunConfig:
         try:
             config = self._configs[version.artifact_ref]
         except KeyError as exc:
             raise ValueError(f"unknown reasoning-module artifact {version.artifact_ref!r}") from exc
-        if config_digest(config) != version.workflow_digest:
+        if self.candidate_digest(config) != version.artifact_digest:
             raise ValueError("reasoning-module artifact digest does not match its version")
         return config
+
+
+class WorkflowEvaluator:
+    """Bind Workflow artifacts to one dataset, environment, runtime, and score policy."""
+
+    def __init__(
+        self,
+        artifacts: WorkflowArtifactAdapter,
+        run_config: RunConfig,
+        *,
+        output_root: Path,
+        inputs: Sequence[WorkflowInput] | None = None,
+        evaluator_id: str = "terminal-transition-mean-v1",
+    ) -> None:
+        if not isinstance(artifacts, WorkflowArtifactAdapter):
+            raise TypeError("artifacts must be a WorkflowArtifactAdapter")
+        if not isinstance(run_config, RunConfig):
+            raise TypeError("run_config must be a RunConfig")
+        if not isinstance(evaluator_id, str) or not evaluator_id.strip():
+            raise ValueError("evaluator_id must be non-empty")
+        if evaluator_id != "terminal-transition-mean-v1":
+            raise ValueError(f"unsupported Workflow evaluator {evaluator_id!r}")
+        self._artifacts = artifacts
+        self._run_config = run_config
+        self._output_root = Path(output_root)
+        self._inputs = tuple(inputs) if inputs is not None else None
+        self._evaluator_id = evaluator_id
+
+    def evaluate(
+        self,
+        version: ReasoningModuleVersion,
+        candidate_id: str,
+    ) -> ExecutionEvidence:
+        if not _CANDIDATE_ID.fullmatch(candidate_id):
+            raise ValueError("candidate_id must be a safe path component")
+        artifact = self._artifacts.read_config(version)
+        bound = replace(self._run_config, workflow=artifact.workflow)
+        config = _with_output(bound, self._output_root, candidate_id)
+        validate_composition_config(config)
+        started = time.monotonic()
+        results = run_workflow(config, inputs=self._inputs)
+        wall_seconds = time.monotonic() - started
+        evidence = terminal_transition_evidence(
+            candidate_id,
+            version.artifact_digest,
+            config,
+            results,
+            evaluator_id=self._evaluator_id,
+            wall_seconds=wall_seconds,
+        )
+        if evidence.artifact_digest != version.artifact_digest:
+            raise ValueError("executed Workflow does not match the requested artifact version")
+        return evidence
 
 
 def _replace_role_prompt(config: RunConfig, *, role_id: str, prompt: str) -> RunConfig:
@@ -267,15 +311,15 @@ def _role_prompt(config: RunConfig, role_id: str) -> str:
     raise ValueError(f"unknown mutable role {role_id!r}")
 
 
-def _circle_packing_evidence(
+def terminal_transition_evidence(
     candidate_id: str,
+    artifact_digest: str,
     config: RunConfig,
     results: list[WorkflowResult],
     *,
+    evaluator_id: str = "terminal-transition-mean-v1",
     wall_seconds: float,
 ) -> ExecutionEvidence:
-    if config.environment.type != "circle_packing":
-        raise ValueError("promotion evidence requires the fixed Circle Packing environment")
     if not results:
         raise ValueError("Workflow produced no results")
 
@@ -300,7 +344,9 @@ def _circle_packing_evidence(
     return ExecutionEvidence(
         candidate_id=candidate_id,
         status="complete",
-        workflow_digest=config_digest(config),
+        workflow_digest=artifact_digest,
+        execution_digest=config_digest(config),
+        evaluator_digest=sha256(evaluator_id.encode("utf-8")).hexdigest(),
         score=sum(rewards) / len(rewards),
         rewards=tuple(rewards),
         successes=tuple(successes),

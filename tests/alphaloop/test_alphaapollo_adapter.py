@@ -13,11 +13,11 @@ from alphaapollo.applications.optimization.adapters.prompt import (
 )
 from alphaapollo.applications.optimization.adapters.workflow.runtime import (
     WorkflowArtifactAdapter,
-    _circle_packing_evidence,
+    terminal_transition_evidence,
 )
 from alphaapollo.common.environment import EnvironmentTransition
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
-from alphaapollo.workflows.config import ResourceConfig, config_digest, parse_run_config
+from alphaapollo.workflows.config import ResourceConfig, parse_run_config
 from alphaapollo.workflows.records import StepResult, WorkflowInput, WorkflowResult
 from alphaloop.optimization import PromptPatch, RolePromptTarget, text_digest
 
@@ -182,7 +182,7 @@ def test_materializes_a_complete_workflow_as_a_child_module_version(
     )
 
     assert candidate.parent_version_id == adapter.seed_version.version_id
-    assert candidate.workflow_digest == config_digest(candidate_config)
+    assert candidate.artifact_digest == adapter.candidate_digest(candidate_config)
     assert adapter.read_config(candidate) == candidate_config
     assert adapter.read_config(adapter.seed_version) == base
 
@@ -206,8 +206,9 @@ def test_refuses_a_stale_prompt_patch(tmp_path: Path) -> None:
 def test_extracts_circle_score_cost_and_complete_trajectory_reference(tmp_path: Path) -> None:
     config = _config(tmp_path)
 
-    evidence = _circle_packing_evidence(
+    evidence = terminal_transition_evidence(
         "candidate",
+        WorkflowArtifactAdapter.candidate_digest(config),
         config,
         [_result(0.95)],
         wall_seconds=1.25,
@@ -227,11 +228,32 @@ def test_extracts_circle_score_cost_and_complete_trajectory_reference(tmp_path: 
     assert evidence.cost.wall_seconds == 1.25
 
 
-def test_promotion_evidence_refuses_a_different_environment(tmp_path: Path) -> None:
+def test_terminal_evidence_is_environment_neutral(tmp_path: Path) -> None:
     config = replace(_config(tmp_path), environment=ResourceConfig("text_only"))
 
-    with pytest.raises(ValueError, match="fixed Circle Packing"):
-        _circle_packing_evidence("candidate", config, [_result(0.95)], wall_seconds=1.0)
+    evidence = terminal_transition_evidence(
+        "candidate",
+        WorkflowArtifactAdapter.candidate_digest(config),
+        config,
+        [_result(0.95)],
+        wall_seconds=1.0,
+    )
+
+    assert evidence.score == 0.95
+
+
+def test_workflow_identity_excludes_environment_dataset_and_output(tmp_path: Path) -> None:
+    base = _config(tmp_path)
+    other_binding = replace(
+        base,
+        environment=ResourceConfig("text_only"),
+        dataset=replace(base.dataset, path=tmp_path / "other.jsonl"),
+        output=replace(base.output, directory=tmp_path / "other-output"),
+    )
+
+    assert WorkflowArtifactAdapter.candidate_digest(base) == (
+        WorkflowArtifactAdapter.candidate_digest(other_binding)
+    )
 
 
 def test_text_opt_trial_uses_candidate_local_complete_workflow(

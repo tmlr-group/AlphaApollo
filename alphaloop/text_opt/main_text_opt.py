@@ -63,9 +63,8 @@ def _normalize_row(row: Any, index: int) -> dict[str, Any]:
     normalized = dict(row)
     if "gold" not in normalized and "answer" in normalized:
         normalized["gold"] = normalized["answer"]
-    for field in ("problem", "gold"):
-        if field not in normalized:
-            raise ValueError(f"data row {index} is missing required field '{field}'")
+    if "problem" not in normalized:
+        raise ValueError(f"data row {index} is missing required field 'problem'")
     return normalized
 
 

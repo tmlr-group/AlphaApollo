@@ -15,7 +15,7 @@ from typing import Any
 from alphaapollo.applications.optimization.adapters.workflow.runtime import (
     _CANDIDATE_ID,
     WorkflowArtifactAdapter,
-    _circle_packing_evidence,
+    terminal_transition_evidence,
     _execution_cost,
     _inputs_by_problem,
     _output_agent,
@@ -163,8 +163,9 @@ class WorkflowPromptEvaluator:
         started = time.monotonic()
         results = run_workflow(config)
         wall_seconds = time.monotonic() - started
-        return _circle_packing_evidence(
+        return terminal_transition_evidence(
             candidate_id,
+            WorkflowArtifactAdapter.candidate_digest(config),
             config,
             results,
             wall_seconds=wall_seconds,
@@ -181,9 +182,10 @@ class WorkflowPromptSampler:
         role_id: str,
         inputs: Sequence[WorkflowInput],
         output_root: Path,
+        evaluator_id: str = "terminal-transition-mean-v1",
     ) -> None:
-        if base_config.environment.type != "circle_packing":
-            raise ValueError("Workflow TextOpt trials require the Circle Packing environment")
+        if evaluator_id != "terminal-transition-mean-v1":
+            raise ValueError(f"unsupported Workflow evaluator {evaluator_id!r}")
         self._evaluator = WorkflowPromptEvaluator(
             base_config,
             role_id=role_id,
@@ -220,9 +222,7 @@ class WorkflowPromptSampler:
             raise ValueError("TextOpt Workflow trial produced no agent output")
 
         transition = _terminal_transition(result)
-        feedback = (
-            f"Circle Packing reward: {transition.reward:.6g}; valid solution: {transition.success}."
-        )
+        feedback = f"Reward: {transition.reward:.6g}; success: {transition.success}."
         cost = _execution_cost(results, wall_seconds=wall_seconds)
         with self._score_lock:
             self._pending_scores[(problem, agent.final_text)].append(

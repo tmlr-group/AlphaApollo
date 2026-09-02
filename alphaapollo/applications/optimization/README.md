@@ -7,7 +7,8 @@ native artifacts. It is integration code, not another optimizer framework.
 
 - `adapters/prompt.py` exposes the prompt-only lifecycle used by text optimizers.
 - `adapters/workflow/` owns Workflow serialization, mutation validation,
-  materialization, execution, and evidence translation.
+  and materialization. `WorkflowEvaluator` separately binds an artifact to a
+  dataset, Environment, runtime, evaluator identity, and output location.
 
 `config.py`, `generation_sampling.py`, and `main.py` configure and assemble those
 adapters. Optimizer implementations, including AFlow, stay under
@@ -17,3 +18,14 @@ Tool optimization is not currently supported. AlphaApollo has tool specification
 and Workflow tool grants, but no independent versioned tool artifact with canonical
 materialization and evaluation semantics. Add a tool adapter only when that
 lifecycle exists; do not use an empty placeholder module.
+
+## Identity and authority
+
+Workflow content has one digest independent of the selected dataset, Environment,
+model backend, evaluator, and output directory. Execution and evaluator digests are
+recorded separately. Search and final promotion use different `EvaluationBinding`
+objects, so search feedback cannot silently become protected promotion evidence.
+
+Task-specific recipes live with their examples. See
+`examples/circle_packing/configs/optimization_gepa.yaml`; the application package
+contains no benchmark-specific configuration or scoring branch.

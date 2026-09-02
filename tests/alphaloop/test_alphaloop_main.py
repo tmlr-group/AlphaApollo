@@ -4,11 +4,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import alphaapollo.applications.optimization.main as main_module
-from alphaapollo.applications.optimization.config import AlphaLoopConfig, AlphaLoopTask
+from alphaapollo.applications.optimization.config import AlphaLoopConfig, EvaluationBinding
 from alphaapollo.workflows.config import parse_run_config
 
 
 def _run_config(tmp_path: Path):  # noqa: ANN202 - local typed fixture
+    dataset_path = tmp_path / "output/inputs.jsonl"
+    dataset_path.parent.mkdir(parents=True, exist_ok=True)
+    dataset_path.write_text('{"task_id":"one","question":"solve"}\n', encoding="utf-8")
     return parse_run_config(
         {
             "version": 1,
@@ -28,7 +31,7 @@ def _run_config(tmp_path: Path):  # noqa: ANN202 - local typed fixture
                 "transitions": [],
             },
             "dataset": {
-                "path": str(tmp_path / "output/inputs.jsonl"),
+                "path": str(dataset_path),
                 "input_key": "question",
                 "id_key": "task_id",
             },
@@ -46,10 +49,11 @@ def test_main_composes_the_prompt_optimization_vertical_slice(monkeypatch, tmp_p
     workflow_config = _run_config(tmp_path)
     config = AlphaLoopConfig(
         source=source,
-        run_config=workflow_config,
-        tasks=(AlphaLoopTask("circle", "pack circles", "withheld"),),
+        search=EvaluationBinding(workflow_config, "public-v1"),
+        promotion=EvaluationBinding(workflow_config, "protected-v1"),
         mutable_role="solver",
         output_directory=tmp_path / "output",
+        version=2,
     )
     inputs = (object(),)
     seed_version = SimpleNamespace(workflow_digest="workflow-digest")
@@ -59,13 +63,19 @@ def test_main_composes_the_prompt_optimization_vertical_slice(monkeypatch, tmp_p
     monkeypatch.setattr(main_module, "load_prepared_inputs", lambda value: inputs)
 
     class FakeRunner:
-        def __init__(self, value, *, output_root):  # noqa: ANN001
-            calls["runner"] = (value, output_root)
+        def __init__(self, value):  # noqa: ANN001
+            calls["runner"] = value
             self.seed_version = seed_version
 
+    class FakeEvaluator:
+        def __init__(self, artifacts, value, **kwargs):  # noqa: ANN001, ANN003
+            calls["evaluator"] = (artifacts, value, kwargs)
+
     class FakeSampler:
-        def __init__(self, value, *, role_id, inputs, output_root):  # noqa: ANN001
-            calls["sampler"] = (value, role_id, inputs, output_root)
+        def __init__(
+            self, value, *, role_id, inputs, output_root, evaluator_id
+        ):  # noqa: ANN001
+            calls["sampler"] = (value, role_id, inputs, output_root, evaluator_id)
 
         def score(self, data_inst, completion):  # noqa: ANN001, ANN201
             raise AssertionError("not called during composition")
@@ -80,35 +90,35 @@ def test_main_composes_the_prompt_optimization_vertical_slice(monkeypatch, tmp_p
             calls["operator"] = (path, kwargs)
 
     class FakeController:
-        def __init__(self, operator, runner):  # noqa: ANN001
-            calls["controller"] = (operator, runner)
+        def __init__(self, operator, runner, **kwargs):  # noqa: ANN001, ANN003
+            calls["controller"] = (operator, runner, kwargs)
 
         def run(self, version):  # noqa: ANN001, ANN201
             calls["version"] = version
             return result
 
     monkeypatch.setattr(main_module, "WorkflowArtifactAdapter", FakeRunner)
+    monkeypatch.setattr(main_module, "WorkflowEvaluator", FakeEvaluator)
     monkeypatch.setattr(main_module, "PromptArtifactAdapter", FakePromptAdapter)
     monkeypatch.setattr(main_module, "WorkflowPromptSampler", FakeSampler)
     monkeypatch.setattr(main_module, "TextOptPromptOptimizer", FakeOperator)
     monkeypatch.setattr(main_module, "PromptOptimizationController", FakeController)
 
     assert main_module.main(config, reflection_llm=SimpleNamespace()) is result
-    assert calls["runner"] == (workflow_config, tmp_path / "output/evaluation")
+    assert calls["runner"] is workflow_config
     assert calls["prompt_adapter"].seed_version is seed_version
     assert calls["sampler"] == (
         workflow_config,
         "solver",
         inputs,
         tmp_path / "output/search",
+        "public-v1",
     )
     operator_path, operator_kwargs = calls["operator"]
     assert operator_path == str(source)
     assert operator_kwargs["target"].role_id == "solver"
     assert operator_kwargs["run_identity"]["workflow_digest"] == "workflow-digest"
-    assert workflow_config.dataset.path.read_text(encoding="utf-8") == (
-        '{"task_id":"circle","question":"pack circles"}\n'
-    )
+    assert calls["controller"][2]["promotion_evaluator"] is not None
     assert calls["version"] is seed_version
 
 
@@ -136,10 +146,11 @@ alphaloop:
     )
     config = AlphaLoopConfig(
         source=text_opt,
-        run_config=_run_config(tmp_path),
-        tasks=(AlphaLoopTask("circle", "pack circles", "withheld"),),
+        search=EvaluationBinding(_run_config(tmp_path), "public-v1"),
+        promotion=EvaluationBinding(_run_config(tmp_path), "protected-v1"),
         mutable_role="solver",
         output_directory=tmp_path / "configured-output",
+        version=2,
     )
     calls: dict[str, object] = {}
 

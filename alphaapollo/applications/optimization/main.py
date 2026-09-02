@@ -16,6 +16,7 @@ from alphaapollo.applications.optimization.adapters.prompt import (
 )
 from alphaapollo.applications.optimization.adapters.workflow import (
     WorkflowArtifactAdapter,
+    WorkflowEvaluator,
 )
 from alphaapollo.applications.optimization.config import (
     AlphaLoopConfig,
@@ -42,19 +43,23 @@ def main(
     """Optimize one Workflow prompt and return the gate's auditable result."""
 
     resolved = load_config(config) if isinstance(config, (str, Path)) else config
-    _materialize_tasks(resolved)
-    workflow_config = resolved.run_config
-    inputs = load_prepared_inputs(workflow_config)
-    workflow_adapter = WorkflowArtifactAdapter(
-        workflow_config,
-        output_root=resolved.output_directory / "evaluation",
+    search_config = resolved.search.run_config
+    promotion_config = resolved.promotion.run_config
+    inputs = load_prepared_inputs(search_config)
+    workflow_adapter = WorkflowArtifactAdapter(search_config)
+    promotion_evaluator = WorkflowEvaluator(
+        workflow_adapter,
+        promotion_config,
+        output_root=promotion_config.output.directory,
+        evaluator_id=resolved.promotion.evaluator_id,
     )
     prompt_adapter = PromptArtifactAdapter(workflow_adapter)
     sampler = WorkflowPromptSampler(
-        workflow_config,
+        search_config,
         role_id=resolved.mutable_role,
         inputs=inputs,
         output_root=resolved.output_directory / "search",
+        evaluator_id=resolved.search.evaluator_id,
     )
     operator = TextOptPromptOptimizer(
         str(resolved.source),
@@ -66,25 +71,15 @@ def main(
             "interface_version": OPTIMIZATION_INTERFACE_VERSION,
             "config_sha256": hashlib.sha256(resolved.source.read_bytes()).hexdigest(),
             "workflow_digest": workflow_adapter.seed_version.workflow_digest,
-            "task_sha256": hashlib.sha256(
-                resolved.run_config.dataset.path.read_bytes()
-            ).hexdigest(),
+            "task_sha256": hashlib.sha256(search_config.dataset.path.read_bytes()).hexdigest(),
         },
     )
-    controller = PromptOptimizationController(operator, prompt_adapter)
-    return controller.run(prompt_adapter.seed_version)
-
-
-def _materialize_tasks(config: AlphaLoopConfig) -> None:
-    """Write the public task projection consumed by AlphaApollo's dataset loader."""
-
-    target = config.run_config.dataset.path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    rows = "".join(
-        json.dumps(task.dataset_row(), ensure_ascii=False, separators=(",", ":")) + "\n"
-        for task in config.tasks
+    controller = PromptOptimizationController(
+        operator,
+        prompt_adapter,
+        promotion_evaluator=promotion_evaluator,
     )
-    target.write_text(rows, encoding="utf-8")
+    return controller.run(prompt_adapter.seed_version)
 
 
 @dataclass(frozen=True, slots=True)

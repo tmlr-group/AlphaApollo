@@ -1,78 +1,65 @@
-"""Load one self-contained AlphaLoop optimization recipe."""
+"""Load a provider-neutral AlphaLoop/AlphaApollo optimization composition."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from alphaapollo.workflows.config import (
-    RunConfig,
-    compose_config_mapping,
-    parse_run_config,
-)
+from alphaapollo.workflows.config import RunConfig, compose_config_mapping, parse_run_config
 
-_FIELDS = {
-    "version",
-    "mutable_role",
-    "output_directory",
-    "tasks",
-    "run",
-    "alphaloop",
-}
-_TASK_FIELDS = {"task_id", "problem", "gold"}
+_FIELDS = {"version", "mutable_role", "output_directory", "run", "search", "promotion", "alphaloop"}
+_BINDING_FIELDS = {"dataset", "evaluator"}
 
 
 @dataclass(frozen=True, slots=True)
-class AlphaLoopTask:
-    """One public optimization task shared by Workflow and TextOpt."""
+class EvaluationBinding:
+    """One explicit execution/evaluation authority bound to an artifact."""
 
-    task_id: str
-    problem: str
-    gold: str
+    run_config: RunConfig
+    evaluator_id: str
 
     def __post_init__(self) -> None:
-        for name in ("task_id", "problem", "gold"):
-            value = getattr(self, name)
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"tasks[].{name} must be a non-empty string")
-
-    def dataset_row(self) -> dict[str, str]:
-        return {"task_id": self.task_id, "question": self.problem}
+        if not isinstance(self.run_config, RunConfig):
+            raise TypeError("run_config must be a RunConfig")
+        if not isinstance(self.evaluator_id, str) or not self.evaluator_id.strip():
+            raise ValueError("evaluator_id must be non-empty")
 
 
 @dataclass(frozen=True, slots=True)
 class AlphaLoopConfig:
-    """Validated single-file composition for one prompt-optimization run."""
+    """Composition with separate public-search and protected-evaluation runs."""
 
     source: Path
-    run_config: RunConfig
-    tasks: tuple[AlphaLoopTask, ...]
+    search: EvaluationBinding
+    promotion: EvaluationBinding
     mutable_role: str
     output_directory: Path
-    version: int = 1
+    version: int = 2
 
     def __post_init__(self) -> None:
-        if self.version != 1:
-            raise ValueError("AlphaLoop config version must be 1")
+        if self.version != 2:
+            raise ValueError("AlphaLoop config version must be 2")
         if not isinstance(self.source, Path):
             raise TypeError("source must be a Path")
-        if not isinstance(self.run_config, RunConfig):
-            raise TypeError("run_config must be a RunConfig")
-        if not self.tasks or any(not isinstance(task, AlphaLoopTask) for task in self.tasks):
-            raise ValueError("tasks must contain at least one AlphaLoopTask")
-        if len({task.task_id for task in self.tasks}) != len(self.tasks):
-            raise ValueError("tasks contains duplicate task_id values")
-        if len({task.problem for task in self.tasks}) != len(self.tasks):
-            raise ValueError("tasks contains duplicate problem values")
+        if not isinstance(self.search, EvaluationBinding):
+            raise TypeError("search must be an EvaluationBinding")
+        if not isinstance(self.promotion, EvaluationBinding):
+            raise TypeError("promotion must be an EvaluationBinding")
         if not isinstance(self.mutable_role, str) or not self.mutable_role.strip():
             raise ValueError("mutable_role must be non-empty")
         if not isinstance(self.output_directory, Path):
             raise TypeError("output_directory must be a Path")
 
+    @property
+    def run_config(self) -> RunConfig:
+        """Compatibility projection for integrations that only need the search run."""
+
+        return self.search.run_config
+
 
 def load_config(path: str | Path) -> AlphaLoopConfig:
-    """Load one file and validate its embedded Workflow, tasks, and TextOpt block."""
+    """Load common execution settings plus explicit search and promotion bindings."""
 
     source = Path(path).resolve()
     raw = compose_config_mapping(source)
@@ -82,38 +69,23 @@ def load_config(path: str | Path) -> AlphaLoopConfig:
     missing = sorted(_FIELDS - set(raw))
     if missing:
         raise ValueError(f"missing AlphaLoop config fields: {missing}")
-
     version = raw["version"]
-    if isinstance(version, bool) or not isinstance(version, int):
-        raise TypeError("version must be an integer")
+    if version != 2:
+        raise ValueError("version must be 2")
     mutable_role = raw["mutable_role"]
     if not isinstance(mutable_role, str):
         raise TypeError("mutable_role must be a string")
     output_directory = _path(raw["output_directory"], source, "output_directory")
-    tasks = _tasks(raw["tasks"])
     run = raw["run"]
     if not isinstance(run, Mapping):
         raise TypeError("run must be a mapping")
     forbidden = sorted({"dataset", "output"}.intersection(run))
     if forbidden:
-        raise ValueError(f"run fields are owned by AlphaLoop and must be omitted: {forbidden}")
-    run_mapping = dict(run)
-    run_mapping["dataset"] = {
-        "path": str(output_directory / "inputs.jsonl"),
-        "format": "jsonl",
-        "input_key": "question",
-        "id_key": "task_id",
-        "metadata_keys": [],
-    }
-    run_mapping["output"] = {
-        "directory": str(output_directory / "workflow"),
-        "format": "jsonl",
-    }
-    run_config = parse_run_config(run_mapping, base_dir=source.parent)
+        raise ValueError(f"run fields belong to evaluation bindings and must be omitted: {forbidden}")
     return AlphaLoopConfig(
         source=source,
-        run_config=run_config,
-        tasks=tasks,
+        search=_binding(run, raw["search"], source, output_directory / "search"),
+        promotion=_binding(run, raw["promotion"], source, output_directory / "promotion"),
         mutable_role=mutable_role,
         output_directory=output_directory,
         version=version,
@@ -121,38 +93,53 @@ def load_config(path: str | Path) -> AlphaLoopConfig:
 
 
 def with_output_directory(config: AlphaLoopConfig, directory: Path) -> AlphaLoopConfig:
-    """Rebind every AlphaLoop-owned output path as one unit."""
+    """Rebind generated outputs without changing either dataset or artifact identity."""
 
     resolved = directory.resolve()
-    run_config = replace(
-        config.run_config,
-        dataset=replace(config.run_config.dataset, path=resolved / "inputs.jsonl"),
-        output=replace(config.run_config.output, directory=resolved / "workflow"),
+    search = replace(
+        config.search,
+        run_config=replace(
+            config.search.run_config,
+            output=replace(config.search.run_config.output, directory=resolved / "search"),
+        ),
     )
-    return replace(config, run_config=run_config, output_directory=resolved)
+    promotion = replace(
+        config.promotion,
+        run_config=replace(
+            config.promotion.run_config,
+            output=replace(config.promotion.run_config.output, directory=resolved / "promotion"),
+        ),
+    )
+    return replace(config, search=search, promotion=promotion, output_directory=resolved)
 
 
-def _tasks(value: object) -> tuple[AlphaLoopTask, ...]:
-    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence) or not value:
-        raise ValueError("tasks must be a non-empty sequence")
-    tasks: list[AlphaLoopTask] = []
-    for index, item in enumerate(value):
-        if not isinstance(item, Mapping):
-            raise TypeError(f"tasks[{index}] must be a mapping")
-        unknown = sorted(set(item) - _TASK_FIELDS)
-        missing = sorted(_TASK_FIELDS - set(item))
-        if unknown:
-            raise ValueError(f"unknown tasks[{index}] fields: {unknown}")
-        if missing:
-            raise ValueError(f"missing tasks[{index}] fields: {missing}")
-        tasks.append(
-            AlphaLoopTask(
-                task_id=item["task_id"],
-                problem=item["problem"],
-                gold=item["gold"],
-            )
-        )
-    return tuple(tasks)
+def _binding(
+    run: Mapping[str, object],
+    value: object,
+    source: Path,
+    output_directory: Path,
+) -> EvaluationBinding:
+    if not isinstance(value, Mapping):
+        raise TypeError("search and promotion must be mappings")
+    unknown = sorted(set(value) - _BINDING_FIELDS)
+    missing = sorted(_BINDING_FIELDS - set(value))
+    if unknown:
+        raise ValueError(f"unknown evaluation binding fields: {unknown}")
+    if missing:
+        raise ValueError(f"missing evaluation binding fields: {missing}")
+    dataset = value["dataset"]
+    if not isinstance(dataset, Mapping):
+        raise TypeError("evaluation binding dataset must be a mapping")
+    evaluator_id = value["evaluator"]
+    if not isinstance(evaluator_id, str):
+        raise TypeError("evaluation binding evaluator must be a string")
+    mapping = dict(run)
+    mapping["dataset"] = dict(dataset)
+    mapping["output"] = {"directory": str(output_directory), "format": "jsonl"}
+    return EvaluationBinding(
+        run_config=parse_run_config(mapping, base_dir=source.parent),
+        evaluator_id=evaluator_id,
+    )
 
 
 def _path(value: object, source: Path, field: str) -> Path:
@@ -162,4 +149,4 @@ def _path(value: object, source: Path, field: str) -> Path:
     return (source.parent / path).resolve() if not path.is_absolute() else path.resolve()
 
 
-__all__ = ["AlphaLoopConfig", "AlphaLoopTask", "load_config", "with_output_directory"]
+__all__ = ["AlphaLoopConfig", "EvaluationBinding", "load_config", "with_output_directory"]

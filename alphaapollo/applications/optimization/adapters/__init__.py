@@ -7,6 +7,7 @@ from alphaapollo.applications.optimization.adapters.prompt import (
 )
 from alphaapollo.applications.optimization.adapters.workflow import (
     WorkflowArtifactAdapter,
+    WorkflowEvaluator,
     WorkflowMutationPolicy,
 )
 
@@ -17,6 +18,7 @@ __all__ = [
     "SUPPORTED_ARTIFACT_KINDS",
     "TextOptPromptOptimizer",
     "WorkflowArtifactAdapter",
+    "WorkflowEvaluator",
     "WorkflowMutationPolicy",
     "WorkflowPromptSampler",
 ]
