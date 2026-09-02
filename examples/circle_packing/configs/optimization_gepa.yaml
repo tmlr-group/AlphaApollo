@@ -1,15 +1,27 @@
 defaults:
   - _self_
 
-version: 1
+version: 2
 mutable_role: solver
-output_directory: ../../runs/alphaloop_circle_packing_gepa
+output_directory: ../../../runs/alphaloop_circle_packing_gepa
 
-tasks:
-  - &circle_task
-    task_id: circle-packing-26
-    problem: Construct a high-quality valid packing of 26 circles in the unit square. Return exactly the required program and no prose outside the program tags.
-    gold: withheld
+search:
+  dataset:
+    path: ../data/search.jsonl
+    format: jsonl
+    input_key: question
+    id_key: task_id
+    metadata_keys: []
+  evaluator: terminal-transition-mean-v1
+
+promotion:
+  dataset:
+    path: ../data/promotion.jsonl
+    format: jsonl
+    input_key: question
+    id_key: task_id
+    metadata_keys: []
+  evaluator: terminal-transition-mean-v1
 
 run:
   version: 1
@@ -90,8 +102,8 @@ alphaloop:
       wall_time_s: 7200
       seed: 0
     data:
-      train: [*circle_task]
-      val: [*circle_task]
+      train: ../data/search.jsonl
+      val: ../data/search.jsonl
     optimizer_config:
       reflection_strategy: combee
       combee:

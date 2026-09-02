@@ -65,7 +65,7 @@ def _base_recipe() -> dict[str, Any]:
 
     source = (
         _repository_root()
-        / "alphaapollo/applications/optimization/configs/circle_packing_gepa.yaml"
+        / "examples/circle_packing/configs/optimization_gepa.yaml"
     )
     value = yaml.safe_load(source.read_text(encoding="utf-8"))
     if not isinstance(value, dict):

@@ -4,19 +4,19 @@ AlphaLoop owns provider-neutral optimization contracts, budgets, lineage, compar
 and retain/rollback. It does not import an execution provider. AlphaApollo's
 `applications.optimization` package implements the provider ports for native Workflows.
 
-The programmatic entry point is `alphaapollo.applications.optimization.main.main`. One self-contained version-1
-recipe declares the Workflow, TextOpt settings, public tasks, mutable role, and output
-directory. AlphaLoop materializes the public task projection beneath that output
-directory before calling AlphaApollo's native dataset loader.
+The programmatic entry point is `alphaapollo.applications.optimization.main.main`.
+Version-2 recipes declare common Workflow execution settings and separate public-search
+and protected-promotion dataset/evaluator bindings. AlphaApollo's canonical dataset
+loader supplies `WorkflowInput` records; AlphaLoop does not define a task schema.
 
-The packaged Circle Packing recipe runs up to ten GEPA updates with Luna executing
+The Circle Packing example recipe runs up to ten GEPA updates with Luna executing
 the Workflow and Terra producing optimizer reflections through the ComBEE strategy.
 Its one-item reflection minibatch intentionally exercises ComBEE's standard one-call
 fallback; larger datasets activate deterministic map/reduce reflection. Build the sandbox image, install
 the relevant `alphaloop-*` optimizer extra, and provide the OpenAI-compatible endpoint through environment
 variables:
 
-This packaged one-item run is the pre-full-integration fallback example, not an
+This one-item run is the pre-full-integration fallback example, not an
 evaluation of concurrent or adaptive ComBEE. Full fixed/adaptive configuration,
 source parity, retry semantics, and the old experiment evidence boundary are in
 [`docs/alphaloop/gepa_combee.md`](../docs/alphaloop/gepa_combee.md).
@@ -31,7 +31,7 @@ python -m pip install -e '.[alphaloop-gepa]'
 ALPHAAPOLLO_BASE_URL=http://127.0.0.1:18081/v1 \
 ALPHAAPOLLO_API_KEY=... \
 python -m alphaapollo.applications.optimization.main \
-  alphaapollo/applications/optimization/configs/circle_packing_gepa.yaml
+  examples/circle_packing/configs/optimization_gepa.yaml
 ```
 
 The command writes `optimization-result.json` beneath the configured output directory.
@@ -46,9 +46,9 @@ The API key is read only from the environment and is excluded from Workflow dige
   and AFlow implementations.
 - `text_opt/`: the compatibility configuration entry point for text optimization.
 - `alphaapollo.applications.optimization.adapters.prompt`: AlphaApollo's prompt
-  projection, materialization, and evaluation adapter.
+  projection and text-search sampling adapter.
 - `alphaapollo.applications.optimization.adapters.workflow`: AlphaApollo's native
-  Workflow codec, mutation policy, execution, and evidence translation.
+  Workflow codec and mutation policy plus separately injected execution/evaluation.
 - `alphaapollo.applications.optimization.main`: the CLI composition root.
 - `optimization/tracker.py` and `optimization/selection.py`: documented deferred
   boundaries; they intentionally expose no unimplemented behavior.
