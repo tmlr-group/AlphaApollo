@@ -296,7 +296,7 @@ def test_ready_path_publishes_exact_twelve_unit_handoff(tmp_path: Path) -> None:
         source_registry_digest=registry.digest,
         entries=tuple(
             _source_evidence(registry, source_id)
-            for source_id in ("perturb-hd-repository", "nadig-hepg2", "msigdb-h-all-2026-1-hs")
+            for source_id in ("perturb-hd-repository", "nadig-hepg2", "msigdb-h-all-2023-1-hs")
         ),
     )
     gate_b_source_digest = gate_b_source.digest
@@ -592,7 +592,7 @@ def _valid_unit(tmp_path: Path, grading_config_digest: str) -> tuple[Path, dict[
         replicate_mode="technical",
         upstream_revision=UPSTREAM_REVISION,
         source_registry_digest=load_source_registry().digest,
-        phenotype_collection="MSigDB-2026.1.Hs-h.all",
+        phenotype_collection="MSigDB-2023.1.Hs-h.all",
         split_manifest_digest=split.digest,
         candidate_index_digest=index.digest,
         candidate_index_rows=len(index.rows),

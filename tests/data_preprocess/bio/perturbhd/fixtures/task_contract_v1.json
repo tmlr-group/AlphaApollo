@@ -8,7 +8,7 @@
   "evaluator_contract_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
   "fdr_target": 0.2,
   "perturbation_id_normalization": "gene-symbol-exact",
-  "phenotype_collection": "MSigDB-2026.1.Hs-h.all",
+  "phenotype_collection": "MSigDB-2023.1.Hs-h.all",
   "phenotype_ids": ["HALLMARK_INTERFERON_GAMMA"],
   "protected_field_list": ["mean_effect", "hit", "hit_threshold"],
   "public_field_allowlist": ["row_id", "pert", "pheno"],

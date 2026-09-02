@@ -435,7 +435,7 @@ def _run_raw_gate(
     registry = load_source_registry()
     entries = {entry.source_id: entry for entry in registry.entries}
     raw_entry = entries[SOURCE_BY_DATASET[dataset_id]]
-    gmt_entry = entries["msigdb-h-all-2026-1-hs"]
+    gmt_entry = entries["msigdb-h-all-2023-1-hs"]
     split_manifest = load_contract(
         split_build / "splits" / f"{unit_identity}.json",
         PerturbHDSplitManifest,
@@ -527,7 +527,7 @@ def _run_raw_gate(
         expected = official[official[split_column] == "test"][
             ["pert", "pheno", "mean", "mean_diff"]
         ].copy()
-        expected = expected.sort_values(["pert", "pheno"]).reset_index(drop=True)
+        expected = _sort_effect_rows(expected)
         official_index = PerturbHDCandidateIndex(
             unit_id=unit_identity,
             rows=tuple(
@@ -541,7 +541,7 @@ def _run_raw_gate(
         observed["pert"].isin(split_manifest.test_perturbations)
         & observed["pheno"].isin(phenotypes)
     ][["pert", "pheno", "mean", "mean_diff"]]
-    observed = observed.sort_values(["pert", "pheno"]).reset_index(drop=True)
+    observed = _sort_effect_rows(observed)
     if not _effects_are_finite(expected) or not _effects_are_finite(observed):
         raise InsufficientReconstructionEvidence("aligned effects contain non-finite values")
     expected_keys = list(zip(expected["pert"], expected["pheno"], strict=True))
@@ -668,7 +668,7 @@ def _run_raw_gate(
         ),
         upstream_revision=UPSTREAM_REVISION,
         source_registry_digest=registry.digest,
-        phenotype_collection="MSigDB-2026.1.Hs-h.all",
+        phenotype_collection="MSigDB-2023.1.Hs-h.all",
         split_manifest_digest=split_manifest.digest,
         candidate_index_digest=candidate_index.digest,
         candidate_index_rows=len(candidate_index.rows),
@@ -889,6 +889,13 @@ def _effects_are_finite(frame: Any) -> bool:
     return all(
         math.isfinite(float(value)) for column in ("mean", "mean_diff") for value in frame[column]
     )
+
+
+def _sort_effect_rows(frame: Any) -> Any:
+    result = frame.copy()
+    result["pert"] = result["pert"].astype("string")
+    result["pheno"] = result["pheno"].astype("string")
+    return result.sort_values(["pert", "pheno"]).reset_index(drop=True)
 
 
 def _hit_threshold(values: Any) -> float:

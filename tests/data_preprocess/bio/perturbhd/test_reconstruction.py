@@ -32,6 +32,7 @@ from alphaapollo.data_preprocess.bio.perturbhd.reconstruction import (
     _candidate_index,
     _effects_are_finite,
     _insert_hits,
+    _sort_effect_rows,
     _verified_source_path,
     run_all_unit_reconstruction,
     run_representative_reconstruction,
@@ -133,7 +134,7 @@ def test_raw_failure_redacts_protected_exception_message(tmp_path: Path) -> None
                 license_id="test",
             ),
             SourceVerificationEntry(
-                source_id="msigdb-h-all-2026-1-hs",
+                source_id="msigdb-h-all-2023-1-hs",
                 status="verified",
                 observed_size=1,
                 observed_sha256=f"sha256:{'b' * 64}",
@@ -344,6 +345,24 @@ def test_candidate_index_is_test_perturbations_cross_lexical_phenotypes() -> Non
         (2, "D", "H1"),
         (3, "D", "H2"),
     ]
+
+
+def test_effect_alignment_ignores_categorical_order() -> None:
+    pd = pytest.importorskip("pandas")
+    expected = pd.DataFrame(
+        {
+            "pert": pd.Categorical(["ABCB7", "ABCB10"], categories=["ABCB7", "ABCB10"]),
+            "pheno": ["H1", "H1"],
+        }
+    )
+    observed = pd.DataFrame(
+        {
+            "pert": pd.Categorical(["ABCB10", "ABCB7"], categories=["ABCB10", "ABCB7"]),
+            "pheno": ["H1", "H1"],
+        }
+    )
+
+    assert _sort_effect_rows(expected).equals(_sort_effect_rows(observed))
 
 
 def test_verified_source_path_keeps_the_verified_inode_after_path_replacement(

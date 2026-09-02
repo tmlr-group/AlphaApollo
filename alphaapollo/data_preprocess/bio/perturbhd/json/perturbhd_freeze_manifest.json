@@ -266,7 +266,7 @@
       "type": "array"
     },
     "phenotype_collection": {
-      "const": "MSigDB-2026.1.Hs-h.all",
+      "const": "MSigDB-2023.1.Hs-h.all",
       "title": "Phenotype Collection",
       "type": "string"
     },

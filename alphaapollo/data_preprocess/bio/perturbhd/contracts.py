@@ -73,7 +73,7 @@ SOURCE_IDS = (
     "replogle-k562-gw",
     "nadig-hepg2",
     "nadig-jurkat",
-    "msigdb-h-all-2026-1-hs",
+    "msigdb-h-all-2023-1-hs",
 )
 GATE_A_SOURCE_IDS = ("perturb-hd-repository", "analysis-data")
 GATE_B_SOURCE_IDS = (
@@ -83,12 +83,12 @@ GATE_B_SOURCE_IDS = (
     "replogle-k562-gw",
     "nadig-hepg2",
     "nadig-jurkat",
-    "msigdb-h-all-2026-1-hs",
+    "msigdb-h-all-2023-1-hs",
 )
 REPRESENTATIVE_SOURCE_IDS = (
     "perturb-hd-repository",
     "nadig-hepg2",
-    "msigdb-h-all-2026-1-hs",
+    "msigdb-h-all-2023-1-hs",
 )
 FREEZE_SOURCE_IDS = tuple(dict.fromkeys((*GATE_A_SOURCE_IDS, *GATE_B_SOURCE_IDS)))
 _IMAGE_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}\Z")
@@ -508,7 +508,7 @@ class PerturbHDTaskContract(BaseModel):
     replicate_mode: Literal["biological", "technical"]
     upstream_revision: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
     source_registry_digest: Digest
-    phenotype_collection: Literal["MSigDB-2026.1.Hs-h.all"]
+    phenotype_collection: Literal["MSigDB-2023.1.Hs-h.all"]
     split_manifest_digest: Digest
     candidate_index_digest: Digest
     candidate_index_rows: int = Field(gt=0)
@@ -1003,7 +1003,7 @@ class PerturbHDFreezeManifest(BaseModel):
     reconstruction_report_digest: Digest
     scale_report_digest: Digest
     evaluator_contract_digest: Digest
-    phenotype_collection: Literal["MSigDB-2026.1.Hs-h.all"]
+    phenotype_collection: Literal["MSigDB-2023.1.Hs-h.all"]
     phenotype_ids: tuple[Identifier, ...] = Field(min_length=50, max_length=50)
     display_methods: tuple[NonEmpty, ...]
     official_evaluated_streams: tuple[NonEmpty, ...]

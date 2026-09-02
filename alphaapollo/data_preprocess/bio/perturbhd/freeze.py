@@ -295,7 +295,7 @@ def freeze_perturbhd(
             reconstruction_report_digest=gate_b.digest,
             scale_report_digest=scale.digest,
             evaluator_contract_digest=PERTURBHD_EVALUATOR_CONTRACT_DIGEST,
-            phenotype_collection="MSigDB-2026.1.Hs-h.all",
+            phenotype_collection="MSigDB-2023.1.Hs-h.all",
             phenotype_ids=units[0].phenotype_ids,
             display_methods=DISPLAY_METHODS,
             official_evaluated_streams=OFFICIAL_EVALUATED_STREAMS,

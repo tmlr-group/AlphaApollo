@@ -95,7 +95,7 @@ def _contract(index: PerturbHDCandidateIndex, split: PerturbHDSplitManifest):
         replicate_mode="technical",
         upstream_revision=UPSTREAM,
         source_registry_digest=SHA_B,
-        phenotype_collection="MSigDB-2026.1.Hs-h.all",
+        phenotype_collection="MSigDB-2023.1.Hs-h.all",
         split_manifest_digest=split.digest,
         candidate_index_digest=index.digest,
         candidate_index_rows=len(index.rows),

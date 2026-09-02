@@ -50,7 +50,12 @@ _REGISTRY_RESOURCE = "source_registry_v1.json"
 _ARTIFACT_SPLIT_REVISION = "alphaapollo-perturbhd-artifact-splits-v1"
 _IMPORTED_SPLIT_REVISION = "imported-cell-gears-split-pickle-v1"
 _MAX_SPLIT_PICKLE_BYTES = 16 * 1024 * 1024
-_ALLOWED_DOWNLOAD_HOST_SUFFIXES = ("figshare.com", "amazonaws.com", "nih.gov")
+_ALLOWED_DOWNLOAD_HOST_SUFFIXES = (
+    "amazonaws.com",
+    "broadinstitute.org",
+    "figshare.com",
+    "nih.gov",
+)
 
 
 class _RestrictedRedirectHandler(urllib.request.HTTPRedirectHandler):

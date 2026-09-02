@@ -194,6 +194,16 @@ python -m alphaapollo.data_preprocess.bio.perturbhd conform \
 python -m alphaapollo.data_preprocess.bio.perturbhd build splits \
   --archive "$ARCHIVE" --output-root "$OUT"
 
+# In the isolated cell-gears==0.1.2 environment, import generated pickles
+# against the artifact-derived reference. This remains Inconclusive until an
+# owned runner produces a content-bound generation receipt.
+python -m alphaapollo.data_preprocess.bio.perturbhd build splits \
+  --split-root "$GENERATED_SPLITS" \
+  --source-verification-report "$OUT/reports/source-verification.json" \
+  --reference-split-build "$OUT/split-reference/split-build" \
+  --environment-digest "$SPLIT_ENVIRONMENT_DIGEST" \
+  --output-root "$OUT/split-import"
+
 python -m alphaapollo.data_preprocess.bio.perturbhd build unit \
   --unit nadig_hepg2_essential_full-seed1 \
   --cache-root "$CACHE" \
@@ -281,9 +291,26 @@ OUT/
 
 All generation directories are staged and atomically published. Non-passing scale output is report-only; protected partial units are removed.
 
+## Reference Hallmark lineage
+
+The official PerturbHD artifacts use the MSigDB 2023.1.Hs Hallmark bytes. The pinned
+upstream script assigns `MSIGDB_VER = "2026.1.Hs"`, but `gseapy==1.1.11` implements
+`get_gmt()` as a class method; calling it through that configured instance uses the
+method's default `2023.1.Hs` argument. A raw replay with the pinned 2023.1 bytes matches
+the official effects exactly. The task contract therefore records the bytes actually
+used by the reference. Moving to the intended 2026.1 collection would define a new
+benchmark version rather than reproduce this one.
+
 ## Current limitation
 
-The checked-in source registry deliberately leaves unreviewed raw identities/licenses unresolved. Artifact-derived and imported split manifests remain `Inconclusive`; neither can impersonate official `cell-gears==0.1.2` output. A Ready freeze therefore still requires the isolated Linux split-generation run, raw Gate B, twelve accepted units, and twelve verified evaluator images.
+The source registry pins the observed public raw-data, analysis-archive, and Hallmark
+bytes. The upstream repository still has no root license: its metrics package declares
+MIT, while the analysis code used for reconstruction has no reviewed license grant.
+Source verification must therefore remain `Inconclusive` until that disposition is
+reviewed. All twelve generated `cell-gears==0.1.2` memberships match the
+artifact-derived references exactly, but those imported manifests remain `Inconclusive`
+until a content-bound owned generation receipt exists. Neither gap may be bypassed to
+publish a Ready freeze.
 
 ## Validate the pipeline with real data
 

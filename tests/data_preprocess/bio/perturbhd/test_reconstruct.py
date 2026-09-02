@@ -33,6 +33,7 @@ from alphaapollo.data_preprocess.bio.perturbhd.source_and_splits import (
     _observe_file_at,
     _observe_revision,
     _read_official_split_pickle,
+    _require_allowed_download_url,
     _run_git_at,
     _split_manifest,
     gate_b_verification_failure,
@@ -48,10 +49,57 @@ def test_source_registry_separates_verified_identity_from_license_status() -> No
     assert len(entries) == 9
     assert entries["analysis-data"].expected_size == 130_762_332
     assert entries["analysis-data"].identity_status == "verified"
-    assert entries["analysis-data"].license_status == "unknown"
+    assert entries["analysis-data"].license_id == "CC-BY-4.0"
+    assert entries["analysis-data"].license_status == "known"
     assert entries["replogle-k562-gw"].expected_size == 65_830_941_948
-    assert entries["replogle-k562-gw"].identity_status == "unverified"
+    assert entries["replogle-k562-gw"].identity_status == "verified"
     assert entries["replogle-k562-gw"].source_id not in DATASET_IDS
+    hallmark = entries["msigdb-h-all-2023-1-hs"]
+    assert hallmark.expected_size == 48_649
+    assert hallmark.sha256 == (
+        "sha256:27e48f776cda235ad5b63acaecc3136853ee79c6447d883ce2b070a4d2d47b75"
+    )
+    assert hallmark.identity_status == "verified"
+    assert hallmark.license_id == "CC-BY-4.0"
+
+
+@pytest.mark.parametrize(
+    ("source_id", "expected_digest"),
+    [
+        (
+            "analysis-data-gene",
+            "sha256:eebbbf584899a7329b13750b781fcee925c81939bac4d030a0a38a61bde5789e",
+        ),
+        (
+            "replogle-k562-essential",
+            "sha256:3e5a63a9e892b21029bb55fca4e12517a49aad7af6c14133ca63d12cf68c6cee",
+        ),
+        (
+            "replogle-rpe1-essential",
+            "sha256:9b05ef1f81526216fa008d677e9e0d03dce9a2f7a95499a4fb81e505e9d88ef1",
+        ),
+        (
+            "replogle-k562-gw",
+            "sha256:b697ef7fedcec2972ec334608f86f2a29cb25e70c81b6725195f4cda60a9de2c",
+        ),
+        (
+            "nadig-hepg2",
+            "sha256:e1ad7c3c5a201c861a207a858aa7e59f5e6ac1955674c415f7de0d1dadadb52e",
+        ),
+        (
+            "nadig-jurkat",
+            "sha256:ffbe15f2c8f7ffcfd7b0ba9e6937d4ebc2d03b0179fa8234648a59bcb82c04a3",
+        ),
+    ],
+)
+def test_source_registry_pins_observed_raw_bytes(
+    source_id: str,
+    expected_digest: str,
+) -> None:
+    source = next(entry for entry in load_source_registry().entries if entry.source_id == source_id)
+
+    assert source.identity_status == "verified"
+    assert source.sha256 == expected_digest
 
 
 def test_source_registry_rejects_duplicate_json_keys() -> None:
@@ -95,7 +143,28 @@ def test_source_registry_requires_a_reviewed_identifier_for_known_licenses(
 
 
 def test_acquisition_refuses_sources_without_reviewed_content_pins(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="no reviewed content pin"):
+    registry = load_source_registry()
+    payload = registry.model_dump(mode="json")
+    source = next(entry for entry in payload["entries"] if entry["source_id"] == "analysis-data")
+    source["identity_status"] = "unverified"
+    source["sha256"] = None
+    payload["entries"] = tuple(payload["entries"])
+    patched_registry = type(registry).model_validate(payload)
+
+    with (
+        patch(
+            "alphaapollo.data_preprocess.bio.perturbhd.source_and_splits.load_source_registry",
+            return_value=patched_registry,
+        ),
+        pytest.raises(ValueError, match="no reviewed content pin"),
+    ):
+        acquire_source("analysis-data", tmp_path)
+
+
+def test_acquisition_refuses_automatic_download_for_user_supplied_sources(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="cannot be acquired automatically under its policy"):
         acquire_source("replogle-k562-essential", tmp_path)
 
 
@@ -119,6 +188,16 @@ def test_acquisition_rejects_unapproved_initial_host_before_network(tmp_path: Pa
         acquire_source("analysis-data", tmp_path)
 
     opener.assert_not_called()
+
+
+def test_acquisition_allows_the_pinned_broad_msigdb_host() -> None:
+    hallmark = next(
+        entry
+        for entry in load_source_registry().entries
+        if entry.source_id == "msigdb-h-all-2023-1-hs"
+    )
+
+    _require_allowed_download_url(hallmark.uri)
 
 
 def test_acquisition_rejects_a_download_replaced_before_publication(tmp_path: Path) -> None:
@@ -310,7 +389,7 @@ def test_representative_source_validator_rejects_wrong_scope_and_bytes() -> None
         "source verification scope does not cover representative Gate B"
     )
 
-    source_ids = ("perturb-hd-repository", "nadig-hepg2", "msigdb-h-all-2026-1-hs")
+    source_ids = ("perturb-hd-repository", "nadig-hepg2", "msigdb-h-all-2023-1-hs")
     evidence = list(_verified_source_evidence(registry, source_id) for source_id in source_ids)
     evidence[1] = evidence[1].model_copy(update={"observed_sha256": f"sha256:{'f' * 64}"})
     representative = PerturbHDSourceVerificationReport(
