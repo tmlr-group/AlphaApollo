@@ -13,8 +13,8 @@ from threading import Lock
 from typing import Any
 
 from alphaapollo.applications.optimization.adapters.workflow.runtime import (
-    WorkflowArtifactAdapter,
     _CANDIDATE_ID,
+    WorkflowArtifactAdapter,
     _execution_cost,
     _inputs_by_problem,
     _output_agent,
