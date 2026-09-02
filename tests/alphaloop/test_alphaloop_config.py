@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from alphaloop.config import load_config, with_output_directory
+from alphaapollo.applications.optimization.config import load_config, with_output_directory
 
 
 def _write_config(tmp_path: Path, **overrides: object) -> Path:
@@ -105,7 +105,7 @@ def test_packaged_circle_packing_gepa_is_the_only_recipe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ALPHAAPOLLO_API_KEY", "test-key")
-    source = files("alphaloop.configs").joinpath("circle_packing_gepa.yaml")
+    source = files("alphaapollo.applications.optimization.configs").joinpath("circle_packing_gepa.yaml")
     config = load_config(Path(str(source)))
     recipe = yaml.safe_load(config.source.read_text(encoding="utf-8"))
     text_opt = recipe["alphaapollo"]["learning"]["text_opt"]
@@ -113,6 +113,6 @@ def test_packaged_circle_packing_gepa_is_the_only_recipe(
     assert config.run_config.workflow.roles[0].id == "solver"
     assert config.run_config.workflow.roles[0].system_prompt == text_opt["seed_text"]
     assert config.tasks[0].problem == text_opt["data"]["train"][0]["problem"]
-    assert sorted(path.name for path in Path(str(files("alphaloop.configs"))).glob("*.yaml")) == [
+    assert sorted(path.name for path in Path(str(files("alphaapollo.applications.optimization.configs"))).glob("*.yaml")) == [
         "circle_packing_gepa.yaml"
     ]

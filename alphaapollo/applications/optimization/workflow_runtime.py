@@ -21,6 +21,10 @@ from alphaapollo.workflows.config import OutputConfig, RunConfig, config_digest
 from alphaapollo.workflows.records import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run_workflow
+from alphaapollo.applications.optimization.workflow_mutation import (
+    WorkflowMutationPolicy,
+    validate_workflow_candidate,
+)
 from alphaloop.optimization import (
     ExecutionCost,
     ExecutionEvidence,
@@ -29,7 +33,6 @@ from alphaloop.optimization import (
     RolePromptTarget,
     text_digest,
 )
-from alphaloop.operators.workflow import WorkflowMutationPolicy, validate_workflow_candidate
 
 _CANDIDATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 

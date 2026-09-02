@@ -1,4 +1,4 @@
-"""Programmatic and command-line entry points for one Workflow prompt optimization."""
+"""Compose AlphaLoop prompt optimization with the AlphaApollo Workflow runtime."""
 
 from __future__ import annotations
 
@@ -9,12 +9,19 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from alphaapollo.applications.optimization.config import (
+    AlphaLoopConfig,
+    load_config,
+    with_output_directory,
+)
+from alphaapollo.applications.optimization.text_optimizer import TextOptPromptOptimizer
+from alphaapollo.applications.optimization.workflow_runtime import (
+    WorkflowPromptSampler,
+    WorkflowRunner,
+)
 from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
 from alphaapollo.learning.text_opt.sampling import GenerationMessageLLM, MessageLLM
 from alphaapollo.workflows.data import load_prepared_inputs
-from alphaloop.config import AlphaLoopConfig, load_config, with_output_directory
-from alphaloop.execution import WorkflowPromptSampler, WorkflowRunner
-from alphaloop.operators import TextOptPromptOptimizer
 from alphaloop.optimization import (
     OPTIMIZATION_INTERFACE_VERSION,
     OptimizationResult,

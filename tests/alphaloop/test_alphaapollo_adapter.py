@@ -10,7 +10,7 @@ from alphaapollo.common.environment import EnvironmentTransition
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.workflows.config import ResourceConfig, config_digest, parse_run_config
 from alphaapollo.workflows.records import StepResult, WorkflowInput, WorkflowResult
-from alphaloop.execution.runner import (
+from alphaapollo.applications.optimization.workflow_runtime import (
     WorkflowPromptEvaluator,
     WorkflowPromptSampler,
     WorkflowRunner,
@@ -106,7 +106,7 @@ def test_materializes_a_prompt_patch_as_a_child_module_version(
 ) -> None:
     base = _config(tmp_path)
     monkeypatch.setattr(
-        "alphaloop.execution.runner.validate_composition_config",
+        "alphaapollo.applications.optimization.workflow_runtime.validate_composition_config",
         lambda _config: None,
     )
     adapter = WorkflowRunner(base, output_root=tmp_path / "experiment")
@@ -131,7 +131,7 @@ def test_materializes_a_complete_workflow_as_a_child_module_version(
 ) -> None:
     base = _config(tmp_path)
     monkeypatch.setattr(
-        "alphaloop.execution.runner.validate_composition_config",
+        "alphaapollo.applications.optimization.workflow_runtime.validate_composition_config",
         lambda _config: None,
     )
     adapter = WorkflowRunner(base, output_root=tmp_path / "experiment")
@@ -216,10 +216,10 @@ def test_text_opt_trial_uses_candidate_local_complete_workflow(
         return [_result(0.9)]
 
     monkeypatch.setattr(
-        "alphaloop.execution.runner.validate_composition_config",
+        "alphaapollo.applications.optimization.workflow_runtime.validate_composition_config",
         fake_validate,
     )
-    monkeypatch.setattr("alphaloop.execution.runner.run_workflow", fake_run)
+    monkeypatch.setattr("alphaapollo.applications.optimization.workflow_runtime.run_workflow", fake_run)
     sampler = WorkflowPromptSampler(
         config,
         role_id="solver",

@@ -1,4 +1,4 @@
-"""Reasoning-module optimization loops built on AlphaApollo's contracts."""
+"""Provider-neutral artifact optimization contracts and controllers."""
 
 from alphaloop.optimization import (
     OPTIMIZATION_INTERFACE_VERSION,

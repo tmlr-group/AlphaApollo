@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from alphaloop.config import load_config
+from alphaapollo.applications.optimization.config import load_config
 from examples.circle_packing.gepa_combee_protocol import (
     _read_arms,
     generate,

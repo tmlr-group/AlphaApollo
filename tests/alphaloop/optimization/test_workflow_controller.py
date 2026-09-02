@@ -11,7 +11,7 @@ from alphaapollo.workflows.config import (
     config_digest,
     parse_run_config,
 )
-from alphaloop.operators.workflow import (
+from alphaapollo.applications.optimization.workflow_mutation import (
     WorkflowMutationPolicy,
     validate_workflow_candidate,
 )
@@ -151,7 +151,7 @@ class _IterativeOptimizer:
 @pytest.fixture(autouse=True)
 def _native_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "alphaloop.operators.workflow.validate_composition_config",
+        "alphaapollo.applications.optimization.workflow_mutation.validate_composition_config",
         lambda _candidate: None,
     )
 

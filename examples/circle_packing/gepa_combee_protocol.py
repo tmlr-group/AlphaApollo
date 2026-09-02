@@ -250,7 +250,7 @@ def run_search(manifest: Path, *, dry_run: bool = False) -> None:
     if not os.environ.get("ALPHAAPOLLO_API_KEY", "").strip() and not dry_run:
         raise ValueError("ALPHAAPOLLO_API_KEY must be set")
     for arm in _read_arms(manifest.resolve()):
-        command = [sys.executable, "-m", "alphaloop.main", str(arm.config)]
+        command = [sys.executable, "-m", "alphaapollo.applications.optimization.main", str(arm.config)]
         if dry_run:
             print(" ".join(command))
             continue
@@ -384,7 +384,7 @@ def _checkpoint_prompts(arm: Arm) -> dict[str, str]:
 
 
 def _load_arm_config(arm: Arm) -> Any:
-    from alphaloop.config import load_config
+    from alphaapollo.applications.optimization.config import load_config
 
     config = load_config(arm.config)
     if not config.run_config.dataset.path.is_file():
@@ -408,7 +408,7 @@ def run_reevaluation(manifest: Path, *, dry_run: bool = False) -> Path:
         raise ValueError(f"reevaluation output already exists: {output.parent}")
     output.parent.mkdir(parents=True)
 
-    from alphaloop.execution import WorkflowPromptEvaluator
+    from alphaapollo.applications.optimization.workflow_runtime import WorkflowPromptEvaluator
 
     arm_index = {(arm.experiment, arm.pair, arm.method): arm for arm in arms}
     prompts = {key: _checkpoint_prompts(arm) for key, arm in arm_index.items()}

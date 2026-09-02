@@ -1,10 +1,10 @@
 # AlphaLoop
 
-AlphaLoop owns the outer optimization loop; AlphaApollo owns executable Workflow
-configuration, validation, and execution. Dependencies flow one way:
-`alphaloop -> alphaapollo`.
+AlphaLoop owns provider-neutral optimization contracts, budgets, lineage, comparison,
+and retain/rollback. It does not import an execution provider. AlphaApollo's
+`applications.optimization` package implements the provider ports for native Workflows.
 
-The programmatic entry point is `alphaloop.main.main`. One self-contained version-1
+The programmatic entry point is `alphaapollo.applications.optimization.main.main`. One self-contained version-1
 recipe declares the Workflow, TextOpt settings, public tasks, mutable role, and output
 directory. AlphaLoop materializes the public task projection beneath that output
 directory before calling AlphaApollo's native dataset loader.
@@ -27,7 +27,8 @@ podman build -t alphaapollo-circle-packing:py311 \
 python -m pip install -e '.[learning]'
 ALPHAAPOLLO_BASE_URL=http://127.0.0.1:18081/v1 \
 ALPHAAPOLLO_API_KEY=... \
-python -m alphaloop.main alphaloop/configs/circle_packing_gepa.yaml
+python -m alphaapollo.applications.optimization.main \
+  alphaapollo/applications/optimization/configs/circle_packing_gepa.yaml
 ```
 
 The command writes `optimization-result.json` beneath the configured output directory.

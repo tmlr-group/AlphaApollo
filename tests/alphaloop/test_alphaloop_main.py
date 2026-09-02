@@ -3,9 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-import alphaloop.main as main_module
+import alphaapollo.applications.optimization.main as main_module
 from alphaapollo.workflows.config import parse_run_config
-from alphaloop.config import AlphaLoopConfig, AlphaLoopTask
+from alphaapollo.applications.optimization.config import AlphaLoopConfig, AlphaLoopTask
 
 
 def _run_config(tmp_path: Path):  # noqa: ANN202 - local typed fixture
