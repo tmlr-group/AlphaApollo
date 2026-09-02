@@ -178,9 +178,7 @@ class RolloutOutcome:
             turns = getattr(self.trajectory, "turns", ())
             if not turns:
                 raise ValueError("complete outcomes require a non-empty trajectory")
-            provenance = {
-                RolloutPolicyIdentity.from_provenance(turn.provenance) for turn in turns
-            }
+            provenance = {RolloutPolicyIdentity.from_provenance(turn.provenance) for turn in turns}
             if provenance != {self.observed_policy}:
                 raise ValueError(
                     "observed policy must exactly match every trajectory turn's provenance"
