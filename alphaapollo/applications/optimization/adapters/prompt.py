@@ -13,9 +13,8 @@ from threading import Lock
 from typing import Any
 
 from alphaapollo.applications.optimization.adapters.workflow.runtime import (
-    _CANDIDATE_ID,
     WorkflowArtifactAdapter,
-    terminal_transition_evidence,
+    _CANDIDATE_ID,
     _execution_cost,
     _inputs_by_problem,
     _output_agent,
@@ -24,6 +23,7 @@ from alphaapollo.applications.optimization.adapters.workflow.runtime import (
     _sum_cost,
     _terminal_transition,
     _with_output,
+    terminal_transition_evidence,
 )
 from alphaapollo.workflows.config import RunConfig
 from alphaapollo.workflows.records import WorkflowInput

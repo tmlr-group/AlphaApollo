@@ -301,7 +301,7 @@ def test_text_opt_trial_uses_candidate_local_complete_workflow(
     assert sampler.execution_cost.model_calls == 1
     assert sampler.score({"problem": "pack circles", "gold": "private"}, sample.completion) == (
         0.9,
-        "Circle Packing reward: 0.9; valid solution: True.",
+        "Reward: 0.9; success: True.",
     )
     with pytest.raises(ValueError, match="no complete Workflow trial"):
         sampler.score({"problem": "pack circles"}, sample.completion)

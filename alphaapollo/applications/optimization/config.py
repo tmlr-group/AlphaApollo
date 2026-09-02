@@ -81,7 +81,9 @@ def load_config(path: str | Path) -> AlphaLoopConfig:
         raise TypeError("run must be a mapping")
     forbidden = sorted({"dataset", "output"}.intersection(run))
     if forbidden:
-        raise ValueError(f"run fields belong to evaluation bindings and must be omitted: {forbidden}")
+        raise ValueError(
+            f"run fields belong to evaluation bindings and must be omitted: {forbidden}"
+        )
     return AlphaLoopConfig(
         source=source,
         search=_binding(run, raw["search"], source, output_directory / "search"),
