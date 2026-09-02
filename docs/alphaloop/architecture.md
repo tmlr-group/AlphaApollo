@@ -46,3 +46,23 @@ best candidate is therefore a proposal, never a promotion decision.
 
 Compatibility exports remain at `alphaloop.optimization` while callers migrate.
 New provider integrations should depend on the provider-neutral modules directly.
+
+## Migration map
+
+This reorganization intentionally removes Learning as an artifact-optimization
+owner. Repository callers use the following replacements:
+
+| Previous owner or path | Canonical replacement |
+| --- | --- |
+| `alphaapollo.learning.text_opt` | `alphaloop.text_opt` configuration entry point |
+| `alphaloop.text_opt.optimizers.*` | `alphaloop.optimizers.*` |
+| `alphaloop.text_opt.budget` | `alphaloop.orchestration.budget` |
+| `alphaloop.text_opt.run_state` | `alphaloop.orchestration.run_identity` |
+| `alphaloop.text_opt.fitness` | `alphaloop.evaluation.fitness` |
+| `alphaloop.text_opt.sampling` | `alphaloop.ports.sampling` |
+| `alphaapollo.learning.text_opt.*` YAML | `alphaloop.text_opt.*` YAML |
+| broad `learning` optimizer dependencies | method-specific `alphaloop-*` extras |
+
+Persisted runs now use `alphaloop_run_manifest.json`. An old directory containing
+only `alphaapollo_run_manifest.json` fails closed and must be restarted or migrated
+explicitly; it is not silently resumed under the new ownership contract.
