@@ -214,12 +214,12 @@ class _MCPTaskSocketSession:
                 raise ValueError("MCP initialize must be a JSON-RPC request")
             if self._initialized:
                 return _json_rpc_error(request_id, _INVALID_REQUEST, "MCP is already initialized")
-            protocol_version = params.get("protocolVersion")
-            if not isinstance(protocol_version, str) or not protocol_version:
+            invalid_initialize = _invalid_initialize_params(params)
+            if invalid_initialize is not None:
                 return _json_rpc_error(
                     request_id,
                     _INVALID_PARAMS,
-                    "MCP initialize requires protocolVersion",
+                    invalid_initialize,
                 )
             self._initialized = True
             return _json_rpc_result(
@@ -241,8 +241,11 @@ class _MCPTaskSocketSession:
                 )
             if not self._initialized or self._client_ready:
                 raise ValueError("MCP initialized notification is out of sequence")
-            if params:
-                raise ValueError("MCP initialized notification params must be empty")
+            if set(params) - {"_meta"}:
+                raise ValueError("MCP initialized notification has unknown params")
+            metadata = params.get("_meta")
+            if "_meta" in params and not isinstance(metadata, Mapping):
+                raise ValueError("MCP initialized notification _meta must be an object")
             self._client_ready = True
             return None
 
@@ -452,11 +455,141 @@ def _request_id(message: Mapping[str, Any]) -> Any:
 
 
 def _valid_request_id(value: Any) -> bool:
-    return value is None or (
-        isinstance(value, (str, int, float))
-        and not isinstance(value, bool)
-        and (not isinstance(value, float) or math.isfinite(value))
+    return (
+        isinstance(value, str)
+        or (isinstance(value, int) and not isinstance(value, bool))
+        or (isinstance(value, float) and math.isfinite(value) and value.is_integer())
     )
+
+
+def _invalid_initialize_params(params: Mapping[str, Any]) -> str | None:
+    """Return the first MCP initialize schema violation, if any.
+
+    ``ClientCapabilities`` is intentionally extensible, so unknown capability
+    names remain valid. Known fields still need their 2025-11-25 schema types;
+    otherwise a malformed peer could complete the handshake and reach an
+    Environment action before the protocol error was noticed.
+    """
+
+    protocol_version = params.get("protocolVersion")
+    if not isinstance(protocol_version, str) or not protocol_version:
+        return "MCP initialize requires protocolVersion"
+
+    capabilities = params.get("capabilities")
+    if not isinstance(capabilities, Mapping):
+        return "MCP initialize capabilities must be an object"
+    if not _valid_client_capabilities(capabilities):
+        return "MCP initialize capabilities do not match the MCP schema"
+
+    client_info = params.get("clientInfo")
+    if not isinstance(client_info, Mapping):
+        return "MCP initialize clientInfo must be an object"
+    if not _valid_implementation(client_info):
+        return "MCP initialize clientInfo does not match the MCP schema"
+
+    if "_meta" in params:
+        metadata = params.get("_meta")
+        if not isinstance(metadata, Mapping):
+            return "MCP initialize _meta must be an object"
+        progress_token = metadata.get("progressToken")
+        if "progressToken" in metadata and not _valid_request_id(progress_token):
+            return "MCP initialize _meta progressToken must be a string or integer"
+    return None
+
+
+def _valid_client_capabilities(capabilities: Mapping[str, Any]) -> bool:
+    experimental = capabilities.get("experimental")
+    if "experimental" in capabilities and (
+        not isinstance(experimental, Mapping)
+        or any(not isinstance(value, Mapping) for value in experimental.values())
+    ):
+        return False
+
+    roots = capabilities.get("roots")
+    if "roots" in capabilities and not _mapping_with_optional_types(
+        roots,
+        {"listChanged": bool},
+    ):
+        return False
+
+    for name, fields in (
+        ("sampling", {"context": Mapping, "tools": Mapping}),
+        ("elicitation", {"form": Mapping, "url": Mapping}),
+    ):
+        value = capabilities.get(name)
+        if name in capabilities and not _mapping_with_optional_types(value, fields):
+            return False
+
+    tasks = capabilities.get("tasks")
+    if "tasks" not in capabilities:
+        return True
+    if not _mapping_with_optional_types(
+        tasks,
+        {"list": Mapping, "cancel": Mapping, "requests": Mapping},
+    ):
+        return False
+    requests = tasks.get("requests")
+    if "requests" not in tasks:
+        return True
+    if not _mapping_with_optional_types(
+        requests,
+        {"sampling": Mapping, "elicitation": Mapping},
+    ):
+        return False
+    sampling = requests.get("sampling")
+    if "sampling" in requests and not _mapping_with_optional_types(
+        sampling,
+        {"createMessage": Mapping},
+    ):
+        return False
+    elicitation = requests.get("elicitation")
+    return "elicitation" not in requests or _mapping_with_optional_types(
+        elicitation,
+        {"create": Mapping},
+    )
+
+
+def _mapping_with_optional_types(
+    value: Any,
+    fields: Mapping[str, type],
+) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    return all(
+        name not in value or isinstance(value[name], expected) for name, expected in fields.items()
+    )
+
+
+def _valid_implementation(client_info: Mapping[str, Any]) -> bool:
+    if not all(isinstance(client_info.get(name), str) for name in ("name", "version")):
+        return False
+    if any(
+        name in client_info and not isinstance(client_info[name], str)
+        for name in ("title", "description", "websiteUrl")
+    ):
+        return False
+    icons = client_info.get("icons")
+    if "icons" not in client_info:
+        return True
+    if isinstance(icons, (str, bytes)) or not isinstance(icons, Sequence):
+        return False
+    return all(_valid_icon(icon) for icon in icons)
+
+
+def _valid_icon(icon: Any) -> bool:
+    if not isinstance(icon, Mapping) or not isinstance(icon.get("src"), str):
+        return False
+    if "mimeType" in icon and not isinstance(icon["mimeType"], str):
+        return False
+    sizes = icon.get("sizes")
+    if "sizes" in icon and (
+        isinstance(sizes, (str, bytes))
+        or not isinstance(sizes, Sequence)
+        or any(not isinstance(size, str) for size in sizes)
+    ):
+        return False
+    theme = icon.get("theme")
+    return "theme" not in icon or (isinstance(theme, str) and theme in {"light", "dark"})
 
 
 def _resolve_tool_spec(tool_id: str, *, environment_owned: bool) -> ToolSpec:
