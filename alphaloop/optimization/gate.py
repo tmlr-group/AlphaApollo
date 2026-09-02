@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from alphaloop.optimization.contracts import ExecutionEvidence
+from alphaloop.evaluation import ExecutionEvidence
 
 
 def gate_decision(

@@ -14,8 +14,7 @@ from alphaapollo.applications.optimization.aflow_contracts import (
 )
 from alphaloop.optimizers.aflow import AFlowAdapterError
 from alphaloop.optimization import (
-    ExecutionCost,
-    ExecutionEvidence,
+    SearchTrialFeedback,
     WorkflowOptimizationBudget,
 )
 
@@ -63,23 +62,17 @@ class _Trials:
     def trials_used(self) -> int:
         return self._trials_used
 
-    def evaluate(self, candidate: RunConfig, *, candidate_id: str) -> ExecutionEvidence:
+    def evaluate(self, candidate: RunConfig, *, candidate_id: str) -> SearchTrialFeedback:
         self._trials_used += 1
         self.labels.append(candidate_id)
         score = next(self._scores)
         if score is None:
-            return ExecutionEvidence(
-                candidate_id,
-                "failed",
-                workflow_digest=config_digest(candidate),
-                error="sandbox failed",
-            )
-        return ExecutionEvidence(
-            candidate_id,
-            "complete",
-            workflow_digest=config_digest(candidate),
+            raise RuntimeError("sandbox failed")
+        return SearchTrialFeedback(
+            candidate_id=candidate_id,
+            artifact_digest=config_digest(candidate),
             score=score,
-            cost=ExecutionCost(wall_seconds=0.25),
+            cost_seconds=0.25,
         )
 
 

@@ -6,12 +6,14 @@ from dataclasses import asdict
 from pathlib import Path
 
 from alphaloop.optimizers.aflow import AFlowAdapterError
+from alphaloop.optimizers.capabilities import OptimizerCapabilities
+from alphaloop.optimizers.registry import OptimizerSpec
 from alphaloop.text_opt.sampling import MessageLLM
 from alphaapollo.workflows.config import RunConfig, config_digest
 from alphaapollo.applications.optimization.aflow_contracts import WorkflowEvaluation
 from alphaapollo.applications.optimization.aflow_search import _run_aflow_search
 from alphaloop.optimization.contracts import (
-    ExecutionEvidence,
+    SearchTrialFeedback,
     WorkflowCandidateProposal,
     WorkflowOptimizationBudget,
     WorkflowTrialEvaluator,
@@ -77,30 +79,26 @@ class AFlowWorkflowOptimizer:
                 f"measurement; {remaining} remain"
             )
         rounds = min(self._rounds, affordable_rounds)
-        trial_evidence: list[ExecutionEvidence] = []
+        trial_evidence: list[SearchTrialFeedback] = []
         trial_errors: list[Exception] = []
 
         def evaluate(candidate: RunConfig, candidate_id: str) -> WorkflowEvaluation:
             try:
                 evidence = evaluate_trial.evaluate(candidate, candidate_id=candidate_id)
-                if not isinstance(evidence, ExecutionEvidence):
-                    raise TypeError("WorkflowTrialEvaluator must return ExecutionEvidence")
+                if not isinstance(evidence, SearchTrialFeedback):
+                    raise TypeError("WorkflowTrialEvaluator must return SearchTrialFeedback")
                 trial_evidence.append(evidence)
-                if evidence.status != "complete" or evidence.score is None:
-                    raise AFlowAdapterError(
-                        f"AFlow trial {evidence.candidate_id!r} failed: "
-                        f"{evidence.error or 'no score'}"
-                    )
                 return WorkflowEvaluation(
                     candidate_id=evidence.candidate_id,
                     proposal_label=candidate_id,
                     score=evidence.score,
-                    avg_cost=evidence.cost.wall_seconds,
-                    total_cost=evidence.cost.wall_seconds,
+                    avg_cost=evidence.cost_seconds,
+                    total_cost=evidence.cost_seconds,
                 )
             except Exception as exc:
-                trial_errors.append(exc)
-                raise
+                error = AFlowAdapterError(f"AFlow trial {candidate_id!r} failed: {exc}")
+                trial_errors.append(error)
+                raise error from exc
 
         search = _run_aflow_search(
             incumbent,
@@ -127,7 +125,7 @@ class AFlowWorkflowOptimizer:
             detail = errors[-1] if errors else "no child evaluation evidence"
             raise AFlowAdapterError(f"AFlow produced no measured child Workflow: {detail}")
         best_digest = config_digest(search.best_config)
-        if best_digest not in {evidence.workflow_digest for evidence in trial_evidence}:
+        if best_digest not in {evidence.artifact_digest for evidence in trial_evidence}:
             raise AFlowAdapterError("AFlow selected a Workflow without controller trial evidence")
         best_record = next(
             (
@@ -169,4 +167,18 @@ class AFlowWorkflowOptimizer:
         )
 
 
-__all__ = ["AFlowWorkflowOptimizer"]
+def aflow_optimizer_spec() -> OptimizerSpec:
+    """Declare the capabilities of this AlphaApollo-specific AFlow bridge."""
+
+    return OptimizerSpec(
+        "aflow",
+        "alphaapollo.applications.optimization.aflow:AFlowWorkflowOptimizer",
+        OptimizerCapabilities(
+            artifact_kinds=frozenset({"workflow"}),
+            media_types=frozenset({"application/vnd.alphaapollo.workflow+python"}),
+            accepts_diagnostic_feedback=True,
+        ),
+    )
+
+
+__all__ = ["AFlowWorkflowOptimizer", "aflow_optimizer_spec"]

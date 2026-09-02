@@ -6,6 +6,8 @@ from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from typing import Any, Protocol, TypeVar
 
+from alphaloop.evaluation import ExecutionCost, ExecutionEvidence, SearchTrialFeedback
+
 OPTIMIZATION_INTERFACE_VERSION = "reasoning-module.prompt.v2"
 WORKFLOW_OPTIMIZATION_INTERFACE_VERSION = "reasoning-module.workflow.v1"
 
@@ -97,41 +99,6 @@ class CandidateProposal:
         """Compatibility projection for the text operator name."""
 
         return self.patch.operator
-
-
-@dataclass(frozen=True, slots=True)
-class ExecutionCost:
-    """Cost measured during one complete Workflow evaluation."""
-
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    model_calls: int = 0
-    tool_calls: int = 0
-    wall_seconds: float = 0.0
-
-
-@dataclass(frozen=True, slots=True)
-class ExecutionEvidence:
-    """Independent promotion evidence from a complete Workflow execution."""
-
-    candidate_id: str
-    status: str
-    workflow_digest: str | None = None
-    score: float | None = None
-    rewards: tuple[float, ...] = ()
-    successes: tuple[bool, ...] = ()
-    trajectory_refs: tuple[str, ...] = ()
-    trajectory_path: str | None = None
-    cost: ExecutionCost = field(default_factory=ExecutionCost)
-    error: str | None = None
-
-    def __post_init__(self) -> None:
-        if self.status not in {"complete", "failed"}:
-            raise ValueError("status must be 'complete' or 'failed'")
-        if self.status == "complete" and self.score is None:
-            raise ValueError("complete evidence requires a score")
-        if self.status == "failed" and not self.error:
-            raise ValueError("failed evidence requires an error")
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,7 +245,7 @@ class WorkflowTrialEvaluator(Protocol[CandidateT]):
     @property
     def trials_used(self) -> int: ...
 
-    def evaluate(self, candidate: CandidateT, *, candidate_id: str) -> ExecutionEvidence: ...
+    def evaluate(self, candidate: CandidateT, *, candidate_id: str) -> SearchTrialFeedback: ...
 
 
 class WorkflowOptimizer(Protocol[CandidateT]):

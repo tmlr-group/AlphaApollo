@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from typing import Any
+
+from alphaloop.evaluation import SearchTrialFeedback
 from alphaloop.optimization.contracts import (
     ExecutionEvidence,
     OptimizationResult,
@@ -86,7 +88,7 @@ class _MeteredWorkflowTrialEvaluator:
     def trials_used(self) -> int:
         return self._trials_used
 
-    def evaluate(self, candidate: Any, *, candidate_id: str) -> ExecutionEvidence:
+    def evaluate(self, candidate: Any, *, candidate_id: str) -> SearchTrialFeedback:
         self._adapter.validate_candidate(
             self._incumbent_config,
             candidate,
@@ -104,7 +106,8 @@ class _MeteredWorkflowTrialEvaluator:
             candidate,
             execution_id,
         )
-        return _evaluate_version(self._adapter, version, execution_id)
+        evidence = _evaluate_version(self._adapter, version, execution_id)
+        return SearchTrialFeedback.from_execution(evidence)
 
 
 class WorkflowOptimizationController:

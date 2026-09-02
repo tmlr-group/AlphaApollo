@@ -1,5 +1,7 @@
 """Provider-neutral artifact optimization contracts and controllers."""
 
+from alphaloop.artifacts import ArtifactRef
+from alphaloop.evaluation import SearchTrialFeedback
 from alphaloop.optimization import (
     OPTIMIZATION_INTERFACE_VERSION,
     CandidateProposal,
@@ -17,6 +19,7 @@ from alphaloop.optimization import (
 )
 
 __all__ = [
+    "ArtifactRef",
     "CandidateProposal",
     "ExecutionCost",
     "ExecutionEvidence",
@@ -25,6 +28,7 @@ __all__ = [
     "PromptPatch",
     "ReasoningModuleVersion",
     "RolePromptTarget",
+    "SearchTrialFeedback",
     "PromptOptimizationController",
     "WorkflowCandidateProposal",
     "WorkflowOptimizationBudget",
