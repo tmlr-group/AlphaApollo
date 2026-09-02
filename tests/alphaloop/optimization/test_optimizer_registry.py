@@ -27,11 +27,14 @@ def test_registry_keeps_optional_dependencies_lazy() -> None:
         name for name in sys.modules if name == "textgrad" or name.startswith("skillopt")
     }
 
-    assert registry.resolve(
-        "optimize_anything",
-        artifact_kind="tool",
-        media_type="text/plain",
-    ).__name__ == "optimize_anything"
+    assert (
+        registry.resolve(
+            "optimize_anything",
+            artifact_kind="tool",
+            media_type="text/plain",
+        ).__name__
+        == "optimize_anything"
+    )
     optional_modules_after = {
         name for name in sys.modules if name == "textgrad" or name.startswith("skillopt")
     }

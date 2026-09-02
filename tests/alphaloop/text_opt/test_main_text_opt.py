@@ -117,8 +117,7 @@ def test_optimizer_extras_are_separate_from_model_learning() -> None:
 
     assert "textgrad==0.1.8" in extras["alphaloop-textgrad"]
     gepa_requirement = (
-        "gepa @ git+https://github.com/gepa-ai/gepa.git"
-        "@0632cdb5dcc052e690eab439e1b4a7e3e9cfe407"
+        "gepa @ git+https://github.com/gepa-ai/gepa.git@0632cdb5dcc052e690eab439e1b4a7e3e9cfe407"
     )
     assert gepa_requirement in extras["alphaloop-gepa"]
     assert gepa_requirement in extras["alphaloop-optimize-anything"]

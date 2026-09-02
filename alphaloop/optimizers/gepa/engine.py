@@ -522,9 +522,7 @@ def optimize_text(
             backend_identity=reflection_identity or type(reflection_llm).__qualname__,
             meter=meter,
             state_path=(
-                Path(run_dir) / "alphaloop_combee_controller.json"
-                if run_dir is not None
-                else None
+                Path(run_dir) / "alphaloop_combee_controller.json" if run_dir is not None else None
             ),
             resume=options.get("resume", False),
         )
