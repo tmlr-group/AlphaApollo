@@ -21,7 +21,13 @@ from .metrics import (
     evaluate_perturb_hd_details,
 )
 from .models import CandidateKey, EvaluationKey, RankingRow, RankingSubmission
-from .sandbox import AggregateRunner, EvaluationSandboxError, PodmanEvaluationSandbox, run_aggregate
+from .sandbox import (
+    AggregateRunner,
+    EvaluationSandboxError,
+    EvaluationSandboxUnavailable,
+    PodmanEvaluationSandbox,
+    run_aggregate,
+)
 from .validator import PodmanRankingValidator
 
 __all__ = [
@@ -33,6 +39,7 @@ __all__ = [
     "EvaluationBudgetExhausted",
     "EvaluationKey",
     "EvaluationSandboxError",
+    "EvaluationSandboxUnavailable",
     "FinalEvaluationBundle",
     "FinalEvaluationResult",
     "PodmanEvaluationSandbox",

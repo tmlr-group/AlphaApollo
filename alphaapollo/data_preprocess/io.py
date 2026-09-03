@@ -325,7 +325,13 @@ def commit_directory(staged: Path, destination: Path, *, replace: bool) -> None:
         raise
     else:
         if moved_old:
-            shutil.rmtree(backup)
+            try:
+                shutil.rmtree(backup)
+            except BaseException:
+                # The second replace is the commit point: reporting failure now
+                # would contradict the visible destination. Keep the uniquely
+                # named old generation quarantined for later cleanup instead.
+                pass
 
 
 def open_dataset(path: Path | str) -> PreparedDataset:

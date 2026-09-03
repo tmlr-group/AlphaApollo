@@ -19,6 +19,7 @@ alphaapollo/workflows/
 ├── memory/           # The memory subsystem behind one package boundary.
 │   ├── __init__.py   # Core working/persistent memory; the public entry point (#311).
 │   ├── adapter.py    # The adapter protocol every domain projection implements.
+│   ├── math.py       # Math candidate memory backed by bounded search policies.
 │   ├── unified.py    # One adapter over the three domain projections (#352).
 │   ├── bio.py        # Bio projection.
 │   ├── robotics.py   # Robotics projection.
