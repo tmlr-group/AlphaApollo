@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
@@ -358,3 +359,51 @@ def test_prompt_search_trial_uses_candidate_local_complete_workflow(
     )
     with pytest.raises(ValueError, match="no complete Workflow trial"):
         sampler.score({"problem": "pack circles"}, sample.completion)
+
+
+def test_parallel_identical_completions_keep_their_own_scores(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completion collision must not exchange evidence between worker threads."""
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(
+        "alphaapollo.applications.optimization.adapters.prompt.validate_composition_config",
+        lambda _config: None,
+    )
+
+    def fake_run(config, *, inputs):  # noqa: ANN001, ANN202
+        del inputs
+        prompt = config.workflow.roles[0].system_prompt
+        return [_result(0.1 if prompt == "prompt-a" else 0.9)]
+
+    monkeypatch.setattr(
+        "alphaapollo.applications.optimization.adapters.prompt.run_workflow",
+        fake_run,
+    )
+    sampler = WorkflowPromptSampler(
+        _config(tmp_path),
+        role_id="solver",
+        inputs=[WorkflowInput(input_id="circle", problem="pack circles")],
+        output_root=tmp_path / "search",
+    )
+    sampled = Barrier(2)
+    b_scored = Event()
+
+    def evaluate(prompt: str) -> float:
+        sample = sampler.sample(prompt, "pack circles")
+        sampled.wait()
+        if prompt == "prompt-a":
+            assert b_scored.wait(timeout=5)
+        score, _ = sampler.score({"problem": "pack circles"}, sample.completion)
+        if prompt == "prompt-b":
+            b_scored.set()
+        return score
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(evaluate, "prompt-a")
+        second = executor.submit(evaluate, "prompt-b")
+        assert first.result(timeout=10) == 0.1
+        assert second.result(timeout=10) == 0.9

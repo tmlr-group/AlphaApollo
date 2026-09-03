@@ -9,7 +9,7 @@ from dataclasses import asdict
 from hashlib import sha256
 from itertools import count
 from pathlib import Path
-from threading import Lock
+from threading import Lock, get_ident
 from typing import Any
 
 from alphaapollo.applications.optimization.adapters.workflow.runtime import (
@@ -175,7 +175,9 @@ class WorkflowPromptSampler:
         )
         self._inputs = _inputs_by_problem(inputs)
         self._trial_indexes = count()
-        self._pending_scores: dict[tuple[str, str], deque[tuple[float, str]]] = defaultdict(deque)
+        self._pending_scores: dict[
+            tuple[int, str, str], deque[tuple[float, str]]
+        ] = defaultdict(deque)
         self._score_lock = Lock()
         self._execution_cost = ExecutionCost()
         self._score_result = score_result or _terminal_search_feedback
@@ -207,7 +209,9 @@ class WorkflowPromptSampler:
         score, feedback = self._score_result(result)
         cost = _execution_cost(results, wall_seconds=wall_seconds)
         with self._score_lock:
-            self._pending_scores[(problem, agent.final_text)].append((score, feedback))
+            self._pending_scores[(get_ident(), problem, agent.final_text)].append(
+                (score, feedback)
+            )
             self._execution_cost = _sum_cost(self._execution_cost, cost)
         return TaskSample(
             completion=agent.final_text,
@@ -226,7 +230,7 @@ class WorkflowPromptSampler:
         problem = data_inst.get("problem")
         if not isinstance(problem, str):
             raise TypeError("PromptSearch data instance must contain a string problem")
-        key = (problem, completion)
+        key = (get_ident(), problem, completion)
         with self._score_lock:
             pending = self._pending_scores.get(key)
             if not pending:
