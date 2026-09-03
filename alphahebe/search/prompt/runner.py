@@ -118,25 +118,17 @@ def _resolve_seed_text(cfg: dict[str, Any]) -> tuple[str, str]:
 
 
 def _optimizer(name: str):
-    if name == "textgrad":
-        try:
-            from alphahebe.methods.textgrad import optimize_text
-        except ModuleNotFoundError as exc:
-            if exc.name != "textgrad":
-                raise
-            raise ImportError(
-                "TextGrad optimizer requires: pip install -e '.[alphahebe-textgrad]'"
-            ) from exc
-        return optimize_text
-    if name == "gepa":
-        from alphahebe.methods.gepa.engine import optimize_text
+    from alphahebe.methods.registry import OptimizerRegistry, builtin_optimizer_specs
 
-        return optimize_text
-    if name == "skillopt":
-        from alphahebe.methods.skillopt.optimizer import optimize_text
-
-        return optimize_text
-    raise ValueError(f"unknown optimizer '{name}'")
+    registry = OptimizerRegistry(builtin_optimizer_specs())
+    try:
+        return registry.resolve(name, artifact_kind="prompt", media_type="text/plain")
+    except ModuleNotFoundError as exc:
+        if name != "textgrad" or exc.name != "textgrad":
+            raise
+        raise ImportError(
+            "TextGrad optimizer requires: pip install -e '.[alphahebe-textgrad]'"
+        ) from exc
 
 
 def run_prompt_search(

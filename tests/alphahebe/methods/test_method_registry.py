@@ -46,6 +46,12 @@ def test_registry_keeps_optional_dependencies_lazy_and_refuses_tools() -> None:
     assert optional_modules_after == optional_modules_before
 
 
+def test_skillopt_declares_the_prompt_and_skill_artifacts_it_optimizes() -> None:
+    specs = {spec.name: spec for spec in builtin_optimizer_specs()}
+
+    assert specs["skillopt"].capabilities.artifact_kinds == frozenset({"prompt", "skill"})
+
+
 @pytest.mark.parametrize("loader", [None, "module", "module:attribute:extra", " module:attr"])
 def test_optimizer_spec_rejects_malformed_loader_before_import(loader: object) -> None:
     capabilities = OptimizerCapabilities(frozenset({"prompt"}), frozenset({"text/plain"}))
