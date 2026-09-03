@@ -407,3 +407,34 @@ def test_parallel_identical_completions_keep_their_own_scores(
         second = executor.submit(evaluate, "prompt-b")
         assert first.result(timeout=10) == 0.1
         assert second.result(timeout=10) == 0.9
+
+
+def test_unscored_trial_cannot_leave_stale_feedback_for_the_next_trial(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "alphaapollo.applications.optimization.adapters.prompt.validate_composition_config",
+        lambda _config: None,
+    )
+
+    def fake_run(config, *, inputs):  # noqa: ANN001, ANN202
+        del inputs
+        prompt = config.workflow.roles[0].system_prompt
+        return [_result(0.1 if prompt == "abandoned" else 0.9)]
+
+    monkeypatch.setattr(
+        "alphaapollo.applications.optimization.adapters.prompt.run_workflow",
+        fake_run,
+    )
+    sampler = WorkflowPromptSampler(
+        _config(tmp_path),
+        role_id="solver",
+        inputs=[WorkflowInput(input_id="circle", problem="pack circles")],
+        output_root=tmp_path / "search",
+    )
+
+    sampler.sample("abandoned", "pack circles")
+    current = sampler.sample("current", "pack circles")
+
+    assert sampler.score({"problem": "pack circles"}, current.completion)[0] == 0.9

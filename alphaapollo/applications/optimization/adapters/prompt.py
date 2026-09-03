@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from collections import defaultdict, deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from hashlib import sha256
@@ -175,9 +174,7 @@ class WorkflowPromptSampler:
         )
         self._inputs = _inputs_by_problem(inputs)
         self._trial_indexes = count()
-        self._pending_scores: dict[tuple[int, str, str], deque[tuple[float, str]]] = defaultdict(
-            deque
-        )
+        self._pending_scores: dict[int, tuple[str, str, float, str]] = {}
         self._score_lock = Lock()
         self._execution_cost = ExecutionCost()
         self._score_result = score_result or _terminal_search_feedback
@@ -209,7 +206,7 @@ class WorkflowPromptSampler:
         score, feedback = self._score_result(result)
         cost = _execution_cost(results, wall_seconds=wall_seconds)
         with self._score_lock:
-            self._pending_scores[(get_ident(), problem, agent.final_text)].append((score, feedback))
+            self._pending_scores[get_ident()] = (problem, agent.final_text, score, feedback)
             self._execution_cost = _sum_cost(self._execution_cost, cost)
         return TaskSample(
             completion=agent.final_text,
@@ -228,17 +225,16 @@ class WorkflowPromptSampler:
         problem = data_inst.get("problem")
         if not isinstance(problem, str):
             raise TypeError("PromptSearch data instance must contain a string problem")
-        key = (get_ident(), problem, completion)
         with self._score_lock:
-            pending = self._pending_scores.get(key)
-            if not pending:
+            pending = self._pending_scores.pop(get_ident(), None)
+            if pending is None:
                 raise ValueError(
                     "no complete Workflow trial matches this PromptSearch score request"
                 )
-            score = pending.popleft()
-            if not pending:
-                self._pending_scores.pop(key, None)
-        return score
+        pending_problem, pending_completion, score, feedback = pending
+        if (problem, completion) != (pending_problem, pending_completion):
+            raise ValueError("PromptSearch score request does not match the pending Workflow trial")
+        return score, feedback
 
     @property
     def execution_cost(self) -> ExecutionCost:
