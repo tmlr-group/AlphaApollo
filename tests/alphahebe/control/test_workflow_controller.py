@@ -590,3 +590,28 @@ def test_final_gate_failure_paths_retain_incumbent(
     assert result.promoted is False
     assert result.selected_version == adapter.seed
     assert result.reason == reason
+
+
+def test_workflow_gate_rejects_mismatched_evaluator_identity(tmp_path: Path) -> None:
+    adapter = _Adapter(_config(tmp_path), {"incumbent": 0.4, "candidate": 0.9})
+
+    def collect(
+        version: ArtifactVersion,
+        candidate_id: str,
+    ) -> ExecutionEvidence:
+        evidence = _Adapter.collect(adapter, version, candidate_id)
+        return ExecutionEvidence(
+            candidate_id=evidence.candidate_id,
+            status=evidence.status,
+            artifact_digest=evidence.artifact_digest,
+            evaluator_digest=f"evaluator-{candidate_id}",
+            score=evidence.score,
+        )
+
+    adapter.collect = collect  # type: ignore[method-assign]
+
+    result = _controller(_OneShotOptimizer(), adapter).run(adapter.seed)
+
+    assert result.promoted is False
+    assert result.selected_version == adapter.seed
+    assert result.reason == "evaluator_mismatch"

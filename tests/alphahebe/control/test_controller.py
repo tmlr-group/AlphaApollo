@@ -112,6 +112,29 @@ def test_tie_keeps_incumbent_version() -> None:
     assert result.reason == "tie"
 
 
+def test_mismatched_promotion_evaluators_cannot_promote() -> None:
+    class MismatchedEvaluator(_Adapter):
+        def collect(
+            self,
+            version: ArtifactVersion,
+            candidate_id: str,
+        ) -> ExecutionEvidence:
+            evidence = super().collect(version, candidate_id)
+            return ExecutionEvidence(
+                candidate_id=evidence.candidate_id,
+                status=evidence.status,
+                artifact_digest=evidence.artifact_digest,
+                evaluator_digest=f"evaluator-{candidate_id}",
+                score=evidence.score,
+            )
+
+    result = _run(MismatchedEvaluator({"incumbent": 0.4, "candidate": 0.9}))
+
+    assert result.promoted is False
+    assert result.selected_version == _INCUMBENT
+    assert result.reason == "evaluator_mismatch"
+
+
 def test_identical_workflow_cannot_be_promoted_by_score_noise() -> None:
     class SameWorkflowAdapter(_Adapter):
         def materialize(

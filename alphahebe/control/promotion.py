@@ -15,6 +15,8 @@ def gate_decision(
         return "incumbent", "insufficient_evidence"
     if candidate.status != "complete":
         return "incumbent", "candidate_failed"
+    if incumbent.evaluator_digest != candidate.evaluator_digest:
+        return "incumbent", "evaluator_mismatch"
     if (
         incumbent.artifact_digest is not None
         and incumbent.artifact_digest == candidate.artifact_digest
