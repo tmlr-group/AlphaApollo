@@ -1230,6 +1230,27 @@ def test_subscription_login_accepts_the_pinned_sandbox_config_warning(
     assert process.close_calls == 1
 
 
+def test_subscription_login_accepts_the_pinned_remote_control_status(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _subscription_stream()
+    status_index = next(
+        index
+        for index, line in enumerate(lines)
+        if json.loads(line).get("method") == "remoteControl/status/changed"
+    )
+    status = lines.pop(status_index)
+    lines.insert(2, status)
+    process = _FakeManagedProcess(lines)
+    session, _opener, _auth = _subscription_session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.termination_reason == "final"
+    assert process.close_calls == 1
+
+
 def test_subscription_mode_requires_the_pinned_login_completion_shape(
     tmp_path: Path,
     bound_capability: Mapping[str, Any],

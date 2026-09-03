@@ -862,6 +862,9 @@ class _AppServerDriver:
             if method == "configWarning":
                 self._handle_sandbox_config_warning(notification)
                 continue
+            if method == "remoteControl/status/changed":
+                self._handle_remote_control_status(notification)
+                continue
             if method == "account/login/completed" and not completed_seen:
                 if notification != {
                     "loginId": None,
