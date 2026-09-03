@@ -81,9 +81,7 @@ def load_config(path: str | Path) -> AlphaHebeConfig:
         raise TypeError("run must be a mapping")
     forbidden = sorted({"dataset", "output"}.intersection(run))
     if forbidden:
-        raise ValueError(
-            f"run fields belong to evidence bindings and must be omitted: {forbidden}"
-        )
+        raise ValueError(f"run fields belong to evidence bindings and must be omitted: {forbidden}")
     return AlphaHebeConfig(
         source=source,
         search=_binding(run, raw["search"], source, output_directory / "search"),
