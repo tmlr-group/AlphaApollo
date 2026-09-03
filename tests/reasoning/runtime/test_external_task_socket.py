@@ -90,6 +90,7 @@ def _request(client: AuthenticatedTaskSocketClient, request_id: str, method: str
     response = client.request(message)
     if method == "tools/call":
         acknowledgement = client.request(_delivery_ack(request_id, status="ok"))
+        assert acknowledgement["id"] == f"delivery-{request_id}"
         assert acknowledgement["result"] == {}
     return response
 
@@ -707,14 +708,26 @@ def test_parallel_mcp_connections_serialize_one_environment(tmp_path: Path) -> N
                 expected_episode_id="serial",
             ) as client:
                 _initialize(client)
-                result = _request(
-                    client,
-                    f"call-{index}",
-                    "tools/call",
-                    name="bash",
-                    arguments={"command": "echo hi"},
-                )
-                assert result["result"]["isError"] is False
+                for _attempt in range(100):
+                    result = _request(
+                        client,
+                        f"call-{index}",
+                        "tools/call",
+                        name="bash",
+                        arguments={"command": "echo hi"},
+                    )
+                    if "result" in result:
+                        assert result["result"]["isError"] is False
+                        break
+                    assert result["error"] == {
+                        "code": -32000,
+                        "message": ("Another MCP tool result is awaiting delivery acknowledgement"),
+                    }
+                    time.sleep(0.005)
+                else:
+                    raise AssertionError(
+                        "parallel MCP call did not acquire the Episode transaction"
+                    )
         except BaseException as exc:  # noqa: BLE001 - asserted on the owner thread
             errors.append(exc)
 
@@ -731,6 +744,86 @@ def test_parallel_mcp_connections_serialize_one_environment(tmp_path: Path) -> N
     assert errors == []
     assert environment.max_active == 1
     assert len(owner.transitions) == 4
+
+
+def test_unacknowledged_result_owns_the_episode_across_connections(
+    tmp_path: Path,
+) -> None:
+    class _Environment:
+        def __init__(self) -> None:
+            self.actions = 0
+
+        def step(self, _action: object) -> EnvironmentTransition:
+            self.actions += 1
+            return EnvironmentTransition(observation="moved", reward=0.0, done=False)
+
+    environment = _Environment()
+    owner = RuntimeEnvironmentTaskSocket(
+        environment,
+        tmp_path / TASK_SOCKET_DESCRIPTOR_NAME,
+        episode_id="cross-connection-ack",
+        tool_ids=("bash",),
+    )
+    try:
+        with (
+            AuthenticatedTaskSocketClient(
+                owner.descriptor_path,
+                expected_episode_id="cross-connection-ack",
+            ) as first,
+            AuthenticatedTaskSocketClient(
+                owner.descriptor_path,
+                expected_episode_id="cross-connection-ack",
+            ) as second,
+        ):
+            _initialize(first)
+            _initialize(second)
+            initial = first.request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": "first-action",
+                    "method": "tools/call",
+                    "params": {"name": "bash", "arguments": {"command": "move once"}},
+                }
+            )
+            assert initial["result"]["structuredContent"]["ok"] is True
+            assert environment.actions == 1
+
+            forged = second.request(_delivery_ack("first-action", status="ok"))
+            assert forged == {
+                "jsonrpc": "2.0",
+                "id": "delivery-first-action",
+                "result": {},
+            }
+            overlapping = _request(
+                second,
+                "overlapping-action",
+                "tools/call",
+                name="bash",
+                arguments={"command": "must not move"},
+            )
+            assert overlapping["error"] == {
+                "code": -32000,
+                "message": "Another MCP tool result is awaiting delivery acknowledgement",
+            }
+            assert environment.actions == 1
+
+            acknowledged = first.request(_delivery_ack("first-action", status="ok"))
+            assert acknowledged["id"] == "delivery-first-action"
+            assert environment.actions == 1
+            after_ack = _request(
+                second,
+                "after-ack",
+                "tools/call",
+                name="bash",
+                arguments={"command": "move twice"},
+            )
+            assert after_ack["result"]["structuredContent"]["ok"] is True
+            assert environment.actions == 2
+    finally:
+        owner.close()
+
+    assert len(owner.transitions) == 2
+    assert owner.errors == ()
 
 
 def test_stdio_relay_forwards_unwrapped_mcp_json_rpc_without_an_external_process(
@@ -810,8 +903,13 @@ def test_mcp_connection_eof_before_delivery_ack_seals_the_action_boundary(
         owner.descriptor_path,
         expected_episode_id="missing-ack-eof",
     )
+    retry = AuthenticatedTaskSocketClient(
+        owner.descriptor_path,
+        expected_episode_id="missing-ack-eof",
+    )
     try:
         _initialize(client)
+        _initialize(retry)
         response = client.request(
             {
                 "jsonrpc": "2.0",
@@ -821,6 +919,15 @@ def test_mcp_connection_eof_before_delivery_ack_seals_the_action_boundary(
             }
         )
         assert response["result"]["structuredContent"]["ok"] is True
+        blocked = _request(
+            retry,
+            "blocked-before-eof",
+            "tools/call",
+            name="bash",
+            arguments={"command": "must not move"},
+        )
+        assert blocked["error"]["code"] == -32000
+        assert environment.actions == 1
         client.close()
 
         deadline = time.monotonic() + 2.0
@@ -829,18 +936,13 @@ def test_mcp_connection_eof_before_delivery_ack_seals_the_action_boundary(
         assert len(owner.errors) == 1
         assert environment.actions == 1
 
-        with AuthenticatedTaskSocketClient(
-            owner.descriptor_path,
-            expected_episode_id="missing-ack-eof",
-        ) as retry:
-            _initialize(retry)
-            rejected = _request(
-                retry,
-                "would-repeat",
-                "tools/call",
-                name="bash",
-                arguments={"command": "move again"},
-            )
+        rejected = _request(
+            retry,
+            "would-repeat",
+            "tools/call",
+            name="bash",
+            arguments={"command": "move again"},
+        )
         assert rejected["result"]["structuredContent"]["error"]["code"] == (
             "environment_terminated"
         )
@@ -848,6 +950,7 @@ def test_mcp_connection_eof_before_delivery_ack_seals_the_action_boundary(
         assert len(owner.transitions) == 1
     finally:
         client.close()
+        retry.close()
         owner.close()
 
 
