@@ -338,7 +338,13 @@ def test_responses_tools_match_codex_0151_numeric_schema_projection() -> None:
                 "minimum": 0,
                 "maximum": 1,
                 "exclusiveMinimum": -1,
-            }
+            },
+            "point": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {"type": "number"},
+            },
         },
         "additionalProperties": False,
     }
@@ -347,7 +353,10 @@ def test_responses_tools_match_codex_0151_numeric_schema_projection() -> None:
 
     assert projected["parameters"] == {
         "type": "object",
-        "properties": {"maximum": {"type": "number"}},
+        "properties": {
+            "maximum": {"type": "number"},
+            "point": {"type": "array", "items": {"type": "number"}},
+        },
         "additionalProperties": False,
     }
 

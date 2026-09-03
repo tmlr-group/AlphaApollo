@@ -75,7 +75,9 @@ _BUBBLEWRAP_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-
 # before serializing the model request. These reviewed numeric constraints are
 # enforced by AlphaApollo's Environment but are not model-visible in that
 # pinned release, so the host compares against the same explicit projection.
-_CODEX_0151_OMITTED_SCHEMA_FIELDS = frozenset({"exclusiveMinimum", "maximum", "minimum"})
+_CODEX_0151_OMITTED_SCHEMA_FIELDS = frozenset(
+    {"exclusiveMinimum", "maxItems", "maximum", "minItems", "minimum"}
+)
 _SCHEMA_MAP_CHILDREN = frozenset({"$defs", "definitions", "properties"})
 _SCHEMA_SINGLE_CHILDREN = frozenset({"additionalProperties", "items"})
 _SCHEMA_LIST_CHILDREN = frozenset({"allOf", "anyOf", "oneOf"})
