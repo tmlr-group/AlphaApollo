@@ -42,14 +42,14 @@ def test_generate_writes_the_frozen_16_arm_design(
 
     for arm in arms:
         recipe = yaml.safe_load(arm.config.read_text(encoding="utf-8"))
-        text_opt = recipe["alphahebe"]["text_opt"]
-        optimizer = text_opt["optimizer_config"]
-        assert text_opt["steps"] == 20
-        assert text_opt["batch_size"] == 4
-        assert len(text_opt["data"]["train"]) == 4
-        assert text_opt["budget"]["task_calls"] == 181
-        assert text_opt["budget"]["verify_calls"] == 181
-        assert text_opt["reflection_endpoint"]["max_retries"] == 0
+        prompt_search = recipe["alphahebe"]["prompt_search"]
+        optimizer = prompt_search["optimizer_config"]
+        assert prompt_search["steps"] == 20
+        assert prompt_search["batch_size"] == 4
+        assert len(prompt_search["data"]["train"]) == 4
+        assert prompt_search["budget"]["task_calls"] == 181
+        assert prompt_search["budget"]["verify_calls"] == 181
+        assert prompt_search["reflection_endpoint"]["max_retries"] == 0
         assert optimizer["reflection_minibatch_size"] == 4
         assert optimizer["reflection_strategy"] == (
             "combee" if arm.method == "combee" else "standard"
@@ -57,7 +57,7 @@ def test_generate_writes_the_frozen_16_arm_design(
         expected_calls = (
             60 if arm.experiment == "equal-opportunity" and arm.method == "combee" else 20
         )
-        assert text_opt["budget"]["reflection_calls"] == expected_calls
+        assert prompt_search["budget"]["reflection_calls"] == expected_calls
         if arm.method == "combee":
             assert optimizer["combee"]["batch_controller"] == {
                 "mode": "fixed",
