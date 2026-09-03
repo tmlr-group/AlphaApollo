@@ -55,13 +55,7 @@ from textgrad.autograd import StringBasedFunction
 from textgrad.engine.base import EngineLM
 from textgrad.optimizer import TextualGradientDescent
 
-from alphahebe.prompt_search.compute import (
-    ComputeBudget,
-    ComputeBudgetExceeded,
-    ComputeMeter,
-    MeteredLLM,
-    MeteredTaskSampler,
-)
+from alphahebe.prompt_search.metering import MeteredLLM, MeteredTaskSampler
 from alphahebe.prompt_search.sampling import (
     MessageLLM,
     TaskSampler,
@@ -69,6 +63,11 @@ from alphahebe.prompt_search.sampling import (
     as_task_sampler,
 )
 from alphahebe.prompt_search.scoring import PromptExample, PromptScorer, validate_score_result
+from alphahebe.search.compute import (
+    ComputeBudget,
+    ComputeBudgetExceeded,
+    ComputeMeter,
+)
 
 _BACKWARD_ENGINE_LOCK = threading.Lock()
 

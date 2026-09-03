@@ -151,7 +151,7 @@ def run_prompt_search(
 
     import yaml
 
-    from alphahebe.prompt_search.compute import ComputeBudget
+    from alphahebe.search.compute import ComputeBudget
 
     config_file = Path(config_path).resolve()
     root = yaml.safe_load(config_file.read_text(encoding="utf-8"))

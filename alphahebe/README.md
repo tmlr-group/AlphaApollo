@@ -39,19 +39,21 @@ The API key is read only from the environment and is excluded from Workflow dige
 
 ## Module map
 
-- `artifacts/`: provider-neutral artifact identity, lineage, and mutation records.
+- `artifacts/version.py`: provider-neutral artifact identity, lineage, and mutation records.
+- `artifacts/prompt/`: prompt target model, mutation proposal, and materialization port.
+- `artifacts/workflow/`: Workflow proposal and provider-owned materialization port.
 - `control/`: fixed proposal, materialization, comparison, and promotion lifecycle.
 - `evidence/`: immutable search feedback and complete execution evidence.
 - `methods/`: TextGrad, GEPA, ComBEE, SkillOpt, OptimizeAnything, and AFlow.
-- `prompt_search/`: shared compute, sampling, scoring, identity, and recipe runtime for
-  methods that search one prompt.
+- `search/`: artifact-neutral compute budgets and bounded trial contracts.
+- `prompt_search/`: prompt-specific metering, sampling, scoring, identity, and recipe runtime.
 - `alphaapollo.applications.optimization.adapters.prompt`: AlphaApollo's prompt
   projection and text-search sampling adapter.
 - `alphaapollo.applications.optimization.adapters.workflow`: AlphaApollo's native
   Workflow codec and mutation policy plus separately injected evidence collection.
 - `alphaapollo.applications.optimization.main`: the CLI composition root.
 
-Workflow optimizers implement the method-neutral `WorkflowSearchMethod` protocol. Iterative
+Workflow methods implement the method-neutral `WorkflowSearchMethod` protocol. Iterative
 methods receive a metered trial runner that reuses `WorkflowArtifactAdapter`; candidate methods
 cannot replace the dataset, runtimes, verifiers, Environment, output, execution, or scorer.
 The controller assigns each trial a monotonic execution ID, so repeated optimizer-provided

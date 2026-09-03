@@ -7,11 +7,20 @@ environments, model calls, and execution. The only package allowed to import bot
 
 ```text
 alphahebe/
-  artifacts/       provider-neutral artifact identity, lineage, and mutation records
+  artifacts/
+    version.py      artifact identity, lineage, and mutation records shared by kinds
+    prompt/
+      model.py       prompt-slot identity
+      proposal.py    prompt patch and candidate proposal
+      materialize.py provider-owned prompt materialization port
+    workflow/
+      proposal.py    provider-neutral Workflow candidate proposal
+      materialize.py provider-owned Workflow validation and materialization port
   control/         bounded proposal, materialization, comparison, and promotion policy
   evidence/        immutable search feedback and execution evidence crossing control boundaries
   methods/         concrete search methods, capabilities, registry, and upstream bridges
-  prompt_search/   shared compute, sampling, scoring, run identity, and recipe runner for one prompt
+  search/          artifact-neutral compute budgets and bounded trial contracts
+  prompt_search/   prompt-specific metering, sampling, scoring, identity, and recipe runner
 
 alphaapollo/
   learning/        model-weight learning only
@@ -43,10 +52,19 @@ lifecycle rather than an optimization algorithm. `methods` replaces `optimizers`
 the same responsibility.
 
 The old `text_opt` bucket is split by responsibility. GEPA, TextGrad, SkillOpt,
-OptimizeAnything, and AFlow live under `methods`. Only facilities shared by methods
-that search a single prompt live under `prompt_search`. Workflow and future tool
-search can reuse `artifacts`, `control`, `evidence`, and `methods` without depending on
-a prompt-specific runtime.
+OptimizeAnything, and AFlow live under `methods`. Artifact-neutral budgets and trial
+contracts live under `search`; facilities whose signatures or persisted identity refer
+to prompts live under `prompt_search`. Workflow and future tool search can reuse
+`artifacts`, `search`, `control`, `evidence`, and compatible `methods` without depending
+on a prompt-specific runtime.
+
+Artifact kinds group records by the question they answer: `model.py` defines what
+identifies a target, `proposal.py` defines what a method wants to change, and
+`materialize.py` defines how a provider validates and commits that proposal. Workflow
+has no AlphaHebe-owned model because its executable representation remains provider-owned;
+an empty model module would imply authority AlphaHebe does not have. Tool artifacts remain
+absent until the repository defines an independently versioned tool artifact and its
+materialization semantics.
 
 ## Authority boundary
 
@@ -62,7 +80,8 @@ claim an unsupported lifecycle and is intentionally absent.
 
 ## Method placement
 
-- GEPA, TextGrad, and SkillOpt use `prompt_search` contracts but remain concrete
+- GEPA, TextGrad, and SkillOpt use artifact-neutral budgets from `search` and
+  prompt-specific runtime contracts from `prompt_search`, while remaining concrete
   methods under `alphahebe.methods`.
 - OptimizeAnything is a method-level, artifact-to-text frontend. It records both the
   frontend and selected engine and does not own a second candidate lifecycle.
@@ -83,7 +102,12 @@ kept as compatibility aliases:
 | `alphahebe.optimization` | `alphahebe.control` |
 | `alphahebe.optimizers` | `alphahebe.methods` |
 | `alphahebe.text_opt` | `alphahebe.prompt_search` for shared prompt runtime; `alphahebe.methods` for algorithms |
-| `alphahebe.orchestration.budget` | `alphahebe.prompt_search.compute` |
+| `alphahebe.orchestration.budget` | `alphahebe.search.compute` |
+| `alphahebe.prompt_search.compute` | `alphahebe.search.compute`; prompt metering wrappers move to `alphahebe.prompt_search.metering` |
+| `alphahebe.artifacts.contracts` | `alphahebe.artifacts.version` |
+| prompt artifact records in `alphahebe.control.contracts` | `alphahebe.artifacts.prompt` |
+| Workflow artifact records in `alphahebe.control.contracts` | `alphahebe.artifacts.workflow` |
+| bounded trial records in `alphahebe.control.contracts` | `alphahebe.search.trials` |
 | `alphahebe.orchestration.run_identity` | `alphahebe.prompt_search.run_identity` |
 | `alphahebe.ports.sampling` | `alphahebe.prompt_search.sampling` |
 | `alphaapollo.learning.text_opt.optimizers.*` | `alphahebe.methods.*` |

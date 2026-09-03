@@ -16,7 +16,7 @@ from alphahebe.methods.gepa.reflection.controller import (
 from alphahebe.methods.gepa.reflection.sampling import (
     AdaptiveFeedbackBatchSampler,
 )
-from alphahebe.prompt_search.compute import ComputeBudget, ComputeMeter
+from alphahebe.search.compute import ComputeBudget, ComputeMeter
 
 
 def _meter(**kwargs) -> ComputeMeter:  # noqa: ANN003

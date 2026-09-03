@@ -25,8 +25,8 @@ from pathlib import Path
 from types import CodeType
 from typing import Any
 
-from alphahebe.prompt_search.compute import ComputeBudget
 from alphahebe.prompt_search.scoring import PromptExample, PromptScorer
+from alphahebe.search.compute import ComputeBudget
 
 _MANIFEST_NAME = "alphahebe_run_manifest.json"
 

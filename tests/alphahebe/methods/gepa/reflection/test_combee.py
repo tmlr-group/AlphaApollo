@@ -23,8 +23,8 @@ from alphahebe.methods.gepa.reflection.combee import (
     build_reflection_template,
     contextualize_reflection_template,
 )
-from alphahebe.prompt_search.compute import ComputeBudget
 from alphahebe.prompt_search.sampling import TaskSample
+from alphahebe.search.compute import ComputeBudget
 
 
 class _RecordingLM:

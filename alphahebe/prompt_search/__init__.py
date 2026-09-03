@@ -13,15 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared runtime contracts for methods that search over one prompt."""
+"""Prompt-specific data, sampling, scoring, identity, and recipe runtime."""
 
-from alphahebe.prompt_search.compute import ComputeBudget, ComputeBudgetExceeded, ComputeMeter
 from alphahebe.prompt_search.scoring import PromptExample, PromptScorer
 
 __all__ = [
-    "ComputeBudget",
-    "ComputeBudgetExceeded",
-    "ComputeMeter",
     "PromptExample",
     "PromptScorer",
 ]

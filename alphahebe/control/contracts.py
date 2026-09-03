@@ -3,69 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from hashlib import sha256
 from typing import Any, Protocol, TypeVar
 
-from alphahebe.artifacts import ArtifactVersion
-from alphahebe.evidence import ExecutionEvidence, SearchTrialFeedback
+from alphahebe.artifacts import (
+    ArtifactVersion,
+    PromptCandidateProposal,
+    RolePromptTarget,
+    WorkflowCandidateProposal,
+)
+from alphahebe.evidence import ExecutionEvidence
+from alphahebe.search import SearchTrialRunner, TrialBudget
 
 PROMPT_CONTROL_INTERFACE_VERSION = "alphahebe.prompt-control.v3"
 WORKFLOW_CONTROL_INTERFACE_VERSION = "alphahebe.workflow-control.v2"
 
 CandidateT = TypeVar("CandidateT")
-
-
-def text_digest(text: str) -> str:
-    """Return the content identity used to guard a text patch."""
-
-    if not isinstance(text, str):
-        raise TypeError("text must be a string")
-    return sha256(text.encode("utf-8")).hexdigest()
-
-
-@dataclass(frozen=True, slots=True)
-class RolePromptTarget:
-    """One inline role system-prompt slot in an provider Workflow."""
-
-    role_id: str
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.role_id, str) or not self.role_id.strip():
-            raise ValueError("role_id must be non-empty")
-
-
-@dataclass(frozen=True, slots=True)
-class PromptPatch:
-    """A text-only mutation; it cannot express Workflow or tool changes."""
-
-    target: RolePromptTarget
-    before_digest: str
-    after_text: str
-    method_id: str
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.target, RolePromptTarget):
-            raise TypeError("target must be a RolePromptTarget")
-        if not isinstance(self.before_digest, str) or not self.before_digest.strip():
-            raise ValueError("before_digest must be non-empty")
-        if not isinstance(self.after_text, str) or not self.after_text.strip():
-            raise ValueError("after_text must be non-empty")
-        if not isinstance(self.method_id, str) or not self.method_id.strip():
-            raise ValueError("method_id must be non-empty")
-
-
-@dataclass(frozen=True, slots=True)
-class PromptCandidateProposal:
-    """One prompt patch and the search-only record that produced it."""
-
-    patch: PromptPatch
-    search_record: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.patch, PromptPatch):
-            raise TypeError("patch must be a PromptPatch")
-        if not isinstance(self.search_record, dict):
-            raise TypeError("search_record must be a dict")
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,39 +42,6 @@ class PromptOptimizationResult:
         """Return the complete JSON-shaped experiment record."""
 
         return asdict(self)
-
-
-@dataclass(frozen=True, slots=True)
-class TrialBudget:
-    """Maximum complete Workflow trials available to one optimizer call."""
-
-    max_trials: int
-
-    def __post_init__(self) -> None:
-        if isinstance(self.max_trials, bool) or not isinstance(self.max_trials, int):
-            raise TypeError("max_trials must be an integer")
-        if self.max_trials < 0:
-            raise ValueError("max_trials must be non-negative")
-
-
-@dataclass(frozen=True, slots=True)
-class WorkflowCandidateProposal:
-    """One provider-owned candidate and its method-owned search record."""
-
-    method_id: str
-    parent_artifact_digest: str
-    candidate_config: Any = field(repr=False)
-    mutation_record: dict[str, Any] = field(default_factory=dict)
-    search_record: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        for name in ("method_id", "parent_artifact_digest"):
-            value = getattr(self, name)
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{name} must be non-empty")
-        for name in ("mutation_record", "search_record"):
-            if not isinstance(getattr(self, name), dict):
-                raise TypeError(f"{name} must be a dict")
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,23 +106,6 @@ class PromptSearchMethod(Protocol):
     def propose(self, incumbent_text: str) -> PromptCandidateProposal: ...
 
 
-class PromptArtifactAdapter(Protocol):
-    """Read and materialize provider-owned prompt artifacts."""
-
-    def read_prompt(
-        self,
-        version: ArtifactVersion,
-        target: RolePromptTarget,
-    ) -> str: ...
-
-    def materialize(
-        self,
-        parent: ArtifactVersion,
-        patch: PromptPatch,
-        candidate_id: str,
-    ) -> ArtifactVersion: ...
-
-
 class EvidenceCollector(Protocol):
     """Collect execution evidence without artifact mutation authority."""
 
@@ -212,15 +114,6 @@ class EvidenceCollector(Protocol):
         version: ArtifactVersion,
         candidate_id: str,
     ) -> ExecutionEvidence: ...
-
-
-class SearchTrialRunner(Protocol[CandidateT]):
-    """Run bounded intermediate trials and expose only search feedback."""
-
-    @property
-    def trials_used(self) -> int: ...
-
-    def run(self, candidate: CandidateT, *, candidate_id: str) -> SearchTrialFeedback: ...
 
 
 class WorkflowSearchMethod(Protocol[CandidateT]):
@@ -236,25 +129,3 @@ class WorkflowSearchMethod(Protocol[CandidateT]):
         budget: TrialBudget,
         run_trial: SearchTrialRunner[CandidateT],
     ) -> WorkflowCandidateProposal: ...
-
-
-class WorkflowArtifactAdapter(Protocol[CandidateT]):
-    """Provider-owned validation and materialization used by the controller."""
-
-    def read_config(self, version: ArtifactVersion) -> CandidateT: ...
-
-    def candidate_digest(self, candidate: CandidateT) -> str: ...
-
-    def validate_candidate(
-        self,
-        incumbent: CandidateT,
-        candidate: CandidateT,
-        mutation_policy: object,
-    ) -> None: ...
-
-    def materialize_workflow(
-        self,
-        parent: ArtifactVersion,
-        candidate: CandidateT,
-        candidate_id: str,
-    ) -> ArtifactVersion: ...

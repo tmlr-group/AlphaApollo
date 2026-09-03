@@ -200,6 +200,17 @@ def test_alphahebe_has_no_alphaapollo_imports() -> None:
     )
 
 
+def test_artifact_neutral_search_has_no_prompt_runtime_imports() -> None:
+    assert (
+        _find_violations(
+            _ALPHAHEBE_ROOT / "search",
+            {"alphahebe.prompt_search"},
+            package_root=_ALPHAHEBE_ROOT,
+        )
+        == []
+    )
+
+
 def test_only_optimization_application_imports_alphahebe() -> None:
     violations = _find_violations(_PACKAGE_ROOT, {"alphahebe"})
     outside_application = [

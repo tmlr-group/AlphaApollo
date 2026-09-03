@@ -1,4 +1,4 @@
-"""Provider-neutral identity and mutation records for optimizable artifacts."""
+"""Provider-neutral identity and mutation records shared by artifact kinds."""
 
 from __future__ import annotations
 

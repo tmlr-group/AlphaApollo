@@ -17,8 +17,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from alphahebe.prompt_search.compute import ComputeBudgetExceeded, ComputeMeter
 from alphahebe.prompt_search.sampling import BATCH_EXECUTION_SEQUENTIAL
+from alphahebe.search.compute import ComputeBudgetExceeded, ComputeMeter
 
 _SOURCE_IDENTITY = {
     "paper": "arXiv:2604.04247#section-3.3",

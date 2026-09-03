@@ -6,12 +6,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Generic, TypeVar
 
-from alphahebe.control.contracts import (
-    SearchTrialFeedback,
-    SearchTrialRunner,
-    TrialBudget,
-    WorkflowCandidateProposal,
-)
+from alphahebe.artifacts.workflow import WorkflowCandidateProposal
+from alphahebe.evidence import SearchTrialFeedback
 from alphahebe.methods.aflow.contracts import (
     AFlowArtifactAdapter,
     AFlowSearchRecord,
@@ -22,6 +18,7 @@ from alphahebe.methods.aflow.upstream import AFlowAdapterError
 from alphahebe.methods.capabilities import OptimizerCapabilities
 from alphahebe.methods.registry import OptimizerSpec
 from alphahebe.prompt_search.sampling import MessageLLM
+from alphahebe.search import SearchTrialRunner, TrialBudget
 
 CandidateT = TypeVar("CandidateT")
 

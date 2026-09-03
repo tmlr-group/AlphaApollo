@@ -22,14 +22,13 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
-from alphahebe.prompt_search.compute import (
+from alphahebe.prompt_search.metering import MeteredLLM, MeteredTaskSampler
+from alphahebe.prompt_search.sampling import TaskSample
+from alphahebe.search.compute import (
     ComputeBudget,
     ComputeBudgetExceeded,
     ComputeMeter,
-    MeteredLLM,
-    MeteredTaskSampler,
 )
-from alphahebe.prompt_search.sampling import TaskSample
 
 
 class _EchoLLM:

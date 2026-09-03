@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from alphahebe.prompt_search.compute import ComputeBudget
+from alphahebe.search.compute import ComputeBudget
 
 pytest.importorskip("gepa.optimize_anything")
 pytest.importorskip("skillopt.datasets.base")

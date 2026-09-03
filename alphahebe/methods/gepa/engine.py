@@ -28,13 +28,7 @@ from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Any
 
-from alphahebe.prompt_search.compute import (
-    ComputeBudget,
-    ComputeBudgetExceeded,
-    ComputeMeter,
-    MeteredLLM,
-    MeteredTaskSampler,
-)
+from alphahebe.prompt_search.metering import MeteredLLM, MeteredTaskSampler
 from alphahebe.prompt_search.run_identity import (
     build_run_manifest,
     component_identity_digest,
@@ -51,6 +45,11 @@ from alphahebe.prompt_search.scoring import (
     PromptExample,
     PromptScorer,
     validate_score_result,
+)
+from alphahebe.search.compute import (
+    ComputeBudget,
+    ComputeBudgetExceeded,
+    ComputeMeter,
 )
 
 _DEFAULT_OBJECTIVE = (

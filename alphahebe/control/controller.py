@@ -5,21 +5,23 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from alphahebe.artifacts import ArtifactVersion
-from alphahebe.control.contracts import (
-    EvidenceCollector,
+from alphahebe.artifacts import (
+    ArtifactVersion,
     PromptArtifactAdapter,
-    PromptOptimizationResult,
     PromptPatch,
-    PromptSearchMethod,
-    TrialBudget,
     WorkflowArtifactAdapter,
     WorkflowCandidateProposal,
+)
+from alphahebe.control.contracts import (
+    EvidenceCollector,
+    PromptOptimizationResult,
+    PromptSearchMethod,
     WorkflowOptimizationResult,
     WorkflowSearchMethod,
 )
 from alphahebe.control.promotion import gate_decision
 from alphahebe.evidence import ExecutionEvidence, SearchTrialFeedback
+from alphahebe.search import TrialBudget
 
 _TRIAL_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
