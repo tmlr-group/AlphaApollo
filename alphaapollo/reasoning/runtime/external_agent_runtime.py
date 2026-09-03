@@ -775,6 +775,13 @@ class ExternalAgentRuntime(AgentRuntime):
                                     "External Environment init observation must be a string"
                                 )
                             ensure_safe_environment_input(initial_observation)
+                            memory_context = (
+                                task.metadata.get("agent_memory_context")
+                                if isinstance(task.metadata, Mapping)
+                                else None
+                            )
+                            if isinstance(memory_context, str) and memory_context.strip():
+                                initial_observation = f"{initial_observation}\n\n{memory_context}"
                             session_task = replace(
                                 session_task,
                                 prompt=initial_observation,
