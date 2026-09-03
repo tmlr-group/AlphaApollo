@@ -368,6 +368,40 @@ def _usage_notification() -> dict[str, Any]:
     }
 
 
+def _turn_error(
+    *,
+    message: str = "upstream error detail",
+    codex_error_info: object = "unauthorized",
+    additional_details: object = None,
+    misalignment: object = None,
+) -> dict[str, Any]:
+    return {
+        "message": message,
+        "codexErrorInfo": codex_error_info,
+        "additionalDetails": additional_details,
+        "misalignment": misalignment,
+    }
+
+
+def _error_notification(
+    *,
+    error: Mapping[str, Any] | None = None,
+    will_retry: object,
+    thread_id: str = THREAD_ID,
+    turn_id: str = TURN_ID,
+) -> dict[str, Any]:
+    error_payload = _turn_error() if error is None else dict(error)
+    return {
+        "method": "error",
+        "params": {
+            "error": error_payload,
+            "willRetry": will_retry,
+            "threadId": thread_id,
+            "turnId": turn_id,
+        },
+    }
+
+
 def _turn_completed(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {
         "method": "turn/completed",
@@ -379,6 +413,22 @@ def _turn_completed(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 "error": None,
                 "itemsView": "summary" if items else "notLoaded",
                 "items": [dict(item) for item in items],
+            },
+        },
+    }
+
+
+def _turn_failed(error: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "method": "turn/completed",
+        "params": {
+            "threadId": THREAD_ID,
+            "turn": {
+                "id": TURN_ID,
+                "status": "failed",
+                "error": dict(error),
+                "itemsView": "notLoaded",
+                "items": [],
             },
         },
     }
@@ -485,6 +535,19 @@ def _protocol_prefix() -> list[str]:
     ]
 
 
+def _active_turn_prefix_before_response(
+    *notifications: Mapping[str, Any],
+) -> list[str]:
+    prefix = _protocol_prefix()
+    turn_response, turn_started = prefix[-2:]
+    return [
+        *prefix[:-2],
+        turn_started,
+        *(_line(notification) for notification in notifications),
+        turn_response,
+    ]
+
+
 @pytest.fixture
 def bound_capability(tmp_path: Path) -> Any:
     descriptor_path = tmp_path / TASK_SOCKET_DESCRIPTOR_NAME
@@ -587,6 +650,7 @@ def test_app_server_drives_the_strict_mcp_only_lifecycle(
     }
     assert outcome.provider_metadata["sandbox_config_warning_verified"] is True
     assert outcome.provider_metadata["warning_notifications"] == 3
+    assert outcome.provider_metadata["retry_error_notifications"] == 0
     assert "thread-start warning" not in repr(outcome.provider_metadata)
     assert "pre-turn warning" not in repr(outcome.provider_metadata)
     assert "global turn warning" not in repr(outcome.provider_metadata)
@@ -649,6 +713,34 @@ def test_app_server_drives_the_strict_mcp_only_lifecycle(
         "type": "externalSandbox",
         "networkAccess": "restricted",
     }
+    assert process.close_calls == 1
+
+
+def test_api_mode_counts_a_retry_error_before_turn_response_without_retaining_it(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    secret_message = "private upstream retry message"
+    secret_details = "private upstream transport details"
+    retry = _error_notification(
+        error=_turn_error(
+            message=secret_message,
+            codex_error_info={"responseStreamDisconnected": {"httpStatusCode": 502}},
+            additional_details=secret_details,
+        ),
+        will_retry=True,
+    )
+    successful_tail = _successful_stream()[11:]
+    process = _FakeManagedProcess([*_active_turn_prefix_before_response(retry), *successful_tail])
+    session, _opener = _session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.termination_reason == "final"
+    assert outcome.final_text == "done"
+    assert outcome.provider_metadata["retry_error_notifications"] == 1
+    assert secret_message not in repr(outcome)
+    assert secret_details not in repr(outcome)
     assert process.close_calls == 1
 
 
@@ -1073,6 +1165,30 @@ def test_subscription_mode_logs_in_with_task_local_tokens_and_disables_websocket
     assert outcome.provider_metadata["codex_auth_protocol"] == "chatgptAuthTokens"
 
 
+def test_subscription_mode_uses_the_shared_retry_error_path_without_retaining_it(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    secret_message = "private subscription retry message"
+    retry = _error_notification(
+        error=_turn_error(
+            message=secret_message,
+            codex_error_info={"responseStreamConnectionFailed": {"httpStatusCode": None}},
+            additional_details="private subscription connection detail",
+        ),
+        will_retry=True,
+    )
+    process = _FakeManagedProcess(_subscription_stream(retry))
+    session, _opener, _auth = _subscription_session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.termination_reason == "final"
+    assert outcome.provider_metadata["retry_error_notifications"] == 1
+    assert secret_message not in repr(outcome)
+    assert process.close_calls == 1
+
+
 def test_subscription_login_accepts_a_global_warning_without_retaining_its_message(
     tmp_path: Path,
     bound_capability: Mapping[str, Any],
@@ -1266,6 +1382,238 @@ def test_subscription_mode_still_rejects_unknown_server_requests(
         session.run(_task(), workspace=tmp_path)
 
     assert auth.refresh_calls == []
+    assert process.close_calls == 1
+
+
+def test_terminal_error_waits_for_matching_failed_completion_and_stays_sanitized(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    secret_message = "private terminal provider error"
+    secret_explanation = "private policy explanation"
+    secret_steer = "private continuation instruction"
+    secret_warning = "private rollout flush warning"
+    terminal_error = _turn_error(
+        message=secret_message,
+        codex_error_info="misalignmentPolicyViolation",
+        misalignment={
+            "errorType": "private_policy_category",
+            "detailedExplanation": secret_explanation,
+            "steer": {"message": secret_steer},
+        },
+    )
+    process = _FakeManagedProcess(
+        [
+            *_active_turn_prefix_before_response(
+                _error_notification(error=terminal_error, will_retry=False),
+                _warning(message=secret_warning),
+            ),
+            _line(_turn_failed(terminal_error)),
+        ]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(
+        CodexAppServerError,
+        match="turn failed or was interrupted",
+    ) as caught:
+        session.run(_task(), workspace=tmp_path)
+
+    assert secret_message not in repr(caught.value)
+    assert secret_explanation not in repr(caught.value)
+    assert secret_steer not in repr(caught.value)
+    assert secret_warning not in repr(caught.value)
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("violation", "message"),
+    [
+        ("different_error", "did not match the terminal error notification"),
+        ("completed_status", "did not match the terminal error notification"),
+        ("malformed_warning", "warning notification has an invalid message"),
+        ("token_usage", "notification after a terminal turn error"),
+        ("item", "notification after a terminal turn error"),
+        ("second_error", "notification after a terminal turn error"),
+        ("server_request", "server request after a terminal turn error"),
+    ],
+)
+def test_terminal_error_rejects_any_nonmatching_followup(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    violation: str,
+    message: str,
+) -> None:
+    terminal_error = _turn_error(message="private latched terminal detail")
+    if violation == "different_error":
+        followup = _turn_failed(_turn_error(message="different private detail"))
+    elif violation == "completed_status":
+        followup = _turn_completed(())
+    elif violation == "malformed_warning":
+        followup = {
+            "method": "warning",
+            "params": {"message": 7, "threadId": THREAD_ID},
+        }
+    elif violation == "token_usage":
+        followup = _usage_notification()
+    elif violation == "item":
+        followup = _item_notification("item/started", _agent_items()[0])
+    elif violation == "second_error":
+        followup = _error_notification(will_retry=False)
+    else:
+        followup = {"id": 74, "method": "future/serverRequest", "params": {}}
+    process = _FakeManagedProcess(
+        [
+            *_protocol_prefix(),
+            _line(_error_notification(error=terminal_error, will_retry=False)),
+            _line(followup),
+        ]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match=message) as caught:
+        session.run(_task(), workspace=tmp_path)
+
+    assert "private" not in repr(caught.value)
+    assert process.close_calls == 1
+
+
+def test_terminal_error_eof_overrides_a_process_timeout_verdict(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    secret_message = "private terminal error before timeout"
+    process = _FakeManagedProcess(
+        [
+            *_protocol_prefix(),
+            _line(
+                _error_notification(
+                    error=_turn_error(message=secret_message),
+                    will_retry=False,
+                )
+            ),
+            None,
+        ],
+        termination_reason="timeout",
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(
+        CodexAppServerError,
+        match="ended before confirming its terminal turn error",
+    ) as caught:
+        session.run(_task(), workspace=tmp_path)
+
+    assert secret_message not in repr(caught.value)
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("thread_id", "turn_id", "message"),
+    [
+        ("another-thread", TURN_ID, "another thread"),
+        (THREAD_ID, "another-turn", "another turn"),
+    ],
+)
+def test_error_notification_rejects_another_thread_or_turn(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    thread_id: str,
+    turn_id: str,
+    message: str,
+) -> None:
+    process = _FakeManagedProcess(
+        [
+            *_protocol_prefix(),
+            _line(
+                _error_notification(
+                    will_retry=True,
+                    thread_id=thread_id,
+                    turn_id=turn_id,
+                )
+            ),
+        ]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match=message):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        (
+            {
+                "error": _turn_error(),
+                "willRetry": True,
+                "threadId": THREAD_ID,
+            },
+            "invalid shape",
+        ),
+        (
+            {
+                **_error_notification(will_retry=True)["params"],
+                "unexpected": None,
+            },
+            "invalid shape",
+        ),
+        (
+            {**_error_notification(will_retry=True)["params"], "willRetry": 1},
+            "invalid retry marker",
+        ),
+        (
+            {**_error_notification(will_retry=True)["params"], "error": []},
+            "must contain object field 'error'",
+        ),
+        (
+            {
+                **_error_notification(will_retry=True)["params"],
+                "error": {**_turn_error(), "unexpected": None},
+            },
+            "turn error has an invalid shape",
+        ),
+        (
+            {
+                **_error_notification(will_retry=True)["params"],
+                "error": _turn_error(codex_error_info="futureError"),
+            },
+            "invalid codexErrorInfo",
+        ),
+        (
+            {
+                **_error_notification(will_retry=True)["params"],
+                "error": _turn_error(
+                    codex_error_info={"responseStreamDisconnected": {"httpStatusCode": True}}
+                ),
+            },
+            "invalid codexErrorInfo",
+        ),
+        (
+            {
+                **_error_notification(will_retry=True)["params"],
+                "error": _turn_error(misalignment={"errorType": None, "detailedExplanation": None}),
+            },
+            "invalid misalignment details",
+        ),
+    ],
+)
+def test_app_server_rejects_malformed_error_notifications(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    params: Mapping[str, Any],
+    message: str,
+) -> None:
+    process = _FakeManagedProcess(
+        [*_protocol_prefix(), _line({"method": "error", "params": params})]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match=message):
+        session.run(_task(), workspace=tmp_path)
+
     assert process.close_calls == 1
 
 
@@ -1632,10 +1980,21 @@ def test_shared_process_timeout_returns_a_typed_partial_outcome(
     tmp_path: Path,
     bound_capability: Mapping[str, Any],
 ) -> None:
+    secret_retry_message = "private retry message before timeout"
     process = _FakeManagedProcess(
         [
             *_protocol_prefix(),
             _line(_warning(message="warning before timeout")),
+            _line(
+                _error_notification(
+                    error=_turn_error(
+                        message=secret_retry_message,
+                        codex_error_info={"responseStreamDisconnected": {"httpStatusCode": None}},
+                        additional_details="private retry detail before timeout",
+                    ),
+                    will_retry=True,
+                )
+            ),
             None,
         ],
         termination_reason="timeout",
@@ -1655,7 +2014,9 @@ def test_shared_process_timeout_returns_a_typed_partial_outcome(
     assert outcome.provider_metadata["thread_id"] == THREAD_ID
     assert outcome.provider_metadata["turn_id"] == TURN_ID
     assert outcome.provider_metadata["warning_notifications"] == 1
+    assert outcome.provider_metadata["retry_error_notifications"] == 1
     assert "warning before timeout" not in repr(outcome.provider_metadata)
+    assert secret_retry_message not in repr(outcome)
     assert "cancelled_by_runtime" not in outcome.provider_metadata
     assert process.close_calls == 1
 

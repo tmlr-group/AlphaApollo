@@ -133,6 +133,7 @@ _ITEM_DELTA_TYPES = {
 }
 _TURN_NOTIFICATION_METHODS = frozenset(
     {
+        "error",
         "turn/started",
         "turn/completed",
         "item/started",
@@ -144,6 +145,33 @@ _TURN_NOTIFICATION_METHODS = frozenset(
         *_ITEM_DELTA_TYPES,
     }
 )
+_TURN_ERROR_KEYS = frozenset({"message", "codexErrorInfo", "additionalDetails", "misalignment"})
+_SIMPLE_CODEX_ERROR_INFO = frozenset(
+    {
+        "contextWindowExceeded",
+        "sessionBudgetExceeded",
+        "usageLimitExceeded",
+        "rateLimitExceeded",
+        "serverOverloaded",
+        "cyberPolicy",
+        "misalignmentPolicyViolation",
+        "internalServerError",
+        "unauthorized",
+        "badRequest",
+        "threadRollbackFailed",
+        "sandboxError",
+        "other",
+    }
+)
+_HTTP_CODEX_ERROR_INFO = frozenset(
+    {
+        "httpConnectionFailed",
+        "responseStreamConnectionFailed",
+        "responseStreamDisconnected",
+        "responseTooManyFailedAttempts",
+    }
+)
+_TERMINAL_ERROR_FOLLOWUP_METHODS = frozenset({"turn/completed", "warning"})
 _TYPED_PROCESS_INTERRUPTION_REASONS = frozenset({"cancelled", "timeout"})
 
 
@@ -243,6 +271,7 @@ def _interrupted_provider_metadata(
     user_agent: str | None = None,
     cli_version: str | None = None,
     warning_notifications: int = 0,
+    retry_error_notifications: int = 0,
 ) -> dict[str, Any]:
     """Record only interruption facts observed before the process stopped."""
 
@@ -254,6 +283,12 @@ def _interrupted_provider_metadata(
         or warning_notifications < 0
     ):
         raise ValueError("warning notification count must be a non-negative integer")
+    if (
+        isinstance(retry_error_notifications, bool)
+        or not isinstance(retry_error_notifications, int)
+        or retry_error_notifications < 0
+    ):
+        raise ValueError("retry error notification count must be a non-negative integer")
 
     metadata: dict[str, Any] = {
         "protocol": "codex_app_server_v2",
@@ -267,6 +302,7 @@ def _interrupted_provider_metadata(
         "app_server_initialized": app_server_initialized,
         "mcp_ready": mcp_ready,
         "warning_notifications": warning_notifications,
+        "retry_error_notifications": retry_error_notifications,
     }
     if auth_mode == "subscription":
         metadata["codex_auth_protocol"] = "chatgptAuthTokens"
@@ -695,6 +731,11 @@ class _AppServerDriver:
         self._mcp_thread_id: str | None = None
         self._sandbox_config_warning_seen = False
         self._warning_notifications = 0
+        self._retry_error_notifications = 0
+        # rust-v0.151 emits this same validated TurnError again in the
+        # authoritative failed turn/completed notification. Keep it only long
+        # enough to correlate that terminal pair; never project it into output.
+        self._terminal_turn_error: Mapping[str, Any] | None = None
         self._pending_warning_thread_id: str | None = None
         self._subscription_account_id: str | None = None
         self._subscription_refresh_count = 0
@@ -743,6 +784,7 @@ class _AppServerDriver:
                     "turn_status": completed_turn["status"],
                     "sandbox_config_warning_verified": self._sandbox_config_warning_seen,
                     "warning_notifications": self._warning_notifications,
+                    "retry_error_notifications": self._retry_error_notifications,
                     **(
                         {
                             "codex_auth_protocol": "chatgptAuthTokens",
@@ -775,6 +817,7 @@ class _AppServerDriver:
                     user_agent=self._validated_user_agent,
                     cli_version=self._validated_cli_version,
                     warning_notifications=self._warning_notifications,
+                    retry_error_notifications=self._retry_error_notifications,
                 ),
             )
 
@@ -985,6 +1028,13 @@ class _AppServerDriver:
                     raise CodexAppServerError("turn/started id does not match turn/start response")
             else:
                 method, params = _notification(message)
+                if (
+                    self._terminal_turn_error is not None
+                    and method not in _TERMINAL_ERROR_FOLLOWUP_METHODS
+                ):
+                    raise CodexAppServerError(
+                        "Codex emitted a notification after a terminal turn error"
+                    )
                 if method == "warning":
                     self._handle_warning(params)
                 elif method == "remoteControl/status/changed":
@@ -1029,8 +1079,13 @@ class _AppServerDriver:
     def _handle_turn_notification(
         self, method: str, params: Mapping[str, Any]
     ) -> Mapping[str, Any] | None:
+        if self._terminal_turn_error is not None and method not in _TERMINAL_ERROR_FOLLOWUP_METHODS:
+            raise CodexAppServerError("Codex emitted a notification after a terminal turn error")
         if method == "turn/started":
             raise CodexAppServerError("turn/started was emitted more than once")
+        if method == "error":
+            self._handle_error_notification(params)
+            return None
         if method == "warning":
             self._handle_warning(params)
             return None
@@ -1058,6 +1113,86 @@ class _AppServerDriver:
         if method == "turn/completed":
             return self._handle_turn_completed(params)
         raise CodexAppServerError(f"unknown app-server notification method {method!r}")
+
+    def _handle_error_notification(self, params: Mapping[str, Any]) -> None:
+        if set(params) != {"error", "willRetry", "threadId", "turnId"}:
+            raise CodexAppServerError("Codex error notification has an invalid shape")
+        self._require_turn(params)
+        will_retry = params.get("willRetry")
+        if type(will_retry) is not bool:
+            raise CodexAppServerError("Codex error notification has an invalid retry marker")
+        error = _required_mapping(params, "error", "error notification")
+        self._validate_turn_error(error)
+        if will_retry:
+            self._retry_error_notifications += 1
+            return
+        self._terminal_turn_error = copy.deepcopy(dict(error))
+
+    def _validate_turn_error(self, error: Mapping[str, Any]) -> None:
+        if set(error) != _TURN_ERROR_KEYS:
+            raise CodexAppServerError("Codex turn error has an invalid shape")
+        if not isinstance(error.get("message"), str):
+            raise CodexAppServerError("Codex turn error has an invalid message")
+        additional_details = error.get("additionalDetails")
+        if additional_details is not None and not isinstance(additional_details, str):
+            raise CodexAppServerError("Codex turn error has invalid additional details")
+        self._validate_codex_error_info(error.get("codexErrorInfo"))
+        self._validate_misalignment_error_details(error.get("misalignment"))
+
+    def _validate_codex_error_info(self, error_info: object) -> None:
+        if error_info is None:
+            return
+        if isinstance(error_info, str):
+            if error_info in _SIMPLE_CODEX_ERROR_INFO:
+                return
+            raise CodexAppServerError("Codex turn error has invalid codexErrorInfo")
+        if not isinstance(error_info, Mapping) or len(error_info) != 1:
+            raise CodexAppServerError("Codex turn error has invalid codexErrorInfo")
+        variant, details = next(iter(error_info.items()))
+        if variant in _HTTP_CODEX_ERROR_INFO:
+            if not isinstance(details, Mapping) or set(details) != {"httpStatusCode"}:
+                raise CodexAppServerError("Codex turn error has invalid codexErrorInfo")
+            status_code = details.get("httpStatusCode")
+            if status_code is not None and (
+                isinstance(status_code, bool)
+                or not isinstance(status_code, int)
+                or not 0 <= status_code <= 65_535
+            ):
+                raise CodexAppServerError("Codex turn error has invalid codexErrorInfo")
+            return
+        if variant == "activeTurnNotSteerable":
+            if (
+                not isinstance(details, Mapping)
+                or set(details) != {"turnKind"}
+                or not isinstance(details.get("turnKind"), str)
+                or details.get("turnKind") not in {"review", "compact"}
+            ):
+                raise CodexAppServerError("Codex turn error has invalid codexErrorInfo")
+            return
+        raise CodexAppServerError("Codex turn error has invalid codexErrorInfo")
+
+    def _validate_misalignment_error_details(self, details: object) -> None:
+        if details is None:
+            return
+        if not isinstance(details, Mapping) or set(details) != {
+            "errorType",
+            "detailedExplanation",
+            "steer",
+        }:
+            raise CodexAppServerError("Codex turn error has invalid misalignment details")
+        for field in ("errorType", "detailedExplanation"):
+            value = details.get(field)
+            if value is not None and not isinstance(value, str):
+                raise CodexAppServerError("Codex turn error has invalid misalignment details")
+        steer = details.get("steer")
+        if steer is None:
+            return
+        if (
+            not isinstance(steer, Mapping)
+            or set(steer) != {"message"}
+            or not isinstance(steer.get("message"), str)
+        ):
+            raise CodexAppServerError("Codex turn error has invalid misalignment details")
 
     def _handle_remote_control_status(self, params: Mapping[str, Any]) -> None:
         if params.get("status") != "disabled" or params.get("environmentId") is not None:
@@ -1195,6 +1330,16 @@ class _AppServerDriver:
         if _required_text(turn, "id", "turn/completed turn") != self._turn_id:
             raise CodexAppServerError("turn/completed referred to another turn")
         status = _required_text(turn, "status", "turn/completed turn")
+        if self._terminal_turn_error is not None:
+            matches_terminal_error = status == "failed" and _json_exact_equal(
+                turn.get("error"), self._terminal_turn_error
+            )
+            self._terminal_turn_error = None
+            if not matches_terminal_error:
+                raise CodexAppServerError(
+                    "turn/completed did not match the terminal error notification"
+                )
+            raise CodexAppServerError("Codex app-server turn failed or was interrupted")
         if status == "interrupted":
             self._handle_interrupted_turn(turn)
         if status != "completed" or turn.get("error") not in (None, {}):
@@ -1392,6 +1537,10 @@ class _AppServerDriver:
         while True:
             message = self._read_raw_message()
             if "method" in message and "id" in message:
+                if self._terminal_turn_error is not None:
+                    raise CodexAppServerError(
+                        "Codex issued a server request after a terminal turn error"
+                    )
                 self._handle_server_request(message)
                 continue
             return message
@@ -1400,9 +1549,19 @@ class _AppServerDriver:
         try:
             line = self._process.read_line()
         except BaseException as exc:
+            if self._terminal_turn_error is not None:
+                self._terminal_turn_error = None
+                raise CodexAppServerError(
+                    "Codex app-server ended before confirming its terminal turn error"
+                ) from None
             self._raise_if_process_interrupted("while reading", cause=exc)
             raise CodexAppServerError("failed to read the app-server JSONL stream") from exc
         if line is None:
+            if self._terminal_turn_error is not None:
+                self._terminal_turn_error = None
+                raise CodexAppServerError(
+                    "Codex app-server ended before confirming its terminal turn error"
+                )
             reason = self._process.termination_reason
             self._raise_if_process_interrupted("at end of stream")
             suffix = f" after {reason}" if reason is not None else ""
