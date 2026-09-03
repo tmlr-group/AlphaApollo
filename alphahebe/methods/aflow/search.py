@@ -16,9 +16,9 @@ from alphahebe.methods.aflow.contracts import (
     AFlowSearchResult,
 )
 from alphahebe.methods.aflow.runtime import (
-    AFlowTrialUtils,
     AFlowGraphUtils,
     AFlowTrialProjection,
+    AFlowTrialUtils,
 )
 from alphahebe.methods.aflow.upstream import (
     AFlowAdapterError,

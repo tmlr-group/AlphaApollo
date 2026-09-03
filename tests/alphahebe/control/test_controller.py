@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from alphahebe.control import (
+    ArtifactVersion,
     CandidateProposal,
     ExecutionEvidence,
     PromptOptimizationController,
     PromptPatch,
-    ArtifactVersion,
     RolePromptTarget,
     text_digest,
 )

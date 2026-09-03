@@ -16,10 +16,10 @@ from alphaapollo.workflows.config import (
     parse_run_config,
 )
 from alphahebe.control import (
-    ExecutionEvidence,
     ArtifactVersion,
-    WorkflowCandidateProposal,
+    ExecutionEvidence,
     TrialBudget,
+    WorkflowCandidateProposal,
     WorkflowOptimizationController,
 )
 

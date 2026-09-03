@@ -16,8 +16,8 @@ from alphahebe.control.contracts import (
     WorkflowOptimizationResult,
     WorkflowOptimizer,
 )
-from alphahebe.evidence import ExecutionEvidence, SearchTrialFeedback
 from alphahebe.control.promotion import gate_decision
+from alphahebe.evidence import ExecutionEvidence, SearchTrialFeedback
 
 
 class PromptOptimizationController:

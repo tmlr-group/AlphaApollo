@@ -34,11 +34,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from alphahebe.prompt_search.scoring import (
-    PromptExample,
-    PromptScorer,
-    validate_score_result,
-)
 from alphahebe.methods.skillopt.prompts import (
     load_prompt as _load_packaging_fallback_prompt,
 )
@@ -55,6 +50,11 @@ from alphahebe.prompt_search.sampling import (
     TaskSampler,
     UnscorableTaskSample,
     as_task_sampler,
+)
+from alphahebe.prompt_search.scoring import (
+    PromptExample,
+    PromptScorer,
+    validate_score_result,
 )
 
 _BRIDGE_LOCK = threading.Lock()

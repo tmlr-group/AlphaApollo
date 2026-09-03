@@ -1,7 +1,6 @@
 """Provider-neutral artifact search and promotion control."""
 
 from alphahebe.artifacts import ArtifactVersion
-from alphahebe.evidence import SearchTrialFeedback
 from alphahebe.control import (
     OPTIMIZATION_INTERFACE_VERSION,
     CandidateProposal,
@@ -11,11 +10,12 @@ from alphahebe.control import (
     PromptOptimizationController,
     PromptPatch,
     RolePromptTarget,
-    WorkflowCandidateProposal,
     TrialBudget,
+    WorkflowCandidateProposal,
     WorkflowOptimizationController,
     WorkflowOptimizationResult,
 )
+from alphahebe.evidence import SearchTrialFeedback
 
 __all__ = [
     "ArtifactVersion",

@@ -26,7 +26,7 @@ import pytest
 import yaml
 
 from alphahebe.prompt_search.run_identity import _callable_descriptor
-from alphahebe.prompt_search.runner import _prompt_search_config, _load_examples
+from alphahebe.prompt_search.runner import _load_examples, _prompt_search_config
 
 
 def test_load_examples_preserves_provider_fields(tmp_path) -> None:

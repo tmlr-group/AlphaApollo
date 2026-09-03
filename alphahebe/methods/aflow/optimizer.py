@@ -8,14 +8,14 @@ from typing import Generic, TypeVar
 
 from alphahebe.control.contracts import (
     SearchTrialFeedback,
-    WorkflowCandidateProposal,
-    TrialBudget,
     SearchTrialRunner,
+    TrialBudget,
+    WorkflowCandidateProposal,
 )
 from alphahebe.methods.aflow.contracts import (
     AFlowArtifactAdapter,
-    AFlowTrialResult,
     AFlowSearchRecord,
+    AFlowTrialResult,
 )
 from alphahebe.methods.aflow.search import run_aflow_search
 from alphahebe.methods.aflow.upstream import AFlowAdapterError

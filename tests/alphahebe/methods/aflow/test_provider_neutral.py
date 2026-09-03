@@ -11,9 +11,9 @@ from alphahebe.artifacts import ArtifactMutation
 from alphahebe.control import SearchTrialFeedback, TrialBudget
 from alphahebe.methods.aflow import AFlowWorkflowOptimizer
 from alphahebe.methods.aflow.contracts import (
-    AFlowTrialResult,
     AFlowSearchRecord,
     AFlowSearchResult,
+    AFlowTrialResult,
 )
 from alphahebe.methods.aflow.runtime import AFlowGraphUtils
 

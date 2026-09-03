@@ -28,11 +28,6 @@ from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Any
 
-from alphahebe.prompt_search.scoring import (
-    PromptExample,
-    PromptScorer,
-    validate_score_result,
-)
 from alphahebe.prompt_search.compute import (
     ComputeBudget,
     ComputeBudgetExceeded,
@@ -51,6 +46,11 @@ from alphahebe.prompt_search.sampling import (
     TaskSampler,
     UnscorableTaskSample,
     as_task_sampler,
+)
+from alphahebe.prompt_search.scoring import (
+    PromptExample,
+    PromptScorer,
+    validate_score_result,
 )
 
 _DEFAULT_OBJECTIVE = (

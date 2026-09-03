@@ -1,7 +1,6 @@
 """Public contracts and controllers for the candidate lifecycle."""
 
 from alphahebe.artifacts import ArtifactVersion
-from alphahebe.evidence import ExecutionCost, ExecutionEvidence, SearchTrialFeedback
 from alphahebe.control.contracts import (
     OPTIMIZATION_INTERFACE_VERSION,
     CandidateProposal,
@@ -13,9 +12,9 @@ from alphahebe.control.contracts import (
     RolePromptTarget,
     SearchTrialRunner,
     TrialBudget,
+    WorkflowArtifactAdapter,
     WorkflowCandidateProposal,
     WorkflowOptimizationResult,
-    WorkflowArtifactAdapter,
     WorkflowOptimizer,
     text_digest,
 )
@@ -24,6 +23,7 @@ from alphahebe.control.controller import (
     TrialBudgetExceeded,
     WorkflowOptimizationController,
 )
+from alphahebe.evidence import ExecutionCost, ExecutionEvidence, SearchTrialFeedback
 
 __all__ = [
     "CandidateProposal",

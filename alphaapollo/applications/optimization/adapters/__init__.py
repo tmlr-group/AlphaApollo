@@ -1,8 +1,8 @@
 """AlphaApollo-owned artifact adapters used by optimization composition."""
 
 from alphaapollo.applications.optimization.adapters.prompt import (
-    PromptArtifactAdapter,
     ConfiguredPromptSearchMethod,
+    PromptArtifactAdapter,
     WorkflowPromptSampler,
 )
 from alphaapollo.applications.optimization.adapters.workflow import (

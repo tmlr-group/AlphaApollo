@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 
 from alphahebe.control import (
-    PromptPatch,
     ArtifactVersion,
+    PromptPatch,
     RolePromptTarget,
     text_digest,
 )
