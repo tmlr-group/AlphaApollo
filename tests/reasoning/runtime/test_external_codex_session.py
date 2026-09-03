@@ -159,6 +159,7 @@ class _Proxy:
 
 
 class _AppServer:
+    fail: BaseException | None = None
     instances: list[_AppServer] = []
 
     def __init__(self, **kwargs: Any) -> None:
@@ -190,6 +191,9 @@ class _AppServer:
         cancel: object = None,
     ) -> ExternalRunOutcome:
         self.run_calls.append((task, workspace, cancel))
+        failure = self.fail
+        if failure is not None:
+            raise failure
         return ExternalRunOutcome(
             final_text="done",
             provider_metadata={"protocol": "codex_app_server_v2"},
@@ -215,6 +219,7 @@ def strict_dependencies(
     _Proxy.fail = False
     _Proxy.validated_request_count = 1
     _AppServer.instances = []
+    _AppServer.fail = None
     _SubscriptionSource.fail = False
     _SubscriptionSource.instances = []
     _Subscription.instances = []
@@ -522,6 +527,102 @@ def test_proxy_failure_prevents_a_successful_outcome(
             workspace=workspace,
         )
 
+    session.close()
+
+
+def test_proxy_failure_outranks_app_server_failure(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+) -> None:
+    del strict_dependencies
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    session = _session(tmp_path)
+    _bind(session, workspace)
+    _Proxy.fail = True
+    app_server_error = RuntimeError("generic app-server failure")
+    _AppServer.fail = app_server_error
+
+    with pytest.raises(RuntimeError, match="host proxy failed") as caught:
+        session.run(
+            AgentTask(
+                task_id="episode-1",
+                system="Use tools.",
+                prompt="Move.",
+                model="gpt-5.6-luna",
+                tools=EVALUATION_TOOL_IDS,
+            ),
+            workspace=workspace,
+        )
+
+    assert caught.value.__cause__ is app_server_error
+    assert _Proxy.instances[0].raise_calls == 1
+    session.close()
+
+
+def test_subscription_failure_outranks_app_server_failure(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del strict_dependencies
+    monkeypatch.delenv("CODEX_API_KEY")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    session = _session(
+        tmp_path,
+        auth_mode="subscription",
+        provider=_subscription_provider(tmp_path),
+    )
+    _bind(session, workspace)
+    _SubscriptionSource.fail = True
+    app_server_error = RuntimeError("generic app-server failure")
+    _AppServer.fail = app_server_error
+
+    with pytest.raises(RuntimeError, match="subscription credential source failed") as caught:
+        session.run(
+            AgentTask(
+                task_id="episode-1",
+                system="Use tools.",
+                prompt="Move.",
+                model="gpt-5.6-luna",
+                tools=EVALUATION_TOOL_IDS,
+            ),
+            workspace=workspace,
+        )
+
+    assert caught.value.__cause__ is app_server_error
+    assert _Proxy.instances[0].raise_calls == 1
+    assert _Subscription.instances[0].raise_calls == 1
+    session.close()
+
+
+def test_app_server_failure_is_unchanged_when_host_authorities_are_healthy(
+    tmp_path: Path,
+    strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
+) -> None:
+    del strict_dependencies
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    session = _session(tmp_path)
+    _bind(session, workspace)
+    app_server_error = RuntimeError("specific app-server failure")
+    _AppServer.fail = app_server_error
+
+    with pytest.raises(RuntimeError, match="specific app-server failure") as caught:
+        session.run(
+            AgentTask(
+                task_id="episode-1",
+                system="Use tools.",
+                prompt="Move.",
+                model="gpt-5.6-luna",
+                tools=EVALUATION_TOOL_IDS,
+            ),
+            workspace=workspace,
+        )
+
+    assert caught.value is app_server_error
+    assert _Proxy.instances[0].raise_calls == 1
     session.close()
 
 

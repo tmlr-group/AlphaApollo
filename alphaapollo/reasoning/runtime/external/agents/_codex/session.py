@@ -360,7 +360,16 @@ class ReviewedCodexSession:
         if app_server is None or proxy is None:
             raise RuntimeError("reviewed Codex requires an Environment capability before run")
 
-        outcome = app_server.run(task, workspace=workspace, cancel=cancel)
+        try:
+            outcome = app_server.run(task, workspace=workspace, cancel=cancel)
+        except BaseException as app_server_error:
+            try:
+                proxy.raise_if_failed()
+                if self._subscription is not None:
+                    self._subscription.raise_if_failed()
+            except BaseException as authority_error:
+                raise authority_error from app_server_error
+            raise
         proxy.raise_if_failed()
         if self._subscription is not None:
             self._subscription.raise_if_failed()
