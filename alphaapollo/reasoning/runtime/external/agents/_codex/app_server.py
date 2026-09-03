@@ -137,7 +137,6 @@ _TURN_NOTIFICATION_METHODS = frozenset(
         "turn/completed",
         "item/started",
         "item/completed",
-        "thread/status/changed",
         "thread/tokenUsage/updated",
         "remoteControl/status/changed",
         "mcpServer/startupStatus/updated",
@@ -713,6 +712,7 @@ class _AppServerDriver:
                     "capabilities": {
                         "experimentalApi": self._auth_mode == "subscription",
                         "requestAttestation": False,
+                        "optOutNotificationMethods": ["thread/status/changed"],
                     },
                 },
             )
@@ -1048,15 +1048,6 @@ class _AppServerDriver:
             usage = _required_mapping(params, "tokenUsage", method)
             _normalized_usage(dict(usage))
             self._token_usage = copy.deepcopy(dict(usage))
-            return None
-        if method == "thread/status/changed":
-            self._require_thread(params)
-            status = _required_mapping(params, "status", method)
-            status_type = _required_text(status, "type", f"{method} status")
-            if status_type not in {"active", "idle"}:
-                raise CodexAppServerError(
-                    f"Codex app-server entered unsafe thread status {status_type!r}"
-                )
             return None
         if method == "remoteControl/status/changed":
             self._handle_remote_control_status(params)

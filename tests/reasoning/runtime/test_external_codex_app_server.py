@@ -609,6 +609,11 @@ def test_app_server_drives_the_strict_mcp_only_lifecycle(
         "turn/start",
     ]
     assert all("jsonrpc" not in message for message in sent)
+    assert sent[0]["params"]["capabilities"] == {
+        "experimentalApi": False,
+        "requestAttestation": False,
+        "optOutNotificationMethods": ["thread/status/changed"],
+    }
     assert sent[1] == {"method": "initialized", "params": {}}
     thread = sent[2]["params"]
     assert thread["developerInstructions"] == _task().system
@@ -1016,6 +1021,9 @@ def test_subscription_mode_logs_in_with_task_local_tokens_and_disables_websocket
         "turn/start",
     ]
     assert sent[0]["params"]["capabilities"]["experimentalApi"] is True
+    assert sent[0]["params"]["capabilities"]["optOutNotificationMethods"] == [
+        "thread/status/changed"
+    ]
     assert sent[2] == {
         "id": 2,
         "method": "account/login/start",
@@ -1260,6 +1268,16 @@ def test_app_server_rejects_builtin_action_items_and_reaps(
                 "params": {},
             },
             "forbidden server request",
+        ),
+        (
+            {
+                "method": "thread/status/changed",
+                "params": {
+                    "threadId": THREAD_ID,
+                    "status": {"type": "active", "activeFlags": []},
+                },
+            },
+            "unknown app-server notification",
         ),
         ({"method": "future/unknown", "params": {}}, "unknown app-server notification"),
     ],
