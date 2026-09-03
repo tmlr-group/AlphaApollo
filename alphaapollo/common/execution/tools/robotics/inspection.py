@@ -42,10 +42,12 @@ INSPECTION_TOOL_SOURCE = "AlphaApollo robotics inspection tools"
 VIEW_ENV_STATE_SPEC = ToolSpec(
     tool_id="view_env_state",
     description=(
-        "Read the robot's current proprioceptive state (end-effector pose, "
-        "gripper opening, joints) plus the episode's step accounting and "
-        "termination flags. Read-only. Primitives already return the updated "
-        "observation — use this only when re-checking state without acting."
+        "Read the robot's own state without acting: end-effector position and orientation, gripper "
+        "opening, joint angles, and episode_steps_used. Read-only, costs a turn and no simulator "
+        "steps, and does not change what the policy does. It returns no images and no object "
+        "positions, and every tool result is already followed by fresh camera images, so use it "
+        "only for what the images cannot settle, such as whether the gripper is open or closed or "
+        "exactly where the hand is; it says nothing about task completion."
     ),
     parameters=object_schema({}),
     source=INSPECTION_TOOL_SOURCE,
