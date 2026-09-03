@@ -1,16 +1,15 @@
-# patch for state/_cli/_tx/_predict.py (arc-state 0.11.1)
+# patch for arc-state 0.11.1
+diff --git state/_cli/_tx/_predict.py state/_cli/_tx/_predict.py
+index 6d487f7d..bb9524e4 100644
 --- state/_cli/_tx/_predict.py
 +++ state/_cli/_tx/_predict.py
-@@ -88,8 +88,112 @@
-         ),
-     )
- 
+@@ -90,0 +91,82 @@ def add_arguments_predict(parser: ap.ArgumentParser):
 +    parser.add_argument(
 +        "--write-batch-manifest",
 +        type=str,
 +        default=None,
 +        help=(
-+            "If set, write a FrozenStateBatchManifest v1 JSON recording the exact ordered "
++            "If set, write a FrozenStateBatchManifest v2 JSON recording the exact ordered "
 +            "target/control obs-name pairing consumed by the official test dataloader."
 +        ),
 +    )
@@ -23,24 +22,18 @@
 +    *,
 +    toml_path,
 +    var_dims,
-+    all_pert_names,
-+    all_pert_barcodes,
-+    all_ctrl_barcodes,
++    input_type,
++    batches,
 +):
 +    import hashlib
 +    import json
 +    import os
 +    import tomllib
 +
-+    if (
-+        not all_pert_barcodes
-+        or len(all_pert_barcodes) != len(all_pert_names)
-+        or len(all_ctrl_barcodes) != len(all_pert_names)
-+    ):
-+        raise ValueError(
-+            "--write-batch-manifest requires per-cell target/control barcodes "
-+            "(set data.kwargs.barcode=true)"
-+        )
++    if input_type not in {"X", "X_hvg"}:
++        raise ValueError("batch manifest input_type must be X or X_hvg")
++    if not batches:
++        raise ValueError("batch manifest requires at least one observed dataloader batch")
 +
 +    def _sha256_file(path):
 +        digest = hashlib.sha256()
@@ -74,77 +67,129 @@
 +        raise ValueError("--write-batch-manifest requires var_dims['gene_names']")
 +
 +    pert_axis = []
-+    for name in all_pert_names:
++    for batch in batches:
++        name = batch["perturbation"]
 +        if name not in pert_axis:
 +            pert_axis.append(name)
 +
-+    batches = []
-+    current = None
-+    for pert, target, control in zip(
-+        all_pert_names, all_pert_barcodes, all_ctrl_barcodes
-+    ):
-+        if pert != current:
-+            batches.append(
-+                {
-+                    "perturbation": str(pert),
-+                    "target_obs_names": [],
-+                    "control_obs_names": [],
-+                }
-+            )
-+            current = pert
-+        batches[-1]["target_obs_names"].append(str(target))
-+        batches[-1]["control_obs_names"].append(str(control))
-+
 +    payload = {
-+        "schema_version": 1,
++        "schema_version": 2,
 +        "source_h5ad_sha256": (
 +            _sha256_file(source_path) if source_path else None
 +        ),
 +        "perturbation_axis_digest": _compact_digest(pert_axis),
 +        "gene_axis_digest": _compact_digest([str(g) for g in gene_axis]),
++        "input_type": input_type,
 +        "batches": batches,
 +    }
 +    with open(manifest_path, "w", encoding="utf-8") as handle:
 +        json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
 +        handle.write("\n")
 +
- 
- def run_tx_predict(args: ap.ArgumentParser):
+@@ -92,0 +175 @@ def run_tx_predict(args: ap.ArgumentParser):
 +
-     import logging
-     import os
-     import sys
-@@ -699,6 +803,16 @@
-                 batch_gene_pred_np = batch_preds["pert_cell_counts_preds"].cpu().numpy().astype(np.float32)
-                 final_pert_cell_counts_preds[current_idx - batch_size : current_idx, :] = batch_gene_pred_np
- 
+@@ -642,0 +726,4 @@ def run_tx_predict(args: ap.ArgumentParser):
++    manifest_batches = []
++    manifest_input_type = "X" if data_module.embed_key is None else data_module.embed_key
++    if args.write_batch_manifest and manifest_input_type not in {"X", "X_hvg"}:
++        raise ValueError("--write-batch-manifest supports only X or X_hvg model inputs")
+@@ -673,0 +761,58 @@ def run_tx_predict(args: ap.ArgumentParser):
++            if args.write_batch_manifest:
++                def _ordered_strings(key, observed_batch=batch):
++                    values = observed_batch.get(key)
++                    if values is None:
++                        raise ValueError(
++                            f"--write-batch-manifest requires {key} in the actual "
++                            "dataloader batch"
++                        )
++                    if torch.is_tensor(values):
++                        values = values.detach().cpu().tolist()
++                    elif isinstance(values, np.ndarray):
++                        values = values.tolist()
++                    elif not isinstance(values, (list, tuple)):
++                        values = [values]
++                    return [
++                        str(value.item() if torch.is_tensor(value) else value)
++                        for value in values
++                    ]
++
++                pert_names = _ordered_strings("pert_name")
++                target_names = _ordered_strings("pert_cell_barcode")
++                control_names = _ordered_strings("ctrl_cell_barcode")
++                batch_values = batch.get("batch")
++                if batch_values is None:
++                    raise ValueError(
++                        "--write-batch-manifest requires batch in the actual dataloader batch"
++                    )
++                if not torch.is_tensor(batch_values):
++                    batch_values = torch.as_tensor(batch_values)
++                if batch_values.ndim > 1:
++                    batch_values = batch_values.argmax(dim=-1)
++                batch_indices = [int(value) for value in batch_values.detach().cpu().tolist()]
++                if not (
++                    len(pert_names)
++                    == len(target_names)
++                    == len(control_names)
++                    == len(batch_indices)
++                    == batch_size
++                ):
++                    raise ValueError(
++                        "manifest metadata cardinality does not match the dataloader batch"
++                    )
++                if len(set(pert_names)) != 1:
++                    raise ValueError("manifest recording requires homogeneous perturbation batches")
++                cell_set_len = int(getattr(model, "cell_sentence_len", batch_size))
++                if cell_set_len <= 0 or batch_size > cell_set_len:
++                    raise ValueError("dataloader batch exceeds the model cell_set_len")
++                manifest_batches.append(
++                    {
++                        "batch_index": batch_idx,
++                        "perturbation": pert_names[0],
++                        "target_obs_names": target_names,
++                        "control_obs_names": control_names,
++                        "batch_indices": batch_indices,
++                        "cell_set_len": cell_set_len,
++                        "input_type": manifest_input_type,
++                    }
++                )
+@@ -701,0 +847,9 @@ def run_tx_predict(args: ap.ArgumentParser):
 +    if args.write_batch_manifest:
 +        _write_batch_manifest(
 +            args.write_batch_manifest,
 +            toml_path=args.toml,
 +            var_dims=var_dims,
-+            all_pert_names=all_pert_names,
-+            all_pert_barcodes=all_pert_barcodes,
-+            all_ctrl_barcodes=all_ctrl_barcodes,
++            input_type=manifest_input_type,
++            batches=manifest_batches,
 +        )
 +
-     logger.info("Creating anndatas from predictions from manual loop...")
- 
-     # Build pandas DataFrame for obs and var
-
-# patch for state/_cli/_tx/_infer.py (arc-state 0.11.1)
+@@ -722 +876 @@ def run_tx_predict(args: ap.ArgumentParser):
+-    var = pd.DataFrame({"gene_names": gene_names})
++    var = pd.DataFrame({"gene_names": gene_names}, index=[str(name) for name in gene_names])
+@@ -732 +886 @@ def run_tx_predict(args: ap.ArgumentParser):
+-        adata_pred = anndata.AnnData(X=final_pert_cell_counts_preds, obs=obs)
++        adata_pred = anndata.AnnData(X=final_pert_cell_counts_preds, obs=obs, var=var)
+@@ -734 +888 @@ def run_tx_predict(args: ap.ArgumentParser):
+-        adata_real = anndata.AnnData(X=final_X_hvg, obs=obs)
++        adata_real = anndata.AnnData(X=final_X_hvg, obs=obs, var=var)
+@@ -749 +903,3 @@ def run_tx_predict(args: ap.ArgumentParser):
+-        adata_pred = anndata.AnnData(X=final_preds, obs=obs)
++        if len(var) != final_preds.shape[1]:
++            raise ValueError("ordered gene identity does not match native prediction width")
++        adata_pred = anndata.AnnData(X=final_preds, obs=obs, var=var)
+@@ -752 +908 @@ def run_tx_predict(args: ap.ArgumentParser):
+-        adata_real = anndata.AnnData(X=final_reals, obs=obs)
++        adata_real = anndata.AnnData(X=final_reals, obs=obs, var=var)
+diff --git state/_cli/_tx/_infer.py state/_cli/_tx/_infer.py
+index 75d81b73..5e65b902 100644
 --- state/_cli/_tx/_infer.py
 +++ state/_cli/_tx/_infer.py
-@@ -110,8 +110,77 @@
-         help="Upper bound on cells per perturbation after padding; subsamples excess cells if necessary.",
-     )
- 
+@@ -112,0 +113,112 @@ def add_arguments_infer(parser: argparse.ArgumentParser):
 +    parser.add_argument(
 +        "--batch-manifest",
 +        type=str,
 +        default=None,
 +        help=(
-+            "Path to a FrozenStateBatchManifest v1 JSON. When set, infer consumes the exact "
++            "Path to a FrozenStateBatchManifest v2 JSON. When set, infer consumes the exact "
 +            "ordered target/control pairing and does not sample controls."
 +        ),
 +    )
@@ -153,15 +198,24 @@
 +
 +
 +def _load_batch_manifest(path):
++    import hashlib
 +    import json
 +
 +    with open(path, "r", encoding="utf-8") as handle:
 +        manifest = json.load(handle)
-+    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
-+        raise ValueError("batch manifest must be a FrozenStateBatchManifest v1 object")
-+    for field in ("source_h5ad_sha256", "perturbation_axis_digest", "gene_axis_digest", "batches"):
++    if not isinstance(manifest, dict) or manifest.get("schema_version") != 2:
++        raise ValueError("batch manifest must be a FrozenStateBatchManifest v2 object")
++    for field in (
++        "source_h5ad_sha256",
++        "perturbation_axis_digest",
++        "gene_axis_digest",
++        "input_type",
++        "batches",
++    ):
 +        if field not in manifest:
 +            raise ValueError("batch manifest is missing field %r" % field)
++    if manifest["input_type"] not in {"X", "X_hvg"}:
++        raise ValueError("batch manifest input_type must be X or X_hvg")
 +    if not isinstance(manifest["batches"], list) or not manifest["batches"]:
 +        raise ValueError("batch manifest must contain at least one batch")
 +
@@ -169,20 +223,44 @@
 +    seen_targets = set()
 +    pert_axis = []
 +    batches = []
-+    for batch in manifest["batches"]:
-+        if set(batch) != {"perturbation", "target_obs_names", "control_obs_names"}:
++    for expected_index, batch in enumerate(manifest["batches"]):
++        if set(batch) != {
++            "batch_index",
++            "perturbation",
++            "target_obs_names",
++            "control_obs_names",
++            "batch_indices",
++            "cell_set_len",
++            "input_type",
++        }:
 +            raise ValueError("batch manifest batch has an invalid shape")
 +        targets = batch["target_obs_names"]
 +        controls = batch["control_obs_names"]
++        batch_indices = batch["batch_indices"]
 +        if (
 +            not isinstance(targets, list)
 +            or not isinstance(controls, list)
 +            or not targets
 +            or len(targets) != len(controls)
++            or not isinstance(batch_indices, list)
++            or len(batch_indices) != len(targets)
 +        ):
 +            raise ValueError(
 +                "batch manifest target/control arrays must be non-empty and equal length"
 +            )
++        if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in batch_indices):
++            raise ValueError("batch manifest batch_indices must be non-negative integers")
++        if batch["batch_index"] != expected_index:
++            raise ValueError("batch manifest indices must be contiguous and ordered")
++        if (
++            isinstance(batch["cell_set_len"], bool)
++            or not isinstance(batch["cell_set_len"], int)
++            or batch["cell_set_len"] <= 0
++            or len(targets) > batch["cell_set_len"]
++        ):
++            raise ValueError("batch manifest cell_set_len is invalid")
++        if batch["input_type"] != manifest["input_type"]:
++            raise ValueError("batch manifest input_type must be identical for every batch")
 +        for target, control in zip(targets, controls):
 +            if target in seen_targets:
 +                raise ValueError("batch manifest contains a duplicate target obs name")
@@ -195,29 +273,52 @@
 +                "perturbation": batch["perturbation"],
 +                "target_obs_names": [str(x) for x in targets],
 +                "control_obs_names": [str(x) for x in controls],
++                "batch_indices": batch_indices,
++                "batch_index": batch["batch_index"],
++                "cell_set_len": batch["cell_set_len"],
++                "input_type": batch["input_type"],
 +            }
 +        )
++
++    encoded_axis = json.dumps(
++        pert_axis, separators=(",", ":"), ensure_ascii=False
++    ).encode("utf-8")
++    if hashlib.sha256(encoded_axis).hexdigest() != manifest["perturbation_axis_digest"]:
++        raise ValueError("batch manifest perturbation_axis_digest is inconsistent with batches")
 +
 +    return {
 +        "source_h5ad_sha256": manifest["source_h5ad_sha256"],
 +        "perturbation_axis_digest": manifest["perturbation_axis_digest"],
 +        "gene_axis_digest": manifest["gene_axis_digest"],
++        "input_type": manifest["input_type"],
 +        "target_to_control": target_to_control,
 +        "pert_axis": pert_axis,
 +        "batches": batches,
 +    }
 +
- 
- def run_tx_infer(args: argparse.Namespace):
+@@ -114,0 +227 @@ def run_tx_infer(args: argparse.Namespace):
 +
-     import os
-     import pickle
-     import warnings
-@@ -454,6 +523,53 @@
-     # 3) Load AnnData
-     # -----------------------
-     adata = sc.read_h5ad(args.adata)
-+
+@@ -119,0 +233 @@ def run_tx_infer(args: argparse.Namespace):
++    import lightning.pytorch as pl
+@@ -440 +554,16 @@ def run_tx_infer(args: argparse.Namespace):
+-    model = StateTransitionPerturbationModel.load_from_checkpoint(checkpoint_path)
++    pl.seed_everything(cfg["training"]["train_seed"])
++    model_kwargs = cfg["model"]["kwargs"]
++    model_init_kwargs = {
++        "input_dim": var_dims["input_dim"],
++        "hidden_dim": model_kwargs["hidden_dim"],
++        "gene_dim": var_dims["gene_dim"],
++        "hvg_dim": var_dims["hvg_dim"],
++        "output_dim": var_dims["output_dim"],
++        "pert_dim": var_dims["pert_dim"],
++        **model_kwargs,
++    }
++    model = StateTransitionPerturbationModel.load_from_checkpoint(
++        checkpoint_path,
++        weights_only=False,
++        **model_init_kwargs,
++    )
+@@ -457,0 +587,58 @@ def run_tx_infer(args: argparse.Namespace):
 +    use_manifest = False
 +    target_to_ctrl_row = {}
 +    manifest_batches = []
@@ -228,6 +329,7 @@
 +                "--batch-manifest cannot be combined with --tsv/--all-perts/--min-cells/--max-cells"
 +            )
 +        import hashlib as _hashlib
++        import json as _json
 +
 +        _source_sha = _hashlib.sha256()
 +        with open(args.adata, "rb") as _handle:
@@ -238,6 +340,16 @@
 +            raise ValueError(
 +                "batch manifest source_h5ad_sha256 does not match the input --adata"
 +            )
++        manifest_embed_key = None if _manifest["input_type"] == "X" else "X_hvg"
++        if args.embed_key is not None and args.embed_key != manifest_embed_key:
++            raise ValueError("--embed-key does not match the frozen batch manifest input_type")
++        args.embed_key = manifest_embed_key
++        _gene_names = [str(name) for name in adata.var_names]
++        _gene_axis_encoded = _json.dumps(
++            _gene_names, separators=(",", ":"), ensure_ascii=False
++        ).encode("utf-8")
++        if _manifest["gene_axis_digest"] != _hashlib.sha256(_gene_axis_encoded).hexdigest():
++            raise ValueError("batch manifest gene_axis_digest does not match ordered var_names")
 +        obs_names = [str(name) for name in adata.obs_names]
 +        if len(obs_names) != len(set(obs_names)):
 +            raise ValueError("input AnnData has duplicate obs names")
@@ -264,13 +376,8 @@
 +        }
 +        manifest_batches = _manifest["batches"]
 +        use_manifest = True
- 
-     # optional TSV padding mode - pad with additional perturbation cells
-     if args.tsv:
-@@ -767,92 +883,55 @@
- 
-     model_device = next(model.parameters()).device
-     with torch.no_grad():
++
+@@ -770,32 +957,14 @@ def run_tx_infer(args: argparse.Namespace):
 -        for g in unique_groups:
 -            grp_idx = np.where(group_labels == g)[0]
 -            if len(grp_idx) == 0:
@@ -305,6 +412,8 @@
 -                map_key = pert_name_lookup.get(p, p)
 +        if use_manifest:
 +            for batch_meta in manifest_batches:
++                if batch_meta["cell_set_len"] != cell_set_len:
++                    raise ValueError("batch manifest cell_set_len does not match the loaded model")
 +                pert = str(batch_meta["perturbation"])
 +                target_rows = np.asarray(
 +                    [obs_name_to_row[n] for n in batch_meta["target_obs_names"]],
@@ -315,21 +424,15 @@
 +                    dtype=np.int64,
 +                )
 +                map_key = pert_name_lookup.get(pert, pert)
-                 vec = pert_onehot_map.get(map_key, None)
-                 if vec is None:
-                     vec = default_pert_vec
+@@ -805,72 +974,39 @@ def run_tx_infer(args: argparse.Namespace):
 -                    if not args.quiet:
 -                        print(f"  (group {g}) pert '{p}' not in mapping; using control fallback one-hot.")
 -
-                 start = 0
+-                start = 0
 -                while start < len(idxs):
 -                    end = min(start + cell_set_len, len(idxs))
 -                    idx_window = idxs[start:end]
-+                while start < len(target_rows):
-+                    end = min(start + cell_set_len, len(target_rows))
-+                    idx_window = target_rows[start:end]
-+                    ctrl_window = control_rows[start:end]
-                     win_size = len(idx_window)
+-                    win_size = len(idx_window)
 -
 -                    # 1) Sample matched control basals (with replacement)
 -                    sampled_ctrl_idx = rng.choice(grp_ctrl_pool, size=win_size, replace=True)
@@ -339,106 +442,153 @@
 -                    pert_oh = vec.float().unsqueeze(0).repeat(win_size, 1)  # [win, pert_dim]
 -
 -                    # 3) Batch indices (optional)
-+                    ctrl_basal = X_in[ctrl_window, :]
-+                    pert_oh = vec.float().unsqueeze(0).repeat(win_size, 1)
-                     if uses_batch_encoder and batch_indices_all is not None:
+-                    if uses_batch_encoder and batch_indices_all is not None:
 -                        bi = torch.tensor(batch_indices_all[idx_window], dtype=torch.long)  # [win]
-+                        bi = torch.tensor(batch_indices_all[idx_window], dtype=torch.long)
-                     else:
-                         bi = None
+-                    else:
+-                        bi = None
 -
 -                    # 4) Forward pass (homogeneous pert in this window)
-                     batch = prepare_batch(
+-                    batch = prepare_batch(
 -                        ctrl_basal_np=ctrl_basal,
 -                        pert_onehots=pert_oh,
 -                        batch_indices=bi,
 -                        pert_names=[p] * win_size,
 -                        device=model_device,
-+                        ctrl_basal,
-+                        pert_oh,
-+                        bi,
-+                        [pert] * win_size,
-+                        model_device,
-                     )
-                     batch_out = model.predict_step(batch, batch_idx=0, padded=False)
+-                    )
+-                    batch_out = model.predict_step(batch, batch_idx=0, padded=False)
 -
 -                    # 5) Choose output to write
-                     if (
-                         counts_expected
-                         and writes_to[0] == ".X"
-                         and ("pert_cell_counts_preds" in batch_out)
-                         and (batch_out["pert_cell_counts_preds"] is not None)
-                     ):
+-                    if (
+-                        counts_expected
+-                        and writes_to[0] == ".X"
+-                        and ("pert_cell_counts_preds" in batch_out)
+-                        and (batch_out["pert_cell_counts_preds"] is not None)
+-                    ):
 -                        preds = (
 -                            batch_out["pert_cell_counts_preds"].detach().cpu().numpy().astype(np.float32)
 -                        )  # [win, G]
-+                        preds = batch_out["pert_cell_counts_preds"].detach().cpu().numpy().astype(np.float32)
-                     else:
+-                    else:
 -                        preds = batch_out["preds"].detach().cpu().numpy().astype(np.float32)  # [win, D]
 -
-+                        preds = batch_out["preds"].detach().cpu().numpy().astype(np.float32)
-                     counts_preds = None
-                     if counts_expected and ("pert_cell_counts_preds" in batch_out):
-                         counts_tensor = batch_out.get("pert_cell_counts_preds")
-                         if counts_tensor is not None:
-                             counts_preds = counts_tensor.detach().cpu().numpy().astype(np.float32)
+-                    counts_preds = None
+-                    if counts_expected and ("pert_cell_counts_preds" in batch_out):
+-                        counts_tensor = batch_out.get("pert_cell_counts_preds")
+-                        if counts_tensor is not None:
+-                            counts_preds = counts_tensor.detach().cpu().numpy().astype(np.float32)
 -
-                     if counts_preds is not None:
-                         if sim_counts is None:
-                             target_dim = counts_preds.shape[1]
-@@ -862,16 +941,10 @@
-                                     if existing.shape[1] == target_dim:
-                                         sim_counts = existing.astype(np.float32, copy=True)
-                                     else:
+-                    if counts_preds is not None:
+-                        if sim_counts is None:
+-                            target_dim = counts_preds.shape[1]
+-                            if output_space == "gene":
+-                                if counts_obsm_key and counts_obsm_key in adata.obsm:
+-                                    existing = np.asarray(adata.obsm[counts_obsm_key])
+-                                    if existing.shape[1] == target_dim:
+-                                        sim_counts = existing.astype(np.float32, copy=True)
+-                                    else:
 -                                        if not args.quiet:
 -                                            print(
 -                                                f"Dimension mismatch for existing obsm['{counts_obsm_key}'] "
 -                                                f"(got {existing.shape[1]} vs predictions {target_dim}). "
 -                                                "Reinitializing storage with zeros."
 -                                            )
-                                         sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
-                                 else:
-                                     sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
+-                                        sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
+-                                else:
+-                                    sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
 -                            else:  # output_space == "all"
-+                            else:
-                                 if writes_to[0] == ".X":
-                                     sim_counts = sim_X
-                                 else:
-@@ -883,17 +956,10 @@
-                             )
-                         sim_counts[idx_window, :] = counts_preds
-                         counts_written = True
+-                                if writes_to[0] == ".X":
+-                                    sim_counts = sim_X
++                idx_window = target_rows
++                ctrl_window = control_rows
++                win_size = len(idx_window)
++                ctrl_basal = X_in[ctrl_window, :]
++                pert_oh = vec.float().unsqueeze(0).repeat(win_size, 1)
++                if uses_batch_encoder:
++                    bi = torch.tensor(batch_meta["batch_indices"], dtype=torch.long)
++                else:
++                    bi = None
++                batch = prepare_batch(
++                    ctrl_basal,
++                    pert_oh,
++                    bi,
++                    [pert] * win_size,
++                    model_device,
++                )
++                batch_out = model.predict_step(batch, batch_idx=0, padded=False)
++                if (
++                    counts_expected
++                    and writes_to[0] == ".X"
++                    and ("pert_cell_counts_preds" in batch_out)
++                    and (batch_out["pert_cell_counts_preds"] is not None)
++                ):
++                    preds = batch_out["pert_cell_counts_preds"].detach().cpu().numpy().astype(np.float32)
++                else:
++                    preds = batch_out["preds"].detach().cpu().numpy().astype(np.float32)
++                counts_preds = None
++                if counts_expected and ("pert_cell_counts_preds" in batch_out):
++                    counts_tensor = batch_out.get("pert_cell_counts_preds")
++                    if counts_tensor is not None:
++                        counts_preds = counts_tensor.detach().cpu().numpy().astype(np.float32)
++                if counts_preds is not None:
++                    if sim_counts is None:
++                        target_dim = counts_preds.shape[1]
++                        if output_space == "gene":
++                            if counts_obsm_key and counts_obsm_key in adata.obsm:
++                                existing = np.asarray(adata.obsm[counts_obsm_key])
++                                if existing.shape[1] == target_dim:
++                                    sim_counts = existing.astype(np.float32, copy=True)
+@@ -879,12 +1015,4 @@ def run_tx_infer(args: argparse.Namespace):
+-                        if sim_counts.shape[1] != counts_preds.shape[1]:
+-                            raise ValueError(
+-                                "Predicted counts dimension mismatch: "
+-                                f"expected {sim_counts.shape[1]} but got {counts_preds.shape[1]}"
+-                            )
+-                        sim_counts[idx_window, :] = counts_preds
+-                        counts_written = True
 -
 -                    # 6) Write predictions for these rows (controls included)
-                     if writes_to[0] == ".X":
-                         if preds.shape[1] == sim_X.shape[1]:
-                             sim_X[idx_window, :] = preds
-                         else:
+-                    if writes_to[0] == ".X":
+-                        if preds.shape[1] == sim_X.shape[1]:
+-                            sim_X[idx_window, :] = preds
++                            else:
++                                sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
++                        elif writes_to[0] == ".X":
++                            sim_counts = sim_X
+@@ -892,9 +1020,11 @@ def run_tx_infer(args: argparse.Namespace):
 -                            if not args.quiet:
 -                                print(
 -                                    f"Dimension mismatch for X (got {preds.shape[1]} vs {sim_X.shape[1]}). "
 -                                    f"Falling back to adata.obsm['X_state_pred']."
 -                                )
-                             if "X_state_pred" not in adata.obsm:
-                                 adata.obsm["X_state_pred"] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
-                             adata.obsm["X_state_pred"][idx_window, :] = preds
-@@ -903,18 +969,160 @@
-                             sim_obsm[idx_window, :] = preds
-                         else:
-                             side_key = f"{writes_to[1]}_pred"
--                            if not args.quiet:
--                                print(
--                                    f"Dimension mismatch for obsm['{writes_to[1]}'] "
--                                    f"(got {preds.shape[1]} vs {sim_obsm.shape[1]}). "
--                                    f"Writing to adata.obsm['{side_key}'] instead."
--                                )
-                             if side_key not in adata.obsm:
-                                 adata.obsm[side_key] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
-                             adata.obsm[side_key][idx_window, :] = preds
-                             out_target = f"obsm['{side_key}']"
--
--                    start = end  # next window
-+                    start = end
+-                            if "X_state_pred" not in adata.obsm:
+-                                adata.obsm["X_state_pred"] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
+-                            adata.obsm["X_state_pred"][idx_window, :] = preds
+-                            out_target = "obsm['X_state_pred']"
++                            sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
++                    if sim_counts.shape[1] != counts_preds.shape[1]:
++                        raise ValueError(
++                            "Predicted counts dimension mismatch: "
++                            f"expected {sim_counts.shape[1]} but got {counts_preds.shape[1]}"
++                        )
++                    sim_counts[idx_window, :] = counts_preds
++                    counts_written = True
++                if writes_to[0] == ".X":
++                    if preds.shape[1] == sim_X.shape[1]:
++                        sim_X[idx_window, :] = preds
+@@ -902,2 +1032,90 @@ def run_tx_infer(args: argparse.Namespace):
+-                        if preds.shape[1] == sim_obsm.shape[1]:
+-                            sim_obsm[idx_window, :] = preds
++                        if "X_state_pred" not in adata.obsm:
++                            adata.obsm["X_state_pred"] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
++                        adata.obsm["X_state_pred"][idx_window, :] = preds
++                        out_target = "obsm['X_state_pred']"
++                elif preds.shape[1] == sim_obsm.shape[1]:
++                    sim_obsm[idx_window, :] = preds
++                else:
++                    side_key = f"{writes_to[1]}_pred"
++                    if side_key not in adata.obsm:
++                        adata.obsm[side_key] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
++                    adata.obsm[side_key][idx_window, :] = preds
++                    out_target = f"obsm['{side_key}']"
 +        else:
 +            for g in unique_groups:
 +                grp_idx = np.where(group_labels == g)[0]
@@ -517,7 +667,13 @@
 +                            preds = (
 +                                batch_out["pert_cell_counts_preds"].detach().cpu().numpy().astype(np.float32)
 +                            )  # [win, G]
-+                        else:
+@@ -905,6 +1123,35 @@ def run_tx_infer(args: argparse.Namespace):
+-                            side_key = f"{writes_to[1]}_pred"
+-                            if not args.quiet:
+-                                print(
+-                                    f"Dimension mismatch for obsm['{writes_to[1]}'] "
+-                                    f"(got {preds.shape[1]} vs {sim_obsm.shape[1]}). "
+-                                    f"Writing to adata.obsm['{side_key}'] instead."
 +                            preds = batch_out["preds"].detach().cpu().numpy().astype(np.float32)  # [win, D]
 +
 +                        counts_preds = None
@@ -553,7 +709,13 @@
 +                                raise ValueError(
 +                                    "Predicted counts dimension mismatch: "
 +                                    f"expected {sim_counts.shape[1]} but got {counts_preds.shape[1]}"
-+                                )
+@@ -912,6 +1159,34 @@ def run_tx_infer(args: argparse.Namespace):
+-                            if side_key not in adata.obsm:
+-                                adata.obsm[side_key] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
+-                            adata.obsm[side_key][idx_window, :] = preds
+-                            out_target = f"obsm['{side_key}']"
+-
+-                    start = end  # next window
 +                            sim_counts[idx_window, :] = counts_preds
 +                            counts_written = True
 +
@@ -588,6 +750,14 @@
 +                                out_target = f"obsm['{side_key}']"
 +
 +                        start = end  # next window
- 
-     # Clip gene-space predictions to keep downstream eval consistent.
-     if output_space in {"gene", "all"}:
+@@ -961 +1236,9 @@ def run_tx_infer(args: argparse.Namespace):
+-        if out_target == f"obsm['{writes_to[1]}']":
++        if use_manifest:
++            if sim_obsm.shape[1] != adata.n_vars:
++                raise ValueError(
++                    "manifest replay prediction width does not match ordered var_names"
++                )
++            adata.X = sim_obsm
++            pred_matrix = sim_obsm
++            out_target = "X"
++        elif out_target == f"obsm['{writes_to[1]}']":

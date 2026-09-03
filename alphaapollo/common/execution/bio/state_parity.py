@@ -1,41 +1,34 @@
-"""Trusted STATE native/Apollo parity replay (#395).
-
-This module implements the frozen-batch replay contract without adding a second
-dataloader, control sampler, predictor stack, or sandbox profile.  The native
-``state tx predict --write-batch-manifest`` path records the official dataloader
-pairing; the Apollo ``state tx infer --batch-manifest`` path consumes it in the
-exact recorded order.
-"""
+"""Receipt-backed STATE native/Apollo parity replay (#395)."""
 
 from __future__ import annotations
 
 import hashlib
-import tempfile
+import json
+import math
+import shutil
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
-import yaml
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.common.execution.bio.state_model import (
     StateModelBinding,
-    validate_digest_pinned_image_reference,
+    load_state_public_mapping,
 )
 from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE
-from alphaapollo.common.execution.sandbox.manager import SandboxManager
-from alphaapollo.common.execution.sandbox.podman import PodmanBackend
-
-_CONTAINER_MODEL_DIR = "/models/state-model"
-_CONTAINER_CHECKPOINT = f"{_CONTAINER_MODEL_DIR}/checkpoints/best.ckpt"
-_CONTAINER_PARITY = "/workspace/parity"
-_CONTAINER_RUN_DIR = f"{_CONTAINER_PARITY}/native-run"
-_CONTAINER_TOML = f"{_CONTAINER_PARITY}/frozen.toml"
-_CONTAINER_SOURCE = f"{_CONTAINER_PARITY}/source.h5ad"
-_CONTAINER_MANIFEST = f"{_CONTAINER_PARITY}/native-manifest.json"
-_CONTAINER_NATIVE_OUTPUT = f"{_CONTAINER_RUN_DIR}/eval_best.ckpt/adata_pred.h5ad"
-_CONTAINER_APOLLO_OUTPUT = f"{_CONTAINER_PARITY}/apollo-pred.h5ad"
+from alphaapollo.common.execution.tools.bio.evidence import BioSandboxReceipt
+from alphaapollo.common.execution.tools.bio.sandbox import (
+    BioSandboxToolBinding,
+    BioToolSandbox,
+    StagedInput,
+)
 
 _STRICT = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+_H5AD = "application/x-anndata+h5ad"
+_JSON = "application/json"
+_MAX_H5AD_BYTES = 64 * 1024**3
+_MAX_TEXT_BYTES = 16 * 1024**2
 
 
 def _sha256(path: Path) -> str:
@@ -46,104 +39,108 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _require_regular_file(path: Path, *, name: str) -> None:
+def _regular(path: Path, name: str) -> Path:
     path = Path(path)
     if not path.is_file() or path.is_symlink():
         raise FileNotFoundError(f"{name} is missing or a symlink: {path}")
-
-
-def _require_sha256_hex(value: str, *, field_name: str) -> str:
-    if len(value) != 64 or any(ch not in "0123456789abcdef" for ch in value):
-        raise ValueError(f"{field_name} must be 64 lowercase hexadecimal characters")
-    return value
+    return path
 
 
 class FrozenStateBatchEntry(BaseModel):
     model_config = _STRICT
 
-    perturbation: str
+    batch_index: int = Field(ge=0)
+    perturbation: str = Field(min_length=1)
     target_obs_names: tuple[str, ...]
     control_obs_names: tuple[str, ...]
+    batch_indices: tuple[int, ...]
+    cell_set_len: int = Field(gt=0)
+    input_type: Literal["X", "X_hvg"]
 
-    @field_validator("perturbation")
-    @classmethod
-    def _non_empty_perturbation(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("perturbation must be non-empty")
-        return value
-
-    @field_validator("target_obs_names", "control_obs_names")
-    @classmethod
-    def _non_empty_names(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        if not value or any(not name.strip() for name in value):
+    @model_validator(mode="after")
+    def _valid(self) -> FrozenStateBatchEntry:
+        if not self.target_obs_names or len(self.target_obs_names) != len(self.control_obs_names):
+            raise ValueError("target/control obs names must be non-empty and equal length")
+        if len(self.batch_indices) != len(self.target_obs_names):
+            raise ValueError("batch indices must match the observed batch size")
+        if any(index < 0 for index in self.batch_indices):
+            raise ValueError("batch indices must be non-negative")
+        if any(not name for name in (*self.target_obs_names, *self.control_obs_names)):
             raise ValueError("target/control obs names must be non-empty")
-        return value
+        if len(self.target_obs_names) > self.cell_set_len:
+            raise ValueError("batch size cannot exceed cell_set_len")
+        return self
 
 
 class FrozenStateBatchManifest(BaseModel):
-    """The exact ordered target/control pairing consumed by the official dataloader."""
+    """Exact batches observed at the official native dataloader boundary."""
 
     model_config = _STRICT
 
-    schema_version: Literal[1]
-    source_h5ad_sha256: str
-    perturbation_axis_digest: str
-    gene_axis_digest: str
+    schema_version: Literal[2]
+    source_h5ad_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    perturbation_axis_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    gene_axis_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    input_type: Literal["X", "X_hvg"]
     batches: tuple[FrozenStateBatchEntry, ...]
 
-    @field_validator("source_h5ad_sha256", "perturbation_axis_digest", "gene_axis_digest")
-    @classmethod
-    def _sha256_fields(cls, value: str, info: Any) -> str:
-        return _require_sha256_hex(value, field_name=info.field_name)
-
-    @field_validator("batches")
-    @classmethod
-    def _validate_batches(
-        cls, value: tuple[FrozenStateBatchEntry, ...]
-    ) -> tuple[FrozenStateBatchEntry, ...]:
-        if not value:
+    @model_validator(mode="after")
+    def _valid(self) -> FrozenStateBatchManifest:
+        if not self.batches:
             raise ValueError("batches must be non-empty")
-        targets: set[str] = set()
-        for entry in value:
-            if len(entry.target_obs_names) != len(entry.control_obs_names):
-                raise ValueError("target/control obs names must have equal cardinality")
-            for target in entry.target_obs_names:
-                if target in targets:
-                    raise ValueError(f"duplicate target obs name: {target}")
-                targets.add(target)
-        return value
+        if tuple(row.batch_index for row in self.batches) != tuple(range(len(self.batches))):
+            raise ValueError("batch indices must be contiguous and ordered")
+        if any(row.input_type != self.input_type for row in self.batches):
+            raise ValueError("every batch must preserve the manifest input_type")
+        targets = [name for row in self.batches for name in row.target_obs_names]
+        if len(targets) != len(set(targets)):
+            raise ValueError("target obs names must be unique across batches")
+        axis: list[str] = []
+        for row in self.batches:
+            if row.perturbation not in axis:
+                axis.append(row.perturbation)
+        encoded = json.dumps(axis, separators=(",", ":"), ensure_ascii=False).encode()
+        if hashlib.sha256(encoded).hexdigest() != self.perturbation_axis_digest:
+            raise ValueError("perturbation_axis_digest does not match observed batches")
+        return self
 
 
 def load_frozen_state_batch_manifest(path: str | Path) -> FrozenStateBatchManifest:
-    path = Path(path)
-    _require_regular_file(path, name="batch manifest")
+    path = _regular(Path(path), "batch manifest")
     return FrozenStateBatchManifest.model_validate_json(path.read_text(encoding="utf-8"))
 
 
-class StateParityReport(BaseModel):
-    """One retained native/Apollo parity disposition (#395)."""
-
+class StateParityCommand(BaseModel):
     model_config = _STRICT
+    argv: tuple[str, ...]
+    duration_ms: int = Field(ge=0)
+    exit_code: int
 
-    schema_version: Literal[1]
-    model_id: str
-    model_spec_digest: str
-    checkpoint_sha256: str
-    image_reference: str
-    image_digest: str
-    source_h5ad_sha256: str
-    perturbation_axis_digest: str
-    gene_axis_digest: str
-    batch_manifest_sha256: str
-    native_output_sha256: str
-    apollo_output_sha256: str
-    apollo_replay_sha256s: tuple[str, ...]
+
+class StateParityOperationData(BaseModel):
+    model_config = _STRICT
+    model_spec_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    input_type: Literal["X", "X_hvg"]
+    replay_count: Literal[3]
+    input_sha256s: dict[str, str]
+    output_sha256s: dict[str, str]
+    commands: tuple[StateParityCommand, ...]
+    runtime: dict[str, Any]
+
+
+class StateParityRunComparison(BaseModel):
+    model_config = _STRICT
+    run_index: int = Field(ge=1, le=3)
+    output_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     identity_one_to_one: bool
-    shared_identity_rows: int
-    native_rows: int
-    apollo_rows: int
-    byte_identical: bool
-    allclose_rtol_1e_4_atol_1e_5: bool
+    gene_axis_identical: bool
+    shape_identical: bool
+    dtype_identical: bool
+    native_rows: int = Field(ge=0)
+    apollo_rows: int = Field(ge=0)
+    shared_identity_rows: int = Field(ge=0)
+    exact: bool
+    within_tolerance: bool | None = None
     max_abs_error: float | None = None
     mae: float | None = None
     rmse: float | None = None
@@ -152,176 +149,193 @@ class StateParityReport(BaseModel):
     reason: str
 
 
-def compare_state_outputs(native_path: str | Path, apollo_path: str | Path) -> dict[str, Any]:
-    """Row-align two STATE AnnData outputs by target identity and compare values."""
+class StateParityReport(BaseModel):
+    model_config = _STRICT
+    schema_version: Literal[2]
+    model_id: str
+    model_spec_digest: str
+    checkpoint_sha256: str
+    configuration_digest: str
+    image_reference: str
+    image_digest: str
+    source_h5ad_sha256: str
+    frozen_toml_sha256: str
+    run_config_sha256: str
+    perturbation_axis_digest: str
+    gene_axis_digest: str
+    input_type: Literal["X", "X_hvg"]
+    batch_manifest_sha256: str
+    native_output_sha256: str
+    comparison_mode: Literal["exact", "tolerance"]
+    rtol: float | None = None
+    atol: float | None = None
+    runs: tuple[StateParityRunComparison, StateParityRunComparison, StateParityRunComparison]
+    commands: tuple[StateParityCommand, ...]
+    runtime: dict[str, Any]
+    sandbox_receipt: BioSandboxReceipt
+    evidence_artifact_id: str
+    disposition: Literal["Pass", "Fail", "Inconclusive"]
+    reason: str
+
+
+def compare_state_outputs(
+    native_path: str | Path,
+    apollo_path: str | Path,
+    *,
+    rtol: float | None = None,
+    atol: float | None = None,
+) -> dict[str, Any]:
+    """Validate identities, align rows, and only then compare values."""
 
     import anndata as ad
     import numpy as np
 
-    native_path = Path(native_path)
-    apollo_path = Path(apollo_path)
-    _require_regular_file(native_path, name="native output")
-    _require_regular_file(apollo_path, name="apollo output")
-    native = ad.read_h5ad(native_path, backed="r")
-    apollo = ad.read_h5ad(apollo_path, backed="r")
+    if (rtol is None) != (atol is None):
+        raise ValueError("rtol and atol must both be omitted or provided")
+    if rtol is not None and (
+        not math.isfinite(rtol) or not math.isfinite(atol) or rtol < 0 or atol < 0
+    ):
+        raise ValueError("rtol and atol must be finite non-negative values")
+    native = ad.read_h5ad(_regular(Path(native_path), "native output"), backed="r")
+    apollo = ad.read_h5ad(_regular(Path(apollo_path), "apollo output"), backed="r")
     try:
-        nkeys = [str(x) for x in native.obs["pert_cell_barcode"].astype(str)]
-        akeys = [str(x) for x in apollo.obs["pert_cell_barcode"].astype(str)]
-        n_unique = len(nkeys) == len(set(nkeys))
-        a_unique = len(akeys) == len(set(akeys))
-        shared = set(nkeys) & set(akeys)
-        one_to_one = n_unique and a_unique and len(shared) == len(nkeys) == len(akeys)
-        result: dict[str, Any] = {
-            "identity_one_to_one": one_to_one,
-            "shared_identity_rows": len(shared),
-            "native_rows": len(nkeys),
-            "apollo_rows": len(akeys),
+        base = {
+            "native_rows": native.n_obs,
+            "apollo_rows": apollo.n_obs,
+            "gene_axis_identical": tuple(map(str, native.var_names))
+            == tuple(map(str, apollo.var_names)),
+            "shape_identical": native.shape == apollo.shape,
+            "dtype_identical": native.X.dtype == apollo.X.dtype,
         }
-        if not one_to_one:
-            result.update(
-                byte_identical=False,
-                allclose_rtol_1e_4_atol_1e_5=False,
-                disposition="Inconclusive",
-                reason="row identity is not one-to-one",
-            )
-            return result
-
-        npos = {key: idx for idx, key in enumerate(nkeys)}
-        apos = {key: idx for idx, key in enumerate(akeys)}
-        n_idx = [npos[key] for key in nkeys]
-        a_idx = [apos[key] for key in nkeys]
-        n_x = np.asarray(native.X)[n_idx]
-        a_x = np.asarray(apollo.X)[a_idx]
-        delta = n_x.astype(np.float64) - a_x.astype(np.float64)
-        max_abs = float(np.abs(delta).max())
-        mae = float(np.abs(delta).mean())
-        rmse = float(np.sqrt(np.square(delta).mean()))
-        exact_fraction = float(np.mean(delta == 0.0))
-        byte_identical = bool(np.array_equal(n_x, a_x))
-        allclose = bool(np.allclose(n_x, a_x, rtol=1e-4, atol=1e-5, equal_nan=False))
-        if byte_identical or allclose:
-            disposition = "Pass"
-            reason = "byte-identical" if byte_identical else "within documented tolerance"
-        else:
-            disposition = "Fail"
-            reason = "identity matched but elementwise comparison failed"
-        result.update(
-            byte_identical=byte_identical,
-            allclose_rtol_1e_4_atol_1e_5=allclose,
-            max_abs_error=max_abs,
-            mae=mae,
-            rmse=rmse,
-            exact_element_fraction=exact_fraction,
-            disposition=disposition,
-            reason=reason,
+        if "pert_cell_barcode" not in native.obs or "pert_cell_barcode" not in apollo.obs:
+            return {
+                **base,
+                "identity_one_to_one": False,
+                "shared_identity_rows": 0,
+                "exact": False,
+                "within_tolerance": None,
+                "disposition": "Inconclusive",
+                "reason": "pert_cell_barcode identity is missing",
+            }
+        nkeys = [str(value) for value in native.obs["pert_cell_barcode"]]
+        akeys = [str(value) for value in apollo.obs["pert_cell_barcode"]]
+        shared = set(nkeys) & set(akeys)
+        one_to_one = (
+            bool(nkeys)
+            and len(nkeys) == len(set(nkeys))
+            and len(akeys) == len(set(akeys))
+            and len(shared) == len(nkeys) == len(akeys)
         )
-        return result
+        identity = {**base, "identity_one_to_one": one_to_one, "shared_identity_rows": len(shared)}
+        failures = [
+            name
+            for name, valid in (
+                ("row identity", one_to_one),
+                ("ordered gene names", base["gene_axis_identical"]),
+                ("matrix shape", base["shape_identical"]),
+                ("matrix dtype", base["dtype_identical"]),
+            )
+            if not valid
+        ]
+        if failures:
+            return {
+                **identity,
+                "exact": False,
+                "within_tolerance": None,
+                "disposition": "Inconclusive",
+                "reason": "identity mismatch: " + ", ".join(failures),
+            }
+        apos = {key: index for index, key in enumerate(akeys)}
+        n_x = np.asarray(native.X)
+        a_x = np.asarray(apollo.X)[[apos[key] for key in nkeys]]
+        delta = n_x.astype(np.float64) - a_x.astype(np.float64)
+        exact = bool(np.array_equal(n_x, a_x))
+        within = (
+            bool(np.allclose(n_x, a_x, rtol=rtol, atol=atol, equal_nan=False))
+            if rtol is not None
+            else None
+        )
+        passed = exact or within is True
+        return {
+            **identity,
+            "exact": exact,
+            "within_tolerance": within,
+            "max_abs_error": float(np.abs(delta).max()),
+            "mae": float(np.abs(delta).mean()),
+            "rmse": float(np.sqrt(np.square(delta).mean())),
+            "exact_element_fraction": float(np.mean(delta == 0.0)),
+            "disposition": "Pass" if passed else "Fail",
+            "reason": "exact"
+            if exact
+            else "within explicit tolerance"
+            if passed
+            else "value mismatch",
+        }
     finally:
         native.file.close()
         apollo.file.close()
 
 
-def _acquire_backend(
+def create_state_parity_sandbox(
     binding: StateModelBinding,
+    *,
+    artifact_store: ArtifactStore,
     gpus: tuple[str, ...],
-    timeout_s: float,
-) -> PodmanBackend:
-    profile = VC_SANDBOX_PROFILE.with_overrides(
+    manager: Any | None = None,
+) -> BioToolSandbox:
+    if len(gpus) != binding.gpu_count:
+        raise ValueError("gpus must match the model binding gpu_count")
+    inputs = {
+        "source": StagedInput("source", "inputs/source.h5ad", _H5AD, _MAX_H5AD_BYTES),
+        "frozen_toml": StagedInput(
+            "frozen_toml", "inputs/frozen.toml", "application/toml", _MAX_TEXT_BYTES
+        ),
+        "config": StagedInput("config", "inputs/config.yaml", "application/yaml", _MAX_TEXT_BYTES),
+    }
+    outputs = {
+        "manifest": StagedInput("manifest", "outputs/native-manifest.json", _JSON, _MAX_TEXT_BYTES),
+        "native": StagedInput("native", "outputs/native-adata-pred.h5ad", _H5AD, _MAX_H5AD_BYTES),
+        **{
+            f"replay_{index}": StagedInput(
+                f"replay_{index}",
+                f"outputs/apollo-adata-pred-{index}.h5ad",
+                _H5AD,
+                _MAX_H5AD_BYTES,
+            )
+            for index in range(1, 4)
+        },
+        "runtime_evidence": StagedInput(
+            "runtime_evidence", "outputs/runtime-evidence.json", _JSON, _MAX_TEXT_BYTES
+        ),
+    }
+    sandbox_binding = BioSandboxToolBinding(
+        tool_id="state_parity",
         image=binding.image_reference,
+        entrypoint=(
+            "/opt/arc-state/bin/python",
+            "/opt/alphaapollo-bio/container_entrypoint.py",
+            "{request}",
+            "{result}",
+        ),
+        inputs=inputs,
+        outputs=outputs,
+        profile=VC_SANDBOX_PROFILE,
+        result_model=StateParityOperationData,
         gpus=gpus,
-        timeout_seconds=timeout_s,
+        captured=True,
     )
-    return cast(PodmanBackend, SandboxManager().acquire(kind="podman", profile=profile))
+    return BioToolSandbox(sandbox_binding, artifact_store=artifact_store, manager=manager)
 
 
-def _verify_container_checkpoint(backend: PodmanBackend, expected: str) -> None:
-    record = backend.exec_argv(["sha256sum", _CONTAINER_CHECKPOINT])
-    actual = record.stdout.split(maxsplit=1)[0] if record.exit_code == 0 else ""
-    if actual != expected:
-        detail = record.stderr[-500:] or "sha256sum returned no digest"
-        raise RuntimeError(
-            f"STATE sandbox checkpoint digest mismatch: expected {expected}, got {actual or detail}"
-        )
+def _copy_artifact(store: ArtifactStore, ref: Any, destination: Path) -> None:
+    source = store.root / ref.location
+    if _sha256(source) != ref.hash:
+        raise RuntimeError("retained sandbox artifact failed digest verification")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
 
 
-def _prepare_native_run_dir(backend: PodmanBackend) -> None:
-    """Point the serialized official DataModule at the frozen in-container TOML."""
-
-    backend.exec_argv(
-        [
-            "cp",
-            "-a",
-            f"{_CONTAINER_MODEL_DIR}/data_module.torch",
-            f"{_CONTAINER_RUN_DIR}/data_module.torch",
-        ]
-    )
-    backend.exec_argv(
-        ["ln", "-sf", _CONTAINER_CHECKPOINT, f"{_CONTAINER_RUN_DIR}/checkpoints/best.ckpt"]
-    )
-    data_module_path = f"{_CONTAINER_RUN_DIR}/data_module.torch"
-    rewrite = (
-        "import torch; "
-        f"p={data_module_path!r}; "
-        f"toml={_CONTAINER_TOML!r}; "
-        "d=torch.load(p, map_location='cpu', weights_only=False); "
-        "d['toml_config_path']=toml; "
-        "torch.save(d, p)"
-    )
-    record = backend.exec_argv(
-        [
-            "/root/.local/share/uv/tools/arc-state/bin/python",
-            "-c",
-            rewrite,
-        ]
-    )
-    if record.exit_code != 0:
-        raise RuntimeError(
-            f"failed to rewrite native data module toml path: {record.stderr[-500:]}"
-        )
-
-
-def _stage_text(text: str, *, suffix: str) -> Path:
-    """Write trusted text to a host temp file for ``copy_in`` staging."""
-
-    handle = tempfile.NamedTemporaryFile(mode="w", suffix=suffix, delete=False, encoding="utf-8")
-    try:
-        handle.write(text)
-    finally:
-        handle.close()
-    return Path(handle.name)
-
-
-def _adapted_frozen_toml(frozen_toml: Path, source_h5ad: Path) -> str:
-    """Rewrite the frozen TOML dataset path to the in-container staged source."""
-
-    text = frozen_toml.read_text(encoding="utf-8")
-    host_path = str(source_h5ad.resolve())
-    if host_path in text:
-        return text.replace(host_path, _CONTAINER_SOURCE)
-    import re
-
-    rewritten = re.sub(
-        r'(?m)^(\s*replogle\s*=\s*)"[^"]*"',
-        rf'\1"{_CONTAINER_SOURCE}"',
-        text,
-        count=1,
-    )
-    if _CONTAINER_SOURCE not in rewritten:
-        raise ValueError("frozen_toml does not reference the staged source path")
-    return rewritten
-
-
-def _adapted_run_config(config_yaml: Path) -> str:
-    _require_regular_file(config_yaml, name="config_yaml")
-    payload = yaml.safe_load(config_yaml.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise ValueError("config_yaml must be a YAML mapping")
-    payload["name"] = "native-run"
-    payload["output_dir"] = "/workspace/parity"
-    return yaml.safe_dump(payload, sort_keys=False)
-
-
-def run_state_native_predict(
+def run_state_parity(
     *,
     binding: StateModelBinding,
     source_h5ad: Path,
@@ -329,142 +343,152 @@ def run_state_native_predict(
     config_yaml: Path,
     gpus: tuple[str, ...],
     output_dir: Path,
-    timeout_s: float = 1800.0,
-) -> tuple[Path, Path]:
-    """Run the official dataloader in the pinned image and return (manifest, adata_pred)."""
-
-    validate_digest_pinned_image_reference(binding.image_reference)
-    for name, path in (
-        ("source_h5ad", source_h5ad),
-        ("frozen_toml", frozen_toml),
-        ("config_yaml", config_yaml),
-    ):
-        _require_regular_file(path, name=name)
-    if not gpus:
-        raise ValueError("gpus must be a non-empty tuple")
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    manifest_host = output_dir / "native-manifest.json"
-    native_output_host = output_dir / "native-adata-pred.h5ad"
-    config_text = _adapted_run_config(config_yaml)
-    toml_text = _adapted_frozen_toml(frozen_toml, source_h5ad)
-
-    backend = _acquire_backend(binding, gpus, timeout_s)
-    try:
-        _verify_container_checkpoint(backend, binding.checkpoint_sha256)
-        backend.exec_argv(["mkdir", "-p", f"{_CONTAINER_RUN_DIR}/checkpoints", _CONTAINER_PARITY])
-        staged_config = _stage_text(config_text, suffix=".yaml")
-        staged_toml = _stage_text(toml_text, suffix=".toml")
-        try:
-            backend.copy_in(str(staged_config), f"{_CONTAINER_RUN_DIR}/config.yaml")
-            backend.copy_in(str(staged_toml), _CONTAINER_TOML)
-            backend.copy_in(str(source_h5ad), _CONTAINER_SOURCE)
-        finally:
-            staged_config.unlink(missing_ok=True)
-            staged_toml.unlink(missing_ok=True)
-        _prepare_native_run_dir(backend)
-        record = backend.exec_argv(
-            [
-                "state",
-                "tx",
-                "predict",
-                "--output-dir",
-                _CONTAINER_RUN_DIR,
-                "--toml",
-                _CONTAINER_TOML,
-                "--checkpoint",
-                "best.ckpt",
-                "--profile",
-                "anndata",
-                "--predict-only",
-                "--write-batch-manifest",
-                _CONTAINER_MANIFEST,
-            ]
+    artifact_store: ArtifactStore,
+    context: ExecutionContext,
+    rtol: float | None = None,
+    atol: float | None = None,
+) -> StateParityReport:
+    source_h5ad = _regular(source_h5ad, "source_h5ad")
+    frozen_toml = _regular(frozen_toml, "frozen_toml")
+    config_yaml = _regular(config_yaml, "config_yaml")
+    mapping = load_state_public_mapping(binding.model_spec)
+    files = {
+        "source": (source_h5ad, _H5AD),
+        "frozen_toml": (frozen_toml, "application/toml"),
+        "config": (config_yaml, "application/yaml"),
+    }
+    refs = {
+        name: artifact_store.ref(
+            artifact_store.put_file(path, type_=media_type, created_by="apollo-bio-state-parity")
         )
-        if record.exit_code != 0:
-            detail = record.stderr[-800:] or "STATE native predict returned no error output"
-            raise RuntimeError(f"STATE native predict failed (exit {record.exit_code}): {detail}")
-        backend.copy_out(_CONTAINER_MANIFEST, str(manifest_host))
-        backend.copy_out(_CONTAINER_NATIVE_OUTPUT, str(native_output_host))
-    finally:
-        backend.release()
+        for name, (path, media_type) in files.items()
+    }
+    arguments = {
+        "model_id": binding.model_id,
+        "model_spec_digest": binding.model_spec_digest,
+        "checkpoint_sha256": binding.checkpoint_sha256,
+        "configuration_digest": binding.model_spec.configuration_digest,
+        "perturbation_axis_digest": binding.model_spec.perturbation_axis_digest,
+        "gene_axis_digest": binding.model_spec.gene_axis_digest,
+        "tool_contract_version": binding.runtime_binding.tool_contract_version,
+        "input_type": mapping.input_type,
+        "pert_col": "gene",
+        "control_perturbation": "non-targeting",
+        "celltype_col": "cell_line",
+        "batch_col": "gem_group",
+        "replay_count": 3,
+    }
+    response = create_state_parity_sandbox(
+        binding, artifact_store=artifact_store, gpus=gpus
+    ).execute(
+        request=ToolRequest(call_id="state-parity", tool_id="state_parity", arguments=arguments),
+        context=context,
+        input_artifacts=refs,
+    )
+    if response.exit_code != 0:
+        raise RuntimeError(f"STATE parity sandbox failed: {response.stderr}")
+    body = json.loads(response.stdout)
+    data = StateParityOperationData.model_validate_json(json.dumps(body["result"]))
+    receipt = BioSandboxReceipt.model_validate(body["sandbox_receipt"])
+    if data.model_spec_digest != binding.model_spec_digest:
+        raise RuntimeError("sandbox result model identity does not match the binding")
+    expected_inputs = {name: ref.hash for name, ref in refs.items()}
+    if data.input_sha256s != expected_inputs:
+        raise RuntimeError("sandbox result input identities do not match the staged artifacts")
+    if len(data.commands) != 4 or any(command.exit_code != 0 for command in data.commands):
+        raise RuntimeError("sandbox result does not attest one native and three successful replays")
+    if receipt.image_digest != binding.image_reference.rsplit("@", 1)[1]:
+        raise RuntimeError("sandbox receipt image identity does not match the binding")
 
-    _require_regular_file(manifest_host, name="native manifest")
-    _require_regular_file(native_output_host, name="native adata_pred")
-    return manifest_host, native_output_host
+    filenames = {
+        "manifest": "native-manifest.json",
+        "native": "native-adata-pred.h5ad",
+        "replay_1": "apollo-adata-pred-1.h5ad",
+        "replay_2": "apollo-adata-pred-2.h5ad",
+        "replay_3": "apollo-adata-pred-3.h5ad",
+        "runtime_evidence": "runtime-evidence.json",
+    }
+    named_refs = {
+        name: next(ref for ref in response.artifacts if ref.hash == data.output_sha256s[filename])
+        for name, filename in filenames.items()
+    }
+    paths = {name: output_dir / filename for name, filename in filenames.items()}
+    for name, ref in named_refs.items():
+        _copy_artifact(artifact_store, ref, paths[name])
+    manifest = load_frozen_state_batch_manifest(paths["manifest"])
+    if manifest.source_h5ad_sha256 != refs["source"].hash:
+        raise RuntimeError("manifest source identity does not match the sandbox request")
+    if manifest.gene_axis_digest != binding.model_spec.gene_axis_digest:
+        raise RuntimeError("manifest gene identity does not match the model binding")
+    if manifest.input_type != mapping.input_type:
+        raise RuntimeError("manifest input type does not match the public mapping")
 
-
-def run_state_replay_infer(
-    *,
-    binding: StateModelBinding,
-    source_h5ad: Path,
-    batch_manifest: Path,
-    gpus: tuple[str, ...],
-    output_dir: Path,
-    run_index: int,
-    timeout_s: float = 1800.0,
-) -> Path:
-    """Run Apollo state tx infer consuming a frozen batch manifest (no resampling)."""
-
-    validate_digest_pinned_image_reference(binding.image_reference)
-    _require_regular_file(source_h5ad, name="source_h5ad")
-    _require_regular_file(batch_manifest, name="batch_manifest")
-    if not gpus:
-        raise ValueError("gpus must be a non-empty tuple")
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_host = output_dir / f"apollo-adata-pred-{run_index}.h5ad"
-
-    backend = _acquire_backend(binding, gpus, timeout_s)
-    try:
-        _verify_container_checkpoint(backend, binding.checkpoint_sha256)
-        backend.exec_argv(["mkdir", "-p", _CONTAINER_PARITY])
-        backend.copy_in(str(source_h5ad), _CONTAINER_SOURCE)
-        backend.copy_in(str(batch_manifest), _CONTAINER_MANIFEST)
-        record = backend.exec_argv(
-            [
-                "state",
-                "tx",
-                "infer",
-                "--model-dir",
-                _CONTAINER_MODEL_DIR,
-                "--checkpoint",
-                _CONTAINER_CHECKPOINT,
-                "--adata",
-                _CONTAINER_SOURCE,
-                "--pert-col",
-                "gene",
-                "--celltype-col",
-                "cell_line",
-                "--batch-col",
-                "gem_group",
-                "--control-pert",
-                "non-targeting",
-                "--batch-manifest",
-                _CONTAINER_MANIFEST,
-                "--output",
-                _CONTAINER_APOLLO_OUTPUT,
-                "--quiet",
-            ]
+    comparisons = []
+    for index in range(1, 4):
+        values = compare_state_outputs(
+            paths["native"], paths[f"replay_{index}"], rtol=rtol, atol=atol
         )
-        if record.exit_code != 0:
-            detail = record.stderr[-800:] or "STATE replay infer returned no error output"
-            raise RuntimeError(f"STATE replay infer failed (exit {record.exit_code}): {detail}")
-        backend.copy_out(_CONTAINER_APOLLO_OUTPUT, str(output_host))
-    finally:
-        backend.release()
+        comparisons.append(
+            StateParityRunComparison(
+                run_index=index,
+                output_sha256=named_refs[f"replay_{index}"].hash,
+                **values,
+            )
+        )
+    dispositions = {row.disposition for row in comparisons}
+    if "Inconclusive" in dispositions:
+        disposition, reason = "Inconclusive", "at least one replay has an identity mismatch"
+    elif dispositions == {"Pass"}:
+        disposition, reason = "Pass", "all three replays match the native output"
+    else:
+        disposition, reason = "Fail", "at least one replay differs from the native output"
 
-    _require_regular_file(output_host, name="apollo adata_pred")
-    return output_host
+    evidence_id = str(body["evidence_artifact_id"])
+    evidence_ref = next(ref for ref in response.artifacts if ref.id == evidence_id)
+    _copy_artifact(artifact_store, evidence_ref, output_dir / "sandbox-evidence.json")
+    (output_dir / "sandbox-receipt.json").write_text(
+        receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+    report = StateParityReport(
+        schema_version=2,
+        model_id=binding.model_id,
+        model_spec_digest=binding.model_spec_digest,
+        checkpoint_sha256=binding.checkpoint_sha256,
+        configuration_digest=binding.model_spec.configuration_digest,
+        image_reference=binding.image_reference,
+        image_digest=receipt.image_digest,
+        source_h5ad_sha256=refs["source"].hash,
+        frozen_toml_sha256=refs["frozen_toml"].hash,
+        run_config_sha256=refs["config"].hash,
+        perturbation_axis_digest=manifest.perturbation_axis_digest,
+        gene_axis_digest=manifest.gene_axis_digest,
+        input_type=manifest.input_type,
+        batch_manifest_sha256=named_refs["manifest"].hash,
+        native_output_sha256=named_refs["native"].hash,
+        comparison_mode="exact" if rtol is None else "tolerance",
+        rtol=rtol,
+        atol=atol,
+        runs=tuple(comparisons),
+        commands=data.commands,
+        runtime=data.runtime,
+        sandbox_receipt=receipt,
+        evidence_artifact_id=evidence_id,
+        disposition=disposition,
+        reason=reason,
+    )
+    (output_dir / "state-parity-report.json").write_text(
+        report.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+    return report
 
 
 __all__ = [
     "FrozenStateBatchEntry",
     "FrozenStateBatchManifest",
     "StateParityReport",
+    "StateParityRunComparison",
     "compare_state_outputs",
+    "create_state_parity_sandbox",
     "load_frozen_state_batch_manifest",
-    "run_state_native_predict",
-    "run_state_replay_infer",
+    "run_state_parity",
 ]

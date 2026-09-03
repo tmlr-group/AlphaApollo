@@ -14,6 +14,6 @@ model_spec:
   license_disposition: non-commercial-research-only
 runtime_binding:
   model_spec_digest: 336f68e73577b7598209c497df746e23dde7b4435adf30c72a31426eec3add80
-  image_reference: localhost/alphaapollo-bio-vc-fewshot-k562@sha256:ec58b2415371c58307585e9afed46cf4563acb43f08055bb4cb7f836963c272a
+  image_reference: localhost/alphaapollo-bio-vc-fewshot-k562@sha256:40de25389971fa86a58aa5ffc6fe4d50047535a1a0d46ad7fbf379aa10e290f3
   tool_contract_version: '1'
   gpu_count: 1

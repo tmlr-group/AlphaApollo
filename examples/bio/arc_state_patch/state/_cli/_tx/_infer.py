@@ -115,7 +115,7 @@ def add_arguments_infer(parser: argparse.ArgumentParser):
         type=str,
         default=None,
         help=(
-            "Path to a FrozenStateBatchManifest v1 JSON. When set, infer consumes the exact "
+            "Path to a FrozenStateBatchManifest v2 JSON. When set, infer consumes the exact "
             "ordered target/control pairing and does not sample controls."
         ),
     )
@@ -124,15 +124,24 @@ def add_arguments_infer(parser: argparse.ArgumentParser):
 
 
 def _load_batch_manifest(path):
+    import hashlib
     import json
 
     with open(path, "r", encoding="utf-8") as handle:
         manifest = json.load(handle)
-    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
-        raise ValueError("batch manifest must be a FrozenStateBatchManifest v1 object")
-    for field in ("source_h5ad_sha256", "perturbation_axis_digest", "gene_axis_digest", "batches"):
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != 2:
+        raise ValueError("batch manifest must be a FrozenStateBatchManifest v2 object")
+    for field in (
+        "source_h5ad_sha256",
+        "perturbation_axis_digest",
+        "gene_axis_digest",
+        "input_type",
+        "batches",
+    ):
         if field not in manifest:
             raise ValueError("batch manifest is missing field %r" % field)
+    if manifest["input_type"] not in {"X", "X_hvg"}:
+        raise ValueError("batch manifest input_type must be X or X_hvg")
     if not isinstance(manifest["batches"], list) or not manifest["batches"]:
         raise ValueError("batch manifest must contain at least one batch")
 
@@ -140,20 +149,44 @@ def _load_batch_manifest(path):
     seen_targets = set()
     pert_axis = []
     batches = []
-    for batch in manifest["batches"]:
-        if set(batch) != {"perturbation", "target_obs_names", "control_obs_names"}:
+    for expected_index, batch in enumerate(manifest["batches"]):
+        if set(batch) != {
+            "batch_index",
+            "perturbation",
+            "target_obs_names",
+            "control_obs_names",
+            "batch_indices",
+            "cell_set_len",
+            "input_type",
+        }:
             raise ValueError("batch manifest batch has an invalid shape")
         targets = batch["target_obs_names"]
         controls = batch["control_obs_names"]
+        batch_indices = batch["batch_indices"]
         if (
             not isinstance(targets, list)
             or not isinstance(controls, list)
             or not targets
             or len(targets) != len(controls)
+            or not isinstance(batch_indices, list)
+            or len(batch_indices) != len(targets)
         ):
             raise ValueError(
                 "batch manifest target/control arrays must be non-empty and equal length"
             )
+        if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in batch_indices):
+            raise ValueError("batch manifest batch_indices must be non-negative integers")
+        if batch["batch_index"] != expected_index:
+            raise ValueError("batch manifest indices must be contiguous and ordered")
+        if (
+            isinstance(batch["cell_set_len"], bool)
+            or not isinstance(batch["cell_set_len"], int)
+            or batch["cell_set_len"] <= 0
+            or len(targets) > batch["cell_set_len"]
+        ):
+            raise ValueError("batch manifest cell_set_len is invalid")
+        if batch["input_type"] != manifest["input_type"]:
+            raise ValueError("batch manifest input_type must be identical for every batch")
         for target, control in zip(targets, controls):
             if target in seen_targets:
                 raise ValueError("batch manifest contains a duplicate target obs name")
@@ -166,13 +199,24 @@ def _load_batch_manifest(path):
                 "perturbation": batch["perturbation"],
                 "target_obs_names": [str(x) for x in targets],
                 "control_obs_names": [str(x) for x in controls],
+                "batch_indices": batch_indices,
+                "batch_index": batch["batch_index"],
+                "cell_set_len": batch["cell_set_len"],
+                "input_type": batch["input_type"],
             }
         )
+
+    encoded_axis = json.dumps(
+        pert_axis, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    if hashlib.sha256(encoded_axis).hexdigest() != manifest["perturbation_axis_digest"]:
+        raise ValueError("batch manifest perturbation_axis_digest is inconsistent with batches")
 
     return {
         "source_h5ad_sha256": manifest["source_h5ad_sha256"],
         "perturbation_axis_digest": manifest["perturbation_axis_digest"],
         "gene_axis_digest": manifest["gene_axis_digest"],
+        "input_type": manifest["input_type"],
         "target_to_control": target_to_control,
         "pert_axis": pert_axis,
         "batches": batches,
@@ -186,6 +230,7 @@ def run_tx_infer(args: argparse.Namespace):
     import warnings
 
     import numpy as np
+    import lightning.pytorch as pl
     import scanpy as sc
     import torch
     import yaml
@@ -506,7 +551,22 @@ def run_tx_infer(args: argparse.Namespace):
         if not args.quiet:
             print(f"No --checkpoint given, using {checkpoint_path}")
 
-    model = StateTransitionPerturbationModel.load_from_checkpoint(checkpoint_path)
+    pl.seed_everything(cfg["training"]["train_seed"])
+    model_kwargs = cfg["model"]["kwargs"]
+    model_init_kwargs = {
+        "input_dim": var_dims["input_dim"],
+        "hidden_dim": model_kwargs["hidden_dim"],
+        "gene_dim": var_dims["gene_dim"],
+        "hvg_dim": var_dims["hvg_dim"],
+        "output_dim": var_dims["output_dim"],
+        "pert_dim": var_dims["pert_dim"],
+        **model_kwargs,
+    }
+    model = StateTransitionPerturbationModel.load_from_checkpoint(
+        checkpoint_path,
+        weights_only=False,
+        **model_init_kwargs,
+    )
     model.eval()
     device = next(model.parameters()).device
     cell_set_len = args.max_set_len if args.max_set_len is not None else getattr(model, "cell_sentence_len", 256)
@@ -534,6 +594,7 @@ def run_tx_infer(args: argparse.Namespace):
                 "--batch-manifest cannot be combined with --tsv/--all-perts/--min-cells/--max-cells"
             )
         import hashlib as _hashlib
+        import json as _json
 
         _source_sha = _hashlib.sha256()
         with open(args.adata, "rb") as _handle:
@@ -544,6 +605,16 @@ def run_tx_infer(args: argparse.Namespace):
             raise ValueError(
                 "batch manifest source_h5ad_sha256 does not match the input --adata"
             )
+        manifest_embed_key = None if _manifest["input_type"] == "X" else "X_hvg"
+        if args.embed_key is not None and args.embed_key != manifest_embed_key:
+            raise ValueError("--embed-key does not match the frozen batch manifest input_type")
+        args.embed_key = manifest_embed_key
+        _gene_names = [str(name) for name in adata.var_names]
+        _gene_axis_encoded = _json.dumps(
+            _gene_names, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
+        if _manifest["gene_axis_digest"] != _hashlib.sha256(_gene_axis_encoded).hexdigest():
+            raise ValueError("batch manifest gene_axis_digest does not match ordered var_names")
         obs_names = [str(name) for name in adata.obs_names]
         if len(obs_names) != len(set(obs_names)):
             raise ValueError("input AnnData has duplicate obs names")
@@ -885,6 +956,8 @@ def run_tx_infer(args: argparse.Namespace):
     with torch.no_grad():
         if use_manifest:
             for batch_meta in manifest_batches:
+                if batch_meta["cell_set_len"] != cell_set_len:
+                    raise ValueError("batch manifest cell_set_len does not match the loaded model")
                 pert = str(batch_meta["perturbation"])
                 target_rows = np.asarray(
                     [obs_name_to_row[n] for n in batch_meta["target_obs_names"]],
@@ -898,82 +971,76 @@ def run_tx_infer(args: argparse.Namespace):
                 vec = pert_onehot_map.get(map_key, None)
                 if vec is None:
                     vec = default_pert_vec
-                start = 0
-                while start < len(target_rows):
-                    end = min(start + cell_set_len, len(target_rows))
-                    idx_window = target_rows[start:end]
-                    ctrl_window = control_rows[start:end]
-                    win_size = len(idx_window)
-                    ctrl_basal = X_in[ctrl_window, :]
-                    pert_oh = vec.float().unsqueeze(0).repeat(win_size, 1)
-                    if uses_batch_encoder and batch_indices_all is not None:
-                        bi = torch.tensor(batch_indices_all[idx_window], dtype=torch.long)
-                    else:
-                        bi = None
-                    batch = prepare_batch(
-                        ctrl_basal,
-                        pert_oh,
-                        bi,
-                        [pert] * win_size,
-                        model_device,
-                    )
-                    batch_out = model.predict_step(batch, batch_idx=0, padded=False)
-                    if (
-                        counts_expected
-                        and writes_to[0] == ".X"
-                        and ("pert_cell_counts_preds" in batch_out)
-                        and (batch_out["pert_cell_counts_preds"] is not None)
-                    ):
-                        preds = batch_out["pert_cell_counts_preds"].detach().cpu().numpy().astype(np.float32)
-                    else:
-                        preds = batch_out["preds"].detach().cpu().numpy().astype(np.float32)
-                    counts_preds = None
-                    if counts_expected and ("pert_cell_counts_preds" in batch_out):
-                        counts_tensor = batch_out.get("pert_cell_counts_preds")
-                        if counts_tensor is not None:
-                            counts_preds = counts_tensor.detach().cpu().numpy().astype(np.float32)
-                    if counts_preds is not None:
-                        if sim_counts is None:
-                            target_dim = counts_preds.shape[1]
-                            if output_space == "gene":
-                                if counts_obsm_key and counts_obsm_key in adata.obsm:
-                                    existing = np.asarray(adata.obsm[counts_obsm_key])
-                                    if existing.shape[1] == target_dim:
-                                        sim_counts = existing.astype(np.float32, copy=True)
-                                    else:
-                                        sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
+                idx_window = target_rows
+                ctrl_window = control_rows
+                win_size = len(idx_window)
+                ctrl_basal = X_in[ctrl_window, :]
+                pert_oh = vec.float().unsqueeze(0).repeat(win_size, 1)
+                if uses_batch_encoder:
+                    bi = torch.tensor(batch_meta["batch_indices"], dtype=torch.long)
+                else:
+                    bi = None
+                batch = prepare_batch(
+                    ctrl_basal,
+                    pert_oh,
+                    bi,
+                    [pert] * win_size,
+                    model_device,
+                )
+                batch_out = model.predict_step(batch, batch_idx=0, padded=False)
+                if (
+                    counts_expected
+                    and writes_to[0] == ".X"
+                    and ("pert_cell_counts_preds" in batch_out)
+                    and (batch_out["pert_cell_counts_preds"] is not None)
+                ):
+                    preds = batch_out["pert_cell_counts_preds"].detach().cpu().numpy().astype(np.float32)
+                else:
+                    preds = batch_out["preds"].detach().cpu().numpy().astype(np.float32)
+                counts_preds = None
+                if counts_expected and ("pert_cell_counts_preds" in batch_out):
+                    counts_tensor = batch_out.get("pert_cell_counts_preds")
+                    if counts_tensor is not None:
+                        counts_preds = counts_tensor.detach().cpu().numpy().astype(np.float32)
+                if counts_preds is not None:
+                    if sim_counts is None:
+                        target_dim = counts_preds.shape[1]
+                        if output_space == "gene":
+                            if counts_obsm_key and counts_obsm_key in adata.obsm:
+                                existing = np.asarray(adata.obsm[counts_obsm_key])
+                                if existing.shape[1] == target_dim:
+                                    sim_counts = existing.astype(np.float32, copy=True)
                                 else:
                                     sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
                             else:
-                                if writes_to[0] == ".X":
-                                    sim_counts = sim_X
-                                else:
-                                    sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
-                        if sim_counts.shape[1] != counts_preds.shape[1]:
-                            raise ValueError(
-                                "Predicted counts dimension mismatch: "
-                                f"expected {sim_counts.shape[1]} but got {counts_preds.shape[1]}"
-                            )
-                        sim_counts[idx_window, :] = counts_preds
-                        counts_written = True
-                    if writes_to[0] == ".X":
-                        if preds.shape[1] == sim_X.shape[1]:
-                            sim_X[idx_window, :] = preds
+                                sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
+                        elif writes_to[0] == ".X":
+                            sim_counts = sim_X
                         else:
-                            if "X_state_pred" not in adata.obsm:
-                                adata.obsm["X_state_pred"] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
-                            adata.obsm["X_state_pred"][idx_window, :] = preds
-                            out_target = "obsm['X_state_pred']"
+                            sim_counts = np.zeros((n_total, target_dim), dtype=np.float32)
+                    if sim_counts.shape[1] != counts_preds.shape[1]:
+                        raise ValueError(
+                            "Predicted counts dimension mismatch: "
+                            f"expected {sim_counts.shape[1]} but got {counts_preds.shape[1]}"
+                        )
+                    sim_counts[idx_window, :] = counts_preds
+                    counts_written = True
+                if writes_to[0] == ".X":
+                    if preds.shape[1] == sim_X.shape[1]:
+                        sim_X[idx_window, :] = preds
                     else:
-                        if preds.shape[1] == sim_obsm.shape[1]:
-                            sim_obsm[idx_window, :] = preds
-                        else:
-                            side_key = f"{writes_to[1]}_pred"
-                            if side_key not in adata.obsm:
-                                adata.obsm[side_key] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
-                            adata.obsm[side_key][idx_window, :] = preds
-                            out_target = f"obsm['{side_key}']"
-                    start = end
+                        if "X_state_pred" not in adata.obsm:
+                            adata.obsm["X_state_pred"] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
+                        adata.obsm["X_state_pred"][idx_window, :] = preds
+                        out_target = "obsm['X_state_pred']"
+                elif preds.shape[1] == sim_obsm.shape[1]:
+                    sim_obsm[idx_window, :] = preds
+                else:
+                    side_key = f"{writes_to[1]}_pred"
+                    if side_key not in adata.obsm:
+                        adata.obsm[side_key] = np.zeros((n_total, preds.shape[1]), dtype=np.float32)
+                    adata.obsm[side_key][idx_window, :] = preds
+                    out_target = f"obsm['{side_key}']"
         else:
             for g in unique_groups:
                 grp_idx = np.where(group_labels == g)[0]
@@ -1166,7 +1233,15 @@ def run_tx_infer(args: argparse.Namespace):
         else:
             pred_matrix = sim_X
     else:
-        if out_target == f"obsm['{writes_to[1]}']":
+        if use_manifest:
+            if sim_obsm.shape[1] != adata.n_vars:
+                raise ValueError(
+                    "manifest replay prediction width does not match ordered var_names"
+                )
+            adata.X = sim_obsm
+            pred_matrix = sim_obsm
+            out_target = "X"
+        elif out_target == f"obsm['{writes_to[1]}']":
             adata.obsm[writes_to[1]] = sim_obsm
             pred_matrix = sim_obsm
         elif out_target.startswith("obsm['") and out_target.endswith("']"):

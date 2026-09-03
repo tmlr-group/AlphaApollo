@@ -93,7 +93,7 @@ def add_arguments_predict(parser: ap.ArgumentParser):
         type=str,
         default=None,
         help=(
-            "If set, write a FrozenStateBatchManifest v1 JSON recording the exact ordered "
+            "If set, write a FrozenStateBatchManifest v2 JSON recording the exact ordered "
             "target/control obs-name pairing consumed by the official test dataloader."
         ),
     )
@@ -106,24 +106,18 @@ def _write_batch_manifest(
     *,
     toml_path,
     var_dims,
-    all_pert_names,
-    all_pert_barcodes,
-    all_ctrl_barcodes,
+    input_type,
+    batches,
 ):
     import hashlib
     import json
     import os
     import tomllib
 
-    if (
-        not all_pert_barcodes
-        or len(all_pert_barcodes) != len(all_pert_names)
-        or len(all_ctrl_barcodes) != len(all_pert_names)
-    ):
-        raise ValueError(
-            "--write-batch-manifest requires per-cell target/control barcodes "
-            "(set data.kwargs.barcode=true)"
-        )
+    if input_type not in {"X", "X_hvg"}:
+        raise ValueError("batch manifest input_type must be X or X_hvg")
+    if not batches:
+        raise ValueError("batch manifest requires at least one observed dataloader batch")
 
     def _sha256_file(path):
         digest = hashlib.sha256()
@@ -157,34 +151,19 @@ def _write_batch_manifest(
         raise ValueError("--write-batch-manifest requires var_dims['gene_names']")
 
     pert_axis = []
-    for name in all_pert_names:
+    for batch in batches:
+        name = batch["perturbation"]
         if name not in pert_axis:
             pert_axis.append(name)
 
-    batches = []
-    current = None
-    for pert, target, control in zip(
-        all_pert_names, all_pert_barcodes, all_ctrl_barcodes
-    ):
-        if pert != current:
-            batches.append(
-                {
-                    "perturbation": str(pert),
-                    "target_obs_names": [],
-                    "control_obs_names": [],
-                }
-            )
-            current = pert
-        batches[-1]["target_obs_names"].append(str(target))
-        batches[-1]["control_obs_names"].append(str(control))
-
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "source_h5ad_sha256": (
             _sha256_file(source_path) if source_path else None
         ),
         "perturbation_axis_digest": _compact_digest(pert_axis),
         "gene_axis_digest": _compact_digest([str(g) for g in gene_axis]),
+        "input_type": input_type,
         "batches": batches,
     }
     with open(manifest_path, "w", encoding="utf-8") as handle:
@@ -744,6 +723,10 @@ def run_tx_predict(args: ap.ArgumentParser):
     all_gem_groups = []
     all_pert_barcodes = []
     all_ctrl_barcodes = []
+    manifest_batches = []
+    manifest_input_type = "X" if data_module.embed_key is None else data_module.embed_key
+    if args.write_batch_manifest and manifest_input_type not in {"X", "X_hvg"}:
+        raise ValueError("--write-batch-manifest supports only X or X_hvg model inputs")
 
     with torch.no_grad():
         for batch_idx, batch in enumerate(tqdm(test_loader, desc="Predicting", unit="batch")):
@@ -775,6 +758,64 @@ def run_tx_predict(args: ap.ArgumentParser):
                 all_celltypes.append(batch_preds["celltype_name"])
 
             batch_size = batch_preds["preds"].shape[0]
+            if args.write_batch_manifest:
+                def _ordered_strings(key, observed_batch=batch):
+                    values = observed_batch.get(key)
+                    if values is None:
+                        raise ValueError(
+                            f"--write-batch-manifest requires {key} in the actual "
+                            "dataloader batch"
+                        )
+                    if torch.is_tensor(values):
+                        values = values.detach().cpu().tolist()
+                    elif isinstance(values, np.ndarray):
+                        values = values.tolist()
+                    elif not isinstance(values, (list, tuple)):
+                        values = [values]
+                    return [
+                        str(value.item() if torch.is_tensor(value) else value)
+                        for value in values
+                    ]
+
+                pert_names = _ordered_strings("pert_name")
+                target_names = _ordered_strings("pert_cell_barcode")
+                control_names = _ordered_strings("ctrl_cell_barcode")
+                batch_values = batch.get("batch")
+                if batch_values is None:
+                    raise ValueError(
+                        "--write-batch-manifest requires batch in the actual dataloader batch"
+                    )
+                if not torch.is_tensor(batch_values):
+                    batch_values = torch.as_tensor(batch_values)
+                if batch_values.ndim > 1:
+                    batch_values = batch_values.argmax(dim=-1)
+                batch_indices = [int(value) for value in batch_values.detach().cpu().tolist()]
+                if not (
+                    len(pert_names)
+                    == len(target_names)
+                    == len(control_names)
+                    == len(batch_indices)
+                    == batch_size
+                ):
+                    raise ValueError(
+                        "manifest metadata cardinality does not match the dataloader batch"
+                    )
+                if len(set(pert_names)) != 1:
+                    raise ValueError("manifest recording requires homogeneous perturbation batches")
+                cell_set_len = int(getattr(model, "cell_sentence_len", batch_size))
+                if cell_set_len <= 0 or batch_size > cell_set_len:
+                    raise ValueError("dataloader batch exceeds the model cell_set_len")
+                manifest_batches.append(
+                    {
+                        "batch_index": batch_idx,
+                        "perturbation": pert_names[0],
+                        "target_obs_names": target_names,
+                        "control_obs_names": control_names,
+                        "batch_indices": batch_indices,
+                        "cell_set_len": cell_set_len,
+                        "input_type": manifest_input_type,
+                    }
+                )
 
             # Handle gem_group - prefer human-readable batch names when available
             batch_labels = get_batch_labels(
@@ -808,9 +849,8 @@ def run_tx_predict(args: ap.ArgumentParser):
             args.write_batch_manifest,
             toml_path=args.toml,
             var_dims=var_dims,
-            all_pert_names=all_pert_names,
-            all_pert_barcodes=all_pert_barcodes,
-            all_ctrl_barcodes=all_ctrl_barcodes,
+            input_type=manifest_input_type,
+            batches=manifest_batches,
         )
 
     logger.info("Creating anndatas from predictions from manual loop...")
@@ -833,7 +873,7 @@ def run_tx_predict(args: ap.ArgumentParser):
     obs = pd.DataFrame(df_dict)
 
     gene_names = var_dims["gene_names"]
-    var = pd.DataFrame({"gene_names": gene_names})
+    var = pd.DataFrame({"gene_names": gene_names}, index=[str(name) for name in gene_names])
 
     if final_X_hvg is not None:
         # if len(gene_names) != final_pert_cell_counts_preds.shape[1]:
@@ -843,9 +883,9 @@ def run_tx_predict(args: ap.ArgumentParser):
         #     var = pd.DataFrame({"gene_names": gene_names})
 
         # Create adata for predictions - using the decoded gene expression values
-        adata_pred = anndata.AnnData(X=final_pert_cell_counts_preds, obs=obs)
+        adata_pred = anndata.AnnData(X=final_pert_cell_counts_preds, obs=obs, var=var)
         # Create adata for real - using the true gene expression values
-        adata_real = anndata.AnnData(X=final_X_hvg, obs=obs)
+        adata_real = anndata.AnnData(X=final_X_hvg, obs=obs, var=var)
 
         # add the embedding predictions
         adata_pred.obsm[data_module.embed_key] = final_preds
@@ -860,10 +900,12 @@ def run_tx_predict(args: ap.ArgumentParser):
 
         # Create adata for predictions - model was trained on gene expression space already
         # adata_pred = anndata.AnnData(X=final_preds, obs=obs, var=var)
-        adata_pred = anndata.AnnData(X=final_preds, obs=obs)
+        if len(var) != final_preds.shape[1]:
+            raise ValueError("ordered gene identity does not match native prediction width")
+        adata_pred = anndata.AnnData(X=final_preds, obs=obs, var=var)
         # Create adata for real - using the true gene expression values
         # adata_real = anndata.AnnData(X=final_reals, obs=obs, var=var)
-        adata_real = anndata.AnnData(X=final_reals, obs=obs)
+        adata_real = anndata.AnnData(X=final_reals, obs=obs, var=var)
 
     # Clip extreme values to keep cell-eval log1p checks happy.
     clip_anndata_values(adata_pred, max_value=14.0)
