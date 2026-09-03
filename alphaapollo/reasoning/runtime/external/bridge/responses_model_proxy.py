@@ -43,6 +43,7 @@ from types import MappingProxyType
 from typing import Any, Protocol
 from urllib.parse import SplitResult, urlsplit
 
+from alphaapollo.reasoning.runtime.external.bridge.mcp_config import BRIDGE_INSTRUCTIONS
 from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
     AuthenticatedTaskSocketServer,
 )
@@ -175,7 +176,7 @@ _REVIEWED_BODY_FIELDS = frozenset(
 )
 _ADDITIONAL_TOOLS_TYPE = "additional_tools"
 _ENVIRONMENT_NAMESPACE = "mcp__alphaapollo"
-_ENVIRONMENT_NAMESPACE_DESCRIPTION = "Tools in the mcp__alphaapollo namespace."
+_ENVIRONMENT_NAMESPACE_DESCRIPTION = BRIDGE_INSTRUCTIONS
 _FORBIDDEN_TOOL_DISCOVERY_ITEM_TYPES = frozenset(
     {
         "tool_search_call",

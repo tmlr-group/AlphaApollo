@@ -64,9 +64,8 @@ from alphaapollo.common.execution.tools.base import (
 )
 from alphaapollo.reasoning.runtime.external.bridge.content import mcp_content_blocks
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
-    BRIDGE_SERVER_NAME as SERVER_NAME,
-)
-from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+    BRIDGE_INSTRUCTIONS,
+    BRIDGE_SERVER_NAME,
     mcp_tool_schema_sha256,
 )
 from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
@@ -86,6 +85,7 @@ __all__ = [
 # Must match the latest version supported by the repository's bounded
 # ``mcp>=1.27,<2`` line (1.29.1 in requirements/robotics/uv.lock).
 MCP_PROTOCOL_VERSION = "2025-11-25"
+SERVER_NAME = BRIDGE_SERVER_NAME
 _JSON_RPC_VERSION = "2.0"
 _PARSE_ERROR = -32700
 _INVALID_REQUEST = -32600
@@ -94,11 +94,6 @@ _INVALID_PARAMS = -32602
 _DELIVERY_ACK_METHOD = "alphaapollo/tool-result-delivered"
 _DELIVERY_ACK_OK = "ok"
 _DELIVERY_ACK_FAILED = "failed"
-
-_INSTRUCTIONS = (
-    "AlphaApollo workspace tools. They run in an isolated sandbox rooted at /workspace, "
-    "not in your own working directory, and that sandbox persists for this session."
-)
 
 
 class MCPTaskSocketEndpoint:
@@ -228,7 +223,7 @@ class _MCPTaskSocketSession:
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": self._endpoint._name, "version": "1"},
-                    "instructions": _INSTRUCTIONS,
+                    "instructions": BRIDGE_INSTRUCTIONS,
                 },
             )
 
@@ -689,7 +684,7 @@ def build_server(
 
     specs = _resolve_tool_specs(tool_ids, environment_owned=environment_owned)
 
-    server: Server = Server(name, instructions=_INSTRUCTIONS)
+    server: Server = Server(name, instructions=BRIDGE_INSTRUCTIONS)
     # One sandbox serves the whole session, and an Environment steps exactly one
     # action at a time. Agents do issue parallel tool calls -- pi does it by
     # default -- so without this they race for the same backend and lose calls

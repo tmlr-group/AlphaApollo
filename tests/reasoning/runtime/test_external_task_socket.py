@@ -27,6 +27,7 @@ from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
     RuntimeEnvironmentTaskSocket,
 )
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+    BRIDGE_INSTRUCTIONS,
     BRIDGE_MODULE,
     alphaapollo_bridge,
     canonical_mcp_tool_catalog,
@@ -71,6 +72,7 @@ def _initialize(client: AuthenticatedTaskSocketClient) -> None:
         }
     )
     assert initialized["result"]["protocolVersion"] == MCP_PROTOCOL_VERSION
+    assert initialized["result"]["instructions"] == BRIDGE_INSTRUCTIONS
     client.send_message(
         {
             "jsonrpc": "2.0",

@@ -26,6 +26,7 @@ from alphaapollo.reasoning.runtime.external.bridge import (
     responses_model_proxy as responses_proxy_module,
 )
 from alphaapollo.reasoning.runtime.external.bridge import task_socket as task_socket_module
+from alphaapollo.reasoning.runtime.external.bridge.mcp_config import BRIDGE_INSTRUCTIONS
 from alphaapollo.reasoning.runtime.external.bridge.model_proxy import (
     MODEL_PROXY_DESCRIPTOR_NAME,
     MODEL_PROXY_SOCKET_NAME,
@@ -163,7 +164,7 @@ def _namespace_input(
     environment_namespace = {
         "type": "namespace",
         "name": "mcp__alphaapollo",
-        "description": "Tools in the mcp__alphaapollo namespace.",
+        "description": BRIDGE_INSTRUCTIONS,
         "tools": tools if tools is not None else [tool.as_request_record() for tool in TOOLS],
     }
     return [
