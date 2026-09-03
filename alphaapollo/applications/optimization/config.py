@@ -51,6 +51,7 @@ class AlphaHebeConfig:
         if not isinstance(self.output_directory, Path):
             raise TypeError("output_directory must be a Path")
 
+
 def load_config(path: str | Path) -> AlphaHebeConfig:
     """Load common execution settings plus explicit search and promotion bindings."""
 

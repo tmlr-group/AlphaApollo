@@ -31,8 +31,8 @@ from alphaapollo.workflows.data import load_prepared_inputs
 from alphaapollo.workflows.records import WorkflowResult
 from alphahebe.control import (
     PROMPT_CONTROL_INTERFACE_VERSION,
-    PromptOptimizationResult,
     PromptOptimizationController,
+    PromptOptimizationResult,
     RolePromptTarget,
 )
 from alphahebe.prompt_search.sampling import MessageLLM

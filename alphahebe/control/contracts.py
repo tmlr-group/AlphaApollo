@@ -67,6 +67,7 @@ class PromptCandidateProposal:
         if not isinstance(self.search_record, dict):
             raise TypeError("search_record must be a dict")
 
+
 @dataclass(frozen=True, slots=True)
 class PromptOptimizationResult:
     """Auditable retain-or-rollback outcome for one Stage-1 iteration."""

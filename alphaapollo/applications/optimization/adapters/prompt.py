@@ -30,8 +30,8 @@ from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run_workflow
 from alphahebe.control import (
     ArtifactVersion,
-    PromptCandidateProposal,
     ExecutionCost,
+    PromptCandidateProposal,
     PromptPatch,
     RolePromptTarget,
     text_digest,

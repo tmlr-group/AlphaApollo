@@ -8,8 +8,8 @@ from typing import Any
 from alphahebe.artifacts import ArtifactVersion
 from alphahebe.control.contracts import (
     EvidenceCollector,
-    PromptOptimizationResult,
     PromptArtifactAdapter,
+    PromptOptimizationResult,
     PromptPatch,
     PromptSearchMethod,
     TrialBudget,
