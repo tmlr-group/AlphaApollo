@@ -685,7 +685,8 @@ def test_app_server_drives_the_strict_mcp_only_lifecycle(
     assert "sandbox" not in thread
     assert "dynamicTools" not in thread
     assert "environments" not in thread
-    assert set(thread["config"]) == {"model_providers", "mcp_servers"}
+    assert set(thread["config"]) == {"features", "model_providers", "mcp_servers"}
+    assert thread["config"]["features"] == {"apps": False}
     assert set(thread["config"]["mcp_servers"]) == {BRIDGE_SERVER_NAME}
     mcp = thread["config"]["mcp_servers"][BRIDGE_SERVER_NAME]
     assert mcp == {
@@ -1155,7 +1156,9 @@ def test_subscription_mode_logs_in_with_task_local_tokens_and_disables_websocket
             "chatgptPlanType": "pro",
         },
     }
-    provider = sent[3]["params"]["config"]["model_providers"]["alphaapollo"]
+    thread_config = sent[3]["params"]["config"]
+    assert thread_config["features"] == {"apps": False}
+    provider = thread_config["model_providers"]["alphaapollo"]
     assert provider["requires_openai_auth"] is True
     assert provider["supports_websockets"] is False
     assert provider["wire_api"] == "responses"

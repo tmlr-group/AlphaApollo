@@ -891,6 +891,7 @@ class _AppServerDriver:
     def _start_thread(self) -> str:
         sandbox_descriptor = _SANDBOX_WORKSPACE / self._capability.descriptor_path.name
         config = {
+            "features": {"apps": False},
             "model_providers": {
                 self._model_provider: {
                     "name": "AlphaApollo model proxy",
