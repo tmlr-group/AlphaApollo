@@ -222,13 +222,15 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
   requires at least one step), and AlphaApollo derives episode reset seeds
   from the prepared per-scenario rows rather than a run-wide constant.
 - Scored-path status: the canonical profile and backend compose under the
-  *fake* driver (the offline route the composition test pins). Under any
-  real driver the run stops earlier still, at the OpenPI adapter gate
-  (`prediction_horizon` must match the LIBERO adapter's native chunk size
-  10; this Profile pins 1), and no RoboCasa-capable evaluation method
-  exists — the compose path builds the 7-D LIBERO OpenPI adapter, so a
-  12-D action method is a fourth prerequisite for a scored run. Past that
-  gate, `robotics_evaluation` refuses every prepared RoboCasa row. The
+  *fake* driver (the offline route the composition test pins), and the
+  method adapter no longer blocks: the OpenPI chunk gate selects the
+  adapter identity per benchmark (this Profile's `prediction_horizon: 50`
+  matches `RoboCasaOpenPIAdapter`'s native chunk; LIBERO keeps its own 10),
+  and the compose path builds the 12-D RoboCasa OpenPI adapter. The
+  adapter is validated end-to-end on the real runtime (A800, GPU): backend
+  → projection → adapter → fork pi05 server → 50×12 actions → backend
+  execute, steady-state inference 0.08–0.11 s. Past that, under any real
+  driver `robotics_evaluation` still refuses every prepared RoboCasa row. The
   rows deliberately carry no `task_index`/`initial_state_index` (mapping
   scenarios onto them would contradict the backend and the planner), so
   planning refuses at "invalid task_index" first; past that, three more

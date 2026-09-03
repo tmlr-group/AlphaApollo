@@ -401,3 +401,36 @@ def test_public_projection_publishes_the_fork_state_fields() -> None:
     assert proprio.base_position_m == (1.0, 2.0, 0.0)
     assert proprio.base_quaternion_xyzw == (0.0, 0.0, 0.6, 0.8)
     assert proprio.gripper_joint_positions_m == (0.04, 0.05)
+
+
+def test_adapter_maps_camera_roles_to_the_official_input_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A swapped slot assignment (left/right agent views are mirror images)
+    would silently corrupt inference — pin which role lands in which input
+    key with per-call markers through the transform stub.
+    """
+
+    store = ArtifactStore(tmp_path)
+    policy = _FakePolicy()
+
+    def resize_with_pad(image, height, width):
+        marker = np.full((height, width, 3), len(markers), dtype=np.uint8)
+        markers.append(image.copy())
+        return marker
+
+    markers: list[np.ndarray] = []
+    module = types.ModuleType("openpi_client.image_tools")
+    module.resize_with_pad = resize_with_pad  # type: ignore[attr-defined]
+    module.convert_to_uint8 = lambda image: np.asfortranarray(image, dtype=np.uint8)  # type: ignore[attr-defined]
+    package = types.ModuleType("openpi_client")
+    package.image_tools = module  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "openpi_client", package)
+    monkeypatch.setitem(sys.modules, "openpi_client.image_tools", module)
+
+    _infer(_adapter(policy, store), _observation(store))
+    inputs = policy.inputs[0]
+    # 调用顺序 = _CAMERA_ROLES = (FIXED, WRIST, AUXILIARY)；槽位映射必须一致。
+    assert inputs["observation/image"][0, 0, 0] == 0
+    assert inputs["observation/wrist_image"][0, 0, 0] == 1
+    assert inputs["observation/right_image"][0, 0, 0] == 2

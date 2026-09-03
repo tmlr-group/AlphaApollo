@@ -15,9 +15,9 @@
 """Canonical RoboCasa365 observation adapter for the pinned fork Pi0.5 policy.
 
 This module owns only the model boundary: select the three public camera roles,
-decode the content-addressed PNG artifacts, apply the pinned fork image
-transform (no rotation: the reference client feeds the raw robosuite buffers
-straight into ``resize_with_pad``), project public proprioception onto the
+decode the content-addressed PNG artifacts, flip the raw bottom-up buffers
+upright (verified by same-scene byte comparison against the reference
+wrapper) before ``resize_with_pad``, project public proprioception onto the
 ordered 16-D fork state, and validate the complete native 12-D action chunk of
 50. It never resets or steps a robot backend, slices a chunk, retries
 inference, or owns policy lifecycle.
@@ -68,7 +68,7 @@ NATIVE_ACTION_CHUNK_SIZE = 50
 # failing on ordinary float32 drift.
 QUATERNION_NORM_TOLERANCE = 1e-6
 
-ADAPTER_REVISION = "alphaapollo-openpi-robocasa-v1"
+ADAPTER_REVISION = "alphaapollo-openpi-robocasa-v2"
 IMAGE_TRANSFORM_REVISION = (
     f"robocasa-benchmark/openpi@{OPENPI_SOURCE_REVISION}:examples/robocasa/main.py::"
     "flipud_from_raw+resize_with_pad_224+convert_to_uint8"
@@ -368,7 +368,7 @@ class RoboCasaOpenPIAdapter:
                 role.value: RobotImageOrientation.RAW.value for role in _CAMERA_ROLES
             },
             "required_source_image_orientation": "robocasa_simulator_raw",
-            "policy_image_orientation": "raw_no_rotation",
+            "policy_image_orientation": "flipud_from_raw",
             "image_shape": [POLICY_IMAGE_SIZE, POLICY_IMAGE_SIZE, 3],
             "image_dtype": "uint8",
             "state_fields": list(_STATE_FIELDS),

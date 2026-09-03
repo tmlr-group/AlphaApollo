@@ -13,7 +13,10 @@ import yaml
 import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows.resources as resources_module
 import alphaapollo.workflows.robotics as run_module
-from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
+from alphaapollo.common.generation.vla import (
+    LIBERO_OPENPI_ADAPTER_IDENTITY,
+    ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+)
 from alphaapollo.reasoning.robotics import DriverDecision, DriverStopReason
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -219,6 +222,33 @@ def _real_libero_config(tmp_path: Path) -> dict[str, object]:
             "rollouts": "all",
         },
     )
+    return raw
+
+
+def _real_robocasa_config(tmp_path: Path, prediction_horizon: int) -> dict[str, object]:
+    raw = _real_libero_config(tmp_path)
+    profile = raw["evaluation_profile"]
+    assert isinstance(profile, dict)
+    profile.update(
+        profile_id="test_robocasa_v1",
+        benchmark="robocasa",
+        benchmark_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        prediction_horizon=prediction_horizon,
+    )
+    environment = raw["environment"]
+    assert isinstance(environment, dict)
+    environment["options"]["backend"] = {
+        "type": "robocasa",
+        "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
+    }
+    deployment = raw["deployment"]
+    assert isinstance(deployment, dict)
+    deployment["options"]["expected"] = {
+        "openpi_source_revision": ROBOCASA_OPENPI_ADAPTER_IDENTITY.openpi_source_revision,
+        "policy_config": ROBOCASA_OPENPI_ADAPTER_IDENTITY.policy_config,
+        "checkpoint_identity": "robocasa-checkpoint-id",
+        "model_type": ROBOCASA_OPENPI_ADAPTER_IDENTITY.model_type,
+    }
     return raw
 
 
@@ -1273,3 +1303,39 @@ def test_canonical_cli_returns_nonzero_when_every_robot_episode_is_invalid(
     assert run_cli(["--config", str(source), "--quiet"]) == 1
     report = json.loads((tmp_path / "output" / "report.json").read_text(encoding="utf-8"))
     assert report["suites"]["suite_a"]["invalid_episodes"] == 2
+
+
+def test_openpi_adapter_selection_is_benchmark_keyed() -> None:
+    from alphaapollo.common.generation.vla import (
+        LiberoOpenPIAdapter,
+        RoboCasaOpenPIAdapter,
+    )
+    from alphaapollo.workflows import resources as workflow_resources
+
+    identity, cls = workflow_resources._openpi_adapter_for_benchmark("robocasa")
+    assert identity is ROBOCASA_OPENPI_ADAPTER_IDENTITY
+    assert cls is RoboCasaOpenPIAdapter
+    for benchmark in ("libero", "liberopro"):
+        libero_identity, libero_cls = workflow_resources._openpi_adapter_for_benchmark(benchmark)
+        assert libero_identity is LIBERO_OPENPI_ADAPTER_IDENTITY
+        assert libero_cls is LiberoOpenPIAdapter
+    with pytest.raises(ConfigError, match="no pinned OpenPI adapter for benchmark 'aloha'"):
+        workflow_resources._openpi_adapter_for_benchmark("aloha")
+
+
+def test_robocasa_real_driver_chunk_gate_accepts_50_and_refuses_49(
+    tmp_path: Path,
+) -> None:
+    """The per-benchmark chunk gate must check the RoboCasa adapter's native
+    chunk (50), not LIBERO's 10 — a robocasa profile at 50 passes validation
+    and 49 is refused with the robocasa number in the message.
+    """
+
+    (tmp_path / "ok").mkdir()
+    (tmp_path / "bad").mkdir()
+    ok = parse_run_config(_real_robocasa_config(tmp_path / "ok", prediction_horizon=50))
+    validate_composition_config(ok)
+
+    bad = parse_run_config(_real_robocasa_config(tmp_path / "bad", prediction_horizon=49))
+    with pytest.raises(ConfigError, match="'robocasa'.*chunk size 50"):
+        validate_composition_config(bad)
