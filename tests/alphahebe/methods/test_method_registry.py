@@ -35,9 +35,7 @@ def test_registry_keeps_optional_dependencies_lazy_and_refuses_unknown_frontends
 
     with pytest.raises(ValueError, match="unknown optimizer"):
         registry.resolve("optimize_anything", artifact_kind="prompt", media_type="text/plain")
-    assert OptimizeAnythingRequest.__module__ == (
-        "alphahebe.methods.frontends.optimize_anything"
-    )
+    assert OptimizeAnythingRequest.__module__ == ("alphahebe.methods.frontends.optimize_anything")
     optional_modules_after = {
         name for name in sys.modules if name == "textgrad" or name.startswith("skillopt")
     }
