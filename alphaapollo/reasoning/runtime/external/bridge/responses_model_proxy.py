@@ -1003,7 +1003,12 @@ class HostResponsesModelProxy:
     def raise_if_failed(self) -> None:
         errors = self.errors
         if errors:
-            raise ResponsesModelProxyFatalError("Responses model proxy failed") from errors[0]
+            cause = errors[0]
+            if isinstance(cause, ResponsesModelProxyProtocolError):
+                raise ResponsesModelProxyFatalError(
+                    f"Responses model request violated host policy: {cause}"
+                ) from cause
+            raise ResponsesModelProxyFatalError("Responses model proxy failed") from cause
 
     def close(self) -> None:
         """Idempotently revoke the Episode and fail if cleanup is incomplete."""

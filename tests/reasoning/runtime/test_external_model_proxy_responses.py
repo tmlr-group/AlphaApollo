@@ -605,7 +605,7 @@ def test_host_rejects_identity_tool_and_state_changes_before_upstream(
         assert frame["status"] == 403
         assert transport.requests == []
         assert expected in str(host.fatal_error)
-        with pytest.raises(ResponsesModelProxyFatalError):
+        with pytest.raises(ResponsesModelProxyFatalError, match=expected):
             host.raise_if_failed()
     finally:
         host.close()
