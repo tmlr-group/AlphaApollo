@@ -1003,6 +1003,35 @@ def test_thread_start_omits_experimental_fields_without_capability(
     assert "environments" not in thread_start["params"]
 
 
+def test_app_server_rejects_thread_status_if_codex_ignores_the_opt_out_during_turn_start(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _protocol_prefix()
+    lines.insert(
+        -1,
+        _line(
+            {
+                "method": "thread/status/changed",
+                "params": {
+                    "threadId": THREAD_ID,
+                    "status": {"type": "active", "activeFlags": []},
+                },
+            }
+        ),
+    )
+    process = _FakeManagedProcess(lines)
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(
+        CodexAppServerError,
+        match="unexpected app-server notification during turn/start: 'thread/status/changed'",
+    ):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
+
+
 def test_subscription_mode_logs_in_with_task_local_tokens_and_disables_websockets(
     tmp_path: Path,
     bound_capability: Mapping[str, Any],
