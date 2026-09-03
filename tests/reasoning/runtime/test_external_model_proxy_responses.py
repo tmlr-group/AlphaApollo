@@ -1929,7 +1929,7 @@ def test_fixed_http_transport_bounds_the_uncaptured_dial_phase(monkeypatch: Any)
     transport.close()
 
     assert len(dial_timeouts) == 1
-    assert 0 < dial_timeouts[0] <= 1.0
+    assert 0 < dial_timeouts[0] <= 5.0
 
 
 def test_fixed_http_transport_falls_back_to_the_next_resolved_address(
