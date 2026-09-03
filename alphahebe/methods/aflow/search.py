@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
@@ -30,6 +31,7 @@ from alphahebe.methods.aflow.upstream import (
 from alphahebe.search.sampling import MessageLLM
 
 CandidateT = TypeVar("CandidateT")
+_ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def run_aflow_search(
@@ -68,6 +70,11 @@ def run_aflow_search(
         raise ValueError("proposal_attempt_limit must be positive")
     if not isinstance(workspace, (str, Path)):
         raise TypeError("workspace must be a path")
+    artifact_name = artifact_adapter.artifact_name
+    if not isinstance(artifact_name, str):
+        raise TypeError("artifact_adapter.artifact_name must be a string")
+    if not _ARTIFACT_NAME.fullmatch(artifact_name):
+        raise ValueError("artifact_adapter.artifact_name must be a safe path component")
 
     upstream = load_upstream_aflow(aflow_root)
     workspace_path = Path(workspace).expanduser().resolve()
@@ -75,7 +82,7 @@ def run_aflow_search(
         upstream,
         optimizer_llm=optimizer_llm,
         workspace=workspace_path,
-        dataset=artifact_adapter.artifact_name,
+        dataset=artifact_name,
         question_type="code",
         operators=(artifact_adapter.operator_name,),
         sample=sample,

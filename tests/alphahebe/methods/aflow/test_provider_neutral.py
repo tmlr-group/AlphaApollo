@@ -16,6 +16,7 @@ from alphahebe.methods.aflow.contracts import (
     AFlowTrialResult,
 )
 from alphahebe.methods.aflow.runtime import AFlowGraphUtils
+from alphahebe.methods.aflow.search import run_aflow_search
 
 
 def test_aflow_method_does_not_depend_on_prompt_search_implementation() -> None:
@@ -98,6 +99,33 @@ class _Trials:
             candidate_id=candidate_id,
             artifact_digest=_ArtifactAdapter.artifact_digest(candidate),
             score=float(len(candidate.text)),
+        )
+
+
+@pytest.mark.parametrize("artifact_name", ["../escape", "nested/name", "", "."])
+def test_search_rejects_unsafe_artifact_names_before_loading_upstream(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    artifact_name: str,
+) -> None:
+    class UnsafeAdapter(_ArtifactAdapter):
+        pass
+
+    UnsafeAdapter.artifact_name = artifact_name
+    monkeypatch.setattr(
+        "alphahebe.methods.aflow.search.load_upstream_aflow",
+        lambda _root: pytest.fail("upstream must not load for an unsafe artifact name"),
+    )
+
+    with pytest.raises(ValueError, match="safe path component"):
+        run_aflow_search(
+            _Artifact("seed"),
+            lambda _candidate, _candidate_id: pytest.fail("trial must not run"),
+            artifact_adapter=UnsafeAdapter(),
+            aflow_root=tmp_path / "aflow",
+            optimizer_llm=_LLM(),
+            workspace=tmp_path / "workspace",
+            rounds=1,
         )
 
 
