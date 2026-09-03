@@ -1670,12 +1670,12 @@ def _require_environment_namespace(
         raise ResponsesModelProxyProtocolError(
             "Environment namespace fields do not match the reviewed shape"
         )
-    if (
-        namespace.get("type") != "namespace"
-        or namespace.get("name") != _ENVIRONMENT_NAMESPACE
-        or namespace.get("description") != _ENVIRONMENT_NAMESPACE_DESCRIPTION
-    ):
-        raise ResponsesModelProxyProtocolError("Environment namespace identity is invalid")
+    if namespace.get("type") != "namespace":
+        raise ResponsesModelProxyProtocolError("Environment namespace type is invalid")
+    if namespace.get("name") != _ENVIRONMENT_NAMESPACE:
+        raise ResponsesModelProxyProtocolError("Environment namespace name is invalid")
+    if namespace.get("description") != _ENVIRONMENT_NAMESPACE_DESCRIPTION:
+        raise ResponsesModelProxyProtocolError("Environment namespace description is invalid")
     _require_exact_environment_tools(
         namespace.get("tools"),
         expected_tools,
