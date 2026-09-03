@@ -71,6 +71,14 @@ _SUBSCRIPTION_PROVIDER_KEYS = frozenset(
 )
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _BUBBLEWRAP_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
+# Stock Codex 0.151 parses MCP schemas through its bounded JsonSchema type
+# before serializing the model request. These reviewed numeric constraints are
+# enforced by AlphaApollo's Environment but are not model-visible in that
+# pinned release, so the host compares against the same explicit projection.
+_CODEX_0151_OMITTED_SCHEMA_FIELDS = frozenset({"exclusiveMinimum", "maximum", "minimum"})
+_SCHEMA_MAP_CHILDREN = frozenset({"$defs", "definitions", "properties"})
+_SCHEMA_SINGLE_CHILDREN = frozenset({"additionalProperties", "items"})
+_SCHEMA_LIST_CHILDREN = frozenset({"allOf", "anyOf", "oneOf"})
 
 
 class ReviewedCodexSession:
@@ -498,9 +506,32 @@ def _responses_tools(tools: Sequence[Mapping[str, Any]]) -> tuple[ResponsesFunct
             ResponsesFunctionTool(
                 name=tool["name"],
                 description=tool["description"],
-                input_schema=tool["inputSchema"],
+                input_schema=_codex_0151_schema_projection(tool["inputSchema"]),
             )
         )
     if tuple(tool.name for tool in converted) != EVALUATION_TOOL_IDS:
         raise ValueError("reviewed Codex tools do not match the evaluation catalog")
     return tuple(converted)
+
+
+def _codex_0151_schema_projection(value: Any) -> Any:
+    if not isinstance(value, Mapping):
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            return [_codex_0151_schema_projection(item) for item in value]
+        return value
+
+    projected: dict[str, Any] = {}
+    for key, child in value.items():
+        if key in _CODEX_0151_OMITTED_SCHEMA_FIELDS:
+            continue
+        if key in _SCHEMA_MAP_CHILDREN and isinstance(child, Mapping):
+            projected[key] = {
+                name: _codex_0151_schema_projection(schema) for name, schema in child.items()
+            }
+        elif key in _SCHEMA_SINGLE_CHILDREN and isinstance(child, Mapping):
+            projected[key] = _codex_0151_schema_projection(child)
+        elif key in _SCHEMA_LIST_CHILDREN and isinstance(child, Sequence):
+            projected[key] = [_codex_0151_schema_projection(schema) for schema in child]
+        else:
+            projected[key] = child
+    return projected

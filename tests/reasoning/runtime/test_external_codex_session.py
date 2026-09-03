@@ -328,6 +328,30 @@ def _bind(session: CodexSession, workspace: Path) -> None:
     )
 
 
+def test_responses_tools_match_codex_0151_numeric_schema_projection() -> None:
+    tools = list(_tools())
+    tools[0]["inputSchema"] = {
+        "type": "object",
+        "properties": {
+            "maximum": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "exclusiveMinimum": -1,
+            }
+        },
+        "additionalProperties": False,
+    }
+
+    projected = session_module._responses_tools(tools)[0].as_request_record()
+
+    assert projected["parameters"] == {
+        "type": "object",
+        "properties": {"maximum": {"type": "number"}},
+        "additionalProperties": False,
+    }
+
+
 def test_reviewed_facade_pins_release_and_keeps_provider_secret_host_only(
     tmp_path: Path,
     strict_dependencies: tuple[_Release, list[tuple[Path, Path]]],
