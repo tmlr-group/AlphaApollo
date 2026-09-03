@@ -235,11 +235,13 @@ def test_adapter_builds_the_pinned_request_and_validates_the_complete_chunk(
     assert evidence["input"]["state_shape"] == [16]
 
 
-def test_adapter_pins_no_rotation_before_resize(
+def test_adapter_pins_vertical_flip_before_resize(
     tmp_path: Path, image_tools_stub: list[np.ndarray]
 ) -> None:
-    """The reference client feeds raw robosuite buffers without flipping:
-    the decoded artifact must reach resize_with_pad exactly as stored."""
+    """The pinned robosuite raw buffer is bottom-up while the reference
+    client consumes the wrapper's upright image (same-scene byte comparison
+    on the real runtime, 2026-09-03): the decoded artifact must be flipped
+    vertically before resize_with_pad."""
 
     store = ArtifactStore(tmp_path)
     policy = _FakePolicy()
@@ -248,9 +250,9 @@ def test_adapter_pins_no_rotation_before_resize(
     fixed, wrist, right = _raw_frames()
     received = image_tools_stub
     assert len(received) == 3
-    np.testing.assert_array_equal(received[0], fixed)
-    np.testing.assert_array_equal(received[1], wrist)
-    np.testing.assert_array_equal(received[2], right)
+    np.testing.assert_array_equal(received[0], fixed[::-1])
+    np.testing.assert_array_equal(received[1], wrist[::-1])
+    np.testing.assert_array_equal(received[2], right[::-1])
 
 
 def test_adapter_rejects_a_non_unit_base_quaternion(tmp_path: Path) -> None:

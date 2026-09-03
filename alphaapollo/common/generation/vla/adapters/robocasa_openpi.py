@@ -71,7 +71,7 @@ QUATERNION_NORM_TOLERANCE = 1e-6
 ADAPTER_REVISION = "alphaapollo-openpi-robocasa-v1"
 IMAGE_TRANSFORM_REVISION = (
     f"robocasa-benchmark/openpi@{OPENPI_SOURCE_REVISION}:examples/robocasa/main.py::"
-    "resize_with_pad_224+convert_to_uint8_no_rotation"
+    "flipud_from_raw+resize_with_pad_224+convert_to_uint8"
 )
 ACTION_EXTRACTION_REVISION = (
     f"robocasa-benchmark/openpi@{OPENPI_SOURCE_REVISION}:"
@@ -498,12 +498,15 @@ class RoboCasaOpenPIAdapter:
                 f"dtype={decoded.dtype}"
             )
 
-        # No rotation here, by pin: the reference client feeds the raw
-        # robosuite buffers straight into resize_with_pad, so the artifact is
-        # forwarded as decoded. LIBERO's 180-degree flip is that benchmark's
-        # own training-time convention, not RoboCasa's.
+        # Vertical flip here, by measurement: the pinned robosuite raw buffer
+        # is stored bottom-up (same as LIBERO), while the reference client
+        # consumes the wrapper's upright image — verified by same-scene,
+        # same-seed byte comparison on the real runtime (2026-09-03): the
+        # flip lowers the mean pixel difference from ~71 to ~27. LIBERO's
+        # 180-degree flip is that benchmark's own training-time convention.
+        upright = np.ascontiguousarray(decoded[::-1])
         resized = image_tools.resize_with_pad(
-            decoded,
+            upright,
             POLICY_IMAGE_SIZE,
             POLICY_IMAGE_SIZE,
         )
