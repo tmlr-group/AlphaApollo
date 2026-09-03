@@ -284,12 +284,18 @@ binary is below the enforced floor; use a reviewed 0.12+ build and point
 entrypoint and required host inputs are documented in
 `examples/robotics/README.md`.
 
-Protocol, header-boundary, release, and isolation checks do not by themselves
-make this condition Ready. A real LIBERO + OpenPI + SAM3 diagnostic Episode is
-still required for each of `api_key` and `subscription`, together with
-separate full-stack timeout and cancellation runs that prove process, socket,
-workspace, Environment, and proxy cleanup. Those four acceptance runs have not
-yet been completed, so this documentation does not claim that #427 is Ready.
+The required A800 acceptance diagnostics are complete. Both `api_key` and
+`subscription` produced one valid, successful native Codex + MCP + LIBERO +
+OpenPI + SAM3 diagnostic Episode with no authentication fallback and complete
+credential, process, socket, workspace, and port cleanup. The subscription run
+used the reviewed `gpt-5.6-luna` model. The API relay did not offer Luna, so its
+connectivity diagnostic used the available `gpt-5.6-terra`; this does not
+change the reviewed Luna configuration or the later scored comparison in
+#375. Separate fake-credential runs exercised the reviewed provider deadline
+and one operator `SIGINT`, then proved that the tracked process groups, UDS
+sockets, Episode workspace, provider connection, temporary paths, services,
+ports, and GPU returned to their baselines. These diagnostics satisfy the
+#421 Ready gate for #427.
 
 `type: podman` is a transitional compatibility route for agent migrations that
 have not yet moved to Bubblewrap. It injects the same shared runner into the

@@ -306,12 +306,17 @@ binary is executable for a real run, and composition performs the authoritative
 Linux/version/isolation preflight. `--dry-run` deliberately does neither, so it
 can be used to inspect configuration on a non-Linux workstation.
 
-The protocol, release, header-boundary, and Bubblewrap checks completed so far
-are not the final acceptance evidence. One real LIBERO + OpenPI + SAM3 Episode
-must still complete in each of `api_key` and `subscription` mode, and separate
-full-stack timeout and cancellation runs must still prove process, socket,
-workspace, Environment, and model-proxy cleanup. Those runs remain outstanding;
-the native Codex PR must not be described as Ready until they pass.
+The required A800 acceptance diagnostics have completed. `api_key` and
+`subscription` each produced one valid, successful native Codex + MCP + LIBERO
++ OpenPI + SAM3 Episode with no authentication fallback and complete cleanup.
+The subscription run used the reviewed `gpt-5.6-luna`; because the API relay
+did not offer Luna, its connectivity-only diagnostic used available
+`gpt-5.6-terra` without changing the reviewed configuration or #375's later
+scored comparison. Separate fake-credential provider-timeout and operator
+`SIGINT` runs proved process-group, socket, workspace, provider-connection,
+temporary-path, service, port, and GPU cleanup. Together with the accepted
+Codex 0.151.0 release artifacts, these runs satisfy #421's Ready gate for the
+native Codex PR.
 
 Issue #374 adds a separate diagnostic leaf for Pi's configured default. It
 uses the host `pi` executable, passes no CLI provider, model, or thinking
