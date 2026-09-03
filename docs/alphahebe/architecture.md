@@ -97,8 +97,9 @@ claim an unsupported lifecycle and is intentionally absent.
 - AFlow's provider-neutral source loading and search mechanics live under
   `alphahebe.methods.aflow`; AlphaApollo-specific Workflow conversion and execution
   remain in the application adapter.
-- Optional dependencies are method-specific and loaded lazily after capability
-  matching.
+- Concrete prompt-method dependencies are loaded lazily after capability matching.
+  OptimizeAnything is selected through its explicit frontend request rather than the
+  incompatible `optimize_text(...)` method registry contract.
 
 ## Migration map
 

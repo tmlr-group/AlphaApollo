@@ -75,16 +75,6 @@ def builtin_optimizer_specs() -> tuple[OptimizerSpec, ...]:
                 accepts_diagnostic_feedback=True,
             ),
         ),
-        OptimizerSpec(
-            "optimize_anything",
-            "alphahebe.methods.frontends.optimize_anything:optimize_anything",
-            OptimizerCapabilities(
-                frozenset({"prompt", "workflow", "skill"}),
-                text,
-                supports_multi_component=True,
-                accepts_diagnostic_feedback=True,
-            ),
-        ),
     )
 
 
