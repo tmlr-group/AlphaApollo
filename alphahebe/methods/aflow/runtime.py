@@ -46,12 +46,11 @@ class AFlowGraphUtils(Generic[CandidateT]):
                     f"resume round {initial_round} has no complete artifact: {target}"
                 )
             return
-        target = self.workflows_path / "round_1"
-        result_path = self.workflows_path / "results.json"
-        if result_path.exists() or (target / "artifact.txt").exists():
+        if self.root_path.is_dir() and any(self.root_path.iterdir()):
             raise AFlowAdapterError(
-                f"AFlow workspace already contains a run; use a new workspace: {self.root_path}"
+                f"AFlow artifact workspace is not empty; use a new workspace: {self.root_path}"
             )
+        target = self.workflows_path / "round_1"
         target.mkdir(parents=True, exist_ok=True)
         self._write_artifact(target, self._fixture)
         (target / "modification.txt").write_text(

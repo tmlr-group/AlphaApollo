@@ -9,7 +9,7 @@ import pytest
 
 from alphahebe.artifacts import ArtifactMutation
 from alphahebe.control import SearchTrialFeedback, TrialBudget
-from alphahebe.methods.aflow import AFlowWorkflowOptimizer
+from alphahebe.methods.aflow import AFlowAdapterError, AFlowWorkflowOptimizer
 from alphahebe.methods.aflow.contracts import (
     AFlowSearchRecord,
     AFlowSearchResult,
@@ -187,6 +187,27 @@ def test_graph_utils_round_trips_a_non_alphaapollo_artifact(tmp_path: Path) -> N
         "kind": "text",
         "paths": ["text"],
     }
+
+
+def test_graph_utils_refuses_to_overwrite_a_nonempty_artifact_workspace(
+    tmp_path: Path,
+) -> None:
+    occupied = tmp_path / "occupied"
+    occupied.mkdir()
+    sentinel = occupied / "notes.txt"
+    sentinel.write_text("keep me", encoding="utf-8")
+    graph_utils = AFlowGraphUtils(
+        occupied,
+        _Artifact("seed"),
+        _UpstreamGraphUtils(),
+        _ArtifactAdapter(),
+    )
+
+    with pytest.raises(AFlowAdapterError, match="artifact workspace is not empty"):
+        graph_utils.bootstrap(1)
+
+    assert sentinel.read_text(encoding="utf-8") == "keep me"
+    assert not graph_utils.workflows_path.exists()
 
 
 def test_optimizer_uses_a_provider_neutral_artifact_adapter(
