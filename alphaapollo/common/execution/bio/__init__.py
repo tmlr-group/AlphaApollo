@@ -21,6 +21,16 @@ from .state import (
     state_inference_output_is_reusable,
     state_inference_receipt_path,
 )
+from .state_eligibility import (
+    ResolvedStateModelSpec,
+    StateEligibilityReport,
+    StateEligibilityRow,
+    assess_state_eligibility,
+    build_state_eligibility_report,
+    load_reviewed_state_models,
+    load_state_eligibility_report,
+    write_state_eligibility_report,
+)
 from .state_model import (
     StateModelBinding,
     StateModelSpec,
@@ -39,6 +49,7 @@ __all__ = [
     "EvolutionRunState",
     "ProposalContext",
     "RankingStrategy",
+    "ResolvedStateModelSpec",
     "RevisionEvaluation",
     "ScientificToolExecutionError",
     "STATE_CHECKPOINT_SHA256",
@@ -49,9 +60,15 @@ __all__ = [
     "StatePublicMapping",
     "StateRuntimeBinding",
     "StateEvolutionRunner",
+    "StateEligibilityReport",
+    "StateEligibilityRow",
     "StateScientificToolClient",
     "VC_BASELINE_REVISION",
     "VCBaselineRanking",
+    "assess_state_eligibility",
+    "build_state_eligibility_report",
+    "load_reviewed_state_models",
+    "load_state_eligibility_report",
     "rank_vc_effects",
     "load_state_inference_receipt",
     "load_state_model_binding",
@@ -61,4 +78,5 @@ __all__ = [
     "run_state_sandbox_inference",
     "state_inference_output_is_reusable",
     "state_inference_receipt_path",
+    "write_state_eligibility_report",
 ]
