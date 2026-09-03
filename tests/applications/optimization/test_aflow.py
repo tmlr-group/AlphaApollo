@@ -34,9 +34,7 @@ from alphahebe.methods.aflow.upstream import (
 )
 from alphahebe.search.sampling import MessageLLM
 
-_OFFICIAL_AFLOW_SOURCE_DIGEST = (
-    "bf95dcefdd443de53313b7a13986d330a9647cbc22333853b7f183ad37d57009"
-)
+_OFFICIAL_AFLOW_SOURCE_DIGEST = "bf95dcefdd443de53313b7a13986d330a9647cbc22333853b7f183ad37d57009"
 
 
 class _StaticLLM:
