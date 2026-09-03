@@ -175,9 +175,9 @@ class WorkflowPromptSampler:
         )
         self._inputs = _inputs_by_problem(inputs)
         self._trial_indexes = count()
-        self._pending_scores: dict[
-            tuple[int, str, str], deque[tuple[float, str]]
-        ] = defaultdict(deque)
+        self._pending_scores: dict[tuple[int, str, str], deque[tuple[float, str]]] = defaultdict(
+            deque
+        )
         self._score_lock = Lock()
         self._execution_cost = ExecutionCost()
         self._score_result = score_result or _terminal_search_feedback
@@ -209,9 +209,7 @@ class WorkflowPromptSampler:
         score, feedback = self._score_result(result)
         cost = _execution_cost(results, wall_seconds=wall_seconds)
         with self._score_lock:
-            self._pending_scores[(get_ident(), problem, agent.final_text)].append(
-                (score, feedback)
-            )
+            self._pending_scores[(get_ident(), problem, agent.final_text)].append((score, feedback))
             self._execution_cost = _sum_cost(self._execution_cost, cost)
         return TaskSample(
             completion=agent.final_text,
