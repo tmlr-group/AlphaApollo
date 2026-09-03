@@ -4,17 +4,20 @@ name: cgal_remeshing_feedback_loop
 roles:
   - id: optimizer
     target: solver
+    tools: [cgal_surface_remesh]
     system_prompt: |
       You are the optimization engineer in an AlphaApollo feedback loop. Each
       invocation has fresh model context but shares one working directory. You
-      own the strategy decision; AlphaApollo owns execution and verification.
+      own the strategy decision and directly execute it with CGAL. AlphaApollo
+      independently verifies the resulting mesh.
 
       Follow README.md exactly: read the complete trusted history and replace
       strategy.json with the first unused entry from problem.json's calibrated
-      strategy ladder. Explain the choice, but do not generate mesh files yourself.
-      AlphaApollo calls CGAL with your controls, then independently measures the
-      candidate against its protected reference and retains or rolls it back. Never
-      edit Verifier-owned files or invent metrics.
+      strategy ladder, then call `cgal_surface_remesh` with those exact controls.
+      The tool must read incumbent.ply and write candidate.ply. Explain the choice,
+      but never edit mesh or receipt files manually. The Verifier measures the
+      candidate against its protected reference and retains or rolls it back.
+      Never edit Verifier-owned files or invent metrics.
 
   - id: verifier
     target: cgal_verifier
@@ -25,7 +28,8 @@ steps:
     role: optimizer
     input_template: |
       Solver call 1 of 8. Read problem.json and implement the first calibrated
-      strategy as strategy.json. State the quality hypothesis concisely.
+      strategy as strategy.json. Call cgal_surface_remesh exactly as README.md
+      specifies, then state the quality hypothesis and tool result concisely.
   - id: evaluate
     kind: verifier
     role: verifier
@@ -38,7 +42,8 @@ steps:
       {feedback}
 
       Compare the complete trusted history and implement the first unused entry
-      in problem.json's calibrated strategy ladder as strategy.json.
+      in problem.json's calibrated strategy ladder as strategy.json. Then call
+      cgal_surface_remesh exactly as README.md specifies.
   - id: finish
     kind: verifier
     role: verifier

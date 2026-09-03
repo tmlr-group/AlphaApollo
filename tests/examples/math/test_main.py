@@ -71,7 +71,7 @@ def test_display_path_accepts_publish_targets_outside_the_repository(tmp_path: P
     assert _display_path(target) == str(target)
 
 
-def test_cgal_demo_pins_sol_high_and_workflow_owned_tool_execution(tmp_path: Path) -> None:
+def test_cgal_demo_pins_sol_high_and_solver_owned_tool_execution(tmp_path: Path) -> None:
     config = configured_run(
         TASKS["cgal-remeshing"],
         run_root=tmp_path / "cgal-remeshing",
@@ -84,9 +84,10 @@ def test_cgal_demo_pins_sol_high_and_workflow_owned_tool_execution(tmp_path: Pat
 
     assert runtime.options["model"] == "gpt-5.6-sol"
     assert runtime.options["session"]["model"] == "gpt-5.6-sol"
-    assert runtime.options["session"]["sandbox"] == "workspace-write"
+    assert runtime.options["session"]["sandbox"] is None
+    assert runtime.options["session"]["eventless_error_retries"] == 2
     assert runtime.options["session"]["config_overrides"] == ('model_reasoning_effort="high"',)
-    assert config.workflow.roles[0].tools == ()
+    assert config.workflow.roles[0].tools == ("cgal_surface_remesh",)
 
 
 def test_command_line_model_override_replaces_the_cgal_default(tmp_path: Path) -> None:

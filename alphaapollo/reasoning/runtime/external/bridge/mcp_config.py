@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.execution.tools.base import PUBLIC_TOOL_IDS
@@ -47,6 +48,11 @@ BRIDGE_MODULE = "alphaapollo.reasoning.runtime.external.bridge.mcp_server"
 #: Declared here rather than in the server so composition can name it without
 #: importing the optional ``mcp`` dependency.
 BRIDGE_SERVER_NAME = "alphaapollo"
+
+# The external agent starts stdio MCP servers from its isolated workspace, not
+# from the repository. Keep the bridge importable from both a source checkout
+# and an installed wheel without relying on the operator's current directory.
+_PACKAGE_PARENT = str(Path(__file__).resolve().parents[5])
 
 _STDIO_KEYS = frozenset({"command", "args", "env"})
 _HTTP_KEYS = frozenset({"url", "headers"})
@@ -79,7 +85,11 @@ def alphaapollo_bridge(
         if timeout_s is not None or max_tool_calls is not None:
             raise ValueError("Environment-owned limits cannot also be declared on the MCP bridge")
         args.extend(("--environment-socket", environment_socket))
-    return {"command": sys.executable, "args": args}
+    return {
+        "command": sys.executable,
+        "args": args,
+        "env": {"PYTHONPATH": _PACKAGE_PARENT},
+    }
 
 
 def normalize_mcp_servers(servers: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:

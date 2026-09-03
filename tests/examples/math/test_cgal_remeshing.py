@@ -10,11 +10,13 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.common.execution.tools import ToolCatalog, ToolResponse
+from alphaapollo.common.execution.tools import ToolCatalog
 from alphaapollo.common.execution.tools.cgal import (
     CGAL_SURFACE_REMESH_SPEC,
     CGAL_SURFACE_REMESH_TOOL_ID,
 )
+from alphaapollo.reasoning.verification import VerificationRequest
+from alphaapollo.workflows.config import load_workflow_config
 from examples.math.cgal_remeshing.contracts import (
     CGAL_REMESH_SPEC,
     FIXTURE_ID,
@@ -25,6 +27,7 @@ from examples.math.cgal_remeshing.problem import (
     RemeshingDataError as StrategyError,
 )
 from examples.math.cgal_remeshing.problem import (
+    RemeshingRound,
     invariant_errors,
     load_suite,
     metric_rank,
@@ -36,6 +39,7 @@ from examples.math.cgal_remeshing.verifier import CgalFeedbackVerifier
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 SUITE_PATH = REPOSITORY_ROOT / "examples" / "math" / "cgal_remeshing" / "instances" / "suite.json"
+WORKFLOW_PATH = REPOSITORY_ROOT / "examples" / "math" / "cgal_remeshing" / "workflow.yaml"
 
 
 class RecordingRunner:
@@ -86,52 +90,43 @@ def test_suite_and_strategy_have_one_strict_bounded_contract() -> None:
         parse_strategy({**raw_strategy, "unexpected": True})
 
 
-class RecordingCandidateTool:
-    def __init__(self) -> None:
-        self.calls: list[tuple[Any, Any]] = []
+def test_packaged_workflow_exposes_cgal_directly_to_the_solver() -> None:
+    workflow = load_workflow_config(WORKFLOW_PATH)
 
-    def execute(self, request: Any, context: Any) -> ToolResponse:
-        self.calls.append((request, context))
-        return ToolResponse(call_id=request.call_id, tool_id=request.tool_id)
+    optimizer = next(role for role in workflow.roles if role.id == "optimizer")
+    verifier = next(role for role in workflow.roles if role.id == "verifier")
+    assert optimizer.tools == (CGAL_SURFACE_REMESH_TOOL_ID,)
+    assert verifier.tools == ()
 
 
-def test_feedback_verifier_runs_cgal_after_the_agent_selects_controls(tmp_path: Path) -> None:
-    suite = load_suite(SUITE_PATH)
+def test_finalizer_refuses_to_publish_a_toolless_round(tmp_path: Path) -> None:
     verifier = CgalFeedbackVerifier(
-        suite,
+        load_suite(SUITE_PATH),
         workspace=tmp_path / "agent",
         algorithm_versions=tmp_path / "versions",
-        round_budget=8,
+        round_budget=1,
         timeout_s=30,
     )
-    tool = RecordingCandidateTool()
-    verifier._candidate_tool = tool
-    strategy = parse_strategy(
-        {
-            "algorithm": "calibrated first step",
-            "focus": "quality",
-            "batch_faces": 1200,
-            "target_edge_scale": 0.95,
-            "placement_policy": "bounded_normal_change",
-        }
+    verifier._rounds.append(
+        RemeshingRound(
+            iteration=1,
+            agent_summary="",
+            strategy_sha256="",
+            code_changed=False,
+            strategy=None,
+            status="invalid",
+            candidate_metrics=None,
+            tool_receipt=None,
+            retained_metrics={},
+            snapshot_sha256=None,
+            agent_seconds=1.0,
+            evaluation_seconds=1.0,
+            error="external agent failed",
+        )
     )
 
-    verifier._generate_candidate(strategy, iteration=1)
-
-    assert len(tool.calls) == 1
-    request, context = tool.calls[0]
-    assert request.source == "workflow"
-    assert request.arguments == {
-        "input_mesh": "incumbent.ply",
-        "output_mesh": "candidate.ply",
-        "face_budget": 50_000,
-        "focus": "quality",
-        "batch_faces": 1200,
-        "target_edge_scale": 0.95,
-        "placement_policy": "bounded_normal_change",
-    }
-    assert context.actor == "optimizer"
-    assert context.timeout_s == 30
+    with pytest.raises(RuntimeError, match="tool-less rounds: 1"):
+        verifier._finish(VerificationRequest(request_id="finish", problem="p", candidate=""))
 
 
 def test_metric_rank_and_invariants_prefer_legal_lower_error() -> None:

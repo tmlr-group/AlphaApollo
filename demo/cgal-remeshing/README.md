@@ -20,6 +20,10 @@ The independently verified poor-triangle count improves monotonically from 2,310
 2,203 while surface error, topology, the 50,000-face budget, and intersection checks
 remain valid.
 
+This checked-in replay predates direct Solver tool wiring and remains visualization
+data only; it is not claimed as evidence of model-initiated CGAL calls. New runs now
+fail closed unless every round contains a matching Solver tool receipt.
+
 The page reads the same canonical replay as the shared math demo from
 `demo/bundles/math/cgal-remeshing/run-data.js`. Its baseline/current comparison is
 projected from all nine saved CGAL PLY snapshots: surface points, poor-triangle

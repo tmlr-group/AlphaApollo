@@ -9,10 +9,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.tools import ExecutionContext, ToolRequest
+from alphaapollo.common.execution.tools import ToolRequest
 from alphaapollo.common.execution.tools.cgal import (
     CGAL_SURFACE_REMESH_TOOL_ID,
-    CgalSurfaceRemeshTool,
     receipt_path_for,
 )
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
@@ -59,10 +58,10 @@ CALIBRATED_STRATEGY_LADDER = (
 
 WORKSPACE_README = """# CGAL feature-preserving remeshing workspace
 
-AlphaApollo calls Codex eight times in this same directory. Codex proposes one
-bounded strategy. The Workflow then calls `cgal_surface_remesh` to produce the
-candidate, independently scores it against a protected reference, and retains or
-rolls back the best legal mesh.
+AlphaApollo calls Codex eight times in this same directory. On every invocation,
+Codex proposes one bounded strategy and directly calls the model-visible
+`cgal_surface_remesh` tool. The Verifier then independently scores the produced
+mesh against a protected reference and retains or rolls back the best legal mesh.
 
 For each invocation:
 
@@ -70,8 +69,13 @@ For each invocation:
 2. Select the first unused entry in `problem.json`'s `strategy_ladder`.
 3. Replace `strategy.json` with that entry's controls, the fixed
    `bounded_normal_change` placement policy, and a concise `algorithm` hypothesis.
-4. Finish with a concise evidence-based summary. Do not create mesh or receipt
-   files; those are Workflow-owned outputs.
+4. Call `cgal_surface_remesh` with `input_mesh="incumbent.ply"`,
+   `output_mesh="candidate.ply"`, `face_budget=50000`, and the exact `focus`,
+   `batch_faces`, `target_edge_scale`, and `placement_policy` from strategy.json.
+   You may revise strategy.json and retry after reading preview metrics; the final
+   call must overwrite candidate.ply with controls matching the final strategy.json.
+5. Finish with a concise evidence-based summary of the tool result. Never create
+   or edit mesh and receipt files manually; only the CGAL tool may write them.
 
 `strategy.json` must contain exactly:
 
@@ -135,7 +139,6 @@ class CgalFeedbackVerifier(Verifier):
         self._previous_digest = hashlib.sha256(STARTER_STRATEGY.encode()).hexdigest()
         self._session: CgalToolSession | None = None
         self._runner: CgalToolRunner | None = None
-        self._candidate_tool: CgalSurfaceRemeshTool | None = None
         self._incumbent: CgalInvocation | None = None
         self._baseline_metrics: dict[str, Any] | None = None
         self._engine_version = ""
@@ -157,10 +160,6 @@ class CgalFeedbackVerifier(Verifier):
             self._suite,
             self._workspace,
             incumbent_mesh=self._runner.snapshot_path(self._incumbent.result["snapshot_id"]),
-        )
-        self._candidate_tool = CgalSurfaceRemeshTool(
-            working_directory=self._workspace,
-            default_timeout_s=self._timeout_s,
         )
 
     def verify_batch(
@@ -209,6 +208,14 @@ class CgalFeedbackVerifier(Verifier):
     def _finish(self, request: VerificationRequest) -> VerificationResult:
         if len(self._rounds) != self._round_budget:
             raise RuntimeError("CGAL finalizer received the wrong round count")
+        failed_rounds = [
+            round_.iteration
+            for round_ in self._rounds
+            if round_.error is not None or round_.tool_receipt is None
+        ]
+        if failed_rounds:
+            joined = ", ".join(str(iteration) for iteration in failed_rounds)
+            raise RuntimeError(f"CGAL finalizer refuses failed or tool-less rounds: {joined}")
         if self._baseline_metrics is None or self._incumbent is None:
             raise RuntimeError("CGAL finalizer has no successful real-tool baseline")
         if self._evidence_path is not None:
@@ -257,7 +264,6 @@ class CgalFeedbackVerifier(Verifier):
             except json.JSONDecodeError as exc:
                 raise RemeshingDataError(f"strategy.json is not one JSON object: {exc}") from exc
             strategy = parse_strategy(raw_strategy)
-            self._generate_candidate(strategy, iteration)
             candidate, tool_receipt = self._load_generated_candidate(strategy, iteration)
             candidate_metrics = dict(candidate.result["metrics"])
             snapshot_sha256 = str(candidate.result["snapshot_sha256"])
@@ -351,44 +357,12 @@ class CgalFeedbackVerifier(Verifier):
             self._algorithm_versions / "round-00-baseline.ply",
         )
 
-    def _generate_candidate(self, strategy: RemeshingStrategy, iteration: int) -> None:
-        """Run the canonical CGAL tool with the Agent-selected bounded controls."""
-
-        assert self._candidate_tool is not None
-        request = ToolRequest(
-            call_id=f"workflow-cgal-round-{iteration:02d}",
-            tool_id=CGAL_SURFACE_REMESH_TOOL_ID,
-            arguments={
-                "input_mesh": INCUMBENT_FILENAME,
-                "output_mesh": CANDIDATE_FILENAME,
-                "face_budget": self._suite.face_budget,
-                "focus": strategy.focus,
-                "batch_faces": strategy.batch_faces,
-                "target_edge_scale": strategy.target_edge_scale,
-                "placement_policy": strategy.placement_policy,
-            },
-            source="workflow",
-        )
-        response = self._candidate_tool.execute(
-            request,
-            ExecutionContext(
-                session_id="cgal-remeshing-workflow",
-                actor="optimizer",
-                timeout_s=self._timeout_s,
-            ),
-        )
-        if response.exit_code != 0:
-            diagnostic = response.stderr.strip() or response.stdout.strip() or "no diagnostic"
-            raise CgalProcessError(
-                f"cgal_surface_remesh failed with code {response.exit_code}: {diagnostic}"
-            )
-
     def _load_generated_candidate(
         self,
         strategy: RemeshingStrategy,
         iteration: int,
     ) -> tuple[CgalInvocation, dict[str, Any]]:
-        """Validate the Workflow tool receipt, then independently score its output mesh."""
+        """Validate the Solver tool receipt, then independently score its output mesh."""
 
         assert self._runner is not None
         candidate_path = self._workspace / CANDIDATE_FILENAME
@@ -396,7 +370,9 @@ class CgalFeedbackVerifier(Verifier):
         try:
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            raise RemeshingDataError(f"CGAL tool receipt is unreadable: {exc}") from exc
+            raise RemeshingDataError(
+                f"Solver did not leave a readable cgal_surface_remesh receipt: {exc}"
+            ) from exc
         expected_controls = {
             "face_budget": self._suite.face_budget,
             "focus": strategy.focus,
@@ -433,7 +409,7 @@ class CgalFeedbackVerifier(Verifier):
                 "output_mesh": CANDIDATE_FILENAME,
                 **expected_controls,
             },
-            source="workflow_tool_receipt",
+            source="agent_tool_receipt",
         )
         return CgalInvocation(request=request, result=result), receipt
 
