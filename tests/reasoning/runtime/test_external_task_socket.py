@@ -92,6 +92,7 @@ def _request(client: AuthenticatedTaskSocketClient, request_id: str, method: str
     response = client.request(message)
     if method == "tools/call":
         acknowledgement = client.request(_delivery_ack(request_id, status="ok"))
+        assert acknowledgement["id"] == f"delivery-{request_id}"
         assert acknowledgement["result"] == {}
     return response
 
@@ -788,6 +789,77 @@ def test_stdio_relay_forwards_unwrapped_mcp_json_rpc_without_an_external_process
     assert [response["id"] for response in responses] == [1, 2, 3]
     assert responses[1]["result"]["tools"][0]["name"] == "bash"
     assert responses[2]["result"] == {}
+
+
+def test_stdio_relay_remains_connected_after_a_tool_result_acknowledgement(
+    tmp_path: Path,
+) -> None:
+    class _Environment:
+        def __init__(self) -> None:
+            self.actions: list[Mapping[str, Any]] = []
+
+        def step(self, action: Mapping[str, Any]) -> EnvironmentTransition:
+            self.actions.append(action)
+            return EnvironmentTransition(observation="moved", reward=0.0, done=False)
+
+    environment = _Environment()
+    owner = RuntimeEnvironmentTaskSocket(
+        environment,
+        tmp_path / TASK_SOCKET_DESCRIPTOR_NAME,
+        episode_id="relay-two-calls",
+        tool_ids=("bash",),
+    )
+    messages = (
+        {
+            "jsonrpc": "2.0",
+            "id": "initialize",
+            "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "clientInfo": {"name": "relay", "version": "1"},
+                "capabilities": {},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": "move-once",
+            "method": "tools/call",
+            "params": {"name": "bash", "arguments": {"command": "move once"}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": "move-twice",
+            "method": "tools/call",
+            "params": {"name": "bash", "arguments": {"command": "move twice"}},
+        },
+    )
+    source = io.BytesIO(
+        b"".join(
+            json.dumps(message, separators=(",", ":")).encode() + b"\n" for message in messages
+        )
+    )
+    destination = io.BytesIO()
+    try:
+        serve_stdio_task_socket(
+            str(owner.descriptor_path),
+            episode_id="relay-two-calls",
+            input_stream=source,
+            output_stream=destination,
+        )
+    finally:
+        owner.close()
+
+    responses = [json.loads(line) for line in destination.getvalue().splitlines()]
+    assert [response["id"] for response in responses] == [
+        "initialize",
+        "move-once",
+        "move-twice",
+    ]
+    assert all(response["result"]["isError"] is False for response in responses[1:])
+    assert len(environment.actions) == 2
+    assert len(owner.transitions) == 2
+    assert owner.errors == ()
 
 
 def test_mcp_connection_eof_before_delivery_ack_seals_the_action_boundary(

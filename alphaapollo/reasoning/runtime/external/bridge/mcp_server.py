@@ -261,7 +261,7 @@ class _MCPTaskSocketSession:
             return self._handle_delivery_ack(
                 is_notification=is_notification,
                 params=params,
-                request_id=request_id,
+                ack_request_id=request_id,
             )
 
         if method == "ping":
@@ -382,7 +382,7 @@ class _MCPTaskSocketSession:
         *,
         is_notification: bool,
         params: Mapping[str, Any],
-        request_id: Any,
+        ack_request_id: Any,
     ) -> Mapping[str, Any]:
         if is_notification:
             self._fail_pending_delivery(
@@ -409,9 +409,9 @@ class _MCPTaskSocketSession:
             # A tools/call rejected before dispatch has no action boundary to
             # acknowledge. The relay cannot know that from the standard MCP
             # response alone, so its otherwise-valid private ACK is harmless.
-            return _json_rpc_result(request_id, {})
-        request_id, attempted = pending
-        if acknowledged_id != request_id:
+            return _json_rpc_result(ack_request_id, {})
+        tool_request_id, attempted = pending
+        if acknowledged_id != tool_request_id:
             self._fail_pending_delivery(
                 RuntimeError("MCP relay acknowledged the wrong tool result")
             )
@@ -424,7 +424,7 @@ class _MCPTaskSocketSession:
                 RuntimeError("MCP relay could not deliver the tool result to its stdio client"),
                 action_attempted=attempted,
             )
-        return _json_rpc_result(request_id, {})
+        return _json_rpc_result(ack_request_id, {})
 
     def _fail_pending_delivery(self, exc: BaseException) -> None:
         pending = self._pending_delivery
