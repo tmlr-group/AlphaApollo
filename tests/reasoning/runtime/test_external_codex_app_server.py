@@ -2600,7 +2600,62 @@ def test_app_server_rejects_cli_version_before_robot_turn(
     assert process.close_calls == 1
 
 
-def test_app_server_rejects_mcp_failures_and_reaps(
+@pytest.mark.parametrize(
+    ("failed_fields", "expected_content"),
+    [
+        (
+            {
+                "result": {
+                    "content": [{"type": "text", "text": "action budget exhausted"}],
+                    "structuredContent": {"ok": False},
+                },
+                "error": None,
+            },
+            "action budget exhausted",
+        ),
+        (
+            {"result": None, "error": {"message": "bridge transport lost"}},
+            "bridge transport lost",
+        ),
+    ],
+)
+def test_app_server_projects_mcp_failures_and_allows_codex_to_recover(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    failed_fields: Mapping[str, Any],
+    expected_content: str,
+) -> None:
+    started, completed = _mcp_items()
+    completed = {
+        **completed,
+        "status": "failed",
+        **failed_fields,
+    }
+    agent_started, agent_completed = _agent_items()
+    process = _FakeManagedProcess(
+        [
+            *_protocol_prefix(),
+            _line(_item_notification("item/started", started)),
+            _line(_item_notification("item/completed", completed)),
+            _line(_item_notification("item/started", agent_started)),
+            _line(_item_notification("item/completed", agent_completed)),
+            _line(_usage_notification()),
+            _line(_turn_completed((agent_completed,))),
+        ]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.final_text == "done"
+    assert [event.kind for event in outcome.events] == ["tool_call", "tool_result", "message"]
+    assert outcome.events[1].content == expected_content
+    assert outcome.events[1].failed is True
+    assert outcome.events[1].raw == completed
+    assert process.close_calls == 1
+
+
+def test_app_server_rejects_incoherent_failed_mcp_result_and_reaps(
     tmp_path: Path,
     bound_capability: Mapping[str, Any],
 ) -> None:
@@ -2615,7 +2670,7 @@ def test_app_server_rejects_mcp_failures_and_reaps(
     )
     session, _opener = _session(process, bound_capability)
 
-    with pytest.raises(CodexAppServerError, match="status must be 'completed'"):
+    with pytest.raises(CodexAppServerError, match="failed.*both result and error"):
         session.run(_task(), workspace=tmp_path)
 
     assert process.close_calls == 1

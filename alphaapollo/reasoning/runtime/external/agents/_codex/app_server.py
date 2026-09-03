@@ -14,8 +14,9 @@ bounded output, and reaping.
 One session is one Runtime Episode. It accepts exactly the robotics evaluation
 tool catalog over one authenticated task-socket descriptor, starts one
 ephemeral app-server thread, and completes one turn. Any protocol ambiguity,
-server request, non-MCP action, or failed MCP call closes the process before the
-error escapes.
+server request, or non-MCP action closes the process before the error escapes.
+An application-level MCP failure remains a tool observation so Codex can
+recover or finish the turn.
 """
 
 from __future__ import annotations
@@ -1496,20 +1497,43 @@ class _AppServerDriver:
         if tool not in _evaluation_tool_ids():
             raise CodexAppServerError(f"Codex called ungranted MCP tool {tool!r}")
         status = _required_text(item, "status", "mcpToolCall")
-        expected_status = "completed" if completed else "inProgress"
-        if status != expected_status:
-            raise CodexAppServerError(
-                f"mcpToolCall status must be {expected_status!r}, got {status!r}"
-            )
-        if completed:
+        if not completed:
+            if status != "inProgress":
+                raise CodexAppServerError(
+                    f"mcpToolCall status must be 'inProgress', got {status!r}"
+                )
+            return
+        if status == "completed":
             if item.get("error") is not None:
-                raise CodexAppServerError("AlphaApollo MCP tool call returned an error")
+                raise CodexAppServerError("completed AlphaApollo MCP tool call returned an error")
             _required_mapping(item, "result", "completed mcpToolCall")
+            return
+        if status != "failed":
+            raise CodexAppServerError(
+                f"completed mcpToolCall status must be 'completed' or 'failed', got {status!r}"
+            )
+        result = item.get("result")
+        error_value = item.get("error")
+        if result is not None:
+            if error_value is not None:
+                raise CodexAppServerError("failed mcpToolCall returned both result and error")
+            _required_mapping(item, "result", "failed mcpToolCall")
+            return
+        error = _required_mapping(item, "error", "failed mcpToolCall")
+        if set(error) != {"message"}:
+            raise CodexAppServerError("failed mcpToolCall error fields do not match the protocol")
+        _required_text(error, "message", "failed mcpToolCall error")
 
     def _append_mcp_events(self, item: Mapping[str, Any]) -> None:
         call_id = _required_text(item, "id", "completed mcpToolCall")
         tool = _required_text(item, "tool", "completed mcpToolCall")
-        result = _required_mapping(item, "result", "completed mcpToolCall")
+        failed = _required_text(item, "status", "completed mcpToolCall") == "failed"
+        result = item.get("result")
+        if isinstance(result, Mapping):
+            content = flatten_content_blocks(result.get("content"))
+        else:
+            error = _required_mapping(item, "error", "failed mcpToolCall")
+            content = _required_text(error, "message", "failed mcpToolCall error")
         raw = _without_inline_image_data(item)
         self._events.extend(
             (
@@ -1524,10 +1548,10 @@ class _AppServerDriver:
                 ),
                 ExternalEvent(
                     kind="tool_result",
-                    content=flatten_content_blocks(result.get("content")),
+                    content=content,
                     call_id=call_id,
                     tool_id=tool,
-                    failed=False,
+                    failed=failed,
                     raw=raw,
                 ),
             )
