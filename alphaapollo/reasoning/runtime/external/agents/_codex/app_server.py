@@ -1021,6 +1021,7 @@ class _AppServerDriver:
         )
         response: Mapping[str, Any] | None = None
         announced_id: str | None = None
+        settings_updated_seen = False
         while response is None or announced_id is None:
             message = self._read_message()
             if _is_response(message):
@@ -1048,6 +1049,14 @@ class _AppServerDriver:
                     self._handle_remote_control_status(params)
                 elif method == "mcpServer/startupStatus/updated":
                     self._handle_mcp_startup_status(params, turn_request_sent=True)
+                elif (
+                    self._auth_mode == "subscription"
+                    and method == "thread/settings/updated"
+                    and announced_id is None
+                    and not settings_updated_seen
+                ):
+                    self._handle_thread_settings_updated(params)
+                    settings_updated_seen = True
                 elif method == "turn/started" and announced_id is None:
                     self._require_thread(params)
                     turn = _required_mapping(params, "turn", "turn/started")
@@ -1206,6 +1215,39 @@ class _AppServerDriver:
             raise CodexAppServerError("Codex app-server remote control must remain disabled")
         _required_text(params, "installationId", "remoteControl/status/changed")
         _required_text(params, "serverName", "remoteControl/status/changed")
+
+    def _handle_thread_settings_updated(self, params: Mapping[str, Any]) -> None:
+        if set(params) != {"threadId", "threadSettings"}:
+            raise CodexAppServerError("Codex thread settings update has an invalid shape")
+        self._require_thread(params)
+        settings = _required_mapping(params, "threadSettings", "thread/settings/updated")
+        expected = {
+            "cwd": str(_SANDBOX_WORKSPACE),
+            "approvalPolicy": "never",
+            "approvalsReviewer": "user",
+            "sandboxPolicy": {
+                "type": "externalSandbox",
+                "networkAccess": "restricted",
+            },
+            "activePermissionProfile": None,
+            "model": self._model,
+            "modelProvider": self._model_provider,
+            "serviceTier": None,
+            "effort": self._reasoning_effort,
+            "summary": None,
+            "collaborationMode": {
+                "mode": "default",
+                "settings": {
+                    "model": self._model,
+                    "reasoning_effort": self._reasoning_effort,
+                    "developer_instructions": None,
+                },
+            },
+            "multiAgentMode": "explicitRequestOnly",
+            "personality": "pragmatic",
+        }
+        if not _json_exact_equal(dict(settings), expected):
+            raise CodexAppServerError("Codex thread settings changed the fixed execution profile")
 
     def _handle_sandbox_config_warning(self, params: Mapping[str, Any]) -> None:
         if self._sandbox_config_warning_seen:

@@ -309,6 +309,40 @@ def _turn_started() -> dict[str, Any]:
     }
 
 
+def _thread_settings_updated() -> dict[str, Any]:
+    return {
+        "method": "thread/settings/updated",
+        "params": {
+            "threadId": THREAD_ID,
+            "threadSettings": {
+                "cwd": "/workspace",
+                "approvalPolicy": "never",
+                "approvalsReviewer": "user",
+                "sandboxPolicy": {
+                    "type": "externalSandbox",
+                    "networkAccess": "restricted",
+                },
+                "activePermissionProfile": None,
+                "model": MODEL,
+                "modelProvider": "alphaapollo",
+                "serviceTier": None,
+                "effort": "low",
+                "summary": None,
+                "collaborationMode": {
+                    "mode": "default",
+                    "settings": {
+                        "model": MODEL,
+                        "reasoning_effort": "low",
+                        "developer_instructions": None,
+                    },
+                },
+                "multiAgentMode": "explicitRequestOnly",
+                "personality": "pragmatic",
+            },
+        },
+    }
+
+
 def _item_notification(method: str, item: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "method": method,
@@ -510,6 +544,7 @@ def _subscription_stream(
         _line(_thread_response(request_id=3)),
         _line(_thread_started()),
         _line(_mcp_status("ready")),
+        _line(_thread_settings_updated()),
         _line(_turn_response(request_id=4)),
         _line(_turn_started()),
         *(_line(message) for message in extra_turn_messages),
@@ -1166,6 +1201,28 @@ def test_subscription_mode_logs_in_with_task_local_tokens_and_disables_websocket
     assert auth.refresh_calls == []
     assert outcome.provider_metadata["auth_mode"] == "subscription"
     assert outcome.provider_metadata["codex_auth_protocol"] == "chatgptAuthTokens"
+
+
+def test_subscription_mode_rejects_thread_settings_update_drift(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _subscription_stream()
+    update_index = next(
+        index
+        for index, line in enumerate(lines)
+        if json.loads(line).get("method") == "thread/settings/updated"
+    )
+    update = json.loads(lines[update_index])
+    update["params"]["threadSettings"]["model"] = "unexpected-model"
+    lines[update_index] = _line(update)
+    process = _FakeManagedProcess(lines)
+    session, _opener, _auth = _subscription_session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="changed the fixed execution profile"):
+        session.run(_task(), workspace=tmp_path)
+
+    assert process.close_calls == 1
 
 
 def test_subscription_mode_uses_the_shared_retry_error_path_without_retaining_it(
