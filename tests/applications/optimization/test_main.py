@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import alphaapollo.applications.optimization.main as main_module
 from alphaapollo.applications.optimization.config import AlphaHebeConfig, EvidenceBinding
 from alphaapollo.workflows.config import parse_run_config
@@ -47,20 +49,26 @@ def test_main_composes_the_prompt_optimization_vertical_slice(monkeypatch, tmp_p
     source = tmp_path / "alphahebe.yaml"
     source.write_text("recipe", encoding="utf-8")
     workflow_config = _run_config(tmp_path)
+    promotion_config = _run_config(tmp_path)
     config = AlphaHebeConfig(
         source=source,
         search=EvidenceBinding(workflow_config, "public-v1"),
-        promotion=EvidenceBinding(workflow_config, "protected-v1"),
+        promotion=EvidenceBinding(promotion_config, "protected-v1"),
         mutable_role="solver",
         output_directory=tmp_path / "output",
         version=2,
     )
-    inputs = (object(),)
+    search_inputs = (object(),)
+    promotion_inputs = (object(),)
     seed_version = SimpleNamespace(artifact_digest="workflow-digest")
     result = object()
     calls: dict[str, object] = {}
 
-    monkeypatch.setattr(main_module, "load_prepared_inputs", lambda value: inputs)
+    monkeypatch.setattr(
+        main_module,
+        "load_prepared_inputs",
+        lambda value: search_inputs if value is workflow_config else promotion_inputs,
+    )
 
     class FakeRunner:
         def __init__(self, value):  # noqa: ANN001
@@ -111,11 +119,12 @@ def test_main_composes_the_prompt_optimization_vertical_slice(monkeypatch, tmp_p
 
     assert main_module.main(config, reflection_llm=SimpleNamespace()) is result
     assert calls["runner"] is workflow_config
+    assert calls["evaluator"][1] is promotion_config
     assert calls["prompt_adapter"].seed_version is seed_version
     assert calls["sampler"] == (
         workflow_config,
         "solver",
-        inputs,
+        search_inputs,
         tmp_path / "output/search",
         "public-v1",
         None,
@@ -125,7 +134,45 @@ def test_main_composes_the_prompt_optimization_vertical_slice(monkeypatch, tmp_p
     assert operator_kwargs["target"].role_id == "solver"
     assert operator_kwargs["run_identity"]["artifact_digest"] == "workflow-digest"
     assert calls["controller"][2]["promotion_collector"] is not None
+    assert calls["evaluator"][2]["inputs"] is promotion_inputs
     assert calls["version"] is seed_version
+
+
+def test_main_preflights_promotion_inputs_before_constructing_optimization(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "alphahebe.yaml"
+    source.write_text("recipe", encoding="utf-8")
+    search_config = _run_config(tmp_path)
+    promotion_config = _run_config(tmp_path)
+    config = AlphaHebeConfig(
+        source=source,
+        search=EvidenceBinding(search_config, "public-v1"),
+        promotion=EvidenceBinding(promotion_config, "protected-v1"),
+        mutable_role="solver",
+        output_directory=tmp_path / "output",
+        version=2,
+    )
+    loaded: list[object] = []
+
+    def load_inputs(value):  # noqa: ANN001, ANN202
+        loaded.append(value)
+        if value is promotion_config:
+            raise FileNotFoundError("promotion.jsonl")
+        return (object(),)
+
+    monkeypatch.setattr(main_module, "load_prepared_inputs", load_inputs)
+    monkeypatch.setattr(
+        main_module,
+        "WorkflowArtifactAdapter",
+        lambda _config: (_ for _ in ()).throw(AssertionError("constructed before preflight")),
+    )
+
+    with pytest.raises(FileNotFoundError, match="promotion.jsonl"):
+        main_module.main(config, reflection_llm=SimpleNamespace())
+
+    assert loaded == [search_config, promotion_config]
 
 
 def test_cli_builds_reflection_backend_and_persists_result(

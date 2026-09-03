@@ -50,12 +50,14 @@ def main(
     resolved = load_config(config) if isinstance(config, (str, Path)) else config
     search_config = resolved.search.run_config
     promotion_config = resolved.promotion.run_config
-    inputs = load_prepared_inputs(search_config)
+    search_inputs = load_prepared_inputs(search_config)
+    promotion_inputs = load_prepared_inputs(promotion_config)
     workflow_adapter = WorkflowArtifactAdapter(search_config)
     promotion_collector = WorkflowEvidenceCollector(
         workflow_adapter,
         promotion_config,
         output_root=promotion_config.output.directory,
+        inputs=promotion_inputs,
         evaluator_id=resolved.promotion.evaluator_id,
         evidence_builder=promotion_evidence_builder,
     )
@@ -63,7 +65,7 @@ def main(
     sampler = WorkflowPromptSampler(
         search_config,
         role_id=resolved.mutable_role,
-        inputs=inputs,
+        inputs=search_inputs,
         output_root=resolved.output_directory / "search",
         evaluator_id=resolved.search.evaluator_id,
         score_result=search_score_result,
