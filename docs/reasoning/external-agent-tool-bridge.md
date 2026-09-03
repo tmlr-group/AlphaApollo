@@ -33,6 +33,11 @@ ExternalAgentRuntime
 | 7 | The result becomes the canonical structured observation plus MCP `TextContent` / `ImageContent`. | `common/environment/default/projection.py`, `external/bridge/mcp_server.py` |
 | 8 | The agent's stream reports the call, which the runtime projects into `AgentTurn` records as for any tool call. | `external_agent_runtime.py` |
 
+The strict task-socket endpoint owns one Episode-wide transaction from dispatch
+admission until the relay acknowledges result delivery. An overlapping
+`tools/call` from another authenticated connection is rejected before it can
+step the Environment; it is never queued to run after a disconnected peer.
+
 Step 5 is the design. **The bridge adds no tool semantics** — catalog, policy,
 sandbox, allowlist, budget, and observation payload are one implementation, not
 two kept in agreement. MCP's own input validation is switched off for the same

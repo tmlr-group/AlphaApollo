@@ -50,6 +50,7 @@ import sys
 import threading
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 if TYPE_CHECKING:
@@ -91,17 +92,31 @@ _PARSE_ERROR = -32700
 _INVALID_REQUEST = -32600
 _METHOD_NOT_FOUND = -32601
 _INVALID_PARAMS = -32602
+_TOOL_TRANSACTION_BUSY = -32000
 _DELIVERY_ACK_METHOD = "alphaapollo/tool-result-delivered"
 _DELIVERY_ACK_OK = "ok"
 _DELIVERY_ACK_FAILED = "failed"
+
+
+@dataclass
+class _MCPToolTransaction:
+    """One Episode action from dispatch admission through delivery settlement."""
+
+    token: object
+    request_id: Any
+    action_attempted: bool | None = None
+    response_sent: bool = False
+    settling: bool = False
 
 
 class MCPTaskSocketEndpoint:
     """Connection factory for the trusted MCP endpoint on one task socket.
 
     Tool schemas are resolved once and exposed byte-for-byte on every
-    connection. Calls from different connections share one lock because one
-    Environment owns one Episode and must never be stepped concurrently.
+    connection. One endpoint-wide transaction remains owned from dispatch
+    admission through the matching delivery acknowledgement because one
+    Environment owns one Episode and a retry before settlement may repeat a
+    physical action.
     """
 
     def __init__(
@@ -127,7 +142,8 @@ class MCPTaskSocketEndpoint:
         self._tool_ids = frozenset(spec.tool_id for spec in self._specs)
         self._tools = tuple(_tool_record(spec) for spec in self._specs)
         self._schema_sha256 = mcp_tool_schema_sha256(self._tools)
-        self._call_lock = threading.Lock()
+        self._transaction_lock = threading.Lock()
+        self._active_transaction: _MCPToolTransaction | None = None
 
     @property
     def tools(self) -> tuple[dict[str, Any], ...]:
@@ -144,28 +160,111 @@ class MCPTaskSocketEndpoint:
 
     def _call_tool(
         self,
+        transaction_token: object,
         tool_id: str,
         arguments: Mapping[str, Any],
-    ) -> tuple[dict[str, Any], bool]:
+    ) -> dict[str, Any]:
         action = {
             "id": f"mcp-{uuid.uuid4().hex[:12]}",
             "function": {"name": tool_id, "arguments": dict(arguments)},
         }
-        with self._call_lock:
-            result = self._bridge.dispatch(action, self._context)
+        # Once dispatch starts, a backend may move the robot before raising.
+        # Mark that uncertainty first; a normal result replaces it with the
+        # bridge's authoritative action_attempted value.
+        self._record_action_attempted(transaction_token, True)
+        result = self._bridge.dispatch(action, self._context)
+        attempted = bool(getattr(result, "action_attempted", False))
+        self._record_action_attempted(transaction_token, attempted)
         payload = result.observation_payload()
         if not isinstance(payload, Mapping):
             raise TypeError("MCP tool bridge returned a non-mapping observation payload")
         payload_record = dict(payload)
-        attempted = bool(getattr(result, "action_attempted", False))
-        return (
-            {
-                "content": _json_result_content(result, payload_record),
-                "structuredContent": payload_record,
-                "isError": not bool(payload_record.get("ok", False)),
-            },
-            attempted,
-        )
+        return {
+            "content": _json_result_content(result, payload_record),
+            "structuredContent": payload_record,
+            "isError": not bool(payload_record.get("ok", False)),
+        }
+
+    def _begin_tool_transaction(self, request_id: Any) -> object | None:
+        """Claim the Episode action boundary, or reject an overlapping call.
+
+        Waiting here would let a disconnected peer remain queued without any
+        transport thread available to cancel it. Fail fast so no action can be
+        dispatched later for a peer that is no longer receiving results.
+        """
+
+        with self._transaction_lock:
+            if self._active_transaction is not None:
+                return None
+            token = object()
+            self._active_transaction = _MCPToolTransaction(
+                token=token,
+                request_id=request_id,
+            )
+            return token
+
+    def _record_action_attempted(self, token: object, attempted: bool) -> None:
+        with self._transaction_lock:
+            transaction = self._owned_transaction_locked(token)
+            if transaction.settling:
+                raise RuntimeError("MCP tool transaction is already settling")
+            transaction.action_attempted = attempted
+
+    def _mark_tool_response_sent(self, token: object) -> None:
+        with self._transaction_lock:
+            transaction = self._owned_transaction_locked(token)
+            if transaction.action_attempted is None:
+                raise RuntimeError("MCP tool response was sent before dispatch completed")
+            if transaction.settling:
+                raise RuntimeError("MCP tool transaction is already settling")
+            transaction.response_sent = True
+
+    def _transaction_request_id(self, token: object) -> Any:
+        with self._transaction_lock:
+            return self._owned_transaction_locked(token).request_id
+
+    def _finish_tool_transaction(
+        self,
+        token: object,
+        *,
+        delivered: bool,
+        failure: BaseException | None = None,
+    ) -> None:
+        """Settle one owned transaction, releasing it after bridge callbacks.
+
+        The transaction remains visible while a callback latches terminal
+        Environment state. An overlapping connection therefore cannot dispatch
+        between a delivery failure and the fail-closed latch it causes.
+        """
+
+        if delivered == (failure is not None):
+            raise ValueError("exactly one MCP delivery outcome must be provided")
+        with self._transaction_lock:
+            transaction = self._owned_transaction_locked(token)
+            if transaction.settling:
+                raise RuntimeError("MCP tool transaction is already settling")
+            if delivered and not transaction.response_sent:
+                raise RuntimeError("MCP tool delivery was acknowledged before its response")
+            transaction.settling = True
+            attempted = transaction.action_attempted
+        try:
+            if delivered:
+                if attempted is None:
+                    raise RuntimeError("MCP tool delivery completed before dispatch")
+                self._response_sent(action_attempted=attempted)
+            elif attempted is not None:
+                assert failure is not None
+                self._delivery_failed(failure, action_attempted=attempted)
+        finally:
+            with self._transaction_lock:
+                if self._active_transaction is transaction:
+                    self._active_transaction = None
+
+    def _owned_transaction_locked(self, token: object) -> _MCPToolTransaction:
+        transaction = self._active_transaction
+        if transaction is None or transaction.token is not token:
+            raise RuntimeError("MCP tool transaction is not owned by this connection")
+        return transaction
 
     def _response_sent(self, *, action_attempted: bool) -> None:
         method = getattr(self._bridge, "task_response_sent", None)
@@ -185,8 +284,7 @@ class _MCPTaskSocketSession:
         self._endpoint = endpoint
         self._initialized = False
         self._client_ready = False
-        self._pending_action_attempted: bool | None = None
-        self._pending_delivery: tuple[Any, bool] | None = None
+        self._tool_transaction: object | None = None
 
     def handle_message(self, message: Mapping[str, Any]) -> Mapping[str, Any] | None:
         request_id = _request_id(message)
@@ -249,7 +347,7 @@ class _MCPTaskSocketSession:
                 raise ValueError("MCP notification arrived before initialization completed")
             return _json_rpc_error(request_id, _INVALID_REQUEST, "MCP is not initialized")
 
-        if self._pending_delivery is not None and method != _DELIVERY_ACK_METHOD:
+        if self._tool_transaction is not None and method != _DELIVERY_ACK_METHOD:
             self._fail_pending_delivery(
                 RuntimeError(
                     "MCP relay sent another message before acknowledging tool-result delivery"
@@ -341,8 +439,19 @@ class _MCPTaskSocketSession:
                     _INVALID_PARAMS,
                     f"MCP tool {tool_id!r} is not in this Episode catalog",
                 )
-            result, attempted = self._endpoint._call_tool(tool_id, arguments)
-            self._pending_action_attempted = attempted
+            transaction = self._endpoint._begin_tool_transaction(request_id)
+            if transaction is None:
+                return _json_rpc_error(
+                    request_id,
+                    _TOOL_TRANSACTION_BUSY,
+                    "Another MCP tool result is awaiting delivery acknowledgement",
+                )
+            self._tool_transaction = transaction
+            try:
+                result = self._endpoint._call_tool(transaction, tool_id, arguments)
+            except BaseException as exc:  # noqa: BLE001 - release the Episode boundary
+                self._fail_pending_delivery(exc)
+                raise
             return _json_rpc_result(request_id, result)
 
         if is_notification:
@@ -354,11 +463,10 @@ class _MCPTaskSocketSession:
         request: Mapping[str, Any],
         _response: Mapping[str, Any],
     ) -> None:
-        if request.get("method") != "tools/call" or self._pending_action_attempted is None:
+        transaction = self._tool_transaction
+        if request.get("method") != "tools/call" or transaction is None:
             return
-        attempted = self._pending_action_attempted
-        self._pending_action_attempted = None
-        self._pending_delivery = (request.get("id"), attempted)
+        self._endpoint._mark_tool_response_sent(transaction)
 
     def delivery_failed(
         self,
@@ -366,11 +474,9 @@ class _MCPTaskSocketSession:
         _response: Mapping[str, Any],
         exc: BaseException,
     ) -> None:
-        if request.get("method") != "tools/call" or self._pending_action_attempted is None:
+        if request.get("method") != "tools/call":
             return
-        attempted = self._pending_action_attempted
-        self._pending_action_attempted = None
-        self._endpoint._delivery_failed(exc, action_attempted=attempted)
+        self._fail_pending_delivery(exc)
 
     def close(self) -> None:
         self._fail_pending_delivery(
@@ -404,39 +510,39 @@ class _MCPTaskSocketSession:
                 RuntimeError("MCP relay sent an invalid delivery acknowledgement")
             )
             raise ValueError("MCP tool-result delivery acknowledgement is invalid")
-        pending = self._pending_delivery
-        if pending is None:
+        transaction = self._tool_transaction
+        if transaction is None:
             # A tools/call rejected before dispatch has no action boundary to
             # acknowledge. The relay cannot know that from the standard MCP
             # response alone, so its otherwise-valid private ACK is harmless.
             return _json_rpc_result(ack_request_id, {})
-        tool_request_id, attempted = pending
-        if acknowledged_id != tool_request_id:
+        if acknowledged_id != self._endpoint._transaction_request_id(transaction):
             self._fail_pending_delivery(
                 RuntimeError("MCP relay acknowledged the wrong tool result")
             )
             raise ValueError("MCP tool-result delivery acknowledgement id does not match")
-        self._pending_delivery = None
+        self._tool_transaction = None
         if status == _DELIVERY_ACK_OK:
-            self._endpoint._response_sent(action_attempted=attempted)
+            self._endpoint._finish_tool_transaction(transaction, delivered=True)
         else:
-            self._endpoint._delivery_failed(
-                RuntimeError("MCP relay could not deliver the tool result to its stdio client"),
-                action_attempted=attempted,
+            self._endpoint._finish_tool_transaction(
+                transaction,
+                delivered=False,
+                failure=RuntimeError(
+                    "MCP relay could not deliver the tool result to its stdio client"
+                ),
             )
         return _json_rpc_result(ack_request_id, {})
 
     def _fail_pending_delivery(self, exc: BaseException) -> None:
-        pending = self._pending_delivery
-        self._pending_delivery = None
-        if pending is not None:
-            _request_id, attempted = pending
-            self._endpoint._delivery_failed(exc, action_attempted=attempted)
-            return
-        attempted = self._pending_action_attempted
-        self._pending_action_attempted = None
-        if attempted is not None:
-            self._endpoint._delivery_failed(exc, action_attempted=attempted)
+        transaction = self._tool_transaction
+        self._tool_transaction = None
+        if transaction is not None:
+            self._endpoint._finish_tool_transaction(
+                transaction,
+                delivered=False,
+                failure=exc,
+            )
 
 
 def _json_rpc_result(request_id: Any, result: Mapping[str, Any]) -> dict[str, Any]:
