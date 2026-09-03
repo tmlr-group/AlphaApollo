@@ -1208,6 +1208,28 @@ def test_subscription_login_accepts_a_global_warning_without_retaining_its_messa
     assert process.close_calls == 1
 
 
+def test_subscription_login_accepts_the_pinned_sandbox_config_warning(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    lines = _subscription_stream()
+    warning_index = next(
+        index
+        for index, line in enumerate(lines)
+        if json.loads(line).get("method") == "configWarning"
+    )
+    warning = lines.pop(warning_index)
+    lines.insert(2, warning)
+    process = _FakeManagedProcess(lines)
+    session, _opener, _auth = _subscription_session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.termination_reason == "final"
+    assert outcome.provider_metadata["sandbox_config_warning_verified"] is True
+    assert process.close_calls == 1
+
+
 def test_subscription_mode_requires_the_pinned_login_completion_shape(
     tmp_path: Path,
     bound_capability: Mapping[str, Any],

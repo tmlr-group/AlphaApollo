@@ -859,6 +859,9 @@ class _AppServerDriver:
             if method == "warning":
                 self._handle_warning(notification)
                 continue
+            if method == "configWarning":
+                self._handle_sandbox_config_warning(notification)
+                continue
             if method == "account/login/completed" and not completed_seen:
                 if notification != {
                     "loginId": None,
