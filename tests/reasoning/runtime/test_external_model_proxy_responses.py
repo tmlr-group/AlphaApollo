@@ -524,6 +524,7 @@ def test_real_uds_and_relay_preserve_body_sse_and_safe_headers(tmp_path: Path) -
                 extra_headers=(
                     ("ChatGPT-Account-Id", "sandbox-opaque-account-marker"),
                     ("X-OpenAI-Internal-Codex-Responses-Lite", "sandbox-routing-marker"),
+                    ("X-Codex-Turn-State", "provider-sticky-turn-state"),
                 ),
             ),
         )
@@ -550,6 +551,7 @@ def test_real_uds_and_relay_preserve_body_sse_and_safe_headers(tmp_path: Path) -
         assert dict(upstream_request.headers) == {
             "accept": "text/event-stream",
             "content-type": "application/json",
+            "x-codex-turn-state": "provider-sticky-turn-state",
         }
         assert b"sandbox-placeholder-not-provider-key" not in upstream_request.body
         assert "sandbox-opaque-account-marker" not in repr(upstream_request)

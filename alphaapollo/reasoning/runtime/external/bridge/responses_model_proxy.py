@@ -134,6 +134,7 @@ _FORWARDED_REQUEST_HEADERS = frozenset(
         "x-client-request-id",
         "x-codex-beta-features",
         "x-codex-turn-metadata",
+        "x-codex-turn-state",
         "x-codex-window-id",
     }
 )
