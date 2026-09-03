@@ -1,8 +1,8 @@
-"""Provider-neutral artifact optimization contracts and controllers."""
+"""Provider-neutral artifact search and promotion control."""
 
-from alphahebe.artifacts import ArtifactRef
-from alphahebe.evaluation import SearchTrialFeedback
-from alphahebe.optimization import (
+from alphahebe.artifacts import ArtifactVersion
+from alphahebe.evidence import SearchTrialFeedback
+from alphahebe.control import (
     OPTIMIZATION_INTERFACE_VERSION,
     CandidateProposal,
     ExecutionCost,
@@ -10,28 +10,26 @@ from alphahebe.optimization import (
     OptimizationResult,
     PromptOptimizationController,
     PromptPatch,
-    ReasoningModuleVersion,
     RolePromptTarget,
     WorkflowCandidateProposal,
-    WorkflowOptimizationBudget,
+    TrialBudget,
     WorkflowOptimizationController,
     WorkflowOptimizationResult,
 )
 
 __all__ = [
-    "ArtifactRef",
+    "ArtifactVersion",
     "CandidateProposal",
     "ExecutionCost",
     "ExecutionEvidence",
     "OptimizationResult",
     "OPTIMIZATION_INTERFACE_VERSION",
     "PromptPatch",
-    "ReasoningModuleVersion",
     "RolePromptTarget",
     "SearchTrialFeedback",
     "PromptOptimizationController",
     "WorkflowCandidateProposal",
-    "WorkflowOptimizationBudget",
+    "TrialBudget",
     "WorkflowOptimizationController",
     "WorkflowOptimizationResult",
 ]

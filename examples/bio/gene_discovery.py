@@ -498,7 +498,7 @@ def _run_prepared_demo(
             "dataset": DATASET_ID,
             "phenotype": PHENOTYPE,
             "objective": "rank genes likely to be PerturbHD hits",
-            "metric": "Recall@Budget=5%, with Recall@FDR=20% as guardrail",
+            "metric": "Recall@ComputeBudget=5%, with Recall@FDR=20% as guardrail",
             "discovery_budget_count": budget_count,
             "only_tool": "state_predict",
             "tool_policy": (
@@ -649,7 +649,7 @@ def _write_demo_view(
             "split": "validation",
             "candidate_count": len(prepared.candidates),
             "scope_note": "PerturbHD-derived STATE-compatible slice; not leaderboard-comparable",
-            "metrics": ["Recall@Budget=5%", "Recall@FDR=20%"],
+            "metrics": ["Recall@ComputeBudget=5%", "Recall@FDR=20%"],
         },
         "runtime": {
             "agent": "codex-via-pi",

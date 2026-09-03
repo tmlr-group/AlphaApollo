@@ -13,8 +13,8 @@ _BINDING_FIELDS = {"dataset", "evaluator"}
 
 
 @dataclass(frozen=True, slots=True)
-class EvaluationBinding:
-    """One explicit execution/evaluation authority bound to an artifact."""
+class EvidenceBinding:
+    """One explicit dataset and scoring authority for artifact execution."""
 
     run_config: RunConfig
     evaluator_id: str
@@ -28,11 +28,11 @@ class EvaluationBinding:
 
 @dataclass(frozen=True, slots=True)
 class AlphaHebeConfig:
-    """Composition with separate public-search and protected-evaluation runs."""
+    """Composition with separate public-search and protected-promotion runs."""
 
     source: Path
-    search: EvaluationBinding
-    promotion: EvaluationBinding
+    search: EvidenceBinding
+    promotion: EvidenceBinding
     mutable_role: str
     output_directory: Path
     version: int = 2
@@ -42,10 +42,10 @@ class AlphaHebeConfig:
             raise ValueError("AlphaHebe config version must be 2")
         if not isinstance(self.source, Path):
             raise TypeError("source must be a Path")
-        if not isinstance(self.search, EvaluationBinding):
-            raise TypeError("search must be an EvaluationBinding")
-        if not isinstance(self.promotion, EvaluationBinding):
-            raise TypeError("promotion must be an EvaluationBinding")
+        if not isinstance(self.search, EvidenceBinding):
+            raise TypeError("search must be an EvidenceBinding")
+        if not isinstance(self.promotion, EvidenceBinding):
+            raise TypeError("promotion must be an EvidenceBinding")
         if not isinstance(self.mutable_role, str) or not self.mutable_role.strip():
             raise ValueError("mutable_role must be non-empty")
         if not isinstance(self.output_directory, Path):
@@ -82,7 +82,7 @@ def load_config(path: str | Path) -> AlphaHebeConfig:
     forbidden = sorted({"dataset", "output"}.intersection(run))
     if forbidden:
         raise ValueError(
-            f"run fields belong to evaluation bindings and must be omitted: {forbidden}"
+            f"run fields belong to evidence bindings and must be omitted: {forbidden}"
         )
     return AlphaHebeConfig(
         source=source,
@@ -120,25 +120,25 @@ def _binding(
     value: object,
     source: Path,
     output_directory: Path,
-) -> EvaluationBinding:
+) -> EvidenceBinding:
     if not isinstance(value, Mapping):
         raise TypeError("search and promotion must be mappings")
     unknown = sorted(set(value) - _BINDING_FIELDS)
     missing = sorted(_BINDING_FIELDS - set(value))
     if unknown:
-        raise ValueError(f"unknown evaluation binding fields: {unknown}")
+        raise ValueError(f"unknown evidence binding fields: {unknown}")
     if missing:
-        raise ValueError(f"missing evaluation binding fields: {missing}")
+        raise ValueError(f"missing evidence binding fields: {missing}")
     dataset = value["dataset"]
     if not isinstance(dataset, Mapping):
-        raise TypeError("evaluation binding dataset must be a mapping")
+        raise TypeError("evidence binding dataset must be a mapping")
     evaluator_id = value["evaluator"]
     if not isinstance(evaluator_id, str):
-        raise TypeError("evaluation binding evaluator must be a string")
+        raise TypeError("evidence binding evaluator must be a string")
     mapping = dict(run)
     mapping["dataset"] = dict(dataset)
     mapping["output"] = {"directory": str(output_directory), "format": "jsonl"}
-    return EvaluationBinding(
+    return EvidenceBinding(
         run_config=parse_run_config(mapping, base_dir=source.parent),
         evaluator_id=evaluator_id,
     )
@@ -151,4 +151,4 @@ def _path(value: object, source: Path, field: str) -> Path:
     return (source.parent / path).resolve() if not path.is_absolute() else path.resolve()
 
 
-__all__ = ["AlphaHebeConfig", "EvaluationBinding", "load_config", "with_output_directory"]
+__all__ = ["AlphaHebeConfig", "EvidenceBinding", "load_config", "with_output_directory"]

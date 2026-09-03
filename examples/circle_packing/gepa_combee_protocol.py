@@ -106,15 +106,15 @@ def _arm_recipe(
         resume=False,
     )
 
-    text_opt = recipe["alphahebe"]["text_opt"]
-    text_opt.update(steps=20, batch_size=4)
-    text_opt["endpoint"].update(
+    prompt_search = recipe["alphahebe"]["prompt_search"]
+    prompt_search.update(steps=20, batch_size=4)
+    prompt_search["endpoint"].update(
         base_url=base_url,
         model="gpt-5.6-luna",
         temperature=0.2,
         request_timeout_s=5000,
     )
-    text_opt["reflection_endpoint"].update(
+    prompt_search["reflection_endpoint"].update(
         base_url=base_url,
         model="gpt-5.6-terra",
         temperature=0.7,
@@ -125,7 +125,7 @@ def _arm_recipe(
     reflection_calls = (
         60 if arm.experiment == "equal-opportunity" and arm.method == "combee" else 20
     )
-    text_opt["budget"].update(
+    prompt_search["budget"].update(
         task_calls=181,
         reflection_calls=reflection_calls,
         verify_calls=181,
@@ -133,10 +133,10 @@ def _arm_recipe(
         wall_time_s=57600,
         seed=arm.seed,
     )
-    training_row = deepcopy(text_opt["data"]["train"][0])
-    text_opt["data"]["train"] = [deepcopy(training_row) for _ in range(4)]
+    training_row = deepcopy(prompt_search["data"]["train"][0])
+    prompt_search["data"]["train"] = [deepcopy(training_row) for _ in range(4)]
 
-    optimizer = text_opt["optimizer_config"]
+    optimizer = prompt_search["optimizer_config"]
     optimizer.update(
         reflection_minibatch_size=4,
         candidate_selection_strategy="pareto",
@@ -268,7 +268,7 @@ def run_search(manifest: Path, *, dry_run: bool = False) -> None:
         import yaml
 
         recipe = yaml.safe_load(arm.config.read_text(encoding="utf-8"))
-        base_url = recipe["alphahebe"]["text_opt"]["reflection_endpoint"]["base_url"]
+        base_url = recipe["alphahebe"]["prompt_search"]["reflection_endpoint"]["base_url"]
         environment = os.environ.copy()
         environment["ALPHAAPOLLO_BASE_URL"] = base_url
         with (arm.arm_root / "driver.stdout.log").open("w", encoding="utf-8") as stdout:
@@ -368,7 +368,7 @@ def _checkpoint_prompts(arm: Arm) -> dict[str, str]:
     result_path = arm.arm_root / "alphahebe/optimization-result.json"
     result = json.loads(result_path.read_text(encoding="utf-8"))
     config = yaml.safe_load(arm.config.read_text(encoding="utf-8"))
-    optimizer = config["alphahebe"]["text_opt"]["optimizer_config"]
+    optimizer = config["alphahebe"]["prompt_search"]["optimizer_config"]
     state = GEPAState.load(str(Path(optimizer["run_dir"])))
     snapshot = GEPAResult.from_state(state, str_candidate_key="current_candidate")
 
@@ -413,7 +413,11 @@ def run_reevaluation(manifest: Path, *, dry_run: bool = False) -> Path:
         raise ValueError(f"reevaluation output already exists: {output.parent}")
     output.parent.mkdir(parents=True)
 
-    from alphaapollo.applications.optimization.adapters.prompt import WorkflowPromptEvaluator
+    from alphaapollo.applications.optimization.adapters.workflow import (
+        WorkflowArtifactAdapter,
+        WorkflowEvidenceCollector,
+    )
+    from alphahebe.control import PromptPatch, RolePromptTarget, text_digest
 
     arm_index = {(arm.experiment, arm.pair, arm.method): arm for arm in arms}
     prompts = {key: _checkpoint_prompts(arm) for key, arm in arm_index.items()}
@@ -422,19 +426,37 @@ def run_reevaluation(manifest: Path, *, dry_run: bool = False) -> Path:
         for item in schedule:
             key = (item.experiment, item.pair, item.method)
             resolved = configs[key]
-            evaluator = WorkflowPromptEvaluator(
-                _with_runtime_seed(resolved.run_config, item.seed),
-                role_id=resolved.mutable_role,
-                output_root=root / "reevaluation/runs",
-            )
             candidate_id = (
                 f"{item.sequence_index:03d}-{item.experiment}-p{item.pair}-"
                 f"{item.method}-{item.checkpoint}-r{item.repeat}"
             )
+            run_config = _with_runtime_seed(resolved.run_config, item.seed)
+            artifacts = WorkflowArtifactAdapter(run_config)
+            prompt = prompts[key][item.checkpoint]
+            version = artifacts.materialize(
+                artifacts.seed_version,
+                PromptPatch(
+                    target=RolePromptTarget(resolved.mutable_role),
+                    before_digest=text_digest(
+                        artifacts.read_prompt(
+                            artifacts.seed_version,
+                            RolePromptTarget(resolved.mutable_role),
+                        )
+                    ),
+                    after_text=prompt,
+                    operator="reevaluation",
+                ),
+                candidate_id,
+            )
+            collector = WorkflowEvidenceCollector(
+                artifacts,
+                run_config,
+                output_root=root / "reevaluation/runs",
+            )
             record = asdict(item) | {"candidate_id": candidate_id}
             record["arm_root"] = str(item.arm_root)
             try:
-                evidence = evaluator.evaluate(prompts[key][item.checkpoint], candidate_id)
+                evidence = collector.collect(version, candidate_id)
                 record.update(
                     sum_radii=float(evidence.score or 0.0),
                     valid=bool(evidence.successes and all(evidence.successes)),

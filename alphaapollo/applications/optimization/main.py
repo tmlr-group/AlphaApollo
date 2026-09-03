@@ -12,12 +12,12 @@ from pathlib import Path
 
 from alphaapollo.applications.optimization.adapters.prompt import (
     PromptArtifactAdapter,
-    TextOptPromptOptimizer,
+    ConfiguredPromptSearchMethod,
     WorkflowPromptSampler,
 )
 from alphaapollo.applications.optimization.adapters.workflow import (
     WorkflowArtifactAdapter,
-    WorkflowEvaluator,
+    WorkflowEvidenceCollector,
     WorkflowEvidenceBuilder,
 )
 from alphaapollo.applications.optimization.config import (
@@ -29,13 +29,13 @@ from alphaapollo.applications.optimization.generation_sampling import Generation
 from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
 from alphaapollo.workflows.data import load_prepared_inputs
 from alphaapollo.workflows.records import WorkflowResult
-from alphahebe.optimization import (
+from alphahebe.control import (
     OPTIMIZATION_INTERFACE_VERSION,
     OptimizationResult,
     PromptOptimizationController,
     RolePromptTarget,
 )
-from alphahebe.ports.sampling import MessageLLM
+from alphahebe.prompt_search.sampling import MessageLLM
 
 
 def main(
@@ -52,7 +52,7 @@ def main(
     promotion_config = resolved.promotion.run_config
     inputs = load_prepared_inputs(search_config)
     workflow_adapter = WorkflowArtifactAdapter(search_config)
-    promotion_evaluator = WorkflowEvaluator(
+    promotion_collector = WorkflowEvidenceCollector(
         workflow_adapter,
         promotion_config,
         output_root=promotion_config.output.directory,
@@ -68,7 +68,7 @@ def main(
         evaluator_id=resolved.search.evaluator_id,
         score_result=search_score_result,
     )
-    operator = TextOptPromptOptimizer(
+    operator = ConfiguredPromptSearchMethod(
         str(resolved.source),
         target=RolePromptTarget(resolved.mutable_role),
         task_llm=sampler,
@@ -77,14 +77,14 @@ def main(
         run_identity={
             "interface_version": OPTIMIZATION_INTERFACE_VERSION,
             "config_sha256": hashlib.sha256(resolved.source.read_bytes()).hexdigest(),
-            "workflow_digest": workflow_adapter.seed_version.workflow_digest,
+            "artifact_digest": workflow_adapter.seed_version.artifact_digest,
             "task_sha256": hashlib.sha256(search_config.dataset.path.read_bytes()).hexdigest(),
         },
     )
     controller = PromptOptimizationController(
         operator,
         prompt_adapter,
-        promotion_evaluator=promotion_evaluator,
+        promotion_collector=promotion_collector,
     )
     return controller.run(prompt_adapter.seed_version)
 
@@ -101,22 +101,22 @@ class _ReflectionRecipe:
 
 
 def _load_reflection_recipe(path: Path) -> _ReflectionRecipe:
-    """Read the reflection settings owned by the referenced TextOpt recipe."""
+    """Read the reflection settings owned by the referenced PromptSearch recipe."""
 
     import yaml
 
     root = yaml.safe_load(path.read_text(encoding="utf-8"))
     node: object = root
-    for key in ("alphahebe", "text_opt"):
+    for key in ("alphahebe", "prompt_search"):
         if not isinstance(node, dict):
-            raise ValueError("config has no alphahebe.text_opt.* block")
+            raise ValueError("config has no alphahebe.prompt_search.* block")
         node = node.get(key)
     if not isinstance(node, dict):
-        raise ValueError("config has no alphahebe.text_opt.* block")
+        raise ValueError("config has no alphahebe.prompt_search.* block")
     endpoint = node.get("reflection_endpoint", node.get("endpoint"))
     budget = node.get("budget")
     if not isinstance(endpoint, dict) or not isinstance(budget, dict):
-        raise ValueError("TextOpt config requires reflection endpoint and budget mappings")
+        raise ValueError("PromptSearch config requires reflection endpoint and budget mappings")
     return _ReflectionRecipe(
         base_url=_non_empty_string(endpoint.get("base_url"), "reflection base_url"),
         model=_non_empty_string(endpoint.get("model"), "reflection model"),

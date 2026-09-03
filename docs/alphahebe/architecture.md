@@ -1,85 +1,93 @@
-# AlphaHebe artifact-optimization architecture
+# AlphaHebe artifact-search architecture
 
-AlphaHebe and AlphaApollo are independent modules. AlphaHebe owns optimization
-identity, budgets, search feedback, optimizer state, lineage, comparison, and
-retain/rollback. AlphaApollo owns executable Workflow schemas and execution. The
-only package allowed to import both is `alphaapollo.applications.optimization`,
-which is composition code rather than a third source of domain state.
+AlphaHebe and AlphaApollo are independent modules. AlphaHebe owns the
+provider-neutral candidate lifecycle; AlphaApollo owns executable Workflow schemas,
+environments, model calls, and execution. The only package allowed to import both is
+`alphaapollo.applications.optimization`, a replaceable composition layer.
 
 ```text
-alphahebe
-  artifacts/             provider-neutral identity and payload references
-  evaluation/            search feedback and protected promotion evidence
-  optimization/          bounded controller and promotion gate
-  optimizers/            lazy methods, capabilities, and upstream bridges
-  text_opt/              text-optimization configuration entry point
+alphahebe/
+  artifacts/       provider-neutral artifact identity, lineage, and mutation records
+  control/         bounded proposal, materialization, comparison, and promotion policy
+  evidence/        immutable search feedback and execution evidence crossing control boundaries
+  methods/         concrete search methods, capabilities, registry, and upstream bridges
+  prompt_search/   shared compute, sampling, scoring, run identity, and recipe runner for one prompt
 
-alphaapollo
-  learning/              model-weight learning only
-  workflows/             executable Workflow schema and validation
+alphaapollo/
+  learning/        model-weight learning only
+  workflows/       executable Workflow schemas and validation
   applications/
     optimization/
       adapters/
-        prompt.py         prompt projection, materialization, and evaluation
-        workflow/         Workflow codec, mutation policy, and execution
-      config.py           application configuration
-      main.py             composition root
+        prompt.py   prompt projection plus Workflow-backed prompt sampling
+        workflow/   Workflow codec, mutation policy, materialization, and evidence collection
+      config.py     application bindings for public search and protected promotion
+      main.py       composition root
 ```
 
-The application layer may be replaced by another provider's bridge. No AlphaHebe
-module imports AlphaApollo, and AlphaApollo core modules do not import AlphaHebe.
-It currently advertises exactly two supported artifact kinds: `prompt` and
-`workflow`. AlphaApollo has native tool specifications and tool grants, but it does
-not yet have an independent, versioned tool artifact with materialization and
-evaluation semantics. Consequently there is no placeholder `tool.py`; tool
-optimization remains unsupported until that lifecycle is designed.
+No module under `alphahebe` imports AlphaApollo. AlphaApollo core does not import
+AlphaHebe. Another agent system can integrate by implementing AlphaHebe's artifact
+adapter and evidence-collector protocols without adopting AlphaApollo types.
 
-## Evaluation authority
+## Vocabulary
 
-Search algorithms see only `SearchTrialFeedback`: candidate identity, artifact
-digest, score, bounded cost, and explicitly public diagnostics. Final comparison
-uses `ExecutionEvidence` from the protected promotion path. An optimizer's internal
-best candidate is therefore a proposal, never a promotion decision.
+`evidence` replaces the old `evaluation` package name. The records here describe what
+an external run observed; they neither own an evaluator nor define a benchmark.
+`assessment` would imply that AlphaHebe itself judges candidates, while `scoring`
+would exclude status, cost, provenance, and trajectory references. Legitimate
+provider concepts such as an `evaluator_id` keep their precise names.
+
+`control` replaces the old `optimization` package because it owns the fixed candidate
+lifecycle rather than an optimization algorithm. `methods` replaces `optimizers` so
+`control` and concrete algorithms cannot be mistaken for parallel implementations of
+the same responsibility.
+
+The old `text_opt` bucket is split by responsibility. GEPA, TextGrad, SkillOpt,
+OptimizeAnything, and AFlow live under `methods`. Only facilities shared by methods
+that search a single prompt live under `prompt_search`. Workflow and future tool
+search can reuse `artifacts`, `control`, `evidence`, and `methods` without depending on
+a prompt-specific runtime.
+
+## Authority boundary
+
+Search methods see only `SearchTrialFeedback`: candidate identity, artifact digest,
+score, bounded cost, and explicitly public diagnostics. Final comparison uses
+`ExecutionEvidence` supplied by a separately injected `EvidenceCollector`. A method's
+best candidate is a proposal, never a promotion decision.
+
+The AlphaApollo application currently supports `prompt` and `workflow` artifacts.
+AlphaApollo has tool specifications and grants, but no independent versioned tool
+artifact with materialization semantics; a placeholder tool adapter would therefore
+claim an unsupported lifecycle and is intentionally absent.
 
 ## Method placement
 
-- GEPA, TextGrad, and SkillOpt implementations live under `alphahebe.optimizers`.
-  Shared budgets and run identity live under `orchestration`; fitness and sampling
-  contracts live under `evaluation` and `ports`.
-- OptimizeAnything is a common frontend under `alphahebe.optimizers`; it records
-  both frontend and selected engine and does not own another promotion lifecycle.
-- AFlow source loading, bounded upstream mechanics, optimizer, and its
-  `AFlowArtifactAdapter` port live under `alphahebe.optimizers.aflow`. The port is
-  provider-neutral; AlphaApollo's Workflow adapter implements it structurally.
-  AlphaApollo Workflow serialization, mutation validation, materialization, and
-  execution remain under application composition.
+- GEPA, TextGrad, and SkillOpt use `prompt_search` contracts but remain concrete
+  methods under `alphahebe.methods`.
+- OptimizeAnything is a method-level, artifact-to-text frontend. It records both the
+  frontend and selected engine and does not own a second candidate lifecycle.
+- AFlow's provider-neutral source loading and search mechanics live under
+  `alphahebe.methods.aflow`; AlphaApollo-specific Workflow conversion and execution
+  remain in the application adapter.
 - Optional dependencies are method-specific and loaded lazily after capability
   matching.
 
-Public exports live at `alphahebe.optimization`. New provider integrations should
-depend on the provider-neutral modules directly.
-
 ## Migration map
 
-This reorganization intentionally removes Learning as an artifact-optimization
-owner. Repository callers use the following replacements:
+This PR is not yet released, so ambiguous AlphaHebe paths are removed rather than
+kept as compatibility aliases:
 
-| Previous owner or path | Canonical replacement |
+| Old path | Canonical path |
 | --- | --- |
-| `alphaapollo.learning.text_opt` | `alphahebe.text_opt` configuration entry point |
-| `alphaapollo.learning.text_opt.optimizers.*` | `alphahebe.optimizers.*` |
-| `alphaapollo.learning.text_opt.budget` | `alphahebe.orchestration.budget` |
-| `alphaapollo.learning.text_opt.run_state` | `alphahebe.orchestration.run_identity` |
-| `alphaapollo.learning.text_opt.fitness` | `alphahebe.evaluation.fitness` |
-| `alphaapollo.learning.text_opt.sampling` | `alphahebe.ports.sampling` |
-| `alphaapollo.learning.text_opt.*` YAML | `alphahebe.text_opt.*` YAML |
-| broad `learning` optimizer dependencies | method-specific `alphahebe-*` extras |
+| `alphahebe.evaluation` | `alphahebe.evidence` |
+| `alphahebe.optimization` | `alphahebe.control` |
+| `alphahebe.optimizers` | `alphahebe.methods` |
+| `alphahebe.text_opt` | `alphahebe.prompt_search` for shared prompt runtime; `alphahebe.methods` for algorithms |
+| `alphahebe.orchestration.budget` | `alphahebe.prompt_search.compute` |
+| `alphahebe.orchestration.run_identity` | `alphahebe.prompt_search.run_identity` |
+| `alphahebe.ports.sampling` | `alphahebe.prompt_search.sampling` |
+| `alphaapollo.learning.text_opt.optimizers.*` | `alphahebe.methods.*` |
+| `alphaapollo.learning.text_opt.*` runtime contracts | `alphahebe.prompt_search.*` |
 
-Persisted runs now use `alphahebe_run_manifest.json`. An old directory containing
-only `alphaapollo_run_manifest.json` fails closed and must be restarted or migrated
-explicitly; it is not silently resumed under the new ownership contract.
-
-This release also changes the product and Python package name to AlphaHebe and
-`alphahebe`. The previous package name is intentionally not re-exported: imports,
-configuration roots, extras, environment variables, persisted filenames, and
-automation must migrate together so a partially renamed run fails visibly.
+Persisted method runs use `alphahebe_run_manifest.json`. State produced under an old
+identity fails closed and must be explicitly migrated or restarted.

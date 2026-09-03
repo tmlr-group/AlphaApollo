@@ -8,16 +8,16 @@ import pytest
 from alphaapollo.applications.optimization.adapters.workflow import WorkflowArtifactAdapter
 from alphaapollo.workflows.config import RunConfig, parse_run_config
 from alphahebe.artifacts import ArtifactMutation
-from alphahebe.optimization import (
+from alphahebe.control import (
     SearchTrialFeedback,
-    WorkflowOptimizationBudget,
+    TrialBudget,
 )
-from alphahebe.optimizers.aflow import AFlowAdapterError
-from alphahebe.optimizers.aflow.contracts import (
+from alphahebe.methods.aflow import AFlowAdapterError
+from alphahebe.methods.aflow.contracts import (
     AFlowSearchRecord,
     AFlowSearchResult,
 )
-from alphahebe.optimizers.aflow.optimizer import AFlowWorkflowOptimizer
+from alphahebe.methods.aflow.optimizer import AFlowWorkflowOptimizer
 
 
 class _LLM:
@@ -77,7 +77,7 @@ class _Trials:
     def trials_used(self) -> int:
         return self._trials_used
 
-    def evaluate(self, candidate: RunConfig, *, candidate_id: str) -> SearchTrialFeedback:
+    def run(self, candidate: RunConfig, *, candidate_id: str) -> SearchTrialFeedback:
         self._trials_used += 1
         self.labels.append(candidate_id)
         score = next(self._scores)
@@ -93,10 +93,7 @@ class _Trials:
 
 def _optimizer(tmp_path: Path) -> AFlowWorkflowOptimizer:
     return AFlowWorkflowOptimizer(
-        artifact_adapter=WorkflowArtifactAdapter(
-            _config(tmp_path),
-            output_root=tmp_path / "execution",
-        ),
+        artifact_adapter=WorkflowArtifactAdapter(_config(tmp_path)),
         aflow_root=tmp_path / "aflow",
         optimizer_llm=_LLM(),
         workspace=tmp_path / "search",
@@ -156,17 +153,17 @@ def test_optimizer_returns_controller_proposal_and_method_owned_search_record(
             workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
         )
 
-    monkeypatch.setattr("alphahebe.optimizers.aflow.optimizer.run_aflow_search", fake_search)
+    monkeypatch.setattr("alphahebe.methods.aflow.optimizer.run_aflow_search", fake_search)
     trials = _Trials([0.4, 0.8])
 
     proposal = _optimizer(tmp_path).optimize(
         incumbent,
-        budget=WorkflowOptimizationBudget(2),
-        evaluate_trial=trials,
+        budget=TrialBudget(2),
+        run_trial=trials,
     )
 
     assert proposal.method_id == "aflow"
-    assert proposal.parent_workflow_digest == WorkflowArtifactAdapter.candidate_digest(incumbent)
+    assert proposal.parent_artifact_digest == WorkflowArtifactAdapter.candidate_digest(incumbent)
     assert proposal.candidate_config == candidate
     assert proposal.mutation_record == {
         "round": 2,
@@ -192,8 +189,8 @@ def test_optimizer_rejects_a_budget_that_cannot_measure_incumbent_and_child(
     with pytest.raises(AFlowAdapterError, match="requires at least 2 trials"):
         _optimizer(tmp_path).optimize(
             _config(tmp_path),
-            budget=WorkflowOptimizationBudget(1),
-            evaluate_trial=_Trials([]),
+            budget=TrialBudget(1),
+            run_trial=_Trials([]),
         )
 
 
@@ -205,13 +202,13 @@ def test_failed_controller_trial_never_becomes_an_aflow_numeric_score(
         evaluator(config, "aflow-round-000001-repeat-001")
         raise AssertionError("failed evidence must stop before AFlow receives a score")
 
-    monkeypatch.setattr("alphahebe.optimizers.aflow.optimizer.run_aflow_search", fake_search)
+    monkeypatch.setattr("alphahebe.methods.aflow.optimizer.run_aflow_search", fake_search)
 
     with pytest.raises(AFlowAdapterError, match="sandbox failed"):
         _optimizer(tmp_path).optimize(
             _config(tmp_path),
-            budget=WorkflowOptimizationBudget(2),
-            evaluate_trial=_Trials([None]),
+            budget=TrialBudget(2),
+            run_trial=_Trials([None]),
         )
 
 
@@ -250,13 +247,13 @@ def test_optimizer_restores_trial_failure_swallowed_by_official_aflow(
             workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
         )
 
-    monkeypatch.setattr("alphahebe.optimizers.aflow.optimizer.run_aflow_search", fake_search)
+    monkeypatch.setattr("alphahebe.methods.aflow.optimizer.run_aflow_search", fake_search)
 
     with pytest.raises(AFlowAdapterError, match="sandbox failed"):
         _optimizer(tmp_path).optimize(
             incumbent,
-            budget=WorkflowOptimizationBudget(2),
-            evaluate_trial=_Trials([None]),
+            budget=TrialBudget(2),
+            run_trial=_Trials([None]),
         )
 
 
@@ -307,13 +304,13 @@ def test_optimizer_rejects_trial_evidence_assigned_to_the_wrong_round(
             workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
         )
 
-    monkeypatch.setattr("alphahebe.optimizers.aflow.optimizer.run_aflow_search", fake_search)
+    monkeypatch.setattr("alphahebe.methods.aflow.optimizer.run_aflow_search", fake_search)
 
     with pytest.raises(AFlowAdapterError, match="does not match its round artifact"):
         _optimizer(tmp_path).optimize(
             incumbent,
-            budget=WorkflowOptimizationBudget(2),
-            evaluate_trial=_Trials([0.4, 0.8]),
+            budget=TrialBudget(2),
+            run_trial=_Trials([0.4, 0.8]),
         )
 
 
@@ -362,11 +359,11 @@ def test_optimizer_rejects_a_search_with_no_measured_child(
             workspace=tmp_path / "search" / "AlphaApollo" / "workflows",
         )
 
-    monkeypatch.setattr("alphahebe.optimizers.aflow.optimizer.run_aflow_search", fake_search)
+    monkeypatch.setattr("alphahebe.methods.aflow.optimizer.run_aflow_search", fake_search)
 
     with pytest.raises(AFlowAdapterError, match="invalid generated Workflow"):
         _optimizer(tmp_path).optimize(
             incumbent,
-            budget=WorkflowOptimizationBudget(2),
-            evaluate_trial=_Trials([0.4]),
+            budget=TrialBudget(2),
+            run_trial=_Trials([0.4]),
         )

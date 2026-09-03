@@ -39,25 +39,23 @@ The API key is read only from the environment and is excluded from Workflow dige
 
 ## Module map
 
-- `optimization/contracts.py`: immutable module versions, text-only prompt patches, and evidence.
-- `optimization/controller.py`: fixed propose, materialize, evaluate, and retain/rollback flow.
-- `optimization/gate.py`: fixed evidence gate for accepting or rejecting a candidate.
-- `optimizers/`: provider-neutral TextGrad, GEPA, ComBEE, SkillOpt, OptimizeAnything,
-  and AFlow implementations.
-- `text_opt/`: the compatibility configuration entry point for text optimization.
+- `artifacts/`: provider-neutral artifact identity, lineage, and mutation records.
+- `control/`: fixed proposal, materialization, comparison, and promotion lifecycle.
+- `evidence/`: immutable search feedback and complete execution evidence.
+- `methods/`: TextGrad, GEPA, ComBEE, SkillOpt, OptimizeAnything, and AFlow.
+- `prompt_search/`: shared compute, sampling, scoring, identity, and recipe runtime for
+  methods that search one prompt.
 - `alphaapollo.applications.optimization.adapters.prompt`: AlphaApollo's prompt
   projection and text-search sampling adapter.
 - `alphaapollo.applications.optimization.adapters.workflow`: AlphaApollo's native
-  Workflow codec and mutation policy plus separately injected execution/evaluation.
+  Workflow codec and mutation policy plus separately injected evidence collection.
 - `alphaapollo.applications.optimization.main`: the CLI composition root.
-- `optimization/tracker.py` and `optimization/selection.py`: documented deferred
-  boundaries; they intentionally expose no unimplemented behavior.
 
 Workflow optimizers implement the method-neutral `WorkflowOptimizer` protocol. Iterative
-methods receive a metered trial evaluator that reuses `WorkflowArtifactAdapter`; candidate methods
+methods receive a metered trial runner that reuses `WorkflowArtifactAdapter`; candidate methods
 cannot replace the dataset, runtimes, verifiers, Environment, output, execution, or scorer.
 The controller assigns each trial a monotonic execution ID, so repeated optimizer-provided
-candidate labels cannot overwrite an earlier trial's artifacts or evaluation evidence.
+candidate labels cannot overwrite an earlier trial's artifacts or execution evidence.
 The composition root selects the top-level Workflow fields a mutation family may change and
 names any roles whose inline system prompts are mutable. Prompt authority does not grant
 authority over a role's model, tools, target, identity, or prompt reference.

@@ -53,7 +53,7 @@ def _write_config(tmp_path: Path, **overrides: object) -> Path:
             "scoring": None,
         },
         "alphahebe": {
-            "text_opt": {
+            "prompt_search": {
                 "optimizer": "gepa",
                 "steps": 1,
                 "batch_size": 1,
@@ -101,7 +101,7 @@ def test_load_config_refuses_run_owned_dataset_override(tmp_path: Path) -> None:
     raw["run"]["dataset"] = {"path": "other.jsonl"}
     source.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="belong to evaluation bindings"):
+    with pytest.raises(ValueError, match="belong to evidence bindings"):
         load_config(source)
 
 
@@ -127,11 +127,11 @@ def test_circle_packing_recipe_is_an_example_not_an_application_resource(
     source = Path("examples/circle_packing/configs/optimization_gepa.yaml").resolve()
     config = load_config(source)
     recipe = yaml.safe_load(config.source.read_text(encoding="utf-8"))
-    text_opt = recipe["alphahebe"]["text_opt"]
+    prompt_search = recipe["alphahebe"]["prompt_search"]
 
     assert config.run_config.workflow.roles[0].id == "solver"
-    assert config.run_config.workflow.roles[0].system_prompt == text_opt["seed_text"]
+    assert config.run_config.workflow.roles[0].system_prompt == prompt_search["seed_text"]
     assert config.search.run_config.dataset.path.name == "search.jsonl"
     assert config.promotion.run_config.dataset.path.name == "promotion.jsonl"
-    assert text_opt["data"]["train"] == "../data/search.jsonl"
+    assert prompt_search["data"]["train"] == "../data/search.jsonl"
     assert not list(Path("alphaapollo/applications/optimization/configs").glob("*.yaml"))

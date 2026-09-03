@@ -6,7 +6,7 @@ from alphaapollo.applications.optimization.adapters.workflow.mutation import (
 )
 from alphaapollo.applications.optimization.adapters.workflow.runtime import (
     WorkflowArtifactAdapter,
-    WorkflowEvaluator,
+    WorkflowEvidenceCollector,
     WorkflowEvidenceBuilder,
 )
 from alphaapollo.applications.optimization.adapters.workflow.serialization import (
@@ -20,7 +20,7 @@ from alphaapollo.applications.optimization.adapters.workflow.serialization impor
 __all__ = [
     "WorkflowArtifactAdapter",
     "WorkflowEvidenceBuilder",
-    "WorkflowEvaluator",
+    "WorkflowEvidenceCollector",
     "WorkflowMutationPolicy",
     "classify_workflow_change",
     "deserialize_workflow_artifact",

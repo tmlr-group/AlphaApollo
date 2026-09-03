@@ -1,4 +1,4 @@
-"""Adapt AlphaApollo Workflow artifacts and evaluate them through explicit bindings."""
+"""Adapt AlphaApollo Workflow artifacts and collect evidence through explicit bindings."""
 
 from __future__ import annotations
 
@@ -26,11 +26,11 @@ from alphaapollo.workflows.config import OutputConfig, RunConfig, config_digest
 from alphaapollo.workflows.records import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run_workflow
-from alphahebe.optimization import (
+from alphahebe.control import (
     ExecutionCost,
     ExecutionEvidence,
     PromptPatch,
-    ReasoningModuleVersion,
+    ArtifactVersion,
     RolePromptTarget,
     text_digest,
 )
@@ -56,19 +56,14 @@ class WorkflowEvidenceBuilder(Protocol):
 class WorkflowArtifactAdapter:
     """Own AlphaApollo Workflow identity, validation, and materialization only."""
 
-    def __init__(self, base_config: RunConfig, *, output_root: Path | None = None) -> None:
+    def __init__(self, base_config: RunConfig) -> None:
         self._base_config = base_config
-        self._legacy_evaluator = (
-            WorkflowEvaluator(self, base_config, output_root=output_root)
-            if output_root is not None
-            else None
-        )
         digest = self.candidate_digest(base_config)
-        self.seed_version = ReasoningModuleVersion(
+        self.seed_version = ArtifactVersion(
             version_id=f"v-{digest}",
             parent_version_id=None,
             artifact_ref=f"alphaapollo://workflow/v-{digest}",
-            workflow_digest=digest,
+            artifact_digest=digest,
         )
         self._configs = {self.seed_version.artifact_ref: base_config}
 
@@ -131,12 +126,12 @@ class WorkflowArtifactAdapter:
 
     def read_prompt(
         self,
-        version: ReasoningModuleVersion,
+        version: ArtifactVersion,
         target: RolePromptTarget,
     ) -> str:
         return _role_prompt(self._resolve(version), target.role_id)
 
-    def read_config(self, version: ReasoningModuleVersion) -> RunConfig:
+    def read_config(self, version: ArtifactVersion) -> RunConfig:
         """Return the immutable authoritative config for a module version."""
 
         return self._resolve(version)
@@ -163,10 +158,10 @@ class WorkflowArtifactAdapter:
 
     def materialize(
         self,
-        parent: ReasoningModuleVersion,
+        parent: ArtifactVersion,
         patch: PromptPatch,
         candidate_id: str,
-    ) -> ReasoningModuleVersion:
+    ) -> ArtifactVersion:
         if not _CANDIDATE_ID.fullmatch(candidate_id):
             raise ValueError("candidate_id must be a safe path component")
         parent_config = self._resolve(parent)
@@ -185,21 +180,21 @@ class WorkflowArtifactAdapter:
             f"{parent.version_id}\0{candidate_id}\0{digest}".encode()
         ).hexdigest()[:12]
         version_id = f"v-{lineage_digest}"
-        version = ReasoningModuleVersion(
+        version = ArtifactVersion(
             version_id=version_id,
             parent_version_id=parent.version_id,
             artifact_ref=f"alphaapollo://workflow/{version_id}",
-            workflow_digest=digest,
+            artifact_digest=digest,
         )
         self._configs[version.artifact_ref] = candidate_config
         return version
 
     def materialize_workflow(
         self,
-        parent: ReasoningModuleVersion,
+        parent: ArtifactVersion,
         candidate: RunConfig,
         candidate_id: str,
-    ) -> ReasoningModuleVersion:
+    ) -> ArtifactVersion:
         """Bind a validated complete Workflow candidate to one child version."""
 
         if not _CANDIDATE_ID.fullmatch(candidate_id):
@@ -213,25 +208,16 @@ class WorkflowArtifactAdapter:
             f"{parent.version_id}\0{candidate_id}\0{digest}".encode()
         ).hexdigest()[:12]
         version_id = f"v-{lineage_digest}"
-        version = ReasoningModuleVersion(
+        version = ArtifactVersion(
             version_id=version_id,
             parent_version_id=parent.version_id,
             artifact_ref=f"alphaapollo://workflow/{version_id}",
-            workflow_digest=digest,
+            artifact_digest=digest,
         )
         self._configs[version.artifact_ref] = candidate
         return version
 
-    def evaluate(
-        self,
-        version: ReasoningModuleVersion,
-        candidate_id: str,
-    ) -> ExecutionEvidence:
-        if self._legacy_evaluator is None:
-            raise TypeError("evaluation requires an explicit WorkflowEvaluator")
-        return self._legacy_evaluator.evaluate(version, candidate_id)
-
-    def _resolve(self, version: ReasoningModuleVersion) -> RunConfig:
+    def _resolve(self, version: ArtifactVersion) -> RunConfig:
         try:
             config = self._configs[version.artifact_ref]
         except KeyError as exc:
@@ -241,8 +227,8 @@ class WorkflowArtifactAdapter:
         return config
 
 
-class WorkflowEvaluator:
-    """Bind Workflow artifacts to one dataset, environment, runtime, and score policy."""
+class WorkflowEvidenceCollector:
+    """Execute Workflow artifacts under one explicit evidence authority."""
 
     def __init__(
         self,
@@ -271,9 +257,9 @@ class WorkflowEvaluator:
         self._evaluator_id = evaluator_id
         self._evidence_builder = evidence_builder or terminal_transition_evidence
 
-    def evaluate(
+    def collect(
         self,
-        version: ReasoningModuleVersion,
+        version: ArtifactVersion,
         candidate_id: str,
     ) -> ExecutionEvidence:
         if not _CANDIDATE_ID.fullmatch(candidate_id):
@@ -363,7 +349,7 @@ def terminal_transition_evidence(
     return ExecutionEvidence(
         candidate_id=candidate_id,
         status="complete",
-        workflow_digest=artifact_digest,
+        artifact_digest=artifact_digest,
         execution_digest=config_digest(config),
         evaluator_digest=sha256(evaluator_id.encode("utf-8")).hexdigest(),
         score=sum(rewards) / len(rewards),
@@ -401,7 +387,7 @@ def _inputs_by_problem(inputs: Sequence[WorkflowInput]) -> dict[str, WorkflowInp
     indexed: dict[str, WorkflowInput] = {}
     for workflow_input in inputs:
         if workflow_input.problem in indexed:
-            raise ValueError("WorkflowInput problems must be unique for TextOpt lookup")
+            raise ValueError("WorkflowInput problems must be unique for PromptSearch lookup")
         indexed[workflow_input.problem] = workflow_input
     return indexed
 

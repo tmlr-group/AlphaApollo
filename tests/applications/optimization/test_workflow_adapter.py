@@ -97,7 +97,7 @@ def test_complete_workflow_json_round_trips(tmp_path: Path) -> None:
 
 def test_workflow_adapter_round_trips_and_digests_complete_artifacts(tmp_path: Path) -> None:
     base = _config(tmp_path)
-    adapter = WorkflowArtifactAdapter(base, output_root=tmp_path / "execution")
+    adapter = WorkflowArtifactAdapter(base)
 
     serialized = adapter.serialize_artifact(base)
     restored = adapter.deserialize_artifact(serialized)

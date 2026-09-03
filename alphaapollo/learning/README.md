@@ -19,7 +19,7 @@ runtime while preserving the dependency direction `learning -> common -> schema`
   paired dataset and frozen-reference cache live in `data_preprocess/`. The Megatron
   pretrain subpackage `off_policy/pretrain/` is a verl-free leaf (see its module map
   below).
-- Artifact optimization is owned by `alphahebe.text_opt`; Learning contains only
+- Artifact optimization is owned by `alphahebe.prompt_search`; Learning contains only
   model-parameter learning and its rollout/trainer lifecycle.
 - `export/` reserves an owner-local extension point.
 

@@ -1,4 +1,4 @@
-"""Use AlphaApollo TextOpt as a text-only Stage-1 mutation operator."""
+"""Bridge AlphaHebe prompt search to AlphaApollo Workflow artifacts."""
 
 from __future__ import annotations
 
@@ -23,24 +23,22 @@ from alphaapollo.applications.optimization.adapters.workflow.runtime import (
     _sum_cost,
     _terminal_transition,
     _with_output,
-    terminal_transition_evidence,
 )
 from alphaapollo.workflows.config import RunConfig
 from alphaapollo.workflows.records import WorkflowInput, WorkflowResult
 from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run_workflow
-from alphahebe.evaluation.fitness import ScoreFn
-from alphahebe.optimization import (
+from alphahebe.prompt_search.scoring import PromptScorer
+from alphahebe.control import (
     CandidateProposal,
     ExecutionCost,
-    ExecutionEvidence,
     PromptPatch,
-    ReasoningModuleVersion,
+    ArtifactVersion,
     RolePromptTarget,
     text_digest,
 )
-from alphahebe.ports.sampling import MessageLLM, TaskSample, TaskSampler
-from alphahebe.text_opt.main_text_opt import main_entry
+from alphahebe.prompt_search.sampling import MessageLLM, TaskSample, TaskSampler
+from alphahebe.prompt_search.runner import run_prompt_search
 
 
 class PromptArtifactAdapter:
@@ -54,36 +52,29 @@ class PromptArtifactAdapter:
 
     def read_prompt(
         self,
-        version: ReasoningModuleVersion,
+        version: ArtifactVersion,
         target: RolePromptTarget,
     ) -> str:
         return self._workflow.read_prompt(version, target)
 
     def prompt_digest(
         self,
-        version: ReasoningModuleVersion,
+        version: ArtifactVersion,
         target: RolePromptTarget,
     ) -> str:
         return text_digest(self.read_prompt(version, target))
 
     def materialize(
         self,
-        parent: ReasoningModuleVersion,
+        parent: ArtifactVersion,
         patch: PromptPatch,
         candidate_id: str,
-    ) -> ReasoningModuleVersion:
+    ) -> ArtifactVersion:
         return self._workflow.materialize(parent, patch, candidate_id)
 
-    def evaluate(
-        self,
-        version: ReasoningModuleVersion,
-        candidate_id: str,
-    ) -> ExecutionEvidence:
-        return self._workflow.evaluate(version, candidate_id)
 
-
-class TextOptPromptOptimizer:
-    """Delegate prompt search to the existing one-string TextOpt entry point."""
+class ConfiguredPromptSearchMethod:
+    """Produce a prompt proposal with the configured AlphaHebe search method."""
 
     def __init__(
         self,
@@ -92,7 +83,7 @@ class TextOptPromptOptimizer:
         target: RolePromptTarget,
         task_llm: TaskSampler,
         reflection_llm: MessageLLM,
-        score_fn: ScoreFn,
+        score_fn: PromptScorer,
         run_identity: Mapping[str, Any] | None = None,
     ) -> None:
         self._config_path = config_path
@@ -109,8 +100,8 @@ class TextOptPromptOptimizer:
     def propose(self, incumbent_text: str) -> CandidateProposal:
         configured_seed = _configured_seed_text(self._config_path)
         if configured_seed != incumbent_text:
-            raise ValueError("TextOpt seed_text does not match the incumbent role prompt")
-        result = main_entry(
+            raise ValueError("PromptSearch seed_text does not match the incumbent role prompt")
+        result = run_prompt_search(
             self._config_path,
             task_llm=self._task_llm,
             reflection_llm=self._reflection_llm,
@@ -118,12 +109,12 @@ class TextOptPromptOptimizer:
             run_identity=self._run_identity,
         )
         if result.get("seed_text") != incumbent_text:
-            raise ValueError("TextOpt seed_text does not match the incumbent role prompt")
+            raise ValueError("PromptSearch seed_text does not match the incumbent role prompt")
 
         optimizer = result.get("optimizer")
         best_text = result.get("best_text")
         if not isinstance(optimizer, str) or not isinstance(best_text, str):
-            raise TypeError("TextOpt result is missing optimizer or best_text")
+            raise TypeError("PromptSearch result is missing optimizer or best_text")
         search_record = {key: value for key, value in result.items() if key != "best_text"}
         execution_cost = getattr(self._task_llm, "execution_cost", None)
         if isinstance(execution_cost, ExecutionCost):
@@ -139,8 +130,8 @@ class TextOptPromptOptimizer:
         )
 
 
-class WorkflowPromptEvaluator:
-    """Materialize, validate, run, and score one candidate-local prompt."""
+class WorkflowPromptMaterializer:
+    """Materialize one prompt in a candidate-local AlphaApollo Workflow config."""
 
     def __init__(self, base_config: RunConfig, *, role_id: str, output_root: Path) -> None:
         self._base_config = base_config
@@ -157,23 +148,9 @@ class WorkflowPromptEvaluator:
         config = _replace_role_prompt(self._base_config, role_id=self._role_id, prompt=prompt)
         return _with_output(config, self._output_root, candidate_id)
 
-    def evaluate(self, prompt: str, candidate_id: str) -> ExecutionEvidence:
-        config = self.materialize(prompt, candidate_id)
-        validate_composition_config(config)
-        started = time.monotonic()
-        results = run_workflow(config)
-        wall_seconds = time.monotonic() - started
-        return terminal_transition_evidence(
-            candidate_id,
-            WorkflowArtifactAdapter.candidate_digest(config),
-            config,
-            results,
-            wall_seconds=wall_seconds,
-        )
-
 
 class WorkflowPromptSampler:
-    """Run each TextOpt prompt trial through a complete AlphaApollo Workflow."""
+    """Run each PromptSearch prompt trial through a complete AlphaApollo Workflow."""
 
     def __init__(
         self,
@@ -191,7 +168,7 @@ class WorkflowPromptSampler:
             raise ValueError(f"evaluator {evaluator_id!r} requires an injected score_result")
         if score_result is not None and not callable(score_result):
             raise TypeError("score_result must be callable")
-        self._evaluator = WorkflowPromptEvaluator(
+        self._materializer = WorkflowPromptMaterializer(
             base_config,
             role_id=role_id,
             output_root=output_root,
@@ -207,25 +184,25 @@ class WorkflowPromptSampler:
         try:
             workflow_input = self._inputs[problem]
         except KeyError as exc:
-            raise ValueError("TextOpt problem has no registered WorkflowInput") from exc
+            raise ValueError("PromptSearch problem has no registered WorkflowInput") from exc
 
         prompt_digest = sha256(f"{workflow_input.input_id}\0{system_prompt}".encode()).hexdigest()[
             :12
         ]
         trial_id = f"search-{next(self._trial_indexes):06d}-{prompt_digest}"
-        config = self._evaluator.materialize(system_prompt, trial_id)
+        config = self._materializer.materialize(system_prompt, trial_id)
         validate_composition_config(config)
         started = time.monotonic()
         results = run_workflow(config, inputs=[workflow_input])
         wall_seconds = time.monotonic() - started
         if len(results) != 1:
-            raise ValueError("one TextOpt task must produce exactly one Workflow result")
+            raise ValueError("one PromptSearch task must produce exactly one Workflow result")
         result = results[0]
         if result.status != "completed" or result.output is None:
-            raise ValueError("TextOpt Workflow trial did not complete")
+            raise ValueError("PromptSearch Workflow trial did not complete")
         agent = _output_agent(result.output)
         if agent is None:
-            raise ValueError("TextOpt Workflow trial produced no agent output")
+            raise ValueError("PromptSearch Workflow trial produced no agent output")
 
         score, feedback = self._score_result(result)
         cost = _execution_cost(results, wall_seconds=wall_seconds)
@@ -248,12 +225,12 @@ class WorkflowPromptSampler:
 
         problem = data_inst.get("problem")
         if not isinstance(problem, str):
-            raise TypeError("TextOpt data instance must contain a string problem")
+            raise TypeError("PromptSearch data instance must contain a string problem")
         key = (problem, completion)
         with self._score_lock:
             pending = self._pending_scores.get(key)
             if not pending:
-                raise ValueError("no complete Workflow trial matches this TextOpt score request")
+                raise ValueError("no complete Workflow trial matches this PromptSearch score request")
             score = pending.popleft()
             if not pending:
                 self._pending_scores.pop(key, None)
@@ -282,12 +259,12 @@ def _configured_seed_text(config_path: str) -> str:
 
     root = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
     node: object = root
-    for key in ("alphahebe", "text_opt"):
+    for key in ("alphahebe", "prompt_search"):
         if not isinstance(node, dict):
-            raise ValueError("config has no alphahebe.text_opt.* block")
+            raise ValueError("config has no alphahebe.prompt_search.* block")
         node = node.get(key)
     if not isinstance(node, dict):
-        raise ValueError("config has no alphahebe.text_opt.* block")
+        raise ValueError("config has no alphahebe.prompt_search.* block")
     seed_text = node.get("seed_text")
     if not isinstance(seed_text, str) or not seed_text.strip():
         raise ValueError("config requires non-empty seed_text")
@@ -296,7 +273,7 @@ def _configured_seed_text(config_path: str) -> str:
 
 __all__ = [
     "PromptArtifactAdapter",
-    "TextOptPromptOptimizer",
-    "WorkflowPromptEvaluator",
+    "ConfiguredPromptSearchMethod",
+    "WorkflowPromptMaterializer",
     "WorkflowPromptSampler",
 ]

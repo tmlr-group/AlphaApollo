@@ -89,7 +89,7 @@ Each YAML binds unique AlphaHebe and GEPA output directories and freezes:
 ```yaml
 alphaapollo:
   learning:
-    text_opt:
+    prompt_search:
       optimizer: gepa
       steps: 20
       batch_size: 4

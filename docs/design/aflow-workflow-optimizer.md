@@ -4,7 +4,7 @@
 
 The provider-neutral loader, source fingerprint, bounded regeneration policy,
 official-controller construction, and `AFlowWorkflowOptimizer` live in
-`alphahebe.optimizers.aflow`. They know nothing about AlphaApollo and depend on the
+`alphahebe.methods.aflow`. They know nothing about AlphaApollo and depend on the
 method-local `AFlowArtifactAdapter` protocol. A provider supplies serialization,
 validation, digesting, candidate parsing, and representation-specific proposal
 instructions through that port.
@@ -34,7 +34,7 @@ incumbent RunConfig
     -> official AFlow Optimizer.optimize("Graph")
     -> complete WorkflowConfig JSON child
     -> candidate RunConfig using the incumbent fixed envelope
-    -> controller-owned WorkflowTrialEvaluator
+    -> controller-owned SearchTrialRunner
     -> validated/materialized/executed trial evidence
     -> AFlow search ledger and next parent selection
     -> WorkflowCandidateProposal

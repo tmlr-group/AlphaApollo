@@ -215,8 +215,8 @@ def test_alphahebe_imports_without_alphaapollo() -> None:
 import sys
 sys.modules['alphaapollo'] = None
 import alphahebe
-import alphahebe.optimization
-import alphahebe.optimizers.aflow
+import alphahebe.control
+import alphahebe.methods.aflow
 print('OK')
 """
     result = subprocess.run(

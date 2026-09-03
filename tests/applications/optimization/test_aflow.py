@@ -14,24 +14,24 @@ from alphaapollo.applications.optimization.adapters.workflow.mutation import (
 )
 from alphaapollo.applications.optimization.adapters.workflow.serialization import workflow_to_json
 from alphaapollo.workflows.config import ConfigError, parse_run_config
-from alphahebe.optimization import (
+from alphahebe.control import (
     ExecutionEvidence,
-    ReasoningModuleVersion,
-    WorkflowOptimizationBudget,
+    ArtifactVersion,
+    TrialBudget,
     WorkflowOptimizationController,
 )
-from alphahebe.optimizers.aflow import AFlowAdapterError, BoundedExperienceUtils
-from alphahebe.optimizers.aflow.contracts import AFlowEvaluation
-from alphahebe.optimizers.aflow.optimizer import AFlowWorkflowOptimizer
-from alphahebe.optimizers.aflow.search import (
+from alphahebe.methods.aflow import AFlowAdapterError, BoundedExperienceUtils
+from alphahebe.methods.aflow.contracts import AFlowTrialResult
+from alphahebe.methods.aflow.optimizer import AFlowWorkflowOptimizer
+from alphahebe.methods.aflow.search import (
     _load_search_result,
     run_aflow_search,
 )
-from alphahebe.optimizers.aflow.upstream import (
+from alphahebe.methods.aflow.upstream import (
     AFlowUpstream,
     run_official_optimizer,
 )
-from alphahebe.ports.sampling import MessageLLM
+from alphahebe.prompt_search.sampling import MessageLLM
 
 
 class _StaticLLM:
@@ -130,7 +130,7 @@ def _candidate_xml(config) -> str:  # noqa: ANN001
 
 
 def _artifact_adapter(base, tmp_path: Path) -> WorkflowArtifactAdapter:  # noqa: ANN001
-    return WorkflowArtifactAdapter(base, output_root=tmp_path / "execution")
+    return WorkflowArtifactAdapter(base)
 
 
 def test_official_optimizer_controls_the_complete_workflow_search(tmp_path: Path) -> None:
@@ -141,7 +141,7 @@ def test_official_optimizer_controls_the_complete_workflow_search(tmp_path: Path
 
     result = run_aflow_search(
         base,
-        lambda config, candidate_id: AFlowEvaluation(
+        lambda config, candidate_id: AFlowTrialResult(
             candidate_id=candidate_id,
             proposal_label=candidate_id,
             score=float(len(config.workflow.steps)),
@@ -228,7 +228,7 @@ def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_pa
     class Adapter:
         def __init__(self) -> None:
             digest = WorkflowArtifactAdapter.candidate_digest(incumbent)
-            self.seed = ReasoningModuleVersion("seed", None, "artifact://seed", digest)
+            self.seed = ArtifactVersion("seed", None, "artifact://seed", digest)
             self.configs = {self.seed.artifact_ref: incumbent}
             self.materialized: list[str] = []
             self.evaluated: list[str] = []
@@ -246,7 +246,7 @@ def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_pa
 
         def materialize_workflow(self, parent, candidate, candidate_id):  # noqa: ANN001, ANN201
             self.materialized.append(candidate_id)
-            version = ReasoningModuleVersion(
+            version = ArtifactVersion(
                 f"version-{candidate_id}",
                 parent.version_id,
                 f"artifact://{candidate_id}",
@@ -261,7 +261,7 @@ def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_pa
             return ExecutionEvidence(
                 candidate_id,
                 "complete",
-                workflow_digest=version.workflow_digest,
+                artifact_digest=version.artifact_digest,
                 score=float(len(config.workflow.steps)),
             )
 
@@ -269,7 +269,7 @@ def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_pa
     controller = WorkflowOptimizationController(
         optimizer,
         adapter,
-        budget=WorkflowOptimizationBudget(2),
+        budget=TrialBudget(2),
         mutation_policy=WorkflowMutationPolicy(
             frozenset({"workflow.steps", "workflow.transitions"})
         ),
@@ -314,7 +314,7 @@ def test_invalid_complete_workflow_fails_before_evaluation(tmp_path: Path) -> No
     def evaluator(config, candidate_id):  # noqa: ANN001, ANN202
         assert candidate_id.startswith("aflow-round-")
         evaluated.append(len(config.workflow.steps))
-        return AFlowEvaluation(candidate_id, candidate_id, 1.0)
+        return AFlowTrialResult(candidate_id, candidate_id, 1.0)
 
     with pytest.raises(ConfigError, match="fixed role fields"):
         run_aflow_search(
@@ -335,7 +335,7 @@ def test_incompatible_upstream_checkout_fails_closed(tmp_path: Path) -> None:
     with pytest.raises(AFlowAdapterError, match="has no scripts directory"):
         run_aflow_search(
             base,
-            lambda _config, candidate_id: AFlowEvaluation(
+            lambda _config, candidate_id: AFlowTrialResult(
                 candidate_id,
                 candidate_id,
                 1.0,

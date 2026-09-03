@@ -1,37 +1,30 @@
-"""Identity for optimizable artifacts without redefining runtime schemas."""
+"""Provider-neutral identity and mutation records for optimizable artifacts."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True)
-class ArtifactRef:
-    """One versioned payload plus provider-neutral lineage metadata."""
+class ArtifactVersion:
+    """Identity, lineage, and provider-owned location for one artifact version."""
 
-    artifact_id: str
-    kind: str
-    media_type: str
-    digest: str
-    parent_id: str | None
-    payload: Any = field(repr=False)
-    metadata: Mapping[str, Any] = field(default_factory=dict)
+    version_id: str
+    parent_version_id: str | None
+    artifact_ref: str
+    artifact_digest: str
 
     def __post_init__(self) -> None:
-        for name in ("artifact_id", "kind", "media_type", "digest"):
+        for name in ("version_id", "artifact_ref", "artifact_digest"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be non-empty")
-        if self.parent_id is not None and (
-            not isinstance(self.parent_id, str) or not self.parent_id.strip()
+        if self.parent_version_id is not None and (
+            not isinstance(self.parent_version_id, str) or not self.parent_version_id.strip()
         ):
-            raise ValueError("parent_id must be None or non-empty")
-        if self.parent_id == self.artifact_id:
-            raise ValueError("an artifact cannot be its own parent")
-        if not isinstance(self.metadata, Mapping):
-            raise TypeError("metadata must be a mapping")
+            raise ValueError("parent_version_id must be None or non-empty")
+        if self.parent_version_id == self.version_id:
+            raise ValueError("an artifact version cannot be its own parent")
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,4 +41,4 @@ class ArtifactMutation:
             raise ValueError("paths must contain non-empty strings")
 
 
-__all__ = ["ArtifactMutation", "ArtifactRef"]
+__all__ = ["ArtifactMutation", "ArtifactVersion"]

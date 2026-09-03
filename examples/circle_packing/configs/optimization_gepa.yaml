@@ -77,7 +77,7 @@ run:
   scoring: null
 
 alphahebe:
-  text_opt:
+  prompt_search:
     optimizer: gepa
     steps: 10
     batch_size: 1

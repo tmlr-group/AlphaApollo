@@ -15,7 +15,7 @@ from alphaapollo.common.generation import (
     GenerationRequest,
     SamplingOptions,
 )
-from alphahebe.ports.sampling import MessageLLMError, MessageLLMResult
+from alphahebe.prompt_search.sampling import MessageLLMError, MessageLLMResult
 
 
 class GenerationMessageLLM:

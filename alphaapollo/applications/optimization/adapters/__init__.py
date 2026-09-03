@@ -2,12 +2,12 @@
 
 from alphaapollo.applications.optimization.adapters.prompt import (
     PromptArtifactAdapter,
-    TextOptPromptOptimizer,
+    ConfiguredPromptSearchMethod,
     WorkflowPromptSampler,
 )
 from alphaapollo.applications.optimization.adapters.workflow import (
     WorkflowArtifactAdapter,
-    WorkflowEvaluator,
+    WorkflowEvidenceCollector,
     WorkflowMutationPolicy,
 )
 
@@ -16,9 +16,9 @@ SUPPORTED_ARTIFACT_KINDS = frozenset({"prompt", "workflow"})
 __all__ = [
     "PromptArtifactAdapter",
     "SUPPORTED_ARTIFACT_KINDS",
-    "TextOptPromptOptimizer",
+    "ConfiguredPromptSearchMethod",
     "WorkflowArtifactAdapter",
-    "WorkflowEvaluator",
+    "WorkflowEvidenceCollector",
     "WorkflowMutationPolicy",
     "WorkflowPromptSampler",
 ]
