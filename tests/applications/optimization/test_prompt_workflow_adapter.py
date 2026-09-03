@@ -340,6 +340,9 @@ def test_prompt_search_trial_uses_candidate_local_complete_workflow(
         output_root=tmp_path / "search",
     )
 
+    assert sampler.thread_safe is True
+    assert sampler.score.thread_safe is True
+
     sample = sampler.sample("trial prompt", "pack circles")
 
     run_config = calls["run_config"]
@@ -359,6 +362,32 @@ def test_prompt_search_trial_uses_candidate_local_complete_workflow(
     )
     with pytest.raises(ValueError, match="no complete Workflow trial"):
         sampler.score({"problem": "pack circles"}, sample.completion)
+
+
+def test_custom_prompt_scorer_must_explicitly_declare_thread_safety(tmp_path: Path) -> None:
+    def scorer(_result: WorkflowResult) -> tuple[float, str]:
+        return 1.0, "ok"
+
+    unsafe = WorkflowPromptSampler(
+        _config(tmp_path),
+        role_id="solver",
+        inputs=[WorkflowInput(input_id="circle", problem="pack circles")],
+        output_root=tmp_path / "unsafe",
+        score_result=scorer,
+    )
+    scorer.thread_safe = True  # type: ignore[attr-defined]
+    safe = WorkflowPromptSampler(
+        _config(tmp_path),
+        role_id="solver",
+        inputs=[WorkflowInput(input_id="circle", problem="pack circles")],
+        output_root=tmp_path / "safe",
+        score_result=scorer,
+    )
+
+    assert unsafe.thread_safe is False
+    assert unsafe.score.thread_safe is False
+    assert safe.thread_safe is True
+    assert safe.score.thread_safe is True
 
 
 def test_parallel_identical_completions_keep_their_own_scores(

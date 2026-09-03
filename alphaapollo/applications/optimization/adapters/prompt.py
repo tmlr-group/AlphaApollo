@@ -148,6 +148,20 @@ class WorkflowPromptMaterializer:
         return _with_output(config, self._output_root, candidate_id)
 
 
+class _WorkflowPromptScore:
+    """Callable score seam that advertises the owning sampler's safety."""
+
+    def __init__(self, sampler: WorkflowPromptSampler) -> None:
+        self._sampler = sampler
+
+    @property
+    def thread_safe(self) -> bool:
+        return self._sampler.thread_safe
+
+    def __call__(self, data_inst: dict[str, Any], completion: str) -> tuple[float, str]:
+        return self._sampler._consume_score(data_inst, completion)
+
+
 class WorkflowPromptSampler:
     """Run each PromptSearch prompt trial through a complete AlphaApollo Workflow."""
 
@@ -173,11 +187,29 @@ class WorkflowPromptSampler:
             output_root=output_root,
         )
         self._inputs = _inputs_by_problem(inputs)
+        self._score_lock = Lock()
         self._trial_indexes = count()
         self._pending_scores: dict[int, tuple[str, str, float, str]] = {}
-        self._score_lock = Lock()
         self._execution_cost = ExecutionCost()
-        self._score_result = score_result or _terminal_search_feedback
+        if score_result is None:
+            self._score_result = _terminal_search_feedback
+            self._thread_safe = True
+        else:
+            self._score_result = score_result
+            self._thread_safe = getattr(score_result, "thread_safe", False) is True
+        self._score = _WorkflowPromptScore(self)
+
+    @property
+    def thread_safe(self) -> bool:
+        """Whether complete Workflow sampling and its scorer may run concurrently."""
+
+        return self._thread_safe
+
+    @property
+    def score(self) -> _WorkflowPromptScore:
+        """Return the score callable paired with this sampler."""
+
+        return self._score
 
     def sample(self, system_prompt: str, problem: str) -> TaskSample:
         try:
@@ -188,7 +220,9 @@ class WorkflowPromptSampler:
         prompt_digest = sha256(f"{workflow_input.input_id}\0{system_prompt}".encode()).hexdigest()[
             :12
         ]
-        trial_id = f"search-{next(self._trial_indexes):06d}-{prompt_digest}"
+        with self._score_lock:
+            trial_index = next(self._trial_indexes)
+        trial_id = f"search-{trial_index:06d}-{prompt_digest}"
         config = self._materializer.materialize(system_prompt, trial_id)
         validate_composition_config(config)
         started = time.monotonic()
@@ -219,7 +253,11 @@ class WorkflowPromptSampler:
             runtime_result=result,
         )
 
-    def score(self, data_inst: dict[str, Any], completion: str) -> tuple[float, str]:
+    def _consume_score(
+        self,
+        data_inst: dict[str, Any],
+        completion: str,
+    ) -> tuple[float, str]:
         """Return search feedback from the matching complete Workflow trial."""
 
         problem = data_inst.get("problem")
