@@ -38,13 +38,14 @@ from alphaapollo.evolving.memory import (
 )
 from alphaapollo.reasoning.runtime import AgentResult, AgentTask, AgentTurn
 from alphaapollo.reasoning.runtime.environment_lifecycle import invoke_environment_init
-from alphaapollo.workflows.config import MemoryConfig, _thaw_json
+from alphaapollo.workflows.config import MemoryConfig, WorkflowConfig, _thaw_json
 from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records
 from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
 from alphaapollo.workflows.records import StepResult, WorkflowInput, WorkflowResumeStep
 
 SKYDISCOVER_COMMIT = "dc10ece02c55f49fd2f20cc1b5355fab4d8ba9e9"
+SKYDISCOVER_MAX_SOLUTION_LENGTH = 60_000
 
 _SEARCH_BY_WORKFLOW = {
     "math_topk": "topk",
@@ -102,14 +103,19 @@ def math_search_name(workflow_name: str) -> str:
 def validate_math_memory_composition(
     config: MemoryConfig,
     *,
-    workflow_name: str,
+    workflow: WorkflowConfig,
     environment_type: str,
 ) -> None:
     """Reject an unusable MathMemory recipe before resources are constructed."""
 
     if environment_type != "circle_packing":
         raise ValueError("MathMemory requires environment.type='circle_packing'")
-    settings = _validated_math_memory_settings(config, workflow_name=workflow_name)
+    non_agent_steps = [step.id for step in workflow.steps if step.kind != "agent"]
+    if non_agent_steps:
+        raise ValueError(
+            f"MathMemory requires an agent-only workflow; incompatible steps: {non_agent_steps}"
+        )
+    settings = _validated_math_memory_settings(config, workflow_name=workflow.name)
     _validated_skydiscover_database_config(
         settings.search_name,
         settings.database_options,
@@ -440,6 +446,7 @@ class MathMemorySession(WorkflowMemorySession):
                     "parent_program_id": parent.id,
                     "parent_candidate_id": self._candidate_id_for_program(state, parent.id),
                     "parent_solution": parent.solution,
+                    "max_solution_length": SKYDISCOVER_MAX_SOLUTION_LENGTH,
                     "logical_iteration": state.logical_iteration,
                     "attempt_number": state.pending_attempts + 1,
                 }
@@ -494,6 +501,8 @@ class MathMemorySession(WorkflowMemorySession):
                 parent = _programs(state.database).get(pending.parent_id)
                 generation = int(getattr(parent, "generation", -1)) + 1 if parent else 0
                 solution = _solution_text(canonical_output.final_text)
+                changes = _candidate_changes_summary(canonical_output)
+                parent_metrics = dict(getattr(parent, "metrics", {}) or {})
                 program = state.program_type(
                     id=output.task_id,
                     solution=solution,
@@ -511,6 +520,8 @@ class MathMemorySession(WorkflowMemorySession):
                     metadata={
                         "alphaapollo_candidate_id": output.task_id,
                         "alphaapollo_step_id": step_id,
+                        "changes": changes,
+                        "parent_metrics": parent_metrics,
                     },
                     artifacts={
                         "termination_reason": (
@@ -628,7 +639,9 @@ class MathMemorySession(WorkflowMemorySession):
             raise TypeError("MathMemory can finalize only an AgentResult")
         with self._search_lock:
             state = self._state(workflow_input, branch_index)
-            if state.pending is not None:
+            if state.pending is not None and (
+                state.pending_recovered or state.pending_attempts == 0
+            ):
                 raise RuntimeError("MathMemory cannot finalize an unobserved selection")
             if state.evaluations == 0:
                 raise RuntimeError("MathMemory cannot finalize without an evaluated candidate")
@@ -971,6 +984,7 @@ class MathMemorySession(WorkflowMemorySession):
                         "MathMemory checkpoint admission does not match the search database"
                     )
                 if program is not None:
+                    parent = programs.get(event.get("parent_id"))
                     _validate_recovered_program(
                         program,
                         candidate_id=candidate_id,
@@ -978,6 +992,8 @@ class MathMemorySession(WorkflowMemorySession):
                         parent_id=event.get("parent_id"),
                         solution=_solution_text(result.final_text),
                         metrics=metrics,
+                        changes=_candidate_changes_summary(result),
+                        parent_metrics=dict(getattr(parent, "metrics", {}) or {}),
                     )
                     state.program_sources[candidate_id] = candidate_id
                 state.last_error = None
@@ -1783,7 +1799,7 @@ def _load_skydiscover_prompt_builder(
         {
             "language": "python",
             "diff_based_generation": True,
-            "max_solution_length": 60_000,
+            "max_solution_length": SKYDISCOVER_MAX_SOLUTION_LENGTH,
             "prompt": {"system_message": _CIRCLE_PACKING_SYSTEM_PROMPT},
             "search": {
                 "type": search_name,
@@ -1828,6 +1844,8 @@ def _validate_recovered_program(
     parent_id: object,
     solution: str,
     metrics: Mapping[str, object],
+    changes: str,
+    parent_metrics: Mapping[str, object],
 ) -> None:
     metadata = getattr(program, "metadata", None)
     program_metrics = getattr(program, "metrics", None)
@@ -1840,6 +1858,8 @@ def _validate_recovered_program(
         or not isinstance(metadata, Mapping)
         or metadata.get("alphaapollo_candidate_id") != candidate_id
         or metadata.get("alphaapollo_step_id") != step_id
+        or metadata.get("changes") != changes
+        or metadata.get("parent_metrics") != dict(parent_metrics)
     ):
         raise RuntimeError(
             "MathMemory search program does not match its canonical journal evidence"
@@ -2267,6 +2287,13 @@ def _observation_text(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)[:8_000]
 
 
+def _candidate_changes_summary(output: AgentResult) -> str:
+    if not output.turns:
+        return "Unknown changes"
+    value = output.turns[-1].environment_transition.metadata.get("math_changes_summary")
+    return value if isinstance(value, str) and value.strip() else "Unknown changes"
+
+
 def _scalar_metadata(value: Mapping[str, object]) -> dict[str, object]:
     return {
         key: item
@@ -2288,5 +2315,6 @@ __all__ = [
     "MathMemoryAdapter",
     "MathMemorySession",
     "SKYDISCOVER_COMMIT",
+    "SKYDISCOVER_MAX_SOLUTION_LENGTH",
     "math_search_name",
 ]

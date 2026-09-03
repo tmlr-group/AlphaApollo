@@ -40,6 +40,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.environment.base import EnvironmentTransition
 from alphaapollo.reasoning.runtime import AlphaApolloAgentRuntime
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
@@ -185,13 +186,21 @@ class _MathDiffEnvironment:
     def __init__(self, environment: object, projection: Mapping[str, object]) -> None:
         parent = projection.get("parent_solution")
         parent_program_id = projection.get("parent_program_id")
+        max_solution_length = projection.get("max_solution_length")
         if not isinstance(parent, str) or not parent.strip():
             raise ConfigError("Math diff projection requires a non-empty parent solution")
         if not isinstance(parent_program_id, str) or not parent_program_id.strip():
             raise ConfigError("Math diff projection requires a parent program id")
+        if (
+            isinstance(max_solution_length, bool)
+            or not isinstance(max_solution_length, int)
+            or max_solution_length < 1
+        ):
+            raise ConfigError("Math diff projection requires a positive max_solution_length")
         self._environment = environment
         self._parent = parent
         self._parent_program_id = parent_program_id
+        self._max_solution_length = max_solution_length
         self._materialized_action: str | None = None
         self._mutation_error: str | None = None
         self._changes_summary: str | None = None
@@ -237,30 +246,32 @@ class _MathDiffEnvironment:
             )
             self._materialized_action = None
             return ""
+        if len(child) > self._max_solution_length:
+            self._mutation_error = (
+                f"Materialized solution length {len(child)} exceeds the configured maximum "
+                f"of {self._max_solution_length}"
+            )
+            self._materialized_action = None
+            return ""
         self._materialized_action = f"<program>\n{child}\n</program>"
         return self._materialized_action
 
     def step(self, action: object) -> object:
-        transition = self._environment.step(action)  # type: ignore[attr-defined]
-        if not hasattr(transition, "metadata"):
-            raise TypeError("Math diff Environment returned a transition without metadata")
-        metadata = dict(transition.metadata)
-        metadata.update(
-            {
-                "math_mutation_mode": "search_replace",
-                "math_parent_program_id": self._parent_program_id,
-                "math_parent_sha256": hashlib.sha256(self._parent.encode("utf-8")).hexdigest(),
-                "math_raw_response_sha256": self._raw_response_sha256,
-                "math_changes_summary": self._changes_summary,
-                "math_mutation_error": self._mutation_error,
-                "math_diff_block_count": self._diff_block_count,
-                "math_matched_diff_block_count": self._matched_diff_block_count,
-            }
-        )
+        metadata = {
+            "math_mutation_mode": "search_replace",
+            "math_parent_program_id": self._parent_program_id,
+            "math_parent_sha256": hashlib.sha256(self._parent.encode("utf-8")).hexdigest(),
+            "math_raw_response_sha256": self._raw_response_sha256,
+            "math_changes_summary": self._changes_summary,
+            "math_mutation_error": self._mutation_error,
+            "math_diff_block_count": self._diff_block_count,
+            "math_matched_diff_block_count": self._matched_diff_block_count,
+        }
         if self._mutation_error is not None:
-            return replace(
-                transition,
+            return EnvironmentTransition(
                 observation=self._mutation_error,
+                reward=0.0,
+                done=True,
                 success=False,
                 response_format_valid=False,
                 env_action_valid=False,
@@ -268,6 +279,10 @@ class _MathDiffEnvironment:
                 metadata=metadata,
                 executed_action=None,
             )
+        transition = self._environment.step(action)  # type: ignore[attr-defined]
+        if not hasattr(transition, "metadata"):
+            raise TypeError("Math diff Environment returned a transition without metadata")
+        metadata = {**dict(transition.metadata), **metadata}
         return replace(
             transition,
             metadata=metadata,
@@ -584,7 +599,7 @@ def _validate_math_memory_composition(config: RunConfig) -> None:
     try:
         validate_math_memory_composition(
             memory,
-            workflow_name=config.workflow.name,
+            workflow=config.workflow,
             environment_type=config.environment.type,
         )
     except (TypeError, ValueError, RuntimeError) as exc:
@@ -1646,9 +1661,9 @@ class ExecutionResources:
     workflow: Workflow
     runtimes: Mapping[str, object]
     verifiers: Mapping[str, object]
-    environment_factory: Any
     _owned: tuple[object, ...]
     _closed: bool = False
+    environment_factory: Any = None
 
     def close(self) -> None:
         if self._closed:

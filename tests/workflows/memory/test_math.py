@@ -180,9 +180,17 @@ def _result_with_raw_response(
     *,
     success: bool = True,
     raw_response: str | None = None,
+    changes_summary: str | None = None,
 ) -> AgentResult:
     executed_action = f"<program>def run_packing():\n    return {reward!r}</program>"
     final_text = executed_action if raw_response is None else raw_response
+    metadata: dict[str, object] = {
+        "combined_score": reward,
+        "sum_radii": reward * 2.635,
+        "validity": 1.0 if success else 0.0,
+    }
+    if changes_summary is not None:
+        metadata["math_changes_summary"] = changes_summary
     transition = EnvironmentTransition(
         observation=f"score={reward}",
         reward=reward,
@@ -191,11 +199,7 @@ def _result_with_raw_response(
         response_format_valid=success,
         env_action_valid=success,
         termination_reason="success" if success else "invalid_packing",
-        metadata={
-            "combined_score": reward,
-            "sum_radii": reward * 2.635,
-            "validity": 1.0 if success else 0.0,
-        },
+        metadata=metadata,
         executed_action=executed_action,
     )
     return AgentResult(
@@ -323,8 +327,20 @@ def test_math_memory_evaluates_initial_program_then_uses_typed_sample_context(
     )
     assert "initial-program" in initial_context
     assert "Return SEARCH/REPLACE blocks" in initial_context
-    first = _result("candidate-1", 0.8)
+    first = _result_with_raw_response(
+        "candidate-1",
+        0.8,
+        changes_summary="Increase the inner-circle radii",
+    )
     session.observe_output(item, branch_index=0, step_id="evolve", output=first)
+
+    first_program = database.programs["candidate-1"]
+    assert first_program.metadata["changes"] == "Increase the inner-circle radii"
+    assert first_program.metadata["parent_metrics"] == {
+        "combined_score": 0.5,
+        "sum_radii": 1.3175,
+        "validity": 1.0,
+    }
 
     context = session.render_context(
         item,
@@ -1063,6 +1079,70 @@ def test_executor_finalizes_when_workflow_ends_before_candidate_budget(
     assert selected[0]["termination_reason"] == "workflow"
 
 
+def test_executor_finalizes_after_invalid_last_candidate_with_retries_remaining(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, database = _session(tmp_path, monkeypatch, budget=3)
+    emitted: list[AgentResult] = []
+
+    class Runtime(AgentRuntime):
+        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+            results = [_result(task.task_id, 0.0, success=False) for task in tasks]
+            emitted.extend(results)
+            return results
+
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "math_topk",
+                "roles": [{"id": "solver", "target": "solver", "system_prompt": "write code"}],
+                "steps": [
+                    {
+                        "id": "final",
+                        "kind": "agent",
+                        "role": "solver",
+                        "output": True,
+                    }
+                ],
+                "entry_step": "final",
+                "transitions": [],
+            }
+        )
+    )
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+
+    result = WorkflowExecutor(
+        workflow,
+        runtimes={"solver": Runtime()},
+        verifiers={},
+        memory=session,
+    ).run(item)
+
+    assert len(emitted) == 1
+    assert result.output is not None
+    assert result.output.task_id.startswith("packing:branch-0:initial-program:")
+    selected = [
+        json.loads(line)
+        for line in session.journal_path.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["kind"] == "math_candidate_selected"
+    ]
+    assert selected[0]["evaluated_candidates"] == 1
+    assert selected[0]["termination_reason"] == "workflow"
+
+    resumed = MathMemorySession(
+        session.config,
+        workflow_name="math_topk",
+        run_id="run-1",
+        journal_path=session.journal_path,
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+    assert resumed.finalize_output(item, branch_index=0, output=emitted[0]) == result.output
+    assert database.sample_calls == 1
+
+
 def test_executor_finalizes_to_the_canonical_initial_program(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1197,3 +1277,51 @@ def test_pinned_skydiscover_database_executes_real_two_candidate_lifecycle(
         ]
         assert sampled[0]["parent_id"] == sampled[1]["parent_id"]
     assert resumed_session.finalize_output(item, branch_index=0, output=second) == second
+
+
+def test_pinned_skydiscover_prompt_reports_the_recorded_change_and_outcome(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("skydiscover")
+    initial_program_path = tmp_path / "initial_program.py"
+    initial_program_path.write_text(
+        "def run_packing():\n    return 0.5\n",
+        encoding="utf-8",
+    )
+    session = MathMemorySession(
+        MemoryConfig(
+            adapter="math",
+            options={
+                "candidate_budget": 2,
+                "initial_program_path": str(initial_program_path),
+                "random_seed": 3,
+            },
+        ),
+        workflow_name="math_topk",
+        run_id="prompt-semantics",
+        journal_path=tmp_path / "workflow-memory.jsonl",
+        environment_factory=lambda _task: FakeEnvironment(),
+        runtime=object(),
+    )
+    item = WorkflowInput(input_id="packing", problem="pack circles")
+    session.render_context(item, branch_index=0, step_id="evolve", prompt="first")
+    session.observe_output(
+        item,
+        branch_index=0,
+        step_id="evolve",
+        output=_result_with_raw_response(
+            "candidate-low",
+            0.4,
+            changes_summary="Shrink the boundary circles",
+        ),
+    )
+
+    context = session.render_context(
+        item,
+        branch_index=0,
+        step_id="final",
+        prompt="next",
+    )
+
+    assert "Changes: Shrink the boundary circles" in context
+    assert "Outcome: Regression in combined_score" in context

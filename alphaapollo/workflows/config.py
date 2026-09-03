@@ -552,9 +552,9 @@ class MemoryConfig:
     top_k: int = 3
     profile: str = "semantic"
     cross_run: bool = False
-    options: Mapping[str, Any] = field(default_factory=dict)
     persistent_backend: str | None = None
     persistent_config: Mapping[str, Any] | None = None
+    options: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # adapter=None is the injection-only configuration: the session then

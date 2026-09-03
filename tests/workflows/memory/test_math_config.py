@@ -205,6 +205,38 @@ def test_math_composition_rejects_unsupported_workflow(tmp_path: Path) -> None:
         validate_composition_config(config)
 
 
+def test_math_composition_rejects_non_agent_steps(tmp_path: Path) -> None:
+    initial_program = tmp_path / "initial_program.py"
+    initial_program.write_text("def run_packing():\n    return 1\n", encoding="utf-8")
+    raw = _run_config(
+        {
+            "adapter": "math",
+            "options": {"initial_program_path": str(initial_program)},
+        }
+    )
+    workflow = raw["workflow"]
+    assert isinstance(workflow, dict)
+    workflow["roles"].append(  # type: ignore[union-attr]
+        {
+            "id": "judge",
+            "target": "judge",
+            "system_prompt": "judge",
+            "output_format": "json",
+        }
+    )
+    workflow["steps"][0]["output"] = False  # type: ignore[index]
+    workflow["steps"].append(  # type: ignore[union-attr]
+        {"id": "judge", "kind": "verifier", "role": "judge", "output": True}
+    )
+    workflow["transitions"] = [{"source": "solve", "target": "judge"}]
+    raw["verifiers"] = {"judge": {"type": "lean4"}}
+    raw["environment"] = {"type": "circle_packing"}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    with pytest.raises(ConfigError, match="agent-only workflow"):
+        validate_composition_config(config)
+
+
 def test_math_composition_rejects_unknown_database_options(tmp_path: Path) -> None:
     pytest.importorskip("skydiscover")
     initial_program = tmp_path / "initial_program.py"

@@ -103,7 +103,11 @@ def test_math_diff_environment_rejects_a_partially_matching_response(
     )
     environment = workflow_resources._MathDiffEnvironment(
         Environment(),
-        {"parent_solution": "a\nb\nc\n", "parent_program_id": "parent-1"},
+        {
+            "parent_solution": "a\nb\nc\n",
+            "parent_program_id": "parent-1",
+            "max_solution_length": 60_000,
+        },
     )
     response = SimpleNamespace(
         content=(
@@ -115,7 +119,7 @@ def test_math_diff_environment_rejects_a_partially_matching_response(
     assert environment.project_response(response) == ""
     transition = environment.step("")
 
-    assert actions == [""]
+    assert actions == []
     assert transition.success is False
     assert transition.termination_reason == "invalid_diff"
     assert transition.metadata["math_diff_block_count"] == 2
@@ -155,7 +159,11 @@ def test_math_diff_environment_accepts_sequentially_matching_blocks(
     )
     environment = workflow_resources._MathDiffEnvironment(
         Environment(),
-        {"parent_solution": "a\n", "parent_program_id": "parent-1"},
+        {
+            "parent_solution": "a\n",
+            "parent_program_id": "parent-1",
+            "max_solution_length": 60_000,
+        },
     )
 
     action = environment.project_response(SimpleNamespace(content="two valid blocks"))
@@ -167,6 +175,65 @@ def test_math_diff_environment_accepts_sequentially_matching_blocks(
     assert transition.metadata["math_diff_block_count"] == 2
     assert transition.metadata["math_matched_diff_block_count"] == 2
     assert transition.metadata["math_mutation_error"] is None
+
+
+def test_math_diff_environment_rejects_an_oversized_materialized_solution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actions: list[object] = []
+
+    class Environment:
+        def step(self, action: object) -> EnvironmentTransition:
+            actions.append(action)
+            return EnvironmentTransition(
+                observation="evaluated",
+                reward=1.0,
+                done=True,
+                success=True,
+                response_format_valid=True,
+                env_action_valid=True,
+                termination_reason="success",
+                metadata={},
+                executed_action=action,
+            )
+
+    monkeypatch.setattr(
+        workflow_resources,
+        "_load_math_diff_tools",
+        lambda: (lambda _parent, _response: "abcdef", lambda _response: [("a", "abcdef")], str),
+    )
+    environment = workflow_resources._MathDiffEnvironment(
+        Environment(),
+        {
+            "parent_solution": "a",
+            "parent_program_id": "parent-1",
+            "max_solution_length": 5,
+        },
+    )
+
+    assert environment.project_response(SimpleNamespace(content="diff")) == ""
+    transition = environment.step("")
+
+    assert actions == []
+    assert transition.success is False
+    assert transition.termination_reason == "invalid_diff"
+    assert "length 6 exceeds" in transition.metadata["math_mutation_error"]
+
+
+def test_execution_resources_preserves_the_pre_environment_factory_positional_api() -> None:
+    owned = (object(),)
+
+    resources = workflow_resources.ExecutionResources(
+        SimpleNamespace(),
+        {},
+        {},
+        owned,
+        True,
+    )
+
+    assert resources._owned is owned
+    assert resources._closed is True
+    assert resources.environment_factory is None
 
 
 @pytest.mark.parametrize("timeout", [True, 0, -1, float("inf"), "600"])
