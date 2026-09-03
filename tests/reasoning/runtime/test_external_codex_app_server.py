@@ -402,6 +402,29 @@ def _usage_notification() -> dict[str, Any]:
     }
 
 
+def _rate_limits_notification(*, balance: str | None = None) -> dict[str, Any]:
+    return {
+        "method": "account/rateLimits/updated",
+        "params": {
+            "rateLimits": {
+                "limitId": "codex",
+                "limitName": None,
+                "primary": None,
+                "secondary": None,
+                "credits": (
+                    None
+                    if balance is None
+                    else {"hasCredits": True, "unlimited": False, "balance": balance}
+                ),
+                "individualLimit": None,
+                "spendControlReached": None,
+                "planType": None,
+                "rateLimitReachedType": None,
+            }
+        },
+    }
+
+
 def _turn_error(
     *,
     message: str = "upstream error detail",
@@ -777,6 +800,65 @@ def test_api_mode_counts_a_retry_error_before_turn_response_without_retaining_it
     assert outcome.provider_metadata["retry_error_notifications"] == 1
     assert secret_message not in repr(outcome)
     assert secret_details not in repr(outcome)
+    assert process.close_calls == 1
+
+
+def test_app_server_accepts_repeated_rate_limit_updates_without_retaining_them(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+) -> None:
+    private_balance = "private-account-balance"
+    successful_tail = _successful_stream()[11:]
+    successful_tail.insert(-1, _line(_rate_limits_notification()))
+    process = _FakeManagedProcess(
+        [
+            *_active_turn_prefix_before_response(
+                _rate_limits_notification(balance=private_balance)
+            ),
+            *successful_tail,
+        ]
+    )
+    session, _opener = _session(process, bound_capability)
+
+    outcome = session.run(_task(), workspace=tmp_path)
+
+    assert outcome.termination_reason == "final"
+    assert private_balance not in repr(outcome)
+    assert process.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    "notification",
+    [
+        {
+            **_rate_limits_notification(),
+            "params": {
+                **_rate_limits_notification()["params"],
+                "unexpected": True,
+            },
+        },
+        {
+            **_rate_limits_notification(),
+            "params": {
+                "rateLimits": {
+                    **_rate_limits_notification()["params"]["rateLimits"],
+                    "unexpected": True,
+                }
+            },
+        },
+    ],
+)
+def test_app_server_rejects_rate_limit_shape_drift(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    notification: Mapping[str, Any],
+) -> None:
+    process = _FakeManagedProcess([*_protocol_prefix(), _line(notification)])
+    session, _opener = _session(process, bound_capability)
+
+    with pytest.raises(CodexAppServerError, match="rate-limit .*invalid shape"):
+        session.run(_task(), workspace=tmp_path)
+
     assert process.close_calls == 1
 
 

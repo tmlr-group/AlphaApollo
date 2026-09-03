@@ -133,6 +133,7 @@ _ITEM_DELTA_TYPES = {
 }
 _TURN_NOTIFICATION_METHODS = frozenset(
     {
+        "account/rateLimits/updated",
         "error",
         "turn/started",
         "turn/completed",
@@ -143,6 +144,19 @@ _TURN_NOTIFICATION_METHODS = frozenset(
         "mcpServer/startupStatus/updated",
         "warning",
         *_ITEM_DELTA_TYPES,
+    }
+)
+_RATE_LIMIT_SNAPSHOT_KEYS = frozenset(
+    {
+        "limitId",
+        "limitName",
+        "primary",
+        "secondary",
+        "credits",
+        "individualLimit",
+        "spendControlReached",
+        "planType",
+        "rateLimitReachedType",
     }
 )
 _TURN_ERROR_KEYS = frozenset({"message", "codexErrorInfo", "additionalDetails", "misalignment"})
@@ -1113,6 +1127,13 @@ class _AppServerDriver:
             return None
         if method in _ITEM_DELTA_TYPES:
             self._handle_item_delta(method, params)
+            return None
+        if method == "account/rateLimits/updated":
+            if set(params) != {"rateLimits"}:
+                raise CodexAppServerError("Codex rate-limit notification has an invalid shape")
+            snapshot = _required_mapping(params, "rateLimits", method)
+            if set(snapshot) != _RATE_LIMIT_SNAPSHOT_KEYS:
+                raise CodexAppServerError("Codex rate-limit snapshot has an invalid shape")
             return None
         if method == "thread/tokenUsage/updated":
             self._require_turn(params)
