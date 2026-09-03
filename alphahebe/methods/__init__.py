@@ -1,7 +1,7 @@
-"""Optimizer frontends shared across artifact kinds."""
+"""Shared method contracts, registry, and cross-artifact frontends."""
 
 from alphahebe.methods.capabilities import OptimizerCapabilities
-from alphahebe.methods.optimize_anything import (
+from alphahebe.methods.frontends import (
     OptimizeAnythingRequest,
     OptimizeAnythingResult,
     TextCandidate,

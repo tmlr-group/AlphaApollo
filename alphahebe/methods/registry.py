@@ -63,7 +63,7 @@ def builtin_optimizer_specs() -> tuple[OptimizerSpec, ...]:
         ),
         OptimizerSpec(
             "textgrad",
-            "alphahebe.methods.textgrad:optimize_text",
+            "alphahebe.methods.textgrad.optimizer:optimize_text",
             OptimizerCapabilities(frozenset({"prompt"}), text, accepts_diagnostic_feedback=True),
         ),
         OptimizerSpec(
@@ -73,7 +73,7 @@ def builtin_optimizer_specs() -> tuple[OptimizerSpec, ...]:
         ),
         OptimizerSpec(
             "optimize_anything",
-            "alphahebe.methods.optimize_anything:optimize_anything",
+            "alphahebe.methods.frontends.optimize_anything:optimize_anything",
             OptimizerCapabilities(
                 frozenset({"prompt", "workflow", "skill"}),
                 text,

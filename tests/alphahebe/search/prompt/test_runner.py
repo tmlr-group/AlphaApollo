@@ -154,7 +154,7 @@ def test_run_prompt_search_dispatches_all_official_backends(
         }
 
     module_name = {
-        "textgrad": "alphahebe.methods.textgrad",
+        "textgrad": "alphahebe.methods.textgrad.optimizer",
         "gepa": "alphahebe.methods.gepa.engine",
         "skillopt": "alphahebe.methods.skillopt.optimizer",
     }[optimizer_name]

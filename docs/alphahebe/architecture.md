@@ -91,8 +91,9 @@ claim an unsupported lifecycle and is intentionally absent.
 - AFlow remains under `methods.aflow`: it is a Workflow search method that consumes
   `search.trials` and provider-owned materialization. `search.workflow` is reserved for
   shared Workflow-specific runtime behavior, not for concrete algorithms.
-- OptimizeAnything is a method-level, artifact-to-text frontend. It records both the
-  frontend and selected engine and does not own a second candidate lifecycle.
+- OptimizeAnything lives under `methods.frontends` as an artifact-to-text frontend. It
+  records both the frontend and selected engine and does not own a second candidate
+  lifecycle.
 - AFlow's provider-neutral source loading and search mechanics live under
   `alphahebe.methods.aflow`; AlphaApollo-specific Workflow conversion and execution
   remain in the application adapter.

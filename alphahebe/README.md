@@ -45,7 +45,8 @@ The API key is read only from the environment and is excluded from Workflow dige
 - `artifacts/tool/`: documented placeholder for a future versioned tool lifecycle.
 - `control/`: fixed proposal, materialization, comparison, and promotion lifecycle.
 - `evidence/`: immutable search feedback and complete execution evidence.
-- `methods/`: TextGrad, GEPA, ComBEE, SkillOpt, OptimizeAnything, and AFlow.
+- `methods/`: concrete TextGrad, GEPA/ComBEE, SkillOpt, and AFlow methods plus the
+  cross-artifact OptimizeAnything frontend under `methods/frontends/`.
 - `search/`: artifact-neutral compute budgets and bounded trial contracts.
 - `search/prompt/`: prompt-specific metering, sampling, scoring, identity, and recipe runtime.
 - `search/workflow/`: documented owner for future shared Workflow-search runtime; AFlow

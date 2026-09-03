@@ -86,7 +86,7 @@ class RecordingReflectionLLM:
 
 
 def test_score_completed_after_deadline_raises_budget_error() -> None:
-    from alphahebe.methods.textgrad import _score_completion
+    from alphahebe.methods.textgrad.optimizer import _score_completion
 
     clock = {"now": 0.0}
     meter = ComputeMeter(ComputeBudget(verify_calls=1, wall_time_s=1.0), now=lambda: clock["now"])

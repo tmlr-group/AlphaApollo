@@ -6,7 +6,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from alphahebe.methods.optimize_anything import (
+from alphahebe.methods.frontends.optimize_anything import (
     OptimizeAnythingRequest,
     optimize_anything,
 )
