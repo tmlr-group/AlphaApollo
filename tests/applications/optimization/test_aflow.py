@@ -255,7 +255,7 @@ def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_pa
             self.configs[version.artifact_ref] = candidate
             return version
 
-        def evaluate(self, version, candidate_id):  # noqa: ANN001, ANN201
+            def collect(self, version, candidate_id):  # noqa: ANN001, ANN201
             self.evaluated.append(candidate_id)
             config = self.read_config(version)
             return ExecutionEvidence(
@@ -270,10 +270,12 @@ def test_official_aflow_runs_through_the_shared_controller_and_final_gate(tmp_pa
         optimizer,
         adapter,
         budget=TrialBudget(2),
-        mutation_policy=WorkflowMutationPolicy(
-            frozenset({"workflow.steps", "workflow.transitions"})
-        ),
-    )
+            mutation_policy=WorkflowMutationPolicy(
+                frozenset({"workflow.steps", "workflow.transitions"})
+            ),
+            search_collector=adapter,
+            promotion_collector=adapter,
+        )
 
     result = controller.run(adapter.seed)
 
