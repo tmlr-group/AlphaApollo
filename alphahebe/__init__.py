@@ -2,15 +2,16 @@
 
 from alphahebe.artifacts import ArtifactVersion
 from alphahebe.control import (
-    OPTIMIZATION_INTERFACE_VERSION,
-    CandidateProposal,
+    PROMPT_CONTROL_INTERFACE_VERSION,
+    PromptCandidateProposal,
     ExecutionCost,
     ExecutionEvidence,
-    OptimizationResult,
+    PromptOptimizationResult,
     PromptOptimizationController,
     PromptPatch,
     RolePromptTarget,
     TrialBudget,
+    WORKFLOW_CONTROL_INTERFACE_VERSION,
     WorkflowCandidateProposal,
     WorkflowOptimizationController,
     WorkflowOptimizationResult,
@@ -19,17 +20,18 @@ from alphahebe.evidence import SearchTrialFeedback
 
 __all__ = [
     "ArtifactVersion",
-    "CandidateProposal",
+    "PromptCandidateProposal",
     "ExecutionCost",
     "ExecutionEvidence",
-    "OptimizationResult",
-    "OPTIMIZATION_INTERFACE_VERSION",
+    "PromptOptimizationResult",
+    "PROMPT_CONTROL_INTERFACE_VERSION",
     "PromptPatch",
     "RolePromptTarget",
     "SearchTrialFeedback",
     "PromptOptimizationController",
     "WorkflowCandidateProposal",
     "TrialBudget",
+    "WORKFLOW_CONTROL_INTERFACE_VERSION",
     "WorkflowOptimizationController",
     "WorkflowOptimizationResult",
 ]

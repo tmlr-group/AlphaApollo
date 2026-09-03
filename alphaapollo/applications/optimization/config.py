@@ -51,13 +51,6 @@ class AlphaHebeConfig:
         if not isinstance(self.output_directory, Path):
             raise TypeError("output_directory must be a Path")
 
-    @property
-    def run_config(self) -> RunConfig:
-        """Compatibility projection for integrations that only need the search run."""
-
-        return self.search.run_config
-
-
 def load_config(path: str | Path) -> AlphaHebeConfig:
     """Load common execution settings plus explicit search and promotion bindings."""
 

@@ -52,8 +52,8 @@ def test_delegates_to_existing_prompt_search_and_keeps_search_evidence(
 
     proposal = optimizer.propose("seed")
 
-    assert proposal.text == "better"
-    assert proposal.optimizer == "gepa"
+    assert proposal.patch.after_text == "better"
+    assert proposal.patch.method_id == "gepa"
     assert proposal.patch.target == RolePromptTarget("solver")
     assert proposal.patch.before_digest == text_digest("seed")
     assert proposal.search_record["best_val"] == 0.8

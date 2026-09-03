@@ -9,8 +9,8 @@ from typing import Any, Protocol, TypeVar
 from alphahebe.artifacts import ArtifactVersion
 from alphahebe.evidence import ExecutionEvidence, SearchTrialFeedback
 
-OPTIMIZATION_INTERFACE_VERSION = "reasoning-module.prompt.v2"
-WORKFLOW_OPTIMIZATION_INTERFACE_VERSION = "reasoning-module.workflow.v1"
+PROMPT_CONTROL_INTERFACE_VERSION = "alphahebe.prompt-control.v3"
+WORKFLOW_CONTROL_INTERFACE_VERSION = "alphahebe.workflow-control.v2"
 
 CandidateT = TypeVar("CandidateT")
 
@@ -41,7 +41,7 @@ class PromptPatch:
     target: RolePromptTarget
     before_digest: str
     after_text: str
-    operator: str
+    method_id: str
 
     def __post_init__(self) -> None:
         if not isinstance(self.target, RolePromptTarget):
@@ -50,12 +50,12 @@ class PromptPatch:
             raise ValueError("before_digest must be non-empty")
         if not isinstance(self.after_text, str) or not self.after_text.strip():
             raise ValueError("after_text must be non-empty")
-        if not isinstance(self.operator, str) or not self.operator.strip():
-            raise ValueError("operator must be non-empty")
+        if not isinstance(self.method_id, str) or not self.method_id.strip():
+            raise ValueError("method_id must be non-empty")
 
 
 @dataclass(frozen=True, slots=True)
-class CandidateProposal:
+class PromptCandidateProposal:
     """One prompt patch and the search-only record that produced it."""
 
     patch: PromptPatch
@@ -67,32 +67,19 @@ class CandidateProposal:
         if not isinstance(self.search_record, dict):
             raise TypeError("search_record must be a dict")
 
-    @property
-    def text(self) -> str:
-        """Compatibility projection for consumers that only need candidate text."""
-
-        return self.patch.after_text
-
-    @property
-    def optimizer(self) -> str:
-        """Compatibility projection for the text operator name."""
-
-        return self.patch.operator
-
-
 @dataclass(frozen=True, slots=True)
-class OptimizationResult:
+class PromptOptimizationResult:
     """Auditable retain-or-rollback outcome for one Stage-1 iteration."""
 
     selected: str
     selected_version: ArtifactVersion
     reason: str
-    proposal: CandidateProposal
+    proposal: PromptCandidateProposal
     incumbent_version: ArtifactVersion
     candidate_version: ArtifactVersion
     incumbent: ExecutionEvidence
     candidate: ExecutionEvidence
-    interface_version: str = OPTIMIZATION_INTERFACE_VERSION
+    interface_version: str = PROMPT_CONTROL_INTERFACE_VERSION
 
     @property
     def promoted(self) -> bool:
@@ -151,7 +138,7 @@ class WorkflowOptimizationResult:
     incumbent: ExecutionEvidence | None = None
     candidate: ExecutionEvidence | None = None
     trial_count: int = 0
-    interface_version: str = WORKFLOW_OPTIMIZATION_INTERFACE_VERSION
+    interface_version: str = WORKFLOW_CONTROL_INTERFACE_VERSION
 
     @property
     def promoted(self) -> bool:
@@ -196,7 +183,7 @@ class PromptSearchMethod(Protocol):
     @property
     def target(self) -> RolePromptTarget: ...
 
-    def propose(self, incumbent_text: str) -> CandidateProposal: ...
+    def propose(self, incumbent_text: str) -> PromptCandidateProposal: ...
 
 
 class PromptArtifactAdapter(Protocol):
@@ -235,7 +222,7 @@ class SearchTrialRunner(Protocol[CandidateT]):
     def run(self, candidate: CandidateT, *, candidate_id: str) -> SearchTrialFeedback: ...
 
 
-class WorkflowOptimizer(Protocol[CandidateT]):
+class WorkflowSearchMethod(Protocol[CandidateT]):
     """Method-neutral proposal strategy with no promotion authority."""
 
     @property

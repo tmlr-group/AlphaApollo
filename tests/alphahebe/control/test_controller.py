@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import pytest
+
 from alphahebe.control import (
     ArtifactVersion,
-    CandidateProposal,
+    PromptCandidateProposal,
     ExecutionEvidence,
     PromptOptimizationController,
     PromptPatch,
@@ -18,9 +20,9 @@ _CANDIDATE = ArtifactVersion("v2", "v1", "artifact://v2", "digest-v2")
 class _Operator:
     target = _TARGET
 
-    def propose(self, incumbent_text: str) -> CandidateProposal:
+    def propose(self, incumbent_text: str) -> PromptCandidateProposal:
         assert incumbent_text == "seed"
-        return CandidateProposal(
+        return PromptCandidateProposal(
             PromptPatch(_TARGET, text_digest(incumbent_text), "candidate", "gepa"),
             {"calls": {"task": 2}},
         )
@@ -36,9 +38,12 @@ class _Adapter:
         version: ArtifactVersion,
         target: RolePromptTarget,
     ) -> str:
-        assert version == _INCUMBENT
         assert target == _TARGET
-        return "seed"
+        if version == _INCUMBENT:
+            return "seed"
+        if version == _CANDIDATE:
+            return "candidate"
+        raise AssertionError(f"unexpected version: {version}")
 
     def materialize(
         self,
@@ -84,7 +89,7 @@ def test_promotes_only_a_strictly_better_candidate_version() -> None:
     assert result.promoted is True
     assert result.selected_version == _CANDIDATE
     assert result.reason == "higher_promotion_score"
-    assert result.to_record()["interface_version"] == "reasoning-module.prompt.v2"
+    assert result.to_record()["interface_version"] == "alphahebe.prompt-control.v3"
     assert adapter.calls == [("v1", "incumbent"), ("v2", "candidate")]
 
 
@@ -141,3 +146,53 @@ def test_incumbent_failure_means_insufficient_evidence() -> None:
 
     assert result.promoted is False
     assert result.reason == "insufficient_evidence"
+
+
+def test_materialized_prompt_must_match_the_proposal() -> None:
+    class CorruptAdapter(_Adapter):
+        def read_prompt(
+            self,
+            version: ArtifactVersion,
+            target: RolePromptTarget,
+        ) -> str:
+            if version == _CANDIDATE:
+                return "different text"
+            return super().read_prompt(version, target)
+
+    adapter = CorruptAdapter({})
+
+    with pytest.raises(ValueError, match="does not contain the proposed text"):
+        _run(adapter)
+
+    assert adapter.calls == []
+
+
+@pytest.mark.parametrize("malformed", ["candidate_id", "artifact_digest"])
+def test_malformed_promotion_evidence_fails_closed(malformed: str) -> None:
+    class MalformedCollector(_Adapter):
+        def collect(
+            self,
+            version: ArtifactVersion,
+            candidate_id: str,
+        ) -> ExecutionEvidence:
+            if candidate_id == "incumbent":
+                return super().collect(version, candidate_id)
+            return ExecutionEvidence(
+                "wrong-candidate" if malformed == "candidate_id" else candidate_id,
+                "complete",
+                artifact_digest=(
+                    "wrong-digest" if malformed == "artifact_digest" else version.artifact_digest
+                ),
+                score=0.9,
+            )
+
+    result = _run(
+        _Adapter({}),
+        MalformedCollector({"incumbent": 0.4}),
+    )
+
+    assert result.promoted is False
+    assert result.reason == "candidate_failed"
+    assert result.candidate.status == "failed"
+    assert result.candidate.candidate_id == "candidate"
+    assert result.candidate.artifact_digest == _CANDIDATE.artifact_digest

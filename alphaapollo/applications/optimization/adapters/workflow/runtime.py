@@ -221,9 +221,9 @@ class WorkflowArtifactAdapter:
         try:
             config = self._configs[version.artifact_ref]
         except KeyError as exc:
-            raise ValueError(f"unknown reasoning-module artifact {version.artifact_ref!r}") from exc
+            raise ValueError(f"unknown Workflow artifact {version.artifact_ref!r}") from exc
         if self.candidate_digest(config) != version.artifact_digest:
-            raise ValueError("reasoning-module artifact digest does not match its version")
+            raise ValueError("Workflow artifact digest does not match its version")
         return config
 
 

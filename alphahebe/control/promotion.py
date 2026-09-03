@@ -1,4 +1,4 @@
-"""Fixed gate for accepting or rejecting a reasoning-module candidate."""
+"""Fixed gate for accepting or rejecting an artifact candidate."""
 
 from __future__ import annotations
 

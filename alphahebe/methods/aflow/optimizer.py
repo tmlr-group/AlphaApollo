@@ -1,4 +1,4 @@
-"""Bounded official-AFlow implementation of AlphaHebe's WorkflowOptimizer seam."""
+"""Bounded official-AFlow implementation of AlphaHebe's WorkflowSearchMethod seam."""
 
 from __future__ import annotations
 

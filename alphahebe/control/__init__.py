@@ -2,20 +2,21 @@
 
 from alphahebe.artifacts import ArtifactVersion
 from alphahebe.control.contracts import (
-    OPTIMIZATION_INTERFACE_VERSION,
-    CandidateProposal,
+    PROMPT_CONTROL_INTERFACE_VERSION,
+    PromptCandidateProposal,
     EvidenceCollector,
-    OptimizationResult,
+    PromptOptimizationResult,
     PromptArtifactAdapter,
     PromptPatch,
     PromptSearchMethod,
     RolePromptTarget,
     SearchTrialRunner,
     TrialBudget,
+    WORKFLOW_CONTROL_INTERFACE_VERSION,
     WorkflowArtifactAdapter,
     WorkflowCandidateProposal,
     WorkflowOptimizationResult,
-    WorkflowOptimizer,
+    WorkflowSearchMethod,
     text_digest,
 )
 from alphahebe.control.controller import (
@@ -26,12 +27,12 @@ from alphahebe.control.controller import (
 from alphahebe.evidence import ExecutionCost, ExecutionEvidence, SearchTrialFeedback
 
 __all__ = [
-    "CandidateProposal",
+    "PromptCandidateProposal",
     "EvidenceCollector",
     "ExecutionCost",
     "ExecutionEvidence",
-    "OptimizationResult",
-    "OPTIMIZATION_INTERFACE_VERSION",
+    "PromptOptimizationResult",
+    "PROMPT_CONTROL_INTERFACE_VERSION",
     "PromptArtifactAdapter",
     "PromptPatch",
     "PromptSearchMethod",
@@ -41,10 +42,11 @@ __all__ = [
     "PromptOptimizationController",
     "WorkflowCandidateProposal",
     "TrialBudget",
+    "WORKFLOW_CONTROL_INTERFACE_VERSION",
     "WorkflowOptimizationController",
     "WorkflowOptimizationResult",
     "WorkflowArtifactAdapter",
-    "WorkflowOptimizer",
+    "WorkflowSearchMethod",
     "TrialBudgetExceeded",
     "SearchTrialRunner",
     "text_digest",

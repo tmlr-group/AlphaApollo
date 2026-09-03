@@ -15,7 +15,7 @@ def test_prompt_patch_is_a_text_only_role_mutation() -> None:
         target=RolePromptTarget("solver"),
         before_digest=text_digest("seed"),
         after_text="better",
-        operator="gepa",
+        method_id="gepa",
     )
 
     assert patch.target.role_id == "solver"
@@ -23,12 +23,12 @@ def test_prompt_patch_is_a_text_only_role_mutation() -> None:
     assert patch.after_text == "better"
 
 
-def test_reasoning_module_version_records_parent_lineage() -> None:
+def test_artifact_version_records_parent_lineage() -> None:
     version = ArtifactVersion("v2", "v1", "artifact://v2", "digest-v2")
 
     assert version.parent_version_id == "v1"
 
 
-def test_reasoning_module_version_cannot_parent_itself() -> None:
+def test_artifact_version_cannot_parent_itself() -> None:
     with pytest.raises(ValueError, match="own parent"):
         ArtifactVersion("v1", "v1", "artifact://v1", "digest-v1")

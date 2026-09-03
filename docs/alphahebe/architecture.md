@@ -88,6 +88,13 @@ kept as compatibility aliases:
 | `alphahebe.ports.sampling` | `alphahebe.prompt_search.sampling` |
 | `alphaapollo.learning.text_opt.optimizers.*` | `alphahebe.methods.*` |
 | `alphaapollo.learning.text_opt.*` runtime contracts | `alphahebe.prompt_search.*` |
+| `CandidateProposal` | `PromptCandidateProposal` |
+| `OptimizationResult` | `PromptOptimizationResult` |
+| `PromptPatch.operator` | `PromptPatch.method_id` |
+| `AlphaHebeConfig.run_config` | `AlphaHebeConfig.search.run_config` |
 
 Persisted method runs use `alphahebe_run_manifest.json`. State produced under an old
-identity fails closed and must be explicitly migrated or restarted.
+identity fails closed and must be explicitly migrated or restarted. New audit records
+identify their schemas as `alphahebe.prompt-control.v3` or
+`alphahebe.workflow-control.v2`; records using the temporary reasoning-module
+identifiers from earlier PR revisions are not silently treated as the new schema.

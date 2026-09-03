@@ -82,7 +82,7 @@ def test_load_config_builds_one_validated_run_recipe(tmp_path: Path) -> None:
     config = load_config(source)
 
     assert config.source == source.resolve()
-    assert config.run_config.workflow.roles[0].system_prompt == "seed prompt"
+    assert config.search.run_config.workflow.roles[0].system_prompt == "seed prompt"
     assert config.search.run_config.dataset.path == (tmp_path / "search.jsonl").resolve()
     assert config.promotion.run_config.dataset.path == (tmp_path / "promotion.jsonl").resolve()
     assert config.search.evaluator_id == "public-v1"
@@ -129,8 +129,8 @@ def test_circle_packing_recipe_is_an_example_not_an_application_resource(
     recipe = yaml.safe_load(config.source.read_text(encoding="utf-8"))
     prompt_search = recipe["alphahebe"]["prompt_search"]
 
-    assert config.run_config.workflow.roles[0].id == "solver"
-    assert config.run_config.workflow.roles[0].system_prompt == prompt_search["seed_text"]
+    assert config.search.run_config.workflow.roles[0].id == "solver"
+    assert config.search.run_config.workflow.roles[0].system_prompt == prompt_search["seed_text"]
     assert config.search.run_config.dataset.path.name == "search.jsonl"
     assert config.promotion.run_config.dataset.path.name == "promotion.jsonl"
     assert prompt_search["data"]["train"] == "../data/search.jsonl"

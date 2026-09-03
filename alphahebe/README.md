@@ -51,7 +51,7 @@ The API key is read only from the environment and is excluded from Workflow dige
   Workflow codec and mutation policy plus separately injected evidence collection.
 - `alphaapollo.applications.optimization.main`: the CLI composition root.
 
-Workflow optimizers implement the method-neutral `WorkflowOptimizer` protocol. Iterative
+Workflow optimizers implement the method-neutral `WorkflowSearchMethod` protocol. Iterative
 methods receive a metered trial runner that reuses `WorkflowArtifactAdapter`; candidate methods
 cannot replace the dataset, runtimes, verifiers, Environment, output, execution, or scorer.
 The controller assigns each trial a monotonic execution ID, so repeated optimizer-provided

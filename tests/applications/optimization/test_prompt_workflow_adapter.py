@@ -132,7 +132,7 @@ def test_materializes_a_prompt_patch_as_a_child_module_version(
         target=RolePromptTarget("solver"),
         before_digest=text_digest("seed prompt"),
         after_text="new prompt",
-        operator="gepa",
+        method_id="gepa",
     )
 
     candidate = adapter.materialize(adapter.seed_version, patch, "candidate")
@@ -151,7 +151,7 @@ def test_prompt_adapter_exposes_only_the_prompt_artifact_lifecycle(tmp_path: Pat
         target=target,
         before_digest=adapter.prompt_digest(adapter.seed_version, target),
         after_text="new prompt",
-        operator="gepa",
+        method_id="gepa",
     )
 
     candidate = adapter.materialize(adapter.seed_version, patch, "candidate")
@@ -194,7 +194,7 @@ def test_refuses_a_stale_prompt_patch(tmp_path: Path) -> None:
         target=RolePromptTarget("solver"),
         before_digest=text_digest("different prompt"),
         after_text="new prompt",
-        operator="gepa",
+        method_id="gepa",
     )
 
     with pytest.raises(ValueError, match="stale"):

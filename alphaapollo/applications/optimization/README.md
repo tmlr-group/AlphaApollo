@@ -5,7 +5,7 @@ native artifacts. It is integration code, not another optimizer framework.
 
 ## Supported artifacts
 
-- `adapters/prompt.py` exposes the prompt-only lifecycle used by text optimizers.
+- `adapters/prompt.py` exposes prompt projection and Workflow-backed prompt sampling.
 - `adapters/workflow/` owns Workflow serialization, mutation validation,
   and materialization. `WorkflowEvidenceCollector` separately binds an artifact to a
   dataset, Environment, runtime, evaluator identity, and output location.
@@ -16,7 +16,7 @@ adapters. Optimizer implementations, including AFlow, stay under
 
 Tool optimization is not currently supported. AlphaApollo has tool specifications
 and Workflow tool grants, but no independent versioned tool artifact with canonical
-materialization and evaluation semantics. Add a tool adapter only when that
+materialization and evidence-collection semantics. Add a tool adapter only when that
 lifecycle exists; do not use an empty placeholder module.
 
 ## Identity and authority

@@ -30,8 +30,8 @@ from alphaapollo.common.generation import OpenAICompatibleGenerationBackend
 from alphaapollo.workflows.data import load_prepared_inputs
 from alphaapollo.workflows.records import WorkflowResult
 from alphahebe.control import (
-    OPTIMIZATION_INTERFACE_VERSION,
-    OptimizationResult,
+    PROMPT_CONTROL_INTERFACE_VERSION,
+    PromptOptimizationResult,
     PromptOptimizationController,
     RolePromptTarget,
 )
@@ -44,7 +44,7 @@ def main(
     reflection_llm: MessageLLM,
     search_score_result: Callable[[WorkflowResult], tuple[float, str]] | None = None,
     promotion_evidence_builder: WorkflowEvidenceBuilder | None = None,
-) -> OptimizationResult:
+) -> PromptOptimizationResult:
     """Optimize one Workflow prompt and return the gate's auditable result."""
 
     resolved = load_config(config) if isinstance(config, (str, Path)) else config
@@ -75,7 +75,7 @@ def main(
         reflection_llm=reflection_llm,
         score_fn=sampler.score,
         run_identity={
-            "interface_version": OPTIMIZATION_INTERFACE_VERSION,
+            "interface_version": PROMPT_CONTROL_INTERFACE_VERSION,
             "config_sha256": hashlib.sha256(resolved.source.read_bytes()).hexdigest(),
             "artifact_digest": workflow_adapter.seed_version.artifact_digest,
             "task_sha256": hashlib.sha256(search_config.dataset.path.read_bytes()).hexdigest(),
@@ -173,7 +173,7 @@ def _non_negative_int(value: object, name: str) -> int:
     return value
 
 
-def _write_result(result: OptimizationResult, output_directory: Path) -> Path:
+def _write_result(result: PromptOptimizationResult, output_directory: Path) -> Path:
     output_directory.mkdir(parents=True, exist_ok=True)
     target = output_directory / "optimization-result.json"
     target.write_text(

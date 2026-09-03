@@ -2,22 +2,26 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from alphahebe.artifacts import ArtifactVersion
 from alphahebe.control.contracts import (
     EvidenceCollector,
-    OptimizationResult,
+    PromptOptimizationResult,
     PromptArtifactAdapter,
+    PromptPatch,
     PromptSearchMethod,
     TrialBudget,
     WorkflowArtifactAdapter,
     WorkflowCandidateProposal,
     WorkflowOptimizationResult,
-    WorkflowOptimizer,
+    WorkflowSearchMethod,
 )
 from alphahebe.control.promotion import gate_decision
 from alphahebe.evidence import ExecutionEvidence, SearchTrialFeedback
+
+_TRIAL_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 class PromptOptimizationController:
@@ -25,22 +29,23 @@ class PromptOptimizationController:
 
     def __init__(
         self,
-        operator: PromptSearchMethod,
+        method: PromptSearchMethod,
         adapter: PromptArtifactAdapter,
         *,
         promotion_collector: EvidenceCollector,
     ) -> None:
-        self._operator = operator
+        self._method = method
         self._adapter = adapter
         self._promotion_collector = promotion_collector
 
-    def run(self, incumbent_version: ArtifactVersion) -> OptimizationResult:
-        incumbent_text = self._adapter.read_prompt(incumbent_version, self._operator.target)
-        proposal = self._operator.propose(incumbent_text)
-        if proposal.patch.target != self._operator.target:
-            raise ValueError("operator returned a patch for a different prompt target")
+    def run(self, incumbent_version: ArtifactVersion) -> PromptOptimizationResult:
+        incumbent_text = self._adapter.read_prompt(incumbent_version, self._method.target)
+        proposal = self._method.propose(incumbent_text)
+        if proposal.patch.target != self._method.target:
+            raise ValueError("method returned a patch for a different prompt target")
 
-        candidate_version = self._adapter.materialize(
+        candidate_version = _materialize_prompt_candidate(
+            self._adapter,
             incumbent_version,
             proposal.patch,
             "candidate",
@@ -49,7 +54,7 @@ class PromptOptimizationController:
         candidate = self._collect(candidate_version, "candidate")
         selected, reason = gate_decision(incumbent, candidate)
         selected_version = candidate_version if selected == "candidate" else incumbent_version
-        return OptimizationResult(
+        return PromptOptimizationResult(
             selected=selected,
             selected_version=selected_version,
             reason=reason,
@@ -65,7 +70,7 @@ class PromptOptimizationController:
         version: ArtifactVersion,
         candidate_id: str,
     ) -> ExecutionEvidence:
-        return _collect_evidence(self._promotion_collector, version, candidate_id)
+        return _collect_promotion_evidence(self._promotion_collector, version, candidate_id)
 
 
 class TrialBudgetExceeded(RuntimeError):
@@ -98,6 +103,8 @@ class _MeteredSearchTrials:
         return self._trials_used
 
     def run(self, candidate: Any, *, candidate_id: str) -> SearchTrialFeedback:
+        if not isinstance(candidate_id, str) or not _TRIAL_LABEL.fullmatch(candidate_id):
+            raise ValueError("candidate_id must be a safe non-empty trial label")
         self._adapter.validate_candidate(
             self._incumbent_config,
             candidate,
@@ -124,7 +131,7 @@ class WorkflowOptimizationController:
 
     def __init__(
         self,
-        optimizer: WorkflowOptimizer,
+        method: WorkflowSearchMethod,
         adapter: WorkflowArtifactAdapter,
         *,
         budget: TrialBudget,
@@ -132,10 +139,10 @@ class WorkflowOptimizationController:
         search_collector: EvidenceCollector,
         promotion_collector: EvidenceCollector,
     ) -> None:
-        method_id = optimizer.method_id
+        method_id = method.method_id
         if not isinstance(method_id, str) or not method_id.strip():
-            raise ValueError("optimizer.method_id must be a non-empty string")
-        self._optimizer = optimizer
+            raise ValueError("method.method_id must be a non-empty string")
+        self._method = method
         self._method_id = method_id
         self._adapter = adapter
         self._search_collector = search_collector
@@ -157,7 +164,7 @@ class WorkflowOptimizationController:
             mutation_policy=self._mutation_policy,
         )
         try:
-            proposal = self._optimizer.optimize(
+            proposal = self._method.optimize(
                 incumbent_config,
                 budget=self._budget,
                 run_trial=trials,
@@ -172,7 +179,7 @@ class WorkflowOptimizationController:
         except Exception as exc:  # noqa: BLE001 - optimizer boundary fails closed
             return self._rejected(
                 incumbent_version,
-                reason="optimizer_failed",
+                reason="method_failed",
                 error=f"{type(exc).__name__}: {exc}",
                 trial_count=trials.trials_used,
             )
@@ -249,9 +256,9 @@ class WorkflowOptimizationController:
         proposal: object,
     ) -> str | None:
         if not isinstance(proposal, WorkflowCandidateProposal):
-            return "optimizer did not return a WorkflowCandidateProposal"
+            return "method did not return a WorkflowCandidateProposal"
         if proposal.method_id != self._method_id:
-            return "proposal method_id does not match the selected optimizer"
+            return "proposal method_id does not match the selected method"
         if proposal.parent_artifact_digest != incumbent_version.artifact_digest:
             return "proposal is stale for the incumbent Workflow"
         try:
@@ -333,6 +340,24 @@ def _materialize_validated_workflow(
         raise ValueError("materialized artifact does not match the validated candidate")
     if adapter.candidate_digest(resolved) != expected_digest:
         raise ValueError("materialized artifact has the wrong digest")
+    return version
+
+
+def _materialize_prompt_candidate(
+    adapter: PromptArtifactAdapter,
+    parent: ArtifactVersion,
+    patch: PromptPatch,
+    candidate_id: str,
+) -> ArtifactVersion:
+    """Materialize one prompt child and verify its lineage and text projection."""
+
+    version = adapter.materialize(parent, patch, candidate_id)
+    if not isinstance(version, ArtifactVersion):
+        raise TypeError("materialize must return an ArtifactVersion")
+    if version.parent_version_id != parent.version_id:
+        raise ValueError("materialized prompt version has the wrong parent")
+    if adapter.read_prompt(version, patch.target) != patch.after_text:
+        raise ValueError("materialized prompt artifact does not contain the proposed text")
     return version
 
 

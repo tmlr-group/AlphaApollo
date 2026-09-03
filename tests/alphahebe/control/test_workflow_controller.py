@@ -252,6 +252,27 @@ def test_reused_optimizer_candidate_id_gets_isolated_execution_ids(tmp_path: Pat
     }
 
 
+def test_unsafe_optimizer_candidate_id_is_rejected_before_materialization(tmp_path: Path) -> None:
+    class UnsafeLabelOptimizer:
+        method_id = "unsafe-label"
+
+        def optimize(self, incumbent, *, budget, run_trial):  # noqa: ANN001, ANN201
+            del budget
+            run_trial.run(_rename(incumbent, "candidate"), candidate_id="../escape")
+            raise AssertionError("unreachable")
+
+    adapter = _Adapter(_config(tmp_path), {})
+
+    result = _controller(UnsafeLabelOptimizer(), adapter).run(adapter.seed)
+
+    assert result.reason == "method_failed"
+    assert result.trial_count == 0
+    assert result.candidate is not None
+    assert "safe non-empty trial label" in str(result.candidate.error)
+    assert adapter.materialized == []
+    assert adapter.evaluated == []
+
+
 def test_frozen_run_envelope_change_fails_before_materialization(tmp_path: Path) -> None:
     class RuntimeChangingOptimizer:
         method_id = "bad-runtime"
@@ -511,7 +532,7 @@ def test_trial_materialization_binding_is_checked_before_execution(tmp_path: Pat
     result = _controller(_IterativeOptimizer(), adapter).run(adapter.seed)
 
     assert result.promoted is False
-    assert result.reason == "optimizer_failed"
+    assert result.reason == "method_failed"
     assert result.trial_count == 1
     assert result.candidate is not None
     assert "wrong parent" in str(result.candidate.error)

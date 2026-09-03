@@ -392,7 +392,7 @@ def _load_arm_config(arm: Arm) -> Any:
     from alphaapollo.applications.optimization.config import load_config
 
     config = load_config(arm.config)
-    if not config.run_config.dataset.path.is_file():
+    if not config.search.run_config.dataset.path.is_file():
         raise ValueError(f"search dataset is missing; run the arm first: {arm.arm_root}")
     return config
 
@@ -430,7 +430,7 @@ def run_reevaluation(manifest: Path, *, dry_run: bool = False) -> Path:
                 f"{item.sequence_index:03d}-{item.experiment}-p{item.pair}-"
                 f"{item.method}-{item.checkpoint}-r{item.repeat}"
             )
-            run_config = _with_runtime_seed(resolved.run_config, item.seed)
+            run_config = _with_runtime_seed(resolved.search.run_config, item.seed)
             artifacts = WorkflowArtifactAdapter(run_config)
             prompt = prompts[key][item.checkpoint]
             version = artifacts.materialize(
@@ -444,7 +444,7 @@ def run_reevaluation(manifest: Path, *, dry_run: bool = False) -> Path:
                         )
                     ),
                     after_text=prompt,
-                    operator="reevaluation",
+                    method_id="reevaluation",
                 ),
                 candidate_id,
             )

@@ -30,7 +30,7 @@ from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.run import run_workflow
 from alphahebe.control import (
     ArtifactVersion,
-    CandidateProposal,
+    PromptCandidateProposal,
     ExecutionCost,
     PromptPatch,
     RolePromptTarget,
@@ -97,7 +97,7 @@ class ConfiguredPromptSearchMethod:
     def target(self) -> RolePromptTarget:
         return self._target
 
-    def propose(self, incumbent_text: str) -> CandidateProposal:
+    def propose(self, incumbent_text: str) -> PromptCandidateProposal:
         configured_seed = _configured_seed_text(self._config_path)
         if configured_seed != incumbent_text:
             raise ValueError("PromptSearch seed_text does not match the incumbent role prompt")
@@ -119,12 +119,12 @@ class ConfiguredPromptSearchMethod:
         execution_cost = getattr(self._task_llm, "execution_cost", None)
         if isinstance(execution_cost, ExecutionCost):
             search_record["workflow_execution_cost"] = asdict(execution_cost)
-        return CandidateProposal(
+        return PromptCandidateProposal(
             patch=PromptPatch(
                 target=self._target,
                 before_digest=text_digest(incumbent_text),
                 after_text=best_text,
-                operator=optimizer,
+                method_id=optimizer,
             ),
             search_record=search_record,
         )
