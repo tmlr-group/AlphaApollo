@@ -244,7 +244,12 @@ def optimize_text(
                 except UnscorableTaskSample:
                     continue
 
-                def run_and_score(question: Any, prediction: Any, *, _inst: PromptExample = inst) -> str:
+                def run_and_score(
+                    question: Any,
+                    prediction: Any,
+                    *,
+                    _inst: PromptExample = inst,
+                ) -> str:
                     # ``question`` is intentionally an input even though the
                     # scorer already has ``_inst``: StringBasedFunction includes
                     # every input in its backward context, so the critic sees the

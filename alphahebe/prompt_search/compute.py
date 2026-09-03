@@ -149,7 +149,9 @@ class ComputeMeter:
         with self._lock:
             remaining = self._deadline - self._now()
             if remaining <= 0:
-                raise ComputeBudgetExceeded(f"wall-time budget exceeded ({self._budget.wall_time_s}s)")
+                raise ComputeBudgetExceeded(
+                    f"wall-time budget exceeded ({self._budget.wall_time_s}s)"
+                )
             return remaining
 
     def check_wall_time(self) -> None:

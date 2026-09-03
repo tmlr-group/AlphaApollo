@@ -266,7 +266,8 @@ def test_wall_time_deadline_enforced() -> None:
 def test_deadline_between_reservation_and_dispatch_releases_capacity(kind: str) -> None:
     readings = iter((0.0, 0.0, 11.0))
     meter = ComputeMeter(
-        ComputeBudget(task_calls=2, reflection_calls=2, wall_time_s=10.0), now=lambda: next(readings)
+        ComputeBudget(task_calls=2, reflection_calls=2, wall_time_s=10.0),
+        now=lambda: next(readings),
     )
 
     with pytest.raises(ComputeBudgetExceeded, match="wall-time"):
@@ -308,7 +309,10 @@ def test_metered_llm_rejects_result_completed_after_deadline() -> None:
 
 def test_sequential_batch_timeout_reports_deadline_and_releases_tail() -> None:
     clock = {"t": 0.0}
-    meter = ComputeMeter(ComputeBudget(reflection_calls=2, wall_time_s=10.0), now=lambda: clock["t"])
+    meter = ComputeMeter(
+        ComputeBudget(reflection_calls=2, wall_time_s=10.0),
+        now=lambda: clock["t"],
+    )
 
     class TimedOutLLM:
         def propose(self, messages):  # noqa: ANN001, ANN201, ARG002

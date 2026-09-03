@@ -230,7 +230,9 @@ class WorkflowPromptSampler:
         with self._score_lock:
             pending = self._pending_scores.get(key)
             if not pending:
-                raise ValueError("no complete Workflow trial matches this PromptSearch score request")
+                raise ValueError(
+                    "no complete Workflow trial matches this PromptSearch score request"
+                )
             score = pending.popleft()
             if not pending:
                 self._pending_scores.pop(key, None)
