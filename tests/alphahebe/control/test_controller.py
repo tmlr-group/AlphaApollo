@@ -41,7 +41,7 @@ class _Adapter:
         assert target == _TARGET
         if version == _INCUMBENT:
             return "seed"
-        if version == _CANDIDATE:
+        if version.version_id == _CANDIDATE.version_id:
             return "candidate"
         raise AssertionError(f"unexpected version: {version}")
 
