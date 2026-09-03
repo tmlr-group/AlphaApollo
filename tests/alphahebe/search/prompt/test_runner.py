@@ -84,7 +84,7 @@ def test_example_config_declares_disjoint_aime_splits() -> None:
     loading rows.
     """
 
-    config_path = Path(__file__).parents[4] / "examples/aime/configs/alphahebe_prompt_search.yaml"
+    config_path = Path(__file__).parents[4] / "examples/aime/optimization/prompt_search.yaml"
     root = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     cfg = root["alphahebe"]["prompt_search"]
 
