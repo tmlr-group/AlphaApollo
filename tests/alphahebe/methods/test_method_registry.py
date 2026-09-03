@@ -42,10 +42,17 @@ def test_registry_keeps_optional_dependencies_lazy_and_refuses_unknown_frontends
     assert optional_modules_after == optional_modules_before
 
 
-def test_skillopt_declares_the_prompt_and_skill_artifacts_it_optimizes() -> None:
+def test_skillopt_declares_only_the_supported_prompt_artifact() -> None:
     specs = {spec.name: spec for spec in builtin_optimizer_specs()}
 
-    assert specs["skillopt"].capabilities.artifact_kinds == frozenset({"prompt", "skill"})
+    assert specs["skillopt"].capabilities.artifact_kinds == frozenset({"prompt"})
+
+
+def test_skillopt_rejects_an_unimplemented_skill_artifact_pipeline() -> None:
+    registry = OptimizerRegistry(builtin_optimizer_specs())
+
+    with pytest.raises(ValueError, match="does not support artifact kind 'skill'"):
+        registry.resolve("skillopt", artifact_kind="skill", media_type="text/plain")
 
 
 @pytest.mark.parametrize("loader", [None, "module", "module:attribute:extra", " module:attr"])

@@ -70,7 +70,7 @@ def builtin_optimizer_specs() -> tuple[OptimizerSpec, ...]:
             "skillopt",
             "alphahebe.methods.skillopt.optimizer:optimize_text",
             OptimizerCapabilities(
-                frozenset({"prompt", "skill"}),
+                frozenset({"prompt"}),
                 text,
                 accepts_diagnostic_feedback=True,
             ),
