@@ -247,7 +247,11 @@ contain a `chatgpt` login with one nonempty, consistent access token, refresh
 token, account id, and ID token. The file stays on the trusted host. It is
 never copied into the Episode workspace, and neither it nor the operator's
 `~/.codex` is mounted in Bubblewrap. OS-keyring state is not an implicit
-fallback for this explicit file-source profile.
+fallback for this explicit file-source profile. When host refresh is enabled,
+the file's immediate parent directory must also belong to the current user and
+must not be group- or world-writable. The selected cache has one writer for the
+full Episode: another Codex or AlphaApollo process must not manage that same
+file concurrently.
 
 App Server receives only a fresh JWT-shaped task marker and an opaque
 per-Episode account marker through its experimental `chatgptAuthTokens`
@@ -261,12 +265,17 @@ silently omitting or trusting an `x-openai-fedramp` header.
 
 An upstream 401 may issue
 `account/chatgptAuthTokens/refresh`. The host re-reads the credential source
-for the same real account, requires a rotated access token, updates the
-host-side transport, and only then rotates the task marker and answers App
-Server. An unchanged token, account drift, malformed file, timeout, refresh
-error, or second 401 fails the turn and Episode before another robot action;
-there is no auth-mode fallback. Neither socket authorizes a destination chosen
-by the sandbox.
+for the same real account and first adopts any external atomic rotation. If the
+token is unchanged, the host exchanges the stored refresh token only at Codex's
+fixed `https://auth.openai.com/oauth/token` endpoint, validates the same-account
+result, atomically replaces the selected cache, and reloads it. Only then does
+the host update its transport, rotate the task marker, and answer App Server. An
+unchanged token, account drift, malformed file, timeout, refresh error, or
+second 401 fails the turn and Episode before another robot action; there is no
+auth-mode fallback. The refresh exchange is bounded and cannot write the cache
+after timing out. The atomic replacement prevents partial reads; under the
+single-writer contract it is not presented as a cross-process compare-and-swap.
+Neither socket authorizes a destination chosen by the sandbox.
 
 The app-server thread sets approvals to `never`; the turn declares an external
 sandbox with restricted network. Bubblewrap supplies the real boundary:

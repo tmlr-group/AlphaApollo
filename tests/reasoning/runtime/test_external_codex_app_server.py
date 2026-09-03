@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -21,14 +22,25 @@ import pytest
 from alphaapollo.reasoning.robotics import EVALUATION_TOOL_IDS
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
 from alphaapollo.reasoning.runtime.external.agents._codex import app_server as app_server_module
+from alphaapollo.reasoning.runtime.external.agents._codex import (
+    subscription as subscription_module,
+)
 from alphaapollo.reasoning.runtime.external.agents._codex.app_server import (
     CodexAppServerError,
     CodexAppServerSession,
+    CodexSubscriptionAuth,
     CodexSubscriptionTokens,
+)
+from alphaapollo.reasoning.runtime.external.agents._codex.subscription import (
+    AuthFileSubscriptionCredentialSource,
+    HostCodexSubscription,
 )
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME,
     mcp_tool_schema_sha256,
+)
+from alphaapollo.reasoning.runtime.external.bridge.model_proxy import (
+    ResponsesUpstreamRequest,
 )
 from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
     TASK_SOCKET_DESCRIPTOR_NAME,
@@ -659,8 +671,8 @@ def _subscription_session(
     process: _FakeManagedProcess,
     capability: Mapping[str, Any],
     *,
-    subscription_auth: _FakeSubscriptionAuth | None = None,
-) -> tuple[CodexAppServerSession, _FakeOpener, _FakeSubscriptionAuth]:
+    subscription_auth: CodexSubscriptionAuth | None = None,
+) -> tuple[CodexAppServerSession, _FakeOpener, CodexSubscriptionAuth]:
     auth = subscription_auth or _FakeSubscriptionAuth()
     session, opener = _session(
         process,
@@ -1478,6 +1490,168 @@ def test_subscription_mode_refreshes_only_the_current_opaque_account(
             },
         }
     ]
+
+
+def test_subscription_401_refreshes_host_cache_before_app_server_retry(
+    tmp_path: Path,
+    bound_capability: Mapping[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_account_id = "workspace-real-401"
+
+    def jwt(payload: Mapping[str, Any]) -> str:
+        def encode(value: Mapping[str, Any]) -> str:
+            raw = json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
+            return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+        return f"{encode({'alg': 'none'})}.{encode(payload)}.signature"
+
+    initial_access_token = jwt({"sub": "host-user", "generation": 1})
+    rotated_access_token = jwt({"sub": "host-user", "generation": 2})
+    id_token = jwt(
+        {
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": real_account_id,
+                "chatgpt_plan_type": "pro",
+            }
+        }
+    )
+    auth_file = tmp_path / "auth.json"
+    auth_file.write_text(
+        json.dumps(
+            {
+                "auth_mode": "chatgpt",
+                "OPENAI_API_KEY": None,
+                "tokens": {
+                    "id_token": id_token,
+                    "access_token": initial_access_token,
+                    "refresh_token": "initial-refresh-secret",
+                    "account_id": real_account_id,
+                },
+                "last_refresh": "2026-09-02T00:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    auth_file.chmod(0o600)
+    exchanges: list[str] = []
+
+    def exchange(
+        request: subscription_module._CodexRefreshRequest,
+    ) -> subscription_module._CodexRefreshResponse:
+        exchanges.append(request.refresh_token)
+        return subscription_module._CodexRefreshResponse(
+            access_token=rotated_access_token,
+            refresh_token="rotated-refresh-secret",
+        )
+
+    source = AuthFileSubscriptionCredentialSource(
+        auth_file,
+        refresh_callback=exchange,
+    )
+    subscription = HostCodexSubscription(source)
+    login = subscription.login_tokens()
+    authorization_headers: list[str] = []
+
+    class _Response:
+        reason = ""
+
+        def __init__(self, status: int) -> None:
+            self.status = status
+
+        def getheaders(self) -> list[tuple[str, str]]:
+            return []
+
+        def read1(self, _size: int) -> bytes:
+            return b""
+
+    class _Connection:
+        sock = None
+
+        def __init__(self, _host: str, _port: int, *, timeout: float) -> None:
+            assert timeout == 3
+
+        def request(
+            self,
+            _method: str,
+            _path: str,
+            *,
+            body: bytes,
+            headers: Mapping[str, str],
+        ) -> None:
+            assert body == b"{}"
+            authorization_headers.append(headers["authorization"])
+
+        def getresponse(self) -> _Response:
+            return _Response(401 if len(authorization_headers) == 1 else 200)
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(subscription_module.http.client, "HTTPSConnection", _Connection)
+    monkeypatch.setattr(subscription_module, "_install_bounded_connector", lambda *a, **k: None)
+    monkeypatch.setattr(subscription_module, "_connect_http_connection", lambda *a, **k: None)
+
+    def send_once() -> int:
+        response = subscription.transport.send(
+            ResponsesUpstreamRequest(
+                request_id=f"request-{len(authorization_headers) + 1}",
+                body=b"{}",
+                headers=(),
+                timeout_s=3,
+            ),
+            threading.Event(),
+        )
+        status = response.status
+        assert list(response.body) == []
+        response.close()
+        return status
+
+    assert send_once() == 401
+    retry = _error_notification(
+        error=_turn_error(
+            message="private upstream 401",
+            codex_error_info={"responseStreamConnectionFailed": {"httpStatusCode": 401}},
+        ),
+        will_retry=True,
+    )
+    refresh_id = 73
+    refresh_request = {
+        "id": refresh_id,
+        "method": "account/chatgptAuthTokens/refresh",
+        "params": {
+            "reason": "unauthorized",
+            "previousAccountId": login.account_id,
+        },
+    }
+    process = _FakeManagedProcess(_subscription_stream(retry, refresh_request))
+    session, _opener, _auth = _subscription_session(
+        process,
+        bound_capability,
+        subscription_auth=subscription,
+    )
+
+    outcome = session.run(_task(), workspace=tmp_path)
+    assert send_once() == 200
+
+    persisted = json.loads(auth_file.read_bytes())
+    refresh_response = next(
+        message for message in map(json.loads, process.writes) if message.get("id") == refresh_id
+    )
+    assert outcome.termination_reason == "final"
+    assert outcome.provider_metadata["retry_error_notifications"] == 1
+    assert exchanges == ["initial-refresh-secret"]
+    assert source.current().access_token == rotated_access_token
+    assert persisted["tokens"]["access_token"] == rotated_access_token
+    assert persisted["tokens"]["refresh_token"] == "rotated-refresh-secret"
+    assert authorization_headers == [
+        f"Bearer {initial_access_token}",
+        f"Bearer {rotated_access_token}",
+    ]
+    assert refresh_response["result"]["accessToken"] != login.access_token
+    assert refresh_response["result"]["chatgptAccountId"] == login.account_id
+    assert "private upstream 401" not in repr(outcome)
+    subscription.close()
 
 
 @pytest.mark.parametrize(

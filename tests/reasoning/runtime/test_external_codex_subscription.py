@@ -195,6 +195,19 @@ def test_auth_file_rejects_unsafe_filesystem_objects(
         AuthFileSubscriptionCredentialSource(candidate)
 
 
+def test_refresh_authority_rejects_a_writable_parent_at_preflight(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o700)
+    auth_file = _write_auth_file(shared)
+    shared.chmod(0o770)
+
+    with pytest.raises(SubscriptionCredentialError, match="directory is unsafe"):
+        AuthFileSubscriptionCredentialSource(
+            auth_file,
+            refresh_callback=lambda _request: subscription_module._CodexRefreshResponse(),
+        )
+
+
 @pytest.mark.parametrize(
     ("id_claim", "message"),
     [
@@ -443,6 +456,95 @@ def test_auth_file_refresh_reloads_an_external_same_account_rotation(tmp_path: P
     assert source.current().access_token == ROTATED_ACCESS_TOKEN
 
 
+def test_auth_file_refresh_uses_fixed_codex_exchange_and_persists_rotation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+    rotated_refresh_token = "rotated-host-refresh-secret"
+
+    class _Response:
+        status = 200
+
+        def read(self, size: int) -> bytes:
+            assert size == subscription_module._MAX_REFRESH_RESPONSE_BYTES + 1
+            return json.dumps(
+                {
+                    "access_token": ROTATED_ACCESS_TOKEN,
+                    "refresh_token": rotated_refresh_token,
+                }
+            ).encode()
+
+    class _Connection:
+        sock = None
+
+        def __init__(self, host: str, port: int, timeout: float) -> None:
+            captured.update(host=host, port=port, timeout=timeout)
+
+        def request(
+            self,
+            method: str,
+            path: str,
+            *,
+            body: bytes,
+            headers: Mapping[str, str],
+        ) -> None:
+            captured.update(
+                method=method,
+                path=path,
+                body=json.loads(body),
+                headers=dict(headers),
+            )
+
+        def getresponse(self) -> _Response:
+            return _Response()
+
+        def close(self) -> None:
+            captured["closed"] = True
+
+    monkeypatch.setattr(subscription_module.http.client, "HTTPSConnection", _Connection)
+    monkeypatch.setattr(subscription_module, "_install_bounded_connector", lambda *a, **k: None)
+    monkeypatch.setattr(subscription_module, "_connect_http_connection", lambda *a, **k: None)
+    auth_file = _write_auth_file(tmp_path)
+    original_inode = auth_file.stat().st_ino
+    source = AuthFileSubscriptionCredentialSource(
+        auth_file,
+        refresh_callback=subscription_module._exchange_codex_refresh_token,
+    )
+
+    refreshed = source.refresh(expected_account_id=REAL_ACCOUNT_ID)
+
+    persisted = json.loads(auth_file.read_bytes())
+    assert refreshed.access_token == ROTATED_ACCESS_TOKEN
+    assert refreshed.account_id == REAL_ACCOUNT_ID
+    assert persisted["tokens"] == {
+        "id_token": ID_TOKEN,
+        "access_token": ROTATED_ACCESS_TOKEN,
+        "refresh_token": rotated_refresh_token,
+        "account_id": REAL_ACCOUNT_ID,
+    }
+    assert persisted["last_refresh"] != "2026-09-02T00:00:00Z"
+    assert auth_file.stat().st_ino != original_inode
+    assert auth_file.stat().st_mode & 0o777 == 0o600
+    assert not list(tmp_path.glob(".auth.json.*.tmp"))
+    expected_body = {
+        "client_id": subscription_module._CODEX_OAUTH_CLIENT_ID,
+        "grant_type": "refresh_token",
+        "refresh_token": "host-refresh-secret",
+    }
+    assert captured["host"] == subscription_module._OPENAI_AUTH_HOST
+    assert captured["port"] == subscription_module._OPENAI_AUTH_PORT
+    assert captured["timeout"] == subscription_module._AUTH_REFRESH_TIMEOUT_S
+    assert captured["method"] == "POST"
+    assert captured["path"] == subscription_module._OPENAI_AUTH_PATH
+    assert captured["body"] == expected_body
+    assert captured["headers"] == {
+        "content-type": "application/json",
+        "content-length": str(len(json.dumps(expected_body, separators=(",", ":")).encode())),
+    }
+    assert captured["closed"] is True
+
+
 @pytest.mark.parametrize("failure_kind", ["account_drift", "unrotated", "callback"])
 def test_auth_refresh_failure_is_sticky_and_does_not_leak(
     tmp_path: Path,
@@ -451,17 +553,26 @@ def test_auth_refresh_failure_is_sticky_and_does_not_leak(
     secret_detail = "host-refresh-callback-secret"
     calls = 0
 
-    def refresh(expected_account_id: str) -> SubscriptionCredentials:
+    def refresh(
+        request: subscription_module._CodexRefreshRequest,
+    ) -> subscription_module._CodexRefreshResponse:
         nonlocal calls
         calls += 1
-        assert expected_account_id == REAL_ACCOUNT_ID
+        assert request.refresh_token == "host-refresh-secret"
         if failure_kind == "account_drift":
-            return _credentials(
+            return subscription_module._CodexRefreshResponse(
                 access_token=ROTATED_ACCESS_TOKEN,
-                account_id=OTHER_ACCOUNT_ID,
+                id_token=_jwt(
+                    {
+                        "https://api.openai.com/auth": {
+                            "chatgpt_account_id": OTHER_ACCOUNT_ID,
+                            "chatgpt_plan_type": "pro",
+                        }
+                    }
+                ),
             )
         if failure_kind == "unrotated":
-            return _credentials()
+            return subscription_module._CodexRefreshResponse()
         raise RuntimeError(secret_detail)
 
     source = AuthFileSubscriptionCredentialSource(
@@ -489,9 +600,11 @@ def test_auth_refresh_callback_timeout_is_sticky(
 ) -> None:
     release_callback = threading.Event()
 
-    def refresh(_expected_account_id: str) -> SubscriptionCredentials:
+    def refresh(
+        _request: subscription_module._CodexRefreshRequest,
+    ) -> subscription_module._CodexRefreshResponse:
         release_callback.wait(1)
-        return _credentials(access_token=ROTATED_ACCESS_TOKEN)
+        return subscription_module._CodexRefreshResponse(access_token=ROTATED_ACCESS_TOKEN)
 
     monkeypatch.setattr(subscription_module, "_REFRESH_CALLBACK_TIMEOUT_S", 0.01)
     source = AuthFileSubscriptionCredentialSource(

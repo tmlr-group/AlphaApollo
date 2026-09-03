@@ -103,8 +103,9 @@ class _SubscriptionSource:
     fail = False
     instances: list[_SubscriptionSource] = []
 
-    def __init__(self, auth_file: Path | str) -> None:
+    def __init__(self, auth_file: Path | str, *, refresh_callback: object = None) -> None:
         self.auth_file = Path(auth_file)
+        self.refresh_callback = refresh_callback
         self.raise_calls = 0
         self.close_calls = 0
         self.instances.append(self)
@@ -479,6 +480,7 @@ def test_subscription_composes_host_auth_and_never_reads_api_key_environment(
     app = _AppServer.instances[0]
     proxy = _Proxy.instances[0]
     assert source.auth_file == tmp_path / "auth.json"
+    assert source.refresh_callback is session_module._exchange_codex_refresh_token
     assert app.kwargs["auth_mode"] == "subscription"
     assert app.kwargs["subscription_auth"] is subscription
     assert proxy.kwargs["transport"] is subscription.transport

@@ -46,7 +46,7 @@ output. `alphaapollo/configs/deployment/openpi/{local,remote}.yaml` owns how the
 OpenPI service is reached or launched. Duplicating a Profile-owned field in a
 run, deployment, runtime, or Backend config is a preflight error.
 
-All four leaves select the managed `local` deployment. To use an
+All five leaves select the managed `local` deployment. To use an
 operator-owned service, copy the desired run leaf and change only its deployment
 default from `local` to `remote`, then fill the host, port, and expected public
 checkpoint identity in that deployment selection. The external recipe contains
@@ -224,9 +224,12 @@ session:
 selected host `auth.json` containing a ChatGPT login. The source requires a
 current-user, single-link regular file rather than a symlink, with no group or
 world permission bits. It also requires consistent nonempty access-token,
-refresh-token, account-id, and ID-token fields. The file and its real
-account/token values remain host-only: the operator's `~/.codex` is never
-mounted or copied into Bubblewrap, and an OS keyring is not an implicit
+refresh-token, account-id, and ID-token fields. Its immediate parent directory
+must belong to the current user and must not be group- or world-writable. Keep
+the selected file single-writer for the full Episode: do not run another Codex
+or AlphaApollo process that manages the same cache concurrently. The file and
+its real account/token values remain host-only: the operator's `~/.codex` is
+never mounted or copied into Bubblewrap, and an OS keyring is not an implicit
 fallback for this file-source profile.
 
 Subscription traffic has one fixed host destination,
@@ -238,11 +241,14 @@ access token, fixed account id, and reviewed Responses-Lite value. FedRAMP
 subscription accounts are currently rejected explicitly.
 
 If ChatGPT returns 401, the host may satisfy App Server's refresh request only
-with a rotated token for the same real account. The built-in file source
-re-reads the selected host file, so an external credential manager must have
-rotated it atomically; an unchanged token, account drift, malformed file,
-timeout, refresh failure, or second 401 fails the turn and Episode before any
-further robot action. It never falls back to API-key auth.
+with a rotated token for the same real account. The built-in source first adopts
+an external atomic rotation; otherwise it performs Codex's fixed host-only OAuth
+refresh, validates the result, atomically replaces the selected file, and
+reloads it before answering App Server. An unchanged token, account drift,
+malformed file, timeout, refresh failure, or second 401 fails the turn and
+Episode before any further robot action. The replacement prevents partial
+reads under the single-writer contract; it is not cross-process compare-and-swap.
+Subscription mode never falls back to API-key auth.
 
 The agent runs under Bubblewrap with `network: none`, a cleared environment,
 and a new empty home directory at `/home/agent`. The host repository, evaluator

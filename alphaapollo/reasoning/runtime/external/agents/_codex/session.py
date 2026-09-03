@@ -36,6 +36,7 @@ from alphaapollo.reasoning.runtime.external.agents._codex.subscription import (
     CHATGPT_SUBSCRIPTION_ENDPOINT_IDENTITY,
     AuthFileSubscriptionCredentialSource,
     HostCodexSubscription,
+    _exchange_codex_refresh_token,
 )
 from alphaapollo.reasoning.runtime.external.bridge.model_proxy import (
     RESPONSES_MODEL_PROXY_DESCRIPTOR_NAME,
@@ -176,7 +177,10 @@ class ReviewedCodexSession:
                 expected_executable_sha256=expected_launcher_sha256,
             )
             if auth_mode == "subscription":
-                source = AuthFileSubscriptionCredentialSource(provider_options["auth_file"])
+                source = AuthFileSubscriptionCredentialSource(
+                    provider_options["auth_file"],
+                    refresh_callback=_exchange_codex_refresh_token,
+                )
                 try:
                     subscription = HostCodexSubscription(source)
                 except BaseException:

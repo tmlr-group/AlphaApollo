@@ -2098,7 +2098,7 @@ def test_fixed_https_transport_restores_the_request_timeout_after_handshake(
     )
 
     assert requested is True
-    assert raw_timeouts and 0 < raw_timeouts[-1] <= 1
+    assert raw_timeouts and 0 < raw_timeouts[-1] <= responses_proxy_module._HTTP_CONNECT_TIMEOUT_S
     assert tls_timeouts[0] <= responses_proxy_module._TLS_HANDSHAKE_POLL_S
     assert tls_timeouts[-1] == request_timeout_s
     response.close()
