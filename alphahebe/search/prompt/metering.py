@@ -6,16 +6,16 @@ import threading
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from alphahebe.prompt_search.sampling import (
-    MessageLLM,
-    MessageLLMResult,
-    TaskSample,
-    TaskSampler,
-)
 from alphahebe.search.compute import (
     ComputeBudgetExceeded,
     ComputeMeter,
     Reservation,
+)
+from alphahebe.search.prompt.sampling import (
+    MessageLLM,
+    MessageLLMResult,
+    TaskSample,
+    TaskSampler,
 )
 
 

@@ -31,7 +31,7 @@ from alphahebe.methods.aflow.upstream import (
     AFlowUpstream,
     run_official_optimizer,
 )
-from alphahebe.prompt_search.sampling import MessageLLM
+from alphahebe.search.prompt.sampling import MessageLLM
 
 
 class _StaticLLM:

@@ -36,9 +36,9 @@ from alphahebe.control import (
     RolePromptTarget,
     text_digest,
 )
-from alphahebe.prompt_search.runner import run_prompt_search
-from alphahebe.prompt_search.sampling import MessageLLM, TaskSample, TaskSampler
-from alphahebe.prompt_search.scoring import PromptScorer
+from alphahebe.search.prompt.runner import run_prompt_search
+from alphahebe.search.prompt.sampling import MessageLLM, TaskSample, TaskSampler
+from alphahebe.search.prompt.scoring import PromptScorer
 
 
 class PromptArtifactAdapter:

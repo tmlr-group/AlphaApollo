@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""F3 budget: invalid configuration fails loud and caps are enforced."""
+"""Prompt metering enforces shared compute budgets without losing evidence."""
 
 from __future__ import annotations
 
@@ -22,13 +22,13 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from alphaapollo.applications.optimization.generation_sampling import GenerationMessageLLM
-from alphahebe.prompt_search.metering import MeteredLLM, MeteredTaskSampler
-from alphahebe.prompt_search.sampling import TaskSample
 from alphahebe.search.compute import (
     ComputeBudget,
     ComputeBudgetExceeded,
     ComputeMeter,
 )
+from alphahebe.search.prompt.metering import MeteredLLM, MeteredTaskSampler
+from alphahebe.search.prompt.sampling import TaskSample
 
 
 class _EchoLLM:
@@ -526,7 +526,7 @@ def test_generation_message_llm_validates_every_batch_response(
     message: str,
 ) -> None:
     from alphaapollo.common.generation import GenerationResponse
-    from alphahebe.prompt_search.sampling import MessageLLMError
+    from alphahebe.search.prompt.sampling import MessageLLMError
 
     class Backend:
         def generate_batch(self, requests):  # noqa: ANN001, ANN201

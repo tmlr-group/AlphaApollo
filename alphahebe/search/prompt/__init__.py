@@ -13,9 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Prompt-specific data, sampling, scoring, identity, and recipe runtime."""
+"""Prompt-specific sampling, scoring, metering, identity, and recipe runtime."""
 
-from alphahebe.prompt_search.scoring import PromptExample, PromptScorer
+from alphahebe.search.prompt.scoring import PromptExample, PromptScorer
 
 __all__ = [
     "PromptExample",

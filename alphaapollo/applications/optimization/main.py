@@ -35,7 +35,7 @@ from alphahebe.control import (
     PromptOptimizationResult,
     RolePromptTarget,
 )
-from alphahebe.prompt_search.sampling import MessageLLM
+from alphahebe.search.prompt.sampling import MessageLLM
 
 
 def main(

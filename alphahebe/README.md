@@ -42,11 +42,15 @@ The API key is read only from the environment and is excluded from Workflow dige
 - `artifacts/version.py`: provider-neutral artifact identity, lineage, and mutation records.
 - `artifacts/prompt/`: prompt target model, mutation proposal, and materialization port.
 - `artifacts/workflow/`: Workflow proposal and provider-owned materialization port.
+- `artifacts/tool/`: documented placeholder for a future versioned tool lifecycle.
 - `control/`: fixed proposal, materialization, comparison, and promotion lifecycle.
 - `evidence/`: immutable search feedback and complete execution evidence.
 - `methods/`: TextGrad, GEPA, ComBEE, SkillOpt, OptimizeAnything, and AFlow.
 - `search/`: artifact-neutral compute budgets and bounded trial contracts.
-- `prompt_search/`: prompt-specific metering, sampling, scoring, identity, and recipe runtime.
+- `search/prompt/`: prompt-specific metering, sampling, scoring, identity, and recipe runtime.
+- `search/workflow/`: documented owner for future shared Workflow-search runtime; AFlow
+  remains a method under `methods/aflow`.
+- `search/tool/`: documented owner for future shared tool-search runtime.
 - `alphaapollo.applications.optimization.adapters.prompt`: AlphaApollo's prompt
   projection and text-search sampling adapter.
 - `alphaapollo.applications.optimization.adapters.workflow`: AlphaApollo's native

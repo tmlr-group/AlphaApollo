@@ -25,8 +25,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from alphahebe.prompt_search.run_identity import _callable_descriptor
-from alphahebe.prompt_search.runner import _load_examples, _prompt_search_config
+from alphahebe.search.prompt.run_identity import _callable_descriptor
+from alphahebe.search.prompt.runner import _load_examples, _prompt_search_config
 
 
 def test_load_examples_preserves_provider_fields(tmp_path) -> None:
@@ -84,7 +84,7 @@ def test_example_config_declares_disjoint_aime_splits() -> None:
     loading rows.
     """
 
-    config_path = Path(__file__).parents[3] / "examples/aime/configs/alphahebe_prompt_search.yaml"
+    config_path = Path(__file__).parents[4] / "examples/aime/configs/alphahebe_prompt_search.yaml"
     root = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     cfg = root["alphahebe"]["prompt_search"]
 
@@ -111,7 +111,7 @@ def test_example_config_declares_disjoint_aime_splits() -> None:
 
 def test_optimizer_extras_are_separate_from_model_learning() -> None:
     tomllib = pytest.importorskip("tomllib")
-    pyproject = Path(__file__).parents[3] / "pyproject.toml"
+    pyproject = Path(__file__).parents[4] / "pyproject.toml"
     metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     extras = metadata["project"]["optional-dependencies"]
 
@@ -138,7 +138,7 @@ def test_run_prompt_search_dispatches_all_official_backends(
     tmp_path,
     optimizer_name,
 ) -> None:
-    import alphahebe.prompt_search.runner as main_module
+    import alphahebe.search.prompt.runner as main_module
 
     received: dict = {}
 
@@ -257,7 +257,7 @@ def test_scorer_fingerprint_is_independent_of_install_path() -> None:
 def test_run_prompt_search_rejects_empty_validation_before_constructing_models(
     tmp_path,
 ) -> None:
-    from alphahebe.prompt_search.runner import run_prompt_search
+    from alphahebe.search.prompt.runner import run_prompt_search
 
     config = {
         "alphahebe": {

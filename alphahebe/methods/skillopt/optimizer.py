@@ -37,23 +37,23 @@ from typing import Any
 from alphahebe.methods.skillopt.prompts import (
     load_prompt as _load_packaging_fallback_prompt,
 )
-from alphahebe.prompt_search.metering import MeteredLLM, MeteredTaskSampler
-from alphahebe.prompt_search.run_identity import build_run_manifest, prepare_run_directory
-from alphahebe.prompt_search.sampling import (
+from alphahebe.search.compute import (
+    ComputeBudget,
+    ComputeBudgetExceeded,
+    ComputeMeter,
+)
+from alphahebe.search.prompt.metering import MeteredLLM, MeteredTaskSampler
+from alphahebe.search.prompt.run_identity import build_run_manifest, prepare_run_directory
+from alphahebe.search.prompt.sampling import (
     MessageLLM,
     TaskSampler,
     UnscorableTaskSample,
     as_task_sampler,
 )
-from alphahebe.prompt_search.scoring import (
+from alphahebe.search.prompt.scoring import (
     PromptExample,
     PromptScorer,
     validate_score_result,
-)
-from alphahebe.search.compute import (
-    ComputeBudget,
-    ComputeBudgetExceeded,
-    ComputeMeter,
 )
 
 _BRIDGE_LOCK = threading.Lock()

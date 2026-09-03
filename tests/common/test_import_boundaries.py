@@ -201,14 +201,14 @@ def test_alphahebe_has_no_alphaapollo_imports() -> None:
 
 
 def test_artifact_neutral_search_has_no_prompt_runtime_imports() -> None:
-    assert (
-        _find_violations(
-            _ALPHAHEBE_ROOT / "search",
-            {"alphahebe.prompt_search"},
-            package_root=_ALPHAHEBE_ROOT,
-        )
-        == []
-    )
+    generic_modules = (_ALPHAHEBE_ROOT / "search").glob("*.py")
+    violations = [
+        f"{path.name}: {name}"
+        for path in generic_modules
+        for name in _imports(path, package_root=_ALPHAHEBE_ROOT)
+        if name == "alphahebe.search.prompt" or name.startswith("alphahebe.search.prompt.")
+    ]
+    assert violations == []
 
 
 def test_only_optimization_application_imports_alphahebe() -> None:

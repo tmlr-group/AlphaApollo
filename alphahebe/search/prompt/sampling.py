@@ -1,4 +1,4 @@
-"""Provider-neutral task and reflection sampling contracts."""
+"""Task and reflection sampling contracts for prompt search."""
 
 from __future__ import annotations
 

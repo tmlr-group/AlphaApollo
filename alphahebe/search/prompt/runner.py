@@ -27,8 +27,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from alphahebe.prompt_search.sampling import MessageLLM, TaskSampler
-from alphahebe.prompt_search.scoring import PromptExample, PromptScorer
+from alphahebe.search.prompt.sampling import MessageLLM, TaskSampler
+from alphahebe.search.prompt.scoring import PromptExample, PromptScorer
 
 _CONFIG_FIELDS = {
     "optimizer",

@@ -17,8 +17,8 @@ from alphahebe.methods.aflow.search import run_aflow_search
 from alphahebe.methods.aflow.upstream import AFlowAdapterError
 from alphahebe.methods.capabilities import OptimizerCapabilities
 from alphahebe.methods.registry import OptimizerSpec
-from alphahebe.prompt_search.sampling import MessageLLM
 from alphahebe.search import SearchTrialRunner, TrialBudget
+from alphahebe.search.prompt.sampling import MessageLLM
 
 CandidateT = TypeVar("CandidateT")
 

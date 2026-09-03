@@ -13,13 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Product-neutral fitness redaction contract."""
+"""Prompt-search fitness redaction contract."""
 
 from __future__ import annotations
 
 import pytest
 
-from alphahebe.prompt_search.scoring import (
+from alphahebe.search.prompt.scoring import (
     GroundTruthLeak,
     assert_no_ground_truth,
     redact,

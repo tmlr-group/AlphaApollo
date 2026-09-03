@@ -13,7 +13,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import RLock
 
-from alphahebe.prompt_search.sampling import MessageLLM
+from alphahebe.search.prompt.sampling import MessageLLM
 
 _OFFICIAL_IMPORT_LOCK = RLock()
 

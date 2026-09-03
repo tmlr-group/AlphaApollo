@@ -12,8 +12,8 @@ from alphaapollo.common.generation import (
     POLICY_SOURCE_REMOTE_ENGINE,
     BackendCapabilities,
 )
-from alphahebe.prompt_search.sampling import UnscorableTaskSample
 from alphahebe.search.compute import ComputeBudget
+from alphahebe.search.prompt.sampling import UnscorableTaskSample
 
 RUN_IDENTITY = {"test_endpoint": "fake-gepa"}
 
