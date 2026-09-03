@@ -23,7 +23,7 @@ import select
 import socket
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -145,7 +145,22 @@ class StrictResponsesRelay:
         cancelled = threading.Event()
         watcher: threading.Thread | None = None
         watcher_errors: list[BaseException] = []
+        cancel_lock = threading.Lock()
         dispatched = False
+        data_client: AuthenticatedTaskSocketClient | None = None
+
+        def cancel_request() -> None:
+            with cancel_lock:
+                if cancelled.is_set() or not dispatched:
+                    return
+                cancelled.set()
+                try:
+                    self._send_cancel(request_id)
+                except BaseException as exc:  # noqa: BLE001 - surfaced after watcher join
+                    watcher_errors.append(exc)
+                    if data_client is not None:
+                        data_client.close()
+
         try:
             with AuthenticatedTaskSocketClient(
                 self._descriptor_path,
@@ -153,6 +168,7 @@ class StrictResponsesRelay:
                 socket_path=self._socket_path,
                 max_message_bytes=self._limits.max_frame_bytes,
             ) as client:
+                data_client = client
                 client.send_message(
                     {
                         "version": RESPONSES_MODEL_PROXY_PROTOCOL_VERSION,
@@ -171,10 +187,8 @@ class StrictResponsesRelay:
                     target=self._watch_disconnect,
                     args=(
                         connection,
-                        request_id,
                         stop_watcher,
-                        cancelled,
-                        watcher_errors,
+                        cancel_request,
                     ),
                     name="alphaapollo-codex-responses-disconnect",
                     daemon=True,
@@ -185,12 +199,11 @@ class StrictResponsesRelay:
                     client,
                     request_id=request_id,
                     cancelled=cancelled,
+                    cancel_request=cancel_request,
                 )
         except (OSError, EOFError, ResponsesRelayProtocolError):
             stop_watcher.set()
-            if dispatched and not cancelled.is_set():
-                cancelled.set()
-                self._send_cancel(request_id)
+            cancel_request()
             with contextlib.suppress(OSError):
                 connection.shutdown(socket.SHUT_RDWR)
         finally:
@@ -211,16 +224,18 @@ class StrictResponsesRelay:
         *,
         request_id: str,
         cancelled: threading.Event,
+        cancel_request: Callable[[], None],
     ) -> None:
         first = client.receive_message()
         _validate_common_frame(first, episode_id=self._episode_id, request_id=request_id)
         if first.get("kind") == _ERROR_KIND:
             _validate_error_frame(first, after_start=False)
-            _send_json_error(
-                connection,
-                status=first["status"],
-                message=first["message"],
-            )
+            if not cancelled.is_set():
+                _send_json_error(
+                    connection,
+                    status=first["status"],
+                    message=first["message"],
+                )
             return
         if first.get("kind") != _START_KIND:
             raise ResponsesRelayProtocolError("host did not begin a Responses result")
@@ -246,9 +261,13 @@ class StrictResponsesRelay:
             head.extend(b"\r\n")
         head.extend(b"Connection: close\r\n")
         head.extend(b"\r\n")
-        connection.sendall(head)
+        if not cancelled.is_set():
+            try:
+                connection.sendall(head)
+            except OSError:
+                cancel_request()
         expected_sequence = 0
-        while not cancelled.is_set():
+        while True:
             frame = client.receive_message()
             _validate_common_frame(frame, episode_id=self._episode_id, request_id=request_id)
             kind = frame.get("kind")
@@ -269,7 +288,11 @@ class StrictResponsesRelay:
                     frame.get("data_base64"),
                     self._limits.max_response_chunk_bytes,
                 )
-                connection.sendall(chunk)
+                if not cancelled.is_set():
+                    try:
+                        connection.sendall(chunk)
+                    except OSError:
+                        cancel_request()
                 expected_sequence += 1
                 continue
             if kind == _END_KIND:
@@ -289,16 +312,16 @@ class StrictResponsesRelay:
                 return
             if kind == _ERROR_KIND:
                 _validate_error_frame(frame, after_start=True)
+                if cancelled.is_set():
+                    return
                 raise ResponsesRelayProtocolError("host stream failed after response start")
             raise ResponsesRelayProtocolError("host sent an unknown Responses frame")
 
     def _watch_disconnect(
         self,
         connection: socket.socket,
-        request_id: str,
         stop: threading.Event,
-        cancelled: threading.Event,
-        errors: list[BaseException],
+        cancel_request: Callable[[], None],
     ) -> None:
         while not stop.wait(0.02):
             try:
@@ -321,11 +344,7 @@ class StrictResponsesRelay:
                     # byte is pipelining and therefore a cancellation too.
                     disconnected = trailing == b"" or bool(trailing)
             if disconnected:
-                cancelled.set()
-                try:
-                    self._send_cancel(request_id)
-                except BaseException as exc:  # noqa: BLE001 - surfaced after watcher join
-                    errors.append(exc)
+                cancel_request()
                 return
 
     def _send_cancel(self, request_id: str) -> None:

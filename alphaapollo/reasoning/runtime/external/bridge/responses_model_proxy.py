@@ -27,7 +27,6 @@ import http.client
 import ipaddress
 import json
 import math
-import queue
 import re
 import socket
 import ssl
@@ -37,6 +36,9 @@ import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from queue import Empty as QueueEmpty
+from queue import Full as QueueFull
+from queue import Queue
 from types import MappingProxyType
 from typing import Any, Protocol
 from urllib.parse import SplitResult, urlsplit
@@ -932,6 +934,7 @@ class HostResponsesModelProxy:
         self._transport_closed = False
         self._transport_close_error: BaseException | None = None
         self._active: dict[str, threading.Event] = {}
+        self._pending_cancellations: set[str] = set()
         self._seen_request_ids: set[str] = set()
         self._request_count = 0
         self._aggregate_request_bytes = 0
@@ -1009,8 +1012,10 @@ class HostResponsesModelProxy:
             if self._closed:
                 return
             self._closed = True
-            self._closing.set()
             with self._lock:
+                fatal_before_close = self._fatal_error
+                self._closing.set()
+                self._pending_cancellations.clear()
                 active = tuple(self._active.values())
             for cancel in active:
                 cancel.set()
@@ -1024,10 +1029,13 @@ class HostResponsesModelProxy:
             except BaseException as exc:  # noqa: BLE001 - cleanup must be reported
                 cleanup_errors.append(exc)
             with self._lock:
+                fatal_during_close = self._fatal_error if fatal_before_close is None else None
                 if self._active:
                     cleanup_errors.append(
                         RuntimeError("Responses proxy retained active upstream requests")
                     )
+                if fatal_during_close is not None:
+                    cleanup_errors.append(fatal_during_close)
                 if cleanup_errors and self._fatal_error is None:
                     self._fatal_error = cleanup_errors[0]
         if cleanup_errors:
@@ -1074,26 +1082,60 @@ class HostResponsesModelProxy:
             request_id = _request_id(message.get("request_id"))
         except ResponsesModelProxyProtocolError as exc:
             return next(iter(self._protocol_failure(message, str(exc))))
+        overflow_detail: str | None = None
         with self._lock:
             cancel = self._active.get(request_id)
-        if cancel is not None:
-            cancel.set()
+            if cancel is not None:
+                cancel.set()
+                status = "cancelled"
+            elif self._closing.is_set() or request_id in self._seen_request_ids:
+                # A completed request cannot become active again because IDs
+                # are single-use, so retaining its cancellation cannot help.
+                status = "not_active"
+            elif request_id in self._pending_cancellations:
+                status = "cancelled"
+            elif len(self._pending_cancellations) >= self._limits.max_requests:
+                # Fail closed rather than acknowledge a cancellation that was
+                # not retained and then allow its data request upstream.
+                overflow_detail = "pending Responses cancellations exceed Episode limit"
+                if self._fatal_error is None:
+                    self._fatal_error = ResponsesModelProxyProtocolError(overflow_detail)
+                status = "not_active"
+            else:
+                self._pending_cancellations.add(request_id)
+                status = "cancelled"
+        if overflow_detail is not None:
+            return next(
+                iter(
+                    self._protocol_failure(
+                        message,
+                        overflow_detail,
+                        request_id=request_id,
+                    )
+                )
+            )
         return {
             "version": RESPONSES_MODEL_PROXY_PROTOCOL_VERSION,
             "scope": RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE,
             "kind": _CANCELLED_KIND,
             "episode_id": self._episode_id,
             "request_id": request_id,
-            "status": "cancelled" if cancel is not None else "not_active",
+            "status": status,
         }
 
     def _responses(self, message: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
         request_id = _safe_request_id(message.get("request_id"))
         try:
             request = self._validate_request(message)
-            cancel = self._reserve_request(request)
+            cancel, pre_cancelled = self._reserve_request(request)
         except ResponsesModelProxyProtocolError as exc:
             yield from self._protocol_failure(message, str(exc), request_id=request_id)
+            return
+        if pre_cancelled:
+            try:
+                yield self._cancelled_request_frame(request.request_id, after_start=False)
+            finally:
+                self._release_request(request.request_id)
             return
         acquired = self._semaphore.acquire(blocking=False)
         if not acquired:
@@ -1237,7 +1279,10 @@ class HostResponsesModelProxy:
             )
         _require_environment_namespace(additional_tools[0], self._tool_records)
 
-    def _reserve_request(self, request: ResponsesUpstreamRequest) -> threading.Event:
+    def _reserve_request(
+        self,
+        request: ResponsesUpstreamRequest,
+    ) -> tuple[threading.Event, bool]:
         with self._lock:
             if self._closing.is_set():
                 raise ResponsesModelProxyProtocolError("Responses proxy is closing")
@@ -1254,12 +1299,17 @@ class HostResponsesModelProxy:
                 raise ResponsesModelProxyProtocolError(
                     "Responses request bytes exceed Episode limit"
                 )
+            pre_cancelled = request.request_id in self._pending_cancellations
+            if pre_cancelled:
+                self._pending_cancellations.remove(request.request_id)
             cancel = threading.Event()
+            if pre_cancelled:
+                cancel.set()
             self._seen_request_ids.add(request.request_id)
             self._request_count += 1
             self._aggregate_request_bytes = aggregate
             self._active[request.request_id] = cancel
-            return cancel
+            return cancel, pre_cancelled
 
     def _release_request(self, request_id: str) -> None:
         with self._lock:
@@ -1270,17 +1320,16 @@ class HostResponsesModelProxy:
         request: ResponsesUpstreamRequest,
         cancel: threading.Event,
     ) -> Iterator[Mapping[str, Any]]:
-        events: queue.Queue[tuple[str, Any]] = queue.Queue(
-            maxsize=self._limits.provider_queue_events
-        )
+        events: Queue[tuple[str, Any]] = Queue(maxsize=self._limits.provider_queue_events)
         worker_done = threading.Event()
+        worker_cleanup_errors: list[BaseException] = []
 
         def emit(kind: str, value: Any) -> bool:
             while not cancel.is_set() and not self._closing.is_set():
                 try:
                     events.put((kind, value), timeout=_QUEUE_POLL_S)
                     return True
-                except queue.Full:
+                except QueueFull:
                     continue
             return False
 
@@ -1315,6 +1364,7 @@ class HostResponsesModelProxy:
                         response.close()
                     except BaseException as exc:  # noqa: BLE001 - cleanup is fatal
                         failure = exc
+                        worker_cleanup_errors.append(exc)
                 if failure is not None:
                     emit("error", failure)
                 elif complete:
@@ -1330,26 +1380,53 @@ class HostResponsesModelProxy:
         sequence = 0
         started = False
         successful_end = False
+        cancelled_request = False
+        owner_closing = False
         deadline = time.monotonic() + request.timeout_s
         failure: BaseException | None = None
         try:
             while True:
-                if cancel.is_set() or self._closing.is_set():
-                    failure = ResponsesModelProxyError("Responses model request was cancelled")
+                if self._closing.is_set():
+                    owner_closing = True
+                    break
+                if cancel.is_set():
+                    cancelled_request = True
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    failure = TimeoutError("Responses model request exceeded its deadline")
+                    if self._closing.is_set():
+                        owner_closing = True
+                    elif cancel.is_set():
+                        cancelled_request = True
+                    else:
+                        failure = TimeoutError("Responses model request exceeded its deadline")
                     break
                 try:
                     kind, value = events.get(timeout=min(_QUEUE_POLL_S, remaining))
-                except queue.Empty:
+                except QueueEmpty:
+                    # Cancellation can make a cooperative worker finish after
+                    # the pre-wait check without publishing a terminal event.
+                    # It wins over the otherwise-invalid empty completion.
+                    if self._closing.is_set():
+                        owner_closing = True
+                        break
+                    if cancel.is_set():
+                        cancelled_request = True
+                        break
                     if worker_done.is_set() and events.empty():
                         failure = ResponsesModelProxyProtocolError(
                             "upstream response ended without a terminal event"
                         )
                         break
                     continue
+                # Match the shared model proxy: a cancellation observed after
+                # the wait owns the request over a queued provider event.
+                if self._closing.is_set():
+                    owner_closing = True
+                    break
+                if cancel.is_set():
+                    cancelled_request = True
+                    break
                 if kind == "start":
                     response = value
                     assert isinstance(response, ResponsesUpstreamResponse)
@@ -1405,7 +1482,7 @@ class HostResponsesModelProxy:
             failure = exc
         finally:
             cancel.set()
-            if not successful_end:
+            if not successful_end and not cancelled_request:
                 try:
                     self._close_transport_once()
                 except BaseException as exc:  # noqa: BLE001 - cleanup is fatal
@@ -1413,6 +1490,20 @@ class HostResponsesModelProxy:
                     if failure is None:
                         failure = exc
             if not worker_done.wait(self._limits.cleanup_timeout_s):
+                if cancelled_request:
+                    cleanup_error = RuntimeError(
+                        "upstream Responses worker did not stop after per-request cancellation"
+                    )
+                    self._record_fatal(cleanup_error)
+                    if failure is None:
+                        failure = cleanup_error
+                    cancelled_request = False
+                    try:
+                        self._close_transport_once()
+                    except BaseException as exc:  # noqa: BLE001 - cleanup is fatal
+                        self._record_fatal(exc)
+                        if failure is None:
+                            failure = exc
                 worker.join(timeout=self._limits.cleanup_timeout_s)
                 if worker.is_alive():
                     cleanup_error = RuntimeError(
@@ -1423,8 +1514,31 @@ class HostResponsesModelProxy:
                         failure = cleanup_error
             else:
                 worker.join(timeout=0)
+        if worker_cleanup_errors:
+            cleanup_error = worker_cleanup_errors[0]
+            self._record_fatal(cleanup_error)
+            if failure is None:
+                failure = cleanup_error
+            cancelled_request = False
+            try:
+                self._close_transport_once()
+            except BaseException as exc:  # noqa: BLE001 - cleanup is fatal
+                self._record_fatal(exc)
+                if failure is None:
+                    failure = exc
+        # A provider failure selected before concurrent Episode teardown must
+        # remain observable even though teardown removes the data peer.
         if failure is not None:
             self._record_fatal(failure)
+        # Episode teardown owns transport/server failures once closing begins;
+        # response-cleanup failures remain recorded above, and no data peer is
+        # guaranteed to remain available for another terminal frame.
+        if owner_closing or self._closing.is_set():
+            return
+        if cancelled_request:
+            yield self._cancelled_request_frame(request.request_id, after_start=started)
+            return
+        if failure is not None:
             yield {
                 "version": RESPONSES_MODEL_PROXY_PROTOCOL_VERSION,
                 "scope": RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE,
@@ -1436,6 +1550,24 @@ class HostResponsesModelProxy:
                 "message": "host Responses transport failed",
                 "after_start": started,
             }
+
+    def _cancelled_request_frame(
+        self,
+        request_id: str,
+        *,
+        after_start: bool,
+    ) -> Mapping[str, Any]:
+        return {
+            "version": RESPONSES_MODEL_PROXY_PROTOCOL_VERSION,
+            "scope": RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE,
+            "kind": _ERROR_KIND,
+            "episode_id": self._episode_id,
+            "request_id": request_id,
+            "status": 499,
+            "code": "request_cancelled",
+            "message": "Responses model request was cancelled",
+            "after_start": after_start,
+        }
 
     def _reserve_response_bytes(self, count: int) -> None:
         with self._lock:

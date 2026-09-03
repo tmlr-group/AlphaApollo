@@ -8,11 +8,12 @@ from __future__ import annotations
 import base64
 import json
 import os
+import queue
 import socket
 import ssl
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from alphaapollo.reasoning.runtime.external.agents._codex.relay import (
 from alphaapollo.reasoning.runtime.external.bridge import (
     responses_model_proxy as responses_proxy_module,
 )
+from alphaapollo.reasoning.runtime.external.bridge import task_socket as task_socket_module
 from alphaapollo.reasoning.runtime.external.bridge.model_proxy import (
     MODEL_PROXY_DESCRIPTOR_NAME,
     MODEL_PROXY_SOCKET_NAME,
@@ -291,6 +293,16 @@ def _wire(body: bytes, *, request_id: str = "request-1") -> dict[str, Any]:
     }
 
 
+def _cancel_wire(request_id: str) -> dict[str, Any]:
+    return {
+        "version": RESPONSES_MODEL_PROXY_PROTOCOL_VERSION,
+        "scope": RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE,
+        "kind": RESPONSES_MODEL_CANCEL_KIND,
+        "episode_id": EPISODE_ID,
+        "request_id": request_id,
+    }
+
+
 def _client(host: HostResponsesModelProxy) -> AuthenticatedTaskSocketClient:
     return AuthenticatedTaskSocketClient(
         host.descriptor_path,
@@ -308,6 +320,41 @@ def _read_frames(client: AuthenticatedTaskSocketClient) -> list[dict[str, Any]]:
         frames.append(frame)
         if frame["kind"] in {RESPONSES_MODEL_END_KIND, RESPONSES_MODEL_ERROR_KIND}:
             return frames
+
+
+def _wait_for_active_responses_requests(
+    host: HostResponsesModelProxy,
+    expected: int,
+) -> None:
+    deadline = time.monotonic() + 2
+    active_requests = -1
+    while time.monotonic() < deadline:
+        with host._lock:  # noqa: SLF001 - assert the request-lifecycle contract
+            active_requests = len(host._active)  # noqa: SLF001
+        if active_requests == expected:
+            return
+        time.sleep(0.005)
+    assert active_requests == expected
+
+
+def _start_relay_request(
+    relay: StrictResponsesRelay,
+    body: bytes,
+) -> tuple[socket.socket, threading.Thread, list[BaseException]]:
+    peer, client = socket.socketpair()
+    errors: list[BaseException] = []
+
+    def serve() -> None:
+        try:
+            with peer:
+                relay.handle_connection(peer)
+        except BaseException as exc:  # noqa: BLE001 - asserted by caller
+            errors.append(exc)
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    client.sendall(_http_request(body))
+    return client, thread, errors
 
 
 def test_v1_and_responses_v2_protocols_are_distinct_and_cannot_mix(
@@ -996,9 +1043,73 @@ def test_response_cleanup_failure_is_terminal_before_success(tmp_path: Path) -> 
     assert transport.close_calls == 1
 
 
-def test_client_disconnect_sets_the_host_cancel_event(tmp_path: Path) -> None:
+def test_owner_close_surfaces_active_response_cleanup_failure(tmp_path: Path) -> None:
+    body_started = threading.Event()
+
+    class _BadResponseCleanupTransport(_RecordingTransport):
+        def send(self, request: Any, cancel: threading.Event) -> ResponsesUpstreamResponse:
+            self.requests.append(request)
+            self.cancel_events.append(cancel)
+
+            def chunks() -> Iterable[bytes]:
+                body_started.set()
+                assert cancel.wait(1)
+                if False:
+                    yield b""
+
+            def fail_close() -> None:
+                self.response_close_calls += 1
+                raise RuntimeError("response cleanup failed during owner close")
+
+            return ResponsesUpstreamResponse(
+                status=200,
+                reason="OK",
+                headers=(("Content-Type", "text/event-stream"),),
+                body=chunks(),
+                close_callback=fail_close,
+            )
+
+    transport = _BadResponseCleanupTransport()
+    host = _host(tmp_path, transport)
+    client = _client(host)
+    try:
+        client.send_message(_wire(_body()))
+        assert client.receive_message()["kind"] == "responses_start"
+        assert body_started.wait(1)
+        with pytest.raises(ResponsesModelProxyFatalError, match="cleanup") as caught:
+            host.close()
+        assert isinstance(caught.value.__cause__, RuntimeError)
+        assert str(caught.value.__cause__) == "response cleanup failed during owner close"
+        host.close()
+    finally:
+        client.close()
+        host.close()
+    assert transport.response_close_calls == 1
+    assert transport.close_calls == 1
+
+
+def test_client_disconnect_sets_the_host_cancel_event(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     started = threading.Event()
     cancelled = threading.Event()
+    consumer_waiting = threading.Event()
+
+    class _CancellationBarrierQueue(queue.Queue[Any]):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.get_calls = 0
+
+        def get(self, *args: Any, **kwargs: Any) -> Any:
+            self.get_calls += 1
+            if self.get_calls == 2:
+                consumer_waiting.set()
+                assert cancelled.wait(1)
+                raise queue.Empty
+            return super().get(*args, **kwargs)
+
+    monkeypatch.setattr(responses_proxy_module, "Queue", _CancellationBarrierQueue)
 
     class _DisconnectTransport(_RecordingTransport):
         def send(self, request: Any, cancel: threading.Event) -> ResponsesUpstreamResponse:
@@ -1023,20 +1134,9 @@ def test_client_disconnect_sets_the_host_cancel_event(tmp_path: Path) -> None:
         episode_id=EPISODE_ID,
         limits=limits,
     )
-    peer, client = socket.socketpair()
-    errors: list[BaseException] = []
-
-    def serve() -> None:
-        try:
-            with peer:
-                relay.handle_connection(peer)
-        except BaseException as exc:  # noqa: BLE001 - asserted below
-            errors.append(exc)
-
-    thread = threading.Thread(target=serve)
-    thread.start()
-    client.sendall(_http_request(_body()))
+    client, thread, errors = _start_relay_request(relay, _body())
     assert started.wait(1)
+    assert consumer_waiting.wait(1)
     client.close()
     assert cancelled.wait(1)
     thread.join(timeout=2)
@@ -1044,9 +1144,365 @@ def test_client_disconnect_sets_the_host_cancel_event(tmp_path: Path) -> None:
         assert not thread.is_alive()
         assert errors == []
         assert len(transport.requests) == 1
+        _wait_for_active_responses_requests(host, 0)
+        assert transport.close_calls == 0
         host.raise_if_failed()
     finally:
         host.close()
+    assert transport.close_calls == 1
+
+
+def test_cancel_overtaking_validation_prevents_upstream_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request_id = "cancel-before-reserve"
+    validation_finished = threading.Event()
+    release_validation = threading.Event()
+    transport = _RecordingTransport()
+    limits = ResponsesModelProxyLimits(max_connections=2, max_concurrent_requests=1)
+    host = _host(tmp_path, transport, limits=limits)
+    original_validate_request = host._validate_request  # noqa: SLF001
+
+    def validate_with_barrier(message: Mapping[str, Any]) -> ResponsesUpstreamRequest:
+        request = original_validate_request(message)
+        validation_finished.set()
+        assert release_validation.wait(1)
+        return request
+
+    monkeypatch.setattr(host, "_validate_request", validate_with_barrier)
+    data_client = _client(host)
+    try:
+        data_client.send_message(_wire(_body(), request_id=request_id))
+        assert validation_finished.wait(1)
+
+        with _client(host) as control_client:
+            acknowledgement = control_client.request(_cancel_wire(request_id))
+        assert acknowledgement["kind"] == RESPONSES_MODEL_CANCELLED_KIND
+        assert acknowledgement["status"] == "cancelled"
+        with host._lock:  # noqa: SLF001 - assert the cancellation linearization point
+            assert host._pending_cancellations == {request_id}  # noqa: SLF001
+
+        release_validation.set()
+        [terminal] = _read_frames(data_client)
+        assert terminal["kind"] == RESPONSES_MODEL_ERROR_KIND
+        assert terminal["status"] == 499
+        assert terminal["code"] == "request_cancelled"
+        assert terminal["after_start"] is False
+        assert transport.requests == []
+        _wait_for_active_responses_requests(host, 0)
+        with host._lock:  # noqa: SLF001 - consumed tombstones must not accumulate
+            assert host._pending_cancellations == set()  # noqa: SLF001
+        host.raise_if_failed()
+    finally:
+        release_validation.set()
+        data_client.close()
+        host.close()
+    assert transport.close_calls == 1
+
+
+def test_late_cancel_is_not_retained_for_a_completed_request(tmp_path: Path) -> None:
+    request_id = "completed-before-cancel"
+    transport = _RecordingTransport()
+    host = _host(tmp_path, transport)
+    try:
+        with _client(host) as data_client:
+            data_client.send_message(_wire(_body(), request_id=request_id))
+            frames = _read_frames(data_client)
+        assert frames[-1]["kind"] == RESPONSES_MODEL_END_KIND
+
+        with _client(host) as control_client:
+            acknowledgement = control_client.request(_cancel_wire(request_id))
+        assert acknowledgement["kind"] == RESPONSES_MODEL_CANCELLED_KIND
+        assert acknowledgement["status"] == "not_active"
+        with host._lock:  # noqa: SLF001 - late cancellation must remain zero-cost
+            assert host._pending_cancellations == set()  # noqa: SLF001
+        assert len(transport.requests) == 1
+        host.raise_if_failed()
+    finally:
+        host.close()
+    assert transport.close_calls == 1
+
+
+def test_pending_cancellations_are_bounded_and_cleared_on_close(tmp_path: Path) -> None:
+    limits = ResponsesModelProxyLimits(
+        max_requests=2,
+        max_connections=2,
+        max_concurrent_requests=1,
+    )
+    transport = _RecordingTransport()
+    host = _host(tmp_path, transport, limits=limits)
+    with _client(host) as control_client:
+        first = control_client.request(_cancel_wire("pending-one"))
+        duplicate = control_client.request(_cancel_wire("pending-one"))
+        second = control_client.request(_cancel_wire("pending-two"))
+        overflow = control_client.request(_cancel_wire("pending-overflow"))
+
+    assert first["status"] == "cancelled"
+    assert duplicate["status"] == "cancelled"
+    assert second["status"] == "cancelled"
+    assert overflow["kind"] == RESPONSES_MODEL_ERROR_KIND
+    assert overflow["status"] == 403
+    assert transport.requests == []
+    with host._lock:  # noqa: SLF001 - verify the memory bound itself
+        assert host._pending_cancellations == {"pending-one", "pending-two"}  # noqa: SLF001
+    with pytest.raises(ResponsesModelProxyFatalError) as caught:
+        host.raise_if_failed()
+    assert "pending Responses cancellations exceed Episode limit" in str(caught.value.__cause__)
+
+    host.close()
+    with host._lock:  # noqa: SLF001 - Episode revocation drops unused tombstones
+        assert host._pending_cancellations == set()  # noqa: SLF001
+    assert transport.close_calls == 1
+
+
+def test_cancel_delivery_failure_interrupts_data_drain(tmp_path: Path) -> None:
+    upstream_started = threading.Event()
+    upstream_cancelled = threading.Event()
+    cancel_attempted = threading.Event()
+
+    class _WaitingTransport(_RecordingTransport):
+        def send(self, request: Any, cancel: threading.Event) -> ResponsesUpstreamResponse:
+            self.requests.append(request)
+            self.cancel_events.append(cancel)
+
+            def chunks() -> Iterable[bytes]:
+                upstream_started.set()
+                assert cancel.wait(2)
+                upstream_cancelled.set()
+                if False:
+                    yield b""
+
+            return ResponsesUpstreamResponse(200, "OK", (), chunks())
+
+    class _FailedCancelRelay(StrictResponsesRelay):
+        def _send_cancel(self, request_id: str) -> None:
+            del request_id
+            cancel_attempted.set()
+            raise RuntimeError("control cancellation failed")
+
+    transport = _WaitingTransport()
+    limits = ResponsesModelProxyLimits(max_connections=2, max_concurrent_requests=1)
+    host = _host(tmp_path, transport, limits=limits)
+    relay = _FailedCancelRelay(
+        descriptor_path=host.descriptor_path,
+        episode_id=EPISODE_ID,
+        limits=limits,
+    )
+    client, thread, errors = _start_relay_request(relay, _body())
+    try:
+        assert upstream_started.wait(1)
+        client.close()
+        assert cancel_attempted.wait(1)
+        thread.join(timeout=1)
+        assert not thread.is_alive()
+        assert len(errors) == 1
+        assert isinstance(errors[0], RuntimeError)
+        assert str(errors[0]) == "Responses relay could not deliver cancellation"
+        assert not transport.cancel_events[0].is_set()
+        _wait_for_active_responses_requests(host, 1)
+    finally:
+        client.close()
+        host.close()
+    assert upstream_cancelled.wait(1)
+    assert transport.close_calls == 1
+
+
+@pytest.mark.parametrize("in_flight_kind", ["body", "end"])
+def test_client_disconnect_drains_an_in_flight_host_frame(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    in_flight_kind: str,
+) -> None:
+    frame_sending = threading.Event()
+    chunks = (SSE_BYTES,) if in_flight_kind == "body" else ()
+    transport = _RecordingTransport(chunks=chunks)
+    original_send_message = task_socket_module._JSONLineConnection.send_message
+
+    def send_message_after_cancel(self: Any, message: Mapping[str, Any]) -> None:
+        if message.get("kind") == f"responses_{in_flight_kind}":
+            frame_sending.set()
+            assert transport.cancel_events[0].wait(1)
+        original_send_message(self, message)
+
+    monkeypatch.setattr(
+        task_socket_module._JSONLineConnection,
+        "send_message",
+        send_message_after_cancel,
+    )
+    limits = ResponsesModelProxyLimits(max_connections=2, max_concurrent_requests=1)
+    host = _host(tmp_path, transport, limits=limits)
+    relay = StrictResponsesRelay(
+        descriptor_path=host.descriptor_path,
+        episode_id=EPISODE_ID,
+        limits=limits,
+    )
+    client, thread, errors = _start_relay_request(relay, _body())
+    try:
+        assert frame_sending.wait(1)
+        client.close()
+        assert transport.cancel_events[0].wait(1)
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+        assert errors == []
+        _wait_for_active_responses_requests(host, 0)
+        assert transport.close_calls == 0
+        host.raise_if_failed()
+    finally:
+        client.close()
+        host.close()
+    assert transport.close_calls == 1
+
+
+def test_client_disconnect_preserves_the_transport_for_the_next_request(
+    tmp_path: Path,
+) -> None:
+    first_started = threading.Event()
+    first_cancelled = threading.Event()
+
+    class _CancelThenSuccessTransport(_RecordingTransport):
+        def send(self, request: Any, cancel: threading.Event) -> ResponsesUpstreamResponse:
+            self.requests.append(request)
+            self.cancel_events.append(cancel)
+            if len(self.requests) > 1:
+                return ResponsesUpstreamResponse(200, "OK", (), (SSE_BYTES,))
+
+            def chunks() -> Iterable[bytes]:
+                first_started.set()
+                assert cancel.wait(1)
+                first_cancelled.set()
+                if False:
+                    yield b""
+
+            return ResponsesUpstreamResponse(200, "OK", (), chunks())
+
+    transport = _CancelThenSuccessTransport()
+    limits = ResponsesModelProxyLimits(max_connections=2, max_concurrent_requests=1)
+    host = _host(tmp_path, transport, limits=limits)
+    relay = StrictResponsesRelay(
+        descriptor_path=host.descriptor_path,
+        episode_id=EPISODE_ID,
+        limits=limits,
+    )
+    client, thread, errors = _start_relay_request(relay, _body())
+    try:
+        assert first_started.wait(1)
+        client.close()
+        assert first_cancelled.wait(1)
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+        assert errors == []
+        _wait_for_active_responses_requests(host, 0)
+        assert transport.close_calls == 0
+        host.raise_if_failed()
+
+        with _client(host) as next_client:
+            next_client.send_message(_wire(_body(), request_id="request-after-cancel"))
+            frames = _read_frames(next_client)
+        assert [frame["kind"] for frame in frames] == [
+            "responses_start",
+            "responses_body",
+            "responses_end",
+        ]
+        assert len(transport.requests) == 2
+        host.raise_if_failed()
+    finally:
+        client.close()
+        host.close()
+    assert transport.close_calls == 1
+
+
+def test_cancelling_one_concurrent_request_does_not_close_the_other(
+    tmp_path: Path,
+) -> None:
+    cancelled_started = threading.Event()
+    cancelled_observed = threading.Event()
+    survivor_started = threading.Event()
+    release_survivor = threading.Event()
+
+    class _ConcurrentTransport(_RecordingTransport):
+        def send(self, request: Any, cancel: threading.Event) -> ResponsesUpstreamResponse:
+            self.requests.append(request)
+            self.cancel_events.append(cancel)
+            if request.request_id == "surviving-request":
+
+                def survivor_chunks() -> Iterable[bytes]:
+                    survivor_started.set()
+                    assert release_survivor.wait(2)
+                    yield SSE_BYTES
+
+                return ResponsesUpstreamResponse(200, "OK", (), survivor_chunks())
+
+            def cancelled_chunks() -> Iterable[bytes]:
+                cancelled_started.set()
+                assert cancel.wait(2)
+                cancelled_observed.set()
+                if False:
+                    yield b""
+
+            return ResponsesUpstreamResponse(200, "OK", (), cancelled_chunks())
+
+    transport = _ConcurrentTransport()
+    limits = ResponsesModelProxyLimits(max_connections=4, max_concurrent_requests=2)
+    host = _host(tmp_path, transport, limits=limits)
+    relay = StrictResponsesRelay(
+        descriptor_path=host.descriptor_path,
+        episode_id=EPISODE_ID,
+        limits=limits,
+    )
+    cancelled_client, cancelled_thread, cancelled_errors = _start_relay_request(
+        relay,
+        _body(),
+    )
+    survivor_client: AuthenticatedTaskSocketClient | None = None
+    survivor_thread: threading.Thread | None = None
+    survivor_frames: list[dict[str, Any]] = []
+    survivor_errors: list[BaseException] = []
+    try:
+        assert cancelled_started.wait(1)
+        survivor_client = _client(host)
+        survivor_client.send_message(_wire(_body(), request_id="surviving-request"))
+
+        def read_survivor() -> None:
+            try:
+                survivor_frames.extend(_read_frames(survivor_client))
+            except BaseException as exc:  # noqa: BLE001 - asserted below
+                survivor_errors.append(exc)
+
+        survivor_thread = threading.Thread(target=read_survivor)
+        survivor_thread.start()
+        assert survivor_started.wait(1)
+        _wait_for_active_responses_requests(host, 2)
+
+        cancelled_client.close()
+        assert cancelled_observed.wait(1)
+        cancelled_thread.join(timeout=2)
+        assert not cancelled_thread.is_alive()
+        assert cancelled_errors == []
+        _wait_for_active_responses_requests(host, 1)
+        assert transport.close_calls == 0
+        host.raise_if_failed()
+
+        release_survivor.set()
+        survivor_thread.join(timeout=2)
+        assert not survivor_thread.is_alive()
+        assert survivor_errors == []
+        assert [frame["kind"] for frame in survivor_frames] == [
+            "responses_start",
+            "responses_body",
+            "responses_end",
+        ]
+        _wait_for_active_responses_requests(host, 0)
+        host.raise_if_failed()
+    finally:
+        release_survivor.set()
+        cancelled_client.close()
+        if survivor_client is not None:
+            survivor_client.close()
+        if survivor_thread is not None:
+            survivor_thread.join(timeout=2)
+        host.close()
+    assert transport.close_calls == 1
 
 
 def test_cleanup_failure_is_visible_and_close_is_idempotent(tmp_path: Path) -> None:
