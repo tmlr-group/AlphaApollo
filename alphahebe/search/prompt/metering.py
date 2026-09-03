@@ -12,10 +12,12 @@ from alphahebe.search.compute import (
     Reservation,
 )
 from alphahebe.search.prompt.sampling import (
-    MessageLLM,
-    MessageLLMResult,
     TaskSample,
     TaskSampler,
+)
+from alphahebe.search.sampling import (
+    MessageLLM,
+    MessageLLMResult,
 )
 
 

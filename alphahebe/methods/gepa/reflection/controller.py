@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from alphahebe.search.compute import ComputeBudgetExceeded, ComputeMeter
-from alphahebe.search.prompt.sampling import BATCH_EXECUTION_SEQUENTIAL
+from alphahebe.search.sampling import BATCH_EXECUTION_SEQUENTIAL
 
 _SOURCE_IDENTITY = {
     "paper": "arXiv:2604.04247#section-3.3",

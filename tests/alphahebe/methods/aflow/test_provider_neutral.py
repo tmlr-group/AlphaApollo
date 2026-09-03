@@ -18,6 +18,13 @@ from alphahebe.methods.aflow.contracts import (
 from alphahebe.methods.aflow.runtime import AFlowGraphUtils
 
 
+def test_aflow_method_does_not_depend_on_prompt_search_implementation() -> None:
+    method_root = Path("alphahebe/methods/aflow")
+
+    for source in method_root.glob("*.py"):
+        assert "alphahebe.search.prompt" not in source.read_text(encoding="utf-8"), source
+
+
 @dataclass(frozen=True, slots=True)
 class _Artifact:
     text: str

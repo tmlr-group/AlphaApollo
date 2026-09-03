@@ -57,6 +57,15 @@ def builtin_optimizer_specs() -> tuple[OptimizerSpec, ...]:
     text = frozenset({"text/plain"})
     return (
         OptimizerSpec(
+            "aflow",
+            "alphahebe.methods.aflow.optimizer:AFlowWorkflowOptimizer",
+            OptimizerCapabilities(
+                frozenset({"workflow"}),
+                frozenset({"application/json"}),
+                accepts_diagnostic_feedback=True,
+            ),
+        ),
+        OptimizerSpec(
             "gepa",
             "alphahebe.methods.gepa.engine:optimize_text",
             OptimizerCapabilities(frozenset({"prompt"}), text, accepts_diagnostic_feedback=True),

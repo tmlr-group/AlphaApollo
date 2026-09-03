@@ -48,6 +48,27 @@ def test_skillopt_declares_only_the_supported_prompt_artifact() -> None:
     assert specs["skillopt"].capabilities.artifact_kinds == frozenset({"prompt"})
 
 
+def test_aflow_declares_only_the_provider_neutral_workflow_contract() -> None:
+    specs = {spec.name: spec for spec in builtin_optimizer_specs()}
+
+    assert specs["aflow"].capabilities.artifact_kinds == frozenset({"workflow"})
+    assert specs["aflow"].capabilities.media_types == frozenset({"application/json"})
+
+
+def test_aflow_resolves_without_importing_an_upstream_checkout() -> None:
+    registry = OptimizerRegistry(builtin_optimizer_specs())
+    upstream_modules_before = {name for name in sys.modules if name.startswith("scripts")}
+
+    resolved = registry.resolve(
+        "aflow",
+        artifact_kind="workflow",
+        media_type="application/json",
+    )
+
+    assert resolved.__name__ == "AFlowWorkflowOptimizer"
+    assert {name for name in sys.modules if name.startswith("scripts")} == upstream_modules_before
+
+
 def test_skillopt_rejects_an_unimplemented_skill_artifact_pipeline() -> None:
     registry = OptimizerRegistry(builtin_optimizer_specs())
 

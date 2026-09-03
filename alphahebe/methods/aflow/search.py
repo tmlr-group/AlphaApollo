@@ -27,7 +27,7 @@ from alphahebe.methods.aflow.upstream import (
     load_upstream_aflow,
     run_official_optimizer,
 )
-from alphahebe.search.prompt.sampling import MessageLLM
+from alphahebe.search.sampling import MessageLLM
 
 CandidateT = TypeVar("CandidateT")
 

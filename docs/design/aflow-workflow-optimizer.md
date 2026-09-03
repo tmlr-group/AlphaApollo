@@ -78,8 +78,26 @@ candidate before promotion.
 
 ## Artifact support
 
-The AlphaApollo optimization application currently supports prompt and Workflow
-artifacts. Tool optimization is intentionally absent: tool registration and Workflow
-tool grants do not yet constitute a standalone versioned tool artifact that can be
-materialized and evaluated safely. A future tool adapter should be added only after
-those canonical lifecycle contracts exist.
+The AlphaApollo optimization application has complete prompt and Workflow adapters.
+Its current YAML/CLI composition path supports prompt optimization only; AFlow is
+available through the programmatic Workflow contracts. Tool optimization is
+intentionally absent: tool registration and Workflow tool grants do not yet constitute
+a standalone versioned tool artifact that can be materialized and evaluated safely. A
+future tool adapter should be added only after those canonical lifecycle contracts
+exist.
+
+## Official checkout smoke test
+
+The ordinary test suite uses a constructed `scripts.*` fixture so it remains
+self-contained. To exercise the loader and controller against the pinned official
+AFlow source, check out
+`FoundationAgents/AFlow@3f457218fc716093fe53f6df8a5d5e6379d66346` and run:
+
+```bash
+ALPHAHEBE_AFLOW_ROOT=/path/to/AFlow \
+python -m pytest -q \
+  tests/applications/optimization/test_aflow.py::test_pinned_official_aflow_checkout_smoke
+```
+
+The opt-in test verifies the expected source-content digest before accepting the smoke
+result, so a different checkout cannot silently be reported as pinned-source evidence.

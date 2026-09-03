@@ -1,7 +1,7 @@
 """Compose provider-neutral AlphaHebe with AlphaApollo artifact adapters."""
 
 from alphaapollo.applications.optimization.adapters import (
-    SUPPORTED_ARTIFACT_KINDS,
+    AVAILABLE_ARTIFACT_ADAPTER_KINDS,
     PromptArtifactAdapter,
     WorkflowArtifactAdapter,
     WorkflowEvidenceCollector,
@@ -9,7 +9,7 @@ from alphaapollo.applications.optimization.adapters import (
 
 __all__ = [
     "PromptArtifactAdapter",
-    "SUPPORTED_ARTIFACT_KINDS",
+    "AVAILABLE_ARTIFACT_ADAPTER_KINDS",
     "WorkflowArtifactAdapter",
     "WorkflowEvidenceCollector",
 ]

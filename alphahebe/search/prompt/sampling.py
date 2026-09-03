@@ -1,42 +1,18 @@
-"""Task and reflection sampling contracts for prompt search."""
+"""Prompt-task sampling contracts and compatibility message-model exports."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-BATCH_EXECUTION_SEQUENTIAL = "sequential"
-
-
-@runtime_checkable
-class MessageLLM(Protocol):
-    """Lightweight chat seam used by optimizer reflection calls."""
-
-    def propose(self, messages: list[dict[str, str]]) -> str: ...
-
-
-@runtime_checkable
-class BatchMessageLLM(MessageLLM, Protocol):
-    """Optional ordered batch extension for reflection transports."""
-
-    def propose_batch(
-        self,
-        messages: Sequence[list[dict[str, str]]],
-    ) -> list[str]: ...
-
-
-class MessageLLMError(RuntimeError):
-    """Raised when a reflection backend does not return clean visible text."""
-
-
-@dataclass(frozen=True, slots=True)
-class MessageLLMResult:
-    """Visible optimizer text plus its transport identity and observations."""
-
-    text: str
-    request_id: str
-    backend_metadata: Mapping[str, Any] = field(default_factory=dict)
+from alphahebe.search.sampling import (
+    BATCH_EXECUTION_SEQUENTIAL,
+    BatchMessageLLM,
+    MessageLLM,
+    MessageLLMError,
+    MessageLLMResult,
+)
 
 
 @dataclass(frozen=True, slots=True)

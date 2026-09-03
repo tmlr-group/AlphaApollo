@@ -11,11 +11,11 @@ from alphaapollo.applications.optimization.adapters.workflow import (
     WorkflowMutationPolicy,
 )
 
-SUPPORTED_ARTIFACT_KINDS = frozenset({"prompt", "workflow"})
+AVAILABLE_ARTIFACT_ADAPTER_KINDS = frozenset({"prompt", "workflow"})
 
 __all__ = [
     "PromptArtifactAdapter",
-    "SUPPORTED_ARTIFACT_KINDS",
+    "AVAILABLE_ARTIFACT_ADAPTER_KINDS",
     "ConfiguredPromptSearchMethod",
     "WorkflowArtifactAdapter",
     "WorkflowEvidenceCollector",

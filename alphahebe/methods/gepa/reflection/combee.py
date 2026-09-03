@@ -24,7 +24,7 @@ from alphahebe.methods.gepa.reflection.controller import (
     BatchTimingObservation,
     ComBEEBatchController,
 )
-from alphahebe.search.prompt.sampling import BATCH_EXECUTION_SEQUENTIAL
+from alphahebe.search.sampling import BATCH_EXECUTION_SEQUENTIAL
 
 _AGGREGATION_TEMPLATE = """The current text parameter is:
 ```

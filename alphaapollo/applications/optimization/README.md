@@ -3,7 +3,7 @@
 This package composes provider-neutral AlphaHebe optimizers with AlphaApollo's
 native artifacts. It is integration code, not another optimizer framework.
 
-## Supported artifacts
+## Available artifact adapters
 
 - `adapters/prompt.py` exposes prompt projection and Workflow-backed prompt sampling.
 - `adapters/workflow/` owns Workflow serialization, mutation validation,
@@ -13,6 +13,11 @@ native artifacts. It is integration code, not another optimizer framework.
 `config.py`, `generation_sampling.py`, and `main.py` configure and assemble those
 adapters. Optimizer implementations, including AFlow, stay under
 `alphahebe.methods`.
+
+The public CLI and `main()` currently compose prompt optimization only. The Workflow
+adapter and AFlow optimizer are available through the programmatic contracts, but are
+not yet selectable from the AlphaHebe YAML recipe. Adapter availability therefore
+must not be interpreted as an end-to-end CLI support declaration.
 
 Tool optimization is not currently supported. AlphaApollo has tool specifications
 and Workflow tool grants, but no independent versioned tool artifact with canonical

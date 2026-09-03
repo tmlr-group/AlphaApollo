@@ -3,6 +3,8 @@
 from pathlib import Path
 
 import alphahebe
+from alphahebe.search.prompt.sampling import MessageLLM as PromptMessageLLM
+from alphahebe.search.sampling import MessageLLM
 
 
 def test_future_artifact_search_namespaces_state_their_entry_conditions() -> None:
@@ -17,3 +19,7 @@ def test_future_artifact_search_namespaces_state_their_entry_conditions() -> Non
         text = readme.read_text(encoding="utf-8")
         assert "Add Python" in text
         assert list(readme.parent.glob("*.py")) == []
+
+
+def test_prompt_sampling_reexports_the_shared_message_contract() -> None:
+    assert PromptMessageLLM is MessageLLM

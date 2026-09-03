@@ -47,7 +47,8 @@ The API key is read only from the environment and is excluded from Workflow dige
 - `evidence/`: immutable search feedback and complete execution evidence.
 - `methods/`: concrete TextGrad, GEPA/ComBEE, SkillOpt, and AFlow methods plus the
   cross-artifact OptimizeAnything frontend under `methods/frontends/`.
-- `search/`: artifact-neutral compute budgets and bounded trial contracts.
+- `search/`: artifact-neutral model transport, compute budgets, and bounded trial
+  contracts.
 - `search/prompt/`: prompt-specific metering, sampling, scoring, identity, and recipe runtime.
 - `search/workflow/`: documented owner for future shared Workflow-search runtime; AFlow
   remains a method under `methods/aflow`.
@@ -57,6 +58,11 @@ The API key is read only from the environment and is excluded from Workflow dige
 - `alphaapollo.applications.optimization.adapters.workflow`: AlphaApollo's native
   Workflow codec and mutation policy plus separately injected evidence collection.
 - `alphaapollo.applications.optimization.main`: the CLI composition root.
+
+The current CLI composition root runs prompt optimization. Workflow optimization with
+AFlow is programmatic: callers construct `AFlowWorkflowOptimizer`, an artifact adapter,
+and the method-neutral Workflow controller explicitly. The method registry advertises
+that concrete capability without implying YAML or CLI dispatch.
 
 Workflow methods implement the method-neutral `WorkflowSearchMethod` protocol. Iterative
 methods receive a metered trial runner that reuses `WorkflowArtifactAdapter`; candidate methods

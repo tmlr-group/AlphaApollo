@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import types
 from pathlib import Path
 
@@ -31,7 +32,11 @@ from alphahebe.methods.aflow.upstream import (
     AFlowUpstream,
     run_official_optimizer,
 )
-from alphahebe.search.prompt.sampling import MessageLLM
+from alphahebe.search.sampling import MessageLLM
+
+_OFFICIAL_AFLOW_SOURCE_DIGEST = (
+    "bf95dcefdd443de53313b7a13986d330a9647cbc22333853b7f183ad37d57009"
+)
 
 
 class _StaticLLM:
@@ -174,6 +179,37 @@ def test_official_optimizer_controls_the_complete_workflow_search(tmp_path: Path
     assert result.records[-1].avg_cost == 0.25
     assert result.records[-1].total_cost == 1.5
     assert "complete AlphaApollo WorkflowConfig" in llm.prompts[0]
+
+
+def test_pinned_official_aflow_checkout_smoke(tmp_path: Path) -> None:
+    root = os.environ.get("ALPHAHEBE_AFLOW_ROOT")
+    if root is None:
+        pytest.skip("set ALPHAHEBE_AFLOW_ROOT to the pinned official AFlow checkout")
+
+    base = _config(tmp_path)
+    llm = _StaticLLM(_candidate_xml(base))
+    result = run_aflow_search(
+        base,
+        lambda config, candidate_id: AFlowTrialResult(
+            candidate_id=candidate_id,
+            proposal_label=candidate_id,
+            score=float(len(config.workflow.steps)),
+            avg_cost=0.25,
+            total_cost=0.25 * len(config.workflow.steps),
+        ),
+        artifact_adapter=_artifact_adapter(base, tmp_path),
+        aflow_root=root,
+        optimizer_llm=llm,
+        workspace=tmp_path / "official-search",
+        rounds=1,
+        validation_rounds=1,
+    )
+
+    assert result.upstream_digest == _OFFICIAL_AFLOW_SOURCE_DIGEST
+    assert result.initial_score == 2.0
+    assert result.best_score == 3.0
+    assert len(result.records) == 2
+    assert len(llm.prompts) == 1
 
 
 @pytest.mark.parametrize("fail", [False, True])

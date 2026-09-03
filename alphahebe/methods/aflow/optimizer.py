@@ -15,10 +15,8 @@ from alphahebe.methods.aflow.contracts import (
 )
 from alphahebe.methods.aflow.search import run_aflow_search
 from alphahebe.methods.aflow.upstream import AFlowAdapterError
-from alphahebe.methods.capabilities import OptimizerCapabilities
-from alphahebe.methods.registry import OptimizerSpec
 from alphahebe.search import SearchTrialRunner, TrialBudget
-from alphahebe.search.prompt.sampling import MessageLLM
+from alphahebe.search.sampling import MessageLLM
 
 CandidateT = TypeVar("CandidateT")
 
@@ -173,20 +171,6 @@ class AFlowWorkflowOptimizer(Generic[CandidateT]):
         )
 
 
-def aflow_optimizer_spec(*, media_type: str = "application/json") -> OptimizerSpec:
-    """Declare AFlow's serialized-Workflow capability without naming a provider."""
-
-    return OptimizerSpec(
-        "aflow",
-        "alphahebe.methods.aflow.optimizer:AFlowWorkflowOptimizer",
-        OptimizerCapabilities(
-            artifact_kinds=frozenset({"workflow"}),
-            media_types=frozenset({media_type}),
-            accepts_diagnostic_feedback=True,
-        ),
-    )
-
-
 def _validate_search_evidence(
     records: tuple[AFlowSearchRecord, ...],
     trial_evidence: list[SearchTrialFeedback],
@@ -211,4 +195,4 @@ def _validate_search_evidence(
                 )
 
 
-__all__ = ["AFlowWorkflowOptimizer", "aflow_optimizer_spec"]
+__all__ = ["AFlowWorkflowOptimizer"]

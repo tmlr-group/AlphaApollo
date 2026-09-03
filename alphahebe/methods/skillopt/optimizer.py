@@ -45,7 +45,6 @@ from alphahebe.search.compute import (
 from alphahebe.search.prompt.metering import MeteredLLM, MeteredTaskSampler
 from alphahebe.search.prompt.run_identity import build_run_manifest, prepare_run_directory
 from alphahebe.search.prompt.sampling import (
-    MessageLLM,
     TaskSampler,
     UnscorableTaskSample,
     as_task_sampler,
@@ -55,6 +54,7 @@ from alphahebe.search.prompt.scoring import (
     PromptScorer,
     validate_score_result,
 )
+from alphahebe.search.sampling import MessageLLM
 
 _BRIDGE_LOCK = threading.Lock()
 
