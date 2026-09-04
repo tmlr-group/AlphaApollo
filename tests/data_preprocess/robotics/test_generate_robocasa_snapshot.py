@@ -726,3 +726,163 @@ def test_main_checks_instead_of_generating(runtime: _Runtime, tmp_path: Path) ->
     replays = [call for call in calls if call["layout_and_style_ids"] is not None]
     assert sampling and len(sampling) == len(replays)
     assert all(call["split"] == "pretrain" for call in sampling)
+
+
+# --- sharded sweeps ----------------------------------------------------------
+#
+# A long sweep runs as N parallel shard processes; the merge must prove the
+# union is exactly the serial sweep, byte for byte, before anything replaces
+# the committed snapshot.
+
+
+def test_shard_selection_strides_and_reconstructs_the_task_set(
+    runtime: _Runtime,
+) -> None:
+    all_tasks = ["AlphaTask", "BetaTask", "GammaTask"]
+
+    def shard(i: int, n: int) -> list[str]:
+        return [row["task_name"] for row in gen.generate_rows(shard=(i, n), scenarios_per_task=1)]
+
+    assert shard(0, 2) == ["AlphaTask", "GammaTask"]
+    assert shard(1, 2) == ["BetaTask"]
+    assert sorted(shard(0, 2) + shard(1, 2)) == sorted(all_tasks)
+    assert sorted(shard(0, 3) + shard(1, 3) + shard(2, 3)) == sorted(all_tasks)
+    with pytest.raises(ValueError, match="0 <= index < of"):
+        gen.generate_rows(shard=(2, 2), scenarios_per_task=1)
+
+
+def test_main_refuses_limit_or_default_output_for_a_shard(
+    runtime: _Runtime, tmp_path: Path
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        gen.main(["--shard", "0/2", "--limit", "1", "--output", str(tmp_path / "s.jsonl")])
+    assert excinfo.value.code == 2
+
+    with pytest.raises(SystemExit) as excinfo:
+        gen.main(["--shard", "0/2"])
+    assert excinfo.value.code == 2
+    # Refused before anything was built.
+    assert runtime.calls == []
+
+
+def test_main_writes_a_shard_with_its_slice_in_the_sidecar(
+    runtime: _Runtime, tmp_path: Path
+) -> None:
+    output = tmp_path / "shard1.jsonl"
+
+    assert gen.main(["--shard", "1/2", "--scenarios-per-task", "1", "--output", str(output)]) == 0
+
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    assert [row["task_name"] for row in rows] == ["BetaTask"]
+    meta = json.loads(output.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    assert meta["protocol"]["shard"] == {"index": 1, "of": 2}
+    # A shard snapshot is checkable on its own: coverage is against the
+    # stride slice, not the whole task set.
+    assert gen.main(["--check", "--snapshot", str(output)]) == 0
+
+
+def test_check_refuses_a_shard_missing_one_of_its_tasks(runtime: _Runtime, tmp_path: Path) -> None:
+    output = tmp_path / "shard0.jsonl"
+    assert gen.main(["--shard", "0/2", "--scenarios-per-task", "1", "--output", str(output)]) == 0
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    trimmed = [row for row in rows if row["task_name"] != "GammaTask"]
+    output.write_text("".join(f"{gen._canonical_row(row)}\n" for row in trimmed), encoding="utf-8")
+
+    assert gen.main(["--check", "--snapshot", str(output)]) == 1
+
+
+def test_merge_shards_reproduces_the_serial_sweep_byte_for_byte(
+    runtime: _Runtime, tmp_path: Path
+) -> None:
+    serial = tmp_path / "serial.jsonl"
+    assert gen.main(["--scenarios-per-task", "2", "--output", str(serial)]) == 0
+
+    shards = []
+    for index in range(2):
+        shard_path = tmp_path / f"shard{index}.jsonl"
+        assert (
+            gen.main(
+                ["--shard", f"{index}/2", "--scenarios-per-task", "2", "--output", str(shard_path)]
+            )
+            == 0
+        )
+        shards.append(shard_path)
+    merged = tmp_path / "merged.jsonl"
+    assert gen.main(["--merge-shards", *[str(p) for p in shards], "--output", str(merged)]) == 0
+
+    assert merged.read_bytes() == serial.read_bytes()
+    assert (
+        merged.with_suffix(".meta.json").read_bytes()
+        == serial.with_suffix(".meta.json").read_bytes()
+    )
+
+
+def test_merge_shards_refuses_protocol_or_pin_disagreement(
+    runtime: _Runtime, tmp_path: Path
+) -> None:
+    shards = []
+    for index in range(2):
+        shard_path = tmp_path / f"shard{index}.jsonl"
+        assert gen.main(["--shard", f"{index}/2", "--output", str(shard_path)]) == 0
+        shards.append(shard_path)
+
+    # One shard generated under another seed must not merge into a suite the
+    # merged sidecar would then describe falsely.
+    stray = tmp_path / "stray.jsonl"
+    assert gen.main(["--seed", "7", "--shard", "1/2", "--output", str(stray)]) == 0
+    assert (
+        gen.main(
+            ["--merge-shards", str(shards[0]), str(stray), "--output", str(tmp_path / "m.jsonl")]
+        )
+        == 1
+    )
+
+    # Different measured upstream pins across shards break the provenance the
+    # preparer will bind the merged suite to.
+    stray_sidecar = stray.with_suffix(".meta.json")
+    meta = json.loads(stray_sidecar.read_text(encoding="utf-8"))
+    meta["protocol"]["generator_seed"] = gen.GENERATOR_SEED
+    stray_sidecar.write_text(json.dumps(meta), encoding="utf-8")
+    assert (
+        gen.main(
+            ["--merge-shards", str(shards[0]), str(stray), "--output", str(tmp_path / "m.jsonl")]
+        )
+        == 1
+    )
+
+
+def test_merge_shards_refuses_incomplete_or_duplicated_coverage(
+    runtime: _Runtime, tmp_path: Path
+) -> None:
+    shards = []
+    for index in range(2):
+        shard_path = tmp_path / f"shard{index}.jsonl"
+        assert gen.main(["--shard", f"{index}/2", "--output", str(shard_path)]) == 0
+        shards.append(shard_path)
+
+    # Duplicate shard instead of its sibling: indices are not 0..N-1.
+    assert (
+        gen.main(
+            [
+                "--merge-shards",
+                str(shards[0]),
+                str(shards[0]),
+                "--output",
+                str(tmp_path / "m.jsonl"),
+            ]
+        )
+        == 1
+    )
+
+    # A shard with a dropped row is structurally incomplete.
+    rows = [json.loads(line) for line in shards[1].read_text(encoding="utf-8").splitlines()]
+    trimmed = rows[:-1]
+    shards[1].write_text(
+        "".join(f"{gen._canonical_row(row)}\n" for row in trimmed), encoding="utf-8"
+    )
+    assert (
+        gen.main(
+            ["--merge-shards", *[str(p) for p in shards], "--output", str(tmp_path / "m.jsonl")]
+        )
+        == 1
+    )

@@ -279,5 +279,12 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
   `python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot`
   (a full default sweep: target50, pretrain split, 50 scenarios per task,
   seed 42 — thousands of scene constructions; budget hours and durable
-  asset storage). Until that run lands, the preparer's default snapshot
+  asset storage). A long sweep may run as N parallel processes with
+  `--shard I/N --output shard_i.jsonl` followed by
+  `--merge-shards shard_*.jsonl --output <snapshot>`: every row derives its
+  RNG from its own scenario seed, so the merged file is byte-identical to a
+  serial sweep (pinned by test), and the merge itself validates shard and
+  protocol agreement, exact task/index coverage, the seed rule, and
+  identical measured upstream pins before writing the canonical pair.
+  Until that run lands, the preparer's default snapshot
   path is absent and `--data-source` carries a locally generated file.

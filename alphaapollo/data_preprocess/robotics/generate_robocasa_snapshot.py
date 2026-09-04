@@ -55,6 +55,10 @@ Usage:
         [--scenarios-per-task N] [--limit N] --output <jsonl>
     python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot \
         --check [--snapshot <jsonl>]
+    python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot \
+        --shard I/N --output shard_i.jsonl        (one sweep as N parallel processes)
+    python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot \
+        --merge-shards shard_0.jsonl ... shard_N-1.jsonl --output <jsonl>
 """
 
 from __future__ import annotations
@@ -325,14 +329,32 @@ def generate_rows(
     scenarios_per_task: int = DEFAULT_SCENARIOS_PER_TASK,
     seed: int = GENERATOR_SEED,
     limit: int | None = None,
+    shard: tuple[int, int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build every task of the task set once per scenario index."""
+    """Build every task of the task set once per scenario index.
+
+    ``shard=(i, n)`` builds only the stride slice ``tasks[i::n]`` so a long
+    sweep can run as n parallel processes. Every row derives its RNG from
+    its own scenario seed, so a sharded sweep produces byte-identical rows
+    to a serial one; ``--merge-shards`` reassembles and proves it.
+    """
+
     if scenarios_per_task < 1:
         raise ValueError("scenarios_per_task must be >= 1")
     if scene_split not in {"pretrain", "target"}:
         raise ValueError(f"scene split must be 'pretrain' or 'target', got {scene_split!r}")
+    if shard is not None:
+        index, of = shard
+        if not 0 <= index < of:
+            raise ValueError(f"shard index must satisfy 0 <= index < of, got {shard!r}")
+        if limit is not None:
+            raise ValueError(
+                "--limit smokes cannot be sharded; shard the full task set or not at all"
+            )
     suite_tags = _suite_tags()
     task_names = _task_set_names(task_set)
+    if shard is not None:
+        task_names = task_names[shard[0] :: shard[1]]
     if limit is not None:
         task_names = task_names[:limit]
     rows: list[dict[str, Any]] = []
@@ -371,6 +393,7 @@ def _write_meta(
     scenarios_per_task: int,
     upstream_pins: Mapping[str, str],
     env_default_tasks: Sequence[str],
+    shard: tuple[int, int] | None = None,
 ) -> None:
     """Record the run's own provenance beside the snapshot it describes.
 
@@ -380,22 +403,25 @@ def _write_meta(
     an input was overridden (#256 review).
     """
 
+    protocol: dict[str, Any] = {
+        "generator_seed": seed,
+        "task_set": task_set,
+        "scene_split": scene_split,
+        "scenarios_per_task": scenarios_per_task,
+        "scenario_seed_rule": (
+            'int(sha256(f"{generator_seed}\\x00{task_name}\\x00{scenario_index}")'
+            ".hexdigest()[:8], 16) % 2**31"
+        ),
+    }
+    if shard is not None:
+        protocol["shard"] = {"index": shard[0], "of": shard[1]}
     meta = {
         "artifact": (
             "AlphaApollo-derived task-suite manifest for RoboCasa365 "
             "(ENPIRE matched-evaluation protocol); not the official RoboCasa "
             "demonstration datasets"
         ),
-        "protocol": {
-            "generator_seed": seed,
-            "task_set": task_set,
-            "scene_split": scene_split,
-            "scenarios_per_task": scenarios_per_task,
-            "scenario_seed_rule": (
-                'int(sha256(f"{generator_seed}\\x00{task_name}\\x00{scenario_index}")'
-                ".hexdigest()[:8], 16) % 2**31"
-            ),
-        },
+        "protocol": protocol,
         "upstream_pins": dict(upstream_pins),
         "procedure": (
             "sample (layout_id, style_id) from a plain seeded create_env build on "
@@ -480,6 +506,29 @@ def _check(snapshot: Path) -> int:
     if isinstance(generator_seed, bool) or not isinstance(generator_seed, int):
         print(f"sidecar protocol.generator_seed must be an integer: {meta_path}", file=sys.stderr)
         return 1
+    # A sharded sweep records its stride slice; coverage is then expected
+    # against that slice, not the whole task set.
+    shard = protocol.get("shard")
+    shard_index: int | None = None
+    shard_of = 1
+    if shard is not None:
+        valid = (
+            isinstance(shard, Mapping)
+            and isinstance(shard.get("index"), int)
+            and not isinstance(shard.get("index"), bool)
+            and isinstance(shard.get("of"), int)
+            and not isinstance(shard.get("of"), bool)
+            and 0 <= shard["index"] < shard["of"]
+            and shard["of"] >= 1
+        )
+        if not valid:
+            print(
+                f"sidecar protocol.shard must be an object with integers "
+                f"0 <= index < of: {meta_path}: {shard!r}",
+                file=sys.stderr,
+            )
+            return 1
+        shard_index, shard_of = shard["index"], shard["of"]
     # _write_meta stamps the row count beside the rows it counted; a sidecar
     # that disagrees is edited or truncated, and dropped rows must not pass
     # as a shorter-but-verified snapshot.
@@ -523,7 +572,10 @@ def _check(snapshot: Path) -> int:
         return 1
     # Uniform counts alone cannot catch a whole dropped task; the sidecar
     # names the task set this snapshot claims to cover.
-    expected = set(_task_set_names(task_set))
+    ordered_tasks = _task_set_names(task_set)
+    expected = set(
+        ordered_tasks[shard_index::shard_of] if shard_index is not None else ordered_tasks
+    )
     present = set(per_task)
     if present != expected:
         print(
@@ -628,6 +680,214 @@ def _check(snapshot: Path) -> int:
     return 0
 
 
+def _merge_shards(snapshots: Sequence[Path], output: Path) -> int:
+    """Reassemble shard snapshots into one suite and prove it is complete.
+
+    Structural proof only — shard and protocol agreement, exact task and
+    index coverage, the seed rule, and identical measured upstream pins —
+    with no scene rebuilds; ``--check`` on the merged file remains the full
+    re-derivation. Rows are written in the serial sweep's (task, index)
+    order, so a sharded sweep and a serial one produce byte-identical
+    files.
+    """
+
+    if len(snapshots) < 2:
+        print("--merge-shards needs at least two shard snapshots", file=sys.stderr)
+        return 1
+    loaded: list[tuple[Path, list[dict[str, Any]], dict[str, Any]]] = []
+    for snapshot in snapshots:
+        if not snapshot.exists():
+            print(f"shard snapshot not found: {snapshot}", file=sys.stderr)
+            return 1
+        rows = [
+            json.loads(line)
+            for line in snapshot.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        if not rows:
+            print(f"shard snapshot is empty: {snapshot}", file=sys.stderr)
+            return 1
+        sidecar = snapshot.with_suffix(".meta.json")
+        if not sidecar.exists():
+            print(f"shard sidecar is missing beside {snapshot}", file=sys.stderr)
+            return 1
+        try:
+            meta = json.loads(sidecar.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            print(f"shard sidecar is not valid JSON: {sidecar}: {exc}", file=sys.stderr)
+            return 1
+        if not isinstance(meta, dict) or not isinstance(meta.get("protocol"), dict):
+            print(f"shard sidecar must contain a protocol object: {sidecar}", file=sys.stderr)
+            return 1
+        loaded.append((snapshot, rows, meta))
+
+    # The shards must be exactly the 0..N-1 strides of one declared width.
+    declared = []
+    for snapshot, _rows, meta in loaded:
+        shard = meta["protocol"].get("shard")
+        valid = (
+            isinstance(shard, Mapping)
+            and isinstance(shard.get("index"), int)
+            and not isinstance(shard.get("index"), bool)
+            and isinstance(shard.get("of"), int)
+            and not isinstance(shard.get("of"), bool)
+            and 0 <= shard["index"] < shard["of"]
+        )
+        if not valid:
+            print(
+                f"shard sidecar {snapshot} must declare protocol.shard with "
+                f"integers 0 <= index < of: {shard!r}",
+                file=sys.stderr,
+            )
+            return 1
+        declared.append((shard["index"], shard["of"]))
+    widths = {of for _, of in declared}
+    if len(widths) != 1 or len({index for index, _ in declared}) != len(declared):
+        print(
+            f"shards must be distinct indices of one width, got {sorted(declared)}",
+            file=sys.stderr,
+        )
+        return 1
+    shard_of = widths.pop()
+    if sorted(index for index, _ in declared) != list(range(shard_of)) or len(loaded) != shard_of:
+        print(
+            f"expected shards 0..{shard_of - 1}, got indices "
+            f"{sorted(index for index, _ in declared)} across {len(loaded)} files",
+            file=sys.stderr,
+        )
+        return 1
+
+    # One protocol and one measured checkout across every shard; a shard
+    # generated under another seed, split, or runtime must not merge into a
+    # suite the sidecar then describes falsely.
+    reference_snapshot, _reference_rows, reference_meta = loaded[0]
+    reference_protocol = reference_meta["protocol"]
+    protocol_keys = ("generator_seed", "task_set", "scene_split", "scenarios_per_task")
+    for snapshot, _rows, meta in loaded[1:]:
+        for key in protocol_keys:
+            if meta["protocol"].get(key) != reference_protocol.get(key):
+                print(
+                    f"shard {snapshot} disagrees on protocol.{key}: "
+                    f"{meta['protocol'].get(key)!r} vs {reference_protocol.get(key)!r} "
+                    f"from {reference_snapshot}",
+                    file=sys.stderr,
+                )
+                return 1
+        if meta.get("upstream_pins") != reference_meta.get("upstream_pins"):
+            print(
+                f"shard {snapshot} measured different upstream pins "
+                f"({meta.get('upstream_pins')!r}) than {reference_snapshot} "
+                f"({reference_meta.get('upstream_pins')!r})",
+                file=sys.stderr,
+            )
+            return 1
+    seed = reference_protocol["generator_seed"]
+    task_set = str(reference_protocol["task_set"])
+    scene_split = str(reference_protocol["scene_split"])
+    scenarios_per_task = reference_protocol["scenarios_per_task"]
+
+    all_rows = [row for _snapshot, rows, _meta in loaded for row in rows]
+    required_keys = (
+        "id",
+        "task_name",
+        "layout_id",
+        "style_id",
+        "obj_instance_split",
+        "simulator_seed",
+        "suite",
+    )
+    seen_ids: set[str] = set()
+    indices_per_task: dict[str, set[int]] = {}
+    for row in all_rows:
+        missing = [key for key in required_keys if key not in row]
+        if missing:
+            print(f"row {row.get('id', '<missing id>')!r} is missing {missing}", file=sys.stderr)
+            return 1
+        record_id = str(row.get("id", ""))
+        task_name = str(row["task_name"])
+        _, separator, suffix = record_id.rpartition("-")
+        if not separator or not suffix.isdigit() or record_id != f"{task_name}-{int(suffix):03d}":
+            print(
+                f"row id {record_id!r} must be '<task name>-<zero-padded scenario index>' "
+                f"for task {task_name!r}",
+                file=sys.stderr,
+            )
+            return 1
+        if record_id in seen_ids:
+            print(f"duplicate row id {record_id!r} across shards", file=sys.stderr)
+            return 1
+        seen_ids.add(record_id)
+        if row["simulator_seed"] != _scenario_seed(seed, task_name, int(suffix)):
+            print(
+                f"row {record_id!r} seed {row['simulator_seed']} does not follow the "
+                f"declared seed rule (expected "
+                f"{_scenario_seed(seed, task_name, int(suffix))})",
+                file=sys.stderr,
+            )
+            return 1
+        indices_per_task.setdefault(task_name, set()).add(int(suffix))
+    for task_name, indices in indices_per_task.items():
+        coverage = set(range(int(scenarios_per_task)))
+        if indices != coverage:
+            print(
+                f"task {task_name!r} must carry scenario indices {sorted(coverage)}, "
+                f"got {sorted(indices)}",
+                file=sys.stderr,
+            )
+            return 1
+    expected_tasks = set(_task_set_names(task_set))
+    if set(indices_per_task) != expected_tasks:
+        print(
+            f"merged task coverage mismatch for {task_set}: missing="
+            f"{sorted(expected_tasks - set(indices_per_task))} "
+            f"unexpected={sorted(set(indices_per_task) - expected_tasks)}",
+            file=sys.stderr,
+        )
+        return 1
+
+    non_default = (
+        seed != GENERATOR_SEED
+        or task_set != DEFAULT_TASK_SET
+        or scene_split != DEFAULT_SPLIT
+        or scenarios_per_task != DEFAULT_SCENARIOS_PER_TASK
+    )
+    if output == DEFAULT_OUTPUT and non_default:
+        print(
+            "a non-default protocol may only merge into an explicit --output, not the "
+            f"committed {DEFAULT_OUTPUT.name}",
+            file=sys.stderr,
+        )
+        return 1
+
+    merged = sorted(
+        all_rows,
+        key=lambda row: (str(row["task_name"]), int(str(row["id"]).rpartition("-")[2])),
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text("".join(f"{_canonical_row(row)}\n" for row in merged), encoding="utf-8")
+    # Mirror the serial sweep's sidecar exactly: env-default tasks listed
+    # per row (duplicates included), pins from the shards' shared measurement.
+    env_default = [
+        row["task_name"] for row in merged if _official_horizon(row["task_name"]) is None
+    ]
+    _write_meta(
+        output.with_suffix(".meta.json"),
+        merged,
+        seed=seed,
+        task_set=task_set,
+        scene_split=scene_split,
+        scenarios_per_task=int(scenarios_per_task),
+        upstream_pins=reference_meta["upstream_pins"],
+        env_default_tasks=env_default,
+    )
+    print(
+        f"merged {len(merged)} rows from {len(snapshots)} shards into {output}; "
+        "run --check on the result for the full re-derivation",
+        file=sys.stderr,
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=GENERATOR_SEED)
@@ -655,6 +915,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="smoke: first N tasks only; requires --output",
     )
     parser.add_argument(
+        "--shard",
+        default=None,
+        metavar="I/N",
+        help="generate only stride shard I of N tasks, for running one sweep as N "
+        "parallel processes; requires --output and cannot combine with --limit",
+    )
+    parser.add_argument(
+        "--merge-shards",
+        nargs="+",
+        default=None,
+        metavar="SNAPSHOT",
+        help="merge sharded snapshots (each beside its sidecar) into --output; validates "
+        "shard/protocol agreement, exact coverage, the seed rule, and identical "
+        "measured upstream pins without rebuilding scenes",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=DEFAULT_OUTPUT,
@@ -667,6 +943,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--snapshot", type=Path, default=DEFAULT_OUTPUT, help="snapshot to check")
     args = parser.parse_args(argv)
 
+    if args.merge_shards is not None:
+        if args.check:
+            parser.error("--merge-shards and --check are separate operations")
+        return _merge_shards([Path(item) for item in args.merge_shards], args.output)
+
+    shard: tuple[int, int] | None = None
+    if args.shard is not None:
+        index_text, separator, of_text = args.shard.partition("/")
+        if not separator or not index_text.isdigit() or not of_text.isdigit():
+            parser.error(f"--shard must be 'I/N' with non-negative integers, got {args.shard!r}")
+        shard = (int(index_text), int(of_text))
+        if shard[0] >= shard[1]:
+            parser.error(f"--shard index must be smaller than N, got {args.shard!r}")
+        if args.limit is not None:
+            parser.error("--limit smokes cannot be sharded; shard the full task set or not at all")
+
     if args.check:
         return _check(args.snapshot)
 
@@ -676,6 +968,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         or args.split != DEFAULT_SPLIT
         or args.scenarios_per_task != DEFAULT_SCENARIOS_PER_TASK
         or args.limit is not None
+        or shard is not None
     )
     if args.output == DEFAULT_OUTPUT and non_default:
         # A smoke or variant run must not replace the vendored suite in the
@@ -683,9 +976,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         # unprompted (#256 review). Only the default sweep describes that
         # file.
         parser.error(
-            "a non-default seed, task set, split, scenario count, or --limit builds a "
-            f"suite that is not the committed {DEFAULT_OUTPUT.name}; pass --output to "
-            "write it elsewhere"
+            "a non-default seed, task set, split, scenario count, --limit, or shard "
+            f"builds a suite that is not the committed {DEFAULT_OUTPUT.name}; pass "
+            "--output to write it elsewhere"
         )
 
     rows = generate_rows(
@@ -694,6 +987,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         scenarios_per_task=args.scenarios_per_task,
         seed=args.seed,
         limit=args.limit,
+        shard=shard,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text("".join(f"{_canonical_row(row)}\n" for row in rows), encoding="utf-8")
@@ -707,6 +1001,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         scenarios_per_task=args.scenarios_per_task,
         upstream_pins=_resolved_upstream_pins(),
         env_default_tasks=env_default,
+        shard=shard,
     )
     print(f"wrote {len(rows)} rows to {args.output}", file=sys.stderr)
     return 0
