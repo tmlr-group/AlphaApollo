@@ -36,3 +36,27 @@ state, or experiment outputs.
 `environment.type: appworld` starts one official loopback-only environment
 server per episode. The isolation is intentional: AppWorld owns mutable global
 database and Python-REPL state, so AlphaApollo keeps episode concurrency at one.
+
+## Issue #423 matched experiment
+
+After both verification commands pass, generate the frozen eight-arm protocol:
+
+```bash
+python -m examples.appworld.gepa_combee_protocol \
+  --root /absolute/protocol \
+  --data-dir /absolute/prepared-data \
+  --appworld-root /absolute/appworld-root \
+  --python-executable /absolute/appworld-venv/bin/python
+```
+
+Run one matched seed serially and then generate the machine-readable results and report:
+
+```bash
+python -m examples.appworld.run_protocol /absolute/protocol/run-sequence.tsv --seed 0
+python -m examples.appworld.analyze_results /absolute/protocol/run-sequence.tsv \
+  --output /absolute/protocol/report
+```
+
+The runner resumes only from persisted boundaries and returns exit code 75 for a detected
+subscription quota pause. AppWorld rollout/evaluation stays serial; only the six independent
+ComBEE Map calls in one proposal may run concurrently. No API key or local GPU is required.
