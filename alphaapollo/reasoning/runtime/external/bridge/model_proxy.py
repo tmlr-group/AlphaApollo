@@ -12,15 +12,16 @@ and error mapping.  A client can send only bounded text/image messages; there
 is deliberately no escape hatch for a URL, key, header, retry count, or opaque
 provider body.
 
-``ModelProviderHandler`` is the dependency-injection seam for a bounded-content
-provider adapter.  Version 1 is intentionally *not* a lossless OpenAI Responses
-or Codex transport: it has no tool schemas, tool choice, reasoning controls,
-previous-response identity, or provider stream-event passthrough.  A strict
-Codex HTTP-to-UDS relay therefore remains blocked on a reviewed protocol-version
-extension that represents those fields exactly.  It must fail on unsupported
-fields, as this version does, rather than silently drop them and change the
-upstream agent loop.  This module is not a transparent HTTP tunnel and does not
-implement an agent loop.
+``ModelProviderHandler`` is the dependency-injection seam for the bounded-content
+provider adapter.  Version 1 remains intentionally *not* a lossless OpenAI
+Responses transport: it has no tool schemas, tool choice, reasoning controls,
+previous-response identity, or provider stream-event passthrough.
+
+The separately scoped Responses v2 authority is re-exported here from
+``responses_model_proxy``.  It preserves reviewed raw HTTP/SSE bytes and uses
+distinct version, scope, frame kinds, descriptor names, and request types.
+Version 1 and version 2 frames are never accepted by the other's endpoint.
+Neither protocol implements an agent loop.
 """
 
 from __future__ import annotations
@@ -43,6 +44,29 @@ from alphaapollo.common.environment.model_content import (
     MAX_MODEL_INLINE_IMAGE_DATA_CHARS,
     MAX_MODEL_PROJECTED_CONTENT_CHARS,
 )
+from alphaapollo.reasoning.runtime.external.bridge.responses_model_proxy import (
+    RESPONSES_MODEL_BODY_KIND,
+    RESPONSES_MODEL_CANCEL_KIND,
+    RESPONSES_MODEL_CANCELLED_KIND,
+    RESPONSES_MODEL_END_KIND,
+    RESPONSES_MODEL_ERROR_KIND,
+    RESPONSES_MODEL_PROXY_DESCRIPTOR_NAME,
+    RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE,
+    RESPONSES_MODEL_PROXY_PROTOCOL_VERSION,
+    RESPONSES_MODEL_PROXY_SOCKET_NAME,
+    RESPONSES_MODEL_REQUEST_KIND,
+    RESPONSES_MODEL_START_KIND,
+    FixedHttpResponsesTransport,
+    HostResponsesModelProxy,
+    ResponsesFunctionTool,
+    ResponsesModelProxyError,
+    ResponsesModelProxyFatalError,
+    ResponsesModelProxyLimits,
+    ResponsesModelProxyProtocolError,
+    ResponsesUpstreamRequest,
+    ResponsesUpstreamResponse,
+    ResponsesUpstreamTransport,
+)
 from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
     AuthenticatedTaskSocketClient,
     AuthenticatedTaskSocketServer,
@@ -53,6 +77,19 @@ __all__ = [
     "MODEL_PROXY_SOCKET_NAME",
     "PROTOCOL_SCOPE",
     "PROTOCOL_VERSION",
+    "RESPONSES_MODEL_BODY_KIND",
+    "RESPONSES_MODEL_CANCEL_KIND",
+    "RESPONSES_MODEL_CANCELLED_KIND",
+    "RESPONSES_MODEL_END_KIND",
+    "RESPONSES_MODEL_ERROR_KIND",
+    "RESPONSES_MODEL_PROXY_DESCRIPTOR_NAME",
+    "RESPONSES_MODEL_PROXY_PROTOCOL_SCOPE",
+    "RESPONSES_MODEL_PROXY_PROTOCOL_VERSION",
+    "RESPONSES_MODEL_PROXY_SOCKET_NAME",
+    "RESPONSES_MODEL_REQUEST_KIND",
+    "RESPONSES_MODEL_START_KIND",
+    "FixedHttpResponsesTransport",
+    "HostResponsesModelProxy",
     "HostModelProxy",
     "ModelImageContent",
     "ModelMessage",
@@ -70,6 +107,14 @@ __all__ = [
     "ModelProxyResult",
     "ModelTextContent",
     "ModelTokenUsage",
+    "ResponsesFunctionTool",
+    "ResponsesModelProxyError",
+    "ResponsesModelProxyFatalError",
+    "ResponsesModelProxyLimits",
+    "ResponsesModelProxyProtocolError",
+    "ResponsesUpstreamRequest",
+    "ResponsesUpstreamResponse",
+    "ResponsesUpstreamTransport",
     "ProviderChunk",
     "ProviderComplete",
     "SandboxModelProxyClient",

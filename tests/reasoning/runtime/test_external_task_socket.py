@@ -27,6 +27,7 @@ from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
     RuntimeEnvironmentTaskSocket,
 )
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+    BRIDGE_INSTRUCTIONS,
     BRIDGE_MODULE,
     alphaapollo_bridge,
     canonical_mcp_tool_catalog,
@@ -71,6 +72,7 @@ def _initialize(client: AuthenticatedTaskSocketClient) -> None:
         }
     )
     assert initialized["result"]["protocolVersion"] == MCP_PROTOCOL_VERSION
+    assert initialized["result"]["instructions"] == BRIDGE_INSTRUCTIONS
     client.send_message(
         {
             "jsonrpc": "2.0",
@@ -881,6 +883,77 @@ def test_stdio_relay_forwards_unwrapped_mcp_json_rpc_without_an_external_process
     assert responses[2]["result"] == {}
 
 
+def test_stdio_relay_remains_connected_after_a_tool_result_acknowledgement(
+    tmp_path: Path,
+) -> None:
+    class _Environment:
+        def __init__(self) -> None:
+            self.actions: list[Mapping[str, Any]] = []
+
+        def step(self, action: Mapping[str, Any]) -> EnvironmentTransition:
+            self.actions.append(action)
+            return EnvironmentTransition(observation="moved", reward=0.0, done=False)
+
+    environment = _Environment()
+    owner = RuntimeEnvironmentTaskSocket(
+        environment,
+        tmp_path / TASK_SOCKET_DESCRIPTOR_NAME,
+        episode_id="relay-two-calls",
+        tool_ids=("bash",),
+    )
+    messages = (
+        {
+            "jsonrpc": "2.0",
+            "id": "initialize",
+            "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "clientInfo": {"name": "relay", "version": "1"},
+                "capabilities": {},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": "move-once",
+            "method": "tools/call",
+            "params": {"name": "bash", "arguments": {"command": "move once"}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": "move-twice",
+            "method": "tools/call",
+            "params": {"name": "bash", "arguments": {"command": "move twice"}},
+        },
+    )
+    source = io.BytesIO(
+        b"".join(
+            json.dumps(message, separators=(",", ":")).encode() + b"\n" for message in messages
+        )
+    )
+    destination = io.BytesIO()
+    try:
+        serve_stdio_task_socket(
+            str(owner.descriptor_path),
+            episode_id="relay-two-calls",
+            input_stream=source,
+            output_stream=destination,
+        )
+    finally:
+        owner.close()
+
+    responses = [json.loads(line) for line in destination.getvalue().splitlines()]
+    assert [response["id"] for response in responses] == [
+        "initialize",
+        "move-once",
+        "move-twice",
+    ]
+    assert all(response["result"]["isError"] is False for response in responses[1:])
+    assert len(environment.actions) == 2
+    assert len(owner.transitions) == 2
+    assert owner.errors == ()
+
+
 def test_mcp_connection_eof_before_delivery_ack_seals_the_action_boundary(
     tmp_path: Path,
 ) -> None:
@@ -1253,6 +1326,82 @@ def test_external_runtime_closes_task_capability_after_session_failure_outcomes(
     assert environment.closed is True
     assert not capabilities[0]["descriptor_path"].exists()
     assert not capabilities[0]["socket_path"].exists()
+
+
+def test_task_socket_runtime_does_not_publish_success_when_workspace_cleanup_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from alphaapollo.reasoning.runtime import external_agent_runtime as runtime_module
+
+    environment = _RuntimeTaskEnvironment([])
+
+    class _SuccessfulSession:
+        def bind_environment_capability(self, **_capability: Any) -> None:
+            return None
+
+        def run(self, _task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+            assert workspace.parent == tmp_path
+            return ExternalRunOutcome(final_text="", termination_reason="final")
+
+        def close(self) -> None:
+            return None
+
+    def reject_cleanup(path: str | Path, *_args: Any, **_kwargs: Any) -> None:
+        raise OSError(f"cannot remove {Path(path).name}")
+
+    monkeypatch.setattr(runtime_module.shutil, "rmtree", reject_cleanup)
+    runtime = ExternalAgentRuntime(
+        _SuccessfulSession,
+        agent="generic",
+        model="external",
+        workspace_root=tmp_path,
+        environment_factory=lambda _task: environment,
+        environment_capability_transport="mcp_task_socket",
+        environment_tool_ids=("bash",),
+    )
+
+    with pytest.raises(RuntimeError, match="strict external-agent workspace cleanup failed"):
+        runtime.run(_runtime_task())
+
+    assert environment.closed is True
+
+
+def test_external_runtime_preserves_primary_failure_without_pep678_notes(
+    tmp_path: Path,
+) -> None:
+    class _LegacyFailure(RuntimeError):
+        add_note = None
+
+    primary = _LegacyFailure("legacy execution failed")
+    environment = _RuntimeTaskEnvironment([])
+
+    class _FailureSession:
+        def bind_environment_capability(self, **_capability: Any) -> None:
+            return None
+
+        def run(self, _task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+            assert workspace.parent == tmp_path
+            raise primary
+
+        def close(self) -> None:
+            raise RuntimeError("session cleanup also failed")
+
+    runtime = ExternalAgentRuntime(
+        _FailureSession,
+        agent="generic",
+        model="external",
+        workspace_root=tmp_path,
+        environment_factory=lambda _task: environment,
+        environment_capability_transport="mcp_task_socket",
+        environment_tool_ids=("bash",),
+    )
+
+    with pytest.raises(_LegacyFailure, match="legacy execution failed") as captured:
+        runtime.run(_runtime_task())
+
+    assert captured.value is primary
+    assert environment.closed is True
 
 
 def test_external_runtime_closes_task_capability_when_binding_fails(tmp_path: Path) -> None:

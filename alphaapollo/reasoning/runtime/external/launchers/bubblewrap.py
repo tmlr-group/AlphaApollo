@@ -14,6 +14,7 @@ limits retain one implementation.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -22,6 +23,8 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
+import tempfile
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -41,6 +44,7 @@ __all__ = [
     "BubblewrapIdentity",
     "BubblewrapInvocation",
     "BubblewrapLauncherError",
+    "PinnedRuntimeAsset",
 ]
 
 _SANDBOX_WORKSPACE = PurePosixPath("/workspace")
@@ -152,6 +156,104 @@ class _MountIdentity:
     file_type: int
 
 
+@dataclass(frozen=True, slots=True)
+class _PinnedFdIdentity:
+    device: int
+    inode: int
+    mode: int
+    size: int
+    modified_ns: int
+
+
+@dataclass(frozen=True, slots=True)
+class PinnedRuntimeAsset:
+    """Project one caller-verified open file into a Bubblewrap sandbox.
+
+    ``source_path`` is only the host-side spelling that argv and environment
+    projection recognize. The launcher never opens it. Mount authority comes
+    exclusively from a duplicate of ``fd``, and the caller retains ownership
+    of the original descriptor.
+    """
+
+    source_path: Path
+    sandbox_path: PurePosixPath
+    fd: int = field(repr=False, compare=False)
+    _identity: _PinnedFdIdentity = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source_path, Path):
+            raise TypeError("pinned runtime asset source_path must be a Path")
+        if not self.source_path.is_absolute() or self.source_path == Path(self.source_path.anchor):
+            raise ValueError("pinned runtime asset source_path must be an absolute file path")
+        if "\0" in os.fspath(self.source_path):
+            raise ValueError("pinned runtime asset source_path must not contain null bytes")
+        if isinstance(self.fd, bool) or not isinstance(self.fd, int) or self.fd < 0:
+            raise ValueError("pinned runtime asset fd must be a non-negative file descriptor")
+        target = _normalize_target(self.sandbox_path)
+        for reserved in _RESERVED_MOUNT_ROOTS:
+            if _posix_paths_overlap(target, reserved):
+                raise ValueError(
+                    f"pinned runtime asset target {target} overlaps launcher mount {reserved}"
+                )
+        try:
+            fd_stat = os.fstat(self.fd)
+        except OSError as exc:
+            raise ValueError("pinned runtime asset fd must be open") from exc
+        if not (stat.S_ISREG(fd_stat.st_mode) or stat.S_ISDIR(fd_stat.st_mode)):
+            raise ValueError("pinned runtime asset fd must identify a file or directory")
+        object.__setattr__(self, "sandbox_path", target)
+        object.__setattr__(self, "_identity", _pinned_fd_identity(fd_stat))
+
+    def duplicate_fd(self) -> int:
+        """Open an independently positioned copy of the verified capability."""
+
+        try:
+            before = os.fstat(self.fd)
+        except OSError as exc:
+            raise BubblewrapLauncherError("pinned runtime asset fd is no longer open") from exc
+        if _pinned_fd_identity(before) != self._identity:
+            raise BubblewrapLauncherError("pinned runtime asset changed after verification")
+        try:
+            if stat.S_ISREG(before.st_mode) and sys.platform.startswith("linux"):
+                # ``dup`` shares an open-file-description cursor. Bubblewrap's
+                # --ro-bind-data consumes that cursor, so a later Episode would
+                # otherwise receive an empty file. Reopening this exact procfs
+                # capability creates an independent cursor without consulting
+                # the operator-provided artifact pathname.
+                duplicate = os.open(
+                    f"/proc/self/fd/{self.fd}",
+                    os.O_RDONLY | os.O_CLOEXEC,
+                )
+            else:
+                duplicate = os.dup(self.fd)
+            if stat.S_ISREG(before.st_mode):
+                os.lseek(duplicate, 0, os.SEEK_SET)
+        except OSError as exc:
+            raise BubblewrapLauncherError(
+                "pinned runtime asset fd could not be duplicated"
+            ) from exc
+        try:
+            if _pinned_fd_identity(os.fstat(duplicate)) != self._identity:
+                raise BubblewrapLauncherError("pinned runtime asset changed while duplicated")
+            return duplicate
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.close(duplicate)
+            raise
+
+    @property
+    def is_regular_file(self) -> bool:
+        """Whether Bubblewrap must copy this capability with --ro-bind-data."""
+
+        return stat.S_ISREG(self._identity.mode)
+
+    @property
+    def permissions(self) -> int:
+        """Return the exact permission bits applied to a copied file."""
+
+        return stat.S_IMODE(self._identity.mode)
+
+
 class _FdOwner:
     """Idempotently own mount capabilities until Bubblewrap has inherited them."""
 
@@ -173,6 +275,12 @@ class _FdOwner:
             except OSError:
                 pass
 
+    def add(self, fd: int) -> None:
+        """Take ownership of one already-open descriptor."""
+
+        with self._lock:
+            self._fds.append(fd)
+
     def __del__(self) -> None:  # pragma: no cover - defensive leak guard
         self.close()
 
@@ -183,6 +291,7 @@ class BubblewrapIdentity:
 
     executable: Path
     version: tuple[int, int, int]
+    executable_sha256: str = ""
 
     @property
     def version_string(self) -> str:
@@ -202,12 +311,21 @@ class BubblewrapInvocation:
     forwarded_env: tuple[str, ...]
     control_env: Mapping[str, str] = field(repr=False, compare=False)
     _fd_owner: _FdOwner = field(repr=False, compare=False)
+    _pass_fds: tuple[int, ...] | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
 
     @property
     def pass_fds(self) -> tuple[int, ...]:
         """Return the pinned host mount capabilities Bubblewrap must inherit."""
 
-        return self._fd_owner.fds
+        owned = self._fd_owner.fds
+        if self._pass_fds is None:
+            return owned
+        owned_set = set(owned)
+        return tuple(fd for fd in self._pass_fds if fd in owned_set)
 
     def close(self) -> None:
         """Release this plan's host mount capabilities."""
@@ -236,6 +354,17 @@ class BubblewrapCliRunner:
     pass_env: Sequence[str] = ()
     bwrap: str = "bwrap"
     max_output_bytes: int = _DEFAULT_MAX_OUTPUT_BYTES
+    pinned_runtime_assets: Sequence[PinnedRuntimeAsset] = ()
+    expected_version: tuple[int, int, int] | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    expected_executable_sha256: str | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
     _asset_identities: Mapping[Path, _MountIdentity] = field(
         init=False,
         repr=False,
@@ -261,11 +390,38 @@ class BubblewrapCliRunner:
             or self.max_output_bytes <= 0
         ):
             raise ValueError("bubblewrap max_output_bytes must be a positive integer")
+        if (self.expected_version is None) != (self.expected_executable_sha256 is None):
+            raise ValueError(
+                "bubblewrap expected version and executable SHA-256 must be configured together"
+            )
+        if self.expected_version is not None and (
+            not isinstance(self.expected_version, tuple)
+            or len(self.expected_version) != 3
+            or any(
+                isinstance(part, bool) or not isinstance(part, int) or part < 0
+                for part in self.expected_version
+            )
+        ):
+            raise ValueError("bubblewrap expected_version must be a three-integer tuple")
+        if (
+            self.expected_executable_sha256 is not None
+            and re.fullmatch(
+                r"[0-9a-f]{64}",
+                self.expected_executable_sha256,
+            )
+            is None
+        ):
+            raise ValueError("bubblewrap expected executable SHA-256 is invalid")
         assets = _normalize_runtime_assets(self.runtime_assets)
+        pinned_assets = _normalize_pinned_runtime_assets(self.pinned_runtime_assets)
+        _validate_asset_layout(
+            (*assets, *((asset.source_path, asset.sandbox_path) for asset in pinned_assets))
+        )
         identities = {source: _mount_identity(source) for source, _target in assets}
         object.__setattr__(self, "bwrap", self.bwrap.strip())
         object.__setattr__(self, "pass_env", pass_env)
         object.__setattr__(self, "runtime_assets", MappingProxyType(dict(assets)))
+        object.__setattr__(self, "pinned_runtime_assets", pinned_assets)
         object.__setattr__(self, "_asset_identities", MappingProxyType(identities))
 
     @property
@@ -285,23 +441,32 @@ class BubblewrapCliRunner:
 
         if platform.system() != "Linux":
             raise BubblewrapLauncherError("bubblewrap launcher requires Linux")
-        executable = _resolve_bwrap(self.bwrap)
+        descriptor, identity = _open_verified_bwrap(
+            self.bwrap,
+            expected_executable_sha256=self.expected_executable_sha256,
+        )
         try:
-            executable_stat = executable.stat()
-        except OSError as exc:
-            raise BubblewrapLauncherError("bubblewrap executable is unavailable") from exc
-        if not stat.S_ISREG(executable_stat.st_mode) or not os.access(executable, os.X_OK):
-            raise BubblewrapLauncherError("bubblewrap executable must be an executable file")
-        if executable_stat.st_mode & (stat.S_ISUID | stat.S_ISGID):
-            raise BubblewrapLauncherError("setuid or setgid bubblewrap executables are unsupported")
-        version = _probe_version(executable)
-        if version < self.minimum_version:
+            self._validate_identity(identity)
+            return identity
+        finally:
+            os.close(descriptor)
+
+    def _validate_identity(self, identity: BubblewrapIdentity) -> None:
+        if identity.version < self.minimum_version:
             required = ".".join(str(part) for part in self.minimum_version)
-            actual = ".".join(str(part) for part in version)
+            actual = ".".join(str(part) for part in identity.version)
             raise BubblewrapLauncherError(
                 f"bubblewrap >= {required} is required for the isolation boundary; found {actual}"
             )
-        return BubblewrapIdentity(executable=executable, version=version)
+        if self.expected_version is not None and identity.version != self.expected_version:
+            raise BubblewrapLauncherError("bubblewrap version changed after composition preflight")
+        if (
+            self.expected_executable_sha256 is not None
+            and identity.executable_sha256 != self.expected_executable_sha256
+        ):
+            raise BubblewrapLauncherError(
+                "bubblewrap executable changed after composition preflight"
+            )
 
     def prepare_invocation(
         self,
@@ -317,9 +482,15 @@ class BubblewrapCliRunner:
             workspace,
             env,
         )
-        assets = tuple(self.runtime_assets.items())
+        pathname_assets = tuple(self.runtime_assets.items())
+        pinned_assets = tuple(self.pinned_runtime_assets)
+        assets = (
+            *pathname_assets,
+            *((asset.source_path, asset.sandbox_path) for asset in pinned_assets),
+        )
         _validate_workspace_mount(host_workspace, assets)
-        identity = self.preflight()
+        if platform.system() != "Linux":
+            raise BubblewrapLauncherError("bubblewrap launcher requires Linux")
         projected_command = tuple(
             _project_argument(
                 argument,
@@ -345,12 +516,37 @@ class BubblewrapCliRunner:
 
         mount_specs = (
             (host_workspace, workspace_identity, False, _SANDBOX_WORKSPACE),
-            *((source, self._asset_identities[source], True, target) for source, target in assets),
+            *(
+                (source, self._asset_identities[source], True, target)
+                for source, target in pathname_assets
+            ),
         )
-        fd_owner = _pin_mounts(mount_specs)
+        bwrap_fd, identity = _open_verified_bwrap(
+            self.bwrap,
+            expected_executable_sha256=self.expected_executable_sha256,
+        )
         try:
+            self._validate_identity(identity)
+        except BaseException:
+            os.close(bwrap_fd)
+            raise
+        try:
+            fd_owner = _pin_mounts(mount_specs)
+        except BaseException:
+            os.close(bwrap_fd)
+            raise
+        try:
+            for asset in pinned_assets:
+                fd_owner.add(asset.duplicate_fd())
+            mount_fds = fd_owner.fds
+            fd_owner.add(bwrap_fd)
+            # Resolve the sealed executable through the long-lived host owner.
+            # The Bubblewrap process does not inherit this descriptor, so the
+            # eventual sandbox child cannot retain an undeclared host capability.
+            bwrap_argv0 = f"/proc/{os.getpid()}/fd/{bwrap_fd}"
+            bwrap_fd = -1
             launch_argv = [
-                str(identity.executable),
+                bwrap_argv0,
                 "--die-with-parent",
                 "--new-session",
                 "--unshare-all",
@@ -387,13 +583,34 @@ class BubblewrapCliRunner:
                 )
             )
             for fd, (_source, _expected, read_only, target) in zip(
-                fd_owner.fds,
+                mount_fds[: len(mount_specs)],
                 mount_specs,
                 strict=True,
             ):
                 launch_argv.extend(
                     ("--ro-bind-fd" if read_only else "--bind-fd", str(fd), str(target))
                 )
+            for fd, asset in zip(
+                mount_fds[len(mount_specs) :],
+                pinned_assets,
+                strict=True,
+            ):
+                if asset.is_regular_file:
+                    # --ro-bind-fd realpaths /proc/self/fd/N and therefore
+                    # rejects sealed memfds (their link target is deleted).
+                    # --ro-bind-data consumes the verified descriptor directly,
+                    # creates a private copy, and mounts it read-only.
+                    launch_argv.extend(
+                        (
+                            "--perms",
+                            f"{asset.permissions:04o}",
+                            "--ro-bind-data",
+                            str(fd),
+                            str(asset.sandbox_path),
+                        )
+                    )
+                else:
+                    launch_argv.extend(("--ro-bind-fd", str(fd), str(asset.sandbox_path)))
             launch_argv.extend(("--chdir", str(_SANDBOX_WORKSPACE), "--", *projected_command))
             return BubblewrapInvocation(
                 argv=tuple(launch_argv),
@@ -402,9 +619,13 @@ class BubblewrapCliRunner:
                 network=self.network,
                 forwarded_env=forwarded,
                 control_env=_CONTROL_ENV,
+                _pass_fds=mount_fds,
                 _fd_owner=fd_owner,
             )
         except BaseException:
+            if bwrap_fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(bwrap_fd)
             fd_owner.close()
             raise
 
@@ -458,9 +679,11 @@ class BubblewrapCliRunner:
                 cancel=cancel,
                 max_output_bytes=self.max_output_bytes,
                 pass_fds=invocation.pass_fds,
+                cleanup_callbacks=(invocation.close,),
             )
-        finally:
+        except BaseException:
             invocation.close()
+            raise
 
 
 def _normalize_runtime_assets(
@@ -508,6 +731,28 @@ def _normalize_runtime_assets(
         seen_targets.append(target)
         assets.append((source, target))
     return tuple(assets)
+
+
+def _normalize_pinned_runtime_assets(
+    value: Sequence[PinnedRuntimeAsset],
+) -> tuple[PinnedRuntimeAsset, ...]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise TypeError("bubblewrap pinned_runtime_assets must be a sequence")
+    assets = tuple(value)
+    if any(not isinstance(asset, PinnedRuntimeAsset) for asset in assets):
+        raise TypeError("bubblewrap pinned_runtime_assets must contain PinnedRuntimeAsset values")
+    return assets
+
+
+def _validate_asset_layout(assets: Sequence[tuple[Path, PurePosixPath]]) -> None:
+    for index, (source, target) in enumerate(assets):
+        for other_source, other_target in assets[index + 1 :]:
+            if source == other_source:
+                raise ValueError(f"bubblewrap runtime asset sources must be unique: {source}")
+            if _posix_paths_overlap(target, other_target):
+                raise ValueError(
+                    f"bubblewrap runtime asset targets overlap: {target} and {other_target}"
+                )
 
 
 def _normalize_target(value: PurePosixPath | str) -> PurePosixPath:
@@ -559,7 +804,164 @@ def _resolve_bwrap(value: str) -> Path:
         raise BubblewrapLauncherError("bubblewrap executable is unavailable") from exc
 
 
-def _probe_version(executable: Path) -> tuple[int, int, int]:
+def _open_verified_bwrap(
+    value: str,
+    *,
+    expected_executable_sha256: str | None = None,
+) -> tuple[int, BubblewrapIdentity]:
+    """Pin, hash, and version-probe the exact launcher inode to be executed."""
+
+    executable = _resolve_bwrap(value)
+    source_descriptor = -1
+    descriptor = -1
+    try:
+        source_descriptor = os.open(
+            executable,
+            os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW,
+        )
+        before = _executable_identity(os.fstat(source_descriptor))
+        if not stat.S_ISREG(before[2]) or not before[2] & 0o111:
+            raise BubblewrapLauncherError("bubblewrap executable must be an executable file")
+        if before[2] & (stat.S_ISUID | stat.S_ISGID):
+            raise BubblewrapLauncherError("setuid or setgid bubblewrap executables are unsupported")
+        if not os.access(executable, os.X_OK):
+            raise BubblewrapLauncherError("bubblewrap executable is not accessible")
+        path_identity = _executable_identity(executable.stat())
+        if path_identity != before:
+            raise BubblewrapLauncherError("bubblewrap executable changed while it was opened")
+        descriptor = _snapshot_executable(source_descriptor, before[2])
+        after_source = _executable_identity(os.fstat(source_descriptor))
+        if after_source != before or _executable_identity(executable.stat()) != before:
+            raise BubblewrapLauncherError(
+                "bubblewrap executable changed while its immutable snapshot was created"
+            )
+        os.close(source_descriptor)
+        source_descriptor = -1
+        snapshot_identity = _executable_identity(os.fstat(descriptor))
+        if not stat.S_ISREG(snapshot_identity[2]) or snapshot_identity[3] != before[3]:
+            raise BubblewrapLauncherError(
+                "bubblewrap immutable snapshot does not match the source executable"
+            )
+        digest = _sha256_descriptor(descriptor)
+        if expected_executable_sha256 is not None and digest != expected_executable_sha256:
+            raise BubblewrapLauncherError(
+                "bubblewrap executable changed after composition preflight"
+            )
+        probe_path = Path(f"/proc/{os.getpid()}/fd/{descriptor}")
+        pass_fds: tuple[int, ...] = ()
+        version = _probe_version(probe_path, pass_fds=pass_fds)
+        after = _executable_identity(os.fstat(descriptor))
+        if after != snapshot_identity:
+            raise BubblewrapLauncherError("bubblewrap immutable snapshot changed during preflight")
+        if _sha256_descriptor(descriptor) != digest:
+            raise BubblewrapLauncherError(
+                "bubblewrap immutable snapshot bytes changed during preflight"
+            )
+        identity = BubblewrapIdentity(
+            executable=executable,
+            version=version,
+            executable_sha256=digest,
+        )
+        result, descriptor = descriptor, -1
+        return result, identity
+    except BubblewrapLauncherError:
+        raise
+    except OSError as exc:
+        raise BubblewrapLauncherError("bubblewrap executable could not be pinned") from exc
+    finally:
+        if source_descriptor >= 0:
+            with contextlib.suppress(OSError):
+                os.close(source_descriptor)
+        if descriptor >= 0:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+
+
+def _snapshot_executable(source_fd: int, source_mode: int) -> int:
+    """Copy one executable into an unlinked, immutable descriptor."""
+
+    snapshot_fd = -1
+    try:
+        if sys.platform.startswith("linux"):
+            snapshot_fd = os.memfd_create(
+                "alphaapollo-bwrap",
+                flags=os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING,
+            )
+        else:  # pragma: no cover - portable unit-test backing for a Linux-only launcher
+            snapshot_fd, snapshot_path = tempfile.mkstemp(prefix="alphaapollo-bwrap-")
+            os.unlink(snapshot_path)
+        offset = 0
+        while True:
+            chunk = os.pread(source_fd, 1024 * 1024, offset)
+            if not chunk:
+                break
+            _write_all(snapshot_fd, chunk)
+            offset += len(chunk)
+        os.fchmod(snapshot_fd, stat.S_IMODE(source_mode))
+        os.fsync(snapshot_fd)
+        if sys.platform.startswith("linux"):
+            import fcntl as linux_fcntl
+
+            seals = (
+                linux_fcntl.F_SEAL_SEAL
+                | linux_fcntl.F_SEAL_SHRINK
+                | linux_fcntl.F_SEAL_GROW
+                | linux_fcntl.F_SEAL_WRITE
+            )
+            linux_fcntl.fcntl(snapshot_fd, linux_fcntl.F_ADD_SEALS, seals)
+            if linux_fcntl.fcntl(snapshot_fd, linux_fcntl.F_GET_SEALS) & seals != seals:
+                raise BubblewrapLauncherError("bubblewrap executable snapshot could not be sealed")
+        os.lseek(snapshot_fd, 0, os.SEEK_SET)
+        result, snapshot_fd = snapshot_fd, -1
+        return result
+    except BubblewrapLauncherError:
+        raise
+    except OSError as exc:
+        raise BubblewrapLauncherError(
+            "bubblewrap executable snapshot could not be created"
+        ) from exc
+    finally:
+        if snapshot_fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(snapshot_fd)
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("short write while snapshotting bubblewrap")
+        view = view[written:]
+
+
+def _executable_identity(value: os.stat_result) -> tuple[int, int, int, int, int, int]:
+    return (
+        value.st_dev,
+        value.st_ino,
+        value.st_mode,
+        value.st_size,
+        value.st_mtime_ns,
+        value.st_ctime_ns,
+    )
+
+
+def _sha256_descriptor(fd: int) -> str:
+    digest = hashlib.sha256()
+    offset = 0
+    while True:
+        chunk = os.pread(fd, 1024 * 1024, offset)
+        if not chunk:
+            return digest.hexdigest()
+        digest.update(chunk)
+        offset += len(chunk)
+
+
+def _probe_version(
+    executable: Path,
+    *,
+    pass_fds: tuple[int, ...] = (),
+) -> tuple[int, int, int]:
     try:
         result = subprocess.run(  # noqa: S603 - resolved executable, fixed version argument
             [str(executable), "--version"],
@@ -569,6 +971,7 @@ def _probe_version(executable: Path) -> tuple[int, int, int]:
             errors="replace",
             timeout=_VERSION_TIMEOUT_S,
             env=dict(_CONTROL_ENV),
+            pass_fds=pass_fds,
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
@@ -602,6 +1005,16 @@ def _mount_identity(path: Path) -> _MountIdentity:
         device=path_stat.st_dev,
         inode=path_stat.st_ino,
         file_type=stat.S_IFMT(path_stat.st_mode),
+    )
+
+
+def _pinned_fd_identity(value: os.stat_result) -> _PinnedFdIdentity:
+    return _PinnedFdIdentity(
+        device=value.st_dev,
+        inode=value.st_ino,
+        mode=value.st_mode,
+        size=value.st_size,
+        modified_ns=value.st_mtime_ns,
     )
 
 

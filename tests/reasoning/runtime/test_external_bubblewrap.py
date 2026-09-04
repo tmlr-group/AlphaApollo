@@ -25,7 +25,10 @@ from alphaapollo.reasoning.runtime.external.launchers import (
 from alphaapollo.reasoning.runtime.external.launchers import bubblewrap as bubblewrap_module
 from alphaapollo.reasoning.runtime.external.launchers.bubblewrap import (
     BubblewrapCliRunner,
+    BubblewrapIdentity,
+    BubblewrapInvocation,
     BubblewrapLauncherError,
+    PinnedRuntimeAsset,
 )
 
 
@@ -70,7 +73,7 @@ def test_one_shot_builds_the_strict_plan_and_delegates_the_complete_lifecycle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workspace, agent = _paths(tmp_path)
-    bwrap, version_calls = _install_preflight(monkeypatch, tmp_path)
+    _bwrap, version_calls = _install_preflight(monkeypatch, tmp_path)
     cancel = threading.Event()
     delegated: list[tuple[list[str], dict[str, Any]]] = []
     expected = CliRun('{"result":"ok"}\n', "diagnostic\n", 0, timed_out=False)
@@ -106,8 +109,10 @@ def test_one_shot_builds_the_strict_plan_and_delegates_the_complete_lifecycle(
     inherited_fds = kwargs["pass_fds"]
     assert len(inherited_fds) == 2
     assert len(set(inherited_fds)) == 2
+    assert argv[0].startswith(f"/proc/{os.getpid()}/fd/")
+    launcher_snapshot_fd = int(argv[0].rsplit("/", 1)[1])
     assert argv == [
-        str(bwrap),
+        argv[0],
         "--die-with-parent",
         "--new-session",
         "--unshare-all",
@@ -174,7 +179,11 @@ def test_one_shot_builds_the_strict_plan_and_delegates_the_complete_lifecycle(
     for fd in inherited_fds:
         with pytest.raises(OSError):
             os.fstat(fd)
-    assert version_calls[0][0] == [str(bwrap), "--version"]
+    with pytest.raises(OSError):
+        os.fstat(launcher_snapshot_fd)
+    assert version_calls[0][0][0].startswith(f"/proc/{os.getpid()}/fd/")
+    assert version_calls[0][0][1:] == ["--version"]
+    assert version_calls[0][1]["pass_fds"] == ()
     assert "HOME" not in version_calls[0][1]["env"]
     assert version_calls[0][1]["timeout"] == 5.0
 
@@ -216,6 +225,18 @@ def test_interactive_open_uses_the_same_plan_and_shared_process_owner(
     assert kwargs["cancel"] is cancel
     assert kwargs["max_output_bytes"] == 98765
     assert "OPENAI_API_KEY" not in kwargs["env"]
+    launcher_snapshot_fd = int(argv[0].rsplit("/", 1)[1])
+    os.fstat(launcher_snapshot_fd)
+    for fd in kwargs["pass_fds"]:
+        os.fstat(fd)
+    callbacks = kwargs["cleanup_callbacks"]
+    assert len(callbacks) == 1
+    callbacks[0]()
+    with pytest.raises(OSError):
+        os.fstat(launcher_snapshot_fd)
+    for fd in kwargs["pass_fds"]:
+        with pytest.raises(OSError):
+            os.fstat(fd)
 
 
 @pytest.mark.parametrize(
@@ -341,7 +362,7 @@ def test_allowlisted_environment_cannot_smuggle_an_unmounted_host_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workspace, agent = _paths(tmp_path)
-    _install_preflight(monkeypatch, tmp_path)
+    _executable, version_calls = _install_preflight(monkeypatch, tmp_path)
     another_episode = tmp_path / "other-episode" / "private.sock"
     runner = BubblewrapCliRunner(
         runtime_assets={agent: "/runtime/bin/agent"},
@@ -354,6 +375,7 @@ def test_allowlisted_environment_cannot_smuggle_an_unmounted_host_path(
             workspace=workspace,
             env={"SAFE_SOCKET_PATH": str(another_episode)},
         )
+    assert version_calls == []
 
 
 def test_agent_argv_cannot_reference_unmounted_host_or_repository_paths(
@@ -361,7 +383,7 @@ def test_agent_argv_cannot_reference_unmounted_host_or_repository_paths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workspace, agent = _paths(tmp_path)
-    _install_preflight(monkeypatch, tmp_path)
+    _executable, version_calls = _install_preflight(monkeypatch, tmp_path)
     runner = BubblewrapCliRunner(runtime_assets={agent: "/runtime/bin/agent"})
 
     with pytest.raises(BubblewrapLauncherError, match="outside sandbox mounts"):
@@ -370,6 +392,7 @@ def test_agent_argv_cannot_reference_unmounted_host_or_repository_paths(
             workspace=workspace,
             env={},
         )
+    assert version_calls == []
 
 
 def test_linux_tmp_host_paths_are_projected_before_sandbox_paths() -> None:
@@ -507,6 +530,170 @@ def test_runtime_asset_replacement_after_runner_validation_fails_closed(
         runner.prepare_invocation([str(agent)], workspace=workspace, env={})
 
 
+def test_pinned_runtime_asset_copies_a_duplicate_of_the_verified_fd_not_its_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, agent = _paths(tmp_path)
+    _install_preflight(monkeypatch, tmp_path)
+    verified_fd = os.open(agent, os.O_RDONLY | os.O_CLOEXEC)
+    pinned = PinnedRuntimeAsset(
+        source_path=agent,
+        sandbox_path=Path("/runtime/bin/agent"),
+        fd=verified_fd,
+    )
+    reviewed = agent.with_name("reviewed-agent")
+    agent.rename(reviewed)
+    agent.write_text("unreviewed replacement", encoding="utf-8")
+    agent.chmod(0o755)
+    runner = BubblewrapCliRunner(pinned_runtime_assets=(pinned,))
+
+    try:
+        with runner.prepare_invocation(
+            [str(agent), f"--runtime={agent}"],
+            workspace=workspace,
+            env={},
+        ) as invocation:
+            mounted_fd = invocation.pass_fds[-1]
+            assert os.pread(mounted_fd, 4096, 0) == b"reviewed executable"
+            assert invocation.argv[-3:] == (
+                "--",
+                "/runtime/bin/agent",
+                "--runtime=/runtime/bin/agent",
+            )
+            assert (
+                "--perms",
+                "0755",
+                "--ro-bind-data",
+                str(mounted_fd),
+                "/runtime/bin/agent",
+            ) in tuple(
+                tuple(invocation.argv[index : index + 5])
+                for index, item in enumerate(invocation.argv)
+                if item == "--perms"
+            )
+        assert os.pread(verified_fd, 4096, 0) == b"reviewed executable"
+    finally:
+        os.close(verified_fd)
+
+
+def test_pinned_file_projection_has_a_fresh_cursor_for_every_invocation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, agent = _paths(tmp_path)
+    _install_preflight(monkeypatch, tmp_path)
+    verified_fd = os.open(agent, os.O_RDONLY | os.O_CLOEXEC)
+    pinned = PinnedRuntimeAsset(
+        source_path=agent,
+        sandbox_path=Path("/runtime/bin/agent"),
+        fd=verified_fd,
+    )
+    runner = BubblewrapCliRunner(pinned_runtime_assets=(pinned,))
+
+    try:
+        for _episode in range(2):
+            with runner.prepare_invocation(
+                [str(agent)],
+                workspace=workspace,
+                env={},
+            ) as invocation:
+                projected_fd = invocation.pass_fds[-1]
+                assert os.read(projected_fd, 4096) == b"reviewed executable"
+                assert os.read(projected_fd, 1) == b""
+    finally:
+        os.close(verified_fd)
+
+
+def test_pinned_directory_still_uses_fd_bind_instead_of_data_copy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, agent = _paths(tmp_path)
+    _install_preflight(monkeypatch, tmp_path)
+    runtime_directory = agent.parent
+    verified_fd = os.open(runtime_directory, os.O_RDONLY | os.O_CLOEXEC)
+    pinned = PinnedRuntimeAsset(
+        source_path=runtime_directory,
+        sandbox_path=Path("/runtime/reviewed"),
+        fd=verified_fd,
+    )
+    runner = BubblewrapCliRunner(pinned_runtime_assets=(pinned,))
+
+    try:
+        with runner.prepare_invocation(
+            [str(agent)],
+            workspace=workspace,
+            env={},
+        ) as invocation:
+            projected_fd = invocation.pass_fds[-1]
+            assert (
+                "--ro-bind-fd",
+                str(projected_fd),
+                "/runtime/reviewed",
+            ) in tuple(
+                tuple(invocation.argv[index : index + 3])
+                for index, item in enumerate(invocation.argv)
+                if item == "--ro-bind-fd"
+            )
+    finally:
+        os.close(verified_fd)
+
+
+def test_pinned_runtime_asset_fails_if_the_verified_fd_closes_or_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, agent = _paths(tmp_path)
+    _install_preflight(monkeypatch, tmp_path)
+    verified_fd = os.open(agent, os.O_RDONLY | os.O_CLOEXEC)
+    pinned = PinnedRuntimeAsset(
+        source_path=agent,
+        sandbox_path=Path("/runtime/bin/agent"),
+        fd=verified_fd,
+    )
+    runner = BubblewrapCliRunner(pinned_runtime_assets=(pinned,))
+    os.close(verified_fd)
+
+    with pytest.raises(BubblewrapLauncherError, match="no longer open|changed after verification"):
+        runner.prepare_invocation([str(agent)], workspace=workspace, env={})
+
+    changed_fd = os.open(agent, os.O_RDONLY | os.O_CLOEXEC)
+    changed = PinnedRuntimeAsset(
+        source_path=agent,
+        sandbox_path=Path("/runtime/bin/agent"),
+        fd=changed_fd,
+    )
+    changed_runner = BubblewrapCliRunner(pinned_runtime_assets=(changed,))
+    try:
+        os.fchmod(changed_fd, 0o700)
+        with pytest.raises(BubblewrapLauncherError, match="changed after verification"):
+            changed_runner.prepare_invocation(
+                [str(agent)],
+                workspace=workspace,
+                env={},
+            )
+    finally:
+        os.close(changed_fd)
+
+
+def test_pinned_runtime_assets_cannot_override_launcher_mounts(
+    tmp_path: Path,
+) -> None:
+    asset = tmp_path / "agent"
+    asset.write_text("agent", encoding="utf-8")
+    fd = os.open(asset, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        with pytest.raises(ValueError, match="overlaps launcher mount"):
+            PinnedRuntimeAsset(
+                source_path=asset,
+                sandbox_path=Path("/workspace/agent"),
+                fd=fd,
+            )
+    finally:
+        os.close(fd)
+
+
 def test_runtime_asset_targets_cannot_overlap_each_other(tmp_path: Path) -> None:
     first = tmp_path / "first"
     second = tmp_path / "second"
@@ -604,6 +791,20 @@ def test_preflight_wraps_a_version_probe_timeout(
         BubblewrapCliRunner(bwrap=str(executable)).preflight()
 
 
+def test_preflight_wraps_an_executable_open_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executable, _calls = _install_preflight(monkeypatch, tmp_path)
+
+    def deny_open(_path: object, _flags: int) -> int:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(bubblewrap_module.os, "open", deny_open)
+    with pytest.raises(BubblewrapLauncherError, match="could not be pinned"):
+        BubblewrapCliRunner(bwrap=str(executable)).preflight()
+
+
 def test_preflight_identity_exposes_the_checked_version_for_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -615,7 +816,58 @@ def test_preflight_identity_exposes_the_checked_version_for_metadata(
     assert identity.executable == executable
     assert identity.version == (0, 12, 3)
     assert identity.version_string == "0.12.3"
+    assert len(identity.executable_sha256) == 64
     assert BubblewrapCliRunner().minimum_version == (0, 12, 0)
+
+
+def test_public_launcher_identity_preserves_its_legacy_constructor() -> None:
+    identity = BubblewrapIdentity(Path("/usr/bin/bwrap"), (0, 12, 0))
+
+    assert identity.executable_sha256 == ""
+
+
+def test_public_invocation_preserves_legacy_fd_owner_constructor() -> None:
+    read_fd, write_fd = os.pipe()
+    owner = bubblewrap_module._FdOwner((read_fd,))
+    try:
+        invocation = BubblewrapInvocation(
+            ("bwrap",),
+            Path("/workspace"),
+            BubblewrapIdentity(Path("/usr/bin/bwrap"), (0, 12, 0)),
+            "none",
+            (),
+            {},
+            owner,
+        )
+
+        assert invocation.pass_fds == (read_fd,)
+        invocation.close()
+        assert invocation.pass_fds == ()
+    finally:
+        owner.close()
+        os.close(write_fd)
+
+
+def test_episode_rejects_launcher_sha_drift_before_executing_the_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, agent = _paths(tmp_path)
+    executable, version_calls = _install_preflight(monkeypatch, tmp_path)
+    runner = BubblewrapCliRunner(
+        bwrap=str(executable),
+        runtime_assets={agent: "/runtime/bin/agent"},
+        expected_version=(0, 12, 0),
+        expected_executable_sha256="0" * 64,
+    )
+
+    with pytest.raises(
+        BubblewrapLauncherError,
+        match="changed after composition preflight",
+    ):
+        runner.prepare_invocation([str(agent)], workspace=workspace, env={})
+
+    assert version_calls == []
 
 
 def test_registry_builds_bubblewrap_from_a_closed_options_document(tmp_path: Path) -> None:

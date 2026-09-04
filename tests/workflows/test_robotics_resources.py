@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows.resources as resources_module
@@ -20,6 +21,7 @@ from alphaapollo.reasoning.robotics import (
     AgenticVLAProvider,
     RunScopedVLAAdapter,
 )
+from alphaapollo.reasoning.robotics.methods.agentic import EVALUATION_TOOL_IDS
 from alphaapollo.reasoning.runtime.external.agents.pi import PiConfiguredDefaultIdentity
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.records import RoboticsRunManifest
@@ -895,6 +897,494 @@ def _configured_default_pi_raw_config(tmp_path: Path) -> dict[str, Any]:
         rollouts=[0],
     )
     return raw
+
+
+def _reviewed_codex_raw_config(
+    tmp_path: Path,
+    *,
+    auth_mode: str = "api_key",
+) -> dict[str, Any]:
+    perception = {
+        "type": "mcp",
+        "options": {
+            "endpoint": "http://127.0.0.1:8003/mcp",
+            "provider": "sam3-hf",
+            "model": "facebook/sam3",
+            "timeout_s": 30,
+        },
+    }
+    raw = _agent_raw_config(tmp_path, list(EVALUATION_TOOL_IDS), perception=perception)
+    raw["driver"]["options"].update(
+        max_turns=60,
+        max_vla_actions=25,
+        tool_timeout_s=720,
+    )
+    if auth_mode == "api_key":
+        provider = {
+            "base_url": "https://provider.example/v1",
+            "api_key_env": "CODEX_API_KEY",
+            "endpoint_identity": "openai-responses-v1",
+            "request_timeout_s": 300,
+        }
+    else:
+        provider = {
+            "credential_source": "codex_auth_file",
+            "auth_file": str(tmp_path / "codex-auth.json"),
+            "endpoint_identity": "chatgpt-codex-responses-v1",
+            "request_timeout_s": 300,
+        }
+    raw["runtimes"]["robot_agent"] = {
+        "type": "external",
+        "options": {
+            "agent": "codex",
+            "model": "gpt-5.6-luna",
+            "concurrency": 1,
+            "post_termination_grace_s": 30,
+            "tools": list(EVALUATION_TOOL_IDS),
+            "launcher": {
+                "type": "bubblewrap",
+                "options": {
+                    "bwrap": "bwrap",
+                    "network": "none",
+                    "max_output_bytes": 64 * 1024 * 1024,
+                },
+            },
+            "session": {
+                "profile": "mcp-only-app-server-v1",
+                "auth_mode": auth_mode,
+                "timeout_s": 900,
+                "reasoning_effort": "low",
+                "release_manifest": str(tmp_path / "codex-release.json"),
+                "release_root": str(tmp_path / "codex-release"),
+                "provider": provider,
+            },
+        },
+    }
+    return raw
+
+
+_CODEX_PREFLIGHT_IDENTITY = {
+    "launcher": {
+        "type": "bubblewrap",
+        "version": "0.12.0",
+        "executable_sha256": "0" * 64,
+        "network": "none",
+        "nested_user_namespaces": False,
+        "empty_home": True,
+        "workspace_policy": "fresh-episode-only",
+        "max_output_bytes": 64 * 1024 * 1024,
+        "provider_credential_in_sandbox": False,
+    },
+    "release": {
+        "manifest_sha256": "1" * 64,
+        "upstream_version": "0.151.0-alpha.7.2",
+        "upstream_revision": "2" * 40,
+        "upstream_source_sha256": "3" * 64,
+        "patch_identity": "alphaapollo-mcp-only-v1",
+        "patch_sha256": "4" * 64,
+        "entrypoint": {
+            "alphaapollo_revision": "a" * 40,
+            "source_sha256": {
+                "relay": "b" * 64,
+                "supervisor": "c" * 64,
+                "launcher": "d" * 64,
+            },
+            "staticx": {
+                "version": "0.14.2",
+                "revision": "e" * 40,
+                "source_sha256": "f" * 64,
+                "patch_identity": "alphaapollo-staticx-sealed-fd-v1",
+                "patch_sha256": "0" * 64,
+                "patched_wheel_sha256": "1" * 64,
+            },
+        },
+        "platform": {"os": "linux", "architecture": "x86_64", "libc": "glibc"},
+        "artifacts": {
+            role: {"sha256": digest * 64, "mode": "0755"}
+            for role, digest in (("codex", "5"), ("relay", "6"), ("supervisor", "7"))
+        },
+        "expected_version": "0.151.0-alpha.7.2",
+        "expected_user_agent": "codex_cli_rs/0.151.0-alpha.7.2",
+        "verification": {
+            "closed_manifest": True,
+            "artifact_sha256": True,
+            "artifact_mode": True,
+            "immutable_artifact_snapshot": True,
+            "entrypoint_provenance_schema": True,
+            "platform": True,
+            "pinned_file_descriptors": True,
+        },
+    },
+}
+
+
+def _disable_codex_constructor_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODEX_API_KEY", "host-only-test-secret")
+    monkeypatch.setattr(resources_module, "_probe_external_session", lambda *_args, **_kwargs: None)
+
+
+def _record_subscription_auth_probe(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    from alphaapollo.reasoning.runtime.external.agents._codex import subscription
+
+    calls: list[Path] = []
+    monkeypatch.delenv("CODEX_API_KEY", raising=False)
+    monkeypatch.setattr(
+        subscription,
+        "probe_subscription_auth_file",
+        lambda auth_file: calls.append(Path(auth_file)),
+    )
+    monkeypatch.setattr(resources_module, "_probe_external_session", lambda *_args, **_kwargs: None)
+    return calls
+
+
+def test_shipped_codex_auth_leaves_select_exact_explicit_modes() -> None:
+    config_dir = Path(__file__).resolve().parents[2] / "examples" / "robotics" / "configs" / "runs"
+    api_key = yaml.safe_load((config_dir / "libero_openpi_pi05_codex_agentic.yaml").read_text())[
+        "runtimes"
+    ]["robot_agent"]["options"]["session"]
+    subscription = yaml.safe_load(
+        (config_dir / "libero_openpi_pi05_codex_agentic_subscription.yaml").read_text()
+    )["runtimes"]["robot_agent"]["options"]["session"]
+
+    assert api_key["auth_mode"] == "api_key"
+    assert api_key["provider"] == {
+        "base_url": "${oc.env:ALPHAAPOLLO_CODEX_PROVIDER_BASE_URL}",
+        "api_key_env": "CODEX_API_KEY",
+        "endpoint_identity": "openai-responses-v1",
+        "request_timeout_s": 300,
+    }
+    assert subscription["auth_mode"] == "subscription"
+    assert subscription["provider"] == {
+        "credential_source": "codex_auth_file",
+        "auth_file": "${oc.env:ALPHAAPOLLO_CODEX_AUTH_FILE}",
+        "endpoint_identity": "chatgpt-codex-responses-v1",
+        "request_timeout_s": 300,
+    }
+
+
+def test_reviewed_codex_subscription_probes_only_the_selected_host_auth_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _record_subscription_auth_probe(monkeypatch)
+
+    resources_module.validate_composition_config(
+        parse_run_config(_reviewed_codex_raw_config(tmp_path, auth_mode="subscription"))
+    )
+
+    assert calls == [tmp_path / "codex-auth.json"]
+
+
+@pytest.mark.parametrize(
+    "auth_mode",
+    ["chatgpt_subscription", "chatgptAuthTokens", "API_KEY", "", []],
+)
+def test_reviewed_codex_rejects_every_non_public_auth_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_mode: object,
+) -> None:
+    _disable_codex_constructor_probe(monkeypatch)
+    raw = _reviewed_codex_raw_config(tmp_path)
+    raw["runtimes"]["robot_agent"]["options"]["session"]["auth_mode"] = auth_mode
+
+    with pytest.raises(ConfigError, match="auth_mode to be exactly"):
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+
+def test_reviewed_codex_requires_auth_mode_instead_of_inferring_from_provider(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _disable_codex_constructor_probe(monkeypatch)
+    raw = _reviewed_codex_raw_config(tmp_path)
+    del raw["runtimes"]["robot_agent"]["options"]["session"]["auth_mode"]
+
+    with pytest.raises(ConfigError, match="missing required keys: \\['auth_mode'\\]"):
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+
+@pytest.mark.parametrize("auth_mode", ["api_key", "subscription"])
+def test_reviewed_codex_never_falls_back_to_the_other_mode_provider_shape(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_mode: str,
+) -> None:
+    _disable_codex_constructor_probe(monkeypatch)
+    other_mode = "subscription" if auth_mode == "api_key" else "api_key"
+    raw = _reviewed_codex_raw_config(tmp_path, auth_mode=auth_mode)
+    raw["runtimes"]["robot_agent"]["options"]["session"]["provider"] = _reviewed_codex_raw_config(
+        tmp_path, auth_mode=other_mode
+    )["runtimes"]["robot_agent"]["options"]["session"]["provider"]
+
+    with pytest.raises(ConfigError, match="contains unknown keys"):
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+
+def test_reviewed_codex_subscription_rejects_an_unsafe_auth_file_before_resources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from alphaapollo.reasoning.runtime.external.agents._codex import subscription
+
+    monkeypatch.delenv("CODEX_API_KEY", raising=False)
+
+    def reject(_auth_file: Path) -> None:
+        raise subscription.SubscriptionCredentialError("unsafe fixture path")
+
+    monkeypatch.setattr(subscription, "probe_subscription_auth_file", reject)
+
+    with pytest.raises(ConfigError, match="could not validate its secure host auth file") as error:
+        resources_module.validate_composition_config(
+            parse_run_config(_reviewed_codex_raw_config(tmp_path, auth_mode="subscription"))
+        )
+
+    assert str(tmp_path) not in str(error.value)
+
+
+def test_reviewed_codex_config_uses_one_strict_task_socket_transport(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _disable_codex_constructor_probe(monkeypatch)
+    config = parse_run_config(_reviewed_codex_raw_config(tmp_path))
+
+    resources_module.validate_composition_config(config)
+    runtime = resources_module._build_external_runtime(
+        config.runtimes["robot_agent"],
+        dict(config.runtimes["robot_agent"].options),
+        EVALUATION_TOOL_IDS,
+        environment_factory=lambda _task: object(),
+        runner=resources_module._build_external_cli_runner(
+            dict(config.runtimes["robot_agent"].options)["launcher"],
+            where="runtimes.robot_agent.options.launcher",
+        ),
+        where="runtimes.robot_agent",
+    )
+    try:
+        assert runtime._environment_capability_transport == "mcp_task_socket"
+        assert runtime._environment_tool_ids == EVALUATION_TOOL_IDS
+        assert runtime._environment_task_socket_public_path == Path(
+            "/workspace/.alphaapollo-task.sock"
+        )
+    finally:
+        runtime.close()
+
+
+def test_reviewed_codex_runtime_pins_the_preflight_manifest_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from alphaapollo.reasoning.runtime import external as external_registry
+
+    _disable_codex_constructor_probe(monkeypatch)
+    config = parse_run_config(_reviewed_codex_raw_config(tmp_path))
+    resource = config.runtimes["robot_agent"]
+    options = dict(resource.options)
+    captured: list[dict[str, Any]] = []
+
+    def recording_session_factory(
+        agent: str,
+        session_options: Mapping[str, Any],
+        *,
+        runner: object,
+    ) -> Any:
+        assert agent == "codex"
+        assert runner is not None
+        captured.append(dict(session_options))
+        return lambda: object()
+
+    monkeypatch.setattr(external_registry, "session_factory", recording_session_factory)
+    runtime = resources_module._build_external_runtime(
+        resource,
+        options,
+        EVALUATION_TOOL_IDS,
+        environment_factory=lambda _task: object(),
+        runner=resources_module._build_external_cli_runner(
+            options["launcher"],
+            where="runtimes.robot_agent.options.launcher",
+        ),
+        session_overrides={
+            "expected_manifest_sha256": "a" * 64,
+            "expected_launcher_version": "0.12.0",
+            "expected_launcher_sha256": "b" * 64,
+        },
+        where="runtimes.robot_agent",
+    )
+    try:
+        assert captured[0]["expected_manifest_sha256"] == "a" * 64
+        assert captured[0]["expected_launcher_version"] == "0.12.0"
+        assert captured[0]["expected_launcher_sha256"] == "b" * 64
+        assert "expected_manifest_sha256" not in resource.options["session"]
+        assert "expected_launcher_version" not in resource.options["session"]
+        assert "expected_launcher_sha256" not in resource.options["session"]
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize(
+    ("mutation", "match"),
+    [
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"]["launcher"]["options"].update(
+                network="host"
+            ),
+            "network='none'",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"]["launcher"]["options"].update(
+                pass_env=["CODEX_API_KEY"]
+            ),
+            "pass_env cannot include",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"]["session"].update(
+                profile="legacy"
+            ),
+            "session.profile",
+        ),
+        (
+            lambda raw: raw["driver"]["options"].update(max_turns=59),
+            "max_turns=60",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(
+                tools=list(reversed(EVALUATION_TOOL_IDS))
+            ),
+            "exactly match",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"]["session"]["provider"].update(
+                request_timeout_s=301
+            ),
+            "request_timeout_s must be 300",
+        ),
+        (
+            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(agent="claude_code"),
+            "requires the reviewed agent 'codex'",
+        ),
+    ],
+)
+def test_reviewed_codex_config_fails_closed_on_condition_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation: Any,
+    match: str,
+) -> None:
+    _disable_codex_constructor_probe(monkeypatch)
+    raw = _reviewed_codex_raw_config(tmp_path)
+    mutation(raw)
+
+    with pytest.raises(ConfigError, match=match):
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+
+def test_reviewed_codex_preflight_fails_before_openpi_start(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _disable_codex_constructor_probe(monkeypatch)
+    started = False
+
+    def fail_preflight(*_args: object, **_kwargs: object) -> dict[str, Any]:
+        raise ConfigError("reviewed release rejected")
+
+    def start_openpi(_deployment: object) -> object:
+        nonlocal started
+        started = True
+        raise AssertionError("OpenPI must not start before Codex preflight")
+
+    monkeypatch.setattr(resources_module, "_preflight_codex_robotics_runtime", fail_preflight)
+    monkeypatch.setattr(resources_module, "_start_managed_openpi", start_openpi)
+
+    with pytest.raises(ConfigError, match="reviewed release rejected"):
+        compose_robotics_evaluation_resources(
+            parse_run_config(_reviewed_codex_raw_config(tmp_path))
+        )
+
+    assert started is False
+
+
+@pytest.mark.parametrize(
+    ("auth_mode", "codex_auth_protocol", "endpoint_identity"),
+    [
+        ("api_key", None, "openai-responses-v1"),
+        ("subscription", "chatgptAuthTokens", "chatgpt-codex-responses-v1"),
+    ],
+)
+def test_reviewed_codex_manifest_identity_is_verified_and_location_free(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_mode: str,
+    codex_auth_protocol: str | None,
+    endpoint_identity: str,
+) -> None:
+    class _PerceptionSpy(_CloseSpy):
+        def inspect(self, _request: object) -> object:
+            raise AssertionError("manifest composition must not call perception")
+
+    if auth_mode == "api_key":
+        _disable_codex_constructor_probe(monkeypatch)
+    else:
+        _record_subscription_auth_probe(monkeypatch)
+    _install_healthy_policy(monkeypatch)
+    monkeypatch.setattr(
+        resources_module,
+        "_preflight_codex_robotics_runtime",
+        lambda *_args, **_kwargs: _CODEX_PREFLIGHT_IDENTITY,
+    )
+    monkeypatch.setattr(
+        resources_module,
+        "_robotics_perception_provider",
+        lambda *_args, **_kwargs: _PerceptionSpy(),
+    )
+
+    with compose_robotics_evaluation_resources(
+        parse_run_config(_reviewed_codex_raw_config(tmp_path, auth_mode=auth_mode))
+    ) as resources:
+        method = resources.method
+        encoded = json.dumps(method, sort_keys=True)
+        assert method["agent"] == "codex"
+        assert method["runner"] == "codex_app_server"
+        assert method["max_turns"] == 60
+        assert method["tools"] == list(EVALUATION_TOOL_IDS)
+        assert len(method["tool_schema_sha256"]) == 64
+        assert (
+            method["generation_backend"]["config"]["mcp_schema_sha256"]
+            == method["tool_schema_sha256"]
+        )
+        assert method["identity_verified"] is True
+        assert method["generation_backend"]["config"]["launcher"]["network"] == "none"
+        assert method["release_manifest_sha256"] == "1" * 64
+        assert method["auth_mode"] == auth_mode
+        assert method["generation_backend"]["config"]["auth_mode"] == auth_mode
+        assert (
+            method["generation_backend"]["config"]["provider"]["endpoint_identity"]
+            == endpoint_identity
+        )
+        if codex_auth_protocol is None:
+            assert "codex_auth_protocol" not in method
+            assert "codex_auth_protocol" not in method["generation_backend"]["config"]
+        else:
+            assert method["codex_auth_protocol"] == codex_auth_protocol
+            assert (
+                method["generation_backend"]["config"]["codex_auth_protocol"] == codex_auth_protocol
+            )
+        assert "provider.example" not in encoded
+        assert "host-only-test-secret" not in encoded
+        assert str(tmp_path) not in encoded
+
+        RoboticsRunManifest(
+            requested_scope="diagnostic",
+            profile={"digest": "a" * 64},
+            dataset={"digest": "b" * 64},
+            evaluator={"revision": "evaluator-1"},
+            schedule={"digest": "c" * 64, "episode_count": 1},
+            adapter=resources.adapter_identity,
+            deployment=resources.deployment_identity,
+            backend=resources.backend_identity,
+            method=method,
+        )
 
 
 def test_external_pi_driver_composes_the_issue_374_configured_default(

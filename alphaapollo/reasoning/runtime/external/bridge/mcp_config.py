@@ -34,6 +34,7 @@ from typing import Any
 from alphaapollo.common.execution.tools.base import PUBLIC_TOOL_IDS
 
 __all__ = [
+    "BRIDGE_INSTRUCTIONS",
     "BRIDGE_MODULE",
     "BRIDGE_SERVER_NAME",
     "alphaapollo_bridge",
@@ -51,6 +52,14 @@ BRIDGE_MODULE = "alphaapollo.reasoning.runtime.external.bridge.mcp_server"
 #: Declared here rather than in the server so composition can name it without
 #: importing the optional ``mcp`` dependency.
 BRIDGE_SERVER_NAME = "alphaapollo"
+
+#: The trusted description advertised during MCP initialize. Codex preserves
+#: this text as the model-visible namespace description, so the model proxy
+#: validates this same canonical value.
+BRIDGE_INSTRUCTIONS = (
+    "AlphaApollo workspace tools. They run in an isolated sandbox rooted at /workspace, "
+    "not in your own working directory, and that sandbox persists for this session."
+)
 
 _STDIO_KEYS = frozenset({"command", "args", "env"})
 _HTTP_KEYS = frozenset({"url", "headers"})
