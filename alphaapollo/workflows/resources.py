@@ -1974,9 +1974,7 @@ class _OpenPIDeploymentSpec:
 
 
 def _openpi_deployment_spec(
-    resource: ResourceConfig,
-    *,
-    adapter_identity: object | None = None,
+    resource: ResourceConfig, *, adapter_identity: object
 ) -> _OpenPIDeploymentSpec:
     if resource.type != "openpi":
         raise ConfigError("deployment.type must be 'openpi'")
@@ -2036,15 +2034,10 @@ def _openpi_deployment_spec(
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
 
-    if adapter_identity is None:
-        from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
-
-        adapter_identity = LIBERO_OPENPI_ADAPTER_IDENTITY
-    adapter = adapter_identity
     required_identity = {
-        "openpi_source_revision": adapter.openpi_source_revision,
-        "policy_config": adapter.policy_config,
-        "model_type": adapter.model_type,
+        "openpi_source_revision": adapter_identity.openpi_source_revision,
+        "policy_config": adapter_identity.policy_config,
+        "model_type": adapter_identity.model_type,
     }
     for key, required in required_identity.items():
         if key in expected and expected[key] != required:
@@ -2349,6 +2342,11 @@ def compose_robotics_evaluation_resources(
             "port": deployment.port,
             "api_key": api_key,
             "expected": deployment.expected,
+            # The client's own default accepts only the LIBERO fork pin; a
+            # RoboCasa deployment speaks the robocasa-benchmark fork, so the
+            # accepted set is the selected adapter's pin (which
+            # _openpi_deployment_spec already forced expected to match).
+            "accepted_source_revisions": (adapter_identity.openpi_source_revision,),
             "startup_timeout_s": deployment.startup_timeout_s,
             "infer_timeout_s": deployment.infer_timeout_s,
         }

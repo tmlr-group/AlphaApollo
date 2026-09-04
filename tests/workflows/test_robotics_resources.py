@@ -172,7 +172,16 @@ def _healthy_policy_type(instances: list[Any]) -> type[Any]:
             startup_timeout_s: float,
             infer_timeout_s: float,
             startup_probe: object | None = None,
+            accepted_source_revisions: object | None = None,
         ) -> None:
+            # Replay the real pre-network gate so compose tests are also
+            # wiring tests: a benchmark whose adapter pin the client would
+            # refuse (the PR #434 review deadlock) fails here, not in prod.
+            from alphaapollo.common.generation.vla.openpi import _validate_expected_identity
+
+            _validate_expected_identity(
+                expected, accepted_source_revisions=accepted_source_revisions
+            )
             if startup_probe is not None:
                 assert callable(startup_probe)
                 startup_probe()
@@ -181,6 +190,7 @@ def _healthy_policy_type(instances: list[Any]) -> type[Any]:
             self.api_key = api_key
             self.startup_timeout_s = startup_timeout_s
             self.infer_timeout_s = infer_timeout_s
+            self.accepted_source_revisions = accepted_source_revisions
             self.close_calls = 0
             observed = dict(expected)
             observed["checkpoint_identity_verified"] = False

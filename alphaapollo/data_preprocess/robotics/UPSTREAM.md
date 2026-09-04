@@ -226,7 +226,14 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
   method adapter no longer blocks: the OpenPI chunk gate selects the
   adapter identity per benchmark (this Profile's `prediction_horizon: 50`
   matches `RoboCasaOpenPIAdapter`'s native chunk; LIBERO keeps its own 10),
-  and the compose path builds the 12-D RoboCasa OpenPI adapter. The
+  and the compose path builds the 12-D RoboCasa OpenPI adapter. The shared
+  OpenPI client's revision gate is keyed the same way: compose offers the
+  selected adapter's fork pin as the accepted revision set (the client's
+  own default remains the LIBERO pin), and a compose-level test replays the
+  real pre-network identity gate on that wiring — a review round found every
+  robocasa composition dying at the client's single hard-coded LIBERO pin
+  before the adapter was reachable, invisible to tests that stubbed the
+  policy class. The
   adapter is validated end-to-end on the real runtime (A800, GPU): backend
   → projection → adapter → fork pi05 server → 50×12 actions → backend
   execute, steady-state inference 0.08–0.11 s. Past that, under any real
@@ -263,6 +270,13 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
   closed on the instruction check), so `--check` should run on the
   evaluation host before scored runs and an asset digest belongs in the
   sidecar.
+- Known follow-up in the adapter layer: `RoboCasaOpenPIAdapter` is a
+  deliberate self-contained mirror of `LiberoOpenPIAdapter` (each file is an
+  auditable pinned contract for one fork; see the adapter's module docstring).
+  The ~400-line shared skeleton should be extracted in its own mechanical
+  change once a third benchmark's adapter or a reviewer request makes the
+  shared shape stable; until then the mirrored failure-path tests are the
+  drift guard.
 - Real-runtime evidence (robocasa 1.0.1 + mujoco 3.3.1 + numpy 2.2.5, EGL on
   one A100): the backend's sample→replay→reset→step→oracle→close chain ran
   live for one atomic scenario (12-D PandaOmron actions, three 128×128

@@ -242,7 +242,7 @@ class PublicRobotRGBView:
 
 @dataclass(frozen=True, slots=True)
 class PublicRobotProprioception:
-    """Selected robot state with fixed shapes, units, and coordinate frame.
+    """Selected robot state with fixed units and coordinate frame.
 
     Joint positions are radians, gripper joint positions are metres, the
     end-effector position is metres in the Backend world frame, and its
@@ -254,7 +254,10 @@ class PublicRobotProprioception:
     """
 
     joint_positions_rad: tuple[float, ...] | Sequence[float] | None = None
-    gripper_joint_positions_m: tuple[float, float] | Sequence[float] | None = None
+    # Gripper DOF count is embodiment-specific (the pinned LIBERO and RoboCasa
+    # arms both have two fingers, but the DTO is robot-generic), so the width
+    # stays open here; consumers that need a fixed width validate it.
+    gripper_joint_positions_m: tuple[float, ...] | Sequence[float] | None = None
     end_effector_position_m: tuple[float, float, float] | Sequence[float] | None = None
     end_effector_quaternion_xyzw: tuple[float, float, float, float] | Sequence[float] | None = None
     base_position_m: tuple[float, float, float] | Sequence[float] | None = None

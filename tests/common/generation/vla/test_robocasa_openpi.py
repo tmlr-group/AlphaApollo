@@ -29,7 +29,10 @@ from alphaapollo.common.generation.vla.adapters.robocasa_openpi import (
     OPENPI_POLICY_CONFIG,
     OPENPI_SOURCE_REVISION,
     QUATERNION_NORM_TOLERANCE,
+    ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+    STATE_REVISION,
     RoboCasaOpenPICompatibilityError,
+    RoboCasaOpenPIEvidenceError,
     RoboCasaOpenPIProtocolError,
 )
 
@@ -151,6 +154,17 @@ def _views(store: ArtifactStore) -> tuple[PublicRobotRGBView, ...]:
             artifact_ref=_stored_ref(store, _png(right)),
             orientation=RobotImageOrientation.RAW,
         ),
+    )
+
+
+def _replace_view(view: PublicRobotRGBView, **updates: Any) -> PublicRobotRGBView:
+    """Rebuild one view with changed fields (pydantic models have no replace)."""
+
+    return PublicRobotRGBView(
+        name=updates.get("name", view.name),
+        role=updates.get("role", view.role),
+        artifact_ref=updates.get("artifact_ref", view.artifact_ref),
+        orientation=updates.get("orientation", view.orientation),
     )
 
 
@@ -430,7 +444,189 @@ def test_adapter_maps_camera_roles_to_the_official_input_slots(
 
     _infer(_adapter(policy, store), _observation(store))
     inputs = policy.inputs[0]
-    # 调用顺序 = _CAMERA_ROLES = (FIXED, WRIST, AUXILIARY)；槽位映射必须一致。
+    # The call order follows _CAMERA_ROLES = (FIXED, WRIST, AUXILIARY); the
+    # slot mapping must agree with it.
     assert inputs["observation/image"][0, 0, 0] == 0
     assert inputs["observation/wrist_image"][0, 0, 0] == 1
     assert inputs["observation/right_image"][0, 0, 0] == 2
+
+
+def test_identity_serializes_every_pinned_revision() -> None:
+    """Every transform whose drift would corrupt inference silently carries a
+    provenance string in the serialized identity — including the 16-D state
+    order, which was previously pinned as a constant but never recorded.
+    """
+
+    identity = ROBOCASA_OPENPI_ADAPTER_IDENTITY.to_dict()
+    assert identity["state_revision"] == STATE_REVISION
+    for key in ("image_transform_revision", "action_extraction_revision", "state_revision"):
+        assert identity[key].startswith("robocasa-benchmark/openpi@")
+        assert OPENPI_SOURCE_REVISION in identity[key]
+
+
+# --- failure paths -----------------------------------------------------------
+#
+# Mirrors of the LIBERO suite's failure coverage for the branches this adapter
+# duplicates: a regression copied (or miscopied) from libero_openpi must turn
+# one of these red instead of passing silently.
+
+
+@pytest.mark.parametrize("drop", ["fixed", "wrist"])
+def test_adapter_rejects_an_absent_required_camera_role(
+    tmp_path: Path, image_tools_stub: list[np.ndarray], drop: str
+) -> None:
+    store = ArtifactStore(tmp_path)
+    fixed, wrist, right = _views(store)
+    views = {"fixed": (wrist, right), "wrist": (fixed, right)}[drop]
+
+    with pytest.raises(RoboCasaOpenPIProtocolError, match="missing"):
+        _infer(_adapter(_FakePolicy(), store), _observation(store, views=views))
+
+
+@pytest.mark.parametrize("views_name", ["double_fixed", "double_wrist"])
+def test_adapter_rejects_duplicate_required_cameras(
+    tmp_path: Path, image_tools_stub: list[np.ndarray], views_name: str
+) -> None:
+    store = ArtifactStore(tmp_path)
+    fixed, wrist, right = _views(store)
+    second_fixed = _replace_view(fixed, name="fixed_camera_2")
+    second_wrist = _replace_view(wrist, name="wrist_camera_2")
+    views = {
+        "double_fixed": (fixed, second_fixed, right),
+        "double_wrist": (fixed, wrist, second_wrist),
+    }[views_name]
+
+    with pytest.raises(RoboCasaOpenPIProtocolError, match="exactly one"):
+        _infer(_adapter(_FakePolicy(), store), _observation(store, views=views))
+
+
+def test_adapter_rejects_a_missing_state_field(
+    tmp_path: Path, image_tools_stub: list[np.ndarray]
+) -> None:
+    store = ArtifactStore(tmp_path)
+
+    with pytest.raises(RoboCasaOpenPIProtocolError, match="base_position_m is required"):
+        _infer(
+            _adapter(_FakePolicy(), store),
+            _observation(store, proprioception=_proprioception(base_position_m=None)),
+        )
+
+
+def test_adapter_rejects_a_wrong_width_state_field(
+    tmp_path: Path, image_tools_stub: list[np.ndarray]
+) -> None:
+    """The schema pins the pose widths itself; the gripper width is
+    embodiment-open there, so the adapter's own (2,) gate is the only guard
+    and must fail loudly on a wrong-width gripper.
+    """
+
+    store = ArtifactStore(tmp_path)
+
+    with pytest.raises(RoboCasaOpenPIProtocolError, match="must have shape"):
+        _infer(
+            _adapter(_FakePolicy(), store),
+            _observation(
+                store, proprioception=_proprioception(gripper_joint_positions_m=(0.04, 0.05, 0.06))
+            ),
+        )
+
+
+def test_adapter_rejects_tampered_or_mismatched_artifacts(
+    tmp_path: Path, image_tools_stub: list[np.ndarray]
+) -> None:
+    """A ref whose id and hash disagree is refused by the store; a loader
+    that returns different bytes than the ref's digest is refused here.
+    """
+
+    store = ArtifactStore(tmp_path)
+    fixed, wrist, right = _views(store)
+
+    forged = _replace_view(
+        fixed, artifact_ref=fixed.artifact_ref.model_copy(update={"hash": "0" * 64})
+    )
+    with pytest.raises(RoboCasaOpenPIEvidenceError, match="cannot resolve"):
+        _infer(_adapter(_FakePolicy(), store), _observation(store, views=(forged, wrist, right)))
+
+    fixed_frame, _, _ = _raw_frames()
+    wrong_content = _png(fixed_frame[::-1])
+    with pytest.raises(RoboCasaOpenPIEvidenceError, match="hash mismatch"):
+        _infer(
+            RoboCasaOpenPIAdapter(policy=_FakePolicy(), load_artifact=lambda ref: wrong_content),
+            _observation(store),
+        )
+
+
+def test_adapter_rejects_a_non_png_artifact(
+    tmp_path: Path, image_tools_stub: list[np.ndarray]
+) -> None:
+    store = ArtifactStore(tmp_path)
+    _, wrist, right = _views(store)
+
+    with pytest.raises(RoboCasaOpenPIEvidenceError, match="not a readable PNG"):
+        _infer(
+            _adapter(_FakePolicy(), store),
+            _observation(
+                store,
+                views=(
+                    PublicRobotRGBView(
+                        name="fixed_camera",
+                        role=RobotCameraRole.FIXED,
+                        artifact_ref=_stored_ref(store, b"definitely not a png"),
+                        orientation=RobotImageOrientation.RAW,
+                    ),
+                    wrist,
+                    right,
+                ),
+            ),
+        )
+
+
+def test_adapter_wraps_loader_failures_as_evidence(
+    tmp_path: Path, image_tools_stub: list[np.ndarray]
+) -> None:
+    """A loader's ValueError is normalized evidence corruption; anything it
+    returns must be the bytes the digest is computed over.
+    """
+
+    store = ArtifactStore(tmp_path)
+    observation = _observation(store)
+
+    def missing(ref: ArtifactRef) -> bytes:
+        raise ValueError("artifact not found")
+
+    with pytest.raises(RoboCasaOpenPIEvidenceError, match="cannot resolve"):
+        _infer(RoboCasaOpenPIAdapter(policy=_FakePolicy(), load_artifact=missing), observation)
+
+    with pytest.raises(RoboCasaOpenPIEvidenceError, match="must return bytes"):
+        _infer(
+            RoboCasaOpenPIAdapter(policy=_FakePolicy(), load_artifact=lambda ref: "not bytes"),
+            _observation(store),
+        )
+
+
+@pytest.mark.parametrize("prompt", [None, "", "   "])
+def test_adapter_rejects_an_invalid_prompt(
+    tmp_path: Path, image_tools_stub: list[np.ndarray], prompt: object
+) -> None:
+    store = ArtifactStore(tmp_path)
+
+    with pytest.raises(RoboCasaOpenPIProtocolError, match="prompt"):
+        _adapter(_FakePolicy(), store).infer(observation=_observation(store), prompt=prompt)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        {"no_actions_here": 1},
+        [1, 2, 3],
+        {"actions": np.zeros((NATIVE_ACTION_CHUNK_SIZE, NATIVE_ACTION_DIM), dtype=np.int64)},
+    ],
+)
+def test_adapter_rejects_malformed_policy_output(
+    tmp_path: Path, image_tools_stub: list[np.ndarray], output: Any
+) -> None:
+    store = ArtifactStore(tmp_path)
+    policy = _FakePolicy(output=output)
+
+    with pytest.raises(RoboCasaOpenPIProtocolError):
+        _infer(_adapter(policy, store), _observation(store))

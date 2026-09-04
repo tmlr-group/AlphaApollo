@@ -1339,3 +1339,66 @@ def test_robocasa_real_driver_chunk_gate_accepts_50_and_refuses_49(
     bad = parse_run_config(_real_robocasa_config(tmp_path / "bad", prediction_horizon=49))
     with pytest.raises(ConfigError, match="'robocasa'.*chunk size 50"):
         validate_composition_config(bad)
+
+
+def test_canonical_robocasa_profile_pins_the_official_chunk_and_replan() -> None:
+    """The packaged yaml is the scored-path contract. The fake-driver
+    compose tests return before the chunk gate compares anything, so the
+    canonical 50/5 must be pinned directly (a silent yaml edit would
+    otherwise pass every offline test).
+    """
+
+    from alphaapollo.workflows.config import _canonical_robot_evaluation_profile
+
+    profile = _canonical_robot_evaluation_profile("robocasa365_v1")
+    assert profile.benchmark == "robocasa"
+    assert profile.prediction_horizon == 50
+    assert profile.replan_steps == 5
+
+
+def test_compose_wires_the_robocasa_client_revision_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #434 review deadlock: the shared client accepted only the LIBERO
+    fork pin, so every robocasa composition died at policy construction,
+    before its adapter was ever reachable — and every compose test passed
+    because the policy class was monkeypatched away. This test replays the
+    real pre-network gate on the exact wiring compose performs (the shared
+    healthy-policy fake delegates to it): the client must be offered, and
+    accept, the selected adapter's fork revision.
+    """
+
+    from alphaapollo.common.generation.vla.openpi import _validate_expected_identity
+    from alphaapollo.workflows.resources import compose_robotics_evaluation_resources
+    from tests.workflows.test_robotics_resources import _install_healthy_policy
+
+    raw = _real_robocasa_config(tmp_path, prediction_horizon=50)
+    deployment = raw["deployment"]
+    assert isinstance(deployment, dict)
+    deployment["options"]["lifecycle"] = "external"
+    deployment["options"].pop("checkpoint", None)
+    deployment["options"].pop("shutdown_timeout_s", None)
+
+    policies = _install_healthy_policy(monkeypatch)
+    resources = compose_robotics_evaluation_resources(parse_run_config(raw))
+    resources.close()
+
+    assert [policy.accepted_source_revisions for policy in policies] == [
+        (ROBOCASA_OPENPI_ADAPTER_IDENTITY.openpi_source_revision,)
+    ]
+
+    # The gate this test exists for: without the call site passing the
+    # adapter's pin, the client's LIBERO-only default must refuse the
+    # robocasa identity — that refusal is what the original bug bypassed
+    # only because tests never reached the real validator.
+    robocasa_expected = {
+        "openpi_source_revision": ROBOCASA_OPENPI_ADAPTER_IDENTITY.openpi_source_revision,
+        "policy_config": ROBOCASA_OPENPI_ADAPTER_IDENTITY.policy_config,
+        "checkpoint_identity": "robocasa-checkpoint-id",
+    }
+    with pytest.raises(ValueError, match="accepted OpenPI revisions"):
+        _validate_expected_identity(robocasa_expected)
+    _validate_expected_identity(
+        robocasa_expected,
+        accepted_source_revisions=(ROBOCASA_OPENPI_ADAPTER_IDENTITY.openpi_source_revision,),
+    )

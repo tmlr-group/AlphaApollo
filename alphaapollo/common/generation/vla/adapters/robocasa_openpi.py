@@ -16,11 +16,19 @@
 
 This module owns only the model boundary: select the three public camera roles,
 decode the content-addressed PNG artifacts, flip the raw bottom-up buffers
-upright (verified by same-scene byte comparison against the reference
-wrapper) before ``resize_with_pad``, project public proprioception onto the
-ordered 16-D fork state, and validate the complete native 12-D action chunk of
-50. It never resets or steps a robot backend, slices a chunk, retries
-inference, or owns policy lifecycle.
+upright before ``resize_with_pad`` (the orientation selected by a same-scene
+byte comparison against the reference wrapper — see the ``_image`` note for
+the measured residual), project public proprioception onto the ordered 16-D
+fork state, and validate the complete native 12-D action chunk of 50. It never
+resets or steps a robot backend, slices a chunk, retries inference, or owns
+policy lifecycle.
+
+The skeleton is deliberately a self-contained mirror of ``libero_openpi``
+rather than a shared base: each adapter file is an auditable, pinned contract
+for one benchmark's fork (different revisions, error types, and constants),
+and drift between the copies is guarded by the mirrored failure-path tests in
+this package. Extracting the shared skeleton is a recorded follow-up, to be
+done as its own mechanical change.
 """
 
 from __future__ import annotations
@@ -69,15 +77,19 @@ NATIVE_ACTION_CHUNK_SIZE = 50
 QUATERNION_NORM_TOLERANCE = 1e-6
 
 ADAPTER_REVISION = "alphaapollo-openpi-robocasa-v2"
+# The flip lives in the fork's gym wrapper, not the eval entrypoint: the
+# wrapper hands the client an upright image (``img[::-1, :, :]``), while the
+# eval script only resizes. This adapter starts from the backend's raw
+# bottom-up artifact, so it performs the same flip itself.
 IMAGE_TRANSFORM_REVISION = (
-    f"robocasa-benchmark/openpi@{OPENPI_SOURCE_REVISION}:examples/robocasa/main.py::"
-    "flipud_from_raw+resize_with_pad_224+convert_to_uint8"
+    f"robocasa-benchmark/openpi@{OPENPI_SOURCE_REVISION}:"
+    "robocasa/wrappers/gym_wrapper.py::flipud_from_raw+"
+    "examples/robocasa/main.py::resize_with_pad_224+convert_to_uint8"
 )
 ACTION_EXTRACTION_REVISION = (
     f"robocasa-benchmark/openpi@{OPENPI_SOURCE_REVISION}:"
     "src/openpi/policies/robocasa_policy.py::RobocasaOutputs(actions[..., :12])"
 )
-
 STATE_REVISION = (
     "robocasa-benchmark/openpi@"
     f"{OPENPI_SOURCE_REVISION}:examples/robocasa/main.py::state=concat("
@@ -97,6 +109,20 @@ _STATE_FIELDS = (
 )
 _STATE_FIELD_WIDTHS = (3, 4, 3, 4, 2)
 
+# The three public camera roles the fork's three input slots consume, in the
+# order the state assembly reads them (fixed left agentview, wrist, exactly
+# one auxiliary = right agentview).
+_CAMERA_ROLES = (
+    RobotCameraRole.FIXED,
+    RobotCameraRole.WRIST,
+    RobotCameraRole.AUXILIARY,
+)
+
+# Missing or corrupt evidence is normalized by loaders as ``ValueError``.
+# Storage and runtime failures must propagate so evaluation marks the run
+# system-invalid.
+ArtifactLoader = Callable[[ArtifactRef], bytes]
+
 
 @dataclass(frozen=True, slots=True)
 class RoboCasaOpenPIAdapterIdentity:
@@ -114,6 +140,7 @@ class RoboCasaOpenPIAdapterIdentity:
     adapter_revision: str
     image_transform_revision: str
     action_extraction_revision: str
+    state_revision: str
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -129,6 +156,7 @@ class RoboCasaOpenPIAdapterIdentity:
             "adapter_revision": self.adapter_revision,
             "image_transform_revision": self.image_transform_revision,
             "action_extraction_revision": self.action_extraction_revision,
+            "state_revision": self.state_revision,
         }
 
 
@@ -145,6 +173,7 @@ ROBOCASA_OPENPI_ADAPTER_IDENTITY = RoboCasaOpenPIAdapterIdentity(
     adapter_revision=ADAPTER_REVISION,
     image_transform_revision=IMAGE_TRANSFORM_REVISION,
     action_extraction_revision=ACTION_EXTRACTION_REVISION,
+    state_revision=STATE_REVISION,
 )
 
 
@@ -500,10 +529,13 @@ class RoboCasaOpenPIAdapter:
 
         # Vertical flip here, by measurement: the pinned robosuite raw buffer
         # is stored bottom-up (same as LIBERO), while the reference client
-        # consumes the wrapper's upright image — verified by same-scene,
-        # same-seed byte comparison on the real runtime (2026-09-03): the
-        # flip lowers the mean pixel difference from ~71 to ~27. LIBERO's
-        # 180-degree flip is that benchmark's own training-time convention.
+        # consumes the wrapper's upright image. A same-scene, same-seed byte
+        # comparison on the real runtime (2026-09-03) selected this
+        # orientation: the flip lowers the mean pixel difference from ~71/255
+        # to ~27/255. The residual is not byte-equality proof — the two frames
+        # come from two pipelines' independent encoders — but every
+        # alternative orientation scored ~71 or worse. LIBERO's 180-degree
+        # flip is that benchmark's own training-time convention.
         upright = np.ascontiguousarray(decoded[::-1])
         resized = image_tools.resize_with_pad(
             upright,
@@ -591,18 +623,6 @@ class RoboCasaOpenPIAdapter:
             "actions_dtype": str(actions.dtype),
             "native_action_chunk_size": NATIVE_ACTION_CHUNK_SIZE,
         }
-
-
-_CAMERA_ROLES = (
-    RobotCameraRole.FIXED,
-    RobotCameraRole.WRIST,
-    RobotCameraRole.AUXILIARY,
-)
-
-# Missing or corrupt evidence is normalized by loaders as ``ValueError``.
-# Storage and runtime failures must propagate so evaluation marks the run
-# system-invalid.
-ArtifactLoader = Callable[[ArtifactRef], bytes]
 
 
 def _numeric_vector(value: object, *, shape: tuple[int, ...], path: str) -> np.ndarray:
