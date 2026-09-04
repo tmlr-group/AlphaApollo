@@ -128,8 +128,9 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
 - Upstream project: RoboCasa365 — https://github.com/robocasa/robocasa
   (code MIT; assets and datasets CC BY 4.0).
 - Version pinned: **robocasa@921c9a5736a8** (the 12-hex form of the
-  Profile's 40-hex `benchmark_revision`; the 7-hex `robocasa-921c9a5`
-  inside `environment_version` names the same commit) (`version="1.0.1"` in its
+  Profile's 40-hex `benchmark_revision`; `environment_version` and
+  `source_revision` carry the same commit as a full 40-hex SHA — see the
+  evaluation-protocol bullet below) (`version="1.0.1"` in its
   `setup.py`; the upstream `v1.0` tag `8f3c96ec8d` pre-dates the 1.5×
   horizon update, so the commit is pinned, not the tag) +
   **robosuite@5ce6643** (master — the PyPI 1.5.2 wheel is insufficient:
@@ -190,10 +191,20 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
   leaderboard-matched setting — with 50 scenarios per task (the reference
   harness default) under the ENPIRE (arXiv 2606.19980) task-stable-seed
   protocol from generator seed 42. Rows are prepared with
-  `environment_version="robocasa-921c9a5+robosuite-5ce6643"`; the
-  generator's phase-two build replicates the backend factory call so the
-  recorded instructions validate against it by construction, and
-  `generate_robocasa_snapshot.py --check` re-derives every committed row.
+  `environment_version="robocasa-<40-char sha>+robosuite-<40-char sha>"`
+  (full commit SHAs only — short shas cannot be cross-checked unambiguously);
+  the generator's phase-two build replicates the backend factory call so the
+  recorded instructions validate against it by construction. Preparation
+  requires the `.meta.json` sidecar and refuses when its measured
+  robocasa/robosuite commits disagree with the requested identity, so rows
+  generated on an arbitrary runtime cannot be published under the official
+  profile revision (PR #434 review). `generate_robocasa_snapshot.py --check`
+  re-derives every committed row through the full protocol — the sidecar's
+  seed rule and split sampling decide the pair, the pinned replay decides
+  the instruction — and rejects duplicate row ids, non-canonical
+  `<task>-<index>` ids, and any task whose scenario indices are not exactly
+  `range(scenarios_per_task)`, so replacement-by-duplication fails the same
+  way truncation does (PR #434 review).
 - Per-task horizons come from the official `dataset_registry` that ships
   with the pinned checkout (offline, no dataset download); every target50
   task has an official entry, so the sidecar's `horizon_env_default` list

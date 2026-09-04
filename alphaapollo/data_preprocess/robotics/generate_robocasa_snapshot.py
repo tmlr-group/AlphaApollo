@@ -132,13 +132,16 @@ def _package_version(module_name: str) -> str | None:
 
 
 def _package_commit(module_name: str) -> str | None:
-    """The git sha of the installed package root, for a source checkout."""
+    """The full git sha of the installed package root, for a source checkout."""
 
     try:
         module = importlib.import_module(module_name)
         root = Path(module.__file__).resolve().parent
         completed = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--short=7", "HEAD"],
+            # Full sha, never a short one: the preparer binds the published
+            # identity to these pins, and a short sha cannot be compared
+            # unambiguously (PR #434 review).
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
             capture_output=True,
             text=True,
             check=True,
@@ -416,9 +419,12 @@ def _write_meta(
 def _check(snapshot: Path) -> int:
     """Re-derive every committed row; refuse on any field mismatch.
 
-    The scene split is read from the sidecar beside the snapshot, because
-    it decides both the sampled pool and the object instance split baked
-    into every row.
+    Every row is rebuilt through the same two-phase protocol generation
+    used — the sidecar's seed rule and split sampling decide the pair, the
+    pinned replay decides the instruction — so a self-consistent scene that
+    no sampling rule produced cannot pass. The scene split and seed are
+    read from the sidecar beside the snapshot, because they decide both the
+    sampled pool and the object instance split baked into every row.
     """
 
     if not snapshot.exists():
@@ -526,18 +532,46 @@ def _check(snapshot: Path) -> int:
             file=sys.stderr,
         )
         return 1
+    # Uniform counts cannot catch replacement-by-duplication either: two
+    # copies of one scenario beside the hole where another used to be still
+    # counts uniform. The id is ``<task>-<scenario index>`` by construction,
+    # so parse it back and demand every task carry exactly the full index
+    # range (PR #434 review).
+    seen_ids: set[str] = set()
+    indices_per_task: dict[str, set[int]] = {}
+    for row in rows:
+        record_id = str(row.get("id", ""))
+        task_name = str(row["task_name"])
+        _, separator, suffix = record_id.rpartition("-")
+        if not separator or not suffix.isdigit() or record_id != f"{task_name}-{int(suffix):03d}":
+            print(
+                f"row id {record_id!r} must be '<task name>-<zero-padded scenario index>' "
+                f"for task {task_name!r}",
+                file=sys.stderr,
+            )
+            return 1
+        if record_id in seen_ids:
+            print(f"duplicate row id {record_id!r}", file=sys.stderr)
+            return 1
+        seen_ids.add(record_id)
+        indices_per_task.setdefault(task_name, set()).add(int(suffix))
+    for task_name, indices in indices_per_task.items():
+        coverage = set(range(counts[0]))
+        if indices != coverage:
+            print(
+                f"task {task_name!r} must carry scenario indices "
+                f"{sorted(coverage)}, got {sorted(indices)} "
+                f"(missing={sorted(coverage - indices)}, "
+                f"unexpected={sorted(indices - coverage)})",
+                file=sys.stderr,
+            )
+            return 1
     suite_tags = _suite_tags()
     mismatches: list[str] = []
     for index, row in enumerate(rows, start=1):
         print(f"[{index}/{len(rows)}] {row['id']}", flush=True)
         record_id = str(row.get("id", ""))
-        _, separator, suffix = record_id.rpartition("-")
-        if not separator or not suffix.isdigit():
-            print(
-                f"row id {record_id!r} does not follow '<task>-<scenario index>'",
-                file=sys.stderr,
-            )
-            return 1
+        suffix = record_id.rpartition("-")[2]
         if row.get("obj_instance_split") != scene_split:
             print(
                 f"row {record_id!r} declares split {row.get('obj_instance_split')!r}, "
@@ -556,16 +590,18 @@ def _check(snapshot: Path) -> int:
                 file=sys.stderr,
             )
             return 1
-        # Derive the suite tag like generation did: echoing the committed
-        # value would make a suite-tag edit the one tamper --check blesses.
-        fresh = _replay_row(
-            row["task_name"],
-            row["layout_id"],
-            row["style_id"],
-            row["obj_instance_split"],
-            scenario_seed,
-            int(suffix),
+        # Derive the whole row the way generation did — seed rule, split
+        # sampling, then the pinned replay — instead of replaying the pair
+        # the row itself carries: a self-consistent scene that no sampling
+        # rule produced must not pass as protocol-conformant (PR #434
+        # review). This doubles the builds per row (sample + replay); the
+        # check runs offline of any scoring path, so only wall-clock pays.
+        fresh = _build_row(
+            str(row["task_name"]),
             suite_tags.get(str(row["task_name"]), task_set),
+            scene_split,
+            generator_seed,
+            int(suffix),
         )
         # Compare key sets first, then values: a smuggled null compares
         # equal to an absent key under .get().
@@ -585,7 +621,8 @@ def _check(snapshot: Path) -> int:
         print(f"{len(mismatches)}/{len(rows)} rows failed reconstruction", file=sys.stderr)
         return 1
     print(
-        f"all {len(rows)} rows reconstruct identically through the backend's factory call",
+        f"all {len(rows)} rows re-derive identically through the generation "
+        "protocol (seed rule, split sampling, pinned replay)",
         file=sys.stderr,
     )
     return 0

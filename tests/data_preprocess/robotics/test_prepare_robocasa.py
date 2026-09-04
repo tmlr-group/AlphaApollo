@@ -10,7 +10,13 @@ import pytest
 from alphaapollo.data_preprocess import OutputFormat, read_manifest, read_prepared, read_records
 from alphaapollo.data_preprocess.robotics.prepare_robocasa import prepare
 
-_ENVIRONMENT_VERSION = "robocasa-921c9a5+robosuite-5ce6643"
+_ROBOCASA_SHA = "921c9a5736a8d0ea5589657898aadcfa55a6a195"
+# A stand-in full sha for the pinned robosuite checkout; the real one is
+# recorded by the regeneration sidecar when the full sweep lands.
+_ROBOSUITE_SHA = "5ce6643" + "a" * 33
+_ALT_ROBOSUITE_SHA = "f" * 40
+_ENVIRONMENT_VERSION = f"robocasa-{_ROBOCASA_SHA}+robosuite-{_ROBOSUITE_SHA}"
+_ALT_ENVIRONMENT_VERSION = f"robocasa-{_ROBOCASA_SHA}+robosuite-{_ALT_ROBOSUITE_SHA}"
 
 _ROWS = [
     {
@@ -49,8 +55,44 @@ _ROWS = [
 ]
 
 
-def _write_snapshot(path: Path) -> Path:
+def _write_sidecar(
+    path: Path,
+    *,
+    robocasa_commit: str = _ROBOCASA_SHA,
+    robosuite_commit: str = _ROBOSUITE_SHA,
+) -> Path:
+    """Write the measured-pins sidecar the preparer binds the identity to."""
+
+    path.write_text(
+        json.dumps(
+            {
+                "protocol": {"generator_seed": 42},
+                "upstream_pins": {
+                    "robocasa": f"1.0.1+{robocasa_commit}",
+                    "robosuite": robosuite_commit,
+                },
+                "row_count": len(_ROWS),
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _write_snapshot(
+    path: Path,
+    *,
+    robocasa_commit: str = _ROBOCASA_SHA,
+    robosuite_commit: str = _ROBOSUITE_SHA,
+) -> Path:
+    """Write the snapshot beside the measured-pins sidecar it must carry."""
+
     path.write_text("".join(f"{json.dumps(row)}\n" for row in _ROWS), encoding="utf-8")
+    _write_sidecar(
+        path.with_suffix(".meta.json"),
+        robocasa_commit=robocasa_commit,
+        robosuite_commit=robosuite_commit,
+    )
     return path
 
 
@@ -58,7 +100,7 @@ def _prepare(tmp_path: Path, *, dataset_name: str = "robocasa_test", suite: str 
     return prepare(
         environment_version=_ENVIRONMENT_VERSION,
         suite=suite,
-        source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        source_revision=_ROBOCASA_SHA,
         dataset_name=dataset_name,
         data_source=str(_write_snapshot(tmp_path / "snapshot.jsonl")),
         output_root=tmp_path / "prepared",
@@ -96,7 +138,7 @@ def test_env_payload_carries_envelope_scenario_and_budget(tmp_path: Path) -> Non
     assert example.env_payload == {
         "benchmark": "robocasa",
         "environment_version": _ENVIRONMENT_VERSION,
-        "source_revision": "921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        "source_revision": _ROBOCASA_SHA,
         "suite": "atomic_seen",
         "task_name": "CoffeeSetupMug",
         "obj_instance_split": "pretrain",
@@ -151,7 +193,7 @@ def test_unknown_suite_in_request_is_refused(tmp_path: Path) -> None:
         prepare(
             environment_version=_ENVIRONMENT_VERSION,
             suite="pretrain300",
-            source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+            source_revision=_ROBOCASA_SHA,
             data_source=str(source),
             output_root=tmp_path / "prepared",
         )
@@ -163,7 +205,7 @@ def test_snapshot_without_requested_suite_is_rejected(tmp_path: Path) -> None:
         prepare(
             environment_version=_ENVIRONMENT_VERSION,
             suite="composite_seen",
-            source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+            source_revision=_ROBOCASA_SHA,
             data_source=str(source),
             output_root=tmp_path / "prepared",
         )
@@ -174,7 +216,7 @@ def test_build_is_deterministic(tmp_path: Path) -> None:
     first = prepare(
         environment_version=_ENVIRONMENT_VERSION,
         suite="atomic_seen",
-        source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        source_revision=_ROBOCASA_SHA,
         dataset_name="robocasa_det",
         data_source=str(snapshot),
         output_root=tmp_path / "a",
@@ -183,7 +225,7 @@ def test_build_is_deterministic(tmp_path: Path) -> None:
     second = prepare(
         environment_version=_ENVIRONMENT_VERSION,
         suite="atomic_seen",
-        source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        source_revision=_ROBOCASA_SHA,
         dataset_name="robocasa_det",
         data_source=str(snapshot),
         output_root=tmp_path / "b",
@@ -330,14 +372,17 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
             "horizon": 1.5,
         },
     ]
+    source = tmp_path / "bad.jsonl"
+    # The sidecar stays valid across the rewritten rows; each row must fail
+    # on its own content, not on missing provenance.
+    _write_sidecar(source.with_suffix(".meta.json"))
     for row in bad_rows:
-        source = tmp_path / "bad.jsonl"
         source.write_text(json.dumps(row) + "\n", encoding="utf-8")
         with pytest.raises(ValueError):
             prepare(
                 environment_version=_ENVIRONMENT_VERSION,
                 suite="atomic_seen",
-                source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+                source_revision=_ROBOCASA_SHA,
                 dataset_name="robocasa_bad",
                 data_source=str(source),
                 output_root=tmp_path / "prepared",
@@ -352,7 +397,7 @@ def test_empty_snapshot_is_rejected(tmp_path: Path) -> None:
         prepare(
             environment_version=_ENVIRONMENT_VERSION,
             suite="atomic_seen",
-            source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+            source_revision=_ROBOCASA_SHA,
             dataset_name="robocasa_empty",
             data_source=str(source),
             output_root=tmp_path / "prepared",
@@ -366,7 +411,7 @@ def test_missing_snapshot_names_the_regeneration_command(tmp_path: Path) -> None
         prepare(
             environment_version=_ENVIRONMENT_VERSION,
             suite="atomic_seen",
-            source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+            source_revision=_ROBOCASA_SHA,
             dataset_name="robocasa_missing",
             data_source=str(tmp_path / "absent.jsonl"),
             output_root=tmp_path / "prepared",
@@ -384,7 +429,7 @@ def test_blank_environment_version_is_refused(tmp_path: Path) -> None:
         prepare(
             environment_version="   ",
             suite="atomic_seen",
-            source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+            source_revision=_ROBOCASA_SHA,
             data_source=str(source),
             output_root=tmp_path / "prepared",
         )
@@ -397,14 +442,19 @@ def test_reuse_refuses_a_build_from_another_environment_version(tmp_path: Path) 
     the shared ``build_id`` separates the two datasets and core's own reuse
     check refuses the mismatch. A ``refresh`` rebuild under the new version
     gets its own id instead of overwriting the first dataset's identity —
-    the residue the interim row-reading guard could not cover.
+    the residue the interim row-reading guard could not cover. The second
+    identity comes from its own snapshot+sidecar pair, since a sidecar now
+    binds the version a snapshot may be published under.
     """
 
     snapshot = str(_write_snapshot(tmp_path / "snapshot.jsonl"))
+    other_checkout = str(
+        _write_snapshot(tmp_path / "other-checkout.jsonl", robosuite_commit=_ALT_ROBOSUITE_SHA)
+    )
     first = prepare(
         environment_version=_ENVIRONMENT_VERSION,
         suite="atomic_seen",
-        source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        source_revision=_ROBOCASA_SHA,
         dataset_name="robocasa_reuse",
         data_source=snapshot,
         output_root=tmp_path / "prepared",
@@ -413,11 +463,11 @@ def test_reuse_refuses_a_build_from_another_environment_version(tmp_path: Path) 
 
     with pytest.raises(ValueError, match="different spec"):
         prepare(
-            environment_version="robocasa-deadbee+robosuite-f00d123",
+            environment_version=_ALT_ENVIRONMENT_VERSION,
             suite="atomic_seen",
-            source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+            source_revision=_ROBOCASA_SHA,
             dataset_name="robocasa_reuse",
-            data_source=snapshot,
+            data_source=other_checkout,
             output_root=tmp_path / "prepared",
             output_format=OutputFormat.JSONL,
         )
@@ -426,7 +476,7 @@ def test_reuse_refuses_a_build_from_another_environment_version(tmp_path: Path) 
     again = prepare(
         environment_version=_ENVIRONMENT_VERSION,
         suite="atomic_seen",
-        source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        source_revision=_ROBOCASA_SHA,
         dataset_name="robocasa_reuse",
         data_source=snapshot,
         output_root=tmp_path / "prepared",
@@ -441,11 +491,11 @@ def test_reuse_refuses_a_build_from_another_environment_version(tmp_path: Path) 
     # Refresh under the other version rebuilds under its own build id, so
     # downstream artifacts can tell the two datasets apart.
     refreshed = prepare(
-        environment_version="robocasa-deadbee+robosuite-f00d123",
+        environment_version=_ALT_ENVIRONMENT_VERSION,
         suite="atomic_seen",
-        source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        source_revision=_ROBOCASA_SHA,
         dataset_name="robocasa_reuse",
-        data_source=snapshot,
+        data_source=other_checkout,
         output_root=tmp_path / "prepared",
         output_format=OutputFormat.JSONL,
         if_exists="refresh",
@@ -453,21 +503,27 @@ def test_reuse_refuses_a_build_from_another_environment_version(tmp_path: Path) 
     assert refreshed.build_id != first.build_id
     rebuilt = read_prepared("robocasa_reuse", "v1", tmp_path / "prepared", split="train")
     assert {example.env_payload["environment_version"] for example in rebuilt} == {
-        "robocasa-deadbee+robosuite-f00d123"
+        _ALT_ENVIRONMENT_VERSION
     }
 
 
 def test_reuse_refuses_a_build_from_another_source_revision(tmp_path: Path) -> None:
     """``source_revision`` changes every row, so it rides in build_options;
     without it a REUSE would silently return a dataset recorded under
-    another revision (the prepare_libero contract).
+    another revision (the prepare_libero contract). The other revision comes
+    with its own sidecar-pinned snapshot: a claimed revision the rows were
+    not generated on is refused even earlier, by the provenance cross-check.
     """
 
     snapshot = str(_write_snapshot(tmp_path / "snapshot.jsonl"))
+    alt_robocasa = "e" * 40
+    other_checkout = str(
+        _write_snapshot(tmp_path / "other-checkout.jsonl", robocasa_commit=alt_robocasa)
+    )
     first = prepare(
         environment_version=_ENVIRONMENT_VERSION,
         suite="atomic_seen",
-        source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        source_revision=_ROBOCASA_SHA,
         dataset_name="robocasa_revision",
         data_source=snapshot,
         output_root=tmp_path / "prepared",
@@ -475,11 +531,11 @@ def test_reuse_refuses_a_build_from_another_source_revision(tmp_path: Path) -> N
     )
     with pytest.raises(ValueError, match="different spec"):
         prepare(
-            environment_version=_ENVIRONMENT_VERSION,
+            environment_version=f"robocasa-{alt_robocasa}+robosuite-{_ROBOSUITE_SHA}",
             suite="atomic_seen",
-            source_revision="0000000000000000000000000000000000000000",
+            source_revision=alt_robocasa,
             dataset_name="robocasa_revision",
-            data_source=snapshot,
+            data_source=other_checkout,
             output_root=tmp_path / "prepared",
             output_format=OutputFormat.JSONL,
         )
@@ -490,21 +546,24 @@ def test_refresh_rewrites_the_rows_for_the_new_environment_version(tmp_path: Pat
     """``refresh`` is the caller stating the intent the guard refuses to guess."""
 
     snapshot = str(_write_snapshot(tmp_path / "snapshot.jsonl"))
+    other_checkout = str(
+        _write_snapshot(tmp_path / "other-checkout.jsonl", robosuite_commit=_ALT_ROBOSUITE_SHA)
+    )
     prepare(
         environment_version=_ENVIRONMENT_VERSION,
         suite="atomic_seen",
-        source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        source_revision=_ROBOCASA_SHA,
         dataset_name="robocasa_refresh",
         data_source=snapshot,
         output_root=tmp_path / "prepared",
         output_format=OutputFormat.JSONL,
     )
     prepare(
-        environment_version="robocasa-deadbee+robosuite-f00d123",
+        environment_version=_ALT_ENVIRONMENT_VERSION,
         suite="atomic_seen",
-        source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        source_revision=_ROBOCASA_SHA,
         dataset_name="robocasa_refresh",
-        data_source=snapshot,
+        data_source=other_checkout,
         output_root=tmp_path / "prepared",
         output_format=OutputFormat.JSONL,
         if_exists="refresh",
@@ -512,7 +571,7 @@ def test_refresh_rewrites_the_rows_for_the_new_environment_version(tmp_path: Pat
 
     stored = read_prepared("robocasa_refresh", "v1", tmp_path / "prepared", split="train")
     assert {example.env_payload["environment_version"] for example in stored} == {
-        "robocasa-deadbee+robosuite-f00d123"
+        _ALT_ENVIRONMENT_VERSION
     }
 
 
@@ -520,7 +579,7 @@ def test_default_dataset_name_declares_the_suite(tmp_path: Path) -> None:
     prepared = prepare(
         environment_version=_ENVIRONMENT_VERSION,
         suite="atomic_seen",
-        source_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        source_revision=_ROBOCASA_SHA,
         data_source=str(_write_snapshot(tmp_path / "snapshot.jsonl")),
         output_root=tmp_path / "prepared",
         output_format=OutputFormat.JSONL,
@@ -528,3 +587,121 @@ def test_default_dataset_name_declares_the_suite(tmp_path: Path) -> None:
 
     manifest = read_manifest(prepared.manifest_path)
     assert manifest.dataset_name == "robocasa365_atomic_seen"
+
+
+# --- provenance binding (PR #434 review) ------------------------------------
+#
+# The preparer publishes the caller-claimed identity into every prepared row,
+# and the evaluation planner later trusts that claim via benchmark_revision.
+# These tests pin the other half of the contract: the claim must agree with
+# the checkouts the snapshot's sidecar actually measured, or preparation
+# refuses (data generated on an arbitrary runtime must not pass as the
+# official one).
+
+
+def test_prepare_requires_the_snapshot_sidecar(tmp_path: Path) -> None:
+    source = tmp_path / "snapshot.jsonl"
+    source.write_text("".join(f"{json.dumps(row)}\n" for row in _ROWS), encoding="utf-8")
+
+    with pytest.raises(FileNotFoundError, match="sidecar"):
+        prepare(
+            environment_version=_ENVIRONMENT_VERSION,
+            suite="atomic_seen",
+            source_revision=_ROBOCASA_SHA,
+            data_source=str(source),
+            output_root=tmp_path / "prepared",
+        )
+
+
+def test_prepare_rejects_a_sidecar_pinned_to_another_robocasa_checkout(
+    tmp_path: Path,
+) -> None:
+    """The reviewer's regression: rows generated on another robocasa
+    checkout must not be publishable under the official profile revision.
+    """
+
+    source = _write_snapshot(tmp_path / "snapshot.jsonl", robocasa_commit="e" * 40)
+
+    with pytest.raises(ValueError, match="measured robocasa commit"):
+        prepare(
+            environment_version=_ENVIRONMENT_VERSION,
+            suite="atomic_seen",
+            source_revision=_ROBOCASA_SHA,
+            data_source=str(source),
+            output_root=tmp_path / "prepared",
+        )
+
+
+def test_prepare_rejects_a_sidecar_pinned_to_another_robosuite_checkout(
+    tmp_path: Path,
+) -> None:
+    source = _write_snapshot(tmp_path / "snapshot.jsonl", robosuite_commit=_ALT_ROBOSUITE_SHA)
+
+    with pytest.raises(ValueError, match="claims robosuite commit"):
+        prepare(
+            environment_version=_ENVIRONMENT_VERSION,
+            suite="atomic_seen",
+            source_revision=_ROBOCASA_SHA,
+            data_source=str(source),
+            output_root=tmp_path / "prepared",
+        )
+
+
+@pytest.mark.parametrize("pin", ["unresolved", "1.0.1+921c9a5", "1.0.1", ""])
+def test_prepare_rejects_a_sidecar_without_a_full_commit_sha(tmp_path: Path, pin: str) -> None:
+    """Only a full 40-character sha identifies a checkout unambiguously;
+    short, unresolved, and version-only pins cannot be cross-checked.
+    """
+
+    source = _write_snapshot(tmp_path / "snapshot.jsonl")
+    sidecar = source.with_suffix(".meta.json")
+    meta = json.loads(sidecar.read_text(encoding="utf-8"))
+    meta["upstream_pins"]["robocasa"] = pin
+    sidecar.write_text(json.dumps(meta), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="full 40-character commit SHA"):
+        prepare(
+            environment_version=_ENVIRONMENT_VERSION,
+            suite="atomic_seen",
+            source_revision=_ROBOCASA_SHA,
+            data_source=str(source),
+            output_root=tmp_path / "prepared",
+        )
+
+
+@pytest.mark.parametrize(
+    ("environment_version", "source_revision"),
+    [
+        ("robocasa-921c9a5+robosuite-5ce6643", _ROBOCASA_SHA),
+        (_ENVIRONMENT_VERSION, "921c9a5"),
+        ("robocasa-921c9a5+robosuite-5ce6643", "921c9a5"),
+    ],
+)
+def test_prepare_rejects_short_shas_in_the_requested_identity(
+    tmp_path: Path, environment_version: str, source_revision: str
+) -> None:
+    source = _write_snapshot(tmp_path / "snapshot.jsonl")
+
+    with pytest.raises(ValueError, match="40-character"):
+        prepare(
+            environment_version=environment_version,
+            suite="atomic_seen",
+            source_revision=source_revision,
+            data_source=str(source),
+            output_root=tmp_path / "prepared",
+        )
+
+
+@pytest.mark.parametrize("sidecar_body", ["{not json", '"a string"', '{"protocol": {}}'])
+def test_prepare_rejects_a_malformed_sidecar(tmp_path: Path, sidecar_body: str) -> None:
+    source = _write_snapshot(tmp_path / "snapshot.jsonl")
+    source.with_suffix(".meta.json").write_text(sidecar_body, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="sidecar"):
+        prepare(
+            environment_version=_ENVIRONMENT_VERSION,
+            suite="atomic_seen",
+            source_revision=_ROBOCASA_SHA,
+            data_source=str(source),
+            output_root=tmp_path / "prepared",
+        )

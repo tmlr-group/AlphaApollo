@@ -339,7 +339,13 @@ def test_generate_rows_refuses_an_unknown_split(runtime: _Runtime) -> None:
         gen.generate_rows(scene_split="everything", scenarios_per_task=1)
 
 
-def _write_pair(directory: Path, rows: list[dict]) -> Path:
+def _write_pair(
+    directory: Path,
+    rows: list[dict],
+    *,
+    scenarios_per_task: int = 1,
+    seed: int = gen.GENERATOR_SEED,
+) -> Path:
     """Write a snapshot beside the sidecar it must be checked against."""
 
     snapshot = directory / "snap.jsonl"
@@ -347,10 +353,10 @@ def _write_pair(directory: Path, rows: list[dict]) -> Path:
     gen._write_meta(
         snapshot.with_suffix(".meta.json"),
         rows,
-        seed=gen.GENERATOR_SEED,
+        seed=seed,
         task_set=gen.DEFAULT_TASK_SET,
         scene_split=gen.DEFAULT_SPLIT,
-        scenarios_per_task=1,
+        scenarios_per_task=scenarios_per_task,
         upstream_pins={},
         env_default_tasks=[],
     )
@@ -460,6 +466,57 @@ def test_check_refuses_a_retagged_suite(runtime: _Runtime, tmp_path: Path) -> No
 
     rows = gen.generate_rows(scenarios_per_task=1)
     rows[0]["suite"] = "composite_unseen"
+
+    assert gen._check(_write_pair(tmp_path, rows)) == 1
+
+
+def test_check_refuses_duplicate_rows_replacing_a_scenario(
+    runtime: _Runtime, tmp_path: Path
+) -> None:
+    """The reviewer's exact example: two copies of one scenario and a hole
+    where another used to be still count uniform per task, so counts alone
+    would bless the replacement (PR #434 review).
+    """
+
+    rows = gen.generate_rows(scenarios_per_task=2)
+    replaced = [dict(rows[0]) if row["id"] == "AlphaTask-001" else row for row in rows]
+    assert [row["id"] for row in replaced].count("AlphaTask-000") == 2
+
+    assert gen._check(_write_pair(tmp_path, replaced, scenarios_per_task=2)) == 1
+
+
+@pytest.mark.parametrize("row_id", ["AlphaTask-0", "AlphaTask-0000x", "xTask-000"])
+def test_check_refuses_an_id_that_breaks_the_scenario_format(
+    runtime: _Runtime, tmp_path: Path, row_id: str
+) -> None:
+    """The id is the only place the scenario index lives; anything that is
+    not '<task name>-<zero-padded index>' breaks the (task, index) pairing
+    the coverage check relies on.
+    """
+
+    rows = gen.generate_rows(scenarios_per_task=1)
+    rows[0]["id"] = row_id
+
+    assert gen._check(_write_pair(tmp_path, rows)) == 1
+
+
+def test_check_refuses_an_out_of_range_scenario_index(runtime: _Runtime, tmp_path: Path) -> None:
+    rows = gen.generate_rows(scenarios_per_task=1)
+    rows[0]["id"] = "AlphaTask-007"
+
+    assert gen._check(_write_pair(tmp_path, rows)) == 1
+
+
+def test_check_refuses_a_scene_the_seed_protocol_never_sampled(
+    runtime: _Runtime, tmp_path: Path
+) -> None:
+    """A pair that replays fine but that no sampling rule produced used to
+    pass: --check replayed the pair the row itself carries. Re-deriving via
+    _build_row makes the sampling phase part of the proof (PR #434 review).
+    """
+
+    rows = gen.generate_rows(scenarios_per_task=1)
+    rows[0]["layout_id"] += 1
 
     assert gen._check(_write_pair(tmp_path, rows)) == 1
 
@@ -661,4 +718,11 @@ def test_main_checks_instead_of_generating(runtime: _Runtime, tmp_path: Path) ->
     before = len(runtime.calls)
 
     assert gen.main(["--check", "--snapshot", str(snapshot)]) == 0
-    assert all(call["layout_and_style_ids"] is not None for call in runtime.calls[before:])
+    # --check re-derives rows through the full protocol: for every pinned
+    # replay there is a split-sampling build whose pair the replay must
+    # reproduce (PR #434 review).
+    calls = runtime.calls[before:]
+    sampling = [call for call in calls if call["layout_and_style_ids"] is None]
+    replays = [call for call in calls if call["layout_and_style_ids"] is not None]
+    assert sampling and len(sampling) == len(replays)
+    assert all(call["split"] == "pretrain" for call in sampling)
