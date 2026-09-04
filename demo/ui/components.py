@@ -2103,7 +2103,7 @@ def math_loop_summary(math_view: dict) -> str:
     return f"""<div class=math-run-head>
   <article class=math-identity><span class=hero-kicker>RECORDED ALPHAAPOLLO EVOLUTION</span>
     <h3>{esc(display["title"])}</h3>
-    <p>{esc(identity_copy if math_view['task_type'] != 'knot' else identity)}</p></article>
+    <p>{esc(identity_copy if math_view["task_type"] != "knot" else identity)}</p></article>
   <div class=math-kpis>{kpi_cards}</div>
 </div>"""
 

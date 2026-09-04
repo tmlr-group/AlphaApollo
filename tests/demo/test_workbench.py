@@ -530,8 +530,6 @@ def test_knot_gauss_helper_rejects_semantically_malformed_codes() -> None:
     assert json.loads(result.stdout) == [4, 0, 0]
 
 
-
-
 def test_math_baselines_are_derived_from_the_recorded_verifier_scores() -> None:
     views = {view["task_slug"]: view for view in map(build_math_view, MATH_RUNS)}
 
