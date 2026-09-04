@@ -99,12 +99,15 @@ AGENTS: dict[str, dict[str, Any]] = {
 }
 
 #: What each agent needs so the bridge is reachable at all. Claude Code loses
-#: --safe-mode because it would disable MCP servers; Codex loses -s because
-#: --approve-for-me is the only way exec can answer an MCP approval request;
+#: --safe-mode because it would disable MCP servers; Codex explicitly approves
+#: only the AlphaApollo bridge's bash tool while retaining workspace isolation;
 #: pi loses its default tool mode, which would leave its own tools beside ours.
 BRIDGED_SESSIONS: dict[str, dict[str, Any]] = {
     "claude_code": {"tools": [], "safe_mode": False, "permission_mode": "bypassPermissions"},
-    "codex": {"sandbox": None},
+    "codex": {
+        "sandbox": "workspace-write",
+        "mcp_auto_approve_tools": {"alphaapollo": ["bash"]},
+    },
     "codex_via_pi": {"provider": "openai-codex", "tool_mode": "no_builtin", "tools": []},
     "pi": {"tool_mode": "no_builtin", "tools": []},
 }

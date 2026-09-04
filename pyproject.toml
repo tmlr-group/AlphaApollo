@@ -122,8 +122,12 @@ perturbhd-conformance = ["numpy==2.5.1", "pandas==3.0.5", "pyarrow==25.0.1"]
 # Symbolic answer grading; integer-answer benchmarks never need it.
 # Run against sympy 1.14.0; sympy 2 is unreleased and unmeasured.
 math = ["sympy>=1.12,<2"]
+# MATLAB Engine is deliberately not an extra: its package version must match the
+# installed MATLAB release, and MATLAB Runtime alone cannot host the engine.
+# Install it using the release-specific MathWorks instructions in examples/math.
 # The runnable geometry examples use SciPy's triangulation and spatial
-# primitives. The other three Math Workflows still run with the base package.
+# primitives. The remaining Math Workflows use the base package plus their
+# documented external runtime when applicable.
 math-demo = ["scipy>=1.11,<2"]
 # Exact search-policy implementations used by the opt-in MathMemory adapter.
 # The commit is part of the runtime contract: changing it requires parity tests

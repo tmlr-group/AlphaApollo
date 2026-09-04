@@ -36,6 +36,7 @@ __all__ = [
     "BRIDGE_SERVER_NAME",
     "alphaapollo_bridge",
     "claude_mcp_config",
+    "codex_approval_overrides",
     "codex_config_overrides",
     "normalize_mcp_servers",
 ]
@@ -130,6 +131,26 @@ def codex_config_overrides(servers: Mapping[str, Mapping[str, Any]]) -> list[str
                     overrides.append(f"mcp_servers.{name}.{key}.{inner}={json.dumps(item)}")
             else:
                 overrides.append(f"mcp_servers.{name}.{key}={json.dumps(value)}")
+    return overrides
+
+
+def codex_approval_overrides(
+    approvals: Mapping[str, Sequence[str]],
+) -> list[str]:
+    """Render explicit per-tool approval settings for headless Codex runs."""
+
+    overrides: list[str] = []
+    for server, tool_ids in approvals.items():
+        if not isinstance(server, str) or not server.strip():
+            raise ValueError("MCP approval server names must be non-empty strings")
+        if isinstance(tool_ids, (str, bytes)) or not isinstance(tool_ids, Sequence):
+            raise TypeError(f"MCP approvals for {server!r} must be a sequence of tool ids")
+        if not tool_ids:
+            raise ValueError(f"MCP approvals for {server!r} must not be empty")
+        for tool_id in tool_ids:
+            if not isinstance(tool_id, str) or not tool_id.strip():
+                raise ValueError("MCP approval tool ids must be non-empty strings")
+            overrides.append(f'mcp_servers.{server}.tools.{tool_id}.approval_mode="approve"')
     return overrides
 
 

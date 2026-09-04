@@ -1,6 +1,6 @@
 # Math Workflows
 
-These four examples use AlphaApollo to improve an algorithm from measured
+These five examples use AlphaApollo to improve an algorithm or control policy from measured
 Verifier feedback over multiple rounds:
 
 | CLI task | Problem | Calls | Primary objective |
@@ -9,6 +9,7 @@ Verifier feedback over multiple rounds:
 | `robot-routing` | Route robots on a shared grid | 10 | Collisions, then completion time |
 | `non-obtuse-mesh` | Repair a triangular mesh | 12 | Obtuse triangles, then added points |
 | `jobshop` | Schedule jobs on eligible machines | 10 | Makespan |
+| `matlab-topology` | Tune a fixed-material, three-load topology | 8 | Weighted compliance |
 
 Each first call starts from an unimplemented scaffold. Later calls receive the
 Verifier's aggregate held-out measurements and revise the same source file in a
@@ -39,6 +40,7 @@ python -m examples.math.main steiner --validate-only --no-publish
 python -m examples.math.main robot-routing --validate-only --no-publish
 python -m examples.math.main non-obtuse-mesh --validate-only --no-publish
 python -m examples.math.main jobshop --validate-only --no-publish
+python -m examples.math.main matlab-topology --validate-only --no-publish
 ```
 
 ## Run
@@ -72,6 +74,29 @@ AlphaApollo core provides only two generic additions used here:
 
 Problem generation, baselines, metrics, held-out suites, best-so-far logic,
 source snapshots, and replay conversion remain under `examples/math/`. The
-animation and charts remain under `demo/`. The entry point registers the four
+animation and charts remain under `demo/`. The entry point registers the five
 Math Verifiers, binds a unique run directory, and then calls the native
 `alphaapollo.workflows.run.run(config)` path for execution and persistence.
+
+## MATLAB runtime
+
+The task uses the existing Math Workflow and reused Agent workspace. Each Agent
+invocation edits a bounded `strategy.json`, directly calls its granted generic
+engine tool, receives the normal tool observation, and leaves a complete
+`candidate.json`. Only after the Agent finishes does the task Verifier parse and
+score that candidate, retain or roll back the best result, and return feedback
+for the next existing Workflow round. The checked-in configs pin `gpt-5.6-sol`;
+published evidence also records the resolved CLI, direct tool calls, and runtime
+versions available in the trajectory.
+
+MATLAB requires a licensed installation plus the matching release of MATLAB
+Engine for Python; MATLAB Runtime alone is insufficient. Run the Workflow from
+the Python environment where `import matlab.engine` succeeds:
+
+```bash
+python -m examples.math.main matlab-topology --no-publish
+```
+
+`matlab_execute` owns one persistent MATLAB Engine session per Agent invocation;
+the MATLAB Verifier may use separate trusted task code only to score the complete
+density that the Agent already submitted.

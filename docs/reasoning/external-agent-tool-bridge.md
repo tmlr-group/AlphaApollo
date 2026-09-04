@@ -11,7 +11,7 @@ bridge eagerly; without the extra, its module does not load and its tests skip.
 ## How one call travels
 
 ```
-agent CLI  ──spawn──▶  bridge process  ──▶ ToolBridge ──▶ ToolGateway ──▶ podman
+agent CLI  ──spawn──▶  bridge process  ──▶ ToolBridge ──▶ configured executor
     ▲                        │
     └────── MCP result ◀─────┘
 ```
@@ -28,10 +28,10 @@ agent CLI  ──spawn──▶  bridge process  ──▶ ToolBridge ──▶ 
 | 8 | The agent's stream reports the call, which the runtime projects into `AgentTurn` records as for any tool call. | `external_agent_runtime.py` |
 
 Step 5 is the design. **The bridge adds no tool semantics** — catalog, policy,
-sandbox, allowlist, budget, and observation payload are one implementation, not
-two kept in agreement. MCP's own input validation is switched off for the same
-reason: a second validator could accept or reject differently and quietly turn
-"the same tools" into "similar tools".
+allowlist, budget, and observation payload are one implementation, not two kept
+in agreement. MCP's own input validation is switched off for the same reason: a
+second validator could accept or reject differently and quietly turn "the same
+tools" into "similar tools".
 
 Two consequences of the shared sandbox:
 
@@ -41,6 +41,13 @@ Two consequences of the shared sandbox:
 - **Calls are served one at a time.** Agents do issue parallel tool calls (pi
   does by default), and one gateway session owns one container, exactly as an
   Environment steps one action at a time.
+
+The optional `matlab_execute` tool is a deliberate runtime exception to the
+Podman statement above. MATLAB executes under the bridge process's
+operating-system account with the Agent workspace as the working directory.
+This makes task-local MATLAB files visible to the model call, but it is not
+container isolation. Deploy the tool under a dedicated account whose filesystem
+permissions match the run's trust boundary.
 
 When an Environment transition is terminal, the Runtime endpoint stops calling
 `Environment.step` and rejects every later tool request with
@@ -67,8 +74,8 @@ does not masquerade as a native Codex CLI run.
 | MCP client | built in | built in | bundled pi extension | **none** — a bundled extension is the client |
 | Tool name the model sees | `mcp__alphaapollo__bash` | `alphaapollo.bash` | **`bash`** | **`bash`** |
 | Native tools removable | yes, `tools: []` | **no** | yes, `tool_mode: no_builtin` | yes, `tool_mode: no_builtin` |
-| Price of admission | `safe_mode: false` — `--safe-mode` disables MCP servers, including ones named on the command line | `sandbox: null` — `codex exec` auto-denies MCP calls unless `--approve-for-me` answers them, and that flag cannot be combined with `-s` | pi credentials for `openai-codex`; the runtime model is pinned into the pi session | `tool_mode` must be `no_builtin` or `allowlist` — `--no-tools` disables extension tools too, and the default leaves pi's own tools beside ours |
-| Isolation kept | `--strict-mcp-config`, `--setting-sources ""` | `--ephemeral`, `--ignore-user-config`, `--ignore-rules` | `--no-session`, `--no-approve` | `--no-session`, `--no-approve` |
+| Price of admission | `safe_mode: false` — `--safe-mode` disables MCP servers, including ones named on the command line | every bridged tool id is listed under `mcp_auto_approve_tools`; native Codex tools still cannot all be removed | pi credentials for `openai-codex`; the runtime model is pinned into the pi session | `tool_mode` must be `no_builtin` or `allowlist` — `--no-tools` disables extension tools too, and the default leaves pi's own tools beside ours |
+| Isolation kept | `--strict-mcp-config`, `--setting-sources ""` | `--ephemeral`, `--ignore-user-config`, `--ignore-rules`, selected `-s` mode, per-tool MCP approval | `--no-session`, `--no-approve` | `--no-session`, `--no-approve` |
 
 Each price is enforced at session construction, because each bad combination
 would otherwise produce a full paid run whose tools silently never worked —
@@ -84,9 +91,8 @@ Codex clients prefix tool names.
 **Native Codex is not a matched condition.** In the default bridged mode its
 shell survives and usually wins; setting `shell_tool=false` removes that shell
 but does not remove the separately registered `apply_patch` tool. Under
-`--approve-for-me`, retained native execution runs workspace-write rather than
-read-only. Read the `via` column before treating a bridged Codex number as
-evidence about our tools:
+The selected sandbox still governs retained native execution. Read the `via`
+column before treating a bridged Codex number as evidence about our tools:
 
 ```
 agent         status          turns  tools  correct    sec  via
