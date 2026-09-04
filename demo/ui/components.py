@@ -2093,7 +2093,9 @@ def math_loop_summary(math_view: dict) -> str:
             ("reference baseline", display["baseline"]["name"]),
             ("primary score", display["score_label"]),
         )
-        identity = "AlphaApollo revises one general solution, then the Verifier measures every round."
+        identity = (
+            "AlphaApollo revises one general solution, then the Verifier measures every round."
+        )
     kpi_cards = "".join(
         f"<div><span>{esc(label)}</span><b>{esc(value if value is not None else '—')}</b></div>"
         for label, value in kpis
@@ -2167,7 +2169,8 @@ def _math_replay(math_view: dict) -> str:
       aria-label="Previous replay round">←</button>
       <button type=button data-math-play aria-label="Play replay rounds">▶ PLAY</button>
       <button type=button data-math-next aria-label="Next replay round">→</button>
-      <button type=button data-math-reset aria-label="Reset replay view">RESET VIEW</button></div></div>
+      <button type=button data-math-reset aria-label="Reset replay view">
+        RESET VIEW</button></div></div>
   <section class=math-benchmark aria-label="Baseline comparison">
     <header><span>BASELINE COMPARISON ·
       <b data-math-field=benchmarkCase>{esc(cases[-1]["label"])}</b></span>
