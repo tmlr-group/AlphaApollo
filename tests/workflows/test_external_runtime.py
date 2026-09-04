@@ -457,6 +457,23 @@ class TestBridgedToolGrants:
             "PYTHONPATH": "/opt/matlab/engine",
         }
 
+    def test_sage_bridge_forwards_only_its_runtime_setting(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ALPHAAPOLLO_SAGE_COMMAND", "/opt/sage/bin/sage")
+        monkeypatch.setenv("PYTHONPATH", "/opt/matlab/engine")
+        config = parse_run_config(
+            self._bridged(tmp_path, tools=["sage_execute"]), base_dir=tmp_path
+        )
+
+        session = workflow_resources._external_session_options(
+            config.runtimes["solver"], ("sage_execute",), where="runtimes.solver"
+        )
+
+        assert session["mcp_servers"]["alphaapollo"]["env"] == {
+            "ALPHAAPOLLO_SAGE_COMMAND": "/opt/sage/bin/sage"
+        }
+
     def test_host_math_tool_cannot_be_mixed_with_another_bridge_tool(self, tmp_path: Path) -> None:
         mapping = self._bridged(tmp_path, tools=["read", "matlab_execute"])
 

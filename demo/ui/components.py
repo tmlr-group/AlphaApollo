@@ -2102,6 +2102,7 @@ def _math_replay(math_view: dict) -> str:
     visual_heading = esc(display["heading"])
     visual_footer = esc(display["visual_footer"])
     score_label = esc(display["score_label"])
+    score_direction = esc(f"{display.get('score_direction', 'lower')} is better")
     trajectory_label = esc(display.get("trajectory_label", "LLM OUTPUT TRAJECTORY"))
     baseline = display["baseline"]
     benchmark = cases[-1]["benchmark"]
@@ -2132,7 +2133,7 @@ def _math_replay(math_view: dict) -> str:
       <i aria-hidden=true>→</i>
       <article><span>IMPROVEMENT</span><b>versus baseline</b>
         <strong data-math-field=baselineImprovement>{esc(improvement_display)}</strong>
-        <small>lower is better</small></article>
+        <small>{score_direction}</small></article>
     </div>
     <footer><p>{esc(baseline["note"])}</p>
       <b data-math-field=benchmarkDetail>{esc(benchmark["detail"])}</b></footer>
@@ -2157,7 +2158,7 @@ def _math_replay(math_view: dict) -> str:
     <div class=math-live-metrics>{metric_slots}</div>
     <div class=math-curve-head><span><i class=candidate></i>Candidate
       <i class=best></i>Best so far <i class=baseline></i>Baseline</span>
-      <b>{score_label} · LOWER IS BETTER</b></div>
+      <b>{score_label} · {score_direction.upper()}</b></div>
     <svg data-math-curve viewBox="0 0 420 150" role=img
       aria-label="Candidate and best score by round"></svg>
     <article class=math-llm-output><span>{trajectory_label}</span>

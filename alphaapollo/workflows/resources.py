@@ -923,7 +923,7 @@ def _external_session_options(
             )
     if not tool_ids:
         return session
-    direct_math_tools = {"matlab_execute"}.intersection(tool_ids)
+    direct_math_tools = {"matlab_execute", "sage_execute"}.intersection(tool_ids)
     if direct_math_tools and len(tool_ids) != 1:
         raise ConfigError(
             f"{where}.options cannot mix host math tool {sorted(direct_math_tools)!r} "
@@ -962,6 +962,8 @@ def _math_bridge_environment(tool_ids: Sequence[str]) -> dict[str, str]:
     """Forward only deployment settings needed by optional host math tools."""
 
     names: set[str] = set()
+    if "sage_execute" in tool_ids:
+        names.add("ALPHAAPOLLO_SAGE_COMMAND")
     if "matlab_execute" in tool_ids:
         names.update(
             {
@@ -1332,10 +1334,12 @@ def _runtime_tool_schemas(
 
     from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
     from alphaapollo.common.execution.tools.matlab import MATLAB_EXECUTE_SPEC
+    from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_SPEC
 
     common_specs = (
         *list_tool_specs(include_internal=True),
         MATLAB_EXECUTE_SPEC,
+        SAGE_EXECUTE_SPEC,
     )
     if config.environment.type == "robotics":
         from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS

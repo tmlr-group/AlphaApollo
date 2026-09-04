@@ -56,10 +56,11 @@ TASK = AgentTask(task_id="t1", system="be brief", prompt="solve")
 
 
 def test_optional_math_tools_use_their_generic_mcp_specs() -> None:
-    specs = tool_bridge._tool_specs(("matlab_execute", "bash"))
+    specs = tool_bridge._tool_specs(("matlab_execute", "sage_execute", "bash"))
 
     assert [spec.tool_id for spec in specs] == [
         "matlab_execute",
+        "sage_execute",
         "bash",
     ]
     assert all(spec.model_visible for spec in specs)

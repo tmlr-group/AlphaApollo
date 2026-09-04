@@ -12,6 +12,7 @@ unified BIO, VLA, and MATH workbench without access to experiment machines.
 | MATH | `math/non-obtuse-mesh/` | Delaunay mesh-repair replay with measured wide triangles. |
 | MATH | `math/jobshop/` | Flexible job-shop replay with machine assignments and makespan. |
 | MATH | `math/matlab-topology/` | MATLAB-backed structural topology optimization replay produced by a real `gpt-5.6-sol` run. |
+| MATH | `math/sage-spectral/` | SageMath-backed spectral network optimization replay produced by a real `gpt-5.6-sol` run. |
 
 The package intentionally excludes raw BIO datasets, model checkpoints,
 training artifacts, and the full VLA source export. The VLA fixture is a

@@ -25,10 +25,10 @@ same reason: a second validator could accept or reject differently and quietly
 turn "the same tools" into "similar tools".
 
 Built-in file and shell calls run in the configured execution sandbox. Optional
-MATLAB calls instead run under the MCP server's operating-system account in the
-Agent workspace, because that external runtime is not part of the Podman image.
-Deploy it under a dedicated account with appropriately limited filesystem
-permissions. See ``docs/reasoning/external-agent-tool-bridge.md``.
+MATLAB and SageMath calls instead run under the MCP server's operating-system
+account in the Agent workspace, because those external runtimes are not part of
+the Podman image. Deploy them under a dedicated account with appropriately
+limited filesystem permissions. See ``docs/reasoning/external-agent-tool-bridge.md``.
 
 ``mcp`` is an optional extra; nothing imports this module eagerly.  Run it
 directly to serve one client on stdio::
@@ -103,17 +103,28 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     if args.environment_socket is None:
         from alphaapollo.common.execution.tools.matlab import MATLAB_EXECUTE_TOOL_ID
+        from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_TOOL_ID
 
-        if MATLAB_EXECUTE_TOOL_ID in tool_ids:
+        direct_tool_ids = {MATLAB_EXECUTE_TOOL_ID, SAGE_EXECUTE_TOOL_ID}
+        if direct_tool_ids.intersection(tool_ids):
             if len(tool_ids) != 1:
                 raise ValueError(
                     "direct math-runtime bridge cannot mix an engine tool with other tools"
                 )
             from alphaapollo.common.environment.default import ExecutorToolBridge
-            from alphaapollo.common.execution.tools.matlab import MatlabExecuteTool
 
-            _clear_proxy_environment()
-            executor = MatlabExecuteTool(working_directory=Path.cwd())
+            if tool_ids == (MATLAB_EXECUTE_TOOL_ID,):
+                from alphaapollo.common.execution.tools.matlab import MatlabExecuteTool
+
+                _clear_proxy_environment()
+                executor = MatlabExecuteTool(working_directory=Path.cwd())
+            else:
+                from alphaapollo.common.execution.tools.sage import SageExecuteTool
+
+                executor = SageExecuteTool(
+                    sage_command=os.environ.get("ALPHAAPOLLO_SAGE_COMMAND", "sage"),
+                    working_directory=Path.cwd(),
+                )
 
             bridge = ExecutorToolBridge(
                 executor,
@@ -168,9 +179,14 @@ def _tool_specs(tool_ids: Sequence[str]) -> tuple[ToolSpec, ...]:
         MATLAB_EXECUTE_SPEC,
         MATLAB_EXECUTE_TOOL_ID,
     )
+    from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_SPEC, SAGE_EXECUTE_TOOL_ID
 
     return tuple(
-        MATLAB_EXECUTE_SPEC if tool_id == MATLAB_EXECUTE_TOOL_ID else get_tool_spec(tool_id)
+        MATLAB_EXECUTE_SPEC
+        if tool_id == MATLAB_EXECUTE_TOOL_ID
+        else SAGE_EXECUTE_SPEC
+        if tool_id == SAGE_EXECUTE_TOOL_ID
+        else get_tool_spec(tool_id)
         for tool_id in tool_ids
     )
 

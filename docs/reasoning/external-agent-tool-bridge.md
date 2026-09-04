@@ -42,12 +42,12 @@ Two consequences of the shared sandbox:
   does by default), and one gateway session owns one container, exactly as an
   Environment steps one action at a time.
 
-The optional `matlab_execute` tool is a deliberate runtime exception to the
-Podman statement above. MATLAB executes under the bridge process's
-operating-system account with the Agent workspace as the working directory.
-This makes task-local MATLAB files visible to the model call, but it is not
-container isolation. Deploy the tool under a dedicated account whose filesystem
-permissions match the run's trust boundary.
+The optional `matlab_execute` and `sage_execute` tools are a deliberate runtime
+exception to the Podman statement above. Their vendor runtimes execute under the
+bridge process's operating-system account with the Agent workspace as the
+working directory. This makes task-local MATLAB and SageMath files visible to
+the model call, but it is not container isolation. Deploy these tools under a
+dedicated account whose filesystem permissions match the run's trust boundary.
 
 When an Environment transition is terminal, the Runtime endpoint stops calling
 `Environment.step` and rejects every later tool request with
