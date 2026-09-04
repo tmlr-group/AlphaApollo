@@ -32,8 +32,14 @@ RUN test -n "${STATE_RELEASE}" \
 COPY bio_tool/ /opt/alphaapollo-bio/
 COPY identity/ /opt/alphaapollo-bio/
 
-RUN /root/.local/share/uv/tools/arc-state/bin/python -m py_compile /opt/alphaapollo-bio/*.py \
+COPY arc_state_patch/state/ /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state/
+
+RUN chmod -R a+rX /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state \
+    && /root/.local/share/uv/tools/arc-state/bin/python -m py_compile /opt/alphaapollo-bio/*.py \
     && /opt/arc-state/bin/python /opt/alphaapollo-bio/state_image_identity.py --identity /opt/alphaapollo-bio/state-model-identity.json --mapping /opt/alphaapollo-bio/state-public-mapping.json \
+    && /root/.local/share/uv/tools/arc-state/bin/python -m py_compile \
+        /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state/_cli/_tx/_predict.py \
+        /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state/_cli/_tx/_infer.py \
     && chown -R 65532:65532 /opt/alphaapollo-bio /workspace /models
 
 LABEL org.opencontainers.image.title="AlphaApollo Bio VC runtime"
