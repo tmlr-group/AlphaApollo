@@ -55,6 +55,8 @@ def _task(binding: PerturbHDEvaluatorBinding) -> PerturbHDTask:
         package=_package(),
         row_tokens=("0", "1"),
         freeze_unit=frozen,
+        freeze_manifest_digest=SHA_A,
+        source_registry_digest=SHA_B,
     )
 
 
@@ -92,7 +94,7 @@ def test_dataloader_returns_one_task_per_frozen_unit(tmp_path: Path) -> None:
     frozen_units = tuple(
         PerturbHDFreezeUnit.model_construct(unit_id=f"unit-{index}") for index in range(12)
     )
-    manifest = SimpleNamespace(units=frozen_units)
+    manifest = SimpleNamespace(units=frozen_units, digest=SHA_A, source_registry_digest=SHA_B)
     binding = PerturbHDTaskBinding.model_construct(unit_id="unused")
     rows = ({"row_id": "0"}, {"row_id": "1"})
 
@@ -115,6 +117,8 @@ def test_dataloader_returns_one_task_per_frozen_unit(tmp_path: Path) -> None:
     assert len(tasks) == 12
     assert tuple(task.unit_id for task in tasks) == tuple(f"unit-{index}" for index in range(12))
     assert all(task.row_tokens == ("0", "1") for task in tasks)
+    assert all(task.freeze_manifest_digest == SHA_A for task in tasks)
+    assert all(task.source_registry_digest == SHA_B for task in tasks)
 
 
 def test_dataloader_refuses_non_ready_freeze(tmp_path: Path) -> None:
