@@ -379,6 +379,36 @@ def test_robocasa_close_from_the_gl_thread_degrades_gracefully(tmp_path: Path) -
     assert backend._closed is True
 
 
+def test_robocasa_factory_failure_releases_gl_worker_and_allows_retry(
+    tmp_path: Path,
+) -> None:
+    environment = _Environment(succeeds_after=None)
+    calls = 0
+
+    def factory(task: RobotTask, simulator_seed: int) -> _Environment:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("environment construction failed")
+        return environment
+
+    backend = RoboCasaBackend(
+        environment_factory=factory,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+
+    with pytest.raises(RuntimeError, match="environment construction failed"):
+        backend.reset(_task(), _context())
+
+    assert backend._gl_executor is None
+    assert backend._gl_thread is None
+
+    reset = backend.reset(_task(), _context())
+    assert reset.observation.state["proprio"]["robot0_proprio-state"] == (0.0, 0.0)
+    backend.close()
+
+
 def test_robocasa_degraded_step_observation_keeps_the_environment_block(
     tmp_path: Path,
 ) -> None:

@@ -431,6 +431,15 @@ class RoboCasaBackend:
             executor = self._gl_executor
         return executor.submit(operation, *args, **kwargs).result()
 
+    def _shutdown_gl_executor(self) -> None:
+        """Release the worker that owns the native GL context, if present."""
+
+        with self._gl_lock:
+            executor, self._gl_executor = self._gl_executor, None
+            worker, self._gl_thread = self._gl_thread, None
+        if executor is not None and threading.current_thread() is not worker:
+            executor.shutdown(wait=True)
+
     @property
     def terminated(self) -> bool:
         return self._terminated
@@ -496,7 +505,19 @@ class RoboCasaBackend:
                 f"{task.environment_version!r}, this backend serves "
                 f"{self._environment_version!r}"
             )
-        environment = self._on_gl_thread(self._environment_factory, task, context.simulator_seed)
+        try:
+            environment = self._on_gl_thread(
+                self._environment_factory,
+                task,
+                context.simulator_seed,
+            )
+        except BaseException:
+            # The factory itself runs on the GL worker, so an exception here
+            # happens before the reset cleanup below has an environment to
+            # close.  Tear down the worker as well, otherwise a failed reset
+            # leaves a live native-context thread behind.
+            self._shutdown_gl_executor()
+            raise
         # Published on every observation of the episode: the public
         # projection reads image_orientation from here (#388 lesson: an
         # undeclared orientation is what corrupted planner frames).
@@ -680,15 +701,11 @@ class RoboCasaBackend:
         try:
             self._close_environment()
         finally:
-            with self._gl_lock:
-                executor, self._gl_executor = self._gl_executor, None
-                # Capture before nulling: a worker cannot join itself, and
-                # close() reached from the GL thread (a marshalled teardown
-                # fault) must leave the worker to the interpreter, the same
-                # trade the LIBERO backend makes.
-                worker, self._gl_thread = self._gl_thread, None
-            if executor is not None and threading.current_thread() is not worker:
-                executor.shutdown(wait=True)
+            # Capture before nulling: a worker cannot join itself, and
+            # close() reached from the GL thread (a marshalled teardown
+            # fault) must leave the worker to the interpreter, the same
+            # trade the LIBERO backend makes.
+            self._shutdown_gl_executor()
 
     def _validate_reset(
         self,
