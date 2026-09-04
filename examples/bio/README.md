@@ -15,28 +15,39 @@ python examples/bio/run_gene_discovery.py --help
 
 ### Build the Bio VC runtime image
 
-One runtime image packages the existing `arc-state` environment, frozen Replogle
-K562 model, fixed Bio entrypoint, STATE operation, response-matrix inspection,
-and analysis operations. It does not copy the model's evaluation outputs. Use
-Podman 5.8 or newer and keep the build temporary directory on a volume with at
-least 10 GiB free:
+One runtime image packages the existing `arc-state` environment, one frozen
+Replogle checkpoint, fixed Bio entrypoint, STATE operation, response-matrix
+inspection, and analysis operations. It does not copy the model's evaluation
+outputs. Use Podman 5.8 or newer and keep the build temporary directory on a
+volume with at least 10 GiB free:
 
 ```bash
 STATE_RUNTIME_DIR=/path/to/arc-state \
 STATE_MODEL_DIR=/path/to/ST-HVG-Replogle/fewshot/k562 \
+STATE_BINDING=alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml \
+STATE_PYTHON=/path/to/alphaapollo-python \
 BUILD_TMP_ROOT=/path/to/large-temporary-volume \
 PODMAN_BIN=/path/to/podman \
 bash examples/bio/build_vc_image.sh
 ```
 
+On the canonical A100-2 server, `examples/bio/build_vc_image_a100.sh` is the
+reviewed path: it starts from `localhost/alphaapollo-state-apollo:v3`, which
+already contains the pinned runtime and all eight Replogle checkpoints, and
+keeps exactly the model selected by `STATE_BINDING` at `/models/state-model`.
+`STATE_MODEL_DIR` supplies only the asset location; every model identity is
+derived from and checked against that binding.
+
 Set `PODMAN_ROOT`, `PODMAN_RUNROOT`, and `PODMAN_RUNTIME` when the upgraded
 rootless Podman uses dedicated storage or an explicit OCI runtime.
 
-The build fails if the checkpoint does not match the frozen Apollo-Bio digest or
-the staged Python distribution is not `arc-state==0.11.1`. It prints the sole
-runtime reference, `localhost/alphaapollo-bio-vc@sha256:<digest>`. Composition
-passes that immutable reference to every `BioToolSandbox` binding; mutable tags
-are rejected before Podman starts. Containers run with a read-only root, network
+The build fails if the checkpoint, config, public mapping, ordered perturbation
+or gene axis, model-spec digest, tool contract, model ID/mode/context, or
+`arc-state` version differs from the reviewed binding. It prints the sole
+runtime reference, `localhost/alphaapollo-bio-vc-<release>@sha256:<digest>`.
+Composition passes that immutable reference to every `BioToolSandbox` binding;
+mutable tags are rejected before Podman starts. Containers run with a read-only
+root, network
 disabled, UID/GID `65532`, all capabilities dropped, `no-new-privileges`, and
 size-bounded writable tmpfs paths.
 
@@ -60,13 +71,19 @@ python -m examples.bio.state_sandbox_smoke \
   --basal /path/to/basal.h5ad \
   --candidates /path/to/candidates.tsv \
   --out /path/to/large-volume/runs/bio/state-smoke \
-  --image localhost/alphaapollo-bio-vc@sha256:<digest> \
+  --binding alphaapollo/configs/bio/state/models/<model-id>.yaml \
   --gpu 0
 ```
 
+The binding shape is shown in `state-fewshot-k562.example.yaml`; a real binding
+must use the immutable digest printed by the build script. On A100-2, the
+reviewed K562 runtime is rebuilt with `build_vc_image_a100.sh` and
+`PODMAN5_BIN` set to the installed Podman 5 binary.
+
 Both the Apollo loop and VC-only baseline run STATE through the Bio VC runtime. Inputs
 are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
-and the baked checkpoint is rehashed inside the container before every inference.
+and the complete baked model identity is reverified inside the container before
+every inference.
 The predicted h5ad is copied out only after all checks and inference succeed. An
 adjacent receipt records the immutable image digest plus checkpoint, input, and
 output hashes. Existing output is reused only when that complete receipt still
@@ -197,13 +214,13 @@ inside the protected evaluator; rejected proposals roll back.
 
 ```text
 run_gene_discovery.py
-→ prepare_gene_discovery_inputs
-→ run_state_inference through the rootless-Podman compatibility adapter, once
-→ load and cache gene-discovery evidence
-→ WorkflowExecutor / ExternalAgentRuntime / Bio MCP state_predict
-→ return cached effects to each ranking-proposal round
-→ protected validation / evolution
-→ demo_run.json
+→prepare_gene_discovery_inputs
+→run_state_inference through the rootless-Podman compatibility adapter, once
+→load and cache gene-discovery evidence
+→WorkflowExecutor / ExternalAgentRuntime / Bio MCP state_predict
+→return cached effects to each ranking-proposal round
+→protected validation / evolution
+→demo_run.json
 ```
 
 ## Interpretation
