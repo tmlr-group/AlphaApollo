@@ -71,6 +71,54 @@ def test_circle_packing_environment_is_validated_and_composed() -> None:
     owned.close()
 
 
+def test_appworld_environment_is_validated_and_composed(tmp_path: Path) -> None:
+    resource = ResourceConfig(
+        type="appworld",
+        options={
+            "root": str(tmp_path),
+            "python_executable": sys.executable,
+            "experiment_prefix": "test",
+            "max_steps": 40,
+            "execution_timeout_s": 10,
+            "startup_timeout_s": 5,
+            "safety_checks": True,
+        },
+    )
+
+    workflow_resources._validate_environment_resource(resource)
+    owned = workflow_resources._environment_factory(resource)(object())
+
+    assert type(owned._environment).__name__ == "AppWorldEnvironment"
+    assert owned._environment.max_steps == 40
+    owned.close()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"root": "/tmp", "python_executable": sys.executable, "experiment_prefix": ""},
+        {
+            "root": "/tmp",
+            "python_executable": sys.executable,
+            "experiment_prefix": "test",
+            "max_steps": 0,
+        },
+        {
+            "root": "/tmp",
+            "python_executable": sys.executable,
+            "experiment_prefix": "test",
+            "safety_checks": False,
+        },
+    ],
+)
+def test_appworld_environment_refuses_invalid_configuration(options: dict[str, object]) -> None:
+    with pytest.raises(ConfigError):
+        workflow_resources._validate_environment_resource(
+            ResourceConfig(type="appworld", options=options)
+        )
+
+
 def test_math_diff_environment_rejects_a_partially_matching_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
