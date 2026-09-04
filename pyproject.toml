@@ -135,6 +135,11 @@ math-demo = ["scipy>=1.11,<2"]
 math-evolve = [
     "skydiscover @ git+https://github.com/skydiscover-ai/skydiscover.git@dc10ece02c55f49fd2f20cc1b5355fab4d8ba9e9",
 ]
+# Optional low-dimensional-topology engine.  The base package never imports
+# Regina eagerly; the semantic adapter runs the measured 7.x binding in a
+# bounded child process.  Raise the upper bound only after real smoke coverage
+# passes against the next major.
+math-regina = ["regina>=7.4,<8"]
 # Backward-compatible narrow extra for callers that only need local Parquet I/O.
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]

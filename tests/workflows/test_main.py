@@ -561,6 +561,62 @@ def test_default_environment_enables_explicit_python_code_compatibility() -> Non
     environment.close()
 
 
+def test_regina_executor_is_composed_from_explicit_closed_option(tmp_path: Path) -> None:
+    from alphaapollo.reasoning.runtime import AgentTask
+
+    raw = _run_mapping(tmp_path)
+    raw["workflow"]["roles"][0]["tools"] = ["regina_inspect"]  # type: ignore[index]
+    raw["environment"] = {
+        "type": "default",
+        "options": {"tool_executor": "regina", "max_tool_calls": 3},
+    }
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    verifier_specs = workflow_resources._validate_composition_config(config)
+    schemas = workflow_resources._runtime_tool_schemas(config, verifier_specs, "solver")
+    owned = workflow_resources._environment_factory(config.environment)(
+        AgentTask("one", "inspect a knot", "inspect", tools=("regina_inspect",))
+    )
+
+    bridge = owned._environment._tool_bridge
+    assert [schema["function"]["name"] for schema in schemas] == ["regina_inspect"]
+    assert type(bridge).__name__ == "ExecutorToolBridge"
+    assert type(bridge._executor).__name__ == "ReginaToolExecutor"
+    assert bridge._allowed_tool_ids == frozenset({"regina_inspect"})
+    assert bridge._max_tool_calls == 3
+    owned.close()
+
+
+@pytest.mark.parametrize("tool_executor", ["auto", "gateway", 3])
+def test_default_environment_rejects_unknown_tool_executor(tool_executor: object) -> None:
+    with pytest.raises(ConfigError, match="tool_executor must be 'regina'"):
+        workflow_resources._validate_environment_resource(
+            ResourceConfig(type="default", options={"tool_executor": tool_executor})
+        )
+
+
+def test_regina_executor_rejects_mixed_tool_surface(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["workflow"]["roles"][0]["tools"] = ["regina_inspect", "bash"]  # type: ignore[index]
+    raw["environment"] = {
+        "type": "default",
+        "options": {"tool_executor": "regina"},
+    }
+
+    with pytest.raises(ConfigError, match="unknown tool 'bash'"):
+        workflow_resources._validate_composition_config(parse_run_config(raw, base_dir=tmp_path))
+
+
+def test_regina_executor_rejects_internal_python_compatibility() -> None:
+    with pytest.raises(ConfigError, match="cannot be combined"):
+        workflow_resources._validate_environment_resource(
+            ResourceConfig(
+                type="default",
+                options={"tool_executor": "regina", "enable_python_code": True},
+            )
+        )
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

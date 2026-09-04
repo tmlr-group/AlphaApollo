@@ -77,6 +77,10 @@ primitive. Their filenames are kept stable for import compatibility:
   generic model-callable engine tools. Domain operations, scoring, and rendering
   remain with their examples; the existing Workflow owns round control and
   retention.
+- `execution/tools/math/regina.py` owns the bounded, model-visible Regina
+  ToolSpecs, reconstructable knot state, and one-shot subprocess lifecycle.
+  `_regina_worker.py` is the only Common module that imports the optional Regina
+  binding; task verification and knot-demo policy remain under `examples/math`.
 - `trajectory/recorder.py` is the stable recording facade. Episode assembly,
   capture contracts, sinks, bounded sanitization, and typed replay live in
   focused `trajectory/_recorder/` modules.
