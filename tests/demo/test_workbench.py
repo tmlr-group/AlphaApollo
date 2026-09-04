@@ -355,7 +355,7 @@ def test_drug_adapter_rejects_a_malformed_response_matrix(tmp_path: Path) -> Non
         build_drug_view(tmp_path)
 
 
-def test_math_registry_exposes_all_five_task_owned_replays() -> None:
+def test_math_registry_exposes_all_seven_task_owned_replays() -> None:
     views = [build_math_view(path) for path in MATH_RUNS]
 
     assert [view["task_slug"] for view in views] == [
@@ -364,6 +364,8 @@ def test_math_registry_exposes_all_five_task_owned_replays() -> None:
         "non-obtuse-mesh",
         "jobshop",
         "cgal-remeshing",
+        "matlab-topology",
+        "sage-spectral",
     ]
     assert [view["task_type"] for view in views] == [
         "steiner",
@@ -371,8 +373,10 @@ def test_math_registry_exposes_all_five_task_owned_replays() -> None:
         "mesh",
         "jobshop",
         "cgal",
+        "topology",
+        "spectral",
     ]
-    assert [len(view["steps"]) for view in views] == [10, 10, 12, 10, 8]
+    assert [len(view["steps"]) for view in views] == [10, 10, 12, 10, 8, 8, 8]
     assert all(view["replay_cases"] for view in views)
 
 
@@ -448,6 +452,176 @@ def test_cgal_replay_shows_the_measured_monotonic_evolution() -> None:
     assert all(f'id="math-step-{iteration}"' in page for iteration in range(1, 9))
 
 
+def test_engine_workflow_replays_render_matlab_and_sage_states(tmp_path: Path) -> None:
+    topology_problem = {
+        "nelx": 4,
+        "nely": 4,
+        "volume_fraction": 0.38,
+        "penalization": 2.5,
+        "filter_radius": 2.2,
+        "load_weights": [0.34, 0.33, 0.33],
+    }
+    topology_baseline = {
+        "kind": "matlab_topology_state",
+        "problem": topology_problem,
+        "iteration": 0,
+        "density": [[0.38] * 4 for _ in range(4)],
+        "metrics": {
+            "compliance": 100.0,
+            "load_compliances": [110.0, 100.0, 90.0],
+            "max_displacement": 1.0,
+            "volume_fraction": 0.38,
+            "gray_fraction": 1.0,
+        },
+        "constraints": {"material_ok": True},
+    }
+    topology_retained = json.loads(json.dumps(topology_baseline))
+    topology_retained["iteration"] = 1
+    topology_retained["metrics"]["compliance"] = 70.0
+    topology_payload = {
+        "schema_version": 1,
+        "source": "alphaapollo_math_workflow",
+        "task_id": "fixed-material-multiload-topology",
+        "tool": "MATLAB Engine",
+        "problem": topology_problem,
+        "engine": {"source": "mathworks-matlab-engine", "revision": "R-test"},
+        "baseline": topology_baseline,
+        "retained_best": topology_retained["metrics"],
+        "tool_calls": 2,
+        "rounds": [
+            {
+                "iteration": 1,
+                "agent_summary": "Redistribute toward high-sensitivity elements.",
+                "strategy": {"algorithm": "bounded redistribution", "strategy": "redistribute"},
+                "status": "improved",
+                "candidate_metrics": topology_retained["metrics"],
+                "candidate_snapshot": topology_retained,
+                "retained_metrics": topology_retained["metrics"],
+                "retained_snapshot": topology_retained,
+                "agent_seconds": 1.0,
+                "evaluation_seconds": 2.0,
+                "error": None,
+            }
+        ],
+        "run": {"run_id": "matlab-real", "model": "Codex", "agent_invocations": 1},
+    }
+    topology_path = tmp_path / "matlab.js"
+    topology_path.write_text(
+        f"window.ALPHAAPOLLO_MATH_RUN={json.dumps(topology_payload)};\n",
+        encoding="utf-8",
+    )
+
+    topology = build_math_view(topology_path)
+    assert topology["task_type"] == "topology"
+    assert topology["representative_case"]["scale"] == 16
+    assert topology["replay_cases"][0]["benchmark"]["improvement_percent"] == 30.0
+    topology_page = render(BIO, "view=math", math_data=topology_path, vla_bundle=VLA)
+    assert "data-math-task=topology" in topology_page
+    assert "LIVE MATERIAL DENSITY" in topology_page
+    assert "lower is better" in topology_page
+    assert "LLM OUTPUT TRAJECTORY" in topology_page
+
+    rejected_payload = json.loads(json.dumps(topology_payload))
+    rejected_payload["rounds"][0].update(
+        status="invalid",
+        error="candidate topology is invalid",
+        candidate_metrics=None,
+        candidate_snapshot=None,
+    )
+    rejected_path = tmp_path / "matlab-rejected.js"
+    rejected_path.write_text(
+        f"window.ALPHAAPOLLO_MATH_RUN={json.dumps(rejected_payload)};\n",
+        encoding="utf-8",
+    )
+
+    rejected = build_math_view(rejected_path)
+    assert rejected["steps"][0]["valid"] is False
+    rejected_solution = rejected["replay_cases"][0]["solutions"][1]
+    assert rejected_solution["candidate_score"] == rejected_solution["best_score"]
+
+    spectral_problem = {
+        "node_count": 4,
+        "edge_budget": 4,
+        "max_degree": 3,
+        "edges": [[0, 1], [1, 2], [2, 3], [0, 3]],
+    }
+    spectral_baseline = {
+        "kind": "sage_spectral_state",
+        "problem": spectral_problem,
+        "iteration": 0,
+        "edges": spectral_problem["edges"],
+        "metrics": {
+            "algebraic_connectivity": 0.2,
+            "connected": True,
+            "max_degree": 2,
+            "weak_cut_size": 2,
+            "fiedler_vector": [-0.5, -0.2, 0.2, 0.5],
+        },
+        "constraints": {"connected": True, "edge_budget_ok": True},
+    }
+    spectral_retained = json.loads(json.dumps(spectral_baseline))
+    spectral_retained["iteration"] = 1
+    spectral_retained["metrics"]["algebraic_connectivity"] = 0.3
+    spectral_payload = {
+        "schema_version": 1,
+        "source": "alphaapollo_math_workflow",
+        "task_id": "fixed-budget-spectral-network",
+        "tool": "SageMath",
+        "problem": spectral_problem,
+        "engine": {"source": "sagemath-subprocess", "revision": "10.test"},
+        "baseline": spectral_baseline,
+        "retained_best": spectral_retained["metrics"],
+        "tool_calls": 2,
+        "rounds": [
+            {
+                "iteration": 1,
+                "agent_summary": "Repair the measured weak cut.",
+                "strategy": {"algorithm": "weak-cut repair", "strategy": "weak_cut"},
+                "status": "improved",
+                "candidate_metrics": spectral_retained["metrics"],
+                "retained_metrics": spectral_retained["metrics"],
+                "retained_snapshot": spectral_retained,
+                "agent_seconds": 1.0,
+                "evaluation_seconds": 2.0,
+                "error": None,
+            }
+        ],
+        "run": {"run_id": "sage-real", "model": "Codex", "agent_invocations": 1},
+    }
+    spectral_path = tmp_path / "sage.js"
+    spectral_path.write_text(
+        f"window.ALPHAAPOLLO_MATH_RUN={json.dumps(spectral_payload)};\n",
+        encoding="utf-8",
+    )
+
+    spectral = build_math_view(spectral_path)
+    assert spectral["task_type"] == "spectral"
+    assert round(spectral["replay_cases"][0]["benchmark"]["improvement_percent"], 10) == 50.0
+    spectral_page = render(BIO, "view=math", math_data=spectral_path, vla_bundle=VLA)
+    assert "data-math-task=spectral" in spectral_page
+    assert "LIVE SPECTRAL NETWORK" in spectral_page
+    assert "higher is better" in spectral_page
+    assert "HIGHER IS BETTER" in spectral_page
+    assert "LLM OUTPUT TRAJECTORY" in spectral_page
+
+    rejected_spectral = json.loads(json.dumps(spectral_payload))
+    rejected_spectral["rounds"][0].update(
+        status="invalid",
+        error="candidate graph is disconnected",
+        candidate_metrics=None,
+        candidate_snapshot=None,
+    )
+    rejected_spectral_path = tmp_path / "sage-rejected.js"
+    rejected_spectral_path.write_text(
+        f"window.ALPHAAPOLLO_MATH_RUN={json.dumps(rejected_spectral)};\n",
+        encoding="utf-8",
+    )
+    rejected_view = build_math_view(rejected_spectral_path)
+    assert rejected_view["steps"][0]["valid"] is False
+    rejected_spectral_solution = rejected_view["replay_cases"][0]["solutions"][1]
+    assert rejected_spectral_solution["candidate_score"] == rejected_spectral_solution["best_score"]
+
+
 def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
     expected = {
         "steiner-scale": (
@@ -480,6 +654,18 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
             "Prepare a scanned surface for reliable simulation",
             "Initialized 50k-face mesh",
         ),
+        "matlab-topology": (
+            "topology",
+            "Grow a stiffer bridge with fixed material",
+            "Design a bridge that stays stiff under multiple loads",
+            "Uniform density field",
+        ),
+        "sage-spectral": (
+            "spectral",
+            "Remove weak links without adding edges",
+            "Rewire a network so local failures are less likely to split it",
+            "Initial fixed-budget graph",
+        ),
     }
 
     for slug, (task_type, title, mission, baseline) in expected.items():
@@ -491,7 +677,7 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
         )
 
         assert page.count("data-workbench-block=") == 3
-        assert "Recorded optimization tasks · 5" in page
+        assert "Recorded optimization tasks · 7" in page
         assert f"data-math-task={task_type}" in page
         assert title in page
         assert mission in page

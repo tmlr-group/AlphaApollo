@@ -13,51 +13,58 @@ cells, and the prepared PerturbHD-derived task inputs described by the CLI:
 python examples/bio/run_gene_discovery.py --help
 ```
 
-### Build the STATE sandbox image
+### Build the Bio VC runtime image
 
-The sandbox image packages the existing `arc-state` runtime and the frozen
-Replogle K562 model without copying the model's evaluation outputs. Use Podman
-5.8 or newer and keep the build temporary directory on a volume with at least
-10 GiB free:
+One runtime image packages the existing `arc-state` environment, frozen Replogle
+K562 model, fixed Bio entrypoint, STATE operation, response-matrix inspection,
+and analysis operations. It does not copy the model's evaluation outputs. Use
+Podman 5.8 or newer and keep the build temporary directory on a volume with at
+least 10 GiB free:
 
 ```bash
 STATE_RUNTIME_DIR=/path/to/arc-state \
 STATE_MODEL_DIR=/path/to/ST-HVG-Replogle/fewshot/k562 \
 BUILD_TMP_ROOT=/path/to/large-temporary-volume \
 PODMAN_BIN=/path/to/podman \
-bash examples/bio/build_state_image.sh
+bash examples/bio/build_vc_image.sh
 ```
 
 Set `PODMAN_ROOT`, `PODMAN_RUNROOT`, and `PODMAN_RUNTIME` when the upgraded
 rootless Podman uses dedicated storage or an explicit OCI runtime.
 
-The build fails if the checkpoint does not match the frozen Apollo-Bio digest.
-It also verifies that the staged Python distribution is `arc-state==0.11.1`.
-The resulting image is `localhost/alphaapollo-state:v1` and runs as UID/GID
-`65532` with `/workspace` as its only prepared writable area.
+The build fails if the checkpoint does not match the frozen Apollo-Bio digest or
+the staged Python distribution is not `arc-state==0.11.1`. It prints the sole
+runtime reference, `localhost/alphaapollo-bio-vc@sha256:<digest>`. Composition
+passes that immutable reference to every `BioToolSandbox` binding; mutable tags
+are rejected before Podman starts. Containers run with a read-only root, network
+disabled, UID/GID `65532`, all capabilities dropped, `no-new-privileges`, and
+size-bounded writable tmpfs paths.
 
-Build the separate scientific-tool image after the STATE image. The builder
-resolves the base to its immutable image ID, bakes the fixed Bio entrypoint and
-allowlisted operations into the derived image, and prints the resulting digest:
-
-```bash
-BIO_TOOL_BASE_IMAGE=localhost/alphaapollo-state:v1 \
-  bash examples/bio/build_tool_image.sh
-```
-
-Composition must pass the printed `name@sha256:<digest>` reference to
-`create_response_matrix_sandbox`; mutable tags are rejected before Podman starts.
-Both images run with a read-only root, network disabled, UID/GID `65532`, all
-capabilities dropped, `no-new-privileges`, and size-bounded writable tmpfs paths.
+The RDKit chemistry image remains separate because it has a different Python and
+native dependency boundary. It is not a second VC runtime and cannot execute
+STATE or response-matrix operations.
 
 Verify the resulting image with both dense and sparse H5AD representations:
 
 ```bash
 python -m examples.bio.response_matrix_sandbox_smoke \
-  --image localhost/alphaapollo-bio-tools@sha256:<digest>
+  --image localhost/alphaapollo-bio-vc@sha256:<digest>
 ```
 
-Both the Apollo loop and VC-only baseline run STATE through the STATE sandbox image. Inputs
+Run captured basal cells and a candidate manifest through real STATE. The smoke
+retains the verified raw matrix at the same stable path consumed by replay and
+UI code, and writes the sandbox receipt beside it:
+
+```bash
+python -m examples.bio.state_sandbox_smoke \
+  --basal /path/to/basal.h5ad \
+  --candidates /path/to/candidates.tsv \
+  --out /path/to/large-volume/runs/bio/state-smoke \
+  --image localhost/alphaapollo-bio-vc@sha256:<digest> \
+  --gpu 0
+```
+
+Both the Apollo loop and VC-only baseline run STATE through the Bio VC runtime. Inputs
 are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
 and the baked checkpoint is rehashed inside the container before every inference.
 The predicted h5ad is copied out only after all checks and inference succeed. An
@@ -66,7 +73,9 @@ output hashes. Existing output is reused only when that complete receipt still
 matches. The host `state` executable is retained as a CLI compatibility identity;
 it is not run.
 
-The default uses `gpt-5.6-sol`, high reasoning, and 15 evolution rounds. It writes a
+The Gene and Drug defaults live in `alphaapollo/configs/bio/`; both reference
+the protected grading recipe in `alphaapollo/configs/grader/`. The current Gene
+default uses `gpt-5.6-sol`, high reasoning, and 15 evolution rounds. It writes a
 `demo_run.json` manifest:
 
 ```bash
@@ -141,8 +150,8 @@ The experimental pathway slice can be exercised with one real model call:
 
 ```bash
 python -m examples.bio.pathway_enrich_smoke \
-  --out /tmp/apollo-bio-pathway-smoke \
-  --image localhost/alphaapollo-bio-tools@sha256:<digest> \
+  --out /path/to/large-volume/tmp/apollo-bio-pathway-smoke \
+  --image localhost/alphaapollo-bio-vc@sha256:<digest> \
   --model gpt-5.6-sol
 ```
 

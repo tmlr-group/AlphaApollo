@@ -19,9 +19,9 @@ runtimes:
       session:
         timeout_s: 900
         model: gpt-5.6-sol
-        # Codex MCP tool calls require the bridge's explicit approval mode,
-        # which cannot be combined with a CLI sandbox flag.
-        sandbox: null
+        # Codex writes only inside the reused Agent workspace. The runtime
+        # separately auto-approves this explicitly granted MCP tool.
+        sandbox: workspace-write
         eventless_error_retries: 2
         config_overrides:
           - 'model_reasoning_effort="high"'

@@ -9,6 +9,7 @@ from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PACKAGE_ROOT = _PROJECT_ROOT / "alphaapollo"
+_ALPHAHEBE_ROOT = _PROJECT_ROOT / "alphahebe"
 _COMMON_ROOT = _PACKAGE_ROOT / "common"
 _DATA_PREPROCESS_ROOT = _PACKAGE_ROOT / "data_preprocess"
 _REASONING_ROOT = _PACKAGE_ROOT / "reasoning"
@@ -137,12 +138,17 @@ def _imports(path: Path, *, package_root: Path = _PACKAGE_ROOT) -> list[str]:
     return names
 
 
-def _find_violations(root: Path, forbidden: set[str]) -> list[str]:
+def _find_violations(
+    root: Path,
+    forbidden: set[str],
+    *,
+    package_root: Path = _PACKAGE_ROOT,
+) -> list[str]:
     violations: list[str] = []
     for path in root.rglob("*.py"):
-        for name in _imports(path):
+        for name in _imports(path, package_root=package_root):
             if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden):
-                violations.append(f"{path.relative_to(_PACKAGE_ROOT)}: {name}")
+                violations.append(f"{path.relative_to(package_root)}: {name}")
     return violations
 
 
@@ -181,6 +187,54 @@ def test_task_environment_provenance_is_retained() -> None:
 
 def test_common_has_no_product_line_imports() -> None:
     assert _find_violations(_COMMON_ROOT, _COMMON_FORBIDDEN) == []
+
+
+def test_alphahebe_has_no_alphaapollo_imports() -> None:
+    assert (
+        _find_violations(
+            _ALPHAHEBE_ROOT,
+            {"alphaapollo"},
+            package_root=_ALPHAHEBE_ROOT,
+        )
+        == []
+    )
+
+
+def test_artifact_neutral_search_has_no_prompt_runtime_imports() -> None:
+    generic_modules = (_ALPHAHEBE_ROOT / "search").glob("*.py")
+    violations = [
+        f"{path.name}: {name}"
+        for path in generic_modules
+        for name in _imports(path, package_root=_ALPHAHEBE_ROOT)
+        if name == "alphahebe.search.prompt" or name.startswith("alphahebe.search.prompt.")
+    ]
+    assert violations == []
+
+
+def test_only_optimization_application_imports_alphahebe() -> None:
+    violations = _find_violations(_PACKAGE_ROOT, {"alphahebe"})
+    outside_application = [
+        violation
+        for violation in violations
+        if not violation.startswith("applications/optimization/")
+    ]
+    assert outside_application == []
+
+
+def test_alphahebe_imports_without_alphaapollo() -> None:
+    script = """
+import sys
+sys.modules['alphaapollo'] = None
+import alphahebe
+import alphahebe.control
+import alphahebe.methods.aflow
+print('OK')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "OK"
 
 
 def test_data_preparation_has_no_runtime_or_workflow_imports() -> None:

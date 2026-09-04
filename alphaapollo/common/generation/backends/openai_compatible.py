@@ -36,11 +36,16 @@ see :meth:`OpenAICompatibleGenerationBackend._one`.
 
 from __future__ import annotations
 
+import hashlib
 import math
+import time
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from alphaapollo.common.generation.base import (
+    BATCH_EXECUTION_CLIENT_CONCURRENT,
+    BATCH_EXECUTION_SEQUENTIAL,
     POLICY_SOURCE_REMOTE_ENGINE,
     BackendCapabilities,
     GenerationBackend,
@@ -50,23 +55,11 @@ from alphaapollo.common.generation.base import (
     Provenance,
     ToolCall,
     reject_standard_key_overrides,
+    with_backend_metadata,
 )
 
 _STANDARD_REQUEST_KEYS = frozenset(
     {"model", "messages", "temperature", "max_tokens", "top_p", "n", "tools", "tool_choice"}
-)
-
-_TEXT_CAPABILITIES = BackendCapabilities(
-    token_native=False,
-    logprobs=False,
-    tool_calls=True,
-    policy_source=POLICY_SOURCE_REMOTE_ENGINE,
-)
-_TOKEN_NATIVE_CAPABILITIES = BackendCapabilities(
-    token_native=True,
-    logprobs=True,
-    tool_calls=True,
-    policy_source=POLICY_SOURCE_REMOTE_ENGINE,
 )
 
 
@@ -80,6 +73,7 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         api_key: str = "EMPTY",
         max_retries: int = 3,
         timeout: float = 300.0,
+        max_concurrency: int = 1,
         client_factory: Callable[..., Any] | None = None,
         return_token_ids: bool = False,
         tokenizer_id: str | None = None,
@@ -96,6 +90,12 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
             raise TypeError(
                 f"return_token_ids must be a bool, got {type(return_token_ids).__name__}"
             )
+        if (
+            isinstance(max_concurrency, bool)
+            or not isinstance(max_concurrency, int)
+            or max_concurrency < 1
+        ):
+            raise ValueError("max_concurrency must be a positive integer")
         if client_factory is None:
             try:
                 from openai import OpenAI
@@ -114,15 +114,100 @@ class OpenAICompatibleGenerationBackend(GenerationBackend):
         self._tokenizer_fingerprint = tokenizer_fingerprint
         self._chat_template_fingerprint = chat_template_fingerprint
         self._actor = actor
+        self._max_concurrency = max_concurrency
+        self._run_identity = {
+            "backend": f"{type(self).__module__}.{type(self).__qualname__}",
+            "client": f"{type(self._client).__module__}.{type(self._client).__qualname__}",
+            "endpoint_sha256": hashlib.sha256(str(base_url).encode("utf-8")).hexdigest(),
+            "max_retries": max_retries,
+            "timeout": timeout,
+            "return_token_ids": return_token_ids,
+            "tokenizer_id": tokenizer_id,
+            "weights_version": weights_version,
+            "tokenizer_fingerprint": tokenizer_fingerprint,
+            "chat_template_fingerprint": chat_template_fingerprint,
+            "actor": actor,
+        }
 
     @property
     def capabilities(self) -> BackendCapabilities:
-        return _TOKEN_NATIVE_CAPABILITIES if self._return_token_ids else _TEXT_CAPABILITIES
+        return BackendCapabilities(
+            token_native=self._return_token_ids,
+            logprobs=self._return_token_ids,
+            tool_calls=True,
+            policy_source=POLICY_SOURCE_REMOTE_ENGINE,
+            batch_execution=(
+                BATCH_EXECUTION_CLIENT_CONCURRENT
+                if self._max_concurrency > 1
+                else BATCH_EXECUTION_SEQUENTIAL
+            ),
+            max_concurrency=self._max_concurrency,
+        )
+
+    @property
+    def run_identity(self) -> dict[str, Any]:
+        """Return non-secret endpoint and retry identity for resumable runs."""
+
+        return dict(self._run_identity)
 
     def _generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
-        # One generation per request keeps identity and provenance unambiguous.
-        # Sequential HTTP is correct; a thread pool is an optional future speedup.
-        return [self._one(request) for request in requests]
+        requests = list(requests)
+        if not requests:
+            return []
+        batch_started = time.monotonic()
+        if self._max_concurrency == 1 or len(requests) == 1:
+            responses = [self._timed_one(request, batch_started) for request in requests]
+        else:
+            worker_count = min(self._max_concurrency, len(requests))
+            with ThreadPoolExecutor(
+                max_workers=worker_count,
+                thread_name_prefix="alphaapollo-generation",
+            ) as executor:
+                futures = [
+                    executor.submit(self._timed_one, request, time.monotonic())
+                    for request in requests
+                ]
+                # Resolve in request order. The context waits for every submitted
+                # request before propagating an error, so callers never receive a
+                # partial batch while provider work is still running.
+                responses = [future.result() for future in futures]
+        batch_completed = time.monotonic()
+        batch_metadata = {
+            "batch_timing": {
+                "started_monotonic_s": batch_started,
+                "completed_monotonic_s": batch_completed,
+                "elapsed_s": batch_completed - batch_started,
+            },
+            "batch_execution": self.capabilities.batch_execution,
+            "configured_max_concurrency": self._max_concurrency,
+        }
+        return [with_backend_metadata(response, batch_metadata) for response in responses]
+
+    def _timed_one(
+        self,
+        request: GenerationRequest,
+        queued_at: float,
+    ) -> GenerationResponse:
+        dispatch_started = time.monotonic()
+        response = self._one(request)
+        completed = time.monotonic()
+        return with_backend_metadata(
+            response,
+            {
+                "request_timing": {
+                    "queued_monotonic_s": queued_at,
+                    "dispatch_started_monotonic_s": dispatch_started,
+                    "completed_monotonic_s": completed,
+                    "queue_s": dispatch_started - queued_at,
+                    "service_s": completed - dispatch_started,
+                },
+                "logical_dispatches": 1,
+                # The OpenAI SDK may retry internally. It does not expose a stable
+                # public attempt count, so claiming one physical HTTP attempt would
+                # fabricate provider-visible accounting.
+                "physical_attempts": "UNKNOWN",
+            },
+        )
 
     def _one(self, request: GenerationRequest) -> GenerationResponse:
         reject_standard_key_overrides(

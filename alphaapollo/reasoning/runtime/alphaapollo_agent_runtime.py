@@ -522,6 +522,73 @@ class AlphaApolloAgentRuntime(AgentRuntime):
                 if primary_error is None:
                     raise
 
+    def generate_auxiliary(
+        self,
+        *,
+        request_id: str,
+        system: str,
+        prompt: str,
+        response_format: Mapping[str, Any] | None = None,
+    ) -> Any:
+        """Run one controller-owned generation with this Runtime's model policy.
+
+        This is intentionally narrower than :meth:`run_batch`: search controllers
+        occasionally need a non-solution planning call (AdaEvolve paradigm
+        generation). The call uses the configured backend, model, sampling,
+        provider options, seed, and response identity, but does not create a fake
+        Environment trajectory or score the planning text as a candidate.
+        """
+
+        for name, value in (("request_id", request_id), ("system", system), ("prompt", prompt)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        if response_format is not None and not isinstance(response_format, Mapping):
+            raise TypeError("response_format must be a mapping when provided")
+
+        task = AgentTask(
+            task_id=request_id,
+            system=system,
+            prompt=prompt,
+            routing_key=f"auxiliary:{request_id}",
+        )
+        messages = tuple(
+            message
+            for message in (
+                {"role": "system", "content": system} if system else None,
+                {"role": "user", "content": prompt},
+            )
+            if message is not None
+        )
+        provider_options = copy.deepcopy(self._provider_options)
+        if response_format is not None:
+            if "response_format" in provider_options:
+                raise ValueError(
+                    "configured provider_options already define response_format for an "
+                    "AdaEvolve auxiliary generation"
+                )
+            provider_options["response_format"] = copy.deepcopy(dict(response_format))
+        effective_seed = effective_task_seed(task, self._seed)
+        if effective_seed is not None:
+            provider_options["seed"] = effective_seed
+        request = GenerationRequest(
+            request_id=request_id,
+            model=self._model,
+            messages=messages,
+            sampling=self._sampling,
+            group_id=_generation_group_id(
+                task=task,
+                turn_index=0,
+                model=self._model,
+                messages=messages,
+                tools=(),
+            ),
+            provider_options=provider_options,
+            routing_key=task.routing_key,
+        )
+        responses = list(self._generation.generate_batch((request,)))
+        _validate_generation_responses((request,), responses)
+        return responses[0]
+
     def _make_environment_batch(self, tasks: Sequence[AgentTask]) -> _EnvironmentBatch:
         if self._environment_batch_factory is not None:
             batch = self._environment_batch_factory(tasks)

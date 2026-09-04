@@ -98,6 +98,12 @@ def invoke_environment_init(
     environment_config = metadata.pop("environment_config", {})
     if not isinstance(environment_config, Mapping):
         raise TypeError("environment_config metadata must be a mapping")
+    environment_user_prompt = metadata.pop("environment_user_prompt", task.prompt)
+    if not isinstance(environment_user_prompt, str) or not environment_user_prompt.strip():
+        raise TypeError("environment_user_prompt metadata must be a non-empty string")
+    # Agent-facing memory context: consumed by the trajectory slot when it
+    # builds the first model message, never part of the environment's view.
+    metadata.pop("agent_memory_context", None)
     result = init(
         EnvironmentContext(
             session_id=str(metadata.pop("session_id", task.task_id)),
@@ -113,7 +119,7 @@ def invoke_environment_init(
             ),
             routing_key=task.routing_key,
             system_prompt=task.system,
-            user_prompt=task.prompt,
+            user_prompt=environment_user_prompt,
             task_payload=copy.deepcopy(dict(task_payload)),
             environment_config=copy.deepcopy(dict(environment_config)),
             metadata=metadata,

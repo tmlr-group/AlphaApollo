@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import json
 import math
-import os
 import shutil
 import subprocess
 import tempfile
@@ -17,8 +16,6 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.execution import ArtifactStore
-from alphaapollo.common.execution.bio.evaluation.ledger import ValidationBudget
-from alphaapollo.common.execution.bio.evaluation.sandbox import PodmanEvaluationSandbox
 from alphaapollo.common.execution.bio.evolution import RankingStrategy, StateEvolutionRunner
 from alphaapollo.common.execution.tools.bio import (
     BioScientificToolExecutor,
@@ -28,23 +25,32 @@ from alphaapollo.common.execution.tools.bio import (
     create_chemistry_sandbox_suite,
 )
 from alphaapollo.common.execution.tools.bio.mcp import bio_external_bridge
+from alphaapollo.common.grader.bio import (
+    BioGradingConfig,
+    PodmanEvaluationSandbox,
+)
 from alphaapollo.data_preprocess.bio import (
     DrugPerturbationLabels,
     DrugPerturbationTask,
     prepare_drug_perturbation_task,
 )
+from alphaapollo.evolving.memory import MemoryMode
+from alphaapollo.evolving.memory_profile import NAMED_PROFILES
+from alphaapollo.workflows.memory.bio import BioMemoryConfig, BioMemorySession
 
 from .agent import (
     AgentProposalTrace,
     ExternalAgentRankingProposer,
     build_bio_external_agent_runtime,
 )
+from .config import load_bio_experiment_config
 from .gene_discovery import SandboxedRankingClient, _pi_network_environment
 
 PHENOTYPE = "state_model_failure"
-DEFAULT_MODEL = "gpt-5.6-sol"
-DEFAULT_THINKING = "high"
-DEFAULT_ROUNDS = 15
+_DRUG_EXPERIMENT = load_bio_experiment_config("drug_discovery")
+DEFAULT_MODEL = _DRUG_EXPERIMENT.model
+DEFAULT_THINKING = _DRUG_EXPERIMENT.reasoning_effort
+DEFAULT_ROUNDS = _DRUG_EXPERIMENT.rounds
 
 
 def _json_bytes(value: Any) -> bytes:
@@ -207,13 +213,24 @@ def create_drug_chemistry_executor(config: Mapping[str, Any]) -> BioScientificTo
         state_revision=str(config["state_revision"]),
         benchmark_revision=str(config["catalog_revision"]),
         frozen_candidate_ids=candidates,
-        allowed_tool_ids=("compound_profile", "compound_similarity"),
+        allowed_tool_ids=_DRUG_EXPERIMENT.tool_ids,
         chemistry_sandbox_suite=suite,
     )
 
 
-def _build_evaluator(labels: Mapping[str, bool], budget: float) -> PodmanEvaluationSandbox:
-    protected = {"phenotype": PHENOTYPE, "budget": budget, "fdr": 0.20, "labels": labels}
+def _build_evaluator(
+    labels: Mapping[str, bool],
+    budget: float,
+    grading: BioGradingConfig,
+) -> PodmanEvaluationSandbox:
+    if not math.isclose(budget, grading.metrics.budget_fraction):
+        raise ValueError("task budget does not match the configured Bio grading budget")
+    protected = {
+        "phenotype": PHENOTYPE,
+        "budget": budget,
+        "fdr": grading.metrics.fdr_target,
+        "labels": labels,
+    }
     digest = hashlib.sha256(_json_bytes(protected)).hexdigest()
     tag = f"localhost/apollo-bio-drug-evaluator:{digest[:12]}"
     context = Path(tempfile.mkdtemp(prefix="apollo-bio-drug-evaluator-"))
@@ -259,12 +276,7 @@ def _build_evaluator(labels: Mapping[str, bool], budget: float) -> PodmanEvaluat
             raise RuntimeError("could not resolve protected drug evaluator digest")
     finally:
         shutil.rmtree(context)
-    cpus = os.sched_getaffinity(0)
-    if not cpus:
-        raise RuntimeError("no CPU is available for protected evaluation")
-    return PodmanEvaluationSandbox(
-        image=f"{tag}@{image_digest}", cpus=None, cpu_affinity=str(min(cpus))
-    )
+    return grading.sandbox.build(image=f"{tag}@{image_digest}")
 
 
 def _write_bridge_config(task: Any, run_dir: Path, chemistry_image: str) -> Path:
@@ -287,21 +299,28 @@ def _write_bridge_config(task: Any, run_dir: Path, chemistry_image: str) -> Path
 
 
 def run(args: argparse.Namespace) -> Path:
+    grading = _DRUG_EXPERIMENT.grading
     task, hidden = prepare_drug_perturbation_task(
         state_results=args.state_results,
         drug_metadata=args.drug_metadata,
         model_artifact=args.model_artifact,
         context=args.context,
     )
-    if args.rounds != 15 or args.model != DEFAULT_MODEL or args.thinking != DEFAULT_THINKING:
-        raise ValueError("recorded drug experiment requires gpt-5.6-sol, high, and 15 rounds")
+    if (
+        args.rounds != DEFAULT_ROUNDS
+        or args.model != DEFAULT_MODEL
+        or args.thinking != DEFAULT_THINKING
+    ):
+        raise ValueError("recorded drug experiment must match the packaged Bio config")
+    if args.rounds + 1 > grading.validation_max_calls:
+        raise ValueError("configured Bio validation budget cannot cover the requested rounds")
     base, baseline = _load_bound_base_manifest(args.base_manifest, task, hidden)
     candidates = tuple(row.candidate_id for row in task.candidates)
     config = _write_bridge_config(task, args.run_dir, args.chemistry_image)
     bridge = bio_external_bridge(
         factory="examples.bio.drug_evolution:create_drug_chemistry_executor",
         config=config,
-        tool_ids=("compound_profile", "compound_similarity"),
+        tool_ids=_DRUG_EXPERIMENT.tool_ids,
         max_tool_calls=4,
     )
     runtime = build_bio_external_agent_runtime(
@@ -316,7 +335,7 @@ def run(args: argparse.Namespace) -> Path:
         workspace_root=args.run_dir / "agent-workspaces",
     )
     labels = dict(zip(candidates, hidden.model_failure, strict=True))
-    evaluator = _build_evaluator(labels, task.verification_budget_fraction)
+    evaluator = _build_evaluator(labels, task.verification_budget_fraction, grading)
     artifacts = ArtifactStore(args.run_dir / "artifacts")
     public_ref = artifacts.ref(
         artifacts.put(
@@ -326,16 +345,41 @@ def run(args: argparse.Namespace) -> Path:
         )
     )
     traces: list[AgentProposalTrace] = []
+    run_id = f"drug-state-{uuid.uuid4().hex[:10]}"
+    budget_count = math.ceil(len(candidates) * task.verification_budget_fraction)
+    mode = MemoryMode(getattr(args, "memory_mode", MemoryMode.OFF.value))
+    backend_name = getattr(args, "memory_backend", None)
+    backend_config_path = getattr(args, "memory_backend_config", None)
+    backend_config = (
+        json.loads(Path(backend_config_path).read_text(encoding="utf-8"))
+        if backend_config_path
+        else None
+    )
+    memory_session = BioMemorySession(
+        BioMemoryConfig(
+            task_id=f"drug-{task.task_id}",
+            run_id=run_id,
+            journal_path=args.run_dir / "reasoning-memory.jsonl",
+            discovery_budget_count=budget_count,
+            mode=mode,
+            profile=getattr(args, "memory_profile", "semantic"),
+            cross_run=bool(getattr(args, "memory_cross_run", False)),
+            persistent_backend=(backend_name or "mem0")
+            if mode is MemoryMode.PERSISTENT
+            else backend_name,
+            persistent_config=backend_config,
+        )
+    )
     proposer = ExternalAgentRankingProposer(
         runtime,
         candidates=candidates,
-        tool_ids=("compound_profile", "compound_similarity"),
+        tool_ids=_DRUG_EXPERIMENT.tool_ids,
         task_prefix="tahoe-c32-drug-reliability",
         task_context={
             "dataset": "Tahoe-100M / ST-HVG-Tahoe",
             "objective": "rank compound-dose conditions most likely to be STATE model failures",
             "metric": "Recall@5%; higher is better",
-            "budget_count": math.ceil(len(candidates) * task.verification_budget_fraction),
+            "budget_count": budget_count,
             "public_state_evidence": [
                 {
                     "candidate_id": row.candidate_id,
@@ -358,13 +402,25 @@ def run(args: argparse.Namespace) -> Path:
         trace_sink=traces.append,
         proposal_top_k=math.ceil(len(candidates) * task.verification_budget_fraction),
         candidate_label="compound-dose conditions",
+        reasoning_context_provider=(memory_session.recall if mode is not MemoryMode.OFF else None),
+        scratchpad_sink=(
+            lambda content, source_event_id: memory_session.sync_scratchpad(
+                content,
+                source_event_id=source_event_id,
+            )
+        )
+        if mode is not MemoryMode.OFF and memory_session.config.resolved_profile.scratchpad
+        else None,
+        aggregate_history_window=(
+            memory_session.config.history_window if mode is not MemoryMode.OFF else None
+        ),
     )
     client = SandboxedRankingClient(
         runner=evaluator,
         candidates=candidates,
         phenotype=PHENOTYPE,
         artifacts=artifacts,
-        validation_budget=ValidationBudget(args.rounds + 1),
+        validation_budget=grading.validation_budget(),
     )
     evolution = StateEvolutionRunner(
         candidates=candidates,
@@ -372,7 +428,8 @@ def run(args: argparse.Namespace) -> Path:
         scientific_client=client,
         event_log=args.run_dir / "trajectory.jsonl",
         artifact_store=artifacts,
-        run_id=f"drug-state-{uuid.uuid4().hex[:10]}",
+        run_id=run_id,
+        result_observer=(memory_session.observe if mode is not MemoryMode.OFF else None),
     )
     ranking = tuple(
         candidates[index]
@@ -470,6 +527,27 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--thinking", default=DEFAULT_THINKING)
     parser.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
+    parser.add_argument(
+        "--memory-mode",
+        choices=tuple(mode.value for mode in MemoryMode),
+        default=MemoryMode.OFF.value,
+    )
+    parser.add_argument(
+        "--memory-profile",
+        choices=tuple(name for name in NAMED_PROFILES if name != "off"),
+        default="semantic",
+    )
+    parser.add_argument(
+        "--memory-cross-run",
+        action="store_true",
+        help="persist verified outcomes across runs; requires --memory-mode persistent",
+    )
+    parser.add_argument("--memory-backend")
+    parser.add_argument(
+        "--memory-backend-config",
+        type=Path,
+        help="provider-specific JSON; required for persistent mode",
+    )
     return parser
 
 

@@ -24,8 +24,11 @@ stay one implementation.  MCP's own input validation is switched off for the
 same reason: a second validator could accept or reject differently and quietly
 turn "the same tools" into "similar tools".
 
-Calls run in the Podman workspace at ``/workspace``, not the agent's working
-directory, and that sandbox persists for the process.  See
+Built-in file and shell calls run in the configured execution sandbox. Optional
+CGAL, MATLAB, and SageMath calls instead run under the MCP server's
+operating-system account in the Agent workspace, because those external
+runtimes are not part of the execution sandbox. Deploy them under a dedicated
+account with appropriately limited filesystem permissions. See
 ``docs/reasoning/external-agent-tool-bridge.md``.
 
 ``mcp`` is an optional extra; nothing imports this module eagerly.  Run it
@@ -37,8 +40,10 @@ directly to serve one client on stdio::
 from __future__ import annotations
 
 import argparse
+import os
 import uuid
 from collections.abc import Sequence
+from pathlib import Path
 
 import anyio
 from mcp.server.stdio import stdio_server
@@ -99,19 +104,40 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     if args.environment_socket is None:
         from alphaapollo.common.execution.tools.cgal import CGAL_SURFACE_REMESH_TOOL_ID
+        from alphaapollo.common.execution.tools.matlab import MATLAB_EXECUTE_TOOL_ID
+        from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_TOOL_ID
 
-        if CGAL_SURFACE_REMESH_TOOL_ID in tool_ids:
+        direct_tool_ids = {
+            CGAL_SURFACE_REMESH_TOOL_ID,
+            MATLAB_EXECUTE_TOOL_ID,
+            SAGE_EXECUTE_TOOL_ID,
+        }
+        if direct_tool_ids.intersection(tool_ids):
             if len(tool_ids) != 1:
                 raise ValueError(
-                    "direct CGAL bridge cannot mix cgal_surface_remesh with other tools"
+                    "direct math-runtime bridge cannot mix an engine tool with other tools"
                 )
-            from pathlib import Path
-
             from alphaapollo.common.environment.default import ExecutorToolBridge
-            from alphaapollo.common.execution.tools.cgal import CgalSurfaceRemeshTool
+
+            if tool_ids == (CGAL_SURFACE_REMESH_TOOL_ID,):
+                from alphaapollo.common.execution.tools.cgal import CgalSurfaceRemeshTool
+
+                executor = CgalSurfaceRemeshTool(working_directory=Path.cwd())
+            elif tool_ids == (MATLAB_EXECUTE_TOOL_ID,):
+                from alphaapollo.common.execution.tools.matlab import MatlabExecuteTool
+
+                _clear_proxy_environment()
+                executor = MatlabExecuteTool(working_directory=Path.cwd())
+            else:
+                from alphaapollo.common.execution.tools.sage import SageExecuteTool
+
+                executor = SageExecuteTool(
+                    sage_command=os.environ.get("ALPHAAPOLLO_SAGE_COMMAND", "sage"),
+                    working_directory=Path.cwd(),
+                )
 
             bridge = ExecutorToolBridge(
-                CgalSurfaceRemeshTool(working_directory=Path.cwd()),
+                executor,
                 max_tool_calls=args.max_tool_calls,
                 allowed_tool_ids=tool_ids,
             )
@@ -125,7 +151,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
         bridge = EnvironmentSocketToolBridge(args.environment_socket)
-    server = build_server(bridge, context, tool_ids=tool_ids, specs=_tool_specs(tool_ids))
+    server = build_server(
+        bridge,
+        context,
+        tool_ids=tool_ids,
+        specs=_tool_specs(tool_ids),
+    )
 
     async def serve() -> None:
         async with stdio_server() as (read_stream, write_stream):
@@ -137,17 +168,40 @@ def main(argv: Sequence[str] | None = None) -> None:
         bridge.close()
 
 
+def _clear_proxy_environment() -> None:
+    """Keep Codex's network proxy away from the local MATLAB Engine process."""
+
+    for name in (
+        "ALL_PROXY",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "all_proxy",
+        "https_proxy",
+        "http_proxy",
+    ):
+        os.environ.pop(name, None)
+
+
 def _tool_specs(tool_ids: Sequence[str]) -> tuple[ToolSpec, ...]:
-    """Resolve built-ins plus the optional direct CGAL tool for advertisement."""
+    """Resolve built-ins plus optional math-runtime tools for MCP advertisement."""
 
     from alphaapollo.common.execution.tools.cgal import (
         CGAL_SURFACE_REMESH_SPEC,
         CGAL_SURFACE_REMESH_TOOL_ID,
     )
+    from alphaapollo.common.execution.tools.matlab import (
+        MATLAB_EXECUTE_SPEC,
+        MATLAB_EXECUTE_TOOL_ID,
+    )
+    from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_SPEC, SAGE_EXECUTE_TOOL_ID
 
     return tuple(
         CGAL_SURFACE_REMESH_SPEC
         if tool_id == CGAL_SURFACE_REMESH_TOOL_ID
+        else MATLAB_EXECUTE_SPEC
+        if tool_id == MATLAB_EXECUTE_TOOL_ID
+        else SAGE_EXECUTE_SPEC
+        if tool_id == SAGE_EXECUTE_TOOL_ID
         else get_tool_spec(tool_id)
         for tool_id in tool_ids
     )

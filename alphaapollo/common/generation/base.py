@@ -41,7 +41,7 @@ import hashlib
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 # Where a generation physically happened. This is provenance, not the axis that
@@ -49,6 +49,17 @@ from typing import Any
 POLICY_SOURCE_LOCAL_ENGINE = "local_engine"
 POLICY_SOURCE_REMOTE_ENGINE = "remote_engine"
 _POLICY_SOURCES = frozenset({POLICY_SOURCE_LOCAL_ENGINE, POLICY_SOURCE_REMOTE_ENGINE})
+
+BATCH_EXECUTION_SEQUENTIAL = "sequential"
+BATCH_EXECUTION_CLIENT_CONCURRENT = "client_concurrent"
+BATCH_EXECUTION_SERVER_BATCHED = "server_batched"
+_BATCH_EXECUTION_MODES = frozenset(
+    {
+        BATCH_EXECUTION_SEQUENTIAL,
+        BATCH_EXECUTION_CLIENT_CONCURRENT,
+        BATCH_EXECUTION_SERVER_BATCHED,
+    }
+)
 
 
 class GenerationError(RuntimeError):
@@ -67,13 +78,17 @@ class BackendCapabilities:
     ids plus per-token sampling logprobs, i.e. the response can feed RL training.
     ``trainable`` derives from it. Keeping this a first-class, checkable value is
     what makes "never mark API text as PPO/GRPO eligible" an enforced rule rather
-    than a convention.
+    than a convention. ``batch_execution`` describes where concurrency occurs;
+    ``max_concurrency`` is the transport's enforced upper bound, not a claim that
+    every short batch will reach that overlap.
     """
 
     token_native: bool
     logprobs: bool
     tool_calls: bool
     policy_source: str
+    batch_execution: str = BATCH_EXECUTION_SEQUENTIAL
+    max_concurrency: int = 1
 
     def __post_init__(self) -> None:
         for name in ("token_native", "logprobs", "tool_calls"):
@@ -84,6 +99,19 @@ class BackendCapabilities:
             raise ValueError(f"policy_source must be one of {allowed}, got {self.policy_source!r}")
         if self.token_native and not self.logprobs:
             raise ValueError("token_native backends must also report logprobs")
+        if self.batch_execution not in _BATCH_EXECUTION_MODES:
+            allowed = sorted(_BATCH_EXECUTION_MODES)
+            raise ValueError(
+                f"batch_execution must be one of {allowed}, got {self.batch_execution!r}"
+            )
+        if (
+            isinstance(self.max_concurrency, bool)
+            or not isinstance(self.max_concurrency, int)
+            or self.max_concurrency < 1
+        ):
+            raise ValueError("max_concurrency must be a positive integer")
+        if self.batch_execution == BATCH_EXECUTION_SEQUENTIAL and self.max_concurrency != 1:
+            raise ValueError("sequential batch execution requires max_concurrency=1")
 
     @property
     def trainable(self) -> bool:
@@ -477,6 +505,15 @@ def reject_standard_key_overrides(
         raise GenerationError(f"{option_name} cannot override standard keys: {names}")
 
 
+def with_backend_metadata(
+    response: GenerationResponse,
+    metadata: Mapping[str, Any],
+) -> GenerationResponse:
+    """Return a response with additional transport metadata, without mutation."""
+
+    return replace(response, backend_metadata=dict(response.backend_metadata) | dict(metadata))
+
+
 def require_trainable(backend: GenerationBackend) -> BackendCapabilities:
     """Fail loudly unless ``backend`` can produce trainable token-native output."""
     caps = backend.capabilities
@@ -489,6 +526,9 @@ def require_trainable(backend: GenerationBackend) -> BackendCapabilities:
 
 
 __all__ = [
+    "BATCH_EXECUTION_CLIENT_CONCURRENT",
+    "BATCH_EXECUTION_SEQUENTIAL",
+    "BATCH_EXECUTION_SERVER_BATCHED",
     "POLICY_SOURCE_LOCAL_ENGINE",
     "POLICY_SOURCE_REMOTE_ENGINE",
     "BackendCapabilities",
@@ -504,4 +544,5 @@ __all__ = [
     "reject_standard_key_overrides",
     "require_trainable",
     "verify_batch_identity",
+    "with_backend_metadata",
 ]

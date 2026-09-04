@@ -53,14 +53,17 @@ from string import Formatter
 from types import MappingProxyType
 from typing import Any
 
+from alphaapollo.common.grader.bio import BioGradingConfig
 from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
 
 __all__ = [
     "CONFIG_VERSION",
+    "BioGradingConfig",
     "ConfigError",
     "DatasetConfig",
     "ExecutionConfig",
     "EnsembleConfig",
+    "MemoryConfig",
     "OutputConfig",
     "ResourceConfig",
     "RoleConfig",
@@ -541,6 +544,77 @@ class ExecutionConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class MemoryConfig:
+    """Opt-in adapter-driven memory for one Workflow execution."""
+
+    adapter: str | None = "verification"
+    mode: str = "working"
+    top_k: int = 3
+    profile: str = "semantic"
+    cross_run: bool = False
+    persistent_backend: str | None = None
+    persistent_config: Mapping[str, Any] | None = None
+    options: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # adapter=None is the injection-only configuration: the session then
+        # requires an adapter instance instead of a built-in name. Domain
+        # facades (Bio) use it so the canonical runtime configuration never
+        # names an adapter it does not honor. The YAML parser never produces
+        # None; named selection stays validated below.
+        if self.adapter is not None:
+            _require_non_empty_string(self.adapter, "memory.adapter")
+            if self.adapter not in {"math", "verification", "robotics", "unified"}:
+                raise ConfigError(
+                    "memory.adapter must be one of the built-in adapters: "
+                    "'math', 'verification', 'robotics', or 'unified'"
+                )
+        if not isinstance(self.options, Mapping):
+            raise ConfigError("memory.options must be a mapping")
+        options = _freeze_json_mapping(self.options, "memory.options")
+        if self.adapter != "math" and options:
+            raise ConfigError("memory.options is currently supported only by memory.adapter='math'")
+        if self.adapter == "math" and "method" in options:
+            raise ConfigError(
+                "memory.options.method is unsupported; the validated Math workflow name "
+                "selects the search algorithm"
+            )
+        object.__setattr__(self, "options", options)
+        if not isinstance(self.cross_run, bool):
+            raise ConfigError("memory.cross_run must be a boolean")
+        if self.cross_run and self.mode != "persistent":
+            # A persistent lifetime in a process-local store silently buys
+            # nothing; a loud contradiction beats a quiet no-op.
+            raise ConfigError("memory.cross_run requires memory.mode='persistent'")
+        if self.mode not in {"working", "persistent"}:
+            raise ConfigError(
+                "memory.mode must be 'working' or 'persistent'; omit memory to disable it"
+            )
+        _require_int(self.top_k, "memory.top_k", minimum=1, maximum=20)
+        from alphaapollo.evolving.memory_profile import NAMED_PROFILES
+
+        if self.profile not in NAMED_PROFILES or self.profile == "off":
+            raise ConfigError(
+                "memory.profile must be one of "
+                f"{sorted(name for name in NAMED_PROFILES if name != 'off')}"
+            )
+        configured = self.persistent_backend is not None or self.persistent_config is not None
+        if self.mode != "persistent" and configured:
+            raise ConfigError("persistent backend configuration requires memory.mode='persistent'")
+        if self.mode == "persistent":
+            if self.persistent_backend is None or not self.persistent_backend.strip():
+                raise ConfigError("memory.mode='persistent' requires memory.persistent_backend")
+            if self.persistent_config is None:
+                raise ConfigError("memory.mode='persistent' requires memory.persistent_config")
+        if self.persistent_config is not None:
+            object.__setattr__(
+                self,
+                "persistent_config",
+                _freeze_json_mapping(self.persistent_config, "memory.persistent_config"),
+            )
+
+
+@dataclass(frozen=True, slots=True)
 class ScoringConfig:
     """Optional out-of-loop scoring against a private prepared-data projection."""
 
@@ -572,6 +646,8 @@ class RunConfig:
     output: OutputConfig
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
     scoring: ScoringConfig | None = None
+    memory: MemoryConfig | None = None
+    grading: BioGradingConfig | None = None
 
     def __post_init__(self) -> None:
         if self.version != CONFIG_VERSION:
@@ -590,6 +666,10 @@ class RunConfig:
             raise ConfigError("run.execution must be an ExecutionConfig")
         if self.scoring is not None and not isinstance(self.scoring, ScoringConfig):
             raise ConfigError("run.scoring must be a ScoringConfig")
+        if self.memory is not None and not isinstance(self.memory, MemoryConfig):
+            raise ConfigError("run.memory must be a MemoryConfig")
+        if self.grading is not None and not isinstance(self.grading, BioGradingConfig):
+            raise ConfigError("run.grading must be a BioGradingConfig")
         runtimes = _resource_mapping(self.runtimes, "runtimes")
         verifiers = _resource_mapping(self.verifiers, "verifiers")
         object.__setattr__(self, "runtimes", runtimes)
@@ -754,6 +834,8 @@ def parse_run_config(
             "output",
             "execution",
             "scoring",
+            "memory",
+            "grading",
         },
         "run config",
     )
@@ -788,6 +870,8 @@ def parse_run_config(
         output=_parse_output(top["output"], root),
         execution=_parse_execution(top.get("execution")),
         scoring=_parse_scoring(scoring_raw, root) if scoring_raw is not None else None,
+        memory=_parse_memory(top.get("memory"), root),
+        grading=_parse_grading(top.get("grading")),
     )
 
 
@@ -988,6 +1072,55 @@ def _parse_execution(value: Any) -> ExecutionConfig:
     )
 
 
+def _parse_memory(value: Any, base_dir: Path | None = None) -> MemoryConfig | None:
+    if value is None:
+        return None
+    where = "run.memory"
+    raw = _mapping(value, where)
+    _reject_unknown(
+        raw,
+        {
+            "adapter",
+            "mode",
+            "profile",
+            "top_k",
+            "cross_run",
+            "options",
+            "persistent_backend",
+            "persistent_config",
+        },
+        where,
+    )
+    cross_run = raw.get("cross_run", False)
+    if not isinstance(cross_run, bool):
+        raise ConfigError(f"{where}.cross_run must be a boolean")
+    persistent_config = raw.get("persistent_config")
+    if persistent_config is not None:
+        persistent_config = _mapping(persistent_config, f"{where}.persistent_config")
+    options = dict(_mapping(raw.get("options", {}), f"{where}.options"))
+    if raw.get("adapter", "verification") == "math" and "initial_program_path" in options:
+        root = Path.cwd() if base_dir is None else base_dir
+        options["initial_program_path"] = str(
+            _resolve_path(
+                options["initial_program_path"],
+                root,
+                f"{where}.options.initial_program_path",
+            )
+        )
+    return MemoryConfig(
+        adapter=_raw_string(raw.get("adapter", "verification"), f"{where}.adapter"),
+        mode=_raw_string(raw.get("mode", "working"), f"{where}.mode"),
+        top_k=_raw_int(raw.get("top_k", 3), f"{where}.top_k"),
+        profile=_raw_string(raw.get("profile", "semantic"), f"{where}.profile"),
+        cross_run=cross_run,
+        options=options,
+        persistent_backend=_optional_string(
+            raw.get("persistent_backend"), f"{where}.persistent_backend"
+        ),
+        persistent_config=persistent_config,
+    )
+
+
 def _parse_scoring(value: Any, base_dir: Path) -> ScoringConfig:
     where = "run.scoring"
     raw = _mapping(value, where)
@@ -999,6 +1132,15 @@ def _parse_scoring(value: Any, base_dir: Path) -> ScoringConfig:
         version=_raw_string(raw.get("version", "v1"), f"{where}.version"),
         report_name=_raw_string(raw.get("report_name", "report.json"), f"{where}.report_name"),
     )
+
+
+def _parse_grading(value: Any) -> BioGradingConfig | None:
+    if value is None:
+        return None
+    try:
+        return BioGradingConfig.from_mapping(value)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 # ---- 4. Template and graph validation -------------------------------------
@@ -1513,6 +1655,37 @@ def config_digest(config: RunConfig | object) -> str:
 
     payload = _jsonable(coerce_config(config))
     payload.pop("output", None)
+    # Adding an opt-in capability must not invalidate every existing memory-off
+    # resume key. Before this field existed, its absent representation was no key.
+    memory = payload.get("memory")
+    if memory is None:
+        payload.pop("memory", None)
+    elif isinstance(memory, dict) and memory.get("cross_run") is False:
+        # Same contract for memory-on identities: the switch's default (off)
+        # representation predates the field and must keep the historical
+        # digest, or every existing memory-enabled resume key breaks. Enabled
+        # cross-run is a genuinely different memory identity and keys freshly.
+        memory.pop("cross_run", None)
+    if isinstance(memory, dict) and not memory.get("options"):
+        # ``options`` was added with MathMemory. Its empty default is likewise
+        # absent from every pre-Math memory identity; only configured options
+        # are semantically meaningful and should re-key a run.
+        memory.pop("options", None)
+    if isinstance(memory, dict) and memory.get("adapter") == "math":
+        options = memory.get("options")
+        if isinstance(options, dict):
+            initial_program_path = options.pop("initial_program_path", None)
+            if isinstance(initial_program_path, str):
+                path = Path(initial_program_path)
+                try:
+                    initial_program = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise ConfigError(
+                        f"could not read Math initial program for config digest: {path}: {exc}"
+                    ) from exc
+                options["initial_program_sha256"] = hashlib.sha256(
+                    initial_program.encode("utf-8")
+                ).hexdigest()
     payload.get("dataset", {}).pop("path", None)
     payload.get("dataset", {}).pop("task_payload_path", None)
     scoring = payload.get("scoring")
@@ -1559,6 +1732,7 @@ def run_config_for_cell(
         output=OutputConfig(directory=run_dir / "canonical", format="jsonl"),
         execution=ExecutionConfig(),
         scoring=None,
+        grading=None,
     )
 
 

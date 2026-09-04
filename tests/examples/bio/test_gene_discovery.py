@@ -11,7 +11,11 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.common.execution import ExecutionContext, ToolRequest
-from alphaapollo.data_preprocess.bio import PHENOTYPE, PreparedGeneDiscovery
+from alphaapollo.data_preprocess.bio import (
+    PHENOTYPE,
+    PreparedGeneDiscovery,
+    PreparedGeneDiscoveryInputs,
+)
 from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 from demo.adapters.bio import build_view, find_runs
@@ -20,6 +24,7 @@ from demo.adapters.vla_view import build_vla_view, resolve_vla_video
 from demo.ui import components
 from demo.ui.app import _parse_byte_range, render
 from examples.bio.gene_discovery import (
+    _load_precomputed_state_evidence,
     _ordered_state_artifacts,
     _pi_network_environment,
     _response_matrix_view,
@@ -84,7 +89,7 @@ def _prepared(tmp_path: Path) -> PreparedGeneDiscovery:
         effects={"G1": 0.1, "G2": 0.9, "G3": -0.2},
         labels={"G1": False, "G2": True, "G3": False},
         checkpoint_sha256="a" * 64,
-        state_image_reference="localhost/alphaapollo-state:v1",
+        state_image_reference="localhost/alphaapollo-bio-vc:v1",
         state_image_digest=f"sha256:{'b' * 64}",
         state_output_sha256=hashlib.sha256(state_output.read_bytes()).hexdigest(),
         train_count=20,
@@ -109,7 +114,7 @@ def test_state_factory_exposes_only_state_and_exact_frozen_candidates(tmp_path: 
             "state_output": str(prepared.state_output),
             "basal_payload": basal,
             "state_revision": "checkpoint",
-            "state_image_reference": "localhost/alphaapollo-state:v1",
+            "state_image_reference": "localhost/alphaapollo-bio-vc:v1",
             "state_image_digest": f"sha256:{'b' * 64}",
         }
     )
@@ -149,6 +154,64 @@ def test_gene_discovery_cli_imports_the_current_worktree() -> None:
 
     assert completed.returncode == 0, completed.stderr
     assert "--state-model-dir" in completed.stdout
+
+
+def test_precomputed_state_evidence_requires_matching_published_provenance(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    output = source / "state.h5ad"
+    output.write_bytes(b"real-state-output")
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.write_bytes(b"checkpoint")
+    checkpoint_sha = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+    image_digest = f"sha256:{'b' * 64}"
+    state_tool = source / "state-tool.json"
+    state_tool.write_text(
+        json.dumps(
+            {
+                "candidates": ["G1", "G2"],
+                "effects": {"G1": 0.1, "G2": 0.2},
+                "state_output": str(output),
+                "state_revision": checkpoint_sha,
+                "state_image_reference": "localhost/state:v1",
+                "state_image_digest": image_digest,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (source / "demo_run.json").write_text(
+        json.dumps(
+            {
+                "provenance": {
+                    "state_checkpoint_sha256": checkpoint_sha,
+                    "state_output_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+                    "state_image_reference": "localhost/state:v1",
+                    "state_image_digest": image_digest,
+                    "calibration_examples": 20,
+                    "calibration_r2": 0.7,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    inputs = PreparedGeneDiscoveryInputs(
+        candidates=("G1", "G2"),
+        labels={"G1": False, "G2": True},
+        checkpoint=checkpoint,
+        checkpoint_sha256=checkpoint_sha,
+        released_prediction=tmp_path / "released.h5ad",
+        perturbhd_parquet=tmp_path / "benchmark.parquet",
+        basal_path=tmp_path / "basal.h5ad",
+        candidate_tsv=tmp_path / "candidates.tsv",
+        state_output=tmp_path / "new-state.h5ad",
+    )
+
+    prepared = _load_precomputed_state_evidence(inputs, state_tool)
+
+    assert prepared.effects == {"G1": 0.1, "G2": 0.2}
+    assert prepared.state_output_sha256 == hashlib.sha256(output.read_bytes()).hexdigest()
 
 
 def test_pi_environment_makes_the_current_worktree_importable() -> None:

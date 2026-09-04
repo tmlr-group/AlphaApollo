@@ -10,6 +10,9 @@ The split is by domain, not by pipeline stage:
   one on purpose; see its module docstring.
 * ``math/`` owns everything that needs to know an answer is a number or an
   expression: LaTeX normalization, extraction, equivalence, and the graders.
+* ``bio/`` owns complete-ranking contracts, aggregate metrics, and protected
+  evaluator isolation. It is deliberately not forced through the single-answer
+  ``Grader`` protocol.
 
 A grader owns both halves of its domain, extraction and comparison, so callers
 dispatch on ``grader_id`` instead of encoding one benchmark's rules.

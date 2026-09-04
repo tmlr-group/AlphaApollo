@@ -2046,6 +2046,10 @@ def math_loop_summary(math_view: dict) -> str:
     representative = math_view["representative_case"]
     case_label = representative["label"]
     display = math_view["display"]
+    identity_copy = display.get(
+        "identity_copy",
+        "AlphaApollo revises one general solution, then the Verifier measures every round.",
+    )
     improved = sum(step["status"] == "improved" for step in math_view["steps"])
     kpis = (
         ("evolution rounds", math_view["agent_invocations"]),
@@ -2062,8 +2066,7 @@ def math_loop_summary(math_view: dict) -> str:
     return f"""<div class=math-run-head>
   <article class=math-identity><span class=hero-kicker>RECORDED ALPHAAPOLLO EVOLUTION</span>
     <h3>{esc(display["title"])}</h3>
-    <p>AlphaApollo revises one candidate at a time, then the Verifier measures every
-      round and keeps the trusted best.</p></article>
+    <p>{esc(identity_copy)}</p></article>
   <div class=math-kpis>{kpi_cards}</div>
 </div>"""
 
@@ -2113,6 +2116,8 @@ def _math_replay(math_view: dict) -> str:
     visual_heading = esc(display["heading"])
     visual_footer = esc(display["visual_footer"])
     score_label = esc(display["score_label"])
+    score_direction = esc(f"{display.get('score_direction', 'lower')} is better")
+    trajectory_label = esc(display.get("trajectory_label", "LLM OUTPUT TRAJECTORY"))
     baseline = display["baseline"]
     benchmark = cases[-1]["benchmark"]
     improvement = benchmark["improvement_percent"]
@@ -2142,7 +2147,7 @@ def _math_replay(math_view: dict) -> str:
       <i aria-hidden=true>→</i>
       <article><span>IMPROVEMENT</span><b>versus baseline</b>
         <strong data-math-field=baselineImprovement>{esc(improvement_display)}</strong>
-        <small>lower is better</small></article>
+        <small>{score_direction}</small></article>
     </div>
     <footer><p>{esc(baseline["note"])}</p>
       <b data-math-field=benchmarkDetail>{esc(benchmark["detail"])}</b></footer>
@@ -2167,10 +2172,10 @@ def _math_replay(math_view: dict) -> str:
     <div class=math-live-metrics>{metric_slots}</div>
     <div class=math-curve-head><span><i class=candidate></i>Candidate
       <i class=best></i>Best so far <i class=baseline></i>Baseline</span>
-      <b>{score_label} · LOWER IS BETTER</b></div>
+      <b>{score_label} · {score_direction.upper()}</b></div>
     <svg data-math-curve viewBox="0 0 420 150" role=img
       aria-label="Candidate and best score by round"></svg>
-    <article class=math-llm-output><span>LLM OUTPUT TRAJECTORY</span>
+    <article class=math-llm-output><span>{trajectory_label}</span>
       <b data-math-field=algorithm>Seed baseline</b>
       <p data-math-field=proposal>No proposal recorded for the seed solution.</p></article>
   </aside></div>

@@ -347,8 +347,9 @@ Boundaries:
 
 1. `data_preprocess/bio/` owns task construction and real input preparation. It never imports Agent,
    workflow, or UI code.
-2. `common/execution/bio/evaluation/` is the sole owner of protected labels, official metric adapters,
-   and test-once behavior. Agent, STATE tools, UI, and composition never read those labels.
+2. `common/grader/bio/` is the sole owner of protected labels, official metric adapters, Podman
+   grading, and test-once behavior. The former `common/execution/bio/evaluation/` import path is no
+   longer supported. Agent, STATE tools, UI, and composition never read protected labels.
 3. `common/execution/tools/bio/` owns scientific ToolSpecs and adapters; its `sandbox.py` owns only
    public scientific-tool isolation and cannot import or reuse protected evaluator state.
    `common/environment/bio/` owns tool grants and environment binding. Neither package imports
@@ -413,7 +414,7 @@ flowchart TB
 | Authority | Sole responsibility | Explicitly not responsible for |
 | --- | --- | --- |
 | External benchmark | task, labels, split, metric, evaluator | Agent reasoning/tool choice |
-| `TaskPackage` | public index, artifact revisions, grants | hidden labels and acceptance decisions |
+| `TaskPackage` | model-independent public task identity, index, artifact revisions, grants, evaluator-contract digest | evaluator-image or model/checkpoint identity, hidden labels, and acceptance decisions |
 | `ExternalAgentRuntime` | session, workspace, lifecycle, result projection | scientific semantics and scoring |
 | `RuntimeEnvironmentSocket` + Bio Environment | record each external tool call as a real environment transition and expose its structured observation | scientific implementation, hidden labels, or acceptance policy |
 | Bio MCP + `ToolBridge` | transport adaptation, discovery, grant enforcement, budget, and typed dispatch | a second environment authority, Agent policy, or final-test access |

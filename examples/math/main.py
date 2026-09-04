@@ -41,6 +41,7 @@ class MathTask:
     input_id: str
     verifier_key: str
     bundle: str
+    required_tool: str | None = None
 
     @property
     def root(self) -> Path:
@@ -92,6 +93,23 @@ TASKS = {
             "cgal-feature-remeshing",
             "cgal_verifier",
             "cgal-remeshing",
+            "cgal_surface_remesh",
+        ),
+        MathTask(
+            "matlab-topology",
+            "matlab_topology",
+            "fixed-material-multiload-topology",
+            "matlab_topology_verifier",
+            "matlab-topology",
+            "matlab_execute",
+        ),
+        MathTask(
+            "sage-spectral",
+            "sage_spectral",
+            "fixed-budget-spectral-network",
+            "sage_spectral_verifier",
+            "sage-spectral",
+            "sage_execute",
         ),
     )
 }
@@ -174,6 +192,7 @@ def run_task(
     evidence_path = run_root / "verification.json"
     payload = json.loads(evidence_path.read_text(encoding="utf-8"))
     retained = agent_results(result)
+    required_tool_calls = _require_direct_tool_use(retained, task.required_tool)
     payload["run"].update(
         {
             "run_id": run_id,
@@ -185,6 +204,8 @@ def run_task(
             "agent_invocations": len(retained),
             "turns": sum(len(item.turns) for item in retained),
             "tool_calls": tool_call_count(retained),
+            "required_tool": task.required_tool,
+            "required_tool_calls": required_tool_calls,
             "agent_seconds": agent_seconds(retained),
             **usage(retained),
         }
@@ -224,6 +245,27 @@ def _reasoning_effort(config: RunConfig) -> str | None:
     return None
 
 
+def _require_direct_tool_use(results: tuple[Any, ...], tool_id: str | None) -> int:
+    """Fail an evidence run when a required model-callable tool was bypassed."""
+
+    if tool_id is None:
+        return 0
+    total = 0
+    missing: list[int] = []
+    for index, result in enumerate(results, start=1):
+        names = [call.name for turn in result.turns for call in turn.generation_response.tool_calls]
+        calls = sum(name == tool_id or name.endswith(f".{tool_id}") for name in names)
+        total += calls
+        if calls == 0:
+            missing.append(index)
+    if missing:
+        raise RuntimeError(
+            f"Math task requires Agent tool {tool_id!r} in every invocation; "
+            f"missing from calls {missing}"
+        )
+    return total
+
+
 def _display_path(path: Path) -> str:
     try:
         return str(path.relative_to(REPOSITORY_ROOT))
@@ -242,6 +284,10 @@ def _write_replay(task: MathTask, payload: dict[str, Any], path: Path) -> None:
         from examples.math.jobshop.problem import write_demo_javascript
     elif task.name == "cgal-remeshing":
         from examples.math.cgal_remeshing.problem import write_demo_javascript
+    elif task.name == "matlab-topology":
+        from examples.math.matlab_topology.problem import write_demo_javascript
+    elif task.name == "sage-spectral":
+        from examples.math.sage_spectral.problem import write_demo_javascript
     else:
         raise ValueError(f"Math task {task.name!r} has no replay writer")
     write_demo_javascript(payload, path)

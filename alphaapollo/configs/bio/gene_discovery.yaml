@@ -1,0 +1,10 @@
+task:
+  type: gene_discovery
+  rounds: 15
+  proposal_budget_fraction: 0.05
+model:
+  name: gpt-5.6-sol
+  reasoning_effort: high
+tools:
+  - state_predict
+grading: bio_perturb_hd

@@ -9,7 +9,7 @@ Learning, and Evolving.
 - `generation/`: one model generation and backend adapters (Issue #185).
 - `environment/`: task action projection and Environment transitions.
 - `execution/`: typed tools, isolated backends, sessions, and workspaces.
-- `grader/`: policy-free answer normalization and deterministic grading.
+- `grader/`: policy-free answer grading plus protected domain ranking graders.
 - `prompts/`: canonical prompt resources and policy-free rendering shared by
   Learning and Reasoning.
 - `trajectory/`: complete episode capture, read-back, and persistence.
@@ -65,13 +65,18 @@ primitive. Their filenames are kept stable for import compatibility:
   boundary: workspace-confined mesh paths, bounded controls and output, an
   isolated networkless Podman process, and a digest-bound candidate receipt.
   Task-specific scoring and acceptance remain outside Common.
-- `execution/bio/schemas.py` owns public Bio row identity, while
-  `execution/bio/evaluation/` owns exact-index submissions, PerturbHD metrics,
-  Podman isolation, budgets, and the test-once bundle. Protected labels do not
-  cross this evaluator boundary.
+- `grader/bio/` owns public Bio row identity, exact-index submissions,
+  PerturbHD metrics, Podman isolation, budgets, and the test-once bundle.
+  Protected labels do not cross this grading boundary. Bio grading code imports
+  this package directly; the former `execution/bio/evaluation/` compatibility
+  package has been removed.
 - `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
   executor. `environment/bio/environment.py` binds that executor to the shared
   `DefaultEnvironment` grant and budget policy.
+- `execution/tools/matlab.py` and `execution/tools/sage.py` own the optional,
+  generic model-callable engine tools. Domain operations, scoring, and rendering
+  remain with their examples; the existing Workflow owns round control and
+  retention.
 - `trajectory/recorder.py` is the stable recording facade. Episode assembly,
   capture contracts, sinks, bounded sanitization, and typed replay live in
   focused `trajectory/_recorder/` modules.

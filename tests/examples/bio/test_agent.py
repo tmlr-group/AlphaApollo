@@ -30,6 +30,7 @@ from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSessi
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 from examples.bio import agent as agent_runtime
 from examples.bio.agent import (
+    AgentToolEvidence,
     ExternalAgentRankingProposer,
     build_bio_external_agent_runtime,
 )
@@ -174,6 +175,50 @@ def test_runtime_builder_rejects_external_agent_with_unremovable_builtins() -> N
         )
 
 
+def test_proposal_prompt_distinguishes_verified_memory_and_bounds_history() -> None:
+    context = ProposalContext(
+        accepted_head=RankingStrategy(strategy_id="seed", ranking=("G1", "G2"), revision=0),
+        aggregate_history=(
+            AggregateObservation(
+                strategy_id="seed",
+                recall_at_budget=0.1,
+                recall_at_fdr=0.2,
+                cost=1.0,
+                accepted=True,
+                ranking=("G1", "G2"),
+            ),
+            AggregateObservation(
+                strategy_id="r1",
+                recall_at_budget=0.2,
+                recall_at_fdr=0.2,
+                cost=1.0,
+                accepted=True,
+                ranking=("G2", "G1"),
+            ),
+        ),
+    )
+    prompt = agent_runtime._proposal_prompt(
+        context,
+        ("G1", "G2"),
+        {},
+        None,
+        "genes",
+        reasoning_memory=(
+            {
+                "model_hypothesis": "G2 may help",
+                "verified_observation": {"recall_at_budget": 0.2},
+                "decision": "accepted",
+            },
+        ),
+        aggregate_history_window=1,
+    )
+    payload = json.loads(prompt.rsplit("\n\n", 1)[1])
+
+    assert [item["strategy_id"] for item in payload["aggregate_history"]] == ["r1"]
+    assert payload["reasoning_memory"][0]["decision"] == "accepted"
+    assert "model_hypothesis as an untrusted explanation" in prompt
+
+
 def test_runtime_builder_supports_codex_via_pi_with_exclusive_bio_tools(
     monkeypatch,
 ) -> None:
@@ -246,6 +291,44 @@ def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Pa
     assert proposal.state_evidence_refs == ("state-artifact",)
     assert ":propose-ranking:iteration-1" in sessions[0].calls[0]
     assert sessions[0].calls and sessions[0].closed is True
+
+
+def test_external_agent_proposer_records_only_granted_tool_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = json.dumps({"ranking": ["G2", "G1"], "rationale": "STATE favors G2"})
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(answer=answer, tool_id="state_predict"),
+        agent="fake-scientist",
+        model="fake-model",
+        workspace_root=tmp_path,
+    )
+    traces = []
+    proposer = ExternalAgentRankingProposer(
+        runtime,
+        candidates=("G1", "G2"),
+        tool_ids=("state_predict",),
+        trace_sink=traces.append,
+    )
+    monkeypatch.setattr(
+        agent_runtime,
+        "_tool_evidence",
+        lambda _: (
+            AgentToolEvidence("state-call", "state_predict", {}, "state result"),
+            AgentToolEvidence("internal-call", "research_tracker", {}, "internal result"),
+        ),
+    )
+    context = ProposalContext(
+        accepted_head=RankingStrategy(
+            strategy_id="seed",
+            ranking=("G1", "G2"),
+            revision=0,
+        )
+    )
+
+    proposer(context)
+
+    assert [item.tool_id for item in traces[0].tool_evidence] == ["state_predict"]
 
 
 def test_external_agent_top_k_is_completed_from_the_accepted_head(tmp_path: Path) -> None:

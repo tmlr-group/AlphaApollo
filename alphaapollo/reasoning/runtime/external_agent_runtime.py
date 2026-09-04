@@ -642,6 +642,8 @@ class ExternalAgentRuntime(AgentRuntime):
         temperature: float = 1.0,
         max_tokens: int = 4096,
         top_p: float = 1.0,
+        workspace_prepare: Callable[[AgentTask, Path], None] | None = None,
+        workspace_observe: Callable[[AgentTask, Path], None] | None = None,
     ) -> None:
         if not callable(session_factory):
             raise TypeError("session_factory must be callable")
@@ -656,6 +658,12 @@ class ExternalAgentRuntime(AgentRuntime):
             raise TypeError("keep_workspaces must be a bool")
         if not isinstance(reuse_workspace, bool):
             raise TypeError("reuse_workspace must be a bool")
+        for name, hook in (
+            ("workspace_prepare", workspace_prepare),
+            ("workspace_observe", workspace_observe),
+        ):
+            if hook is not None and not callable(hook):
+                raise TypeError(f"{name} must be callable when provided")
         self._session_factory = session_factory
         self._agent = agent
         self._model = model
@@ -664,6 +672,8 @@ class ExternalAgentRuntime(AgentRuntime):
         self._reuse_workspace = reuse_workspace
         self._concurrency = concurrency
         self._environment_factory = environment_factory
+        self._workspace_prepare = workspace_prepare
+        self._workspace_observe = workspace_observe
         # Declared, not enforced: an external agent decides its own decoding, so
         # this records what AlphaApollo asked for, never what it guarantees.
         self._sampling = SamplingOptions(
@@ -675,6 +685,25 @@ class ExternalAgentRuntime(AgentRuntime):
         self._cleanup_reused_root: Callable[[], None] | None = None
         self._reused_workspaces: set[Path] = set()
         self._active_reused_workspaces: set[Path] = set()
+
+    def configure_workspace_hooks(
+        self,
+        *,
+        prepare: Callable[[AgentTask, Path], None] | None,
+        observe: Callable[[AgentTask, Path], None] | None,
+    ) -> None:
+        """Bind one composition-owned per-task workspace lifecycle before execution."""
+
+        if self._closed:
+            raise RuntimeError("ExternalAgentRuntime is closed")
+        if self._workspace_prepare is not None or self._workspace_observe is not None:
+            raise RuntimeError("workspace hooks are already configured")
+        if prepare is not None and not callable(prepare):
+            raise TypeError("prepare must be callable when provided")
+        if observe is not None and not callable(observe):
+            raise TypeError("observe must be callable when provided")
+        self._workspace_prepare = prepare
+        self._workspace_observe = observe
 
     def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
         if self._closed:
@@ -724,6 +753,8 @@ class ExternalAgentRuntime(AgentRuntime):
                 rejected_post_termination_calls = 0
                 execution_error: BaseException | None = None
                 try:
+                    if self._workspace_prepare is not None:
+                        self._workspace_prepare(task, workspaces[index])
                     if self._environment_factory is not None:
                         environment = self._environment_factory(task)
                         if environment is None:
@@ -744,6 +775,13 @@ class ExternalAgentRuntime(AgentRuntime):
                                     "External Environment init observation must be a string"
                                 )
                             ensure_safe_environment_input(initial_observation)
+                            memory_context = (
+                                task.metadata.get("agent_memory_context")
+                                if isinstance(task.metadata, Mapping)
+                                else None
+                            )
+                            if isinstance(memory_context, str) and memory_context.strip():
+                                initial_observation = f"{initial_observation}\n\n{memory_context}"
                             session_task = replace(
                                 session_task,
                                 prompt=initial_observation,
@@ -800,10 +838,13 @@ class ExternalAgentRuntime(AgentRuntime):
                         environment_init=environment_init,
                         rejected_post_termination_calls=rejected_post_termination_calls,
                     )
-                    return replace(
+                    result = replace(
                         result,
                         metadata={**dict(result.metadata), "runtime_seconds": runtime_seconds},
                     )
+                    if self._workspace_observe is not None:
+                        self._workspace_observe(task, workspaces[index])
+                    return result
                 except BaseException as exc:
                     execution_error = exc
                     raise

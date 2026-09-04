@@ -36,6 +36,7 @@
   let motionTick = 0;
   let mapfCache = null;
   let steinerCache = null;
+  let topologyCache = null;
   let treeReveal = 1;
   let preferRetainedBest = false;
   const view = {zoom: 1, panX: 0, panY: 0, yaw: -0.62, pitch: 0.42};
@@ -545,12 +546,101 @@
       + `${formatInteger(solution.bad_triangles)} POOR TRIANGLES`;
   }
 
+  function topologyRaster(solution) {
+    if (topologyCache?.solution === solution) return topologyCache.canvas;
+    const raster = document.createElement("canvas");
+    raster.width = currentCase.nelx;
+    raster.height = currentCase.nely;
+    const rasterContext = raster.getContext("2d");
+    const image = rasterContext.createImageData(raster.width, raster.height);
+    const density = solution?.density || [];
+    for (let row = 0; row < raster.height; row += 1) {
+      for (let column = 0; column < raster.width; column += 1) {
+        const value = Math.max(0, Math.min(1, Number(density[row]?.[column]) || 0));
+        const offset = 4 * (row * raster.width + column);
+        image.data[offset] = Math.round(7 + 78 * value + 160 * value * value);
+        image.data[offset + 1] = Math.round(15 + 205 * value);
+        image.data[offset + 2] = Math.round(28 + 177 * (1 - Math.abs(2 * value - 1)));
+        image.data[offset + 3] = 255;
+      }
+    }
+    rasterContext.putImageData(image, 0, 0);
+    topologyCache = {solution, canvas: raster};
+    return raster;
+  }
+
+  function drawTopology() {
+    clearCanvas();
+    const solution = visibleSolution();
+    if (!solution?.density) return;
+    const padding = 28;
+    const base = Math.min(
+      (width - padding * 2) / currentCase.nelx,
+      (height - padding * 2) / currentCase.nely,
+    );
+    const cell = Math.max(0.01, base * view.zoom);
+    const gridWidth = currentCase.nelx * cell;
+    const gridHeight = currentCase.nely * cell;
+    const left = (width - gridWidth) / 2 + view.panX;
+    const top = (height - gridHeight) / 2 + view.panY;
+    context.imageSmoothingEnabled = false;
+    context.drawImage(topologyRaster(solution), left, top, gridWidth, gridHeight);
+    context.strokeStyle = "rgba(141,157,173,.45)";
+    context.lineWidth = 1;
+    context.strokeRect(left - 0.5, top - 0.5, gridWidth + 1, gridHeight + 1);
+    const metrics = solution.metrics || {};
+    fields.animation.textContent = `${formatInteger(currentCase.element_count)} ELEMENTS · `
+      + `${Number(metrics.volume_fraction || 0).toFixed(3)} MATERIAL FRACTION`;
+  }
+
+  function spectralPoint(node) {
+    const angle = -Math.PI / 2 + 2 * Math.PI * node / currentCase.node_count;
+    const radius = Math.max(1, Math.min(width, height) * 0.39) * view.zoom;
+    return [
+      width / 2 + view.panX + Math.cos(angle) * radius,
+      height / 2 + view.panY + Math.sin(angle) * radius,
+    ];
+  }
+
+  function drawSpectral() {
+    clearCanvas();
+    const solution = visibleSolution();
+    if (!solution?.edges) return;
+    context.strokeStyle = "rgba(117,151,169,.34)";
+    context.lineWidth = Math.max(0.5, Math.min(1.6, Math.sqrt(view.zoom)));
+    context.beginPath();
+    for (const [leftNode, rightNode] of solution.edges) {
+      const left = spectralPoint(leftNode);
+      const right = spectralPoint(rightNode);
+      context.moveTo(left[0], left[1]);
+      context.lineTo(right[0], right[1]);
+    }
+    context.stroke();
+    const fiedler = solution.metrics?.fiedler_vector || [];
+    const maximum = Math.max(1e-9, ...fiedler.map((value) => Math.abs(Number(value) || 0)));
+    const radius = Math.max(2, Math.min(5, 2.7 * Math.sqrt(view.zoom)));
+    for (let node = 0; node < currentCase.node_count; node += 1) {
+      const [x, y] = spectralPoint(node);
+      const value = (Number(fiedler[node]) || 0) / maximum;
+      context.fillStyle = value >= 0
+        ? `rgba(66,216,255,${0.45 + 0.5 * Math.abs(value)})`
+        : `rgba(255,111,120,${0.45 + 0.5 * Math.abs(value)})`;
+      context.beginPath();
+      context.arc(x, y, radius, 0, Math.PI * 2);
+      context.fill();
+    }
+    fields.animation.textContent = `${currentCase.node_count} NODES · `
+      + `${solution.edges.length} EDGES · FIEDLER-SIGNED COLOR`;
+  }
+
   const renderers = {
     steiner: drawSteiner,
     mapf: drawMapf,
     mesh: drawMesh,
     jobshop: drawJobshop,
     cgal: drawCgal,
+    topology: drawTopology,
+    spectral: drawSpectral,
   };
 
   function drawNow() {
@@ -666,8 +756,9 @@
   function improvement(item, score, key) {
     if (Number.isFinite(item[key])) return item[key];
     const first = firstCandidateScore();
+    const direction = display.score_direction === "higher" ? -1 : 1;
     return Number.isFinite(first) && first !== 0 && Number.isFinite(score)
-      ? 100 * (1 - score / first)
+      ? direction * 100 * (1 - score / first)
       : null;
   }
 
@@ -726,6 +817,32 @@
         ],
       };
     }
+    if (taskType === "topology") {
+      const metrics = solution.metrics || {};
+      return {
+        score, candidateImprovement, bestImprovement,
+        context: `${currentCase.nelx} × ${currentCase.nely} GRID`,
+        metrics: [
+          ["elements", currentCase.element_count],
+          ["material fraction", metrics.volume_fraction],
+          ["max displacement", metrics.max_displacement],
+          ["gray fraction", metrics.gray_fraction],
+        ],
+      };
+    }
+    if (taskType === "spectral") {
+      const metrics = solution.metrics || {};
+      return {
+        score, candidateImprovement, bestImprovement,
+        context: `${currentCase.node_count} NODES · ${currentCase.edge_budget} EDGES`,
+        metrics: [
+          ["nodes", currentCase.node_count],
+          ["edges", solution.edges?.length || 0],
+          ["maximum degree", metrics.max_degree],
+          ["weak cut size", metrics.weak_cut_size],
+        ],
+      };
+    }
     return {
       score, candidateImprovement, bestImprovement,
       context: `${currentCase.machine_count} MACHINES`,
@@ -745,6 +862,7 @@
     motionTick = 0;
     mapfCache = null;
     steinerCache = null;
+    topologyCache = null;
     fields.round.textContent = item.iteration === 0 ? "START" : String(item.iteration).padStart(2, "0");
     fields.total.textContent = String(currentCase.solutions.length - 1).padStart(2, "0");
     fields.status.textContent = statusLabel(item);

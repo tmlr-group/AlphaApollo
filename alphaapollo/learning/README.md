@@ -19,7 +19,9 @@ runtime while preserving the dependency direction `learning -> common -> schema`
   paired dataset and frozen-reference cache live in `data_preprocess/`. The Megatron
   pretrain subpackage `off_policy/pretrain/` is a verl-free leaf (see its module map
   below).
-- `text_opt/` and `export/` reserve owner-local extension points.
+- Artifact search is owned by `alphahebe.search` and kind-specific AlphaHebe runtimes;
+  Learning contains only model-parameter learning and its rollout/trainer lifecycle.
+- `export/` reserves an owner-local extension point.
 
 ## `off_policy/pretrain/` module map
 

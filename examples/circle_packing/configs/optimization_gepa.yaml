@@ -1,0 +1,116 @@
+defaults:
+  - _self_
+
+version: 2
+mutable_role: solver
+output_directory: ../../../runs/alphahebe_circle_packing_gepa
+
+search:
+  dataset:
+    path: ../data/search.jsonl
+    format: jsonl
+    input_key: question
+    id_key: task_id
+    metadata_keys: []
+  evaluator: terminal-transition-mean-v1
+
+promotion:
+  dataset:
+    path: ../data/promotion.jsonl
+    format: jsonl
+    input_key: question
+    id_key: task_id
+    metadata_keys: []
+  evaluator: terminal-transition-mean-v1
+
+run:
+  version: 1
+  workflow:
+    version: 1
+    name: alphahebe_circle_packing
+    roles:
+      - id: solver
+        target: solver
+        tools: []
+        system_prompt: &seed_prompt |-
+          You are a computational geometry expert. Return a complete deterministic Python
+          implementation satisfying the requested interface and output format.
+    steps:
+      - id: solve
+        kind: agent
+        role: solver
+        output: true
+    entry_step: solve
+    transitions: []
+  runtimes:
+    solver:
+      type: alphaapollo
+      options:
+        backend:
+          type: openai_compatible
+          options:
+            base_url: ${oc.env:ALPHAAPOLLO_BASE_URL,http://127.0.0.1:8001/v1}
+            api_key: ${oc.env:ALPHAAPOLLO_API_KEY}
+            max_retries: 5
+            timeout: 1200
+            return_token_ids: false
+        model: ${oc.env:ALPHAHEBE_EXECUTION_MODEL,gpt-5.6-luna}
+        tools: []
+        sampling:
+          temperature: 0.2
+          max_tokens: 32768
+          top_p: 0.95
+          seed: 0
+        max_turns: 1
+  verifiers: {}
+  environment:
+    type: circle_packing
+    options:
+      sandbox_image: ${oc.env:ALPHAHEBE_CIRCLE_PACKING_IMAGE,alphaapollo-circle-packing:py311}
+      timeout_s: 600
+  execution:
+    samples: 1
+    seed: 0
+    limit: 1
+    concurrency: 1
+    resume: false
+  scoring: null
+
+alphahebe:
+  prompt_search:
+    optimizer: gepa
+    steps: 10
+    batch_size: 1
+    seed_text: *seed_prompt
+    endpoint:
+      base_url: http://127.0.0.1:8001/v1
+      model: gpt-5.6-luna
+      temperature: 0.2
+      enable_thinking: false
+      request_timeout_s: 1200
+    reflection_endpoint:
+      base_url: http://127.0.0.1:8001/v1
+      model: gpt-5.6-terra
+      temperature: 0.7
+      enable_thinking: false
+      request_timeout_s: 1200
+    budget:
+      task_calls: 32
+      reflection_calls: 10
+      verify_calls: 32
+      max_tokens: 32768
+      wall_time_s: 7200
+      seed: 0
+    data:
+      train: ../data/search.jsonl
+      val: ../data/search.jsonl
+    optimizer_config:
+      reflection_strategy: combee
+      combee:
+        duplication_factor: 2
+        batch_reflection: true
+      objective: Improve the solver system prompt so the complete Workflow produces a valid circle-packing program with higher trusted reward.
+      background: Preserve the exact program interface and XML tags. Prefer robust deterministic constructions, check boundary and non-overlap constraints, and maximize the independently recomputed radius sum.
+      reflection_minibatch_size: 1
+      candidate_selection_strategy: pareto
+      cache_evaluation: false

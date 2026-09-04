@@ -64,6 +64,12 @@ runtimes:
 
 verifiers: {}
 
+memory:
+  adapter: robotics
+  mode: working
+  profile: full
+  top_k: 3
+
 environment:
   type: robotics
   options:

@@ -16,6 +16,15 @@ alphaapollo/workflows/
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
 ├── records.py        # Workflow input/result records and repeated-run scoring records.
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
+├── memory/           # The memory subsystem behind one package boundary.
+│   ├── __init__.py   # Core working/persistent memory; the public entry point (#311).
+│   ├── adapter.py    # The adapter protocol every domain projection implements.
+│   ├── math.py       # Math candidate memory backed by bounded search policies.
+│   ├── unified.py    # One adapter over the three domain projections (#352).
+│   ├── bio.py        # Bio projection.
+│   ├── robotics.py   # Robotics projection.
+│   ├── verification.py # Verification memory.
+│   └── _journal.py   # Crash-tolerant JSONL parsing shared by Workflow and Bio memory.
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
 ├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
@@ -138,6 +147,34 @@ unified runner executes a Workflow once by default; `execution` adds repeated
 samples, concurrency, limits, and resume policy, while optional `scoring` joins
 private gold only after execution. Repeated runs write isolated per-cell
 trajectories/results plus aggregate JSON and Markdown reports.
+
+Optional `memory: {adapter: verification, mode: working, profile: full,
+top_k: 3}` stores entries projected by a Workflow memory adapter and injects
+same-input, same-branch recalls into later agent steps. `verification` is the
+default and stores normalized verifier judgments. Robotics workflows can use
+`adapter: robotics`; that adapter accepts only a terminal
+`EnvironmentTransition` with an explicit boolean `success`, while any
+model-authored summary is retained as untrusted context. `adapter: unified`
+selects one class that dispatches on the output's own type and delegates to
+the single-domain projections (verifier verdicts, terminal environment
+results, and — when constructed directly with a discovery budget —
+coordinator-verified Bio evaluations); its entries live under the
+workflow-generic `workflow:<name>` namespace, and everything unrecognized
+fails closed. `cross_run: true` (valid only with `mode: persistent`) turns the
+built-in projections into explicit per-run evidence that outlives the run:
+entries become `PERSISTENT`, the task id drops its branch suffix so every run
+of the same input shares one scope, and a later run recalls earlier runs'
+outcomes through the persistent channel — each run's outcome remains a
+distinct attributed record, bounded at recall by `top_k`. Applications with a
+domain-specific adapter can pass it directly to
+`run_workflow(..., memory_adapter=adapter)`, keeping memory independent from
+the verifier interface. Memory is agent-facing only: the runtime preserves the
+unaugmented public instruction for Environment initialization, so Robotics'
+task-payload consistency check remains intact. Profiles independently enable semantic recall, lexical
+grep recall, and the per-branch scratchpad; `semantic` preserves the original
+thin-memory path. Omitting the block preserves the existing execution and
+config digest. The contract, journal, Bio modes, and live AIME recipe are
+documented in `docs/design/reasoning-memory.md`.
 
 Role prompts are referenced by stable IDs such as `roles.proposer` and resolved
 from `alphaapollo.common.prompts`. Inline `system_prompt` and `input_template`

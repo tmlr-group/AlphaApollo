@@ -55,6 +55,31 @@ CONTEXT = ExecutionContext(session_id="tool-bridge-test")
 TASK = AgentTask(task_id="t1", system="be brief", prompt="solve")
 
 
+def test_optional_math_tools_use_their_generic_mcp_specs() -> None:
+    specs = tool_bridge._tool_specs(("matlab_execute", "sage_execute", "bash"))
+
+    assert [spec.tool_id for spec in specs] == [
+        "matlab_execute",
+        "sage_execute",
+        "bash",
+    ]
+    assert all(spec.model_visible for spec in specs)
+
+
+def test_matlab_bridge_drops_only_proxy_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:7890")
+    monkeypatch.setenv("MLM_LICENSE_FILE", "27000@license-server")
+
+    tool_bridge._clear_proxy_environment()
+
+    assert "HTTPS_PROXY" not in os.environ
+    assert "http_proxy" not in os.environ
+    assert os.environ["MLM_LICENSE_FILE"] == "27000@license-server"
+
+
 class _Backend:
     """A sandbox that never runs anything but answers like one that did."""
 
@@ -510,18 +535,18 @@ def test_claude_argv_pins_the_run_to_the_declared_servers() -> None:
 
 def test_codex_argv_appends_bridge_overrides_after_explicit_ones() -> None:
     argv = CodexSession(
-        sandbox=None,
+        sandbox="workspace-write",
         config_overrides=("model_provider=oss",),
         mcp_servers={"alphaapollo": {"command": "python", "args": ["-m", BRIDGE_MODULE]}},
+        mcp_auto_approve_tools={"alphaapollo": ("bash",)},
     ).argv()
 
     assert argv[argv.index("model_provider=oss") + 1] == "-c"
     assert 'mcp_servers.alphaapollo.command="python"' in argv
     assert f'mcp_servers.alphaapollo.args=["-m", "{BRIDGE_MODULE}"]' in argv
-    # codex exec cannot answer an approval request any other way, and the CLI
-    # refuses --approve-for-me together with -s.
-    assert "--approve-for-me" in argv
-    assert "-s" not in argv
+    assert 'mcp_servers.alphaapollo.tools.bash.approval_mode="approve"' in argv
+    assert argv[argv.index("-s") + 1] == "workspace-write"
+    assert "--dangerously-bypass-approvals-and-sandbox" not in argv
 
 
 def test_pi_loads_the_bundled_extension_and_keeps_its_credentials() -> None:
@@ -547,12 +572,13 @@ def test_each_agent_refuses_the_setting_that_would_silently_drop_the_bridge() ->
     # --safe-mode disables MCP servers even when named on the command line.
     with pytest.raises(ValueError, match="safe_mode"):
         ClaudeCodeSession(safe_mode=True, mcp_servers=stdio)
-    # --approve-for-me is the only way codex exec can answer an approval
-    # request, and it cannot be combined with -s.
-    with pytest.raises(ValueError, match="sandbox=None"):
+    # A headless run must name the exact tools it is allowed to auto-approve.
+    with pytest.raises(ValueError, match="explicit auto-approved"):
         CodexSession(sandbox="read-only", mcp_servers=stdio)
-    with pytest.raises(ValueError, match="only meaningful"):
+    with pytest.raises(ValueError, match="sandbox must be one of"):
         CodexSession(sandbox=None)
+    with pytest.raises(ValueError, match="undeclared servers"):
+        CodexSession(mcp_auto_approve_tools={"s": ("bash",)})
     # --no-tools would disable extension tools too; the default mode would leave
     # pi's own tools beside ours.
     for mode in ("default", "none"):

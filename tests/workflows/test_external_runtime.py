@@ -417,6 +417,89 @@ class TestBridgedToolGrants:
         assert args[args.index("--timeout-s") + 1] == "600.0"
         assert args[args.index("--max-tool-calls") + 1] == "4"
 
+    def test_codex_grant_keeps_sandbox_and_approves_only_granted_tools(
+        self, tmp_path: Path
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex",
+            tools=["bash"],
+            session={"sandbox": "workspace-write"},
+        )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        session = workflow_resources._external_session_options(
+            config.runtimes["solver"], ("bash",), where="runtimes.solver"
+        )
+
+        assert session["sandbox"] == "workspace-write"
+        assert session["mcp_auto_approve_tools"] == {"alphaapollo": ["bash"]}
+
+    def test_codex_grant_preserves_explicit_third_party_approvals(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex",
+            tools=["bash"],
+            session={
+                "sandbox": "workspace-write",
+                "mcp_servers": {"reference": {"command": "reference-server"}},
+                "mcp_auto_approve_tools": {"reference": ["lookup"]},
+            },
+        )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        session = workflow_resources._external_session_options(
+            config.runtimes["solver"], ("bash",), where="runtimes.solver"
+        )
+
+        assert session["mcp_auto_approve_tools"] == {
+            "reference": ["lookup"],
+            "alphaapollo": ["bash"],
+        }
+
+    def test_math_bridge_forwards_only_required_runtime_settings(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PYTHONPATH", "/opt/matlab/engine")
+        monkeypatch.setenv("MLM_LICENSE_FILE", "27000@licenses.example.test")
+        config = parse_run_config(
+            self._bridged(tmp_path, tools=["matlab_execute"]), base_dir=tmp_path
+        )
+
+        session = workflow_resources._external_session_options(
+            config.runtimes["solver"], ("matlab_execute",), where="runtimes.solver"
+        )
+
+        assert session["mcp_servers"]["alphaapollo"]["env"] == {
+            "MLM_LICENSE_FILE": "27000@licenses.example.test",
+            "PYTHONPATH": "/opt/matlab/engine",
+        }
+
+    def test_sage_bridge_forwards_only_its_runtime_setting(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ALPHAAPOLLO_SAGE_COMMAND", "/opt/sage/bin/sage")
+        monkeypatch.setenv("PYTHONPATH", "/opt/matlab/engine")
+        config = parse_run_config(
+            self._bridged(tmp_path, tools=["sage_execute"]), base_dir=tmp_path
+        )
+
+        session = workflow_resources._external_session_options(
+            config.runtimes["solver"], ("sage_execute",), where="runtimes.solver"
+        )
+
+        assert session["mcp_servers"]["alphaapollo"]["env"] == {
+            "ALPHAAPOLLO_SAGE_COMMAND": "/opt/sage/bin/sage"
+        }
+
+    def test_host_math_tool_cannot_be_mixed_with_another_bridge_tool(self, tmp_path: Path) -> None:
+        mapping = self._bridged(tmp_path, tools=["read", "matlab_execute"])
+
+        with pytest.raises(ConfigError, match="cannot mix host math tool"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(mapping, base_dir=tmp_path)
+            )
+
     def test_environment_backed_grant_routes_the_bridge_to_the_runtime(
         self, tmp_path: Path
     ) -> None:

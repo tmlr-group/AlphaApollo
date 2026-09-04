@@ -328,7 +328,7 @@ VC_SANDBOX_PROFILE = SandboxProfile(
     run_as_user="65532:65532",
     workspace_tmpfs_bytes=12 * 1024 * 1024 * 1024,
     tmp_tmpfs_bytes=2 * 1024 * 1024 * 1024,
-    image="localhost/alphaapollo-state:v1",
+    image="localhost/alphaapollo-bio-vc:v1",
     gpus=(),
 )
 
