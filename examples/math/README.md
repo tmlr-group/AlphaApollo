@@ -3,6 +3,8 @@
 These seven examples use AlphaApollo to improve an algorithm or control policy from measured
 Verifier feedback over multiple rounds:
 
+The knot task is a certificate-replay loop: each model call submits a structured Regina move certificate, and the trusted Verifier retains only replayed results.
+
 | CLI task | Problem | Calls | Primary objective |
 | --- | --- | ---: | --- |
 | `steiner` | Connect 2D/3D points with a short tree | 10 | Total edge length |
@@ -12,6 +14,7 @@ Verifier feedback over multiple rounds:
 | `cgal-remeshing` | Rebalance a fixed-budget surface mesh | 8 | Sampled error, then triangle quality |
 | `matlab-topology` | Tune a fixed-material, three-load topology | 8 | Weighted compliance |
 | `sage-spectral` | Rewire a fixed-budget simple graph | 8 | Algebraic connectivity |
+| `knot-simplification` | Simplify a Regina knot diagram | 6 | Crossing count |
 
 Each first call starts from an unimplemented scaffold. Later calls receive the
 Verifier's aggregate held-out measurements and revise the same source file in a
@@ -45,6 +48,7 @@ python -m examples.math.main jobshop --validate-only --no-publish
 python -m examples.math.main cgal-remeshing --validate-only --no-publish
 python -m examples.math.main matlab-topology --validate-only --no-publish
 python -m examples.math.main sage-spectral --validate-only --no-publish
+python -m examples.math.main knot-simplification --validate-only --no-publish
 ```
 
 ## Run
@@ -134,3 +138,15 @@ graph and recomputes `lambda_2` with NumPy. `matlab_execute` owns one persistent
 MATLAB Engine session per Agent invocation; the MATLAB Verifier may use separate
 trusted task code only to score the complete density that the Agent already
 submitted.
+
+
+## Regina knot runtime
+
+The knot task uses the optional math-regina extra and the same native Workflow
+entry point. The model receives only the public Monster instance and two
+model-callable tools: regina_inspect and regina_propose_or_apply. The Common
+adapter bounds and serializes those calls in a child process; the trusted knot
+Verifier owns certificate replay, crossing-count retention, and feedback.
+The published trace is one public demo case, not a held-out training/evaluation
+split. Install the optional binding with python -m pip install -e .[math-regina]
+before running a live or validation workflow.

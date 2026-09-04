@@ -57,6 +57,12 @@ def _sage_spectral(config: Mapping[str, Any]) -> Verifier:
     return create_verifier(dict(config))
 
 
+def _knot_simplification(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.knot_simplification.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
 MATH_VERIFIERS: dict[str, MathVerifierFactory] = {
     "math.steiner": _steiner,
     "math.robot_routing": _robot_routing,
@@ -65,6 +71,7 @@ MATH_VERIFIERS: dict[str, MathVerifierFactory] = {
     "math.cgal_remeshing": _cgal_remeshing,
     "math.matlab_topology": _matlab_topology,
     "math.sage_spectral": _sage_spectral,
+    "math.knot_simplification": _knot_simplification,
 }
 
 
