@@ -12,7 +12,11 @@ import alphaapollo.common.execution.bio.state_eligibility as eligibility_module
 from alphaapollo.common.execution.bio.state_eligibility import (
     EXPECTED_MODEL_IDS,
     ResolvedStateModelSpec,
+    StateEligibilityEvidence,
+    StateEligibilityModelReview,
     StateEligibilityReport,
+    StateEligibilityReviewInventory,
+    StateLicenseReview,
     assess_state_eligibility,
     build_state_eligibility_report,
     load_reviewed_state_models,
@@ -113,10 +117,24 @@ def _resolved_model(
             gpu_count=1,
         ),
     )
+    license_review = None
+    if license_disposition == "non-commercial-research-only":
+        passed = StateEligibilityEvidence(
+            status="passed",
+            reason="reviewed for non-commercial research evaluation",
+            evidence=("review:fixture",),
+        )
+        license_review = StateLicenseReview(
+            code=passed,
+            model_weights=passed,
+            input_data=passed,
+            output=passed,
+        )
     return ResolvedStateModelSpec(
         binding=binding,
         public_mapping=mapping,
         phenotype_projection_digest=phenotype_projection_digest,
+        license_review=license_review,
     )
 
 
@@ -226,6 +244,34 @@ def test_unclassified_split_or_license_evidence_is_unresolved() -> None:
     assert split_row.split_overlap.unclassified == ("P2",)
     assert license_row.status == "unresolved"
     assert license_row.licenses.status == "unresolved"
+    assert license_row.licenses.code == "unresolved"
+
+
+def test_license_components_keep_independent_status() -> None:
+    passed = StateEligibilityEvidence(
+        status="passed", reason="reviewed", evidence=("review:passed",)
+    )
+    unresolved = StateEligibilityEvidence(
+        status="unresolved", reason="output terms missing", evidence=("review:output",)
+    )
+    model = _resolved_model()
+    model = ResolvedStateModelSpec(
+        binding=model.binding,
+        public_mapping=model.public_mapping,
+        phenotype_projection_digest=model.phenotype_projection_digest,
+        license_review=StateLicenseReview(
+            code=passed,
+            model_weights=passed,
+            input_data=passed,
+            output=unresolved,
+        ),
+    )
+
+    row = assess_state_eligibility(model, _task())
+
+    assert row.licenses.code == "passed"
+    assert row.licenses.output == "unresolved"
+    assert row.licenses.status == "unresolved"
 
 
 def test_missing_phenotype_projection_evidence_is_unresolved() -> None:
@@ -370,6 +416,43 @@ def test_real_reviewed_inventory_resolves_all_eight_models() -> None:
     assert tuple(model.model_spec.id for model in models) == EXPECTED_MODEL_IDS
     assert all(model.public_mapping.perturbation_axis for model in models)
     assert all(model.public_mapping.gene_axis for model in models)
+    assert all(model.phenotype_projection_digest is None for model in models)
+    assert all(model.license_review is None for model in models)
+
+
+def test_review_inventory_populates_projection_and_independent_licenses(
+    tmp_path: Path,
+) -> None:
+    repository_root = Path(__file__).resolve().parents[4]
+    bindings_root = repository_root / "alphaapollo/configs/bio/state/models"
+    models = load_reviewed_state_models(bindings_root)
+    passed = StateEligibilityEvidence(
+        status="passed", reason="reviewed", evidence=("review:fixture",)
+    )
+    inventory = StateEligibilityReviewInventory(
+        schema_version=1,
+        models=tuple(
+            StateEligibilityModelReview(
+                model_id=model.model_spec.id,
+                model_spec_digest=model.binding.model_spec_digest,
+                phenotype_projection_digest=SHA_A,
+                licenses=StateLicenseReview(
+                    code=passed,
+                    model_weights=passed,
+                    input_data=passed,
+                    output=passed,
+                ),
+            )
+            for model in models
+        ),
+    )
+    path = tmp_path / "reviews.json"
+    path.write_text(inventory.model_dump_json(), encoding="utf-8")
+
+    reviewed = load_reviewed_state_models(bindings_root, review_inventory_path=path)
+
+    assert all(model.phenotype_projection_digest == SHA_A for model in reviewed)
+    assert all(model.license_review is not None for model in reviewed)
 
 
 def test_incomplete_inventory_is_rejected(tmp_path: Path) -> None:

@@ -68,7 +68,8 @@ def _arguments(request: Mapping[str, Any]) -> dict[str, Any]:
         "model_spec_digest",
         "checkpoint_sha256",
         "configuration_digest",
-        "perturbation_axis_digest",
+        "model_perturbation_axis_digest",
+        "case_perturbation_axis_digest",
         "gene_axis_digest",
         "tool_contract_version",
         "input_type",
@@ -89,7 +90,8 @@ def _arguments(request: Mapping[str, Any]) -> dict[str, Any]:
         "model_spec_digest",
         "checkpoint_sha256",
         "configuration_digest",
-        "perturbation_axis_digest",
+        "model_perturbation_axis_digest",
+        "case_perturbation_axis_digest",
         "gene_axis_digest",
     ):
         value = parsed[name]
@@ -113,7 +115,7 @@ def _verify_identity(arguments: Mapping[str, Any]) -> dict[str, Any]:
         "id": arguments["model_id"],
         "checkpoint_sha256": arguments["checkpoint_sha256"],
         "configuration_digest": arguments["configuration_digest"],
-        "perturbation_axis_digest": arguments["perturbation_axis_digest"],
+        "perturbation_axis_digest": arguments["model_perturbation_axis_digest"],
         "gene_axis_digest": arguments["gene_axis_digest"],
     }
     mismatches = [name for name, value in expected.items() if spec.get(name) != value]
@@ -188,6 +190,7 @@ def _validate_manifest(arguments: Mapping[str, Any], source_sha256: str) -> dict
         "source_h5ad_sha256": source_sha256,
         "gene_axis_digest": arguments["gene_axis_digest"],
         "input_type": arguments["input_type"],
+        "perturbation_axis_digest": arguments["case_perturbation_axis_digest"],
     }
     mismatches = [name for name, expected in checks.items() if manifest.get(name) != expected]
     if mismatches:

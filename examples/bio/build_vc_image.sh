@@ -40,7 +40,12 @@ done
 mkdir -p "${build_tmp_root}"
 context="$(mktemp -d "${build_tmp_root%/}/apollo-bio-vc-build.XXXXXX")"
 trap 'rm -rf "${context}"' EXIT
-mkdir -p "${context}/runtime" "${context}/model/checkpoints" "${context}/bio_tool" "${context}/identity"
+mkdir -p \
+  "${context}/runtime" \
+  "${context}/model/checkpoints" \
+  "${context}/bio_tool" \
+  "${context}/identity" \
+  "${context}/arc_state_patch"
 
 PYTHONPATH="${repo_root}" "${state_python}" \
   "${repo_root}/scripts/prepare_state_model_image.py" \
@@ -73,6 +78,7 @@ cp -a \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_operation.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_image_identity.py" \
   "${context}/bio_tool/"
+cp -a "${repo_root}/examples/bio/arc_state_patch/state" "${context}/arc_state_patch/"
 
 "${podman[@]}" build \
   --pull=false \

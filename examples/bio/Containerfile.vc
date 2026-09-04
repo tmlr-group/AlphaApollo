@@ -30,6 +30,7 @@ COPY runtime/ /opt/arc-state/
 COPY model/ /models/state-model/
 COPY bio_tool/ /opt/alphaapollo-bio/
 COPY identity/ /opt/alphaapollo-bio/
+COPY arc_state_patch/state/ /opt/arc-state/lib/python3.13/site-packages/state/
 
 # The staged uv tool uses its host interpreter through an absolute symlink.
 # Bind it to the pinned base image's Python while retaining the tool packages.
@@ -42,7 +43,10 @@ RUN rm -f /opt/arc-state/bin/python /opt/arc-state/bin/python3 /opt/arc-state/bi
     && echo "${STATE_CHECKPOINT_SHA256}  /models/state-model/checkpoints/best.ckpt" | sha256sum -c - \
     && python /opt/alphaapollo-bio/state_image_identity.py --identity /opt/alphaapollo-bio/state-model-identity.json --mapping /opt/alphaapollo-bio/state-public-mapping.json \
     && state --help >/dev/null \
-    && python -m py_compile /opt/alphaapollo-bio/*.py \
+    && python -m py_compile \
+        /opt/alphaapollo-bio/*.py \
+        /opt/arc-state/lib/python3.13/site-packages/state/_cli/_tx/_predict.py \
+        /opt/arc-state/lib/python3.13/site-packages/state/_cli/_tx/_infer.py \
     && mkdir -p /workspace/inputs /workspace/outputs \
     && chown -R 65532:65532 /workspace /opt/alphaapollo-bio
 

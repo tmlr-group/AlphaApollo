@@ -17,6 +17,12 @@ def main() -> int:
     parser.add_argument("--source-h5ad", required=True, type=Path)
     parser.add_argument("--frozen-toml", required=True, type=Path)
     parser.add_argument("--config-yaml", required=True, type=Path)
+    parser.add_argument(
+        "--expected-perturbations",
+        required=True,
+        type=Path,
+        help="JSON array containing the ordered perturbation axis for this parity case",
+    )
     parser.add_argument("--gpu", required=True)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--timeout-s", type=float, default=1800.0)
@@ -32,6 +38,9 @@ def main() -> int:
     output_dir = args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     tolerance = args.tolerance or (None, None)
+    expected_perturbations = json.loads(args.expected_perturbations.read_text(encoding="utf-8"))
+    if not isinstance(expected_perturbations, list):
+        raise ValueError("--expected-perturbations must contain a JSON array")
     report = run_state_parity(
         binding=load_state_model_binding(args.binding),
         source_h5ad=args.source_h5ad,
@@ -41,6 +50,7 @@ def main() -> int:
         output_dir=output_dir,
         artifact_store=ArtifactStore(output_dir / "artifacts"),
         context=ExecutionContext(session_id="state-parity", timeout_s=args.timeout_s),
+        expected_perturbations=tuple(expected_perturbations),
         rtol=tolerance[0],
         atol=tolerance[1],
     )

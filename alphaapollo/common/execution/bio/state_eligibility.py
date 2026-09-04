@@ -44,6 +44,7 @@ EXPECTED_UNIT_IDS = tuple(
 
 _STRICT = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 _MAX_REPORT_BYTES = 64 * 1024 * 1024
+_MAX_REVIEW_BYTES = 1024 * 1024
 
 HexDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 PrefixedDigest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
@@ -157,6 +158,41 @@ class StateLicenseAssessment(BaseModel):
             expected = "passed"
         if self.status != expected:
             raise ValueError("license status does not match component dispositions")
+        return self
+
+
+class StateLicenseReview(BaseModel):
+    """Independent legal review for each artifact class."""
+
+    model_config = _STRICT
+
+    code: StateEligibilityEvidence
+    model_weights: StateEligibilityEvidence
+    input_data: StateEligibilityEvidence
+    output: StateEligibilityEvidence
+
+
+class StateEligibilityModelReview(BaseModel):
+    """Content-bound projection and license evidence for one model."""
+
+    model_config = _STRICT
+
+    model_id: NonEmpty
+    model_spec_digest: HexDigest
+    phenotype_projection_digest: PrefixedDigest | None = None
+    licenses: StateLicenseReview
+
+
+class StateEligibilityReviewInventory(BaseModel):
+    model_config = _STRICT
+
+    schema_version: Literal[1]
+    models: tuple[StateEligibilityModelReview, ...] = Field(min_length=8, max_length=8)
+
+    @model_validator(mode="after")
+    def reviewed_models_are_complete(self) -> StateEligibilityReviewInventory:
+        if tuple(review.model_id for review in self.models) != EXPECTED_MODEL_IDS:
+            raise ValueError("eligibility review requires the canonical eight-model order")
         return self
 
 
@@ -294,6 +330,7 @@ class ResolvedStateModelSpec:
     binding: StateModelBinding
     public_mapping: StatePublicMapping
     phenotype_projection_digest: str | None = None
+    license_review: StateLicenseReview | None = None
 
     def __post_init__(self) -> None:
         spec = self.binding.model_spec
@@ -332,6 +369,7 @@ def load_reviewed_state_models(
     bindings_root: str | Path,
     *,
     mapping_root: str | Path | None = None,
+    review_inventory_path: str | Path | None = None,
 ) -> tuple[ResolvedStateModelSpec, ...]:
     """Load exactly the eight reviewed #414 bindings in canonical order."""
 
@@ -344,12 +382,37 @@ def load_reviewed_state_models(
             f"missing={sorted(expected_files - actual_files)}, "
             f"unexpected={sorted(actual_files - expected_files)}"
         )
+    reviews: dict[str, StateEligibilityModelReview] = {}
+    if review_inventory_path is not None:
+        inventory_path = Path(review_inventory_path)
+        if not inventory_path.is_file() or inventory_path.is_symlink():
+            raise FileNotFoundError(
+                f"STATE eligibility review inventory is missing or a symlink: {inventory_path}"
+            )
+        if inventory_path.stat().st_size > _MAX_REVIEW_BYTES:
+            raise ValueError("STATE eligibility review inventory exceeds the size limit")
+        payload = inventory_path.read_text(encoding="utf-8")
+        json.loads(payload, object_pairs_hook=_reject_duplicate_pairs)
+        inventory = StateEligibilityReviewInventory.model_validate_json(payload)
+        reviews = {review.model_id: review for review in inventory.models}
     resolved: list[ResolvedStateModelSpec] = []
     for model_id in EXPECTED_MODEL_IDS:
         binding = load_state_model_binding(root / f"{model_id}.yaml")
         mapping_kwargs = {} if mapping_root is None else {"mapping_root": mapping_root}
         mapping = load_state_public_mapping(binding.model_spec, **mapping_kwargs)
-        resolved.append(ResolvedStateModelSpec(binding=binding, public_mapping=mapping))
+        review = reviews.get(model_id)
+        if review is not None and review.model_spec_digest != binding.model_spec_digest:
+            raise ValueError(f"eligibility review model_spec_digest mismatch for {model_id}")
+        resolved.append(
+            ResolvedStateModelSpec(
+                binding=binding,
+                public_mapping=mapping,
+                phenotype_projection_digest=(
+                    review.phenotype_projection_digest if review is not None else None
+                ),
+                license_review=review.licenses if review is not None else None,
+            )
+        )
     return tuple(resolved)
 
 
@@ -372,30 +435,42 @@ def _license_assessment(
     model: ResolvedStateModelSpec,
     task: PerturbHDTask,
 ) -> StateLicenseAssessment:
-    disposition = model.model_spec.license_disposition
-    if disposition == "non-commercial-research-only":
-        component_status: CheckStatus = "passed"
-        reason = (
-            "reviewed model and Ready-freeze licenses permit non-commercial research evaluation"
+    review = model.license_review
+    if review is None:
+        components: tuple[CheckStatus, CheckStatus, CheckStatus, CheckStatus] = (
+            "unresolved",
+            "unresolved",
+            "unresolved",
+            "unresolved",
         )
-    elif disposition == "incompatible":
-        component_status = "failed"
-        reason = "reviewed model license is incompatible with the declared evaluation use case"
-    else:
-        component_status = "unresolved"
-        reason = "model code, weight, input, or output license evidence is not fully reviewed"
-    return StateLicenseAssessment(
-        status=component_status,
-        code=component_status,
-        model_weights=component_status,
-        input_data=component_status,
-        output=component_status,
-        evidence=(
+        evidence = (
             f"model-spec:{model.model_spec.digest}",
-            f"public-mapping:{model.model_spec.public_mapping_digest}",
             f"freeze-manifest:{task.freeze_manifest_digest}",
-            f"source-registry:{task.source_registry_digest}",
-        ),
+            "license-review:missing",
+        )
+        reason = "independent code, model weight, input data, and output reviews are missing"
+    else:
+        reviewed = (review.code, review.model_weights, review.input_data, review.output)
+        components = tuple(item.status for item in reviewed)
+        evidence = tuple(
+            dict.fromkeys(evidence_item for item in reviewed for evidence_item in item.evidence)
+        )
+        failed = next((item.reason for item in reviewed if item.status == "failed"), None)
+        unresolved = next((item.reason for item in reviewed if item.status == "unresolved"), None)
+        reason = failed or unresolved or "all four artifact classes permit the declared use case"
+    if "failed" in components:
+        status: CheckStatus = "failed"
+    elif "unresolved" in components:
+        status = "unresolved"
+    else:
+        status = "passed"
+    return StateLicenseAssessment(
+        status=status,
+        code=components[0],
+        model_weights=components[1],
+        input_data=components[2],
+        output=components[3],
+        evidence=evidence,
         reason=reason,
     )
 
@@ -672,6 +747,9 @@ __all__ = [
     "StateEligibilitySummary",
     "StateEligibilityUnitReference",
     "StateLicenseAssessment",
+    "StateLicenseReview",
+    "StateEligibilityModelReview",
+    "StateEligibilityReviewInventory",
     "StateSplitAssessment",
     "assess_state_eligibility",
     "build_state_eligibility_report",

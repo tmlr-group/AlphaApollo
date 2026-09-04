@@ -10,7 +10,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from alphaapollo.data_preprocess.bio import GeneDiscoveryInputs
+from alphaapollo.data_preprocess.bio import (
+    DATASET_ID,
+    DEFAULT_STATE_MODEL_BINDING,
+    GeneDiscoveryInputs,
+)
 from alphaapollo.evolving.memory import MemoryMode
 from alphaapollo.evolving.memory_profile import NAMED_PROFILES
 from examples.bio.gene_discovery import (
@@ -24,6 +28,8 @@ from examples.bio.gene_discovery import (
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-model-dir", type=Path, required=True)
+    parser.add_argument("--state-model-binding", type=Path, default=DEFAULT_STATE_MODEL_BINDING)
+    parser.add_argument("--dataset-id", default=DATASET_ID)
     parser.add_argument("--perturbhd-parquet", type=Path, required=True)
     parser.add_argument(
         "--precomputed-state-output",
@@ -73,6 +79,8 @@ def main() -> None:
             state_model_dir=args.state_model_dir,
             perturbhd_parquet=args.perturbhd_parquet,
             run_dir=args.out,
+            dataset_id=args.dataset_id,
+            state_model_binding=args.state_model_binding,
             state_cli=args.state_cli,
             gpu=args.gpu,
         ),

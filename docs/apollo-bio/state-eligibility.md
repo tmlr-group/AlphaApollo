@@ -49,8 +49,14 @@ as proof of compatibility.
 ~~~bash
 python scripts/run_state_eligibility.py \
   --dataset-config /path/to/perturbhd.yaml \
+  --review-inventory /path/to/state-eligibility-reviews.json \
   --output-dir /path/to/evidence
 ~~~
+
+The review inventory binds each model to a `model_spec_digest`, one optional
+`phenotype_projection_digest`, and four independent license reviews: `code`,
+`model_weights`, `input_data`, and `output`. Omitting the inventory leaves the
+projection and all four license checks `unresolved`.
 
 The dataset YAML contains only:
 
