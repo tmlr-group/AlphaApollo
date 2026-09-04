@@ -88,6 +88,14 @@ TASKS = {
             "jobshop",
         ),
         MathTask(
+            "cgal-remeshing",
+            "cgal_remeshing",
+            "cgal-feature-remeshing",
+            "cgal_verifier",
+            "cgal-remeshing",
+            "cgal_surface_remesh",
+        ),
+        MathTask(
             "matlab-topology",
             "matlab_topology",
             "fixed-material-multiload-topology",
@@ -129,16 +137,14 @@ def configured_run(
     )
 
     runtime_options = raw["runtimes"]["solver"]["options"]
-    runtime_options["model"] = model or "Codex CLI default"
+    runtime_options["model"] = model or runtime_options["model"]
     runtime_options["workspace_root"] = str(workspace_root)
     runtime_options["reuse_workspace"] = True
     runtime_options["keep_workspaces"] = keep_workspaces
     session_options = runtime_options.setdefault("session", {})
     if agent_timeout_s is not None:
         session_options["timeout_s"] = agent_timeout_s
-    if model is None:
-        session_options.pop("model", None)
-    else:
+    if model is not None:
         session_options["model"] = model
 
     verifier_options = raw["verifiers"][task.verifier_key]["options"]["config"]
@@ -191,7 +197,8 @@ def run_task(
         {
             "run_id": run_id,
             "generated_at": datetime.now(timezone.utc).isoformat(),
-            "model": model or "Codex CLI configured default",
+            "model": str(config.runtimes["solver"].options["model"]),
+            "reasoning_effort": _reasoning_effort(config),
             "codex_cli": codex_version(),
             "trajectory_refs": list(result.trajectory_refs),
             "agent_invocations": len(retained),
@@ -203,6 +210,10 @@ def run_task(
             **usage(retained),
         }
     )
+    if task.name == "cgal-remeshing":
+        from examples.math.cgal_remeshing.preview import build_mesh_previews
+
+        payload["mesh_previews"] = build_mesh_previews(run_root / "algorithm-versions")
     evidence_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
         encoding="utf-8",
@@ -223,6 +234,15 @@ def run_task(
         )
     )
     return run_root
+
+
+def _reasoning_effort(config: RunConfig) -> str | None:
+    session = config.runtimes["solver"].options.get("session", {})
+    for override in session.get("config_overrides", ()):
+        key, _, value = str(override).partition("=")
+        if key == "model_reasoning_effort":
+            return value.strip("\"'")
+    return None
 
 
 def _require_direct_tool_use(results: tuple[Any, ...], tool_id: str | None) -> int:
@@ -262,6 +282,8 @@ def _write_replay(task: MathTask, payload: dict[str, Any], path: Path) -> None:
         from examples.math.non_obtuse_mesh.problem import write_demo_javascript
     elif task.name == "jobshop":
         from examples.math.jobshop.problem import write_demo_javascript
+    elif task.name == "cgal-remeshing":
+        from examples.math.cgal_remeshing.problem import write_demo_javascript
     elif task.name == "matlab-topology":
         from examples.math.matlab_topology.problem import write_demo_javascript
     elif task.name == "sage-spectral":

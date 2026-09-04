@@ -923,7 +923,11 @@ def _external_session_options(
             )
     if not tool_ids:
         return session
-    direct_math_tools = {"matlab_execute", "sage_execute"}.intersection(tool_ids)
+    direct_math_tools = {
+        "cgal_surface_remesh",
+        "matlab_execute",
+        "sage_execute",
+    }.intersection(tool_ids)
     if direct_math_tools and len(tool_ids) != 1:
         raise ConfigError(
             f"{where}.options cannot mix host math tool {sorted(direct_math_tools)!r} "
@@ -945,7 +949,14 @@ def _external_session_options(
             environment_socket=ENVIRONMENT_SOCKET_NAME,
         )
     else:
-        bridge = alphaapollo_bridge(tool_ids=tool_ids)
+        if "cgal_surface_remesh" in tool_ids:
+            bridge = alphaapollo_bridge(
+                tool_ids=tool_ids,
+                timeout_s=600,
+                max_tool_calls=4,
+            )
+        else:
+            bridge = alphaapollo_bridge(tool_ids=tool_ids)
         bridge_environment = _math_bridge_environment(tool_ids)
         if bridge_environment:
             bridge["env"] = bridge_environment
@@ -1333,11 +1344,13 @@ def _runtime_tool_schemas(
     """Resolve Workflow tool grants through Common's canonical catalog."""
 
     from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
+    from alphaapollo.common.execution.tools.cgal import CGAL_SURFACE_REMESH_SPEC
     from alphaapollo.common.execution.tools.matlab import MATLAB_EXECUTE_SPEC
     from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_SPEC
 
     common_specs = (
         *list_tool_specs(include_internal=True),
+        CGAL_SURFACE_REMESH_SPEC,
         MATLAB_EXECUTE_SPEC,
         SAGE_EXECUTE_SPEC,
     )

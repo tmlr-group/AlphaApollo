@@ -355,7 +355,7 @@ def test_drug_adapter_rejects_a_malformed_response_matrix(tmp_path: Path) -> Non
         build_drug_view(tmp_path)
 
 
-def test_math_registry_exposes_all_six_task_owned_replays() -> None:
+def test_math_registry_exposes_all_seven_task_owned_replays() -> None:
     views = [build_math_view(path) for path in MATH_RUNS]
 
     assert [view["task_slug"] for view in views] == [
@@ -363,6 +363,7 @@ def test_math_registry_exposes_all_six_task_owned_replays() -> None:
         "warehouse-mapf",
         "non-obtuse-mesh",
         "jobshop",
+        "cgal-remeshing",
         "matlab-topology",
         "sage-spectral",
     ]
@@ -371,10 +372,11 @@ def test_math_registry_exposes_all_six_task_owned_replays() -> None:
         "mapf",
         "mesh",
         "jobshop",
+        "cgal",
         "topology",
         "spectral",
     ]
-    assert [len(view["steps"]) for view in views] == [10, 10, 12, 10, 8, 8]
+    assert [len(view["steps"]) for view in views] == [10, 10, 12, 10, 8, 8, 8]
     assert all(view["replay_cases"] for view in views)
 
 
@@ -407,6 +409,47 @@ def test_math_baselines_are_derived_from_the_recorded_verifier_scores() -> None:
     assert jobshop["baseline_score"] == 2296.0
     assert jobshop["best_score"] == 580.0
     assert jobshop["improvement_percent"] > 74.0
+
+    cgal = views["cgal-remeshing"]["replay_cases"][0]["benchmark"]
+    assert cgal["baseline_name"] == "Initialized 50k-face mesh"
+    assert cgal["baseline_score"] == 2310
+    assert cgal["best_score"] == 2203
+    assert cgal["status"] == "BEAT INITIALIZED MESH"
+    assert cgal["state"] == "improved"
+
+
+def test_cgal_replay_shows_the_measured_monotonic_evolution() -> None:
+    view = next(build_math_view(path) for path in MATH_RUNS if path.parent.name == "cgal-remeshing")
+    solutions = view["replay_cases"][0]["solutions"]
+
+    assert len(solutions) == 9  # initialized baseline plus eight recorded attempts
+    assert [solution["status"] for solution in solutions[1:]] == ["improved"] * 8
+    assert [
+        solution["candidate"] and solution["candidate"]["bad_triangles"]
+        for solution in solutions[1:]
+    ] == [2292, 2232, 2229, 2218, 2211, 2209, 2208, 2203]
+    assert [solution["best_score"] for solution in solutions] == [
+        2310,
+        2292,
+        2232,
+        2229,
+        2218,
+        2211,
+        2209,
+        2208,
+        2203,
+    ]
+
+    page = render(
+        BIO,
+        "view=math&task=cgal-remeshing",
+        math_runs=MATH_RUNS,
+        vla_bundle=VLA,
+    )
+    assert "METRIC-DRIVEN WIREFRAME · RECORDED VALUES ARE AUTHORITATIVE" in page
+    assert "The retained mesh has 2,203 poor triangles" in page
+    assert "a successful tool call produces one complete candidate mesh" in page
+    assert all(f'id="math-step-{iteration}"' in page for iteration in range(1, 9))
 
 
 def test_engine_workflow_replays_render_matlab_and_sage_states(tmp_path: Path) -> None:
@@ -605,6 +648,12 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
             "Schedule a flexible production line",
             "Sequential first-fit",
         ),
+        "cgal-remeshing": (
+            "cgal",
+            "Improve a 50,000-face surface mesh",
+            "Prepare a scanned surface for reliable simulation",
+            "Initialized 50k-face mesh",
+        ),
         "matlab-topology": (
             "topology",
             "Grow a stiffer bridge with fixed material",
@@ -628,7 +677,7 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
         )
 
         assert page.count("data-workbench-block=") == 3
-        assert "Recorded optimization tasks · 6" in page
+        assert "Recorded optimization tasks · 7" in page
         assert f"data-math-task={task_type}" in page
         assert title in page
         assert mission in page

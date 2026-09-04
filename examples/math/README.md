@@ -1,6 +1,6 @@
 # Math Workflows
 
-These six examples use AlphaApollo to improve an algorithm or control policy from measured
+These seven examples use AlphaApollo to improve an algorithm or control policy from measured
 Verifier feedback over multiple rounds:
 
 | CLI task | Problem | Calls | Primary objective |
@@ -9,6 +9,7 @@ Verifier feedback over multiple rounds:
 | `robot-routing` | Route robots on a shared grid | 10 | Collisions, then completion time |
 | `non-obtuse-mesh` | Repair a triangular mesh | 12 | Obtuse triangles, then added points |
 | `jobshop` | Schedule jobs on eligible machines | 10 | Makespan |
+| `cgal-remeshing` | Rebalance a fixed-budget surface mesh | 8 | Sampled error, then triangle quality |
 | `matlab-topology` | Tune a fixed-material, three-load topology | 8 | Weighted compliance |
 | `sage-spectral` | Rewire a fixed-budget simple graph | 8 | Algebraic connectivity |
 
@@ -41,6 +42,7 @@ python -m examples.math.main steiner --validate-only --no-publish
 python -m examples.math.main robot-routing --validate-only --no-publish
 python -m examples.math.main non-obtuse-mesh --validate-only --no-publish
 python -m examples.math.main jobshop --validate-only --no-publish
+python -m examples.math.main cgal-remeshing --validate-only --no-publish
 python -m examples.math.main matlab-topology --validate-only --no-publish
 python -m examples.math.main sage-spectral --validate-only --no-publish
 ```
@@ -76,9 +78,29 @@ AlphaApollo core provides only two generic additions used here:
 
 Problem generation, baselines, metrics, held-out suites, best-so-far logic,
 source snapshots, and replay conversion remain under `examples/math/`. The
-animation and charts remain under `demo/`. The entry point registers the six
+animation and charts remain under `demo/`. The entry point registers the seven
 Math Verifiers, binds a unique run directory, and then calls the native
 `alphaapollo.workflows.run.run(config)` path for execution and persistence.
+
+## CGAL runtime
+
+The CGAL task uses the same native Workflow entry point and a registered custom
+Verifier. Codex edits `strategy.json`, directly calls the granted
+`cgal_surface_remesh` MCP tool, observes its bounded preview, and submits the
+resulting candidate mesh. The Verifier separately uses the checksum-pinned
+Stanford Armadillo reference to recompute metrics, check the exact 50,000-face
+and topology invariants, and retain or roll back each candidate. Build the
+isolated GPL executable before a live run:
+
+```bash
+podman build --tag alphaapollo-cgal-remesh:6.1.1 \
+  examples/math/cgal_remeshing/tool
+python -m examples.math.main cgal-remeshing --no-publish
+```
+
+The sampled symmetric-distance metric is explicitly approximate; the demo does
+not hard-code or promise the illustrative `4.8 -> 2.1 mm` sequence. Fixture and
+GPL boundary details are documented in `cgal_remeshing/README.md`.
 
 ## MATLAB and SageMath runtimes
 

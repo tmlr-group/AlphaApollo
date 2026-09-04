@@ -804,7 +804,7 @@ def vla_run_sidebar(view: dict) -> str:
 
 
 def math_run_sidebar(views: list[dict], current: dict) -> str:
-    """MATH owns its four task replays and URL-backed selection."""
+    """MATH owns its task replays and URL-backed selection."""
 
     items = "".join(
         f'<a class="{"on" if view["task_slug"] == current["task_slug"] else ""}" '
@@ -1514,25 +1514,39 @@ def math_workflow(view: dict | None) -> str:
         return ""
     display = view["display"]
     improved = sum(step["status"] == "improved" for step in view["steps"])
+    if view["task_type"] == "cgal":
+        proposal_node = (
+            "Call the CGAL tool",
+            "The solver records bounded controls; a successful tool call produces one "
+            "complete candidate mesh for that round.",
+        )
+        evaluation_node = (
+            "Measure independently",
+            "The protected reference is used only by the trusted Verifier to recompute "
+            "surface and feature metrics.",
+        )
+    else:
+        proposal_node = (
+            "Propose algorithm",
+            "The solver records a concrete algorithm and code change for each of "
+            f"{len(view['steps'])} rounds.",
+        )
+        evaluation_node = (
+            "Evaluate held-out",
+            f"{display['evaluation']} is measured across "
+            f"{view['evaluation_case_count'] or 'the recorded'} evaluation cases.",
+        )
     return _domain_workflow(
         title="Propose → validate → evaluate → retain or revise",
         copy=display["workflow"],
         badge=f"{len(view['steps'])}× EVOLUTION LOOP",
         nodes=(
-            (
-                "Propose algorithm",
-                "The solver records a concrete algorithm and code change for each of "
-                f"{len(view['steps'])} rounds.",
-            ),
+            proposal_node,
             (
                 "Validate contract",
                 f"{display['validation']} are checked before a result can be scored.",
             ),
-            (
-                "Evaluate held-out",
-                f"{display['evaluation']} is measured across "
-                f"{view['evaluation_case_count'] or 'the recorded'} evaluation cases.",
-            ),
+            evaluation_node,
             ("Retain best", f"{improved} proposals improved the accepted best-so-far solution."),
             (
                 "Revise from feedback",

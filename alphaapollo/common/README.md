@@ -61,6 +61,10 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/tools/builtins/files.py` is the stable workspace-tool facade.
   Worker source, command construction, and host-side adapters live separately
   under `execution/tools/builtins/_files/`.
+- `execution/tools/cgal.py` owns the optional, model-callable CGAL remeshing
+  boundary: workspace-confined mesh paths, bounded controls and output, an
+  isolated networkless Podman process, and a digest-bound candidate receipt.
+  Task-specific scoring and acceptance remain outside Common.
 - `grader/bio/` owns public Bio row identity, exact-index submissions,
   PerturbHD metrics, Podman isolation, budgets, and the test-once bundle.
   Protected labels do not cross this grading boundary. Bio grading code imports

@@ -83,6 +83,7 @@ class CodexSession:
         mcp_servers: Mapping[str, Any] | None = None,
         mcp_auto_approve_tools: Mapping[str, Sequence[str]] | None = None,
         ignore_user_config: bool = True,
+        eventless_error_retries: int = 0,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -98,6 +99,12 @@ class CodexSession:
                 raise ValueError("config_overrides entries must look like 'key=value'")
         if not isinstance(ignore_user_config, bool):
             raise TypeError("ignore_user_config must be a bool")
+        if (
+            isinstance(eventless_error_retries, bool)
+            or not isinstance(eventless_error_retries, int)
+            or not 0 <= eventless_error_retries <= 3
+        ):
+            raise ValueError("eventless_error_retries must be an int between 0 and 3")
         self._settings = CliSettings(
             cli=cli, timeout_s=timeout_s, env=env, extra_args=extra_args, runner=runner
         )
@@ -124,6 +131,7 @@ class CodexSession:
             + tuple(codex_approval_overrides(approvals))
         )
         self._ignore_user_config = ignore_user_config
+        self._eventless_error_retries = eventless_error_retries
         self._closed = False
 
     def argv(self) -> list[str]:
@@ -147,13 +155,33 @@ class CodexSession:
             raise TypeError("task must be an AgentTask")
         # Codex has no --system-prompt, so the role's system text is prepended.
         prompt = f"{task.system}\n\n{task.prompt}" if task.system else task.prompt
-        run = run_cli(self.argv(), prompt=prompt, workspace=workspace, settings=self._settings)
-        return finalize_outcome(
-            parse_exec_json(run.stdout),
-            run,
-            timeout_s=self._settings.timeout_s,
-            extra={"system_prompt_inlined": bool(task.system)},
-        )
+        outcome: ExternalRunOutcome | None = None
+        retries = 0
+        for attempt in range(self._eventless_error_retries + 1):
+            run = run_cli(self.argv(), prompt=prompt, workspace=workspace, settings=self._settings)
+            outcome = finalize_outcome(
+                parse_exec_json(run.stdout),
+                run,
+                timeout_s=self._settings.timeout_s,
+                extra={"system_prompt_inlined": bool(task.system)},
+            )
+            if outcome.termination_reason != "external_error" or outcome.events:
+                break
+            if attempt < self._eventless_error_retries:
+                retries += 1
+        assert outcome is not None
+        if retries:
+            outcome = ExternalRunOutcome(
+                final_text=outcome.final_text,
+                events=outcome.events,
+                termination_reason=outcome.termination_reason,
+                usage=outcome.usage,
+                provider_metadata={
+                    **dict(outcome.provider_metadata),
+                    "eventless_error_retries": retries,
+                },
+            )
+        return outcome
 
     def close(self) -> None:
         self._closed = True

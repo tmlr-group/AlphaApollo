@@ -399,6 +399,24 @@ class TestBridgedToolGrants:
         ]
         assert server["args"][server["args"].index("--tools") + 1] == "bash"
 
+    def test_cgal_grant_uses_the_bounded_direct_bridge(self, tmp_path: Path) -> None:
+        config = parse_run_config(
+            self._bridged(tmp_path, tools=["cgal_surface_remesh"]),
+            base_dir=tmp_path,
+        )
+        workflow_resources._validate_composition_config(config)
+
+        session = workflow_resources._external_session_options(
+            config.runtimes["solver"],
+            ("cgal_surface_remesh",),
+            where="runtimes.solver",
+        )
+
+        args = session["mcp_servers"]["alphaapollo"]["args"]
+        assert args[args.index("--tools") + 1] == "cgal_surface_remesh"
+        assert args[args.index("--timeout-s") + 1] == "600.0"
+        assert args[args.index("--max-tool-calls") + 1] == "4"
+
     def test_codex_grant_keeps_sandbox_and_approves_only_granted_tools(
         self, tmp_path: Path
     ) -> None:

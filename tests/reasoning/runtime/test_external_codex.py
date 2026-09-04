@@ -57,6 +57,18 @@ class _Recorder:
         return CliRun(self.stdout, self.stderr, self.returncode, timed_out=False)
 
 
+class _SequenceRecorder:
+    def __init__(self, runs: list[CliRun]) -> None:
+        self.runs = list(runs)
+        self.calls = 0
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
+        del argv, kwargs
+        run = self.runs[self.calls]
+        self.calls += 1
+        return run
+
+
 class TestArgv:
     def test_isolation_flags_are_always_present(self) -> None:
         argv = CodexSession().argv()
@@ -91,6 +103,7 @@ class TestArgv:
             ({"mcp_auto_approve_tools": ["bash"]}, "must be a mapping"),
             ({"timeout_s": -1}, "timeout_s must be"),
             ({"model": ""}, "model must be"),
+            ({"eventless_error_retries": 4}, "between 0 and 3"),
         ],
     )
     def test_rejects_invalid_settings(self, kwargs: dict[str, Any], match: str) -> None:
@@ -250,6 +263,60 @@ class TestParseEdgeCases:
 
 
 class TestProcessFailures:
+    def test_explicit_retry_replays_only_an_eventless_external_error(self) -> None:
+        recorder = _SequenceRecorder(
+            [
+                CliRun(
+                    '{"type":"turn.failed","error":{"message":"service unavailable"}}',
+                    "",
+                    1,
+                    timed_out=False,
+                ),
+                CliRun(
+                    '{"type":"turn.completed","usage":{}}',
+                    "",
+                    0,
+                    timed_out=False,
+                ),
+            ]
+        )
+
+        outcome = CodexSession(eventless_error_retries=2, runner=recorder).run(
+            _task(), workspace=Path("/tmp")
+        )
+
+        assert outcome.termination_reason == "final"
+        assert outcome.provider_metadata["eventless_error_retries"] == 1
+        assert recorder.calls == 2
+
+    def test_explicit_retry_never_replays_after_an_action_event(self) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "item.completed",
+                        "item": {
+                            "id": "item-1",
+                            "type": "command_execution",
+                            "command": "touch candidate",
+                            "aggregated_output": "",
+                            "exit_code": 0,
+                            "status": "completed",
+                        },
+                    }
+                ),
+                '{"type":"turn.failed","error":{"message":"connection dropped"}}',
+            ]
+        )
+        recorder = _SequenceRecorder([CliRun(stream, "", 1, timed_out=False)])
+
+        outcome = CodexSession(eventless_error_retries=2, runner=recorder).run(
+            _task(), workspace=Path("/tmp")
+        )
+
+        assert outcome.termination_reason == "external_error"
+        assert recorder.calls == 1
+
     def test_non_zero_exit_overrides_the_stream(self) -> None:
         recorder = _Recorder(
             stdout='{"type":"turn.completed","usage":{}}',

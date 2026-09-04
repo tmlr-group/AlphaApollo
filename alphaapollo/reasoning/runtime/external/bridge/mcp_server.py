@@ -25,10 +25,11 @@ same reason: a second validator could accept or reject differently and quietly
 turn "the same tools" into "similar tools".
 
 Built-in file and shell calls run in the configured execution sandbox. Optional
-MATLAB and SageMath calls instead run under the MCP server's operating-system
-account in the Agent workspace, because those external runtimes are not part of
-the Podman image. Deploy them under a dedicated account with appropriately
-limited filesystem permissions. See ``docs/reasoning/external-agent-tool-bridge.md``.
+CGAL, MATLAB, and SageMath calls instead run under the MCP server's
+operating-system account in the Agent workspace, because those external
+runtimes are not part of the execution sandbox. Deploy them under a dedicated
+account with appropriately limited filesystem permissions. See
+``docs/reasoning/external-agent-tool-bridge.md``.
 
 ``mcp`` is an optional extra; nothing imports this module eagerly.  Run it
 directly to serve one client on stdio::
@@ -102,10 +103,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         timeout_s=args.timeout_s,
     )
     if args.environment_socket is None:
+        from alphaapollo.common.execution.tools.cgal import CGAL_SURFACE_REMESH_TOOL_ID
         from alphaapollo.common.execution.tools.matlab import MATLAB_EXECUTE_TOOL_ID
         from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_TOOL_ID
 
-        direct_tool_ids = {MATLAB_EXECUTE_TOOL_ID, SAGE_EXECUTE_TOOL_ID}
+        direct_tool_ids = {
+            CGAL_SURFACE_REMESH_TOOL_ID,
+            MATLAB_EXECUTE_TOOL_ID,
+            SAGE_EXECUTE_TOOL_ID,
+        }
         if direct_tool_ids.intersection(tool_ids):
             if len(tool_ids) != 1:
                 raise ValueError(
@@ -113,7 +119,11 @@ def main(argv: Sequence[str] | None = None) -> None:
                 )
             from alphaapollo.common.environment.default import ExecutorToolBridge
 
-            if tool_ids == (MATLAB_EXECUTE_TOOL_ID,):
+            if tool_ids == (CGAL_SURFACE_REMESH_TOOL_ID,):
+                from alphaapollo.common.execution.tools.cgal import CgalSurfaceRemeshTool
+
+                executor = CgalSurfaceRemeshTool(working_directory=Path.cwd())
+            elif tool_ids == (MATLAB_EXECUTE_TOOL_ID,):
                 from alphaapollo.common.execution.tools.matlab import MatlabExecuteTool
 
                 _clear_proxy_environment()
@@ -175,6 +185,10 @@ def _clear_proxy_environment() -> None:
 def _tool_specs(tool_ids: Sequence[str]) -> tuple[ToolSpec, ...]:
     """Resolve built-ins plus optional math-runtime tools for MCP advertisement."""
 
+    from alphaapollo.common.execution.tools.cgal import (
+        CGAL_SURFACE_REMESH_SPEC,
+        CGAL_SURFACE_REMESH_TOOL_ID,
+    )
     from alphaapollo.common.execution.tools.matlab import (
         MATLAB_EXECUTE_SPEC,
         MATLAB_EXECUTE_TOOL_ID,
@@ -182,7 +196,9 @@ def _tool_specs(tool_ids: Sequence[str]) -> tuple[ToolSpec, ...]:
     from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_SPEC, SAGE_EXECUTE_TOOL_ID
 
     return tuple(
-        MATLAB_EXECUTE_SPEC
+        CGAL_SURFACE_REMESH_SPEC
+        if tool_id == CGAL_SURFACE_REMESH_TOOL_ID
+        else MATLAB_EXECUTE_SPEC
         if tool_id == MATLAB_EXECUTE_TOOL_ID
         else SAGE_EXECUTE_SPEC
         if tool_id == SAGE_EXECUTE_TOOL_ID

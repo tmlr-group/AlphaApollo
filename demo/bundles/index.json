@@ -31,6 +31,10 @@
           "path": "jobshop/run-data.js"
         },
         {
+          "id": "cgal-remeshing",
+          "path": "cgal-remeshing/run-data.js"
+        },
+        {
           "id": "matlab-topology",
           "path": "matlab-topology/run-data.js"
         },

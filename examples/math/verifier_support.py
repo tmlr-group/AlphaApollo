@@ -1,4 +1,4 @@
-"""Shared configuration boundary for the four stateful Math Verifiers."""
+"""Shared configuration boundary for the stateful Math Verifiers."""
 
 from __future__ import annotations
 

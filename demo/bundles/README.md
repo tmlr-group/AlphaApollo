@@ -11,6 +11,7 @@ unified BIO, VLA, and MATH workbench without access to experiment machines.
 | MATH | `math/warehouse-mapf/` | Warehouse MAPF replay with moving robots and collision metrics. |
 | MATH | `math/non-obtuse-mesh/` | Delaunay mesh-repair replay with measured wide triangles. |
 | MATH | `math/jobshop/` | Flexible job-shop replay with machine assignments and makespan. |
+| MATH | `math/cgal-remeshing/` | CGAL 6.1.1 remeshing replay with bounded strategies, measured candidates, invariant rejection, and rollback. |
 | MATH | `math/matlab-topology/` | MATLAB-backed structural topology optimization replay produced by a real `gpt-5.6-sol` run. |
 | MATH | `math/sage-spectral/` | SageMath-backed spectral network optimization replay produced by a real `gpt-5.6-sol` run. |
 

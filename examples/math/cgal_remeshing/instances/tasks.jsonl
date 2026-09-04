@@ -1,0 +1,1 @@
+{"task_id":"cgal-feature-remeshing","question":"Choose a sequence of bounded CGAL remeshing controls that improves a Stanford Armadillo mesh while preserving exactly 50,000 faces, topology, and mesh legality.","task":"cgal-remeshing"}

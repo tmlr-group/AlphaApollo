@@ -78,6 +78,39 @@ def test_display_path_accepts_publish_targets_outside_the_repository(tmp_path: P
     assert _display_path(target) == str(target)
 
 
+def test_cgal_demo_pins_sol_high_and_solver_owned_tool_execution(tmp_path: Path) -> None:
+    config = configured_run(
+        TASKS["cgal-remeshing"],
+        run_root=tmp_path / "cgal-remeshing",
+        model=None,
+        agent_timeout_s=None,
+        verifier_timeout_s=None,
+        keep_workspaces=False,
+    )
+    runtime = config.runtimes["solver"]
+
+    assert runtime.options["model"] == "gpt-5.6-sol"
+    assert runtime.options["session"]["model"] == "gpt-5.6-sol"
+    assert runtime.options["session"]["sandbox"] == "workspace-write"
+    assert runtime.options["session"]["eventless_error_retries"] == 2
+    assert runtime.options["session"]["config_overrides"] == ('model_reasoning_effort="high"',)
+    assert config.workflow.roles[0].tools == ("cgal_surface_remesh",)
+
+
+def test_command_line_model_override_replaces_the_cgal_default(tmp_path: Path) -> None:
+    config = configured_run(
+        TASKS["cgal-remeshing"],
+        run_root=tmp_path / "cgal-remeshing",
+        model="gpt-5.5",
+        agent_timeout_s=None,
+        verifier_timeout_s=None,
+        keep_workspaces=False,
+    )
+
+    assert config.runtimes["solver"].options["model"] == "gpt-5.5"
+    assert config.runtimes["solver"].options["session"]["model"] == "gpt-5.5"
+
+
 def test_required_math_tool_must_appear_in_every_agent_invocation() -> None:
     def result(*names: str) -> SimpleNamespace:
         calls = [SimpleNamespace(name=name) for name in names]
@@ -105,6 +138,7 @@ def test_required_math_tool_must_appear_in_every_agent_invocation() -> None:
         ("robot-routing", "planner.py", "round-00-scaffold.py"),
         ("non-obtuse-mesh", "optimizer.py", "round-00-scaffold.py"),
         ("jobshop", "scheduler.py", "round-00-scaffold.py"),
+        ("cgal-remeshing", "strategy.json", "round-00-scaffold.json"),
         ("matlab-topology", "strategy.json", "round-00-scaffold.json"),
         ("sage-spectral", "strategy.json", "round-00-scaffold.json"),
     ),

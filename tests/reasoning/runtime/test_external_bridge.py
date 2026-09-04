@@ -501,6 +501,7 @@ def test_the_bridge_declaration_names_this_interpreter_and_its_limits() -> None:
             "--max-tool-calls",
             "4",
         ],
+        "env": {"PYTHONPATH": str(Path(__file__).resolve().parents[3])},
     }
 
 
