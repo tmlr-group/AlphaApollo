@@ -22,6 +22,10 @@ dependencies = [
 # The Workflow YAML entry point is part of the base package; ``api`` only adds
 # the optional live OpenAI-compatible transport.
 api = ["openai>=1.0"]
+# Subscription-backed text generation uses the official Codex App Server SDK.
+# It stays separate from ``api`` because it reuses ChatGPT login and intentionally
+# does not expose OpenAI API sampling semantics.
+codex-subscription = ["openai-codex==0.147.0"]
 # Only the MCP tool bridge needs this: the server process that hands
 # AlphaApollo's own tools to an external coding agent, and any MCP client work
 # built on the same official SDK. Nothing on the native path imports it.

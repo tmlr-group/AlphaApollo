@@ -1445,6 +1445,48 @@ def test_build_backend_prefers_canonical_common_backend_and_closes_client(
     assert constructed[0]._client.close_calls == 1  # type: ignore[attr-defined]
 
 
+def test_codex_subscription_backend_builds_without_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: dict[str, object] = {}
+
+    class FakeCodexBackend:
+        capabilities = SimpleNamespace(token_native=False)
+
+        def __init__(self, **kwargs: object) -> None:
+            calls.update(kwargs)
+
+        def generate_batch(self, requests: object) -> object:
+            return requests
+
+    monkeypatch.setattr(
+        "alphaapollo.common.generation.CodexSubscriptionGenerationBackend",
+        FakeCodexBackend,
+    )
+
+    backend = workflow_resources._build_backend(
+        {
+            "type": "codex_subscription",
+            "options": {
+                "timeout_s": 1200,
+                "max_retries": 0,
+                "max_concurrency": 1,
+                "reasoning_effort": "medium",
+            },
+        },
+        verifier_formats={},
+    )
+
+    assert calls == {
+        "timeout_s": 1200.0,
+        "max_retries": 0,
+        "max_concurrency": 1,
+        "reasoning_effort": "medium",
+    }
+    assert backend.generate_batch(("request",)) == ("request",)
+    assert workflow_resources._shutdown_resources((backend,)) is None
+
+
 def test_default_environment_projection_preserves_structured_tool_call_identity() -> None:
     response = SimpleNamespace(
         request_id="generation-1",
