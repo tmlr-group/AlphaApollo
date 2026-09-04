@@ -83,8 +83,9 @@ ADAPTER_REVISION = "alphaapollo-openpi-robocasa-v2"
 # bottom-up artifact, so it performs the same flip itself.
 IMAGE_TRANSFORM_REVISION = (
     f"robocasa-benchmark/openpi@{OPENPI_SOURCE_REVISION}:"
-    "robocasa/wrappers/gym_wrapper.py::flipud_from_raw+"
-    "examples/robocasa/main.py::resize_with_pad_224+convert_to_uint8"
+    "examples/robocasa/main.py::resize_with_pad_224+convert_to_uint8;"
+    "RoboCasa runtime (external to OpenPI):"
+    "robocasa/wrappers/gym_wrapper.py::flipud_from_raw"
 )
 ACTION_EXTRACTION_REVISION = (
     f"robocasa-benchmark/openpi@{OPENPI_SOURCE_REVISION}:"

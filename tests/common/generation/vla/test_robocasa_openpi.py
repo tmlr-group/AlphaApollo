@@ -462,6 +462,7 @@ def test_identity_serializes_every_pinned_revision() -> None:
     for key in ("image_transform_revision", "action_extraction_revision", "state_revision"):
         assert identity[key].startswith("robocasa-benchmark/openpi@")
         assert OPENPI_SOURCE_REVISION in identity[key]
+    assert "RoboCasa runtime (external to OpenPI):" in identity["image_transform_revision"]
 
 
 # --- failure paths -----------------------------------------------------------
