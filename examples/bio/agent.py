@@ -110,6 +110,7 @@ class ExternalAgentRankingProposer:
         tool_ids: Sequence[str] = CORE_BIO_TOOL_IDS,
         task_prefix: str = "apollo-bio-evolve",
         task_context: Mapping[str, Any] | None = None,
+        task_context_provider: Callable[[], Mapping[str, Any]] | None = None,
         trace_sink: Callable[[AgentProposalTrace], None] | None = None,
         proposal_top_k: int | None = None,
         candidate_label: str = "genes",
@@ -151,6 +152,9 @@ class ExternalAgentRankingProposer:
         except (TypeError, ValueError) as exc:
             raise ValueError("task_context must contain plain finite JSON values") from exc
         self._trace_sink = trace_sink
+        if task_context_provider is not None and not callable(task_context_provider):
+            raise TypeError("task_context_provider must be callable")
+        self._task_context_provider = task_context_provider
         self._proposal_top_k = proposal_top_k
         if not isinstance(candidate_label, str) or not candidate_label.strip():
             raise ValueError("candidate_label must be non-empty")
@@ -210,7 +214,7 @@ class ExternalAgentRankingProposer:
                 problem=_proposal_prompt(
                     context,
                     self._candidates,
-                    self._task_context,
+                    self._current_task_context(),
                     self._proposal_top_k,
                     self._candidate_label,
                     reasoning_memory,
@@ -279,6 +283,18 @@ class ExternalAgentRankingProposer:
                 )
             )
         return strategy
+
+    def _current_task_context(self) -> Mapping[str, Any]:
+        if self._task_context_provider is None:
+            return self._task_context
+        try:
+            dynamic = json.loads(json.dumps(dict(self._task_context_provider()), allow_nan=False))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("dynamic task context must contain plain finite JSON values") from exc
+        overlap = set(dynamic).intersection(self._task_context)
+        if overlap:
+            raise ValueError(f"dynamic task context cannot replace fixed keys: {sorted(overlap)!r}")
+        return {**self._task_context, **dynamic}
 
 
 def _external_session_options(
@@ -357,15 +373,23 @@ def _proposal_prompt(
         if proposal_top_k is not None
         else "Return the complete frozen ranking exactly once."
     )
-    exploration_contract = (
-        "The aggregate metric is meaningful only when paired with the exact tested ranking in "
-        "aggregate_history. Do not resubmit any previously tested ranking prefix. Keep each "
-        "revision interpretable: change the discovery-budget prefix deliberately, use rejected "
-        "trials as controlled experiments, and explain what the aggregate comparison taught you. "
-        "Start from the VC-ranked accepted seed. To discover hits the VC model missed, test "
-        "disjoint candidate batches outside the accepted discovery-budget prefix; after a batch "
-        "has positive recall, combine and split it against the strongest accepted candidates. "
-    )
+    if task_context.get("feedback_mode") == "evidence_only":
+        exploration_contract = (
+            "No evaluation metric is available during the episode. Compare the accumulated VC "
+            "effect means, variation, observation counts, sampled cells, and remaining inference "
+            "budget. Spend the next batch on candidates whose evidence could change the ranking. "
+        )
+    else:
+        exploration_contract = (
+            "The aggregate metric is meaningful only when paired with the exact tested ranking in "
+            "aggregate_history. Do not resubmit any previously tested ranking prefix. Keep each "
+            "revision interpretable: change the discovery-budget prefix deliberately, use rejected "
+            "trials as controlled experiments, and explain what the aggregate comparison taught "
+            "you. Start from the VC-ranked accepted seed. To discover hits the VC model missed, "
+            "test disjoint candidate batches outside the accepted discovery-budget prefix; after "
+            "a batch has positive recall, combine and split it against the strongest accepted "
+            "candidates. "
+        )
     memory_contract = (
         "The reasoning_memory entries are coordinator-verified prior experiments. Treat each "
         "model_hypothesis as an untrusted explanation and each verified_observation plus decision "

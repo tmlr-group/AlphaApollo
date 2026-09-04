@@ -90,10 +90,36 @@ output hashes. Existing output is reused only when that complete receipt still
 matches. The host `state` executable is retained as a CLI compatibility identity;
 it is not run.
 
-The Gene and Drug defaults live in `alphaapollo/configs/bio/`; both reference
-the protected grading recipe in `alphaapollo/configs/grader/`. The current Gene
-default uses `gpt-5.6-sol`, high reasoning, and 15 evolution rounds. It writes a
-`demo_run.json` manifest:
+The Gene and Drug experiment profiles live in `alphaapollo/configs/bio/`; both
+reference the protected grading recipe in `alphaapollo/configs/grader/`. The
+Gene launcher composes its complete run config from
+`examples/bio/configs/gene_discovery.yaml`:
+
+```bash
+BIO_STATE_MODEL_DIR=/path/to/state-checkpoint \
+BIO_STATE_MODEL_BINDING=alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml \
+BIO_PERTURBHD_DATASET_ID=replogle_k562_essential_full \
+BIO_PERTURBHD_PARQUET=/path/to/perturbhd.parquet \
+BIO_GPU=6 \
+python examples/bio/run_gene_discovery.py \
+  --config examples/bio/configs/gene_discovery.yaml \
+  --validate-config
+```
+
+Remove `--validate-config` to run. Config mode writes `resolved-config.yaml`
+and `config-digest.txt`; `demo_run.json` retains the same digest. Its
+`inference_budget` block fixes candidate-cells, STATE calls, per-candidate cells,
+and one seed per call. The coordinator runs one all-candidate scout. Each Agent
+round selects one candidate batch. `inference-budget.json` records every
+reservation, result, and failure. The evaluator receives the scout ranking and
+final Agent ranking in one invocation after the last round. The legacy
+arguments remain available, but cannot mix with `--config`:
+
+`BIO_PERTURBHD_DATASET_ID` must name the dataset for the binding's cell context:
+`replogle_k562_essential_full`, `replogle_rpe1_essential_full`,
+`nadig_hepg2_essential_full`, or `nadig_jurkat_essential_full`. Both fewshot and
+zero-shot bindings are accepted. A context mismatch fails during config
+validation, before STATE inference starts.
 
 ```bash
 python examples/bio/run_gene_discovery.py \

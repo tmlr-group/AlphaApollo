@@ -1,0 +1,32 @@
+defaults:
+  - bio@experiment: gene_discovery
+  - _self_
+
+version: 2
+inputs:
+  state_model_dir: ${oc.env:BIO_STATE_MODEL_DIR}
+  state_model_binding: ${oc.env:BIO_STATE_MODEL_BINDING,../../../alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml}
+  dataset_id: ${oc.env:BIO_PERTURBHD_DATASET_ID,replogle_k562_essential_full}
+  perturbhd_parquet: ${oc.env:BIO_PERTURBHD_PARQUET}
+  gpu: ${oc.env:BIO_GPU,0}
+  cells_per_perturbation: 8
+inference_budget:
+  total_candidate_cells: 4000
+  max_state_calls: 4
+  max_cells_per_candidate: 64
+  seed_schedule: [42, 43, 44, 45]
+experiment:
+  task:
+    rounds: 3
+runtime:
+  agent: codex_via_pi
+  session:
+    timeout_s: 600
+memory:
+  mode: "off"
+  profile: semantic
+  cross_run: false
+  backend: null
+  backend_config: null
+output:
+  directory: ${oc.env:BIO_RUN_DIR,runs/bio/gene-discovery}
