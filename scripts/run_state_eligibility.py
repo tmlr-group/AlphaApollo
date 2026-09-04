@@ -32,6 +32,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--dataset-config", type=Path, required=True)
     parser.add_argument("--bindings-root", type=Path, default=_DEFAULT_BINDINGS_ROOT)
     parser.add_argument("--mapping-root", type=Path)
+    parser.add_argument(
+        "--review-inventory",
+        type=Path,
+        help="reviewed phenotype projection and per-artifact license evidence",
+    )
     parser.add_argument("--output-dir", type=Path, required=True)
     return parser
 
@@ -39,10 +44,10 @@ def _parser() -> argparse.ArgumentParser:
 def run(args: argparse.Namespace) -> Path:
     config = load_perturbhd_dataset_config(args.dataset_config)
     tasks = load_perturbhd_tasks(config)
-    models = load_reviewed_state_models(
-        args.bindings_root,
-        mapping_root=args.mapping_root,
-    )
+    model_kwargs = {"mapping_root": args.mapping_root}
+    if args.review_inventory is not None:
+        model_kwargs["review_inventory_path"] = args.review_inventory
+    models = load_reviewed_state_models(args.bindings_root, **model_kwargs)
     report = build_state_eligibility_report(models, tasks)
     destination = args.output_dir / _REPORT_NAME
     write_state_eligibility_report(report, destination)

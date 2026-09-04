@@ -19,7 +19,6 @@ control sampler, predictor stack, or sandbox profile.
 
 - `state/_cli/_tx/_predict.py` — patched predict command.
 - `state/_cli/_tx/_infer.py` — patched infer command.
-- `state-0.11.1-batch-manifest.patch` — unified diff for review only.
 
 ## How it is applied
 

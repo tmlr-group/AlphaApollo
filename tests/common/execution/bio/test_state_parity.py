@@ -11,7 +11,10 @@ import pandas as pd
 import pytest
 
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest, ToolResponse
-from alphaapollo.common.execution.bio.state_model import load_state_model_binding
+from alphaapollo.common.execution.bio.state_model import (
+    load_state_model_binding,
+    load_state_public_mapping,
+)
 from alphaapollo.common.execution.bio.state_parity import (
     compare_state_outputs,
     create_state_parity_sandbox,
@@ -235,10 +238,11 @@ def test_image_digest_mismatch_fails_before_inference(tmp_path):
 
 
 class _SuccessfulParitySandbox:
-    def __init__(self, store, source_sha, gene_digest, *, mutate_replay_2):
+    def __init__(self, store, source_sha, gene_digest, perturbation, *, mutate_replay_2):
         self.store = store
         self.source_sha = source_sha
         self.gene_digest = gene_digest
+        self.perturbation = perturbation
         self.mutate_replay_2 = mutate_replay_2
 
     def execute(self, **kwargs):
@@ -247,6 +251,17 @@ class _SuccessfulParitySandbox:
             manifest_path,
             source_h5ad_sha256=self.source_sha,
             gene_axis_digest=self.gene_digest,
+            batches=[
+                {
+                    "batch_index": 0,
+                    "perturbation": self.perturbation,
+                    "target_obs_names": ["cell_1", "cell_2"],
+                    "control_obs_names": ["control_B", "control_A"],
+                    "batch_indices": [1, 0],
+                    "cell_set_len": 256,
+                    "input_type": "X_hvg",
+                }
+            ],
         )
         files = {"native-manifest.json": manifest_path}
         for name, values in {
@@ -322,6 +337,7 @@ def test_all_three_replays_gate_result_and_receipt_is_retained(
     tmp_path, monkeypatch, mutate_replay_2, expected
 ):
     binding = _binding()
+    perturbation = load_state_public_mapping(binding.model_spec).perturbation_axis[0]
     source = tmp_path / "source.h5ad"
     _h5ad(["cell_1", "cell_2"], [[0.0, 0.0], [0.0, 0.0]]).write_h5ad(source)
     frozen = tmp_path / "frozen.toml"
@@ -333,6 +349,7 @@ def test_all_three_replays_gate_result_and_receipt_is_retained(
         store,
         hashlib.sha256(source.read_bytes()).hexdigest(),
         binding.model_spec.gene_axis_digest,
+        perturbation,
         mutate_replay_2=mutate_replay_2,
     )
     monkeypatch.setattr(
@@ -349,6 +366,7 @@ def test_all_three_replays_gate_result_and_receipt_is_retained(
         output_dir=output,
         artifact_store=store,
         context=ExecutionContext(session_id="test"),
+        expected_perturbations=(perturbation,),
     )
     assert report.disposition == expected
     assert len(report.runs) == 3

@@ -22,7 +22,9 @@ from typing import Any
 
 from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.execution.bio import (
+    StateModelBinding,
     load_state_inference_receipt,
+    load_state_model_binding,
     rank_vc_effects,
     run_state_inference,
     state_inference_output_is_reusable,
@@ -51,7 +53,6 @@ from alphaapollo.common.grader.bio import (
 )
 from alphaapollo.data_preprocess.bio import (
     CONTROL,
-    DATASET_ID,
     PERTURBHD_REVISION,
     PHENOTYPE,
     GeneDiscoveryInputs,
@@ -188,7 +189,7 @@ def write_state_bridge_config(prepared: PreparedGeneDiscovery, run_dir: Path) ->
 
     basal_payload = {
         "kind": "basal_control",
-        "dataset": DATASET_ID,
+        "dataset": prepared.dataset_id,
         "control": CONTROL,
         "response_cells_included": False,
     }
@@ -240,7 +241,15 @@ def build_evaluator_image(
             encoding="utf-8",
         )
         built = subprocess.run(
-            ["podman", "build", "--pull=false", "--tag", tag, str(context)],
+            [
+                "podman",
+                "build",
+                "--network=none",
+                "--pull=false",
+                "--tag",
+                tag,
+                str(context),
+            ],
             capture_output=True,
             text=True,
             timeout=180,
@@ -290,11 +299,13 @@ def run_gene_discovery(
         raise ValueError(
             "precomputed_state_output and precomputed_state_evidence are mutually exclusive"
         )
+    binding = load_state_model_binding(paths.state_model_binding)
     prepared_inputs = prepare_gene_discovery_inputs(paths, reuse_state_output=False)
     if precomputed_state_evidence is not None:
         prepared = _load_precomputed_state_evidence(
             prepared_inputs,
             precomputed_state_evidence,
+            binding=binding,
         )
     else:
         prepared = None
@@ -302,7 +313,11 @@ def run_gene_discovery(
         source = precomputed_state_output.resolve()
         if not source.is_file():
             raise FileNotFoundError(f"precomputed STATE output is missing: {source}")
-        load_state_inference_receipt(source)
+        load_state_inference_receipt(
+            source,
+            expected_seed=binding.seed,
+            expected_checkpoint_sha256=binding.checkpoint_sha256,
+        )
         if source != prepared_inputs.state_output.resolve():
             shutil.copyfile(source, prepared_inputs.state_output)
             shutil.copyfile(
@@ -314,6 +329,7 @@ def run_gene_discovery(
         basal_path=prepared_inputs.basal_path,
         candidate_tsv=prepared_inputs.candidate_tsv,
         control_perturbation=CONTROL,
+        binding=binding,
     ):
         if precomputed_state_output is not None:
             raise ValueError(
@@ -328,6 +344,7 @@ def run_gene_discovery(
             output=prepared_inputs.state_output,
             gpu=paths.gpu,
             control_perturbation=CONTROL,
+            binding=binding,
         )
     if prepared is None:
         prepared = load_gene_discovery_evidence(prepared_inputs)
@@ -376,6 +393,8 @@ def run_gene_discovery(
 def _load_precomputed_state_evidence(
     prepared_inputs: PreparedGeneDiscoveryInputs,
     state_tool_path: Path,
+    *,
+    binding: StateModelBinding | None = None,
 ) -> PreparedGeneDiscovery:
     """Reuse a legacy real STATE run only when its published provenance still binds."""
 
@@ -415,6 +434,8 @@ def _load_precomputed_state_evidence(
         raise ValueError("precomputed STATE evidence has an invalid image identity")
     if any(provenance.get(key) != value for key, value in expected.items()):
         raise ValueError("precomputed STATE evidence does not match its published provenance")
+    if binding is not None and expected["state_image_reference"] != binding.image_reference:
+        raise ValueError("precomputed STATE evidence uses a different runtime binding")
     if tool.get("state_revision") != prepared_inputs.checkpoint_sha256:
         raise ValueError("precomputed STATE evidence uses a different checkpoint")
     return PreparedGeneDiscovery(
@@ -428,6 +449,7 @@ def _load_precomputed_state_evidence(
         train_count=int(provenance["calibration_examples"]),
         calibration_r2=float(provenance["calibration_r2"]),
         state_output=output,
+        dataset_id=prepared_inputs.dataset_id,
     )
 
 
@@ -476,7 +498,12 @@ def _run_prepared_demo(
     mode = MemoryMode(memory_mode)
     memory_session = BioMemorySession(
         BioMemoryConfig(
-            task_id=_memory_task_id("gene", prepared.candidates, PHENOTYPE),
+            task_id=_memory_task_id(
+                "gene",
+                prepared.dataset_id,
+                prepared.candidates,
+                PHENOTYPE,
+            ),
             run_id=run_id,
             journal_path=run_dir / "reasoning-memory.jsonl",
             discovery_budget_count=budget_count,
@@ -493,9 +520,9 @@ def _run_prepared_demo(
         runtime,
         candidates=prepared.candidates,
         tool_ids=_GENE_EXPERIMENT.tool_ids,
-        task_prefix="perturbhd-k562-state",
+        task_prefix=f"perturbhd-{prepared.dataset_id}-state",
         task_context={
-            "dataset": DATASET_ID,
+            "dataset": prepared.dataset_id,
             "phenotype": PHENOTYPE,
             "objective": "rank genes likely to be PerturbHD hits",
             "metric": "Recall@Budget=5%, with Recall@FDR=20% as guardrail",
@@ -569,9 +596,19 @@ def _run_prepared_demo(
     return _write_demo_view(run_dir, prepared, evolution, results, traces, model, thinking)
 
 
-def _memory_task_id(domain: str, candidates: Sequence[str], phenotype: str) -> str:
+def _memory_task_id(
+    domain: str,
+    dataset_id: str,
+    candidates: Sequence[str],
+    phenotype: str,
+) -> str:
     identity = _json_bytes(
-        {"domain": domain, "candidates": sorted(candidates), "phenotype": phenotype}
+        {
+            "domain": domain,
+            "dataset": dataset_id,
+            "candidates": sorted(candidates),
+            "phenotype": phenotype,
+        }
     )
     return f"{domain}-{hashlib.sha256(identity).hexdigest()[:16]}"
 
@@ -644,7 +681,7 @@ def _write_demo_view(
         "run_id": evolution.state.run_id,
         "task": {
             "name": "gene discovery",
-            "dataset": DATASET_ID,
+            "dataset": prepared.dataset_id,
             "phenotype": PHENOTYPE,
             "split": "validation",
             "candidate_count": len(prepared.candidates),

@@ -105,6 +105,62 @@ def test_state_execution_uses_verified_sandbox_and_requires_output(
     assert "--batch-col" in state_command
 
 
+def test_state_execution_uses_binding_image_checkpoint_and_seed(
+    monkeypatch, tmp_path: Path
+) -> None:
+    model_dir = tmp_path / "model"
+    checkpoint = model_dir / "checkpoints" / "best.ckpt"
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_bytes(b"bound-checkpoint")
+    basal = tmp_path / "basal.h5ad"
+    candidates = tmp_path / "candidates.tsv"
+    basal.write_bytes(b"basal")
+    candidates.write_bytes(b"candidates")
+    output = tmp_path / "output.h5ad"
+    digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+    binding = load_state_model_binding(
+        Path(__file__).resolve().parents[4]
+        / "alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml"
+    )
+    spec = binding.model_spec.model_copy(update={"checkpoint_sha256": digest, "seed": 7})
+    image = f"example/state@sha256:{'9' * 64}"
+    binding = binding.model_copy(
+        update={
+            "model_spec": spec,
+            "runtime_binding": binding.runtime_binding.model_copy(
+                update={"image_reference": image}
+            ),
+        }
+    )
+    backend = _FakePodmanBackend(checkpoint_sha256=digest)
+    captured = {}
+
+    def acquire(self, kind: str, **kwargs):
+        captured["profile"] = kwargs["profile"]
+        return backend
+
+    monkeypatch.setattr(SandboxManager, "acquire", acquire)
+
+    run_state_inference(
+        state_cli=Path("state"),
+        model_dir=model_dir,
+        checkpoint=checkpoint,
+        basal_path=basal,
+        candidate_tsv=candidates,
+        output=output,
+        gpu="6",
+        control_perturbation="non-targeting",
+        binding=binding,
+    )
+
+    assert captured["profile"].image == image
+    assert captured["profile"].gpus == ("6",)
+    receipt = load_state_inference_receipt(
+        output, expected_seed=7, expected_checkpoint_sha256=digest
+    )
+    assert receipt.image_reference == image
+
+
 def test_state_execution_rejects_wrong_container_checkpoint(monkeypatch, tmp_path: Path) -> None:
     basal = tmp_path / "basal.h5ad"
     candidates = tmp_path / "candidates.tsv"

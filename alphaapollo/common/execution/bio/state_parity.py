@@ -151,7 +151,7 @@ class StateParityRunComparison(BaseModel):
 
 class StateParityReport(BaseModel):
     model_config = _STRICT
-    schema_version: Literal[2]
+    schema_version: Literal[3]
     model_id: str
     model_spec_digest: str
     checkpoint_sha256: str
@@ -161,7 +161,8 @@ class StateParityReport(BaseModel):
     source_h5ad_sha256: str
     frozen_toml_sha256: str
     run_config_sha256: str
-    perturbation_axis_digest: str
+    model_perturbation_axis_digest: str
+    case_perturbation_axis_digest: str
     gene_axis_digest: str
     input_type: Literal["X", "X_hvg"]
     batch_manifest_sha256: str
@@ -345,6 +346,7 @@ def run_state_parity(
     output_dir: Path,
     artifact_store: ArtifactStore,
     context: ExecutionContext,
+    expected_perturbations: tuple[str, ...],
     rtol: float | None = None,
     atol: float | None = None,
 ) -> StateParityReport:
@@ -352,6 +354,22 @@ def run_state_parity(
     frozen_toml = _regular(frozen_toml, "frozen_toml")
     config_yaml = _regular(config_yaml, "config_yaml")
     mapping = load_state_public_mapping(binding.model_spec)
+    if (
+        not expected_perturbations
+        or any(not isinstance(item, str) or not item for item in expected_perturbations)
+        or len(expected_perturbations) != len(set(expected_perturbations))
+    ):
+        raise ValueError("expected_perturbations must contain ordered unique names")
+    unknown = tuple(
+        item for item in expected_perturbations if item not in mapping.perturbation_axis
+    )
+    if unknown:
+        raise ValueError(f"parity case contains perturbations outside the model mapping: {unknown}")
+    case_axis_digest = hashlib.sha256(
+        json.dumps(expected_perturbations, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        )
+    ).hexdigest()
     files = {
         "source": (source_h5ad, _H5AD),
         "frozen_toml": (frozen_toml, "application/toml"),
@@ -368,7 +386,8 @@ def run_state_parity(
         "model_spec_digest": binding.model_spec_digest,
         "checkpoint_sha256": binding.checkpoint_sha256,
         "configuration_digest": binding.model_spec.configuration_digest,
-        "perturbation_axis_digest": binding.model_spec.perturbation_axis_digest,
+        "model_perturbation_axis_digest": binding.model_spec.perturbation_axis_digest,
+        "case_perturbation_axis_digest": case_axis_digest,
         "gene_axis_digest": binding.model_spec.gene_axis_digest,
         "tool_contract_version": binding.runtime_binding.tool_contract_version,
         "input_type": mapping.input_type,
@@ -422,6 +441,8 @@ def run_state_parity(
         raise RuntimeError("manifest gene identity does not match the model binding")
     if manifest.input_type != mapping.input_type:
         raise RuntimeError("manifest input type does not match the public mapping")
+    if manifest.perturbation_axis_digest != case_axis_digest:
+        raise RuntimeError("manifest perturbation identity does not match the parity case")
 
     comparisons = []
     for index in range(1, 4):
@@ -450,7 +471,7 @@ def run_state_parity(
         receipt.model_dump_json(indent=2) + "\n", encoding="utf-8"
     )
     report = StateParityReport(
-        schema_version=2,
+        schema_version=3,
         model_id=binding.model_id,
         model_spec_digest=binding.model_spec_digest,
         checkpoint_sha256=binding.checkpoint_sha256,
@@ -460,7 +481,8 @@ def run_state_parity(
         source_h5ad_sha256=refs["source"].hash,
         frozen_toml_sha256=refs["frozen_toml"].hash,
         run_config_sha256=refs["config"].hash,
-        perturbation_axis_digest=manifest.perturbation_axis_digest,
+        model_perturbation_axis_digest=binding.model_spec.perturbation_axis_digest,
+        case_perturbation_axis_digest=manifest.perturbation_axis_digest,
         gene_axis_digest=manifest.gene_axis_digest,
         input_type=manifest.input_type,
         batch_manifest_sha256=named_refs["manifest"].hash,

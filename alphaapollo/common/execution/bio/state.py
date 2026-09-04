@@ -9,7 +9,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import cast
 
-from alphaapollo.common.execution.bio.state_model import validate_sha256_digest
+from alphaapollo.common.execution.bio.state_model import (
+    StateModelBinding,
+    validate_sha256_digest,
+)
 from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE, SandboxProfile
 from alphaapollo.common.execution.sandbox.manager import SandboxManager
 from alphaapollo.common.execution.sandbox.podman import PodmanBackend
@@ -143,13 +146,18 @@ def state_inference_output_is_reusable(
     celltype_col: str = "cell_line",
     batch_col: str = "gem_group",
     profile: SandboxProfile = VC_SANDBOX_PROFILE,
+    binding: StateModelBinding | None = None,
     checkpoint_sha256: str | None = None,
     seed: int | None = None,
 ) -> bool:
     """Return whether an existing output has complete matching sandbox provenance."""
 
-    checkpoint_sha256 = STATE_CHECKPOINT_SHA256 if checkpoint_sha256 is None else checkpoint_sha256
-    seed = STATE_INFERENCE_SEED if seed is None else seed
+    profile, checkpoint_sha256, seed = _resolve_inference_binding(
+        profile=profile,
+        binding=binding,
+        checkpoint_sha256=checkpoint_sha256,
+        seed=seed,
+    )
     try:
         receipt = load_state_inference_receipt(
             output,
@@ -174,6 +182,31 @@ def state_inference_output_is_reusable(
         batch_col=batch_col,
         seed=seed,
     )
+
+
+def _resolve_inference_binding(
+    *,
+    profile: SandboxProfile,
+    binding: StateModelBinding | None,
+    checkpoint_sha256: str | None,
+    seed: int | None,
+) -> tuple[SandboxProfile, str, int]:
+    if binding is not None:
+        if checkpoint_sha256 is not None or seed is not None:
+            raise ValueError("binding cannot be combined with checkpoint_sha256 or seed")
+        if binding.gpu_count != 1:
+            raise ValueError("STATE inference requires a binding with gpu_count=1")
+        profile = profile.with_overrides(image=binding.image_reference)
+        checkpoint_sha256 = binding.checkpoint_sha256
+        seed = binding.seed
+    else:
+        checkpoint_sha256 = (
+            STATE_CHECKPOINT_SHA256 if checkpoint_sha256 is None else checkpoint_sha256
+        )
+        seed = STATE_INFERENCE_SEED if seed is None else seed
+    validate_sha256_digest(checkpoint_sha256, field_name="checkpoint_sha256")
+    _require_non_negative_seed(seed)
+    return profile, checkpoint_sha256, seed
 
 
 def _container_sha256(backend: PodmanBackend, path: str, *, name: str) -> str:
@@ -356,6 +389,7 @@ def run_state_inference(
     gpu: str,
     control_perturbation: str,
     timeout_s: float = 1800.0,
+    binding: StateModelBinding | None = None,
     checkpoint_sha256: str | None = None,
     seed: int | None = None,
 ) -> Path:
@@ -368,14 +402,14 @@ def run_state_inference(
 
     checkpoint = Path(checkpoint)
     _require_regular_file(checkpoint, name="checkpoint")
-    checkpoint_sha256 = STATE_CHECKPOINT_SHA256 if checkpoint_sha256 is None else checkpoint_sha256
-    seed = STATE_INFERENCE_SEED if seed is None else seed
-    expected_checkpoint_sha256 = validate_sha256_digest(
-        checkpoint_sha256, field_name="checkpoint_sha256"
+    profile, checkpoint_sha256, seed = _resolve_inference_binding(
+        profile=VC_SANDBOX_PROFILE,
+        binding=binding,
+        checkpoint_sha256=checkpoint_sha256,
+        seed=seed,
     )
-    _require_non_negative_seed(seed)
     actual_checkpoint_sha256 = _sha256(checkpoint)
-    if actual_checkpoint_sha256 != expected_checkpoint_sha256:
+    if actual_checkpoint_sha256 != checkpoint_sha256:
         raise ValueError(
             f"checkpoint digest {actual_checkpoint_sha256} does not match the STATE sandbox image"
         )
@@ -394,6 +428,7 @@ def run_state_inference(
         gpus=(gpu,),
         control_perturbation=control_perturbation,
         timeout_s=timeout_s,
+        profile=profile,
         checkpoint_sha256=checkpoint_sha256,
         seed=seed,
     )

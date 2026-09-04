@@ -23,8 +23,11 @@ from .state import (
 )
 from .state_eligibility import (
     ResolvedStateModelSpec,
+    StateEligibilityModelReview,
     StateEligibilityReport,
+    StateEligibilityReviewInventory,
     StateEligibilityRow,
+    StateLicenseReview,
     assess_state_eligibility,
     build_state_eligibility_report,
     load_reviewed_state_models,
@@ -61,7 +64,10 @@ __all__ = [
     "StateRuntimeBinding",
     "StateEvolutionRunner",
     "StateEligibilityReport",
+    "StateEligibilityModelReview",
+    "StateEligibilityReviewInventory",
     "StateEligibilityRow",
+    "StateLicenseReview",
     "StateScientificToolClient",
     "VC_BASELINE_REVISION",
     "VCBaselineRanking",
