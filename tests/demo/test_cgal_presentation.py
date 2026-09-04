@@ -67,11 +67,13 @@ def test_presentation_uses_the_published_real_workflow_trace() -> None:
     rounds = data["rounds"]
 
     assert data["schema_version"] == 2
-    assert data["run"]["run_id"] == "20260902T104327334396Z"
+    assert data["run"]["run_id"] == "20260904T081542947810Z"
     assert data["run"]["model"] == "gpt-5.6-sol"
     assert data["run"]["reasoning_effort"] == "high"
-    assert data["run"]["codex_cli"] == "codex-cli 0.149.0"
+    assert data["run"]["codex_cli"] == "codex-cli 0.153.2"
     assert data["run"]["agent_invocations"] == 8
+    assert data["run"]["required_tool"] == "cgal_surface_remesh"
+    assert data["run"]["required_tool_calls"] == 8
     assert len(data["run"]["trajectory_refs"]) == 8
     assert len(rounds) == 8
     assert [round_["status"] for round_ in rounds] == ["improved"] * 8
