@@ -8,32 +8,3 @@ options:
   # After the Environment ends, allow one brief final reply before cancelling
   # the external agent process tree. Set to 0 for immediate post-reply stop.
   # post_termination_grace_s: 30.0
-  # Omitting launcher keeps the existing local subprocess path. The equivalent
-  # explicit selection is:
-  # launcher:
-  #   type: host
-  # Strict Linux agents use Bubblewrap with a reviewed executable/runtime
-  # bundle. The task workspace is the only writable host mount; runtime assets
-  # are read-only, HOME is empty, and network access is denied by default.
-  # Bubblewrap 0.12.0 or newer is required and selection never falls back to
-  # host execution:
-  # launcher:
-  #   type: bubblewrap
-  #   options:
-  #     runtime_assets:
-  #       /opt/alphaapollo/agents/reviewed-agent: /runtime/bin/agent
-  #     network: none  # use host only for an explicitly non-strict route
-  #     pass_env: [ALPHAAPOLLO_PUBLIC_PROFILE]
-  #     max_output_bytes: 67108864
-  # Podman requires an immutable local image reference. Network and host
-  # loopback access are separate, explicit grants. This compatibility route is
-  # retained only until both #421 agent migrations no longer depend on it:
-  # launcher:
-  #   type: podman
-  #   options:
-  #     image: registry.example/alphaapollo-agent@sha256:<64-hex-digest>
-  #     network: false
-  #     host_loopback: false
-  #     pass_env: [OPENAI_API_KEY]
-  #     control_timeout_s: 5  # bound for each stop/kill/rm/exists control call
-  #     max_output_bytes: 67108864  # combined stdout/stderr hard limit

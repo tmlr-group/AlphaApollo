@@ -26,38 +26,16 @@ from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_MODULE,
     BRIDGE_SERVER_NAME,
     alphaapollo_bridge,
-    canonical_mcp_tool_catalog,
     claude_mcp_config,
     codex_config_overrides,
-    mcp_tool_schema_sha256,
     normalize_mcp_servers,
-)
-from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
-    MAX_TASK_SOCKET_MESSAGE_BYTES,
-    TASK_SOCKET_DESCRIPTOR_NAME,
-    TASK_SOCKET_NAME,
-    AuthenticatedTaskSocketClient,
-    AuthenticatedTaskSocketServer,
-    TaskSocketDescriptor,
-    TaskSocketFrameTooLarge,
-    TaskSocketProtocolError,
 )
 
 __all__ = [
     "BRIDGE_MODULE",
     "BRIDGE_SERVER_NAME",
-    "MAX_TASK_SOCKET_MESSAGE_BYTES",
-    "TASK_SOCKET_DESCRIPTOR_NAME",
-    "TASK_SOCKET_NAME",
-    "AuthenticatedTaskSocketClient",
-    "AuthenticatedTaskSocketServer",
-    "TaskSocketDescriptor",
-    "TaskSocketFrameTooLarge",
-    "TaskSocketProtocolError",
     "alphaapollo_bridge",
-    "canonical_mcp_tool_catalog",
     "claude_mcp_config",
     "codex_config_overrides",
-    "mcp_tool_schema_sha256",
     "normalize_mcp_servers",
 ]

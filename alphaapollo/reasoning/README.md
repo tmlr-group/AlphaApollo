@@ -56,38 +56,12 @@ reasoning/
 YAML and prepared data, selects concrete resources, supplies persistence
 callbacks, and calls the Reasoning evaluator.
 
-`runtime/external/` keeps each external-agent boundary at one discoverable
-owner:
-
-```text
-external/
-├── __init__.py                  # closed agent registry selected by composition
-├── cli.py                       # one-shot and bidirectional process lifecycle
-├── agents/                      # vendor protocol adapters; agents do not import each other
-├── launchers/
-│   ├── __init__.py              # closed launcher selection
-│   └── bubblewrap.py            # filesystem, namespace, environment, and network isolation
-└── bridge/
-    ├── task_socket.py           # authenticated per-Episode UDS and bounded framing
-    ├── environment_socket.py    # Environment dispatch, transitions, and terminal latch
-    ├── mcp_config.py            # MCP declarations and schema identity
-    ├── mcp_server.py            # MCP endpoint and task-socket relay
-    ├── model_proxy.py           # host-owned provider/credential authority
-    └── content.py               # protocol-neutral text/image conversion
-```
-
-`cli.py` is the only module that spawns, signals, drains, and reaps an external
-process. `bubblewrap.py` only builds and verifies the isolation plan. The task
-socket carries standard MCP messages after authentication; the Environment
-remains the sole tool-catalog and state-transition authority. The model proxy
-keeps provider credentials on the trusted host. Only `bridge/mcp_server.py`
-needs the optional `mcp` extra for the legacy stdio endpoint; importing the
-registry or composing a run does not load it.
-
-The older external-agent Podman launcher remains temporarily for the still
-open Pi migration. It is not a second owner of the new isolation contract and
-is removed only after both agent migrations stop depending on it. Podman used
-by Common execution sandboxes is unrelated and remains supported.
+`runtime/external/` is the registry the composition root selects a vendor
+through: `cli.py` owns spawning, timeouts, and the process group for all of
+them; `agents/` holds one module per vendor supplying only its argument vector
+and its stream parser; `bridge/` serves AlphaApollo's own tools to an agent
+that would otherwise use its own, and only `bridge/mcp_server.py` needs the
+optional `mcp` extra.
 
 ## Multimodal request history
 
