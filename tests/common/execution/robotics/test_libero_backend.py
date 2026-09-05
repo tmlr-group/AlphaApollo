@@ -27,7 +27,7 @@ from alphaapollo.common.execution.robotics.backends import (
 )
 from alphaapollo.common.execution.robotics.backends import libero as libero_backend
 from alphaapollo.common.execution.workspace import ArtifactStore
-from alphaapollo.data_preprocess.robotics import prepare_libero, prepare_liberopro
+from alphaapollo.data_preprocess.robotics import prepare_libero
 from alphaapollo.reasoning.robotics import (
     DriverDecision,
     EpisodeFailureStage,
@@ -1457,87 +1457,11 @@ def test_libero_failure_paths_report_the_cause_not_the_close_error(tmp_path: Pat
     assert stepping.closed is True
 
 
-# --- LIBERO-Pro: same episode machinery, a different package ---------------
-
-_PRO_SUITE = "libero_spatial_swap"
-_PRO_VERSION = "0.1.1"
-
-
-def _liberopro_task(**metadata: Any) -> RobotTask:
-    values = {
-        "suite": _PRO_SUITE,
-        "task_order_index": 0,
-        "task_index": 3,
-        "task_name": _TASK_NAME,
-        "problem_folder": _PRO_SUITE,
-        "bddl_file": f"{_TASK_NAME}.bddl",
-        "init_states_file": f"{_TASK_NAME}.pruned_init",
-        "package_distribution": "rpent-liberopro",
-        "package_version": _PRO_VERSION,
-    }
-    values.update(metadata)
-    return RobotTask(
-        task_id="liberopro-spatial-swap-3-1",
-        benchmark="liberopro",
-        instruction=_INSTRUCTION,
-        environment_version=f"rpent-liberopro=={_PRO_VERSION}",
-        backend_metadata=values,
-    )
-
-
-def _pro_suite() -> _Suite:
-    suite = _Suite()
-    suite.task.problem_folder = _PRO_SUITE
-    return suite
-
-
-def test_libero_backend_runs_a_prepared_liberopro_task(tmp_path: Path) -> None:
-    env = _Env()
-    suite = _pro_suite()
-    backend = _backend(env, tmp_path / "artifacts", suite=suite)
-
-    reset = backend.reset(_liberopro_task(), _context())
-    backend.execute(_action())
-    transition = backend.execute(_action())
-
-    assert suite.requested == [3]
-    environment = reset.info["environment"]
-    assert environment["benchmark"] == "liberopro"
-    assert environment["suite"] == _PRO_SUITE
-    assert environment["package_distribution"] == "rpent-liberopro"
-    assert environment["import_root"] == "liberopro.liberopro"
-    assert environment["backend_metadata"]["package_version"] == _PRO_VERSION
-    assert transition.terminated is True
-    assert backend.success is True
-
-
 def test_libero_backend_records_no_distribution_for_a_libero_checkout(tmp_path: Path) -> None:
     reset = _backend(_Env(), tmp_path / "artifacts").reset(_task(), _context())
 
     assert reset.info["environment"]["package_distribution"] is None
     assert reset.info["environment"]["import_root"] == "libero.libero"
-
-
-@pytest.mark.parametrize(
-    ("task_factory", "pattern"),
-    [
-        (
-            lambda: _task(suite=_PRO_SUITE, problem_folder=_PRO_SUITE),
-            "benchmark 'libero' does not include LIBERO suite 'libero_spatial_swap'",
-        ),
-        (
-            lambda: _liberopro_task(suite="libero_spatial", problem_folder="libero_spatial"),
-            "benchmark 'liberopro' does not include LIBERO suite 'libero_spatial'",
-        ),
-    ],
-)
-def test_libero_backend_keeps_each_benchmark_closed_to_the_other_suites(
-    tmp_path: Path, task_factory: Any, pattern: str
-) -> None:
-    backend = _backend(_Env(), tmp_path / "artifacts")
-
-    with pytest.raises(ValueError, match=pattern):
-        backend.reset(task_factory(), _context())
 
 
 def test_libero_backend_refuses_an_unknown_benchmark(tmp_path: Path) -> None:
@@ -1551,80 +1475,6 @@ def test_libero_backend_refuses_an_unknown_benchmark(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match="cannot reset benchmark 'othersim'"):
-        backend.reset(task, _context())
-
-
-def test_libero_backend_refuses_a_problem_folder_owned_by_another_package(
-    tmp_path: Path,
-) -> None:
-    backend = _backend(_Env(), tmp_path / "artifacts")
-
-    with pytest.raises(ValueError, match="which is not one of its suites"):
-        backend.reset(
-            _liberopro_task(problem_folder="libero_spatial"),
-            _context(),
-        )
-
-
-@pytest.mark.parametrize(
-    ("task_factory", "pattern"),
-    [
-        (
-            lambda: _liberopro_task(package_distribution="libero"),
-            "declares package_distribution='libero'",
-        ),
-        (
-            lambda: _liberopro_task(package_distribution=None),
-            "declares package_distribution=None",
-        ),
-        (
-            lambda: _task(package_distribution="rpent-liberopro"),
-            "declares package_distribution='rpent-liberopro'",
-        ),
-        (
-            lambda: _task(package_version="0.1.1"),
-            "cannot accept package_version='0.1.1'",
-        ),
-    ],
-)
-def test_libero_backend_refuses_a_foreign_package_identity(
-    tmp_path: Path, task_factory: Any, pattern: str
-) -> None:
-    backend = _backend(_Env(), tmp_path / "artifacts")
-
-    with pytest.raises(ValueError, match=pattern):
-        backend.reset(task_factory(), _context())
-
-
-def test_libero_backend_requires_the_liberopro_package_version(tmp_path: Path) -> None:
-    backend = _backend(_Env(), tmp_path / "artifacts")
-    metadata = dict(_liberopro_task().backend_metadata)
-    del metadata["package_version"]
-    task = RobotTask(
-        task_id="t",
-        benchmark="liberopro",
-        instruction=_INSTRUCTION,
-        environment_version=f"rpent-liberopro=={_PRO_VERSION}",
-        backend_metadata=metadata,
-    )
-
-    with pytest.raises(ValueError, match="require package_version"):
-        backend.reset(task, _context())
-
-
-def test_libero_backend_refuses_an_environment_version_that_drops_the_package_version(
-    tmp_path: Path,
-) -> None:
-    backend = _backend(_Env(), tmp_path / "artifacts")
-    task = RobotTask(
-        task_id="t",
-        benchmark="liberopro",
-        instruction=_INSTRUCTION,
-        environment_version="rpent-liberopro==0.1.0",
-        backend_metadata=dict(_liberopro_task().backend_metadata),
-    )
-
-    with pytest.raises(ValueError, match="does not state the prepared package identity"):
         backend.reset(task, _context())
 
 
@@ -1645,7 +1495,6 @@ def _install_stub_packages(monkeypatch: pytest.MonkeyPatch, *, bddl_root: Path) 
     seen: dict[str, Any] = {}
     for import_root, suites in (
         ("libero.libero", ("libero_spatial", "libero_object", "libero_goal")),
-        ("liberopro.liberopro", (_PRO_SUITE, "libero_spatial", "libero_goal_lan")),
     ):
         top = ModuleType(import_root.split(".", 1)[0])
         package = ModuleType(import_root)
@@ -1684,16 +1533,14 @@ def _install_stub_packages(monkeypatch: pytest.MonkeyPatch, *, bddl_root: Path) 
     return seen
 
 
-@pytest.mark.parametrize(
-    ("suite", "expected_root"),
-    [("libero_spatial", "libero.libero"), (_PRO_SUITE, "liberopro.liberopro")],
-)
 def test_default_suite_loader_reads_each_suite_from_its_own_package(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, suite: str, expected_root: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _install_stub_packages(monkeypatch, bddl_root=tmp_path)
 
-    assert libero_backend._default_suite_loader(suite, 2) == f"{expected_root}:{suite}:2"
+    assert libero_backend._default_suite_loader("libero_spatial", 2) == (
+        "libero.libero:libero_spatial:2"
+    )
 
 
 def test_default_suite_loader_refuses_a_suite_no_benchmark_owns(
@@ -1705,15 +1552,13 @@ def test_default_suite_loader_refuses_a_suite_no_benchmark_owns(
         libero_backend._default_suite_loader("libero_spatial_trigger", 0)
 
 
-@pytest.mark.parametrize(
-    ("problem_folder", "expected_root"),
-    [("libero_spatial", "libero.libero"), (_PRO_SUITE, "liberopro.liberopro")],
-)
 def test_default_env_factory_reads_bddl_assets_from_its_own_package(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, problem_folder: str, expected_root: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     seen = _install_stub_packages(monkeypatch, bddl_root=tmp_path)
-    top = expected_root.split(".", 1)[0]
+    expected_root = "libero.libero"
+    problem_folder = "libero_spatial"
+    top = "libero"
     folder = tmp_path / top / "bddl_files" / problem_folder
     folder.mkdir(parents=True)
     (folder / f"{_TASK_NAME}.bddl").write_text("(define)")
@@ -1745,8 +1590,7 @@ def test_libero_distributions_cover_exactly_the_prepared_suites() -> None:
 
     suites = {record.benchmark: record.suites for record in libero_backend.LIBERO_DISTRIBUTIONS}
     assert suites["libero"] == prepare_libero.LIBERO_SUITES
-    assert suites["liberopro"] == prepare_liberopro.LIBEROPRO_SUITES
-    assert suites["liberopro"] != ()
+    assert set(suites) == {"libero"}
 
 
 def _stub_official_runtime(
@@ -1960,14 +1804,6 @@ def test_default_official_runtime_provenance_is_returned_by_reset(
             {"benchmark": "libero"},
             EpisodeValidity.EVIDENCE_INVALID,
             "runtime provenance is missing 'revision'",
-        ),
-        (
-            {
-                "benchmark": "liberopro",
-                "revision": libero_backend._OFFICIAL_LIBERO_REVISION,
-            },
-            EpisodeValidity.PROTOCOL_INVALID,
-            "benchmark does not match the runtime provenance",
         ),
     ],
 )
