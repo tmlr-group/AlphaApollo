@@ -7,10 +7,9 @@
 
 The external CLI launches its MCP server in a child process.  The Environment
 must stay in the Runtime process so that its lifecycle, limits, and exact
-transitions remain authoritative. A mode-0600 endpoint file gives a host child
-a random bearer token and loopback port; on native Podman, the same descriptor
-also names a mode-0600 Unix socket inside the task workspace. This module adds
-no tool semantics of its own.
+transitions remain authoritative.  A mode-0600 endpoint file gives that child a
+random bearer token and loopback port for this task.  This module adds no tool
+semantics of its own.
 """
 
 from __future__ import annotations
@@ -19,9 +18,7 @@ import json
 import os
 import secrets
 import socket
-import sys
 import threading
-import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from pathlib import Path
@@ -29,32 +26,19 @@ from typing import Any
 
 from alphaapollo.common.environment.base import EnvironmentTransition
 from alphaapollo.common.generation.base import GenerationResponse, ToolCall
-from alphaapollo.reasoning.runtime.external.bridge.container import (
-    CONTAINER_ENVIRONMENT,
-    CONTAINER_ENVIRONMENT_SOCKET,
-)
 from alphaapollo.reasoning.runtime.external.bridge.content import (
     mcp_content_block,
     mcp_content_blocks,
 )
-from alphaapollo.reasoning.runtime.external.bridge.task_socket import (
-    TASK_SOCKET_DESCRIPTOR_NAME,
-    AuthenticatedTaskSocketServer,
-    TaskSocketFrameTooLarge,
-)
 
 __all__ = [
     "ENVIRONMENT_SOCKET_NAME",
-    "ENVIRONMENT_UNIX_SOCKET_NAME",
-    "TASK_SOCKET_DESCRIPTOR_NAME",
     "EnvironmentSocketToolBridge",
-    "RuntimeEnvironmentTaskSocket",
     "RuntimeEnvironmentSocket",
     "normalize_environment_transition",
 ]
 
 ENVIRONMENT_SOCKET_NAME = ".alphaapollo-environment.json"
-ENVIRONMENT_UNIX_SOCKET_NAME = ".alphaapollo-environment.sock"
 _MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 _CLOSE_TIMEOUT_S = 2.0
 _TERMINATED_GUIDANCE = (
@@ -66,125 +50,6 @@ _TERMINATED_GUIDANCE = (
 
 class _MessageTooLargeError(ValueError):
     """One framed bridge message exceeded the bounded wire contract."""
-
-
-class _EnvironmentDispatchState:
-    """Own Environment steps, transitions, terminal state, and callbacks once."""
-
-    def __init__(
-        self,
-        environment: Any,
-        *,
-        on_terminal: Callable[[str], None] | None,
-    ) -> None:
-        self._environment = environment
-        self._on_terminal = on_terminal
-        self._transitions: list[EnvironmentTransition] = []
-        self._errors: list[BaseException] = []
-        self._state_lock = threading.Lock()
-        self._terminal_reason: str | None = None
-        self._pending_terminal_notification: str | None = None
-        self._rejected_post_termination_calls = 0
-
-    @property
-    def transitions(self) -> tuple[EnvironmentTransition, ...]:
-        with self._state_lock:
-            return tuple(self._transitions)
-
-    @property
-    def errors(self) -> tuple[BaseException, ...]:
-        with self._state_lock:
-            return tuple(self._errors)
-
-    @property
-    def rejected_post_termination_calls(self) -> int:
-        with self._state_lock:
-            return self._rejected_post_termination_calls
-
-    def dispatch(self, action: Any) -> tuple[dict[str, Any], bool]:
-        """Step once and return the existing protocol-neutral result record."""
-
-        action_attempted = False
-        try:
-            if not isinstance(action, Mapping):
-                raise TypeError("Environment bridge action must be a JSON object")
-            with self._state_lock:
-                terminal_reason = self._terminal_reason
-                if terminal_reason is not None:
-                    self._rejected_post_termination_calls += 1
-            if terminal_reason is not None:
-                return (
-                    _error_response(
-                        "environment_terminated",
-                        _TERMINATED_GUIDANCE,
-                        retryable=False,
-                        termination_reason=terminal_reason,
-                    ),
-                    False,
-                )
-            # A backend may move the robot before step() or its projection
-            # raises. From this point onward, any failure makes the physical
-            # state uncertain and must close the action boundary.
-            action_attempted = True
-            transition = normalize_environment_transition(self._environment.step(action))
-            with self._state_lock:
-                self._transitions.append(transition)
-                if transition.done:
-                    self._latch_terminal_locked(transition.termination_reason or "completed")
-            payload = _tool_payload(transition)
-            response = {
-                "payload": payload,
-                "content_blocks": _tool_content_blocks(
-                    self._environment,
-                    action,
-                    transition,
-                    payload,
-                ),
-            }
-        except BaseException as exc:  # noqa: BLE001 - surfaced by the owning Runtime
-            if action_attempted:
-                self.record_action_failure(exc, reason="environment_bridge_failed")
-            else:
-                with self._state_lock:
-                    self._errors.append(exc)
-            response = _error_response(
-                "environment_bridge_failed",
-                "Runtime-owned Environment failed to step the tool call",
-            )
-        return response, action_attempted
-
-    def record_action_failure(self, exc: BaseException, *, reason: str) -> None:
-        """Fail closed once a tool call may have changed Environment state."""
-
-        with self._state_lock:
-            self._errors.append(exc)
-            self._latch_terminal_locked(reason)
-
-    def record_error(self, exc: BaseException) -> None:
-        with self._state_lock:
-            self._errors.append(exc)
-
-    def _latch_terminal_locked(self, reason: str) -> None:
-        if self._terminal_reason is not None:
-            return
-        self._terminal_reason = reason
-        if self._on_terminal is not None:
-            self._pending_terminal_notification = reason
-
-    def notify_terminal(self) -> None:
-        """Deliver one terminal notification outside the Environment state lock."""
-
-        with self._state_lock:
-            reason = self._pending_terminal_notification
-            self._pending_terminal_notification = None
-        if reason is None:
-            return
-        assert self._on_terminal is not None
-        try:
-            self._on_terminal(reason)
-        except BaseException as exc:  # noqa: BLE001 - surfaced by the owning Runtime
-            with self._state_lock:
-                self._errors.append(exc)
 
 
 class RuntimeEnvironmentSocket:
@@ -201,38 +66,35 @@ class RuntimeEnvironmentSocket:
             raise TypeError("Environment must expose step()")
         if on_terminal is not None and not callable(on_terminal):
             raise TypeError("on_terminal must be callable when provided")
+        self._environment = environment
         self._path = path
-        self._dispatch_state = _EnvironmentDispatchState(
-            environment,
-            on_terminal=on_terminal,
-        )
+        self._on_terminal = on_terminal
         self._token = secrets.token_urlsafe(32)
+        self._transitions: list[EnvironmentTransition] = []
+        self._errors: list[BaseException] = []
+        self._state_lock = threading.Lock()
         self._close_lock = threading.Lock()
         self._closed = threading.Event()
         self._stopped_lock = threading.Lock()
         self._stopped = False
         self._after_stopped: tuple[Callable[[], Any], Future[Any]] | None = None
         self._after_stopped_registered = False
+        self._terminal_reason: str | None = None
+        self._pending_terminal_notification: str | None = None
+        self._rejected_post_termination_calls = 0
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._unix_server: socket.socket | None = None
-        self._unix_path = path.with_name(ENVIRONMENT_UNIX_SOCKET_NAME)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.unlink(missing_ok=True)
-        self._unix_path.unlink(missing_ok=True)
         try:
             self._server.bind(("127.0.0.1", 0))
         except BaseException:
             self._server.close()
             raise
         self._server.listen()
-        self._server.settimeout(0.05)
+        self._server.settimeout(0.1)
         host, port = self._server.getsockname()
         try:
-            unix_path = self._start_unix_server()
-            endpoint = {"host": host, "port": port, "token": self._token}
-            if unix_path is not None:
-                endpoint["container_unix_path"] = CONTAINER_ENVIRONMENT_SOCKET
-            descriptor = json.dumps(endpoint)
+            descriptor = json.dumps({"host": host, "port": port, "token": self._token})
             file_descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(file_descriptor, "w", encoding="utf-8") as endpoint_file:
                 endpoint_file.write(descriptor)
@@ -244,23 +106,23 @@ class RuntimeEnvironmentSocket:
             self._thread.start()
         except BaseException:
             self._server.close()
-            if self._unix_server is not None:
-                self._unix_server.close()
             path.unlink(missing_ok=True)
-            self._unix_path.unlink(missing_ok=True)
             raise
 
     @property
     def transitions(self) -> tuple[EnvironmentTransition, ...]:
-        return self._dispatch_state.transitions
+        with self._state_lock:
+            return tuple(self._transitions)
 
     @property
     def errors(self) -> tuple[BaseException, ...]:
-        return self._dispatch_state.errors
+        with self._state_lock:
+            return tuple(self._errors)
 
     @property
     def rejected_post_termination_calls(self) -> int:
-        return self._dispatch_state.rejected_post_termination_calls
+        with self._state_lock:
+            return self._rejected_post_termination_calls
 
     @property
     def is_alive(self) -> bool:
@@ -270,11 +132,8 @@ class RuntimeEnvironmentSocket:
         with self._close_lock:
             self._closed.set()
             self._server.close()
-            if self._unix_server is not None:
-                self._unix_server.close()
             self._thread.join(timeout=_CLOSE_TIMEOUT_S)
             self._path.unlink(missing_ok=True)
-            self._unix_path.unlink(missing_ok=True)
             if self._thread.is_alive():
                 raise RuntimeError(
                     "Environment bridge did not finish its in-flight step before close"
@@ -303,26 +162,19 @@ class RuntimeEnvironmentSocket:
         return outcome
 
     def _serve(self) -> None:
-        servers = tuple(
-            server for server in (self._server, self._unix_server) if server is not None
-        )
         try:
             while not self._closed.is_set():
-                for server in servers:
-                    try:
-                        connection, _ = server.accept()
-                    except TimeoutError:
-                        continue
-                    except OSError:
-                        # A listening socket cannot recover from an unexpected
-                        # accept failure. Avoid spinning forever if it is closed
-                        # or otherwise becomes unusable.
-                        return
-                    with connection:
-                        # A peer that has not authenticated must not be able to hold the
-                        # single Environment server past its close deadline.
-                        connection.settimeout(1.0)
-                        self._serve_one(connection)
+                try:
+                    connection, _ = self._server.accept()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    return
+                with connection:
+                    # A peer that has not authenticated must not be able to hold the
+                    # single Environment server past its close deadline.
+                    connection.settimeout(1.0)
+                    self._serve_one(connection)
         finally:
             # Both exits -- close() and an unrecoverable accept failure -- must
             # still hand a registered after-stopped cleanup to its owner.
@@ -341,42 +193,6 @@ class RuntimeEnvironmentSocket:
             outcome.set_exception(exc)
         else:
             outcome.set_result(result)
-
-    def _start_unix_server(self) -> Path | None:
-        """Add the native-Linux container transport without weakening host TCP."""
-
-        if not hasattr(socket, "AF_UNIX"):
-            return None
-        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        directory_fd: int | None = None
-        try:
-            bind_path = str(self._unix_path)
-            # Linux limits the AF_UNIX address itself to roughly 108 bytes.
-            # Resolve the workspace once through a short procfs dirfd path so
-            # long runtime-generated task names still create the socket inode
-            # inside the mounted workspace.
-            if sys.platform.startswith("linux") and Path("/proc/self/fd").is_dir():
-                directory_fd = os.open(
-                    self._unix_path.parent,
-                    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
-                )
-                bind_path = f"/proc/self/fd/{directory_fd}/{self._unix_path.name}"
-            server.bind(bind_path)
-            os.chmod(self._unix_path, 0o600)
-            server.listen()
-            server.settimeout(0.05)
-        except OSError:
-            # Host execution remains valid if this optional transport is not
-            # available; Podman selection will fail explicitly when the
-            # descriptor has no container socket path.
-            server.close()
-            self._unix_path.unlink(missing_ok=True)
-            return None
-        finally:
-            if directory_fd is not None:
-                os.close(directory_fd)
-        self._unix_server = server
-        return self._unix_path
 
     def _serve_one(self, connection: socket.socket) -> None:
         try:
@@ -400,12 +216,60 @@ class RuntimeEnvironmentSocket:
                 ),
             )
             return
-        response, action_attempted = self._dispatch_state.dispatch(request.get("action"))
+        action_attempted = False
+        try:
+            action = request.get("action")
+            if not isinstance(action, Mapping):
+                raise TypeError("Environment bridge action must be a JSON object")
+            with self._state_lock:
+                terminal_reason = self._terminal_reason
+                if terminal_reason is not None:
+                    self._rejected_post_termination_calls += 1
+            if terminal_reason is not None:
+                self._send_response(
+                    connection,
+                    _error_response(
+                        "environment_terminated",
+                        _TERMINATED_GUIDANCE,
+                        retryable=False,
+                        termination_reason=terminal_reason,
+                    ),
+                )
+                return
+            # A backend may move the robot before step() or its projection
+            # raises. From this point onward, any failure makes the physical
+            # state uncertain and must close the action boundary.
+            action_attempted = True
+            transition = normalize_environment_transition(self._environment.step(action))
+            with self._state_lock:
+                self._transitions.append(transition)
+                if transition.done:
+                    self._latch_terminal_locked(transition.termination_reason or "completed")
+            payload = _tool_payload(transition)
+            response = {
+                "payload": payload,
+                "content_blocks": _tool_content_blocks(
+                    self._environment,
+                    action,
+                    transition,
+                    payload,
+                ),
+            }
+        except BaseException as exc:  # noqa: BLE001 - surfaced by the owning Runtime
+            if action_attempted:
+                self._record_action_failure(exc, reason="environment_bridge_failed")
+            else:
+                with self._state_lock:
+                    self._errors.append(exc)
+            response = _error_response(
+                "environment_bridge_failed",
+                "Runtime-owned Environment failed to step the tool call",
+            )
         self._send_response(connection, response, after_action=action_attempted)
         # A zero grace period must still let the agent receive the transition
         # that ended its episode. Notify only after the response is on the wire,
         # and never while the state lock is held.
-        self._dispatch_state.notify_terminal()
+        self._notify_terminal()
 
     def _send_response(
         self,
@@ -448,183 +312,39 @@ class RuntimeEnvironmentSocket:
             if after_action:
                 self._record_action_failure(exc, reason="environment_bridge_delivery_failed")
             else:
-                self._dispatch_state.record_error(exc)
+                with self._state_lock:
+                    self._errors.append(exc)
 
     def _record_action_failure(self, exc: BaseException, *, reason: str) -> None:
         """Fail closed once a tool call may have changed Environment state."""
 
-        self._dispatch_state.record_action_failure(exc, reason=reason)
+        with self._state_lock:
+            self._errors.append(exc)
+            self._latch_terminal_locked(reason)
+
+    def _latch_terminal_locked(self, reason: str) -> None:
+        """Record the first terminal reason while ``_state_lock`` is held."""
+
+        if self._terminal_reason is not None:
+            return
+        self._terminal_reason = reason
+        if self._on_terminal is not None:
+            self._pending_terminal_notification = reason
 
     def _notify_terminal(self) -> None:
         """Deliver one terminal notification outside the socket state lock."""
 
-        self._dispatch_state.notify_terminal()
-
-
-class RuntimeEnvironmentTaskSocket:
-    """Serve one Runtime-owned Environment as standard MCP over authenticated UDS.
-
-    This is the canonical Bubblewrap-facing path. The Environment dispatch
-    state above remains authoritative for calls, transitions, terminal latch,
-    and callbacks; :class:`MCPTaskSocketEndpoint` contributes only MCP
-    handshake/discovery/dispatch, and :class:`AuthenticatedTaskSocketServer`
-    contributes only transport and authentication.
-    """
-
-    def __init__(
-        self,
-        environment: Any,
-        descriptor_path: Path | str,
-        *,
-        episode_id: str,
-        tool_ids: Sequence[str],
-        socket_path: Path | str | None = None,
-        public_socket_path: Path | str | None = None,
-        on_terminal: Callable[[str], None] | None = None,
-    ) -> None:
-        if not callable(getattr(environment, "step", None)):
-            raise TypeError("Environment must expose step()")
-        if on_terminal is not None and not callable(on_terminal):
-            raise TypeError("on_terminal must be callable when provided")
-        from alphaapollo.common.execution.tools.base import ExecutionContext
-        from alphaapollo.reasoning.runtime.external.bridge.mcp_server import (
-            MCPTaskSocketEndpoint,
-        )
-
-        self._dispatch_state = _EnvironmentDispatchState(
-            environment,
-            on_terminal=on_terminal,
-        )
-        self._bridge = _EnvironmentTaskToolBridge(self._dispatch_state)
-        self._endpoint = MCPTaskSocketEndpoint(
-            self._bridge,
-            ExecutionContext(session_id=episode_id),
-            tool_ids=tool_ids,
-            environment_owned=True,
-        )
-        self._server = AuthenticatedTaskSocketServer(
-            episode_id=episode_id,
-            descriptor_path=descriptor_path,
-            socket_path=socket_path,
-            public_socket_path=public_socket_path,
-            handler_factory=self._endpoint.open_connection,
-        )
-        self._after_stopped_lock = threading.Lock()
-        self._after_stopped_registered = False
-
-    @property
-    def descriptor_path(self) -> Path:
-        return self._server.descriptor_path
-
-    @property
-    def socket_path(self) -> Path:
-        return self._server.socket_path
-
-    @property
-    def descriptor(self) -> Any:
-        return self._server.descriptor
-
-    @property
-    def schema_sha256(self) -> str:
-        return self._endpoint.schema_sha256
-
-    @property
-    def tools(self) -> tuple[dict[str, Any], ...]:
-        return self._endpoint.tools
-
-    @property
-    def transitions(self) -> tuple[EnvironmentTransition, ...]:
-        return self._dispatch_state.transitions
-
-    @property
-    def errors(self) -> tuple[BaseException, ...]:
-        owned = list(self._dispatch_state.errors)
-        for error in self._server.errors:
-            if not any(error is existing for existing in owned):
-                owned.append(error)
-        return tuple(owned)
-
-    @property
-    def rejected_post_termination_calls(self) -> int:
-        return self._dispatch_state.rejected_post_termination_calls
-
-    @property
-    def rejected_authentications(self) -> int:
-        return self._server.rejected_authentications
-
-    @property
-    def is_alive(self) -> bool:
-        return self._server.is_alive
-
-    def close(self) -> None:
-        self._server.close()
-
-    def run_after_stopped(self, callback: Callable[[], Any]) -> Future[Any]:
-        """Run one Environment cleanup after every task-socket handler retires."""
-
-        if not callable(callback):
-            raise TypeError("callback must be callable")
-        outcome: Future[Any] = Future()
-        with self._after_stopped_lock:
-            if self._after_stopped_registered:
-                raise RuntimeError("an after-stopped callback is already registered")
-            self._after_stopped_registered = True
-        if not self.is_alive:
-            RuntimeEnvironmentSocket._run_after_stopped(callback, outcome)
-            return outcome
-
-        def wait_and_run() -> None:
-            while self.is_alive:
-                time.sleep(0.01)
-            RuntimeEnvironmentSocket._run_after_stopped(callback, outcome)
-
-        threading.Thread(
-            target=wait_and_run,
-            name="alphaapollo-task-socket-cleanup",
-            daemon=True,
-        ).start()
-        return outcome
-
-    def __enter__(self) -> RuntimeEnvironmentTaskSocket:
-        return self
-
-    def __exit__(self, _exc_type: object, _exc: object, _traceback: object) -> bool:
-        self.close()
-        return False
-
-
-class _EnvironmentTaskToolBridge:
-    """Adapt Environment-owned results to the existing protocol-neutral bridge API."""
-
-    def __init__(self, state: _EnvironmentDispatchState) -> None:
-        self._state = state
-
-    def dispatch(self, action: Any, _context: Any) -> _RemoteToolResult:
-        response, attempted = self._state.dispatch(action)
-        return _remote_tool_result(response, action_attempted=attempted)
-
-    def task_response_sent(self, *, action_attempted: bool) -> None:
-        if action_attempted:
-            self._state.notify_terminal()
-
-    def task_delivery_failed(
-        self,
-        exc: BaseException,
-        *,
-        action_attempted: bool,
-    ) -> None:
-        if not action_attempted:
+        with self._state_lock:
+            reason = self._pending_terminal_notification
+            self._pending_terminal_notification = None
+        if reason is None:
             return
-        reason = (
-            "task_socket_response_too_large"
-            if isinstance(exc, TaskSocketFrameTooLarge)
-            else "task_socket_delivery_failed"
-        )
-        self._state.record_action_failure(exc, reason=reason)
-        self._state.notify_terminal()
-
-    def close(self) -> None:
-        return None
+        assert self._on_terminal is not None
+        try:
+            self._on_terminal(reason)
+        except BaseException as exc:  # noqa: BLE001 - surfaced by the owning Runtime
+            with self._state_lock:
+                self._errors.append(exc)
 
 
 class EnvironmentSocketToolBridge:
@@ -637,28 +357,33 @@ class EnvironmentSocketToolBridge:
         endpoint = json.loads(self._path.read_text(encoding="utf-8"))
         if not isinstance(endpoint, Mapping):
             raise TypeError("Environment bridge endpoint must be a JSON object")
+        host = endpoint.get("host")
+        port = endpoint.get("port")
         token = endpoint.get("token")
+        if host != "127.0.0.1" or isinstance(port, bool) or not isinstance(port, int):
+            raise ValueError("Environment bridge endpoint is invalid")
         if not isinstance(token, str) or not token:
             raise ValueError("Environment bridge endpoint has no token")
-        containerized = os.environ.get(CONTAINER_ENVIRONMENT) == "podman"
-        if containerized:
-            unix_path = endpoint.get("container_unix_path")
-            if not isinstance(unix_path, str) or unix_path != CONTAINER_ENVIRONMENT_SOCKET:
-                raise ValueError("container Environment bridge endpoint is invalid")
-            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            address: Any = unix_path
-        else:
-            host = endpoint.get("host")
-            port = endpoint.get("port")
-            if host != "127.0.0.1" or isinstance(port, bool) or not isinstance(port, int):
-                raise ValueError("Environment bridge endpoint is invalid")
-            connection = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            address = (host, port)
-        with connection:
-            connection.connect(address)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+            connection.connect((host, port))
             _send_json(connection, {"token": token, "action": action})
             response = _receive_json(connection)
-        return _remote_tool_result(response)
+        error = response.get("error")
+        if isinstance(error, Mapping):
+            return _RemoteToolResult(
+                {
+                    "ok": False,
+                    "status": error.get("status", "failed"),
+                    "error": dict(error),
+                }
+            )
+        payload = response.get("payload")
+        if not isinstance(payload, Mapping):
+            raise RuntimeError("Environment bridge returned no observation payload")
+        content_blocks = response.get("content_blocks")
+        if content_blocks is None:
+            return _RemoteToolResult(dict(payload))
+        return _RemoteToolResult(dict(payload), mcp_content_blocks(content_blocks))
 
     def close(self) -> None:
         return None
@@ -669,11 +394,8 @@ class _RemoteToolResult:
         self,
         payload: dict[str, Any],
         content_blocks: Sequence[Mapping[str, Any]] | None = None,
-        *,
-        action_attempted: bool = False,
     ) -> None:
         self._payload = payload
-        self._action_attempted = action_attempted
         self._content_blocks = tuple(
             dict(block)
             for block in (
@@ -684,45 +406,10 @@ class _RemoteToolResult:
     def observation_payload(self) -> dict[str, Any]:
         return dict(self._payload)
 
-    @property
-    def action_attempted(self) -> bool:
-        return self._action_attempted
-
     def content_blocks(self) -> tuple[dict[str, Any], ...]:
         """Return MCP-shaped text/image blocks without importing optional MCP."""
 
         return tuple(dict(block) for block in self._content_blocks)
-
-
-def _remote_tool_result(
-    response: Mapping[str, Any],
-    *,
-    action_attempted: bool = False,
-) -> _RemoteToolResult:
-    error = response.get("error")
-    if isinstance(error, Mapping):
-        return _RemoteToolResult(
-            {
-                "ok": False,
-                "status": error.get("status", "failed"),
-                "error": dict(error),
-            },
-            action_attempted=action_attempted,
-        )
-    payload = response.get("payload")
-    if not isinstance(payload, Mapping):
-        raise RuntimeError("Environment bridge returned no observation payload")
-    content_blocks = response.get("content_blocks")
-    if content_blocks is None:
-        return _RemoteToolResult(
-            dict(payload),
-            action_attempted=action_attempted,
-        )
-    return _RemoteToolResult(
-        dict(payload),
-        mcp_content_blocks(content_blocks),
-        action_attempted=action_attempted,
-    )
 
 
 def _error_response(code: str, message: str, **details: Any) -> dict[str, Any]:

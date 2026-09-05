@@ -44,22 +44,16 @@ import secrets
 import subprocess
 import tempfile
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.bridge.container import CONTAINER_PI_EXTENSION
 from alphaapollo.reasoning.runtime.external.bridge.content import mcp_content_blocks
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import normalize_mcp_servers
-from alphaapollo.reasoning.runtime.external.cli import (
-    CliRunner,
-    CliSettings,
-    finalize_outcome,
-    run_cli,
-)
+from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalEvent,
     ExternalRunOutcome,
@@ -241,7 +235,7 @@ class PiSession:
         image_history_messages: int | None = None,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
-        runner: CliRunner | None = None,
+        runner: Callable[..., Any] | None = None,
     ) -> None:
         for name, value in (("model", model), ("provider", provider), ("thinking", thinking)):
             if value is not None and (not isinstance(value, str) or not value.strip()):
@@ -732,10 +726,7 @@ def _initial_observation_extension_failed(metadata: Mapping[str, Any]) -> bool:
     if not isinstance(records, Sequence) or isinstance(records, (str, bytes, bytearray)):
         return False
 
-    expected_paths = {
-        os.path.normcase(str(EXTENSION_PATH.resolve())),
-        os.path.normcase(CONTAINER_PI_EXTENSION),
-    }
+    expected_path = os.path.normcase(str(EXTENSION_PATH.resolve()))
     for record in records:
         if not isinstance(record, Mapping) or record.get("event") != "before_agent_start":
             continue
@@ -746,7 +737,7 @@ def _initial_observation_extension_failed(metadata: Mapping[str, Any]) -> bool:
             actual_path = os.path.normcase(str(Path(extension_path).resolve()))
         except (OSError, RuntimeError, ValueError):
             continue
-        if actual_path in expected_paths:
+        if actual_path == expected_path:
             return True
     return False
 
