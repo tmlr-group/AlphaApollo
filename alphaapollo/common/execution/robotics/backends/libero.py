@@ -73,6 +73,8 @@ LIBERO_SUITES = (
     "libero_90",
     "libero_10",
 )
+
+
 @dataclass(frozen=True)
 class LiberoDistribution:
     """One prepared ``benchmark`` label bound to the package that executes it.
