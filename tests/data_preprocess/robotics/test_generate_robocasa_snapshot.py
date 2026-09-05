@@ -886,3 +886,22 @@ def test_merge_shards_refuses_incomplete_or_duplicated_coverage(
         )
         == 1
     )
+
+
+def test_build_row_pins_the_global_numpy_stream_per_scenario(
+    runtime: _Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """robocasa's fixture geometry draws from the *global* numpy stream,
+    which create_env's seed does not cover: without pinning it to the
+    scenario seed, the same scene rebuilds differently depending on
+    process history.
+    """
+
+    seeded: list[int] = []
+    monkeypatch.setattr(gen.np.random, "seed", lambda value: seeded.append(value))
+    seed = gen._scenario_seed(gen.GENERATOR_SEED, "AlphaTask", 0)
+
+    gen._build_row("AlphaTask", "atomic_seen", "pretrain", gen.GENERATOR_SEED, 0)
+
+    # Both phases (split sampling and the pinned replay) re-pin the stream.
+    assert seeded == [seed, seed]

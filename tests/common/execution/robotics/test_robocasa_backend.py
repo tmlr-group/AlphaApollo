@@ -1004,11 +1004,14 @@ def test_official_factory_enacts_requested_camera_resolution(
 
 @pytest.mark.parametrize(
     "simulator_seed",
-    [-1, True, 1.5],
+    [-1, True, 1.5, 2**32],
 )
 def test_official_factory_rejects_an_unusable_simulator_seed(
     simulator_seed: Any,
 ) -> None:
+    # 2**32 is numpy's global-seed ceiling: rejecting it here keeps the
+    # failure in this module's error contract instead of a bare ValueError
+    # from np.random.seed deep inside a reset.
     with pytest.raises((ValueError, TypeError), match="simulator_seed"):
         create_robocasa_environment(_task(), simulator_seed)
 
@@ -1093,3 +1096,31 @@ def test_robocasa_failure_paths_report_the_cause_not_the_close_error(
     with pytest.raises(RuntimeError, match="mujoco step exploded"):
         stepping_backend.execute(_action())
     assert stepping.closed is True
+
+
+def test_official_factory_pins_the_global_numpy_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """robocasa's fixture geometry reads the global numpy stream, which
+    create_env's seed does not cover: the factory must pin it to the
+    scenario seed or the same pinned scene assembles differently across
+    process history.
+    """
+
+    seeded: list[int] = []
+    calls: list[dict[str, Any]] = []
+    robocasa = ModuleType("robocasa")
+    utils = ModuleType("robocasa.utils")
+    env_utils = ModuleType("robocasa.utils.env_utils")
+    env_utils.create_env = lambda **kwargs: calls.append(kwargs) or _Environment()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "robocasa", robocasa)
+    monkeypatch.setitem(sys.modules, "robocasa.utils", utils)
+    monkeypatch.setitem(sys.modules, "robocasa.utils.env_utils", env_utils)
+    import numpy as np
+
+    monkeypatch.setattr(np.random, "seed", lambda value: seeded.append(value))
+
+    create_robocasa_environment(_task(), 4242)
+
+    assert seeded == [4242]
+    assert calls[0]["seed"] == 4242
