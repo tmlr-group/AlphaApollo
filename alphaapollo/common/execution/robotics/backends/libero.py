@@ -12,9 +12,10 @@ task-spec fields land in
 backend owns the simulator lifecycle and remains the only authority on episode
 termination and success.
 
-The backend currently owns the standard LIBERO checkout. The native
-LIBERO-Pro source loader and asset registry will be added under issue #463;
-until then ``benchmark=liberopro`` is intentionally unsupported.
+The backend owns standard LIBERO and the native LIBERO-Pro source identity.
+Both upstream checkouts use the ``libero.libero`` import root, so the native
+profile is guarded by a separate checkout preflight and must run in its
+dedicated runtime environment.
 """
 
 from __future__ import annotations
@@ -73,6 +74,11 @@ LIBERO_SUITES = (
     "libero_90",
     "libero_10",
 )
+LIBEROPRO_SUITES = tuple(
+    f"{base}_{perturbation}"
+    for base in ("libero_spatial", "libero_object", "libero_goal", "libero_10")
+    for perturbation in ("object", "swap", "lan", "task")
+)
 
 
 @dataclass(frozen=True)
@@ -97,6 +103,12 @@ LIBERO_DISTRIBUTIONS = (
         import_root="libero.libero",
         distribution=None,
         suites=LIBERO_SUITES,
+    ),
+    LiberoDistribution(
+        benchmark="liberopro",
+        import_root="libero.libero",
+        distribution=None,
+        suites=LIBEROPRO_SUITES,
     ),
 )
 
@@ -160,6 +172,8 @@ _OPTIONAL_SPEC_STRINGS = ("demonstration_id", "demonstration_path")
 _LIBERO_IMAGE_ORIENTATION = "raw"
 _OFFICIAL_LIBERO_REVISION = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
 _OFFICIAL_LIBERO_CHECKOUT = Path(__file__).resolve().parents[5] / "third_party" / "libero"
+_OFFICIAL_LIBEROPRO_REVISION = "13613f0cc90e3869b157d34f7a88e7d6041cd423"
+_OFFICIAL_LIBEROPRO_CHECKOUT = Path(__file__).resolve().parents[5] / "third_party" / "liberopro"
 
 
 class LiberoConformanceError(RuntimeError):
@@ -363,6 +377,43 @@ def _preflight_official_libero_runtime() -> dict[str, Any]:
         "resources": resources,
     }
     return dict(provenance)
+
+
+def _preflight_official_liberopro_runtime() -> dict[str, Any]:
+    """Verify the native LIBERO-Pro checkout before selecting a perturbed suite."""
+
+    checkout = _OFFICIAL_LIBEROPRO_CHECKOUT.resolve()
+    if not (checkout / ".git").exists():
+        raise RuntimeError(
+            "official LIBERO-Pro checkout is not initialized; run "
+            "'git submodule update --init --depth 1 third_party/liberopro'"
+        )
+    revision = _git_output(checkout, "rev-parse", "HEAD")
+    if revision != _OFFICIAL_LIBEROPRO_REVISION:
+        raise RobotProtocolError(
+            "official LIBERO-Pro checkout revision mismatch: expected "
+            f"{_OFFICIAL_LIBEROPRO_REVISION}, got {revision}"
+        )
+    dirty = _git_output(checkout, "status", "--porcelain", "--untracked-files=normal")
+    if dirty:
+        raise RobotProtocolError(
+            "official LIBERO-Pro checkout is dirty; refusing non-reproducible runtime"
+        )
+    source_root = checkout / "libero" / "libero"
+    required = (source_root / "benchmark", source_root / "envs", source_root / "assets")
+    if any(not path.is_dir() for path in required):
+        raise RobotEvidenceError(
+            "official LIBERO-Pro checkout is missing required runtime resources"
+        )
+    return {
+        "benchmark": "liberopro",
+        "checkout": os.fspath(checkout),
+        "revision": revision,
+        "import_root": "libero.libero",
+        "resources": {
+            name: os.fspath(source_root / name) for name in ("benchmark", "envs", "assets")
+        },
+    }
 
 
 def _default_suite_loader(suite: str, task_order_index: int) -> Any:
@@ -681,7 +732,7 @@ def _task_spec(task: RobotTask) -> tuple[LiberoDistribution, dict[str, Any]]:
         ),
         **_package_identity(task, metadata, distribution),
     }
-    if distribution.benchmark == "libero":
+    if distribution.benchmark in {"libero", "liberopro"}:
         source_revision = metadata.get("source_revision")
         if source_revision is None:
             raise _LiberoEvidenceValueError(
@@ -689,10 +740,15 @@ def _task_spec(task: RobotTask) -> tuple[LiberoDistribution, dict[str, Any]]:
                 "prepared dataset from the pinned official checkout"
             )
         source_revision = _required_identity_str(source_revision, name="source_revision")
-        if source_revision != _OFFICIAL_LIBERO_REVISION:
+        expected_revision = (
+            _OFFICIAL_LIBEROPRO_REVISION
+            if distribution.benchmark == "liberopro"
+            else _OFFICIAL_LIBERO_REVISION
+        )
+        if source_revision != expected_revision:
             raise _LiberoProtocolValueError(
                 "official LIBERO tasks require source_revision "
-                f"{_OFFICIAL_LIBERO_REVISION!r}, got {source_revision!r}; "
+                f"{expected_revision!r}, got {source_revision!r}; "
                 "rebuild the prepared dataset from the pinned official checkout"
             )
         spec["source_revision"] = source_revision
@@ -935,7 +991,9 @@ class LiberoBackend:
             distribution, spec = _task_spec(task)
             self._validate_environment_version(task)
             runtime_provenance: dict[str, Any] | None = None
-            if distribution.benchmark == "libero" and self._uses_default_runtime:
+            if distribution.benchmark == "liberopro" and self._uses_default_runtime:
+                runtime_provenance = _preflight_official_liberopro_runtime()
+            elif distribution.benchmark == "libero" and self._uses_default_runtime:
                 prepared_revision = spec["source_revision"]
                 runtime_provenance = _preflight_official_libero_runtime()
                 if not isinstance(runtime_provenance, Mapping):
