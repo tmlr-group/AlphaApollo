@@ -320,6 +320,47 @@ def test_fake_only_evaluation_rejects_an_unenacted_profile_render_resolution(
         validate_composition_config(config)
 
 
+def test_robocasa_profile_composes_at_its_official_resolution(tmp_path: Path) -> None:
+    """The canonical RoboCasa365 profile is composable at the official 256
+    resolution (the reference-fork eval's gym wrapper), while the same shape
+    at the raw create_env default 128 is refused for robocasa.
+    """
+
+    from alphaapollo.workflows.config import _canonical_robot_evaluation_profile
+
+    raw = _raw_config(tmp_path)
+    # The reserved-id guard refuses content that differs from the packaged
+    # authority, so the test composes the canonical record itself.
+    raw["evaluation_profile"] = _canonical_robot_evaluation_profile("robocasa365_v1").to_dict()
+    raw["driver"] = {
+        "type": "fake",
+        "options": {"identity": "fake-method-v1", "stop_reason": "completed"},
+    }
+    raw["environment"]["options"]["backend"] = {
+        "type": "robocasa",
+        "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
+    }
+    raw["environment"]["options"]["artifact_root"] = str(tmp_path / "artifacts")
+    config = parse_run_config(raw)
+
+    # The fake driver still demands a fake backend; reaching that mismatch
+    # proves the camera gate passed for the robocasa profile at 256.
+    with pytest.raises(ConfigError, match="fake robotics evaluation requires a fake Backend"):
+        validate_composition_config(config)
+
+    # The same profile at the raw create_env resolution is refused: 256 is
+    # the official eval resolution for this benchmark. The reserved-id
+    # guard demands a distinct profile_id for modified content.
+    profile = dict(raw["evaluation_profile"])
+    profile["camera_height"] = 128  # type: ignore[index]
+    profile["camera_width"] = 128  # type: ignore[index]
+    profile["profile_id"] = "robocasa-diagnostic-128"
+    raw["evaluation_profile"] = profile
+    config = parse_run_config(raw)
+    with pytest.raises(ConfigError, match="cannot enact a custom render resolution"):
+        validate_composition_config(config)
+
+
 @pytest.mark.parametrize(
     ("options", "match"),
     [

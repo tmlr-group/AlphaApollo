@@ -23,7 +23,10 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.robotics.backends import validate_libero_task
+from alphaapollo.common.execution.robotics.backends import (
+    validate_libero_task,
+    validate_robocasa_task,
+)
 from alphaapollo.reasoning.robotics import (
     EpisodeSpec,
     RoboticsEvaluator,
@@ -89,11 +92,13 @@ def build_robotics_episode_plan(
         and requested_scope is not None
     )
     backend_config = config.environment.options.get("backend")
-    task_validator = (
-        validate_libero_task
-        if isinstance(backend_config, Mapping) and backend_config.get("type") == "libero"
-        else None
-    )
+    task_validator = None
+    if isinstance(backend_config, Mapping):
+        backend_type = backend_config.get("type")
+        task_validator = {
+            "libero": validate_libero_task,
+            "robocasa": validate_robocasa_task,
+        }.get(backend_type)
     try:
         rows = tuple(
             PreparedRobotRow.from_task_payload(

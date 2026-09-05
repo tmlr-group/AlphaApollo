@@ -171,10 +171,16 @@ class RobotEvaluationProfile:
             action = tuple(self.settling_action)
         except TypeError as exc:
             raise ProfileError(
-                "evaluation_profile.settling_action must contain seven values"
+                "evaluation_profile.settling_action must be a sequence of numbers"
             ) from exc
-        if len(action) != 7:
-            raise ProfileError("evaluation_profile.settling_action must contain seven values")
+        if not action:
+            # The width is the benchmark's embodiment, not the Profile's:
+            # LIBERO settles with seven values, RoboCasa's PandaOmron with
+            # twelve, and each backend refuses a settling action of its own
+            # controller's dimension — at execute time, so a wrong-width
+            # profile surfaces as per-episode protocol-invalid evidence
+            # rather than a load-time error.
+            raise ProfileError("evaluation_profile.settling_action must not be empty")
         normalized_action: list[float] = []
         for index, value in enumerate(action):
             if isinstance(value, bool) or not isinstance(value, (int, float)):

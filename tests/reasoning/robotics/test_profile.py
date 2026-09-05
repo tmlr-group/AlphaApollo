@@ -83,7 +83,7 @@ def test_profile_normalizes_semantics_and_exposes_suite_lookups() -> None:
         ({"rollouts_per_task": 0}, "positive int"),
         ({"simulator_seed": True}, "non-negative int"),
         ({"simulator_seed_scope": "run"}, "task_environment.*episode"),
-        ({"settling_action": (0.0,) * 6}, "seven values"),
+        ({"settling_action": ()}, "must not be empty"),
         ({"settling_action": (0.0,) * 6 + (True,)}, "must be numeric"),
         ({"settling_action": (0.0,) * 6 + (float("nan"),)}, "must be finite"),
         ({"replan_steps": 3}, "cannot exceed"),
