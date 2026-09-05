@@ -1,5 +1,6 @@
-# Native AlphaApollo LIBERO-Pro profile. Assets are published HF files pinned
-# by the preparer; missing Env assets make the formal profile invalid.
+# Native AlphaApollo LIBERO-Pro profile. The pinned HF revision currently
+# provides 16 static cells; the four Env cells remain outside this profile's
+# executable coverage until the official assets and mapping are published.
 profile_id: liberopro_native_v1
 benchmark: liberopro
 source_uri: https://github.com/Zxy-MLlab/LIBERO-PRO
@@ -34,6 +35,6 @@ suites:
   - name: libero_10
     task_count: 10
     policy_horizon: 520
-perturbations: [object, swap, lan, task, env]
+perturbations: [object, swap, lan, task]
 rollouts_per_task: 50
 success_metric: backend_task_success

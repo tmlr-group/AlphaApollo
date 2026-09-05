@@ -26,7 +26,12 @@ from alphaapollo.data_preprocess.core import (
 )
 from alphaapollo.data_preprocess.io import default_root
 
-__all__ = ["LIBEROPRO_SUITES", "LIBEROPRO_SOURCE_REVISION", "prepare"]
+__all__ = [
+    "LIBEROPRO_SUITES",
+    "LIBEROPRO_UNAVAILABLE_SUITES",
+    "LIBEROPRO_SOURCE_REVISION",
+    "prepare",
+]
 
 BUILDER_NAME = "liberopro"
 BUILDER_VERSION = "1"
@@ -34,8 +39,14 @@ LIBEROPRO_SOURCE_URI = "https://github.com/Zxy-MLlab/LIBERO-PRO"
 LIBEROPRO_SOURCE_REVISION = "13613f0cc90e3869b157d34f7a88e7d6041cd423"
 LIBEROPRO_HF_REVISION = "c86fc3b8293185a6f373677018ff3e37f8391602"
 _BASE_SUITES = ("libero_goal", "libero_spatial", "libero_10", "libero_object")
-_PERTURBATIONS = ("object", "swap", "lan", "task", "env")
-LIBEROPRO_SUITES = tuple(f"{suite}_{kind}" for suite in _BASE_SUITES for kind in _PERTURBATIONS)
+_PUBLISHED_PERTURBATIONS = ("object", "swap", "lan", "task")
+_UNPUBLISHED_PERTURBATIONS = ("env",)
+LIBEROPRO_SUITES = tuple(
+    f"{suite}_{kind}" for suite in _BASE_SUITES for kind in _PUBLISHED_PERTURBATIONS
+)
+LIBEROPRO_UNAVAILABLE_SUITES = tuple(
+    f"{suite}_{kind}" for suite in _BASE_SUITES for kind in _UNPUBLISHED_PERTURBATIONS
+)
 
 
 def _sha256(path: Path) -> str:
@@ -127,13 +138,13 @@ def prepare(
     if_exists: ExistingPolicy | str = ExistingPolicy.REUSE,
     environment_version: str = "liberopro_native_v1",
 ) -> PreparedDataset:
-    if suite not in LIBEROPRO_SUITES:
+    if suite not in LIBEROPRO_SUITES and suite not in LIBEROPRO_UNAVAILABLE_SUITES:
         raise ValueError(f"unsupported LIBERO-Pro suite {suite!r}")
     base, perturbation = suite.rsplit("_", 1)
-    bddl_root = Path(asset_root) / "bddl_files" / suite
-    init_root = Path(asset_root) / "init_files" / (base if perturbation == "env" else suite)
     if perturbation == "env":
         raise ValueError("LIBERO-Pro env assets are not published in the pinned HF revision")
+    bddl_root = Path(asset_root) / "bddl_files" / suite
+    init_root = Path(asset_root) / "init_files" / suite
     if not bddl_root.is_dir() or not init_root.is_dir():
         raise ValueError(
             f"missing LIBERO-Pro asset directory for {suite}: {bddl_root} / {init_root}"

@@ -7,6 +7,7 @@ import pytest
 from alphaapollo.data_preprocess.robotics.prepare_liberopro import (
     LIBEROPRO_HF_REVISION,
     LIBEROPRO_SUITES,
+    LIBEROPRO_UNAVAILABLE_SUITES,
     _instruction,
     prepare,
 )
@@ -14,8 +15,14 @@ from alphaapollo.data_preprocess.robotics.prepare_liberopro import (
 
 def test_native_profile_pins_published_asset_revision() -> None:
     assert LIBEROPRO_HF_REVISION == "c86fc3b8293185a6f373677018ff3e37f8391602"
-    assert "libero_goal_env" in LIBEROPRO_SUITES
-    assert len(LIBEROPRO_SUITES) == 20
+    assert len(LIBEROPRO_SUITES) == 16
+    assert all(suite.endswith(("_object", "_swap", "_lan", "_task")) for suite in LIBEROPRO_SUITES)
+    assert LIBEROPRO_UNAVAILABLE_SUITES == (
+        "libero_goal_env",
+        "libero_spatial_env",
+        "libero_10_env",
+        "libero_object_env",
+    )
 
 
 def test_instruction_is_read_from_frozen_bddl(tmp_path: Path) -> None:
