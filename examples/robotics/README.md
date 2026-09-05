@@ -2,17 +2,24 @@
 
 ## Canonical OpenPI evaluation runs
 
-The two leaves under `configs/runs/` exercise the shared evaluator through its
+The five leaves under `configs/runs/` exercise the shared evaluator through its
 one canonical CLI:
 
 - `libero_openpi_pi05_direct.yaml` calls OpenPI directly and lets the evaluator
   execute five actions from every native ten-action prediction;
 - `libero_openpi_pi05_agentic.yaml` adds an AlphaApollo Agent that can use only
   `vla_act` and `finish`. The Agent attaches to the already-reset Episode and
-  cannot reset, close, or step the raw Backend outside the controller ledger.
+  cannot reset, close, or step the raw Backend outside the controller ledger;
+- `libero_openpi_pi05_codex_agentic.yaml` is the closed #421 native-Codex
+  API-key condition: a reviewed MCP-only app-server release, exactly nine robot
+  tools, and the fixed SAM3 provider;
+- `libero_openpi_pi05_codex_agentic_subscription.yaml` is the same reviewed
+  condition with explicit host-owned ChatGPT subscription auth; and
+- `libero_openpi_pi05_pi_agentic.yaml` is the separate #374 Pi
+  configured-default diagnostic.
 
-The Agent's tool grant is `runtimes.<name>.options.tools`. Both shipped leaves
-grant `[vla_act, finish]`; an evaluation Agent may additionally be granted
+The Agent's tool grant is `runtimes.<name>.options.tools`. The configurable
+AlphaApollo leaf grants `[vla_act, finish]`; an evaluation Agent may additionally be granted
 `move_to`, `set_gripper`, `retreat`, `rotate_wrist`, `view_env_state`,
 `segment`, and `detect_objects`. `vla_act` and `finish` are mandatory — the run
 measures a policy, and the method needs a typed STOP. Note that the primitives
@@ -39,7 +46,7 @@ output. `alphaapollo/configs/deployment/openpi/{local,remote}.yaml` owns how the
 OpenPI service is reached or launched. Duplicating a Profile-owned field in a
 run, deployment, runtime, or Backend config is a preflight error.
 
-Both runnable leaves select the managed `local` deployment. To use an
+All five leaves select the managed `local` deployment. To use an
 operator-owned service, copy the desired run leaf and change only its deployment
 default from `local` to `remote`, then fill the host, port, and expected public
 checkpoint identity in that deployment selection. The external recipe contains
@@ -160,6 +167,163 @@ python -m alphaapollo.workflows.main \
   --set "dataset.task_payload_path=${ALPHAAPOLLO_LIBERO_DATASET}/private/test.jsonl"
 ```
 
+### Reviewed native Codex condition (#421)
+
+`libero_openpi_pi05_codex_agentic.yaml` is a closed evaluation condition, not
+the portable `codex exec` adapter. It starts the reviewed native
+`codex app-server` protocol through three release artifacts: Codex itself, a
+minimal MCP/Responses relay, and a supervisor. The release manifest pins the
+upstream repository, version, revision, and source digest; the MCP-only patch
+identity and digest; the final AlphaApollo revision and reviewed entrypoint
+source digests; the StaticX source, sealed-FD patch, and patched-wheel
+identities; the Linux platform; every artifact's digest, mode, and sandbox
+path; and the version/user-agent identities expected during the live
+app-server handshake. Only manifest schema v2 has this complete source chain;
+v1 is rejected. A mismatch fails before OpenPI or the robot Backend can start.
+
+The condition has exactly these tools, in this order:
+
+```text
+vla_act, set_gripper, retreat, move_to, rotate_wrist, view_env_state,
+segment, detect_objects, finish
+```
+
+`segment` and `detect_objects` use the fixed `sam3-hf` /
+`facebook/sam3` perception identity. The run script therefore rejects
+`--tools` and every `--perception-*` option with `--agent-runtime codex` rather
+than creating a similar but unreviewed method. Only the SAM3 service address is
+operator-owned, through `ALPHAAPOLLO_PERCEPTION_ENDPOINT`.
+
+Provider access also stays outside the agent sandbox. Codex sends its unchanged
+streaming Responses request to a sandbox-loopback relay; an authenticated
+per-Episode Unix socket carries it to the transparent host proxy, which
+enforces the fixed model and tool schema and never retries. `session.auth_mode`
+is required and accepts exactly `api_key` or `subscription`; there is no
+defaulting or fallback between them. `chatgptAuthTokens` is the internal App
+Server protocol name, not a third public mode.
+
+The API-key leaf uses the host-selected Responses base URL and host-only
+`CODEX_API_KEY`. The subscription leaf instead uses this closed mapping:
+
+```yaml
+session:
+  profile: mcp-only-app-server-v1
+  auth_mode: subscription
+  timeout_s: 900
+  reasoning_effort: low
+  release_manifest: ${oc.env:ALPHAAPOLLO_CODEX_RELEASE_MANIFEST}
+  release_root: ${oc.env:ALPHAAPOLLO_CODEX_RELEASE_ROOT}
+  provider:
+    credential_source: codex_auth_file
+    auth_file: ${oc.env:ALPHAAPOLLO_CODEX_AUTH_FILE}
+    endpoint_identity: chatgpt-codex-responses-v1
+    request_timeout_s: 300
+```
+
+`ALPHAAPOLLO_CODEX_AUTH_FILE` must be an absolute path to an explicitly
+selected host `auth.json` containing a ChatGPT login. The source requires a
+current-user, single-link regular file rather than a symlink, with no group or
+world permission bits. It also requires consistent nonempty access-token,
+refresh-token, account-id, and ID-token fields. Its immediate parent directory
+must belong to the current user and must not be group- or world-writable. Keep
+the selected file single-writer for the full Episode: do not run another Codex
+or AlphaApollo process that manages the same cache concurrently. The file and
+its real account/token values remain host-only: the operator's `~/.codex` is
+never mounted or copied into Bubblewrap, and an OS keyring is not an implicit
+fallback for this file-source profile.
+
+Subscription traffic has one fixed host destination,
+`https://chatgpt.com/backend-api/codex/responses`. App Server sees only a fresh
+JWT-shaped task marker and an opaque per-Episode account marker. The relay
+discards sandbox-provided `authorization`, `chatgpt-account-id`, and
+`x-openai-internal-codex-responses-lite`; the host replaces them with the real
+access token, fixed account id, and reviewed Responses-Lite value. FedRAMP
+subscription accounts are currently rejected explicitly.
+
+If ChatGPT returns 401, the host may satisfy App Server's refresh request only
+with a rotated token for the same real account. The built-in source first adopts
+an external atomic rotation; otherwise it performs Codex's fixed host-only OAuth
+refresh, validates the result, atomically replaces the selected file, and
+reloads it before answering App Server. An unchanged token, account drift,
+malformed file, timeout, refresh failure, or second 401 fails the turn and
+Episode before any further robot action. The replacement prevents partial
+reads under the single-writer contract; it is not cross-process compare-and-swap.
+Subscription mode never falls back to API-key auth.
+
+The agent runs under Bubblewrap with `network: none`, a cleared environment,
+and a new empty home directory at `/home/agent`. The host repository, evaluator
+private data, operator home, credentials, and other Episodes are not mounted.
+The one writable host-backed mount is the fresh Episode workspace at `/workspace`. Its
+authenticated `.alphaapollo-task.sock` is the only MCP route back to the
+Runtime-owned Environment, so the app-server can reach the nine reviewed robot
+tools without receiving host networking or direct Backend access.
+
+Set the shared evaluator/OpenPI variables above, start the fixed SAM3 service,
+and add these Codex API-key host inputs:
+
+```bash
+export ALPHAAPOLLO_CODEX_RELEASE_MANIFEST=/absolute/path/to/codex-release.json
+export ALPHAAPOLLO_CODEX_RELEASE_ROOT=/absolute/path/to/codex-release
+export ALPHAAPOLLO_CODEX_PROVIDER_BASE_URL=http://127.0.0.1:8001/v1
+export CODEX_API_KEY=replace-with-provider-credential
+export ALPHAAPOLLO_PERCEPTION_ENDPOINT=http://127.0.0.1:8003/mcp
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/codex
+
+./examples/robotics/run_libero.sh \
+  --driver agent \
+  --agent-runtime codex \
+  --record-dir /absolute/path/to/record/codex
+```
+
+That `run_libero.sh` invocation selects the API-key leaf. To select
+`subscription` explicitly, omit `ALPHAAPOLLO_CODEX_PROVIDER_BASE_URL` and
+`CODEX_API_KEY`, use a different fresh run/record directory, and select the
+subscription leaf through the same launcher:
+
+```bash
+export ALPHAAPOLLO_CODEX_RELEASE_MANIFEST=/absolute/path/to/codex-release.json
+export ALPHAAPOLLO_CODEX_RELEASE_ROOT=/absolute/path/to/codex-release
+export ALPHAAPOLLO_CODEX_AUTH_FILE="$HOME/.codex/auth.json"
+export ALPHAAPOLLO_PERCEPTION_ENDPOINT=http://127.0.0.1:8003/mcp
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/codex-subscription
+
+./examples/robotics/run_libero.sh \
+  --driver agent \
+  --agent-runtime codex \
+  --codex-auth subscription \
+  --record-dir /absolute/path/to/record/codex-subscription
+```
+
+The absolute auth-file path is read only by the trusted AlphaApollo process;
+the value is not a request to mount the file or its parent directory.
+
+Bubblewrap 0.12.0 or newer is mandatory. On A800, check the selected binary
+before the run; the distribution's 0.6.1 binary is intentionally rejected, and
+the isolation smoke was completed with a verified 0.12.0 build:
+
+```bash
+export ALPHAAPOLLO_BWRAP=/absolute/path/to/reviewed/bwrap  # optional when bwrap is on PATH
+"${ALPHAAPOLLO_BWRAP:-bwrap}" --version
+```
+
+Install that reviewed binary at a durable operator-owned location; a temporary
+experiment build is not a release artifact. The script confirms the selected
+binary is executable for a real run, and composition performs the authoritative
+Linux/version/isolation preflight. `--dry-run` deliberately does neither, so it
+can be used to inspect configuration on a non-Linux workstation.
+
+The required A800 acceptance diagnostics have completed. `api_key` and
+`subscription` each produced one valid, successful native Codex + MCP + LIBERO
++ OpenPI + SAM3 Episode with no authentication fallback and complete cleanup.
+The subscription run used the reviewed `gpt-5.6-luna`; because the API relay
+did not offer Luna, its connectivity-only diagnostic used available
+`gpt-5.6-terra` without changing the reviewed configuration or #375's later
+scored comparison. Separate fake-credential provider-timeout and operator
+`SIGINT` runs proved process-group, socket, workspace, provider-connection,
+temporary-path, service, port, and GPU cleanup. Together with the accepted
+Codex 0.151.0 release artifacts, these runs satisfy #421's Ready gate for the
+native Codex PR.
+
 Issue #374 adds a separate diagnostic leaf for Pi's configured default. It
 uses the host `pi` executable, passes no CLI provider, model, or thinking
 override, exposes exactly `vla_act` and `finish`, and schedules one Episode:
@@ -191,7 +355,13 @@ task workspaces and the Podman launcher are also outside the #374 contract.
 The Robotics environment must include AlphaApollo's `mcp` extra because the Pi
 extension starts the real MCP bridge inside that environment.
 
-Use fresh, different run and record directories for Direct and Agentic. Both
+The reviewed Codex migration does not delete the shared Podman launcher or
+declare the separate Pi migration complete. Pi's #421 track remains a
+transitional consumer until its own reviewed replacement lands; unrelated
+Podman-backed external-agent configurations also remain supported. The
+host-based #374 diagnostic above is a different, deliberately narrow route.
+
+Use fresh, different run and record directories for Direct and Agentic. All
 shipped configurations select the managed `local` deployment, so each Workflow
 launches and stops its own OpenPI process. Do not run
 `serve_openpi_server.sh` at the same time; that manual launcher is for the GPU
@@ -218,14 +388,26 @@ controller still owns the Episode.
 
 # Pi configured-default diagnostic (#374)
 ./examples/robotics/run_libero.sh --driver agent --agent-runtime pi
+
+# Reviewed native Codex API-key diagnostic (#421)
+./examples/robotics/run_libero.sh \
+  --driver agent --agent-runtime codex --codex-auth api_key
+
+# Reviewed native Codex subscription diagnostic (#421)
+./examples/robotics/run_libero.sh \
+  --driver agent --agent-runtime codex --codex-auth subscription
 ```
 
 `--openpi remote` generates the external-deployment leaf described below and
 removes it when the run ends. `--dataset-format jsonl` adds the three dataset
-overrides shown above. The API key is read from `ALPHAAPOLLO_AGENT_API_KEY`
-rather than an option, so its value never reaches `argv` on a shared host.
+overrides shown above. The configurable AlphaApollo runtime reads its API key
+from `ALPHAAPOLLO_AGENT_API_KEY` rather than an option. Codex API-key mode uses
+host-only `CODEX_API_KEY`; subscription mode uses the host-only path in
+`ALPHAAPOLLO_CODEX_AUTH_FILE`. No credential value reaches `argv` or the
+Bubblewrap environment.
 
-`--tools` selects what the Agent may reach. `vla_act` and `finish` are
+For the default AlphaApollo runtime, `--tools` selects what the Agent may reach.
+`vla_act` and `finish` are
 mandatory and are added when omitted; the primitives and `view_env_state` need
 nothing further, while `segment` and `detect_objects` need a perception
 service:
@@ -289,7 +471,7 @@ reads `DIAGNOSTIC_COMPLETE` with `termination_reason: task_success`, and its
 `episode.json` accounts for every action by phase — the Profile's settling
 steps plus the policy steps the controller executed.
 
-Both shipped leaves are deliberately `diagnostic`. The current OpenPI server
+All shipped leaves are deliberately `diagnostic`. The current OpenPI server
 reports the operator-provided checkpoint label but explicitly reports
 `checkpoint_identity_verified: false`; asking for `formal` therefore fails
 before the first simulator reset instead of silently downgrading the score.

@@ -264,6 +264,81 @@ def test_robocasa_back_project_uses_current_metric_depth_and_calibration(
     assert point.world_xyz == pytest.approx((-0.1, 1.7, 1.8))
 
 
+@pytest.mark.parametrize(
+    ("camera_available", "image_encoding_fails"),
+    [(True, False), (True, True), (False, False)],
+    ids=["moving-camera", "degraded-image", "missing-calibration"],
+)
+def test_robocasa_step_refreshes_camera_pose(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    camera_available: bool,
+    image_encoding_fails: bool,
+) -> None:
+    """Constructed moving-camera fixture; real MuJoCo rendering is not exercised."""
+
+    environment = _Environment(succeeds_after=None)
+    camera = "robot0_agentview_left_image"
+    calibration_reads: list[tuple[int, threading.Thread]] = []
+
+    def camera_metadata(env: _Environment, raw: object) -> dict[str, Any]:
+        calibration_reads.append((env.steps, threading.current_thread()))
+        if env.steps and not camera_available:
+            return {}
+        return {
+            camera: {
+                "name": "robot0_agentview_left",
+                "height": 2,
+                "width": 2,
+                "intrinsics": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                "extrinsics": [
+                    [1.0, 0.0, 0.0, float(env.steps)],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+            }
+        }
+
+    def encode(image: object) -> bytes:
+        if environment.steps and image_encoding_fails:
+            raise OSError("image encoding failed")
+        return b"png"
+
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.robotics.backends.robocasa._camera_metadata",
+        camera_metadata,
+    )
+    backend = RoboCasaBackend(
+        environment_factory=lambda task, simulator_seed: environment,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        enable_depth=True,
+        image_encoder=encode,
+        depth_converter=lambda env, depth: depth,
+    )
+    try:
+        initial = backend.reset(_task(), _context()).observation
+        transition = backend.execute(_action())
+        assert [step for step, _ in calibration_reads] == [0, 1]
+        assert all(worker is backend._gl_thread for _, worker in calibration_reads)
+        # Published observations remain snapshots even as the live camera moves.
+        assert initial.backend_metadata["cameras"][camera]["extrinsics"][0][3] == 0.0
+        if camera_available:
+            metadata = transition.observation.backend_metadata["cameras"][camera]
+            assert metadata["extrinsics"][0][3] == 1.0
+            point = backend.back_project(camera=camera, pixel_x=0, pixel_y=0)
+            assert point.world_xyz == pytest.approx((1.0, 1.5, 1.5))
+            assert point.steps_used == 1
+        else:
+            assert "cameras" not in transition.observation.backend_metadata
+            with pytest.raises(RuntimeError, match="no depth for camera"):
+                backend.back_project(camera=camera, pixel_x=0, pixel_y=0)
+        if image_encoding_fails:
+            assert "observation_warning" in transition.observation.backend_metadata
+    finally:
+        backend.close()
+
+
 def test_robocasa_depth_failure_keeps_images_and_the_transition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -377,6 +452,36 @@ def test_robocasa_close_from_the_gl_thread_degrades_gracefully(tmp_path: Path) -
     backend._on_gl_thread(backend.close)
 
     assert backend._closed is True
+
+
+def test_robocasa_factory_failure_releases_gl_worker_and_allows_retry(
+    tmp_path: Path,
+) -> None:
+    environment = _Environment(succeeds_after=None)
+    calls = 0
+
+    def factory(task: RobotTask, simulator_seed: int) -> _Environment:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("environment construction failed")
+        return environment
+
+    backend = RoboCasaBackend(
+        environment_factory=factory,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"png",
+    )
+
+    with pytest.raises(RuntimeError, match="environment construction failed"):
+        backend.reset(_task(), _context())
+
+    assert backend._gl_executor is None
+    assert backend._gl_thread is None
+
+    reset = backend.reset(_task(), _context())
+    assert reset.observation.state["proprio"]["robot0_proprio-state"] == (0.0, 0.0)
+    backend.close()
 
 
 def test_robocasa_degraded_step_observation_keeps_the_environment_block(

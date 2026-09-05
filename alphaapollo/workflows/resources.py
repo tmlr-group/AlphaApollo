@@ -44,11 +44,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from alphaapollo.common.execution.process_group import signal_process_group
 from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
 from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
 from alphaapollo.reasoning.robotics.methods.agentic import (
+    EVALUATION_TOOL_IDS,
     PERCEPTION_TOOL_IDS,
     validate_evaluation_tool_ids,
 )
@@ -101,6 +103,28 @@ __all__ = [
 
 # Compatibility export; semantic ownership remains in Reasoning.
 PROFILE_OWNED_OPTION_KEYS = _PROFILE_OWNED_OPTION_KEYS
+
+_CODEX_ROBOTICS_AGENT = "codex"
+_CODEX_ROBOTICS_MODEL = "gpt-5.6-luna"
+_CODEX_ROBOTICS_REASONING_EFFORT = "low"
+_CODEX_ROBOTICS_MAX_TURNS = 60
+_CODEX_ROBOTICS_MAX_VLA_ACTIONS = 25
+_CODEX_ROBOTICS_ENVIRONMENT_TOOL_TIMEOUT_S = 720.0
+_CODEX_ROBOTICS_POST_TERMINATION_GRACE_S = 30.0
+_CODEX_ROBOTICS_SESSION_TIMEOUT_S = 900.0
+_CODEX_ROBOTICS_PROVIDER_TIMEOUT_S = 300.0
+_CODEX_ROBOTICS_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
+_CODEX_ROBOTICS_PROFILE = "mcp-only-app-server-v1"
+_CODEX_ROBOTICS_AUTH_MODES = frozenset({"api_key", "subscription"})
+_CODEX_ROBOTICS_API_KEY_ENDPOINT_IDENTITY = "openai-responses-v1"
+_CODEX_ROBOTICS_PROVIDER_KEY_ENV = "CODEX_API_KEY"
+_CODEX_ROBOTICS_SUBSCRIPTION_CREDENTIAL_SOURCE = "codex_auth_file"
+_CODEX_ROBOTICS_SUBSCRIPTION_PROTOCOL = "chatgptAuthTokens"
+_CODEX_ROBOTICS_TOOL_IDS = EVALUATION_TOOL_IDS
+_CODEX_ROBOTICS_PERCEPTION_PROVIDER = "sam3-hf"
+_CODEX_ROBOTICS_PERCEPTION_MODEL = "facebook/sam3"
+_CODEX_ROBOTICS_PERCEPTION_TIMEOUT_S = 30.0
+_CODEX_TASK_SOCKET_PUBLIC_PATH = Path("/workspace/.alphaapollo-task.sock")
 
 _PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
 _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
@@ -482,7 +506,13 @@ def _validate_composition_config(
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
     if config.execution.mode == "robotics_evaluation":
-        _validate_robotics_evaluation_config(config)
+        resolved_external_runners: dict[str, CliRunner | None] = {}
+        _validate_robotics_evaluation_config(
+            config,
+            external_runners=resolved_external_runners,
+        )
+        if external_runners is not None:
+            external_runners.update(resolved_external_runners)
         return {}
     resolved_external_runners: dict[str, CliRunner | None] = {}
     for name, resource in config.runtimes.items():
@@ -820,11 +850,23 @@ def _external_session_options(
     if environment_backed:
         agent = options["agent"]
         if agent == "codex":
-            raise ConfigError(
-                f"{where} cannot use an Environment because Codex cannot disable all "
-                "native execution tools; use environment.type 'none' or agent "
-                "'codex_via_pi'"
-            )
+            if session.get("profile") != _CODEX_ROBOTICS_PROFILE:
+                raise ConfigError(
+                    f"{where} cannot use an Environment because Codex cannot disable all "
+                    "native execution tools; use environment.type 'none', agent "
+                    f"'codex_via_pi', or the reviewed app-server profile "
+                    f"{_CODEX_ROBOTICS_PROFILE!r}"
+                )
+            if "mcp_servers" in session:
+                raise ConfigError(
+                    f"{where}.options.session.mcp_servers is owned by the strict Codex profile"
+                )
+            session["model"] = options["model"]
+            # The Runtime binds the authenticated per-Episode task socket after
+            # Environment initialization. The app-server session constructs the
+            # sole MCP declaration from that capability; a legacy stdio bridge
+            # here would create a second authority and reopen the checkout.
+            return session
         if agent == "claude_code":
             native_tools = session.get("tools")
             if native_tools not in (None, (), []):
@@ -1309,6 +1351,7 @@ def _build_runtime(
     tools: Sequence[Mapping[str, Any]],
     tool_ids: Sequence[str] = (),
     external_runner: CliRunner | None = None,
+    external_session_overrides: Mapping[str, Any] | None = None,
 ) -> tuple[object, object | None]:
     options = _thaw_json(resource.options)
     if resource.type == "external":
@@ -1319,6 +1362,7 @@ def _build_runtime(
                 tool_ids,
                 environment_factory=environment_factory,
                 runner=external_runner,
+                session_overrides=external_session_overrides,
                 where=f"runtimes.{name}",
             ),
             None,
@@ -1353,21 +1397,38 @@ def _build_external_runtime(
     *,
     environment_factory: Any = None,
     runner: CliRunner | None = None,
+    session_overrides: Mapping[str, Any] | None = None,
     where: str,
 ) -> object:
     from alphaapollo.reasoning.runtime.external import session_factory
     from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 
     agent = options["agent"]
+    strict_task_socket = (
+        environment_factory is not None
+        and agent == _CODEX_ROBOTICS_AGENT
+        and isinstance(options.get("session"), Mapping)
+        and options["session"].get("profile") == _CODEX_ROBOTICS_PROFILE
+    )
+    session_options = _external_session_options(
+        resource,
+        tool_ids,
+        where=where,
+        environment_backed=environment_factory is not None,
+    )
+    if session_overrides is not None:
+        if not strict_task_socket or not isinstance(session_overrides, Mapping):
+            raise TypeError("external session overrides require the reviewed task-socket profile")
+        overlap = set(session_options) & set(session_overrides)
+        if overlap:
+            raise ValueError(
+                f"external session overrides cannot replace configured fields: {sorted(overlap)}"
+            )
+        session_options.update(_thaw_json(session_overrides))
     return ExternalAgentRuntime(
         session_factory(
             agent,
-            _external_session_options(
-                resource,
-                tool_ids,
-                where=where,
-                environment_backed=environment_factory is not None,
-            ),
+            session_options,
             runner=runner,
         ),
         agent=agent,
@@ -1377,6 +1438,11 @@ def _build_external_runtime(
         reuse_workspace=options.get("reuse_workspace", False),
         concurrency=options.get("concurrency", 1),
         environment_factory=environment_factory,
+        environment_capability_transport=("mcp_task_socket" if strict_task_socket else "legacy"),
+        environment_tool_ids=(tool_ids if strict_task_socket else ()),
+        environment_task_socket_public_path=(
+            _CODEX_TASK_SOCKET_PUBLIC_PATH if strict_task_socket else None
+        ),
         post_termination_grace_s=options.get("post_termination_grace_s", 30.0),
     )
 
@@ -1729,7 +1795,11 @@ def _openpi_adapter_for_benchmark(benchmark: str) -> tuple[object, object]:
     return selected
 
 
-def _validate_robotics_evaluation_config(config: RunConfig) -> None:
+def _validate_robotics_evaluation_config(
+    config: RunConfig,
+    *,
+    external_runners: dict[str, CliRunner | None] | None = None,
+) -> None:
     _validate_evaluation_profile_ownership(config)
     profile = config.evaluation_profile
     assert profile is not None
@@ -1828,7 +1898,14 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
         raise ConfigError("robotics evaluation driver.type must be fake, direct, or agent")
     driver_options = _closed_options(
         config.driver.options,
-        allowed={"runtime", "system_prompt", "max_vla_actions", "tool_timeout_s", "perception"},
+        allowed={
+            "runtime",
+            "system_prompt",
+            "max_turns",
+            "max_vla_actions",
+            "tool_timeout_s",
+            "perception",
+        },
         required={"runtime", "system_prompt"},
         where="driver.options",
     )
@@ -1841,10 +1918,18 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     tool_timeout = driver_options.get("tool_timeout_s")
     if tool_timeout is not None:
         _positive_finite_number(tool_timeout, "driver.options.tool_timeout_s")
+    driver_max_turns = driver_options.get("max_turns")
+    if driver_max_turns is not None:
+        _positive_int(driver_max_turns, "driver.options.max_turns")
 
     runtime = config.runtimes[runtime_name]
     if runtime.type not in {"alphaapollo", "external"}:
         raise ConfigError("robotics Agent runtime.type must be 'alphaapollo' or 'external'")
+    if runtime.type != "external" and driver_max_turns is not None:
+        raise ConfigError(
+            "driver.options.max_turns is reserved for a frozen external-agent condition; "
+            "AlphaApollo runtimes own their turn limit"
+        )
     external_runner = _validate_runtime_resource(runtime_name, runtime)
     runtime_options = _thaw_json(runtime.options)
     tools = _configured_runtime_tools(runtime, where=f"runtime {runtime_name!r}")
@@ -1876,11 +1961,11 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             where="driver.options.perception",
             require_model=True,
         )
-    if runtime.type == "external":
+    if runtime.type == "external" and runtime_options["agent"] == "pi":
         if config.execution.scope != "diagnostic":
             raise ConfigError("configured-default Pi robotics runs are diagnostic-only")
-        if runtime_options["agent"] != "pi":
-            raise ConfigError("external robotics evaluation currently requires agent 'pi'")
+        if driver_max_turns is not None:
+            raise ConfigError("configured-default Pi robotics cannot set driver.options.max_turns")
         if not _uses_pi_configured_default(runtime_options):
             raise ConfigError(
                 "external Pi robotics currently requires session.configured_default=true"
@@ -1947,6 +2032,418 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             "robotics Agent runtime sampling.provider_options must be empty so the resolved "
             "method identity cannot omit provider-specific result-affecting fields"
         )
+    if runtime.type == "external":
+        if runtime_options["agent"] != _CODEX_ROBOTICS_AGENT:
+            raise ConfigError(
+                "external robotics evaluation requires the reviewed agent 'codex' "
+                "or configured-default agent 'pi'"
+            )
+        _validate_codex_robotics_runtime(
+            config,
+            runtime_name=runtime_name,
+            runtime_options=runtime_options,
+            driver_options=driver_options,
+            tools=tools,
+            runner=external_runner,
+        )
+        if external_runners is not None:
+            external_runners[runtime_name] = external_runner
+
+
+def _validate_codex_robotics_runtime(
+    config: RunConfig,
+    *,
+    runtime_name: str,
+    runtime_options: Mapping[str, Any],
+    driver_options: Mapping[str, Any],
+    tools: Sequence[str],
+    runner: CliRunner | None,
+) -> None:
+    """Validate the one reviewed native-Codex robotics condition.
+
+    This is deliberately a frozen evaluation profile, not a general Codex
+    configuration surface. In particular, the provider URL and credential are
+    host-only inputs and the Bubblewrap child receives no forwarded environment
+    variables or path-selected runtime assets.
+    """
+
+    where = f"runtime {runtime_name!r}"
+    if config.execution.scope != "diagnostic":
+        raise ConfigError("external Codex robotics runs are diagnostic-only")
+    if config.memory is not None:
+        raise ConfigError("external Codex robotics cannot configure Agent memory")
+    if runtime_options["agent"] != _CODEX_ROBOTICS_AGENT:
+        raise ConfigError("external robotics evaluation requires agent 'codex' or 'pi'")
+    if runtime_options["model"] != _CODEX_ROBOTICS_MODEL:
+        raise ConfigError(f"external Codex robotics requires model {_CODEX_ROBOTICS_MODEL!r}")
+    if runtime_options.get("concurrency", 1) != 1:
+        raise ConfigError("external Codex robotics runtime concurrency must be 1")
+    if runtime_options.get("post_termination_grace_s") != (
+        _CODEX_ROBOTICS_POST_TERMINATION_GRACE_S
+    ):
+        raise ConfigError(
+            "external Codex robotics requires post_termination_grace_s="
+            f"{int(_CODEX_ROBOTICS_POST_TERMINATION_GRACE_S)}"
+        )
+    if runtime_options.get("workspace_root") is not None:
+        raise ConfigError("external Codex robotics cannot set a custom workspace_root")
+    if runtime_options.get("keep_workspaces", False):
+        raise ConfigError("external Codex robotics cannot keep task workspaces")
+    if runtime_options.get("reuse_workspace", False):
+        raise ConfigError("external Codex robotics cannot reuse task workspaces")
+    if driver_options.get("max_turns") != _CODEX_ROBOTICS_MAX_TURNS:
+        raise ConfigError(
+            f"external Codex robotics requires driver.options.max_turns={_CODEX_ROBOTICS_MAX_TURNS}"
+        )
+    if driver_options.get("max_vla_actions") != _CODEX_ROBOTICS_MAX_VLA_ACTIONS:
+        raise ConfigError(
+            "external Codex robotics requires driver.options.max_vla_actions="
+            f"{_CODEX_ROBOTICS_MAX_VLA_ACTIONS}"
+        )
+    if driver_options.get("tool_timeout_s") != _CODEX_ROBOTICS_ENVIRONMENT_TOOL_TIMEOUT_S:
+        raise ConfigError(
+            "external Codex robotics requires driver.options.tool_timeout_s="
+            f"{int(_CODEX_ROBOTICS_ENVIRONMENT_TOOL_TIMEOUT_S)}"
+        )
+    if tuple(tools) != _CODEX_ROBOTICS_TOOL_IDS:
+        raise ConfigError(
+            f"{where}.options.tools must exactly match the reviewed Codex robotics grant "
+            f"{list(_CODEX_ROBOTICS_TOOL_IDS)}"
+        )
+    _validate_codex_robotics_perception(driver_options.get("perception"))
+
+    from alphaapollo.reasoning.runtime.external.launchers.bubblewrap import BubblewrapCliRunner
+
+    launcher = runtime_options.get("launcher")
+    if not isinstance(launcher, Mapping) or launcher.get("type") != "bubblewrap":
+        raise ConfigError("external Codex robotics requires launcher.type='bubblewrap'")
+    launcher_options = launcher.get("options", {})
+    if not isinstance(launcher_options, Mapping):
+        raise ConfigError("external Codex robotics requires launcher.options to be a mapping")
+    if launcher_options.get("network", "none") != "none":
+        raise ConfigError("external Codex robotics requires launcher.options.network='none'")
+    if tuple(launcher_options.get("pass_env", ())) != ():
+        raise ConfigError("external Codex robotics cannot forward host environment variables")
+    if dict(launcher_options.get("runtime_assets", {})) != {}:
+        raise ConfigError(
+            "external Codex robotics runtime assets come only from the verified release manifest"
+        )
+    if launcher_options.get("max_output_bytes") != _CODEX_ROBOTICS_MAX_OUTPUT_BYTES:
+        raise ConfigError(
+            "external Codex robotics requires launcher.options.max_output_bytes="
+            f"{_CODEX_ROBOTICS_MAX_OUTPUT_BYTES}"
+        )
+    if not isinstance(runner, BubblewrapCliRunner) or not runner.strict:
+        raise ConfigError("external Codex robotics requires a strict Bubblewrap runner")
+
+    session = _closed_options(
+        runtime_options.get("session", {}),
+        allowed={
+            "profile",
+            "auth_mode",
+            "timeout_s",
+            "reasoning_effort",
+            "release_manifest",
+            "release_root",
+            "provider",
+        },
+        required={
+            "profile",
+            "auth_mode",
+            "timeout_s",
+            "reasoning_effort",
+            "release_manifest",
+            "release_root",
+            "provider",
+        },
+        where=f"{where}.options.session",
+    )
+    if session["profile"] != _CODEX_ROBOTICS_PROFILE:
+        raise ConfigError(
+            f"external Codex robotics requires session.profile={_CODEX_ROBOTICS_PROFILE!r}"
+        )
+    auth_mode = session["auth_mode"]
+    if not isinstance(auth_mode, str) or auth_mode not in _CODEX_ROBOTICS_AUTH_MODES:
+        raise ConfigError(
+            "external Codex robotics requires session.auth_mode to be exactly "
+            "'api_key' or 'subscription'"
+        )
+    if (
+        _positive_finite_number(session["timeout_s"], f"{where}.options.session.timeout_s")
+        != _CODEX_ROBOTICS_SESSION_TIMEOUT_S
+    ):
+        raise ConfigError(
+            "external Codex robotics requires session.timeout_s="
+            f"{int(_CODEX_ROBOTICS_SESSION_TIMEOUT_S)}"
+        )
+    if session["reasoning_effort"] != _CODEX_ROBOTICS_REASONING_EFFORT:
+        raise ConfigError(
+            "external Codex robotics requires session.reasoning_effort="
+            f"{_CODEX_ROBOTICS_REASONING_EFFORT!r}"
+        )
+    _absolute_non_root_path(
+        session["release_manifest"],
+        where=f"{where}.options.session.release_manifest",
+    )
+    _absolute_non_root_path(
+        session["release_root"],
+        where=f"{where}.options.session.release_root",
+    )
+    _validate_codex_provider(
+        session["provider"],
+        auth_mode=auth_mode,
+        where=f"{where}.options.session.provider",
+    )
+
+
+def _absolute_non_root_path(value: object, *, where: str) -> Path:
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{where} must be a non-empty absolute path")
+    path = Path(value)
+    if not path.is_absolute() or path == Path(path.anchor):
+        raise ConfigError(f"{where} must be a non-root absolute path")
+    return path
+
+
+def _validate_codex_provider(value: object, *, auth_mode: object, where: str) -> None:
+    if auth_mode == "api_key":
+        provider = _closed_options(
+            value,
+            allowed={"base_url", "api_key_env", "endpoint_identity", "request_timeout_s"},
+            required={"base_url", "api_key_env", "endpoint_identity", "request_timeout_s"},
+            where=where,
+        )
+    elif auth_mode == "subscription":
+        provider = _closed_options(
+            value,
+            allowed={
+                "credential_source",
+                "auth_file",
+                "endpoint_identity",
+                "request_timeout_s",
+            },
+            required={
+                "credential_source",
+                "auth_file",
+                "endpoint_identity",
+                "request_timeout_s",
+            },
+            where=where,
+        )
+    else:
+        raise ConfigError(
+            "external Codex robotics requires session.auth_mode to be exactly "
+            "'api_key' or 'subscription'"
+        )
+    if (
+        _positive_finite_number(
+            provider["request_timeout_s"],
+            f"{where}.request_timeout_s",
+        )
+        != _CODEX_ROBOTICS_PROVIDER_TIMEOUT_S
+    ):
+        raise ConfigError(
+            f"{where}.request_timeout_s must be {int(_CODEX_ROBOTICS_PROVIDER_TIMEOUT_S)}"
+        )
+    if auth_mode == "api_key":
+        _validate_codex_api_key_provider(provider, where=where)
+    else:
+        _validate_codex_subscription_provider(provider, where=where)
+
+
+def _validate_codex_api_key_provider(provider: Mapping[str, Any], *, where: str) -> None:
+    base_url = provider["base_url"]
+    try:
+        parsed = urlsplit(base_url) if isinstance(base_url, str) else None
+        port = None if parsed is None else parsed.port
+    except ValueError as exc:
+        raise ConfigError(f"{where}.base_url must be an HTTP(S) URL without credentials") from exc
+    if (
+        parsed is None
+        or parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or (port is not None and port <= 0)
+        or parsed.path.rstrip("/") != "/v1"
+        or parsed.query
+        or parsed.fragment
+        or (parsed.scheme == "http" and parsed.hostname not in {"127.0.0.1", "::1", "localhost"})
+    ):
+        raise ConfigError(
+            f"{where}.base_url must be an HTTPS /v1 URL (or an HTTP loopback /v1 URL) "
+            "without credentials"
+        )
+    if provider["api_key_env"] != _CODEX_ROBOTICS_PROVIDER_KEY_ENV:
+        raise ConfigError(f"{where}.api_key_env must be {_CODEX_ROBOTICS_PROVIDER_KEY_ENV!r}")
+    api_key = os.environ.get(_CODEX_ROBOTICS_PROVIDER_KEY_ENV)
+    if api_key is None or not api_key.strip():
+        raise ConfigError(
+            "external Codex robotics requires non-empty host environment variable "
+            f"{_CODEX_ROBOTICS_PROVIDER_KEY_ENV}"
+        )
+    if provider["endpoint_identity"] != _CODEX_ROBOTICS_API_KEY_ENDPOINT_IDENTITY:
+        raise ConfigError(
+            f"{where}.endpoint_identity must be {_CODEX_ROBOTICS_API_KEY_ENDPOINT_IDENTITY!r}"
+        )
+
+
+def _validate_codex_subscription_provider(
+    provider: Mapping[str, Any],
+    *,
+    where: str,
+) -> None:
+    from alphaapollo.reasoning.runtime.external.agents._codex.subscription import (
+        CHATGPT_SUBSCRIPTION_ENDPOINT_IDENTITY,
+        SubscriptionCredentialError,
+        probe_subscription_auth_file,
+    )
+
+    if provider["credential_source"] != _CODEX_ROBOTICS_SUBSCRIPTION_CREDENTIAL_SOURCE:
+        raise ConfigError(
+            f"{where}.credential_source must be {_CODEX_ROBOTICS_SUBSCRIPTION_CREDENTIAL_SOURCE!r}"
+        )
+    if provider["endpoint_identity"] != CHATGPT_SUBSCRIPTION_ENDPOINT_IDENTITY:
+        raise ConfigError(
+            f"{where}.endpoint_identity must be {CHATGPT_SUBSCRIPTION_ENDPOINT_IDENTITY!r}"
+        )
+    auth_file = _absolute_non_root_path(provider["auth_file"], where=f"{where}.auth_file")
+    try:
+        probe_subscription_auth_file(auth_file)
+    except (OSError, SubscriptionCredentialError, TypeError, ValueError):
+        raise ConfigError(
+            "external Codex subscription could not validate its secure host auth file"
+        ) from None
+
+
+def _validate_codex_robotics_perception(perception: object) -> None:
+    """Require the frozen SAM3 identity without persisting its endpoint."""
+
+    resource = _nested_resource(perception, where="driver.options.perception")
+    options = _thaw_json(resource.options)
+    endpoint = options.get("endpoint")
+    try:
+        parsed = urlsplit(endpoint) if isinstance(endpoint, str) else None
+        port = None if parsed is None else parsed.port
+    except ValueError as exc:
+        raise ConfigError(
+            "external Codex robotics requires driver.options.perception.options.endpoint "
+            "to be an HTTP(S) URL without embedded credentials"
+        ) from exc
+    if (
+        resource.type != "mcp"
+        or parsed is None
+        or parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or (port is not None and port <= 0)
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ConfigError(
+            "external Codex robotics requires driver.options.perception.options.endpoint "
+            "to be an HTTP(S) URL without embedded credentials"
+        )
+    expected = {
+        "type": "mcp",
+        "provider": _CODEX_ROBOTICS_PERCEPTION_PROVIDER,
+        "model": _CODEX_ROBOTICS_PERCEPTION_MODEL,
+        "identity_verified": False,
+        "config": {
+            "segment_tool_name": "segment",
+            "detect_tool_name": "detect_objects",
+            "timeout_s": _CODEX_ROBOTICS_PERCEPTION_TIMEOUT_S,
+        },
+    }
+    if _robotics_perception_identity(perception) != expected:
+        raise ConfigError("external Codex robotics requires the reviewed SAM3 perception identity")
+
+
+def _preflight_codex_robotics_runtime(
+    runtime_options: Mapping[str, Any],
+    *,
+    runner: CliRunner | None,
+) -> dict[str, Any]:
+    """Resolve only location-free Codex identity before any robot service starts."""
+
+    from alphaapollo.reasoning.runtime.external.agents._codex.release import (
+        CodexReleaseError,
+        verify_codex_release,
+    )
+    from alphaapollo.reasoning.runtime.external.launchers.bubblewrap import (
+        BubblewrapCliRunner,
+        BubblewrapLauncherError,
+    )
+
+    if not isinstance(runner, BubblewrapCliRunner):
+        raise ConfigError("external Codex robotics requires a Bubblewrap runner")
+    session = dict(runtime_options["session"])
+    release = None
+    try:
+        launcher_identity = runner.preflight()
+        release = verify_codex_release(
+            Path(session["release_manifest"]),
+            release_root=Path(session["release_root"]),
+        )
+        release_identity = {
+            "manifest_sha256": release.manifest_sha256,
+            "upstream_version": release.upstream_version,
+            "upstream_revision": release.upstream_revision,
+            "upstream_source_sha256": release.upstream_source_sha256,
+            "patch_identity": release.patch_identity,
+            "patch_sha256": release.patch_sha256,
+            "entrypoint": release.entrypoint_identity,
+            "platform": {
+                "os": release.platform_os,
+                "architecture": release.platform_architecture,
+                "libc": release.platform_libc,
+            },
+            "artifacts": {
+                artifact.role: {
+                    "sha256": artifact.sha256,
+                    "mode": artifact.mode,
+                }
+                for artifact in release.artifacts
+            },
+            "expected_version": release.expected_version,
+            "expected_user_agent": release.expected_user_agent,
+            "verification": {
+                "closed_manifest": True,
+                "artifact_sha256": True,
+                "artifact_mode": True,
+                "immutable_artifact_snapshot": True,
+                "entrypoint_provenance_schema": True,
+                "platform": True,
+                "pinned_file_descriptors": True,
+            },
+        }
+        identity = {
+            "launcher": {
+                "type": "bubblewrap",
+                "version": launcher_identity.version_string,
+                "executable_sha256": launcher_identity.executable_sha256,
+                "network": "none",
+                "nested_user_namespaces": False,
+                "empty_home": True,
+                "workspace_policy": "fresh-episode-only",
+                "max_output_bytes": runner.max_output_bytes,
+                "provider_credential_in_sandbox": False,
+            },
+            "release": release_identity,
+        }
+        validate_location_free_identity(
+            identity,
+            path="$.method.generation_backend.config",
+        )
+        return identity
+    except (CodexReleaseError, BubblewrapLauncherError, OSError, ValueError) as exc:
+        raise ConfigError(
+            "external Codex robotics could not verify its reviewed release and sandbox"
+        ) from exc
+    finally:
+        if release is not None:
+            release.close()
 
 
 def _positive_finite_number(value: object, where: str) -> float:
@@ -2260,37 +2757,49 @@ def compose_robotics_evaluation_resources(
     journal stays with the run whose Episodes it describes.
     """
 
-    _validate_robotics_evaluation_config(config)
+    external_runners: dict[str, CliRunner | None] = {}
+    _validate_robotics_evaluation_config(
+        config,
+        external_runners=external_runners,
+    )
     backend_resource = _nested_resource(
         config.environment.options["backend"], where="environment.options.backend"
     )
     assert config.driver is not None
     pi_configured_default = False
     pi_runner_version: str | None = None
+    codex_preflight_identity: Mapping[str, Any] | None = None
     if config.driver.type == "agent":
         driver_options = _thaw_json(config.driver.options)
-        runtime_resource = config.runtimes[driver_options["runtime"]]
+        runtime_name = driver_options["runtime"]
+        runtime_resource = config.runtimes[runtime_name]
         if runtime_resource.type == "external":
-            from alphaapollo.reasoning.runtime.external.agents.pi import (
-                probe_pi_cli_version,
-                probe_pi_configured_default,
-            )
-
             runtime_options = _thaw_json(runtime_resource.options)
             pi_configured_default = _uses_pi_configured_default(runtime_options)
-            try:
-                pi_runner_version = probe_pi_cli_version()
-                validate_location_free_identity(
-                    pi_runner_version,
-                    path="$.method.generation_backend.runner_version",
+            if pi_configured_default:
+                from alphaapollo.reasoning.runtime.external.agents.pi import (
+                    probe_pi_cli_version,
+                    probe_pi_configured_default,
                 )
-                default_identity = probe_pi_configured_default()
-                if default_identity.provider == "openai-codex":
-                    raise ValueError("Pi's configured default provider cannot be openai-codex")
-            except (RuntimeError, ValueError) as exc:
-                raise ConfigError(
-                    "external Pi robotics could not validate Pi's configured default"
-                ) from exc
+
+                try:
+                    pi_runner_version = probe_pi_cli_version()
+                    validate_location_free_identity(
+                        pi_runner_version,
+                        path="$.method.generation_backend.runner_version",
+                    )
+                    default_identity = probe_pi_configured_default()
+                    if default_identity.provider == "openai-codex":
+                        raise ValueError("Pi's configured default provider cannot be openai-codex")
+                except (RuntimeError, ValueError) as exc:
+                    raise ConfigError(
+                        "external Pi robotics could not validate Pi's configured default"
+                    ) from exc
+            elif runtime_options["agent"] == _CODEX_ROBOTICS_AGENT:
+                codex_preflight_identity = _preflight_codex_robotics_runtime(
+                    runtime_options,
+                    runner=external_runners.get(runtime_name),
+                )
     if config.driver.type == "fake":
         fixture_identity, decision = _fake_evaluation_method_spec(config.driver)
         evaluation_method = _FakeEvaluationMethod(decision)
@@ -2417,9 +2926,16 @@ def compose_robotics_evaluation_resources(
             runtime_name = options["runtime"]
             runtime_resource = config.runtimes[runtime_name]
             runtime_options = _thaw_json(runtime_resource.options)
-            runtime_max_turns = (
-                None if pi_configured_default else int(runtime_options.get("max_turns", 6))
+            is_external_codex = (
+                runtime_resource.type == "external"
+                and runtime_options["agent"] == _CODEX_ROBOTICS_AGENT
             )
+            if pi_configured_default:
+                runtime_max_turns = None
+            elif is_external_codex:
+                runtime_max_turns = int(options["max_turns"])
+            else:
+                runtime_max_turns = int(runtime_options.get("max_turns", 6))
             granted_tools = validate_evaluation_tool_ids(
                 _configured_runtime_tools(runtime_resource, where=f"runtime {runtime_name!r}")
             )
@@ -2451,7 +2967,24 @@ def compose_robotics_evaluation_resources(
             )
             # Same tuple the Environment publishes, so the schema the model is
             # given is the schema the handler enforces.
-            catalog = ToolCatalog(bridge.tool_specs())
+            tool_specs = bridge.tool_specs()
+            catalog = ToolCatalog(tool_specs)
+            codex_mcp_schema_sha256: str | None = None
+            if is_external_codex:
+                from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+                    mcp_tool_schema_sha256,
+                )
+
+                codex_mcp_schema_sha256 = mcp_tool_schema_sha256(
+                    tuple(
+                        {
+                            "name": spec.tool_id,
+                            "description": spec.description,
+                            "inputSchema": spec.parameters,
+                        }
+                        for spec in tool_specs
+                    )
+                )
             runtime, owned_generation_backend = _build_runtime(
                 runtime_name,
                 runtime_resource,
@@ -2459,6 +2992,22 @@ def compose_robotics_evaluation_resources(
                 verifier_formats={},
                 tools=tuple(spec.to_openai_tool() for spec in catalog.list_specs()),
                 tool_ids=granted_tools,
+                external_runner=external_runners.get(runtime_name),
+                external_session_overrides=(
+                    {
+                        "expected_manifest_sha256": codex_preflight_identity["release"][
+                            "manifest_sha256"
+                        ],
+                        "expected_launcher_version": codex_preflight_identity["launcher"][
+                            "version"
+                        ],
+                        "expected_launcher_sha256": codex_preflight_identity["launcher"][
+                            "executable_sha256"
+                        ],
+                    }
+                    if is_external_codex and codex_preflight_identity is not None
+                    else None
+                ),
             )
             if owned_generation_backend is not None:
                 owned.append(owned_generation_backend)
@@ -2467,34 +3016,80 @@ def compose_robotics_evaluation_resources(
             evaluation_method = AgenticEvaluationMethod(bridge)
             sampling = dict(runtime_options.get("sampling", {}))
             if runtime_resource.type == "external":
-                if pi_runner_version is None:
-                    raise RuntimeError("external Pi runner version was not resolved")
                 session = dict(runtime_options.get("session", {}))
-                generation_identity: dict[str, Any] = {
-                    "type": "external",
-                    "agent": "pi",
-                    "runner": "pi",
-                    "runner_version": pi_runner_version,
-                    "identity_verified": False,
-                    "model_selection": "pi_configured_default",
-                    "requested_model_label": runtime_options["model"],
-                    "config": {
-                        "session_timeout_s": session["timeout_s"],
-                        "post_termination_grace_s": runtime_options.get(
-                            "post_termination_grace_s", 30
-                        ),
+                if pi_configured_default:
+                    if pi_runner_version is None:
+                        raise RuntimeError("external Pi runner version was not resolved")
+                    generation_identity = {
+                        "type": "external",
+                        "agent": "pi",
+                        "runner": "pi",
+                        "runner_version": pi_runner_version,
+                        "identity_verified": False,
+                        "model_selection": "pi_configured_default",
+                        "requested_model_label": runtime_options["model"],
+                        "config": {
+                            "session_timeout_s": session["timeout_s"],
+                            "post_termination_grace_s": runtime_options.get(
+                                "post_termination_grace_s", 30
+                            ),
+                            "reasoning": "provider_default",
+                        },
+                    }
+                    image_history_messages = session["image_history_messages"]
+                    sampling_identity = {
+                        "temperature": None,
+                        "max_tokens": None,
+                        "top_p": None,
+                        "seed": None,
+                        "tool_choice": None,
                         "reasoning": "provider_default",
-                    },
-                }
-                image_history_messages = session["image_history_messages"]
-                sampling_identity = {
-                    "temperature": None,
-                    "max_tokens": None,
-                    "top_p": None,
-                    "seed": None,
-                    "tool_choice": None,
-                    "reasoning": "provider_default",
-                }
+                    }
+                else:
+                    if codex_preflight_identity is None:
+                        raise RuntimeError("external Codex identity was not resolved")
+                    if codex_mcp_schema_sha256 is None:
+                        raise RuntimeError("external Codex MCP schema identity was not resolved")
+                    provider = session["provider"]
+                    codex_auth_identity = {"auth_mode": session["auth_mode"]}
+                    if session["auth_mode"] == "subscription":
+                        codex_auth_identity["codex_auth_protocol"] = (
+                            _CODEX_ROBOTICS_SUBSCRIPTION_PROTOCOL
+                        )
+                    generation_identity = {
+                        "type": "external",
+                        "agent": _CODEX_ROBOTICS_AGENT,
+                        "runner": "codex_app_server",
+                        "runner_version": codex_preflight_identity["release"]["expected_version"],
+                        "identity_verified": True,
+                        "model_selection": "fixed",
+                        "requested_model_label": runtime_options["model"],
+                        "config": {
+                            "profile": session["profile"],
+                            **codex_auth_identity,
+                            "session_timeout_s": session["timeout_s"],
+                            "post_termination_grace_s": runtime_options.get(
+                                "post_termination_grace_s", 30
+                            ),
+                            "reasoning": session["reasoning_effort"],
+                            "provider": {
+                                "endpoint_identity": provider["endpoint_identity"],
+                                "request_timeout_s": provider["request_timeout_s"],
+                                "request_retries": 0,
+                            },
+                            "mcp_schema_sha256": codex_mcp_schema_sha256,
+                            **codex_preflight_identity,
+                        },
+                    }
+                    image_history_messages = None
+                    sampling_identity = {
+                        "temperature": None,
+                        "max_tokens": None,
+                        "top_p": None,
+                        "seed": None,
+                        "tool_choice": "auto",
+                        "reasoning": session["reasoning_effort"],
+                    }
             else:
                 generation_backend_config = runtime_options["backend"]
                 generation_options = generation_backend_config.get("options", {})
@@ -2555,6 +3150,18 @@ def compose_robotics_evaluation_resources(
                     requested_model_label=runtime_options["model"],
                     identity_verified=False,
                     session_timeout_s=session["timeout_s"],
+                )
+            elif is_external_codex:
+                method.update(
+                    agent=_CODEX_ROBOTICS_AGENT,
+                    runner="codex_app_server",
+                    model_selection="fixed",
+                    requested_model_label=runtime_options["model"],
+                    identity_verified=True,
+                    session_timeout_s=session["timeout_s"],
+                    tool_schema_sha256=codex_mcp_schema_sha256,
+                    release_manifest_sha256=codex_preflight_identity["release"]["manifest_sha256"],
+                    **codex_auth_identity,
                 )
             # Memory changes what the model is shown, so two runs differing only
             # in it are not the same method. The key is added only when memory

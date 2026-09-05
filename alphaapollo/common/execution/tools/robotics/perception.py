@@ -46,14 +46,17 @@ _MIN_SCORE = {
 SEGMENT_SPEC = ToolSpec(
     tool_id="segment",
     description=(
-        "Segment an object in the current camera frame with a text query; "
-        "read-only, never moves the robot. Returns per-instance score, pixel "
-        "bounding box, mask statistics, centroid_pixel, and a backend-verified "
-        "world_xyz when live metric depth is available. Phrase the "
-        "query as visible attributes plus a spatial relation — e.g. 'the "
-        "black bowl on the stove' — and avoid dataset-internal or brand "
-        "names, which ground poorly. Check the top instance is plausible "
-        "before acting on it."
+        "Locate one object you can already name in the current camera frame from a text query; "
+        "read-only, never moves the robot and does not change what the policy does. Returns "
+        "instances with label, score, pixel bounding box, centroid_pixel and mask_area_fraction, "
+        "all in pixel units of that camera's image, not normalized. world_xyz and depth_m are "
+        "filled only when the episode exposes metric depth; otherwise they are null and "
+        "grounding_valid is false, so plan on image coordinates. Phrase the query as visible "
+        "attributes plus one spatial relation to something else in view, in the form 'the [color] "
+        "[object] on the [surface]', and avoid dataset-internal or brand names, which ground "
+        "poorly. Use detect_objects instead when you cannot name the object. Check that the top "
+        "instance is plausible before acting on it; it tells you where something is, not whether "
+        "the task is done."
     ),
     parameters=object_schema(
         {
@@ -80,10 +83,13 @@ SEGMENT_SPEC = ToolSpec(
 DETECT_OBJECTS_SPEC = ToolSpec(
     tool_id="detect_objects",
     description=(
-        "Detect object instances in the current camera frame; read-only, "
-        "never moves the robot. Returns per-instance score and pixel bounding "
-        "box. Use a short visual query (attributes plus spatial relation) "
-        "rather than dataset-internal names."
+        "List the object instances visible in the current camera frame; read-only, never moves the "
+        "robot and does not change what the policy does. Returns per-instance label, score and "
+        "pixel bounding box in pixel units of that camera's image, not normalized, optionally "
+        "filtered by a short visual query -- attributes plus a spatial relation, not "
+        "dataset-internal names. Use it when you cannot name the thing you need or want an "
+        "inventory of what is in view; use segment instead to locate one object you can already "
+        "name. Like segment, it says where things are and nothing about task completion."
     ),
     parameters=object_schema(
         {

@@ -44,6 +44,7 @@ import shutil
 import tempfile
 import threading
 import time
+import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -72,8 +73,10 @@ from alphaapollo.reasoning.runtime.environment_lifecycle import (
 
 __all__ = [
     "EVENT_KINDS",
+    "ENVIRONMENT_CAPABILITY_TRANSPORTS",
     "POLICY_SOURCE_EXTERNAL_AGENT",
     "TERMINATION_REASONS",
+    "EnvironmentCapabilityBinder",
     "ExternalAgentRuntime",
     "ExternalAgentSession",
     "ExternalEvent",
@@ -84,6 +87,15 @@ __all__ = [
     "workflow_workspace_path",
 ]
 
+
+def _add_exception_note(error: BaseException, note: str) -> None:
+    """Annotate cleanup context when the running Python supports PEP 678."""
+
+    add_note = getattr(error, "add_note", None)
+    if callable(add_note):
+        add_note(note)
+
+
 #: Marks a trajectory whose text was produced by an agent we do not control.
 POLICY_SOURCE_EXTERNAL_AGENT = "external_agent"
 
@@ -92,6 +104,11 @@ POLICY_SOURCE_EXTERNAL_AGENT = "external_agent"
 EVENT_KINDS = frozenset({"message", "reasoning", "tool_call", "tool_result", "error"})
 
 TERMINATION_REASONS = frozenset({"final", "truncated", "external_error", "cancelled", "timeout"})
+
+#: The compatibility bridge remains the default. ``mcp_task_socket`` is an
+#: explicit capability because a session must bind its descriptor into the
+#: agent sandbox before the first model turn.
+ENVIRONMENT_CAPABILITY_TRANSPORTS = frozenset({"legacy", "mcp_task_socket"})
 
 _GENERATION_KINDS = frozenset({"message", "reasoning", "tool_call"})
 
@@ -187,11 +204,86 @@ class ExternalAgentSession(Protocol):
     def close(self) -> None: ...
 
 
+@runtime_checkable
+class EnvironmentCapabilityBinder(Protocol):
+    """Optional session seam for a Runtime-owned MCP task capability.
+
+    Host paths identify the descriptor and socket inode the launcher must make
+    available. ``public_socket_path`` is the absolute path advertised to the
+    launched process. No bearer token crosses this API; the mode-0600
+    descriptor remains the only credential source.
+    """
+
+    def bind_environment_capability(
+        self,
+        *,
+        descriptor_path: Path,
+        socket_path: Path,
+        public_socket_path: Path,
+        episode_id: str,
+        schema_sha256: str,
+        tools: Sequence[Mapping[str, Any]],
+    ) -> None: ...
+
+
+def _validate_environment_tool_ids(value: object) -> tuple[str, ...]:
+    """Freeze one explicit task-socket catalog without silently normalizing it."""
+
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise TypeError("environment_tool_ids must be a sequence of tool ids")
+    tool_ids = tuple(value)
+    for tool_id in tool_ids:
+        if not isinstance(tool_id, str) or not tool_id.strip():
+            raise ValueError("environment_tool_ids must contain non-empty strings")
+    if len(set(tool_ids)) != len(tool_ids):
+        raise ValueError("environment_tool_ids must not contain duplicates")
+    return tool_ids
+
+
+def _new_environment_episode_id(task_id: str) -> str:
+    """Return a fresh, bounded capability identity for one Runtime execution."""
+
+    readable = _safe_path_component(task_id, limit=48) or "episode"
+    return f"{readable}-{uuid.uuid4().hex}"
+
+
+def _bind_environment_capability(
+    session: ExternalAgentSession,
+    *,
+    descriptor_path: Path,
+    socket_path: Path,
+    public_socket_path: Path,
+    episode_id: str,
+    schema_sha256: str,
+    tools: Sequence[Mapping[str, Any]],
+) -> None:
+    """Bind a Runtime-created task capability before a session may run.
+
+    The session owns only launcher-specific projection (for example, mounting
+    the host socket at ``public_socket_path``). The Runtime retains descriptor,
+    transport, Environment, transition, and cleanup ownership.
+    """
+
+    if not isinstance(session, EnvironmentCapabilityBinder):
+        raise TypeError(
+            "mcp_task_socket transport requires the external session to expose "
+            "bind_environment_capability()"
+        )
+    session.bind_environment_capability(
+        descriptor_path=descriptor_path,
+        socket_path=socket_path,
+        public_socket_path=public_socket_path,
+        episode_id=episode_id,
+        schema_sha256=schema_sha256,
+        tools=tuple(dict(tool) for tool in tools),
+    )
+
+
 class _PostTerminationStop:
     """Arm one per-run cancellation Event after a bounded grace period."""
 
-    def __init__(self, grace_s: float) -> None:
-        self.event = threading.Event()
+    def __init__(self, grace_s: float, *, event: threading.Event | None = None) -> None:
+        self.event = event if event is not None else threading.Event()
         self._grace_s = grace_s
         self._lock = threading.Lock()
         self._armed = False
@@ -981,6 +1073,9 @@ class ExternalAgentRuntime(AgentRuntime):
         reuse_workspace: bool = False,
         concurrency: int = 1,
         environment_factory: Callable[[AgentTask], Any] | None = None,
+        environment_capability_transport: str = "legacy",
+        environment_tool_ids: Sequence[str] = (),
+        environment_task_socket_public_path: Path | str | None = None,
         temperature: float = 1.0,
         max_tokens: int = 4096,
         top_p: float = 1.0,
@@ -992,6 +1087,37 @@ class ExternalAgentRuntime(AgentRuntime):
             raise TypeError("session_factory must be callable")
         if environment_factory is not None and not callable(environment_factory):
             raise TypeError("environment_factory must be callable when provided")
+        if (
+            not isinstance(environment_capability_transport, str)
+            or environment_capability_transport not in ENVIRONMENT_CAPABILITY_TRANSPORTS
+        ):
+            raise ValueError(
+                "environment_capability_transport must be one of "
+                f"{sorted(ENVIRONMENT_CAPABILITY_TRANSPORTS)}"
+            )
+        environment_tool_ids = _validate_environment_tool_ids(environment_tool_ids)
+        if environment_capability_transport == "mcp_task_socket":
+            if environment_factory is None:
+                raise ValueError(
+                    "mcp_task_socket environment transport requires environment_factory"
+                )
+            if not environment_tool_ids:
+                raise ValueError(
+                    "mcp_task_socket environment transport requires environment_tool_ids"
+                )
+        elif environment_tool_ids:
+            raise ValueError("environment_tool_ids are only valid with mcp_task_socket transport")
+        if environment_task_socket_public_path is not None:
+            if environment_capability_transport != "mcp_task_socket":
+                raise ValueError(
+                    "environment_task_socket_public_path is only valid with "
+                    "mcp_task_socket transport"
+                )
+            public_path = Path(environment_task_socket_public_path)
+            if not public_path.is_absolute():
+                raise ValueError("environment_task_socket_public_path must be absolute")
+        else:
+            public_path = None
         for name, value in (("agent", agent), ("model", model)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string")
@@ -1025,6 +1151,9 @@ class ExternalAgentRuntime(AgentRuntime):
         self._reuse_workspace = reuse_workspace
         self._concurrency = concurrency
         self._environment_factory = environment_factory
+        self._environment_capability_transport = environment_capability_transport
+        self._environment_tool_ids = environment_tool_ids
+        self._environment_task_socket_public_path = public_path
         self._workspace_prepare = workspace_prepare
         self._workspace_observe = workspace_observe
         self._post_termination_grace_s = float(post_termination_grace_s)
@@ -1035,6 +1164,8 @@ class ExternalAgentRuntime(AgentRuntime):
         )
         self._closed = False
         self._workspace_lock = threading.Lock()
+        self._accepting_batches = True
+        self._active_cancellations: set[threading.Event] = set()
         self._reused_root: Path | None = None
         self._cleanup_reused_root: Callable[[], None] | None = None
         self._reused_workspaces: set[Path] = set()
@@ -1048,20 +1179,19 @@ class ExternalAgentRuntime(AgentRuntime):
     ) -> None:
         """Bind one composition-owned per-task workspace lifecycle before execution."""
 
-        if self._closed:
-            raise RuntimeError("ExternalAgentRuntime is closed")
-        if self._workspace_prepare is not None or self._workspace_observe is not None:
-            raise RuntimeError("workspace hooks are already configured")
         if prepare is not None and not callable(prepare):
             raise TypeError("prepare must be callable when provided")
         if observe is not None and not callable(observe):
             raise TypeError("observe must be callable when provided")
-        self._workspace_prepare = prepare
-        self._workspace_observe = observe
+        with self._workspace_lock:
+            if self._closed or not self._accepting_batches:
+                raise RuntimeError("ExternalAgentRuntime is closed")
+            if self._workspace_prepare is not None or self._workspace_observe is not None:
+                raise RuntimeError("workspace hooks are already configured")
+            self._workspace_prepare = prepare
+            self._workspace_observe = observe
 
     def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
-        if self._closed:
-            raise RuntimeError("ExternalAgentRuntime is closed")
         if isinstance(tasks, (str, bytes)) or not isinstance(tasks, Sequence):
             raise TypeError("tasks must be a sequence of AgentTask")
         materialized = tuple(tasks)
@@ -1070,8 +1200,6 @@ class ExternalAgentRuntime(AgentRuntime):
         identities = [task.task_id for task in materialized]
         if len(set(identities)) != len(identities):
             raise ValueError("tasks must have unique task_id values")
-        if not materialized:
-            return []
         if self._environment_factory is None and any(task.task_payload for task in materialized):
             raise ValueError(
                 "task_payload requires environment_factory; an external agent session "
@@ -1085,7 +1213,19 @@ class ExternalAgentRuntime(AgentRuntime):
                 {"system": task.system, "prompt": task.prompt, "metadata": dict(task.metadata)}
             )
 
-        workspaces, cleanup_workspaces = self._prepare_workspaces(materialized)
+        with self._workspace_lock:
+            if self._closed or not self._accepting_batches:
+                raise RuntimeError("ExternalAgentRuntime is closed")
+            if not materialized:
+                return []
+            cancellation_events = tuple(threading.Event() for _ in materialized)
+            self._active_cancellations.update(cancellation_events)
+
+        try:
+            workspaces, cleanup_workspaces = self._prepare_workspaces(materialized)
+        except BaseException:
+            self._finish_batch(cancellation_events)
+            raise
         sessions: list[ExternalAgentSession] = []
         environments: list[Any] = []
         environments_lock = threading.Lock()
@@ -1107,6 +1247,7 @@ class ExternalAgentRuntime(AgentRuntime):
                 rejected_post_termination_calls = 0
                 execution_error: BaseException | None = None
                 post_termination_stop: _PostTerminationStop | None = None
+                environment_capability_metadata: dict[str, Any] | None = None
                 try:
                     if self._workspace_prepare is not None:
                         self._workspace_prepare(task, workspaces[index])
@@ -1130,6 +1271,39 @@ class ExternalAgentRuntime(AgentRuntime):
                                 )
                             environments.append(environment.raw)
                         environment_init = environment.initialize(task, seed=None)
+                        from alphaapollo.reasoning.runtime.external.bridge import (
+                            environment_socket as socket_bridge,
+                        )
+
+                        post_termination_stop = _PostTerminationStop(
+                            self._post_termination_grace_s,
+                            event=cancellation_events[index],
+                        )
+                        if self._environment_capability_transport == "mcp_task_socket":
+                            episode_id = _new_environment_episode_id(task.task_id)
+                            environment_socket = socket_bridge.RuntimeEnvironmentTaskSocket(
+                                environment,
+                                workspaces[index] / socket_bridge.TASK_SOCKET_DESCRIPTOR_NAME,
+                                episode_id=episode_id,
+                                tool_ids=self._environment_tool_ids,
+                                public_socket_path=self._environment_task_socket_public_path,
+                                on_terminal=post_termination_stop.arm,
+                            )
+                            _bind_environment_capability(
+                                session,
+                                descriptor_path=environment_socket.descriptor_path,
+                                socket_path=environment_socket.socket_path,
+                                public_socket_path=Path(environment_socket.descriptor.socket_path),
+                                episode_id=episode_id,
+                                schema_sha256=environment_socket.schema_sha256,
+                                tools=environment_socket.tools,
+                            )
+                            environment_capability_metadata = {
+                                "transport": "mcp_task_socket",
+                                "episode_id": episode_id,
+                                "schema_sha256": environment_socket.schema_sha256,
+                                "tools": [tool["name"] for tool in environment_socket.tools],
+                            }
                         initial_observation = environment_init.observation
                         if initial_observation not in (None, ""):
                             session_task = replace(
@@ -1141,26 +1315,18 @@ class ExternalAgentRuntime(AgentRuntime):
                                     workspace=workspaces[index],
                                 ),
                             )
-                        from alphaapollo.reasoning.runtime.external.bridge import (
-                            environment_socket as socket_bridge,
-                        )
-
-                        post_termination_stop = _PostTerminationStop(self._post_termination_grace_s)
-                        environment_socket = socket_bridge.RuntimeEnvironmentSocket(
-                            environment,
-                            workspaces[index] / socket_bridge.ENVIRONMENT_SOCKET_NAME,
-                            on_terminal=post_termination_stop.arm,
-                        )
+                        if self._environment_capability_transport == "legacy":
+                            environment_socket = socket_bridge.RuntimeEnvironmentSocket(
+                                environment,
+                                workspaces[index] / socket_bridge.ENVIRONMENT_SOCKET_NAME,
+                                on_terminal=post_termination_stop.arm,
+                            )
                     started = time.perf_counter()
                     outcome = _run_external_session(
                         session,
                         session_task,
                         workspace=workspaces[index],
-                        cancel=(
-                            post_termination_stop.event
-                            if post_termination_stop is not None
-                            else None
-                        ),
+                        cancel=cancellation_events[index],
                     )
                     runtime_seconds = time.perf_counter() - started
                     # The process has returned; a grace timer is no longer
@@ -1215,10 +1381,13 @@ class ExternalAgentRuntime(AgentRuntime):
                         environment_init=environment_init,
                         rejected_post_termination_calls=rejected_post_termination_calls,
                     )
-                    result = replace(
-                        result,
-                        metadata={**dict(result.metadata), "runtime_seconds": runtime_seconds},
-                    )
+                    runtime_metadata: dict[str, Any] = {
+                        **dict(result.metadata),
+                        "runtime_seconds": runtime_seconds,
+                    }
+                    if environment_capability_metadata is not None:
+                        runtime_metadata["environment_capability"] = environment_capability_metadata
+                    result = replace(result, metadata=runtime_metadata)
                     if self._workspace_observe is not None:
                         self._workspace_observe(task, workspaces[index])
                     return result
@@ -1253,8 +1422,14 @@ class ExternalAgentRuntime(AgentRuntime):
                                     )
                         except BaseException as exc:  # noqa: BLE001 - preserve primary error
                             cleanup_errors.append(exc)
-                    if cleanup_errors and execution_error is None:
-                        raise cleanup_errors[0]
+                    if cleanup_errors:
+                        if execution_error is None:
+                            raise cleanup_errors[0]
+                        for cleanup_failure in cleanup_errors:
+                            _add_exception_note(
+                                execution_error,
+                                f"external-agent Episode cleanup also failed: {cleanup_failure}",
+                            )
 
             if self._concurrency == 1:
                 return [execute(index) for index in range(len(materialized))]
@@ -1265,31 +1440,100 @@ class ExternalAgentRuntime(AgentRuntime):
             raise
         finally:
             errors = _close_all(sessions)
-            cleanup_workspaces()
+            cleanup_error: BaseException | None = None
+            try:
+                cleanup_workspaces()
+            except BaseException as exc:  # noqa: BLE001 - cleanup is part of the boundary
+                cleanup_error = exc
             # A cleanup failure must never mask the failure that caused it.
-            if errors and primary_error is None:
+            if primary_error is not None:
+                for cleanup_failure in (*errors, cleanup_error):
+                    if cleanup_failure is not None:
+                        _add_exception_note(
+                            primary_error, f"external-agent cleanup also failed: {cleanup_failure}"
+                        )
+            runtime_close_error: BaseException | None = None
+            try:
+                self._finish_batch(cancellation_events)
+            except BaseException as exc:  # noqa: BLE001 - lifecycle cleanup is observable
+                runtime_close_error = exc
+            if primary_error is not None:
+                if runtime_close_error is not None:
+                    _add_exception_note(
+                        primary_error,
+                        f"external-agent Runtime cleanup also failed: {runtime_close_error}",
+                    )
+            elif errors:
+                if cleanup_error is not None:
+                    _add_exception_note(
+                        errors[0], f"external-agent workspace cleanup also failed: {cleanup_error}"
+                    )
+                if runtime_close_error is not None:
+                    _add_exception_note(
+                        errors[0],
+                        f"external-agent Runtime cleanup also failed: {runtime_close_error}",
+                    )
                 raise errors[0]
+            elif cleanup_error is not None:
+                if runtime_close_error is not None:
+                    _add_exception_note(
+                        cleanup_error,
+                        f"external-agent Runtime cleanup also failed: {runtime_close_error}",
+                    )
+                raise cleanup_error
+            elif runtime_close_error is not None:
+                raise runtime_close_error
 
     def close(self) -> None:
         with self._workspace_lock:
             if self._closed:
                 return
-            if self._active_reused_workspaces:
+            if self._active_cancellations:
                 raise RuntimeError("cannot close ExternalAgentRuntime while a batch is active")
-            self._closed = True
-            if self._reuse_workspace and not self._keep_workspaces:
-                for workspace in self._reused_workspaces:
-                    shutil.rmtree(workspace, ignore_errors=True)
-                if self._cleanup_reused_root is not None:
-                    self._cleanup_reused_root()
-            self._reused_workspaces.clear()
-            self._active_reused_workspaces.clear()
-            self._reused_root = None
-            self._cleanup_reused_root = None
+            self._accepting_batches = False
+            self._close_idle_locked()
 
     def terminate(self, reason: str = "workflow_shutdown") -> None:
         del reason
-        self.close()
+        with self._workspace_lock:
+            if self._closed:
+                return
+            self._accepting_batches = False
+            active = tuple(self._active_cancellations)
+            if not active:
+                self._close_idle_locked()
+                return
+        # The shared CLI owner observes these Events and remains solely
+        # responsible for process-group termination and reaping. Session,
+        # socket, Environment, and workspace cleanup stay on the batch thread.
+        for cancel in active:
+            cancel.set()
+
+    def _finish_batch(self, cancellations: Sequence[threading.Event]) -> None:
+        """Retire one batch and complete a deferred terminate after cleanup."""
+
+        with self._workspace_lock:
+            self._active_cancellations.difference_update(cancellations)
+            if not self._active_cancellations and not self._accepting_batches:
+                self._close_idle_locked()
+
+    def _close_idle_locked(self) -> None:
+        """Close persistent workspace state while ``_workspace_lock`` is held."""
+
+        if self._closed:
+            return
+        if self._active_cancellations:
+            raise RuntimeError("cannot close ExternalAgentRuntime while a batch is active")
+        self._closed = True
+        if self._reuse_workspace and not self._keep_workspaces:
+            for workspace in self._reused_workspaces:
+                self._remove_workspace_tree(workspace)
+            if self._cleanup_reused_root is not None:
+                self._cleanup_reused_root()
+        self._reused_workspaces.clear()
+        self._active_reused_workspaces.clear()
+        self._reused_root = None
+        self._cleanup_reused_root = None
 
     def _workspace_base(self) -> tuple[Path, Callable[[], None]]:
         if self._workspace_root is not None:
@@ -1297,7 +1541,19 @@ class ExternalAgentRuntime(AgentRuntime):
             root.mkdir(parents=True, exist_ok=True)
             return root, lambda: None
         temporary = tempfile.mkdtemp(prefix="alphaapollo-external-")
-        return Path(temporary), lambda: shutil.rmtree(temporary, ignore_errors=True)
+        root = Path(temporary)
+        return root, lambda: self._remove_workspace_tree(root)
+
+    def _remove_workspace_tree(self, path: Path) -> None:
+        try:
+            shutil.rmtree(path)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if self._environment_capability_transport == "mcp_task_socket":
+                raise RuntimeError(
+                    f"strict external-agent workspace cleanup failed: {path.name}"
+                ) from exc
 
     def _prepare_workspaces(
         self,
@@ -1312,16 +1568,25 @@ class ExternalAgentRuntime(AgentRuntime):
                     workspaces.append(Path(tempfile.mkdtemp(prefix=prefix, dir=root)))
             except BaseException:
                 for workspace in workspaces:
-                    shutil.rmtree(workspace, ignore_errors=True)
+                    self._remove_workspace_tree(workspace)
                 cleanup_root()
                 raise
 
             def cleanup() -> None:
                 if self._keep_workspaces:
                     return
+                errors: list[BaseException] = []
                 for workspace in workspaces:
-                    shutil.rmtree(workspace, ignore_errors=True)
-                cleanup_root()
+                    try:
+                        self._remove_workspace_tree(workspace)
+                    except BaseException as exc:  # noqa: BLE001 - try every workspace
+                        errors.append(exc)
+                try:
+                    cleanup_root()
+                except BaseException as exc:  # noqa: BLE001 - surface after all attempts
+                    errors.append(exc)
+                if errors:
+                    raise errors[0]
 
             return workspaces, cleanup
 

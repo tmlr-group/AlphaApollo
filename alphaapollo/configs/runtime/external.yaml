@@ -12,8 +12,22 @@ options:
   # explicit selection is:
   # launcher:
   #   type: host
+  # Strict Linux agents use Bubblewrap with a reviewed executable/runtime
+  # bundle. The task workspace is the only writable host mount; runtime assets
+  # are read-only, HOME is empty, and network access is denied by default.
+  # Bubblewrap 0.12.0 or newer is required and selection never falls back to
+  # host execution:
+  # launcher:
+  #   type: bubblewrap
+  #   options:
+  #     runtime_assets:
+  #       /opt/alphaapollo/agents/reviewed-agent: /runtime/bin/agent
+  #     network: none  # use host only for an explicitly non-strict route
+  #     pass_env: [ALPHAAPOLLO_PUBLIC_PROFILE]
+  #     max_output_bytes: 67108864
   # Podman requires an immutable local image reference. Network and host
-  # loopback access are separate, explicit grants:
+  # loopback access are separate, explicit grants. This compatibility route is
+  # retained only until both #421 agent migrations no longer depend on it:
   # launcher:
   #   type: podman
   #   options:

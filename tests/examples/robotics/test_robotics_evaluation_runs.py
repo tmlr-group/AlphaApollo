@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows.resources as resources_module
@@ -281,6 +283,24 @@ def test_real_diagnostic_run_configs_compose_and_pass_static_preflight(
         # One vla_act may perform several OpenPI re-predictions. Keep the
         # call-level timeout unset and rely on the finite per-inference timeout.
         assert "tool_timeout_s" not in config.driver.options
+
+
+def test_agentic_leaf_prompt_is_benchmark_neutral_and_never_waits_for_success() -> None:
+    """The shipped Agent + VLA prompt must hold three properties.
+
+    It must not name the benchmark, it must describe the environment
+    generically, and it must not tell the agent to wait for
+    ``environment_success`` to become true: that field is ``null`` on every
+    turn the agent is ever shown, because a successful episode ends before a
+    further turn is built.
+    """
+
+    path = RUN_CONFIGS / "libero_openpi_pi05_agentic.yaml"
+    prompt = yaml.safe_load(path.read_text())["driver"]["options"]["system_prompt"]
+
+    assert "LIBERO" not in prompt.upper()
+    assert "current manipulation environment" in prompt
+    assert re.search(r"environment_success (is|becomes|==) true", prompt) is None
 
 
 def test_issue_374_pi_config_composes_as_one_configured_default_episode(
