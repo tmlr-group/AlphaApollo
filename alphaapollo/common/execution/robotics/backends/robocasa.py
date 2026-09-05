@@ -659,6 +659,10 @@ class RoboCasaBackend:
                 termination_reason = "environment_done"
             else:
                 termination_reason = None
+            # Wrist and mobile-base cameras move with the robot. Pair this
+            # frame's depth with its current pose, dropping stale calibration
+            # if the camera metadata is no longer available.
+            self._cameras = self._on_gl_thread(_camera_metadata, self._environment, raw_observation)
             observation = self._convert_observation_after_step(
                 raw_observation,
                 task=self._task,
