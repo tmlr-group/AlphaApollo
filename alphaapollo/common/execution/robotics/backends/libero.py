@@ -6,24 +6,15 @@
 """In-process LIBERO backend driving the official simulator directly.
 
 Tasks arrive through the prepared-dataset private payload produced by
-``alphaapollo.data_preprocess.robotics.prepare_libero`` (#260) or
-``prepare_liberopro`` (#271): the payload's task-spec fields land in
+``alphaapollo.data_preprocess.robotics.prepare_libero`` (#260): the payload's
+task-spec fields land in
 :attr:`RobotTask.backend_metadata` and identify one task inside one suite. The
 backend owns the simulator lifecycle and remains the only authority on episode
 termination and success.
 
-LIBERO-Pro is a rename fork of LIBERO: it ships the same ``Benchmark`` registry
-API, the same ``Task`` record, and the same ``OffScreenRenderEnv`` contract
-under a ``liberopro.liberopro`` import root, so one backend drives both. What
-it does not share is the *content* behind a suite name — the fork's registry
-also registers ``libero_spatial``, ``libero_object``, ``libero_goal``,
-``libero_90`` and ``libero_10``, whose tasks carry the same names, BDDL
-filenames and initial-state filenames as the official ones while resolving to
-its own asset tree. Choosing the package by anything looser than the prepared
-``benchmark`` label would therefore run a different task under a name that
-still cross-checks. :data:`LIBERO_DISTRIBUTIONS` is the single authority that
-binds a benchmark label to its import root, its suites and its declared Python
-distribution, and every reset resolves exactly one of its records.
+The backend currently owns the standard LIBERO checkout. The native
+LIBERO-Pro source loader and asset registry will be added under issue #463;
+until then ``benchmark=liberopro`` is intentionally unsupported.
 """
 
 from __future__ import annotations
@@ -82,17 +73,6 @@ LIBERO_SUITES = (
     "libero_90",
     "libero_10",
 )
-# The 16 static perturbation suites rpent-liberopro registers, formed by
-# crossing four base suites with four perturbations. Kept in step with
-# ``prepare_liberopro.LIBEROPRO_SUITES`` by a registry test; the two layers do
-# not import each other.
-LIBEROPRO_SUITES = tuple(
-    f"{base}_{perturbation}"
-    for base in ("libero_spatial", "libero_object", "libero_goal", "libero_10")
-    for perturbation in ("swap", "task", "lan", "object")
-)
-
-
 @dataclass(frozen=True)
 class LiberoDistribution:
     """One prepared ``benchmark`` label bound to the package that executes it.
@@ -115,12 +95,6 @@ LIBERO_DISTRIBUTIONS = (
         import_root="libero.libero",
         distribution=None,
         suites=LIBERO_SUITES,
-    ),
-    LiberoDistribution(
-        benchmark="liberopro",
-        import_root="liberopro.liberopro",
-        distribution="rpent-liberopro",
-        suites=LIBEROPRO_SUITES,
     ),
 )
 
@@ -1733,7 +1707,6 @@ class LiberoBackend:
 __all__ = [
     "ACTION_DIM",
     "LIBERO_DISTRIBUTIONS",
-    "LIBEROPRO_SUITES",
     "LIBERO_SUITES",
     "LiberoBackend",
     "LiberoConformanceError",
