@@ -46,6 +46,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+if TYPE_CHECKING:
+    from alphaapollo.common.generation.vla.adapters._openpi import (
+        OpenPIAdapterFactory,
+        OpenPIAdapterIdentity,
+    )
+
 from alphaapollo.common.execution.process_group import signal_process_group
 from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
 from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
@@ -1773,7 +1779,9 @@ def _validate_evaluation_profile_ownership(config: RunConfig) -> None:
         )
 
 
-def _openpi_adapter_for_benchmark(benchmark: str) -> tuple[object, object]:
+def _openpi_adapter_for_benchmark(
+    benchmark: str,
+) -> tuple[OpenPIAdapterIdentity, OpenPIAdapterFactory]:
     """The pinned OpenPI adapter (identity, class) a benchmark evaluates with."""
 
     from alphaapollo.common.generation.vla import (
@@ -2471,7 +2479,7 @@ class _OpenPIDeploymentSpec:
 
 
 def _openpi_deployment_spec(
-    resource: ResourceConfig, *, adapter_identity: object
+    resource: ResourceConfig, *, adapter_identity: OpenPIAdapterIdentity
 ) -> _OpenPIDeploymentSpec:
     if resource.type != "openpi":
         raise ConfigError("deployment.type must be 'openpi'")

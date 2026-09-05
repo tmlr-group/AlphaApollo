@@ -15,42 +15,41 @@
 """Canonical RoboCasa365 observation adapter for the pinned fork Pi0.5 policy.
 
 This module owns only the model boundary: select the three public camera roles,
-decode the content-addressed PNG artifacts, flip the raw bottom-up buffers
-upright before ``resize_with_pad`` (the orientation selected by a same-scene
-byte comparison against the reference wrapper — see the ``_image`` note for
-the measured residual), project public proprioception onto the ordered 16-D
-fork state, validate the complete 12-D action chunk of 50, and convert its
-gripper and control-mode predictions to native robosuite commands. It never
-resets or steps a robot backend, slices a chunk, retries inference, or owns
-policy lifecycle.
-
-The skeleton is deliberately a self-contained mirror of ``libero_openpi``
-rather than a shared base: each adapter file is an auditable, pinned contract
-for one benchmark's fork (different revisions, error types, and constants),
-and drift between the copies is guarded by the mirrored failure-path tests in
-this package. Extracting the shared skeleton is a recorded follow-up, to be
-done as its own mechanical change.
+project public proprioception onto the ordered 16-D state, and convert the
+benchmark-specific action channels to native robosuite commands. Shared OpenPI
+boundary mechanics live in ``_openpi``; this module keeps the pinned RoboCasa
+contract, transforms, and error types auditable in one place. It never resets
+or steps a robot backend, slices a chunk, retries inference, or owns policy
+lifecycle.
 """
 
 from __future__ import annotations
 
-import hashlib
-from collections.abc import Callable, Mapping
-from copy import deepcopy
+from collections.abc import Mapping
 from dataclasses import dataclass
-from io import BytesIO
 from typing import Any
 
 import numpy as np
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
+from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
-    RobotAction,
     RobotCameraRole,
     RobotEvidenceError,
     RobotImageOrientation,
     RobotProtocolError,
+)
+from alphaapollo.common.generation.vla.adapters._openpi import (
+    QUATERNION_NORM_TOLERANCE,
+    ArtifactLoader,
+    build_openpi_result,
+    decode_openpi_image,
+    image_dependencies,
+    validate_openpi_actions,
+    validated_policy_provenance,
+)
+from alphaapollo.common.generation.vla.adapters._openpi import (
+    numeric_vector as _numeric_vector,
 )
 from alphaapollo.common.generation.vla.base import VLAPolicy
 from alphaapollo.common.generation.vla.result import VLAResult
@@ -72,11 +71,6 @@ ROBOCASA_IMAGE_SIZE = 256
 POLICY_IMAGE_SIZE = 224
 NATIVE_ACTION_DIM = 12
 NATIVE_ACTION_CHUNK_SIZE = 50
-# The pinned evaluator relies on simulator quaternions (mat2quat), which are
-# unit to float rounding; this bound rejects a genuinely wrong input without
-# failing on ordinary float32 drift.
-QUATERNION_NORM_TOLERANCE = 1e-6
-
 ADAPTER_REVISION = "alphaapollo-openpi-robocasa-v3"
 # The flip lives in the fork's gym wrapper, not the eval entrypoint: the
 # wrapper hands the client an upright image (``img[::-1, :, :]``), while the
@@ -122,11 +116,6 @@ _CAMERA_ROLES = (
     RobotCameraRole.WRIST,
     RobotCameraRole.AUXILIARY,
 )
-
-# Missing or corrupt evidence is normalized by loaders as ``ValueError``.
-# Storage and runtime failures must propagate so evaluation marks the run
-# system-invalid.
-ArtifactLoader = Callable[[ArtifactRef], bytes]
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,98 +187,6 @@ class RoboCasaOpenPIEvidenceError(RobotEvidenceError, RoboCasaOpenPIAdapterError
     """A selected content-addressed image cannot be trusted as evidence."""
 
 
-def _plain_json(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {key: _plain_json(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain_json(item) for item in value]
-    return deepcopy(value)
-
-
-def _json_mapping(value: Mapping[str, Any], *, path: str) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        raise RoboCasaOpenPICompatibilityError(f"{path} must be a mapping")
-    copied = _plain_json(value)
-    try:
-        require_json_value(copied, path=path)
-    except ValueError as exc:
-        raise RoboCasaOpenPICompatibilityError(str(exc)) from exc
-    return copied
-
-
-def _require_compatibility_value(
-    identity: Mapping[str, Any],
-    *,
-    key: str,
-    expected: str,
-    path: str,
-) -> None:
-    actual = identity.get(key)
-    if actual != expected:
-        raise RoboCasaOpenPICompatibilityError(
-            f"{path}.{key} must be {expected!r} for the RoboCasa OpenPI adapter, got {actual!r}"
-        )
-
-
-def _validated_policy_provenance(value: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate only identity fields that affect adapter compatibility."""
-
-    provenance = _json_mapping(value, path="$.policy_provenance")
-    expected = provenance.get("expected")
-    if not isinstance(expected, Mapping):
-        raise RoboCasaOpenPICompatibilityError("$.policy_provenance.expected must be a mapping")
-    _require_compatibility_value(
-        expected,
-        key="openpi_source_revision",
-        expected=OPENPI_SOURCE_REVISION,
-        path="$.policy_provenance.expected",
-    )
-    _require_compatibility_value(
-        expected,
-        key="policy_config",
-        expected=OPENPI_POLICY_CONFIG,
-        path="$.policy_provenance.expected",
-    )
-    if "model_type" in expected:
-        _require_compatibility_value(
-            expected,
-            key="model_type",
-            expected=OPENPI_MODEL_TYPE,
-            path="$.policy_provenance.expected",
-        )
-
-    server_reported = provenance.get("server_reported")
-    if not isinstance(server_reported, Mapping):
-        raise RoboCasaOpenPICompatibilityError(
-            "$.policy_provenance.server_reported must be a mapping"
-        )
-    server_identity = server_reported.get("alphaapollo")
-    if not isinstance(server_identity, Mapping):
-        raise RoboCasaOpenPICompatibilityError(
-            "$.policy_provenance.server_reported.alphaapollo must be a mapping"
-        )
-    _require_compatibility_value(
-        server_identity,
-        key="openpi_source_revision",
-        expected=OPENPI_SOURCE_REVISION,
-        path="$.policy_provenance.server_reported.alphaapollo",
-    )
-    _require_compatibility_value(
-        server_identity,
-        key="policy_config",
-        expected=OPENPI_POLICY_CONFIG,
-        path="$.policy_provenance.server_reported.alphaapollo",
-    )
-    if "model_type" in server_identity:
-        _require_compatibility_value(
-            server_identity,
-            key="model_type",
-            expected=OPENPI_MODEL_TYPE,
-            path="$.policy_provenance.server_reported.alphaapollo",
-        )
-    return provenance
-
-
 class RoboCasaOpenPIAdapter:
     """Adapt one public RoboCasa observation to one pinned OpenPI inference."""
 
@@ -311,7 +208,14 @@ class RoboCasaOpenPIAdapter:
 
         self._policy = policy
         self._load_artifact = load_artifact
-        self._policy_provenance = _validated_policy_provenance(policy_provenance)
+        self._policy_provenance = validated_policy_provenance(
+            policy_provenance,
+            source_revision=OPENPI_SOURCE_REVISION,
+            policy_config=OPENPI_POLICY_CONFIG,
+            model_type=OPENPI_MODEL_TYPE,
+            error_type=RoboCasaOpenPICompatibilityError,
+            benchmark_name="RoboCasa",
+        )
 
     def infer(
         self,
@@ -327,46 +231,16 @@ class RoboCasaOpenPIAdapter:
         policy's fixed native output size.
         """
 
-        if not isinstance(observation, PublicRobotObservation):
-            raise TypeError("observation must be a PublicRobotObservation")
-        if not isinstance(prompt, str) or not prompt.strip():
-            raise RoboCasaOpenPIProtocolError("prompt must be a non-empty string")
-
-        inputs, input_evidence = self._prepare_inputs(observation, prompt)
-        output = self._policy.infer(inputs)
-        actions, output_evidence = self._validated_actions(output)
-
-        adapter_identity = ROBOCASA_OPENPI_ADAPTER_IDENTITY.to_dict()
-        inference_evidence = {
-            "schema_version": 1,
-            "policy": self._policy_provenance,
-            "adapter": adapter_identity,
-            "input": input_evidence,
-            "output": output_evidence,
-        }
-        action_provenance = {
-            "provider": "openpi",
-            "model": OPENPI_MODEL_TYPE,
-            "adapter": adapter_identity,
-            # RoboticsEvaluationMethod and VLAActTool currently retain actions
-            # but not VLAResult.metadata. Keep the complete immutable inference
-            # record on every native action so Direct and Agent trajectories
-            # do not silently lose checkpoint, transform, or input evidence.
-            "inference": inference_evidence,
-        }
-        robot_actions = tuple(
-            RobotAction(
-                kind="continuous",
-                arguments={"values": row.tolist()},
-                provenance={**action_provenance, "chunk_index": index},
-            )
-            for index, row in enumerate(actions)
-        )
-        return VLAResult(
-            actions=robot_actions,
-            provider="openpi",
-            model=OPENPI_MODEL_TYPE,
-            metadata=inference_evidence,
+        return build_openpi_result(
+            policy=self._policy,
+            policy_provenance=self._policy_provenance,
+            observation=observation,
+            prompt=prompt,
+            prepare_inputs=self._prepare_inputs,
+            validate_actions=self._validated_actions,
+            adapter_identity=ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+            model_type=OPENPI_MODEL_TYPE,
+            protocol_error=RoboCasaOpenPIProtocolError,
         )
 
     def _prepare_inputs(
@@ -377,13 +251,19 @@ class RoboCasaOpenPIAdapter:
         selected = self._selected_cameras(observation)
         # Validate the complete public state before resolving any artifact.
         state = self._state(observation)
-        image_decoder, image_tools = self._image_dependencies()
+        image_decoder, image_tools = image_dependencies("RoboCasaOpenPIAdapter")
         images = {
-            role: self._image(
-                selected[role],
-                role,
+            role: decode_openpi_image(
+                ref=selected[role],
+                role=role,
+                load_artifact=self._load_artifact,
                 image_decoder=image_decoder,
                 image_tools=image_tools,
+                source_image_size=ROBOCASA_IMAGE_SIZE,
+                policy_image_size=POLICY_IMAGE_SIZE,
+                transform=_flipud_from_raw,
+                evidence_error=RoboCasaOpenPIEvidenceError,
+                protocol_error=RoboCasaOpenPIProtocolError,
             )
             for role in _CAMERA_ROLES
         }
@@ -474,94 +354,6 @@ class RoboCasaOpenPIAdapter:
         return selected
 
     @staticmethod
-    def _image_dependencies() -> tuple[Any, Any]:
-        try:
-            from PIL import Image
-        except (ImportError, ModuleNotFoundError) as exc:
-            raise RuntimeError("RoboCasaOpenPIAdapter image decoding requires Pillow>=10") from exc
-        try:
-            from openpi_client import image_tools
-        except (ImportError, ModuleNotFoundError) as exc:
-            raise RuntimeError(
-                "RoboCasaOpenPIAdapter image transforms require openpi_client"
-            ) from exc
-        return Image, image_tools
-
-    def _image(
-        self,
-        ref: ArtifactRef,
-        role: RobotCameraRole,
-        *,
-        image_decoder: Any,
-        image_tools: Any,
-    ) -> np.ndarray:
-        try:
-            content = self._load_artifact(ref)
-        except ValueError as exc:
-            raise RoboCasaOpenPIEvidenceError(
-                f"cannot resolve {role.value} artifact {ref.id!r}: {exc}"
-            ) from exc
-        if not isinstance(content, bytes):
-            raise RoboCasaOpenPIEvidenceError(f"load_artifact must return bytes for {role.value}")
-        digest = hashlib.sha256(content).hexdigest()
-        if ref.hash != digest or ref.id != digest:
-            raise RoboCasaOpenPIEvidenceError(
-                f"{role.value} artifact content hash mismatch: expected ref.id and ref.hash "
-                f"to equal {digest!r}, got id={ref.id!r}, hash={ref.hash!r}"
-            )
-
-        try:
-            with image_decoder.open(BytesIO(content)) as image:
-                if image.format != "PNG" or image.mode != "RGB":
-                    raise RoboCasaOpenPIEvidenceError(
-                        f"{role.value} must decode as RGB PNG, got "
-                        f"format={image.format!r}, mode={image.mode!r}"
-                    )
-                decoded = np.array(image, copy=True)
-        except RoboCasaOpenPIEvidenceError:
-            raise
-        except Exception as exc:
-            raise RoboCasaOpenPIEvidenceError(
-                f"{role.value} artifact is not a readable PNG: {exc}"
-            ) from exc
-        expected_shape = (ROBOCASA_IMAGE_SIZE, ROBOCASA_IMAGE_SIZE, 3)
-        if decoded.shape != expected_shape or decoded.dtype != np.uint8:
-            raise RoboCasaOpenPIEvidenceError(
-                f"{role.value} must decode as {ROBOCASA_IMAGE_SIZE}x"
-                f"{ROBOCASA_IMAGE_SIZE}x3 uint8 RGB, got shape={decoded.shape}, "
-                f"dtype={decoded.dtype}"
-            )
-
-        # Vertical flip here, by measurement: the pinned robosuite raw buffer
-        # is stored bottom-up (same as LIBERO), while the reference client
-        # consumes the wrapper's upright image. A same-scene, same-seed byte
-        # comparison on the real runtime (2026-09-03) selected this
-        # orientation: the flip lowers the mean pixel difference from ~71/255
-        # to ~27/255. The residual is not byte-equality proof — the two frames
-        # come from two pipelines' independent encoders — but every
-        # alternative orientation scored ~71 or worse. LIBERO's 180-degree
-        # flip is that benchmark's own training-time convention.
-        upright = np.ascontiguousarray(decoded[::-1])
-        resized = image_tools.resize_with_pad(
-            upright,
-            POLICY_IMAGE_SIZE,
-            POLICY_IMAGE_SIZE,
-        )
-        converted = np.ascontiguousarray(image_tools.convert_to_uint8(resized))
-        expected_policy_shape = (POLICY_IMAGE_SIZE, POLICY_IMAGE_SIZE, 3)
-        if converted.shape != expected_policy_shape:
-            raise RoboCasaOpenPIProtocolError(
-                f"OpenPI image transform returned {converted.shape} for {role.value}; "
-                f"expected {expected_policy_shape}"
-            )
-        if converted.dtype != np.uint8:
-            raise RoboCasaOpenPIProtocolError(
-                f"OpenPI image transform returned dtype {converted.dtype} for "
-                f"{role.value}; expected uint8"
-            )
-        return converted
-
-    @staticmethod
     def _state(observation: PublicRobotObservation) -> np.ndarray:
         proprio = observation.proprioception
         if proprio is None:
@@ -572,6 +364,7 @@ class RoboCasaOpenPIAdapter:
                 getattr(proprio, name),
                 shape=(width,),
                 path=f"$.observation.proprioception.{name}",
+                error_type=RoboCasaOpenPIProtocolError,
             )
             if name.endswith("_quaternion_in_base_xyzw") or name == "base_quaternion_xyzw":
                 norm = float(np.linalg.norm(vector))
@@ -596,54 +389,33 @@ class RoboCasaOpenPIAdapter:
     def _validated_actions(
         output: Mapping[str, Any],
     ) -> tuple[np.ndarray, dict[str, Any]]:
-        if not isinstance(output, Mapping):
-            raise RoboCasaOpenPIProtocolError("OpenPI policy output must be a mapping")
-        if "actions" not in output:
-            raise RoboCasaOpenPIProtocolError("OpenPI policy output has no 'actions' field")
-        try:
-            actions = np.asarray(output["actions"])
-        except (TypeError, ValueError) as exc:
-            raise RoboCasaOpenPIProtocolError(
-                f"OpenPI actions cannot be converted to an array: {exc}"
-            ) from exc
-        if actions.ndim != 2 or actions.shape[1] != NATIVE_ACTION_DIM:
-            raise RoboCasaOpenPIProtocolError(
-                f"OpenPI actions must have shape (K, {NATIVE_ACTION_DIM}), got {actions.shape}"
-            )
-        if actions.shape[0] != NATIVE_ACTION_CHUNK_SIZE:
-            raise RoboCasaOpenPIProtocolError(
-                f"OpenPI returned {actions.shape[0]} actions, but the pinned native "
-                f"chunk must contain exactly {NATIVE_ACTION_CHUNK_SIZE}"
-            )
-        if not np.issubdtype(actions.dtype, np.floating):
-            raise RoboCasaOpenPIProtocolError(
-                f"OpenPI actions must have floating dtype, got {actions.dtype}"
-            )
-        if not np.isfinite(actions).all():
-            raise RoboCasaOpenPIProtocolError("OpenPI actions contain NaN or infinity")
-        # The reference client goes through PandaOmronKeyConverter.unmap_action;
-        # this adapter hands commands straight to robosuite. Match the wrapper's
-        # discrete channels after validating every prediction, including those
-        # beyond the replan window. Copy because the policy owns its output.
-        actions = np.array(actions, copy=True, order="C")
-        actions[:, [6, 11]] = np.where(actions[:, [6, 11]] < 0.5, -1.0, 1.0)
-        return actions, {
-            "actions_shape": list(actions.shape),
-            "actions_count": int(actions.shape[0]),
-            "actions_dtype": str(actions.dtype),
-            "native_action_chunk_size": NATIVE_ACTION_CHUNK_SIZE,
-        }
+        return validate_openpi_actions(
+            output,
+            action_dim=NATIVE_ACTION_DIM,
+            chunk_size=NATIVE_ACTION_CHUNK_SIZE,
+            error_type=RoboCasaOpenPIProtocolError,
+            postprocess=_convert_discrete_actions,
+        )
 
 
-def _numeric_vector(value: object, *, shape: tuple[int, ...], path: str) -> np.ndarray:
-    if value is None:
-        raise RoboCasaOpenPIProtocolError(f"{path} is required")
-    array = np.asarray(value)
-    if array.shape != shape:
-        raise RoboCasaOpenPIProtocolError(f"{path} must have shape {shape}, got {array.shape}")
-    if not np.issubdtype(array.dtype, np.number) or np.issubdtype(array.dtype, np.bool_):
-        raise RoboCasaOpenPIProtocolError(f"{path} must contain numeric values")
-    array = np.asarray(array, dtype=np.float64)
-    if not np.isfinite(array).all():
-        raise RoboCasaOpenPIProtocolError(f"{path} must contain only finite values")
-    return array
+def _flipud_from_raw(image: np.ndarray) -> np.ndarray:
+    """Apply the measured RoboCasa raw-buffer-to-upright image transform."""
+
+    # The pinned robosuite raw buffer is stored bottom-up, while the reference
+    # client consumes the wrapper's upright image. A same-scene, same-seed byte
+    # comparison on the real runtime (2026-09-03) selected this orientation:
+    # the flip lowered mean pixel difference from ~71/255 to ~27/255. The
+    # residual is not byte-equality proof because the frames come from two
+    # independently encoded pipelines, but every alternative scored ~71 or
+    # worse.
+    return image[::-1]
+
+
+def _convert_discrete_actions(actions: np.ndarray) -> None:
+    """Match PandaOmronKeyConverter's two discrete action channels in-place."""
+
+    # The reference client goes through PandaOmronKeyConverter.unmap_action;
+    # this adapter hands commands straight to robosuite. Convert the discrete
+    # channels after validating every prediction, including actions beyond the
+    # replan window.
+    actions[:, [6, 11]] = np.where(actions[:, [6, 11]] < 0.5, -1.0, 1.0)
