@@ -2054,6 +2054,13 @@ def _openpi_deployment_spec(
     checkpoint = raw.get("checkpoint")
     shutdown: float | None = None
     if lifecycle == "managed":
+        from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
+
+        if adapter_identity != LIBERO_OPENPI_ADAPTER_IDENTITY:
+            raise ConfigError(
+                "managed OpenPI deployment only supports the pinned LIBERO adapter; "
+                "use deployment.options.lifecycle='external' for this adapter"
+            )
         checkpoint = _non_empty_string_value(checkpoint, "deployment.options.checkpoint")
         shutdown = _positive_finite_number(
             raw.get("shutdown_timeout_s"), "deployment.options.shutdown_timeout_s"

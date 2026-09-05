@@ -243,6 +243,9 @@ def _real_robocasa_config(tmp_path: Path, prediction_horizon: int) -> dict[str, 
     }
     deployment = raw["deployment"]
     assert isinstance(deployment, dict)
+    deployment["options"]["lifecycle"] = "external"
+    deployment["options"].pop("checkpoint")
+    deployment["options"].pop("shutdown_timeout_s")
     deployment["options"]["expected"] = {
         "openpi_source_revision": ROBOCASA_OPENPI_ADAPTER_IDENTITY.openpi_source_revision,
         "policy_config": ROBOCASA_OPENPI_ADAPTER_IDENTITY.policy_config,
@@ -1356,6 +1359,30 @@ def test_canonical_robocasa_profile_pins_the_official_chunk_and_replan() -> None
     assert profile.replan_steps == 5
 
 
+def test_robocasa_managed_deployment_is_rejected_before_resource_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _real_robocasa_config(tmp_path, prediction_horizon=50)
+    raw["deployment"]["options"].update(
+        lifecycle="managed",
+        checkpoint=str(tmp_path / "checkpoint"),
+        shutdown_timeout_s=1,
+    )
+    config = parse_run_config(raw)
+
+    def unexpected_start(*args, **kwargs):
+        pytest.fail("unsupported managed deployment must fail before starting resources")
+
+    monkeypatch.setattr(resources_module, "_start_managed_openpi", unexpected_start)
+    monkeypatch.setattr(vla_module, "OpenPIClientPolicy", unexpected_start)
+    for build in (
+        validate_composition_config,
+        resources_module.compose_robotics_evaluation_resources,
+    ):
+        with pytest.raises(ConfigError, match="managed OpenPI.*LIBERO.*lifecycle='external'"):
+            build(config)
+
+
 def test_compose_wires_the_robocasa_client_revision_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1373,12 +1400,6 @@ def test_compose_wires_the_robocasa_client_revision_gate(
     from tests.workflows.test_robotics_resources import _install_healthy_policy
 
     raw = _real_robocasa_config(tmp_path, prediction_horizon=50)
-    deployment = raw["deployment"]
-    assert isinstance(deployment, dict)
-    deployment["options"]["lifecycle"] = "external"
-    deployment["options"].pop("checkpoint", None)
-    deployment["options"].pop("shutdown_timeout_s", None)
-
     policies = _install_healthy_policy(monkeypatch)
     resources = compose_robotics_evaluation_resources(parse_run_config(raw))
     resources.close()

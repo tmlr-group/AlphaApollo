@@ -19,7 +19,8 @@ decode the content-addressed PNG artifacts, flip the raw bottom-up buffers
 upright before ``resize_with_pad`` (the orientation selected by a same-scene
 byte comparison against the reference wrapper — see the ``_image`` note for
 the measured residual), project public proprioception onto the ordered 16-D
-fork state, and validate the complete native 12-D action chunk of 50. It never
+fork state, validate the complete 12-D action chunk of 50, and convert its
+gripper and control-mode predictions to native robosuite commands. It never
 resets or steps a robot backend, slices a chunk, retries inference, or owns
 policy lifecycle.
 
@@ -76,7 +77,7 @@ NATIVE_ACTION_CHUNK_SIZE = 50
 # failing on ordinary float32 drift.
 QUATERNION_NORM_TOLERANCE = 1e-6
 
-ADAPTER_REVISION = "alphaapollo-openpi-robocasa-v2"
+ADAPTER_REVISION = "alphaapollo-openpi-robocasa-v3"
 # The flip lives in the fork's gym wrapper, not the eval entrypoint: the
 # wrapper hands the client an upright image (``img[::-1, :, :]``), while the
 # eval script only resizes. This adapter starts from the backend's raw
@@ -89,7 +90,10 @@ IMAGE_TRANSFORM_REVISION = (
 )
 ACTION_EXTRACTION_REVISION = (
     f"robocasa-benchmark/openpi@{OPENPI_SOURCE_REVISION}:"
-    "src/openpi/policies/robocasa_policy.py::RobocasaOutputs(actions[..., :12])"
+    "src/openpi/policies/robocasa_policy.py::RobocasaOutputs(actions[..., :12]);"
+    "RoboCasa runtime (external to OpenPI)@921c9a5736a8d0ea5589657898aadcfa55a6a195:"
+    "robocasa/wrappers/gym_wrapper.py::PandaOmronKeyConverter.unmap_action"
+    "(gripper[6],control_mode[11]:<0.5->-1,>=0.5->+1)"
 )
 STATE_REVISION = (
     "robocasa-benchmark/openpi@"
@@ -617,7 +621,12 @@ class RoboCasaOpenPIAdapter:
             )
         if not np.isfinite(actions).all():
             raise RoboCasaOpenPIProtocolError("OpenPI actions contain NaN or infinity")
-        actions = np.ascontiguousarray(actions)
+        # The reference client goes through PandaOmronKeyConverter.unmap_action;
+        # this adapter hands commands straight to robosuite. Match the wrapper's
+        # discrete channels after validating every prediction, including those
+        # beyond the replan window. Copy because the policy owns its output.
+        actions = np.array(actions, copy=True, order="C")
+        actions[:, [6, 11]] = np.where(actions[:, [6, 11]] < 0.5, -1.0, 1.0)
         return actions, {
             "actions_shape": list(actions.shape),
             "actions_count": int(actions.shape[0]),

@@ -372,12 +372,55 @@ def test_adapter_rejects_a_wrong_resolution_png(
     ],
 )
 def test_adapter_validates_the_native_chunk(
-    tmp_path: Path, actions: np.ndarray, match: str
+    tmp_path: Path, image_tools_stub: list[np.ndarray], actions: np.ndarray, match: str
 ) -> None:
     store = ArtifactStore(tmp_path)
     policy = _FakePolicy(output={"actions": actions})
 
     with pytest.raises(RoboCasaOpenPIProtocolError, match=match):
+        _infer(_adapter(policy, store), _observation(store))
+
+
+def test_adapter_matches_reference_gripper_and_control_mode_conversion(
+    tmp_path: Path, image_tools_stub: list[np.ndarray]
+) -> None:
+    store = ArtifactStore(tmp_path)
+    actions = np.arange(50 * 12, dtype=np.float64).reshape(50, 12) / 1000
+    # The reference gym wrapper switches at 0.5; the raw robosuite controller
+    # switches at zero. Positive predictions below 0.5 must still become -1.
+    predictions = [-1.0, 0.0, 0.25, np.nextafter(0.5, 0.0), 0.5, 0.75, 1.0]
+    expected = [-1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0]
+    actions[:, 6] = np.resize(predictions, 50)
+    actions[:, 11] = np.resize(predictions[::-1], 50)
+    original = actions.copy()
+    actions.setflags(write=False)
+    policy = _FakePolicy(output={"actions": actions})
+
+    result = _infer(_adapter(policy, store), _observation(store))
+
+    native = np.array([action.arguments["values"] for action in result.actions])
+    np.testing.assert_array_equal(native[:, 6], np.resize(expected, 50))
+    np.testing.assert_array_equal(native[:, 11], np.resize(expected[::-1], 50))
+    continuous = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10]
+    np.testing.assert_array_equal(native[:, continuous], original[:, continuous])
+    np.testing.assert_array_equal(actions, original)
+    assert (
+        "PandaOmronKeyConverter.unmap_action"
+        in (result.metadata["adapter"]["action_extraction_revision"])
+    )
+
+
+@pytest.mark.parametrize("column", [6, 11])
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_adapter_rejects_nonfinite_discrete_predictions_before_conversion(
+    tmp_path: Path, image_tools_stub: list[np.ndarray], column: int, value: float
+) -> None:
+    actions = np.zeros((50, 12), dtype=np.float32)
+    actions[-1, column] = value
+    store = ArtifactStore(tmp_path)
+    policy = _FakePolicy(output={"actions": actions})
+
+    with pytest.raises(RoboCasaOpenPIProtocolError, match="NaN or infinity"):
         _infer(_adapter(policy, store), _observation(store))
 
 
