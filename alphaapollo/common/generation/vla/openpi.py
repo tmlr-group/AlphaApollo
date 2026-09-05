@@ -45,7 +45,7 @@ import re
 import socket
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from typing import Any, TypeVar
 
@@ -61,8 +61,35 @@ _IDENTITY_KEYS = frozenset({"openpi_source_revision", "policy_config", "checkpoi
 _MISSING = object()
 
 
-def _validate_expected_identity(expected: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate the experiment identity before opening a network connection."""
+def _validate_expected_identity(
+    expected: Mapping[str, Any], *, accepted_source_revisions: Collection[str] | None = None
+) -> dict[str, Any]:
+    """Validate the experiment identity before opening a network connection.
+
+    ``accepted_source_revisions`` names the OpenPI fork revisions this
+    client's transport may talk to. It defaults to this module's own LIBERO
+    pin; benchmark-keyed call sites pass their adapter's pin, because a
+    RoboCasa deployment speaks the robocasa-benchmark fork, not the LIBERO
+    one (PR #434 review finding: with the single hard-coded pin, every
+    RoboCasa composition died at this gate before reaching its adapter).
+    """
+
+    accepted = (
+        {_OPENPI_SOURCE_REVISION}
+        if accepted_source_revisions is None
+        else set(accepted_source_revisions)
+    )
+    if not accepted:
+        raise ValueError("accepted OpenPI source revisions must not be empty")
+    for accepted_revision in accepted:
+        if (
+            not isinstance(accepted_revision, str)
+            or _REVISION_PATTERN.fullmatch(accepted_revision) is None
+        ):
+            raise ValueError(
+                "accepted OpenPI source revisions must be lowercase 40-character SHAs, "
+                f"got {accepted_revision!r}"
+            )
     if not isinstance(expected, Mapping):
         raise TypeError("expected OpenPI identity must be a mapping")
     identity = dict(expected)
@@ -78,10 +105,10 @@ def _validate_expected_identity(expected: Mapping[str, Any]) -> dict[str, Any]:
     revision = identity["openpi_source_revision"]
     if not isinstance(revision, str) or _REVISION_PATTERN.fullmatch(revision) is None:
         raise ValueError("expected openpi_source_revision must be a lowercase 40-character SHA")
-    if revision != _OPENPI_SOURCE_REVISION:
+    if revision not in accepted:
         raise ValueError(
-            "expected openpi_source_revision does not match this client's pinned OpenPI "
-            f"revision {_OPENPI_SOURCE_REVISION!r}: {revision!r}"
+            "expected openpi_source_revision does not match this client's accepted "
+            f"OpenPI revisions {sorted(accepted)!r}: {revision!r}"
         )
 
     policy_config = identity["policy_config"]
@@ -244,6 +271,7 @@ class OpenPIClientPolicy:
         startup_timeout_s: float,
         infer_timeout_s: float,
         startup_probe: Callable[[], None] | None = None,
+        accepted_source_revisions: Collection[str] | None = None,
     ) -> None:
         """Connect only when the server proves the experiment's identity.
 
@@ -254,12 +282,16 @@ class OpenPIClientPolicy:
         ``provenance`` but are not treated as claims made by the server. A
         managed deployment may provide ``startup_probe`` to fail immediately
         when its owned server process exits during readiness.
+        ``accepted_source_revisions`` defaults to this module's LIBERO pin;
+        call sites serving another benchmark's fork pass their adapter's pin.
         """
         startup_timeout_s = _positive_finite_timeout(startup_timeout_s, name="startup_timeout_s")
         infer_timeout_s = _positive_finite_timeout(infer_timeout_s, name="infer_timeout_s")
         if startup_probe is not None and not callable(startup_probe):
             raise TypeError("startup_probe must be callable or None")
-        expected_identity = _validate_expected_identity(expected)
+        expected_identity = _validate_expected_identity(
+            expected, accepted_source_revisions=accepted_source_revisions
+        )
         # openpi_client stays an optional dependency; importing
         # it lazily keeps module import working without it installed.
         from openpi_client import websocket_client_policy

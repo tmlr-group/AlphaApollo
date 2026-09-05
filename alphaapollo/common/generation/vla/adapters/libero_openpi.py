@@ -24,24 +24,32 @@ lifecycle.
 
 from __future__ import annotations
 
-import hashlib
 import math
-from collections.abc import Callable, Mapping
-from copy import deepcopy
+from collections.abc import Mapping
 from dataclasses import dataclass
-from io import BytesIO
 from typing import Any
 
 import numpy as np
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
+from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
-    RobotAction,
     RobotCameraRole,
     RobotEvidenceError,
     RobotImageOrientation,
     RobotProtocolError,
+)
+from alphaapollo.common.generation.vla.adapters._openpi import (
+    QUATERNION_NORM_TOLERANCE,
+    ArtifactLoader,
+    build_openpi_result,
+    decode_openpi_image,
+    image_dependencies,
+    validate_openpi_actions,
+    validated_policy_provenance,
+)
+from alphaapollo.common.generation.vla.adapters._openpi import (
+    numeric_vector as _numeric_vector,
 )
 from alphaapollo.common.generation.vla.base import VLAPolicy
 from alphaapollo.common.generation.vla.result import VLAResult
@@ -63,12 +71,6 @@ LIBERO_IMAGE_SIZE = 256
 POLICY_IMAGE_SIZE = 224
 NATIVE_ACTION_DIM = 7
 NATIVE_ACTION_CHUNK_SIZE = 10
-# The pinned axis-angle conversion divides by sqrt(1 - w*w), which is only the
-# rotation angle when the quaternion is a unit quaternion. Simulator output is
-# unit to float rounding, so this bound rejects a genuinely wrong input without
-# failing on ordinary float32 drift.
-QUATERNION_NORM_TOLERANCE = 1e-6
-
 ADAPTER_REVISION = "alphaapollo-openpi-libero-v3"
 IMAGE_TRANSFORM_REVISION = (
     f"openpi@{OPENPI_SOURCE_REVISION}:examples/libero/main.py::"
@@ -90,10 +92,6 @@ _STATE_FIELDS = (
     "gripper_joint_positions_m[0]",
     "gripper_joint_positions_m[1]",
 )
-
-# Missing or corrupt evidence is normalized by loaders as ``ValueError``.
-# Storage and runtime failures must propagate so evaluation marks the run system-invalid.
-ArtifactLoader = Callable[[ArtifactRef], bytes]
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,98 +160,6 @@ class LiberoOpenPIEvidenceError(RobotEvidenceError, LiberoOpenPIAdapterError):
     """A selected content-addressed image cannot be trusted as evidence."""
 
 
-def _plain_json(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {key: _plain_json(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain_json(item) for item in value]
-    return deepcopy(value)
-
-
-def _json_mapping(value: Mapping[str, Any], *, path: str) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        raise LiberoOpenPICompatibilityError(f"{path} must be a mapping")
-    copied = _plain_json(value)
-    try:
-        require_json_value(copied, path=path)
-    except ValueError as exc:
-        raise LiberoOpenPICompatibilityError(str(exc)) from exc
-    return copied
-
-
-def _require_compatibility_value(
-    identity: Mapping[str, Any],
-    *,
-    key: str,
-    expected: str,
-    path: str,
-) -> None:
-    actual = identity.get(key)
-    if actual != expected:
-        raise LiberoOpenPICompatibilityError(
-            f"{path}.{key} must be {expected!r} for the LIBERO OpenPI adapter, got {actual!r}"
-        )
-
-
-def _validated_policy_provenance(value: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate only identity fields that affect adapter compatibility."""
-
-    provenance = _json_mapping(value, path="$.policy_provenance")
-    expected = provenance.get("expected")
-    if not isinstance(expected, Mapping):
-        raise LiberoOpenPICompatibilityError("$.policy_provenance.expected must be a mapping")
-    _require_compatibility_value(
-        expected,
-        key="openpi_source_revision",
-        expected=OPENPI_SOURCE_REVISION,
-        path="$.policy_provenance.expected",
-    )
-    _require_compatibility_value(
-        expected,
-        key="policy_config",
-        expected=OPENPI_POLICY_CONFIG,
-        path="$.policy_provenance.expected",
-    )
-    if "model_type" in expected:
-        _require_compatibility_value(
-            expected,
-            key="model_type",
-            expected=OPENPI_MODEL_TYPE,
-            path="$.policy_provenance.expected",
-        )
-
-    server_reported = provenance.get("server_reported")
-    if not isinstance(server_reported, Mapping):
-        raise LiberoOpenPICompatibilityError(
-            "$.policy_provenance.server_reported must be a mapping"
-        )
-    server_identity = server_reported.get("alphaapollo")
-    if not isinstance(server_identity, Mapping):
-        raise LiberoOpenPICompatibilityError(
-            "$.policy_provenance.server_reported.alphaapollo must be a mapping"
-        )
-    _require_compatibility_value(
-        server_identity,
-        key="openpi_source_revision",
-        expected=OPENPI_SOURCE_REVISION,
-        path="$.policy_provenance.server_reported.alphaapollo",
-    )
-    _require_compatibility_value(
-        server_identity,
-        key="policy_config",
-        expected=OPENPI_POLICY_CONFIG,
-        path="$.policy_provenance.server_reported.alphaapollo",
-    )
-    if "model_type" in server_identity:
-        _require_compatibility_value(
-            server_identity,
-            key="model_type",
-            expected=OPENPI_MODEL_TYPE,
-            path="$.policy_provenance.server_reported.alphaapollo",
-        )
-    return provenance
-
-
 class LiberoOpenPIAdapter:
     """Adapt one public LIBERO observation to one pinned OpenPI inference."""
 
@@ -275,7 +181,14 @@ class LiberoOpenPIAdapter:
 
         self._policy = policy
         self._load_artifact = load_artifact
-        self._policy_provenance = _validated_policy_provenance(policy_provenance)
+        self._policy_provenance = validated_policy_provenance(
+            policy_provenance,
+            source_revision=OPENPI_SOURCE_REVISION,
+            policy_config=OPENPI_POLICY_CONFIG,
+            model_type=OPENPI_MODEL_TYPE,
+            error_type=LiberoOpenPICompatibilityError,
+            benchmark_name="LIBERO",
+        )
 
     def infer(
         self,
@@ -291,46 +204,16 @@ class LiberoOpenPIAdapter:
         policy's fixed native output size.
         """
 
-        if not isinstance(observation, PublicRobotObservation):
-            raise TypeError("observation must be a PublicRobotObservation")
-        if not isinstance(prompt, str) or not prompt.strip():
-            raise LiberoOpenPIProtocolError("prompt must be a non-empty string")
-
-        inputs, input_evidence = self._prepare_inputs(observation, prompt)
-        output = self._policy.infer(inputs)
-        actions, output_evidence = self._validated_actions(output)
-
-        adapter_identity = LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict()
-        inference_evidence = {
-            "schema_version": 1,
-            "policy": self._policy_provenance,
-            "adapter": adapter_identity,
-            "input": input_evidence,
-            "output": output_evidence,
-        }
-        action_provenance = {
-            "provider": "openpi",
-            "model": OPENPI_MODEL_TYPE,
-            "adapter": adapter_identity,
-            # RoboticsEvaluationMethod and VLAActTool currently retain actions but
-            # not VLAResult.metadata. Keep the complete immutable inference
-            # record on every native action so Direct and Agent trajectories do
-            # not silently lose checkpoint, transform, or input evidence.
-            "inference": inference_evidence,
-        }
-        robot_actions = tuple(
-            RobotAction(
-                kind="continuous",
-                arguments={"values": row.tolist()},
-                provenance={**action_provenance, "chunk_index": index},
-            )
-            for index, row in enumerate(actions)
-        )
-        return VLAResult(
-            actions=robot_actions,
-            provider="openpi",
-            model=OPENPI_MODEL_TYPE,
-            metadata=inference_evidence,
+        return build_openpi_result(
+            policy=self._policy,
+            policy_provenance=self._policy_provenance,
+            observation=observation,
+            prompt=prompt,
+            prepare_inputs=self._prepare_inputs,
+            validate_actions=self._validated_actions,
+            adapter_identity=LIBERO_OPENPI_ADAPTER_IDENTITY,
+            model_type=OPENPI_MODEL_TYPE,
+            protocol_error=LiberoOpenPIProtocolError,
         )
 
     def _prepare_inputs(
@@ -362,18 +245,30 @@ class LiberoOpenPIAdapter:
 
         # Validate the complete public state before resolving either artifact.
         state = self._state(observation)
-        image_decoder, image_tools = self._image_dependencies()
-        fixed = self._image(
-            selected[RobotCameraRole.FIXED],
-            RobotCameraRole.FIXED,
+        image_decoder, image_tools = image_dependencies("LiberoOpenPIAdapter")
+        fixed = decode_openpi_image(
+            ref=selected[RobotCameraRole.FIXED],
+            role=RobotCameraRole.FIXED,
+            load_artifact=self._load_artifact,
             image_decoder=image_decoder,
             image_tools=image_tools,
+            source_image_size=LIBERO_IMAGE_SIZE,
+            policy_image_size=POLICY_IMAGE_SIZE,
+            transform=lambda image: image[::-1, ::-1],
+            evidence_error=LiberoOpenPIEvidenceError,
+            protocol_error=LiberoOpenPIProtocolError,
         )
-        wrist = self._image(
-            selected[RobotCameraRole.WRIST],
-            RobotCameraRole.WRIST,
+        wrist = decode_openpi_image(
+            ref=selected[RobotCameraRole.WRIST],
+            role=RobotCameraRole.WRIST,
+            load_artifact=self._load_artifact,
             image_decoder=image_decoder,
             image_tools=image_tools,
+            source_image_size=LIBERO_IMAGE_SIZE,
+            policy_image_size=POLICY_IMAGE_SIZE,
+            transform=lambda image: image[::-1, ::-1],
+            evidence_error=LiberoOpenPIEvidenceError,
+            protocol_error=LiberoOpenPIProtocolError,
         )
         inputs = {
             "observation/image": fixed,
@@ -399,84 +294,6 @@ class LiberoOpenPIAdapter:
         return inputs, evidence
 
     @staticmethod
-    def _image_dependencies() -> tuple[Any, Any]:
-        try:
-            from PIL import Image
-        except (ImportError, ModuleNotFoundError) as exc:
-            raise RuntimeError("LiberoOpenPIAdapter image decoding requires Pillow>=10") from exc
-        try:
-            from openpi_client import image_tools
-        except (ImportError, ModuleNotFoundError) as exc:
-            raise RuntimeError(
-                "LiberoOpenPIAdapter image transforms require openpi_client"
-            ) from exc
-        return Image, image_tools
-
-    def _image(
-        self,
-        ref: ArtifactRef,
-        role: RobotCameraRole,
-        *,
-        image_decoder: Any,
-        image_tools: Any,
-    ) -> np.ndarray:
-        try:
-            content = self._load_artifact(ref)
-        except ValueError as exc:
-            raise LiberoOpenPIEvidenceError(
-                f"cannot resolve {role.value} artifact {ref.id!r}: {exc}"
-            ) from exc
-        if not isinstance(content, bytes):
-            raise LiberoOpenPIEvidenceError(f"load_artifact must return bytes for {role.value}")
-        digest = hashlib.sha256(content).hexdigest()
-        if ref.hash != digest or ref.id != digest:
-            raise LiberoOpenPIEvidenceError(
-                f"{role.value} artifact content hash mismatch: expected ref.id and ref.hash "
-                f"to equal {digest!r}, got id={ref.id!r}, hash={ref.hash!r}"
-            )
-
-        try:
-            with image_decoder.open(BytesIO(content)) as image:
-                if image.format != "PNG" or image.mode != "RGB":
-                    raise LiberoOpenPIEvidenceError(
-                        f"{role.value} must decode as RGB PNG, got "
-                        f"format={image.format!r}, mode={image.mode!r}"
-                    )
-                decoded = np.array(image, copy=True)
-        except LiberoOpenPIEvidenceError:
-            raise
-        except Exception as exc:
-            raise LiberoOpenPIEvidenceError(
-                f"{role.value} artifact is not a readable PNG: {exc}"
-            ) from exc
-        expected_shape = (LIBERO_IMAGE_SIZE, LIBERO_IMAGE_SIZE, 3)
-        if decoded.shape != expected_shape or decoded.dtype != np.uint8:
-            raise LiberoOpenPIEvidenceError(
-                f"{role.value} must decode as {LIBERO_IMAGE_SIZE}x{LIBERO_IMAGE_SIZE}x3 "
-                f"uint8 RGB, got shape={decoded.shape}, dtype={decoded.dtype}"
-            )
-
-        policy_view = np.ascontiguousarray(decoded[::-1, ::-1])
-        resized = image_tools.resize_with_pad(
-            policy_view,
-            POLICY_IMAGE_SIZE,
-            POLICY_IMAGE_SIZE,
-        )
-        converted = np.ascontiguousarray(image_tools.convert_to_uint8(resized))
-        expected_policy_shape = (POLICY_IMAGE_SIZE, POLICY_IMAGE_SIZE, 3)
-        if converted.shape != expected_policy_shape:
-            raise LiberoOpenPIProtocolError(
-                f"OpenPI image transform returned {converted.shape} for {role.value}; "
-                f"expected {expected_policy_shape}"
-            )
-        if converted.dtype != np.uint8:
-            raise LiberoOpenPIProtocolError(
-                f"OpenPI image transform returned dtype {converted.dtype} for "
-                f"{role.value}; expected uint8"
-            )
-        return converted
-
-    @staticmethod
     def _state(observation: PublicRobotObservation) -> np.ndarray:
         proprio = observation.proprioception
         if proprio is None:
@@ -485,11 +302,13 @@ class LiberoOpenPIAdapter:
             proprio.end_effector_position_m,
             shape=(3,),
             path="$.observation.proprioception.end_effector_position_m",
+            error_type=LiberoOpenPIProtocolError,
         )
         quaternion = _numeric_vector(
             proprio.end_effector_quaternion_xyzw,
             shape=(4,),
             path="$.observation.proprioception.end_effector_quaternion_xyzw",
+            error_type=LiberoOpenPIProtocolError,
         )
         norm = float(np.linalg.norm(quaternion))
         if abs(norm - 1.0) > QUATERNION_NORM_TOLERANCE:
@@ -504,6 +323,7 @@ class LiberoOpenPIAdapter:
             proprio.gripper_joint_positions_m,
             shape=(2,),
             path="$.observation.proprioception.gripper_joint_positions_m",
+            error_type=LiberoOpenPIProtocolError,
         )
         projected = np.concatenate((position, _quat2axisangle(quaternion), gripper))
         if projected.shape != (8,) or not np.isfinite(projected).all():
@@ -516,52 +336,12 @@ class LiberoOpenPIAdapter:
     def _validated_actions(
         output: Mapping[str, Any],
     ) -> tuple[np.ndarray, dict[str, Any]]:
-        if not isinstance(output, Mapping):
-            raise LiberoOpenPIProtocolError("OpenPI policy output must be a mapping")
-        if "actions" not in output:
-            raise LiberoOpenPIProtocolError("OpenPI policy output has no 'actions' field")
-        try:
-            actions = np.asarray(output["actions"])
-        except (TypeError, ValueError) as exc:
-            raise LiberoOpenPIProtocolError(
-                f"OpenPI actions cannot be converted to an array: {exc}"
-            ) from exc
-        if actions.ndim != 2 or actions.shape[1] != NATIVE_ACTION_DIM:
-            raise LiberoOpenPIProtocolError(
-                f"OpenPI actions must have shape (K, {NATIVE_ACTION_DIM}), got {actions.shape}"
-            )
-        if actions.shape[0] != NATIVE_ACTION_CHUNK_SIZE:
-            raise LiberoOpenPIProtocolError(
-                f"OpenPI returned {actions.shape[0]} actions, but the pinned native "
-                f"chunk must contain exactly {NATIVE_ACTION_CHUNK_SIZE}"
-            )
-        if not np.issubdtype(actions.dtype, np.floating):
-            raise LiberoOpenPIProtocolError(
-                f"OpenPI actions must have floating dtype, got {actions.dtype}"
-            )
-        if not np.isfinite(actions).all():
-            raise LiberoOpenPIProtocolError("OpenPI actions contain NaN or infinity")
-        actions = np.ascontiguousarray(actions)
-        return actions, {
-            "actions_shape": list(actions.shape),
-            "actions_count": int(actions.shape[0]),
-            "actions_dtype": str(actions.dtype),
-            "native_action_chunk_size": NATIVE_ACTION_CHUNK_SIZE,
-        }
-
-
-def _numeric_vector(value: object, *, shape: tuple[int, ...], path: str) -> np.ndarray:
-    if value is None:
-        raise LiberoOpenPIProtocolError(f"{path} is required")
-    array = np.asarray(value)
-    if array.shape != shape:
-        raise LiberoOpenPIProtocolError(f"{path} must have shape {shape}, got {array.shape}")
-    if not np.issubdtype(array.dtype, np.number) or np.issubdtype(array.dtype, np.bool_):
-        raise LiberoOpenPIProtocolError(f"{path} must contain numeric values")
-    array = np.asarray(array, dtype=np.float64)
-    if not np.isfinite(array).all():
-        raise LiberoOpenPIProtocolError(f"{path} must contain only finite values")
-    return array
+        return validate_openpi_actions(
+            output,
+            action_dim=NATIVE_ACTION_DIM,
+            chunk_size=NATIVE_ACTION_CHUNK_SIZE,
+            error_type=LiberoOpenPIProtocolError,
+        )
 
 
 def _quat2axisangle(quat: np.ndarray) -> np.ndarray:

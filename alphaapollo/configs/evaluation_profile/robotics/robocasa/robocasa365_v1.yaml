@@ -25,8 +25,8 @@ camera_height: 256
 camera_width: 256
 settling_action: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 settling_steps: 1
-prediction_horizon: 1
-replan_steps: 1
+prediction_horizon: 50
+replan_steps: 5
 invalid_episode_retries: 0
 initial_state_selection: rollout_index
 suites:

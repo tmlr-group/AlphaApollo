@@ -242,17 +242,30 @@ class PublicRobotRGBView:
 
 @dataclass(frozen=True, slots=True)
 class PublicRobotProprioception:
-    """Selected robot state with fixed shapes, units, and coordinate frame.
+    """Selected robot state with fixed units and coordinate frame.
 
     Joint positions are radians, gripper joint positions are metres, the
     end-effector position is metres in the Backend world frame, and its
-    quaternion uses XYZW component order in that same frame.
+    quaternion uses XYZW component order in that same frame. Mobile bases
+    additionally publish the base site pose in the world frame and the
+    end-effector pose expressed in that base frame (the quantities the
+    RoboCasa reference evaluation consumes), all XYZW/metre, straight from
+    the Backend's own sensors.
     """
 
     joint_positions_rad: tuple[float, ...] | Sequence[float] | None = None
+    # Gripper DOF count is embodiment-specific (the pinned LIBERO and RoboCasa
+    # arms both have two fingers, but the DTO is robot-generic), so the width
+    # stays open here; consumers that need a fixed width validate it.
     gripper_joint_positions_m: tuple[float, ...] | Sequence[float] | None = None
     end_effector_position_m: tuple[float, float, float] | Sequence[float] | None = None
     end_effector_quaternion_xyzw: tuple[float, float, float, float] | Sequence[float] | None = None
+    base_position_m: tuple[float, float, float] | Sequence[float] | None = None
+    base_quaternion_xyzw: tuple[float, float, float, float] | Sequence[float] | None = None
+    end_effector_position_in_base_m: tuple[float, float, float] | Sequence[float] | None = None
+    end_effector_quaternion_in_base_xyzw: (
+        tuple[float, float, float, float] | Sequence[float] | None
+    ) = None
     end_effector_frame: Literal["world"] = "world"
 
     def __post_init__(self) -> None:
@@ -263,6 +276,10 @@ class PublicRobotProprioception:
             "gripper_joint_positions_m": None,
             "end_effector_position_m": 3,
             "end_effector_quaternion_xyzw": 4,
+            "base_position_m": 3,
+            "base_quaternion_xyzw": 4,
+            "end_effector_position_in_base_m": 3,
+            "end_effector_quaternion_in_base_xyzw": 4,
         }
         populated = False
         for name, length in shapes.items():
@@ -558,6 +575,16 @@ def to_public_robot_observation(
         "gripper_joint_positions_m": ("robot0_gripper_qpos", "gripper_qpos"),
         "end_effector_position_m": ("robot0_eef_pos", "eef_pos"),
         "end_effector_quaternion_xyzw": ("robot0_eef_quat", "eef_quat"),
+        "base_position_m": ("robot0_base_pos", "base_pos"),
+        "base_quaternion_xyzw": ("robot0_base_quat", "base_quat"),
+        "end_effector_position_in_base_m": (
+            "robot0_base_to_eef_pos",
+            "base_to_eef_pos",
+        ),
+        "end_effector_quaternion_in_base_xyzw": (
+            "robot0_base_to_eef_quat",
+            "base_to_eef_quat",
+        ),
     }
     selected = {
         public_name: next(

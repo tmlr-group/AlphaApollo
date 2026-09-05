@@ -1077,11 +1077,21 @@ def test_supported_adapter_exports_have_one_identity() -> None:
     from alphaapollo.common.generation.vla.adapters.libero_openpi import (
         LiberoOpenPIAdapter as Implementation,
     )
+    from alphaapollo.common.generation.vla.adapters.robocasa_openpi import (
+        ROBOCASA_OPENPI_ADAPTER_IDENTITY as RoboCasaImplementationIdentity,
+    )
+    from alphaapollo.common.generation.vla.adapters.robocasa_openpi import (
+        RoboCasaOpenPIAdapter as RoboCasaImplementation,
+    )
 
     assert vla.LiberoOpenPIAdapter is Implementation
     assert adapters.LiberoOpenPIAdapter is Implementation
     assert adapters.LIBERO_OPENPI_ADAPTER_IDENTITY is ImplementationIdentity
     assert vla.LIBERO_OPENPI_ADAPTER_IDENTITY is ImplementationIdentity
+    assert vla.RoboCasaOpenPIAdapter is RoboCasaImplementation
+    assert adapters.RoboCasaOpenPIAdapter is RoboCasaImplementation
+    assert adapters.ROBOCASA_OPENPI_ADAPTER_IDENTITY is RoboCasaImplementationIdentity
+    assert vla.ROBOCASA_OPENPI_ADAPTER_IDENTITY is RoboCasaImplementationIdentity
     assert adapters.__all__ == [
         "LIBERO_OPENPI_ADAPTER_IDENTITY",
         "LiberoOpenPIAdapter",
@@ -1090,6 +1100,13 @@ def test_supported_adapter_exports_have_one_identity() -> None:
         "LiberoOpenPICompatibilityError",
         "LiberoOpenPIEvidenceError",
         "LiberoOpenPIProtocolError",
+        "ROBOCASA_OPENPI_ADAPTER_IDENTITY",
+        "RoboCasaOpenPIAdapter",
+        "RoboCasaOpenPIAdapterError",
+        "RoboCasaOpenPIAdapterIdentity",
+        "RoboCasaOpenPICompatibilityError",
+        "RoboCasaOpenPIEvidenceError",
+        "RoboCasaOpenPIProtocolError",
     ]
     assert vla.__all__ == [
         *adapters.__all__,

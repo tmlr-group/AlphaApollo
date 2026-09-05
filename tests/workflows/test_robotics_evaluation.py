@@ -13,7 +13,10 @@ import yaml
 import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows.resources as resources_module
 import alphaapollo.workflows.robotics as run_module
-from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
+from alphaapollo.common.generation.vla import (
+    LIBERO_OPENPI_ADAPTER_IDENTITY,
+    ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+)
 from alphaapollo.reasoning.robotics import DriverDecision, DriverStopReason
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -219,6 +222,36 @@ def _real_libero_config(tmp_path: Path) -> dict[str, object]:
             "rollouts": "all",
         },
     )
+    return raw
+
+
+def _real_robocasa_config(tmp_path: Path, prediction_horizon: int) -> dict[str, object]:
+    raw = _real_libero_config(tmp_path)
+    profile = raw["evaluation_profile"]
+    assert isinstance(profile, dict)
+    profile.update(
+        profile_id="test_robocasa_v1",
+        benchmark="robocasa",
+        benchmark_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        prediction_horizon=prediction_horizon,
+    )
+    environment = raw["environment"]
+    assert isinstance(environment, dict)
+    environment["options"]["backend"] = {
+        "type": "robocasa",
+        "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
+    }
+    deployment = raw["deployment"]
+    assert isinstance(deployment, dict)
+    deployment["options"]["lifecycle"] = "external"
+    deployment["options"].pop("checkpoint")
+    deployment["options"].pop("shutdown_timeout_s")
+    deployment["options"]["expected"] = {
+        "openpi_source_revision": ROBOCASA_OPENPI_ADAPTER_IDENTITY.openpi_source_revision,
+        "policy_config": ROBOCASA_OPENPI_ADAPTER_IDENTITY.policy_config,
+        "checkpoint_identity": "robocasa-checkpoint-id",
+        "model_type": ROBOCASA_OPENPI_ADAPTER_IDENTITY.model_type,
+    }
     return raw
 
 
@@ -1273,3 +1306,120 @@ def test_canonical_cli_returns_nonzero_when_every_robot_episode_is_invalid(
     assert run_cli(["--config", str(source), "--quiet"]) == 1
     report = json.loads((tmp_path / "output" / "report.json").read_text(encoding="utf-8"))
     assert report["suites"]["suite_a"]["invalid_episodes"] == 2
+
+
+def test_openpi_adapter_selection_is_benchmark_keyed() -> None:
+    from alphaapollo.common.generation.vla import (
+        LiberoOpenPIAdapter,
+        RoboCasaOpenPIAdapter,
+    )
+    from alphaapollo.workflows import resources as workflow_resources
+
+    identity, cls = workflow_resources._openpi_adapter_for_benchmark("robocasa")
+    assert identity is ROBOCASA_OPENPI_ADAPTER_IDENTITY
+    assert cls is RoboCasaOpenPIAdapter
+    for benchmark in ("libero", "liberopro"):
+        libero_identity, libero_cls = workflow_resources._openpi_adapter_for_benchmark(benchmark)
+        assert libero_identity is LIBERO_OPENPI_ADAPTER_IDENTITY
+        assert libero_cls is LiberoOpenPIAdapter
+    with pytest.raises(ConfigError, match="no pinned OpenPI adapter for benchmark 'aloha'"):
+        workflow_resources._openpi_adapter_for_benchmark("aloha")
+
+
+def test_robocasa_real_driver_chunk_gate_accepts_50_and_refuses_49(
+    tmp_path: Path,
+) -> None:
+    """The per-benchmark chunk gate must check the RoboCasa adapter's native
+    chunk (50), not LIBERO's 10 — a robocasa profile at 50 passes validation
+    and 49 is refused with the robocasa number in the message.
+    """
+
+    (tmp_path / "ok").mkdir()
+    (tmp_path / "bad").mkdir()
+    ok = parse_run_config(_real_robocasa_config(tmp_path / "ok", prediction_horizon=50))
+    validate_composition_config(ok)
+
+    bad = parse_run_config(_real_robocasa_config(tmp_path / "bad", prediction_horizon=49))
+    with pytest.raises(ConfigError, match="'robocasa'.*chunk size 50"):
+        validate_composition_config(bad)
+
+
+def test_canonical_robocasa_profile_pins_the_official_chunk_and_replan() -> None:
+    """The packaged yaml is the scored-path contract. The fake-driver
+    compose tests return before the chunk gate compares anything, so the
+    canonical 50/5 must be pinned directly (a silent yaml edit would
+    otherwise pass every offline test).
+    """
+
+    from alphaapollo.workflows.config import _canonical_robot_evaluation_profile
+
+    profile = _canonical_robot_evaluation_profile("robocasa365_v1")
+    assert profile.benchmark == "robocasa"
+    assert profile.prediction_horizon == 50
+    assert profile.replan_steps == 5
+
+
+def test_robocasa_managed_deployment_is_rejected_before_resource_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _real_robocasa_config(tmp_path, prediction_horizon=50)
+    raw["deployment"]["options"].update(
+        lifecycle="managed",
+        checkpoint=str(tmp_path / "checkpoint"),
+        shutdown_timeout_s=1,
+    )
+    config = parse_run_config(raw)
+
+    def unexpected_start(*args, **kwargs):
+        pytest.fail("unsupported managed deployment must fail before starting resources")
+
+    monkeypatch.setattr(resources_module, "_start_managed_openpi", unexpected_start)
+    monkeypatch.setattr(vla_module, "OpenPIClientPolicy", unexpected_start)
+    for build in (
+        validate_composition_config,
+        resources_module.compose_robotics_evaluation_resources,
+    ):
+        with pytest.raises(ConfigError, match="managed OpenPI.*LIBERO.*lifecycle='external'"):
+            build(config)
+
+
+def test_compose_wires_the_robocasa_client_revision_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #434 review deadlock: the shared client accepted only the LIBERO
+    fork pin, so every robocasa composition died at policy construction,
+    before its adapter was ever reachable — and every compose test passed
+    because the policy class was monkeypatched away. This test replays the
+    real pre-network gate on the exact wiring compose performs (the shared
+    healthy-policy fake delegates to it): the client must be offered, and
+    accept, the selected adapter's fork revision.
+    """
+
+    from alphaapollo.common.generation.vla.openpi import _validate_expected_identity
+    from alphaapollo.workflows.resources import compose_robotics_evaluation_resources
+    from tests.workflows.test_robotics_resources import _install_healthy_policy
+
+    raw = _real_robocasa_config(tmp_path, prediction_horizon=50)
+    policies = _install_healthy_policy(monkeypatch)
+    resources = compose_robotics_evaluation_resources(parse_run_config(raw))
+    resources.close()
+
+    assert [policy.accepted_source_revisions for policy in policies] == [
+        (ROBOCASA_OPENPI_ADAPTER_IDENTITY.openpi_source_revision,)
+    ]
+
+    # The gate this test exists for: without the call site passing the
+    # adapter's pin, the client's LIBERO-only default must refuse the
+    # robocasa identity — that refusal is what the original bug bypassed
+    # only because tests never reached the real validator.
+    robocasa_expected = {
+        "openpi_source_revision": ROBOCASA_OPENPI_ADAPTER_IDENTITY.openpi_source_revision,
+        "policy_config": ROBOCASA_OPENPI_ADAPTER_IDENTITY.policy_config,
+        "checkpoint_identity": "robocasa-checkpoint-id",
+    }
+    with pytest.raises(ValueError, match="accepted OpenPI revisions"):
+        _validate_expected_identity(robocasa_expected)
+    _validate_expected_identity(
+        robocasa_expected,
+        accepted_source_revisions=(ROBOCASA_OPENPI_ADAPTER_IDENTITY.openpi_source_revision,),
+    )
