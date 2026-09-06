@@ -129,11 +129,13 @@ def _install_offline_robotics_resources(
             expected: Mapping[str, Any],
             startup_timeout_s: float,
             infer_timeout_s: float,
+            accepted_source_revisions: tuple[str, ...],
             startup_probe: object | None = None,
         ) -> None:
             del host, port, api_key, startup_timeout_s, infer_timeout_s
             assert callable(startup_probe)
             startup_probe()
+            assert expected["openpi_source_revision"] in accepted_source_revisions
             observed = dict(expected)
             observed["checkpoint_identity_verified"] = False
             self.provenance = {
@@ -306,7 +308,7 @@ def test_agentic_leaf_prompt_is_benchmark_neutral_and_never_waits_for_success() 
 def test_issue_374_pi_config_composes_as_one_configured_default_episode(
     robotics_run_environment: None,
 ) -> None:
-    path = RUN_CONFIGS / "libero_openpi_pi05_pi_agentic.yaml"
+    path = RUN_CONFIGS / "libero_openpi_pi05_pi_configured_default.yaml"
     config = parse_run_config(
         compose_config_mapping(path),
         base_dir=path.parent.resolve(),
@@ -513,3 +515,17 @@ def test_agentic_cli_slice_carries_one_episode_outcome_into_the_next(
     assert len(committed) == 2
     assert retrievals, "the second episode recalled nothing"
     assert retrievals[0]["entry_ids"] == committed[:1]
+
+
+@pytest.mark.parametrize("agent", ["codex", "pi"])
+def test_external_robotics_recipes_use_shared_sessions(
+    robotics_run_environment: None, monkeypatch: pytest.MonkeyPatch, agent: str
+) -> None:
+    monkeypatch.setenv("ALPHAAPOLLO_PI_PROVIDER", "openai-codex")
+    path = RUN_CONFIGS / f"libero_openpi_pi05_{agent}_agentic.yaml"
+    config = parse_run_config(compose_config_mapping(path), base_dir=path.parent.resolve())
+    validate_composition_config(config)
+    options = config.runtimes["robot_agent"].options
+    assert options["agent"] == agent
+    assert options["model"] == options["session"]["model"] == "served-model"
+    assert options["tools"] == ("vla_act", "finish")

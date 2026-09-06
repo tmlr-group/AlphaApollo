@@ -5,7 +5,8 @@ An external coding agent normally solves with its own tools: Claude Code's
 AlphaApollo runtime a comparison of two different tool surfaces at once. The
 bridge removes the confound by serving *our* catalog to the agent over MCP.
 
-Requires `pip install -e ".[mcp]"` and rootless podman. Nothing imports the
+Requires `pip install -e ".[mcp]"`. Workspace tools additionally need rootless Podman;
+robotics tools execute through the existing RobotEnvironment. Nothing imports the
 bridge eagerly; without the extra, its module does not load and its tests skip.
 
 ## How one call travels
@@ -22,9 +23,9 @@ agent CLI  ──spawn──▶  bridge process  ──▶ ToolBridge ──▶ 
 | 2 | The session renders it into its CLI's dialect and adds the flags that pin the run to it. | `external/agents/{claude_code,codex,pi}.py` |
 | 3 | The CLI spawns the server: `python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server --tools bash`. For pi the client doing the spawning is ours. | `external/bridge/{mcp_server.py,pi_extension.ts}` |
 | 4 | `tools/list` is answered from the canonical `ToolCatalog`. | `common/execution/tools/registry.py` |
-| 5 | A `tools/call` becomes the same function-call action a model would emit. With `environment.type: none` it goes directly to a `ToolBridge`; with a configured Environment it crosses an authenticated per-task loopback socket back to the Runtime process and calls `Environment.step`. The Runtime also projects any Environment-owned continuation images while it still has access to their artifact bytes. | `external/bridge/{content.py,mcp_server.py,environment_socket.py}` |
+| 5 | A `tools/call` becomes the same function-call action a model would emit. With `environment.type: none` it goes directly to a `ToolBridge`; with a configured Environment it crosses an authenticated per-task loopback socket back to the Runtime process and calls `Environment.step`. The Runtime also projects any Environment-owned continuation images while it still has access to their artifact bytes. | `common/execution/tools/mcp_content.py`, `external/bridge/{mcp_server.py,environment_socket.py}` |
 | 6 | The selected owner applies allowlists, budgets, timeouts, and sandbox policy. Environment-backed runs retain every returned transition field and mark it as a real Environment step. | `common/environment/default/environment.py`, `external_agent_runtime.py` |
-| 7 | The result becomes the canonical structured observation plus MCP `TextContent` / `ImageContent`. | `common/environment/default/projection.py`, `external/bridge/mcp_server.py` |
+| 7 | The result becomes the canonical structured observation plus MCP `TextContent` / `ImageContent`. | `common/execution/tools/mcp.py` |
 | 8 | The agent's stream reports the call, which the runtime projects into `AgentTurn` records as for any tool call. | `external_agent_runtime.py` |
 
 Step 5 is the design. **The bridge adds no tool semantics** — catalog, policy,
@@ -56,7 +57,9 @@ message before the first model call. The sidecar must be a single-link regular
 file directly inside the task workspace; content is bounded and validated, and
 a missing acknowledgement or matching extension error fails the run rather
 than silently continuing without images. `CodexViaPiSession` inherits the same
-path.
+path. Native `CodexSession` stages initial images in its task workspace and
+attaches them with standard `codex exec --image` arguments; session close
+removes the staged files. Both adapters share the public MCP result builder.
 
 The external agent CLI runs as a local subprocess. The Podman/Bubblewrap
 external-agent launchers and the strict Codex app-server robotics route have
@@ -103,7 +106,7 @@ does not masquerade as a native Codex CLI run.
 | MCP client | built in | built in | bundled pi extension | **none** — a bundled extension is the client |
 | Tool name the model sees | `mcp__alphaapollo__bash` | `alphaapollo.bash` | **`bash`** | **`bash`** |
 | Native tools removable | yes, `tools: []` | **no** | yes, `tool_mode: no_builtin` | yes, `tool_mode: no_builtin` |
-| Price of admission | `safe_mode: false` — `--safe-mode` disables MCP servers, including ones named on the command line | `sandbox: null` — `codex exec` auto-denies MCP calls unless `--approve-for-me` answers them, and that flag cannot be combined with `-s` | pi credentials for `openai-codex`; the runtime model is pinned into the pi session | `tool_mode` must be `no_builtin` or `allowlist` — `--no-tools` disables extension tools too, and the default leaves pi's own tools beside ours |
+| Price of admission | `safe_mode: false` — `--safe-mode` disables MCP servers, including ones named on the command line | Explicit `mcp_auto_approve_tools` per server; composition derives Apollo approvals from the tool grants and retains the selected sandbox | pi credentials for `openai-codex`; the runtime model is pinned into the pi session | `tool_mode` must be `no_builtin` or `allowlist` — `--no-tools` disables extension tools too, and the default leaves pi's own tools beside ours |
 | Isolation kept | `--strict-mcp-config`, `--setting-sources ""` | `--ephemeral`, `--ignore-user-config`, `--ignore-rules` | `--no-session`, `--no-approve` | `--no-session`, `--no-approve` |
 
 Each price is enforced at session construction, because each bad combination
@@ -119,10 +122,11 @@ Codex clients prefix tool names.
 
 **Native Codex is not a matched condition.** In the default bridged mode its
 shell survives and usually wins; setting `shell_tool=false` removes that shell
-but does not remove the separately registered `apply_patch` tool. Under
-`--approve-for-me`, retained native execution runs workspace-write rather than
-read-only. Read the `via` column before treating a bridged Codex number as
-evidence about our tools:
+but does not remove the separately registered `apply_patch` tool. Native Codex can now accompany an Environment. Its own command, file, web,
+and other-server MCP activity is retained in `external_tool_events` metadata
+and does not consume robot Environment transitions. Missing or mismatched
+Apollo calls still fail validation. Read the `via` column before treating the
+following historical bridged Codex number as evidence about our tools:
 
 ```
 agent         status          turns  tools  correct    sec  via
@@ -248,7 +252,7 @@ policy fields the native path uses.
 `tests/reasoning/runtime/test_external_bridge.py` covers both halves:
 protocol round trips over the SDK's in-memory transport, catalog and budget
 refusals, call serialization, image blocks, size bounds, the real subprocess
-entrypoint, and the per-agent wiring. `test_external_content.py` pins strict
+entrypoint, and the per-agent wiring. `tests/common/execution/tools/test_mcp_content.py` pins strict
 content conversion, while `test_pi_extension.py` drives the TypeScript extension
 through Node and verifies tool-result and initial-image preservation. They run
 offline against fake backends.

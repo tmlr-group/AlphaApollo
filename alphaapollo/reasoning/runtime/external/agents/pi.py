@@ -49,9 +49,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.execution.tools.mcp_content import mcp_content_blocks
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.bridge.content import mcp_content_blocks
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import normalize_mcp_servers
 from alphaapollo.reasoning.runtime.external.cli import CliSettings, finalize_outcome, run_cli
 from alphaapollo.reasoning.runtime.external_agent_runtime import (

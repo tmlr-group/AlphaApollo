@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.execution.tools.base import PUBLIC_TOOL_IDS
@@ -36,6 +37,7 @@ __all__ = [
     "BRIDGE_SERVER_NAME",
     "alphaapollo_bridge",
     "claude_mcp_config",
+    "codex_approval_overrides",
     "codex_config_overrides",
     "normalize_mcp_servers",
 ]
@@ -47,6 +49,11 @@ BRIDGE_MODULE = "alphaapollo.reasoning.runtime.external.bridge.mcp_server"
 #: Declared here rather than in the server so composition can name it without
 #: importing the optional ``mcp`` dependency.
 BRIDGE_SERVER_NAME = "alphaapollo"
+
+# The external agent starts stdio MCP servers from its isolated workspace, not
+# from the repository. Keep the bridge importable from both a source checkout
+# and an installed wheel without relying on the operator's current directory.
+_PACKAGE_PARENT = str(Path(__file__).resolve().parents[5])
 
 _STDIO_KEYS = frozenset({"command", "args", "env"})
 _HTTP_KEYS = frozenset({"url", "headers"})
@@ -79,7 +86,11 @@ def alphaapollo_bridge(
         if timeout_s is not None or max_tool_calls is not None:
             raise ValueError("Environment-owned limits cannot also be declared on the MCP bridge")
         args.extend(("--environment-socket", environment_socket))
-    return {"command": sys.executable, "args": args}
+    return {
+        "command": sys.executable,
+        "args": args,
+        "env": {"PYTHONPATH": _PACKAGE_PARENT},
+    }
 
 
 def normalize_mcp_servers(servers: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -130,6 +141,26 @@ def codex_config_overrides(servers: Mapping[str, Mapping[str, Any]]) -> list[str
                     overrides.append(f"mcp_servers.{name}.{key}.{inner}={json.dumps(item)}")
             else:
                 overrides.append(f"mcp_servers.{name}.{key}={json.dumps(value)}")
+    return overrides
+
+
+def codex_approval_overrides(
+    approvals: Mapping[str, Sequence[str]],
+) -> list[str]:
+    """Render explicit per-tool approval settings for headless Codex runs."""
+
+    overrides: list[str] = []
+    for server, tool_ids in approvals.items():
+        if not isinstance(server, str) or not server.strip():
+            raise ValueError("MCP approval server names must be non-empty strings")
+        if isinstance(tool_ids, (str, bytes)) or not isinstance(tool_ids, Sequence):
+            raise TypeError(f"MCP approvals for {server!r} must be a sequence of tool ids")
+        if not tool_ids:
+            raise ValueError(f"MCP approvals for {server!r} must not be empty")
+        for tool_id in tool_ids:
+            if not isinstance(tool_id, str) or not tool_id.strip():
+                raise ValueError("MCP approval tool ids must be non-empty strings")
+            overrides.append(f'mcp_servers.{server}.tools.{tool_id}.approval_mode="approve"')
     return overrides
 
 

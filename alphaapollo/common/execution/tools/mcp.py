@@ -20,6 +20,7 @@ from alphaapollo.common.execution.tools.base import (
     ToolSpec,
     get_tool_spec,
 )
+from alphaapollo.common.execution.tools.mcp_content import mcp_content_blocks
 
 __all__ = ["build_mcp_server"]
 
@@ -94,7 +95,7 @@ def build_mcp_server(
         )
         payload = result.observation_payload()
         return types.CallToolResult(
-            content=[types.TextContent(type="text", text=json.dumps(payload, sort_keys=True))],
+            content=_result_content(result, payload),
             structuredContent=payload,
             isError=not payload["ok"],
         )
@@ -108,10 +109,15 @@ async def _dispatch_in_worker(
     action: dict[str, Any],
     context: ExecutionContext,
 ) -> Any:
+    await anyio.lowlevel.checkpoint()
     future = executor.submit(bridge.dispatch, action, context)
-    while not future.done():
-        await anyio.sleep(0.01)
-    return future.result()
+    try:
+        while not future.done():
+            await anyio.sleep(0.01)
+        return future.result()
+    finally:
+        # Discard cancelled requests still queued; an in-flight dispatch must finish.
+        future.cancel()
 
 
 def _thaw(value: Any) -> Any:
@@ -120,3 +126,18 @@ def _thaw(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_thaw(item) for item in value]
     return value
+
+
+def _result_content(
+    result: Any, payload: Mapping[str, Any]
+) -> list[types.TextContent | types.ImageContent]:
+    content_blocks = getattr(result, "content_blocks", None)
+    blocks = (
+        content_blocks()
+        if callable(content_blocks)
+        else ({"type": "text", "text": json.dumps(dict(payload), sort_keys=True)},)
+    )
+    return [
+        types.TextContent(**block) if block["type"] == "text" else types.ImageContent(**block)
+        for block in mcp_content_blocks(blocks)
+    ]

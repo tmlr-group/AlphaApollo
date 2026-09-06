@@ -87,7 +87,7 @@ class TestArgv:
     @pytest.mark.parametrize(
         ("kwargs", "match"),
         [
-            ({"sandbox": "yolo"}, "sandbox must be None or one of"),
+            ({"sandbox": "yolo"}, "sandbox must be one of"),
             ({"config_overrides": ["not-an-override"]}, "look like 'key=value'"),
             ({"timeout_s": -1}, "timeout_s must be"),
             ({"model": ""}, "model must be"),
@@ -322,3 +322,97 @@ def test_live_codex_solves_a_tool_using_task(tmp_path: Path) -> None:
     assert "204" in result.final_text
     assert any(turn.generation_response.tool_calls for turn in result.turns)
     assert all(turn.generation_response.is_trainable is False for turn in result.turns)
+
+
+def test_initial_images_use_standard_cli_attachments_and_are_cleaned(tmp_path: Path) -> None:
+    import base64
+
+    data = b"fixture-image"
+    session = CodexSession()
+    prompt = session.prepare_initial_observation(
+        [
+            {"type": "text", "text": "Look at the scene"},
+            {"type": "image", "data": base64.b64encode(data).decode(), "mimeType": "image/png"},
+        ],
+        prompt="fallback",
+        workspace=tmp_path,
+    )
+    assert prompt == "Look at the scene"
+    argv = session.argv()
+    image = Path(argv[argv.index("--image") + 1])
+    assert image.parent == tmp_path
+    assert image.read_bytes() == data
+    session.close()
+    assert not image.exists()
+
+
+def test_native_activity_is_recorded_without_consuming_robot_transitions() -> None:
+    from alphaapollo.common.environment import EnvironmentTransition
+
+    items = [
+        {
+            "id": "shell",
+            "type": "command_execution",
+            "command": "pwd",
+            "aggregated_output": "/task",
+            "exit_code": 0,
+        },
+        {
+            "id": "vla",
+            "type": "mcp_tool_call",
+            "server": "alphaapollo",
+            "tool": "vla_act",
+            "arguments": {"instruction": "move", "max_actions": 1},
+            "result": {"content": [{"type": "text", "text": "moved"}]},
+        },
+        {
+            "id": "stop",
+            "type": "mcp_tool_call",
+            "server": "alphaapollo",
+            "tool": "finish",
+            "arguments": {},
+            "result": {"content": [{"type": "text", "text": "stopped"}]},
+        },
+    ]
+    stream = "\n".join(json.dumps({"type": "item.completed", "item": item}) for item in items)
+    stream += "\n" + json.dumps({"type": "turn.completed", "usage": {}})
+    outcome = parse_exec_json(stream)
+    transitions = [
+        EnvironmentTransition(
+            observation="moved",
+            reward=0,
+            done=False,
+            metadata={"tool_request": {"tool_id": "vla_act"}},
+        ),
+        EnvironmentTransition(
+            observation="stopped",
+            reward=0,
+            done=True,
+            termination_reason="finish",
+            metadata={"tool_request": {"tool_id": "finish"}},
+        ),
+    ]
+    result = project_outcome(
+        _task(),
+        outcome,
+        agent="codex",
+        model="m",
+        sampling=SAMPLING,
+        environment_transitions=transitions,
+    )
+    assert result.termination_reason == "finish"
+    assert result.metadata["environment"]["transitions"] == 2
+    assert list(result.metadata["external"]["external_tool_events"]) == [items[0]]
+    assert [call.name for turn in result.turns for call in turn.generation_response.tool_calls] == [
+        "alphaapollo.vla_act",
+        "alphaapollo.finish",
+    ]
+    with pytest.raises(RuntimeError, match="did not match|did not step"):
+        project_outcome(
+            _task(),
+            outcome,
+            agent="codex",
+            model="m",
+            sampling=SAMPLING,
+            environment_transitions=transitions[:1],
+        )

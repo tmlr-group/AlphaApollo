@@ -160,36 +160,40 @@ python -m alphaapollo.workflows.main \
   --set "dataset.task_payload_path=${ALPHAAPOLLO_LIBERO_DATASET}/private/test.jsonl"
 ```
 
-Issue #374 adds a separate diagnostic leaf for Pi's configured default. It
-uses the host `pi` executable, passes no CLI provider, model, or thinking
-override, exposes exactly `vla_act` and `finish`, and schedules one Episode:
+Codex and Pi use the shared external-agent CLI adapters and Apollo MCP bridge.
+The diagnostic recipes grant `vla_act` and `finish` and schedule one episode:
 
 ```bash
-export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/pi-configured-default
+export ALPHAAPOLLO_AGENT_MODEL=<model-supported-by-your-CLI>
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/codex
+./examples/robotics/run_libero.sh --driver agent --agent-runtime codex
 
-./examples/robotics/run_libero.sh \
-  --driver agent \
-  --agent-runtime pi \
-  --record-dir /absolute/path/to/record/pi-configured-default
+export ALPHAAPOLLO_PI_PROVIDER=<pi-provider>
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/pi
+./examples/robotics/run_libero.sh --driver agent --agent-runtime pi
 ```
 
-Before OpenPI or LIBERO starts, AlphaApollo asks Pi for its configured state by
-RPC in an empty workspace. That state query sends no model request and rejects
-an `openai-codex` default. The Episode then starts a fresh host workspace with
-Pi discovery disabled and verifies that every assistant `message_end` reports
-one non-empty, consistent, non-Codex provider/model pair. The logical
-`pi-configured-default` selection is stored in the RunManifest; the provider
-and model that actually ran remain Episode trajectory evidence. Provider
-requests retain only the newest two image-bearing messages (four LIBERO camera
-images: fixed and wrist views from two observations); older pixels are replaced
-with a text marker while the full action and observation evidence remains in
-the AlphaApollo trajectory.
+Install the normal `codex` or `pi` executable and configure its authentication;
+the Python environment also needs the `mcp` extra. Both recipes specify the
+model explicitly. Pi additionally specifies its provider, including
+`openai-codex`. Codex defaults to `read-only` and auto-approves only the granted
+Apollo MCP tools. To use an operator's existing Codex provider configuration,
+set `runtimes.robot_agent.options.session.ignore_user_config=false` in the YAML
+or through the Workflow `--set` option. It defaults to true, matching main.
 
-This route is intentionally fixed: `--tools` and every `--perception-*`
-override are rejected with `--agent-runtime pi`; custom, reused, or retained
-task workspaces are also outside the #374 contract.
-The Robotics environment must include AlphaApollo's `mcp` extra because the Pi
-extension starts the real MCP bridge inside that environment.
+The Environment supplies the tool schemas, initial images, and tool-result
+images. Codex receives initial images through `--image`; Pi receives them
+through the shared extension and keeps the newest two image-bearing messages.
+Environment termination still stops the CLI after its configured grace period.
+Codex native tools may remain available: their events are recorded separately
+from robot transitions. These recipes do not guarantee filesystem read
+isolation or an identical tool surface across agents.
+
+`--tools` and `--perception-*` remain fixed for the minimal external-agent shell
+recipes. Use a Workflow YAML to select additional Apollo tools and their
+required perception provider. The old #374 configured-default Pi contract is
+still available as `libero_openpi_pi05_pi_configured_default.yaml`; it retains
+its original provider, workspace, and single-episode restrictions.
 
 Use fresh, different run and record directories for Direct and Agentic. Both
 shipped configurations select the managed `local` deployment, so each Workflow
@@ -216,7 +220,7 @@ controller still owns the Episode.
 # Direct, against a server already listening on 127.0.0.1:8000
 ./examples/robotics/run_libero.sh --driver direct --openpi remote
 
-# Pi configured-default diagnostic (#374)
+# Pi with an explicit provider/model
 ./examples/robotics/run_libero.sh --driver agent --agent-runtime pi
 ```
 
@@ -491,3 +495,21 @@ generation only. A prepared row may instead carry `simulator_seed`; conflicting
 prepared and configured values are rejected. Camera dimensions size the raw
 offscreen render; policy-specific orientation, resize, normalization, and other
 model transforms belong to the VLA adapter.
+
+
+### External-agent tool smoke test
+
+To check an installed CLI and model without loading a VLA checkpoint, put its
+external runtime `options` (including `agent`, `model`, and `session`) in a local
+JSON file, then run:
+
+```bash
+ALPHAAPOLLO_ROBOTICS_LIVE_CONFIG=/path/to/local-runtime-options.json \
+  python -m pytest -q tests/reasoning/robotics/methods/test_agentic.py::test_live_external_agent_calls_apollo_tools
+```
+
+The real CLI/model must call Apollo `vla_act` once and then `finish`. Robot
+execution and VLA inference use deterministic fixtures; this verifies tool
+integration, not LIBERO policy quality or a GPU benchmark score. Network proxy
+settings, if required, belong to the invoking process; keep localhost in
+`NO_PROXY` so the Environment bridge remains local.
