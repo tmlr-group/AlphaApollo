@@ -930,9 +930,6 @@ def _load_task_init_states(
 class LiberoBackend:
     """Execute prepared LIBERO tasks in-process with environment-owned success."""
 
-    _PROPRIO_KEYS = _PROPRIO_KEYS
-    _IMAGE_ORIENTATION = _LIBERO_IMAGE_ORIENTATION
-
     def __init__(
         self,
         *,
@@ -1518,28 +1515,85 @@ class LiberoBackend:
             # is unrepeatable once _closed is set.
             self._close_env()
 
-    def _upright_video_frame(self, frame: Any) -> Any:
-        from alphaapollo.common.execution.robotics.backends.libero_recording import (
-            upright_video_frame,
+    @staticmethod
+    def _upright_video_frame(frame: Any) -> Any:
+        """Turn one raw render buffer the right way up for the episode video.
+
+        The video is the one artifact a person actually watches when deciding
+        whether a run did what it claims, and it was written straight from the
+        raw buffer: upside down. The correction is the shared stored-to-visible
+        decision, driven by the same orientation constant the observation
+        metadata declares -- a single-axis flip. Turning it 180 degrees instead
+        would land the scene right way up and mirrored, so a reviewer watching
+        the arm reach left would be watching an arm that reached right.
+
+        The stored artifacts and the VLA path stay raw on purpose: the policy
+        is pinned to its training-time transform, and the model-visible
+        projection corrects its own copy. Only the human-facing video is
+        corrected here.
+        """
+
+        import numpy as np
+
+        from alphaapollo.common.execution.robotics.orientation import (
+            PlannerImageTransform,
+            planner_image_transform,
         )
 
-        return upright_video_frame(frame, orientation=self._IMAGE_ORIENTATION)
+        array = np.asarray(frame)
+        if array.ndim < 2:
+            raise ValueError("a video frame must have at least two dimensions")
+        transform = planner_image_transform(_LIBERO_IMAGE_ORIENTATION)
+        if transform is PlannerImageTransform.FLIP_TOP_BOTTOM:
+            array = array[::-1]
+        elif transform is PlannerImageTransform.FLIP_LEFT_RIGHT:
+            array = array[:, ::-1]
+        # A flipped view has negative strides some encoders reject; hand the
+        # sink ordinary contiguous storage.
+        return np.ascontiguousarray(array)
 
     def _record_step(
         self, raw: Any, *, action: Sequence[float] | None, reward: float | None
     ) -> None:
-        from alphaapollo.common.execution.robotics.backends.libero_recording import record_step
-
-        record_step(self, raw, action=action, reward=reward, to_json=_to_json)
+        if self._recorder is None or not self._recorder.active:
+            return
+        proprio = None
+        frame = None
+        if isinstance(raw, Mapping):
+            proprio = {
+                key: _to_json(raw[key], path=f"$.record.{key}")
+                for key in _PROPRIO_KEYS
+                if key in raw
+            }
+            image = raw.get("agentview_image")
+            if (
+                image is not None
+                and getattr(image, "size", None) != 0
+                and not (isinstance(image, Sequence) and not image)
+            ):
+                frame = self._upright_video_frame(image)
+        self._recorder.record_step(
+            step=self._steps_used,
+            action=action,
+            reward=reward,
+            terminated=self._terminated,
+            truncated=self._truncated,
+            success=self._success,
+            proprio=proprio,
+            frame=frame,
+        )
 
     def _record_step_safely(
         self, raw: Any, *, action: Sequence[float] | None, reward: float | None
     ) -> None:
-        from alphaapollo.common.execution.robotics.backends.libero_recording import (
-            record_step_safely,
-        )
+        """Keep recorder failures out of the authoritative transition path."""
 
-        record_step_safely(self, raw, action=action, reward=reward, to_json=_to_json)
+        if self._recorder is None or not self._recorder.active:
+            return
+        try:
+            self._record_step(raw, action=action, reward=reward)
+        except Exception as exc:
+            self._recorder.abort(reason="recording_failed", error=exc)
 
     def _validate_environment_version(self, task: RobotTask) -> None:
         if (
