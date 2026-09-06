@@ -8,13 +8,13 @@ from alphaapollo.common.environment.model_content import (
     MAX_MODEL_PROJECTED_CONTENT_CHARS,
 )
 from alphaapollo.common.execution.tools import mcp_content as content_module
-from alphaapollo.reasoning.runtime.external.bridge.content import (
+from alphaapollo.common.execution.tools.mcp_content import (
     mcp_content_block,
     mcp_content_blocks,
 )
 
 
-def test_external_bridge_uses_the_shared_model_content_bounds() -> None:
+def test_mcp_content_uses_the_shared_model_content_bounds() -> None:
     assert content_module._MAX_CONTENT_BLOCKS == MAX_MODEL_CONTENT_BLOCKS
     assert content_module._MAX_INLINE_IMAGE_DATA_CHARS == MAX_MODEL_INLINE_IMAGE_DATA_CHARS
     assert content_module._MAX_PROJECTED_CONTENT_CHARS == MAX_MODEL_PROJECTED_CONTENT_CHARS
@@ -97,8 +97,3 @@ def test_content_projection_enforces_block_count_and_aggregate_size(
                 {"type": "image", "data": "Yg==", "mimeType": "image/png"},
             ]
         )
-
-
-def test_external_content_imports_delegate_to_common() -> None:
-    assert mcp_content_block is content_module.mcp_content_block
-    assert mcp_content_blocks is content_module.mcp_content_blocks

@@ -49,9 +49,9 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.execution.tools.mcp_content import mcp_content_blocks
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
-from alphaapollo.reasoning.runtime.external.bridge.content import mcp_content_blocks
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     codex_approval_overrides,
     codex_config_overrides,

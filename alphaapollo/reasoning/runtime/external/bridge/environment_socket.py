@@ -25,11 +25,11 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.environment.base import EnvironmentTransition
-from alphaapollo.common.generation.base import GenerationResponse, ToolCall
-from alphaapollo.reasoning.runtime.external.bridge.content import (
+from alphaapollo.common.execution.tools.mcp_content import (
     mcp_content_block,
     mcp_content_blocks,
 )
+from alphaapollo.common.generation.base import GenerationResponse, ToolCall
 
 __all__ = [
     "ENVIRONMENT_SOCKET_NAME",
