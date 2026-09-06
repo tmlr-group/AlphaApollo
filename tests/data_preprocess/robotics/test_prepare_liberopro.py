@@ -1,6 +1,7 @@
 """Contract tests for the native published-asset LIBERO-Pro preparer."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,6 +10,7 @@ from alphaapollo.data_preprocess.robotics.prepare_liberopro import (
     LIBEROPRO_SUITES,
     LIBEROPRO_UNAVAILABLE_SUITES,
     _instruction,
+    _normalizer,
     prepare,
 )
 
@@ -39,3 +41,31 @@ def test_env_cell_fails_closed_until_published_mapping_exists(tmp_path: Path) ->
 def test_unknown_suite_fails_before_reading_assets(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unsupported LIBERO-Pro suite"):
         prepare(asset_root=tmp_path, suite="libero_goal_unknown")
+
+
+def test_normalized_task_separates_registry_names_from_manifest_assets() -> None:
+    normalize = _normalizer(suite="libero_goal_object", output_version="liberopro_native_v1")
+    example = normalize(
+        {
+            "asset_manifest_id": "manifest-1",
+            "suite": "libero_goal_object",
+            "perturbation": "object",
+            "task_index": 0,
+            "task_name": "task_0",
+            "problem_folder": "libero_goal_object",
+            "bddl_file": "bddl_files/libero_goal_object/task_0.bddl",
+            "init_states_file": "init_files/libero_goal_object/task_0.pruned_init",
+            "bddl_sha256": "bddl-digest",
+            "init_states_sha256": "init-digest",
+            "initial_state_count": 50,
+            "instruction": "move the mug",
+            "source_record_id": "libero_goal_object:0",
+        },
+        SimpleNamespace(source_id="hf", builder_version="1", source_order=0, split="test"),
+    )
+    assert example.env_payload["bddl_file"] == "task_0.bddl"
+    assert example.env_payload["init_states_file"] == "task_0.pruned_init"
+    assert example.env_payload["asset_bddl_path"] == "bddl_files/libero_goal_object/task_0.bddl"
+    assert example.env_payload["asset_init_states_path"] == (
+        "init_files/libero_goal_object/task_0.pruned_init"
+    )

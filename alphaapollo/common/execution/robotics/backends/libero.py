@@ -21,11 +21,14 @@ dedicated runtime environment.
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import importlib
 import logging
 import math
 import os
+import re
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -405,6 +408,28 @@ def _preflight_official_liberopro_runtime() -> dict[str, Any]:
         raise RobotEvidenceError(
             "official LIBERO-Pro checkout is missing required runtime resources"
         )
+    config_dir = Path(os.environ.get("LIBERO_CONFIG_PATH", "~/.libero")).expanduser().resolve()
+    if not (config_dir / "config.yaml").is_file():
+        raise RuntimeError(
+            f"LIBERO-Pro config is missing at {config_dir / 'config.yaml'}; configure "
+            "LIBERO_CONFIG_PATH before starting the native profile"
+        )
+    package_root = checkout / "libero"
+    loaded = sys.modules.get("libero")
+    if loaded is not None:
+        loaded_file = getattr(loaded, "__file__", None)
+        if not isinstance(loaded_file, str) or not _path_inside(
+            Path(loaded_file).resolve(), package_root.resolve()
+        ):
+            raise RobotProtocolError(
+                "LIBERO-Pro requires an isolated Python process: the standard "
+                "libero package is already imported"
+            )
+    elif os.fspath(package_root) not in sys.path:
+        # The repository keeps both upstream projects under the same import
+        # name.  The Pro checkout is selected before the first ``libero``
+        # import; a process that already imported standard LIBERO fails closed.
+        sys.path.insert(0, os.fspath(package_root))
     return {
         "benchmark": "liberopro",
         "checkout": os.fspath(checkout),
@@ -421,6 +446,12 @@ def _default_suite_loader(suite: str, task_order_index: int) -> Any:
 
     distribution = _distribution_for_suite(suite)
     module = _import_distribution(distribution, "benchmark")
+    if distribution.benchmark == "liberopro":
+        _module_source(
+            module,
+            name="libero.libero.benchmark",
+            root=(_OFFICIAL_LIBEROPRO_CHECKOUT / "libero" / "libero").resolve(),
+        )
     get_benchmark_dict = getattr(module, "get_benchmark_dict", None)
     if not callable(get_benchmark_dict):
         raise RuntimeError(
@@ -443,6 +474,8 @@ def _default_env_factory(
     camera_height: int,
     camera_width: int,
     camera_depths: bool = False,
+    asset_root: Path | None = None,
+    asset_bddl_path: str | None = None,
 ) -> Any:
     """Open an offscreen environment for one BDDL task file, from its own package.
 
@@ -456,6 +489,10 @@ def _default_env_factory(
     distribution = _distribution_for_suite(problem_folder)
     package = _import_distribution(distribution)
     envs = _import_distribution(distribution, "envs")
+    if distribution.benchmark == "liberopro":
+        source_root = (_OFFICIAL_LIBEROPRO_CHECKOUT / "libero" / "libero").resolve()
+        _module_source(package, name="libero.libero", root=source_root)
+        _module_source(envs, name="libero.libero.envs", root=source_root)
     get_libero_path = getattr(package, "get_libero_path", None)
     off_screen_render_env = getattr(envs, "OffScreenRenderEnv", None)
     if not callable(get_libero_path) or not callable(off_screen_render_env):
@@ -463,7 +500,14 @@ def _default_env_factory(
             f"{distribution.import_root} exposes no get_libero_path/OffScreenRenderEnv API "
             f"for benchmark {distribution.benchmark!r}"
         )
-    bddl_path = os.path.join(get_libero_path("bddl_files"), problem_folder, bddl_file)
+    if asset_root is not None and asset_bddl_path is not None:
+        root = asset_root.expanduser().resolve()
+        candidate = (root / asset_bddl_path).resolve()
+        if not _path_inside(candidate, root):
+            raise RobotProtocolError("LIBERO-Pro BDDL path escapes the configured asset root")
+        bddl_path = os.fspath(candidate)
+    else:
+        bddl_path = os.path.join(get_libero_path("bddl_files"), problem_folder, bddl_file)
     if not os.path.isfile(bddl_path):
         raise FileNotFoundError(f"LIBERO BDDL file does not exist: {bddl_path}")
     return off_screen_render_env(
@@ -752,10 +796,56 @@ def _task_spec(task: RobotTask) -> tuple[LiberoDistribution, dict[str, Any]]:
                 "rebuild the prepared dataset from the pinned official checkout"
             )
         spec["source_revision"] = source_revision
+    if distribution.benchmark == "liberopro":
+        for field in (
+            "asset_manifest_id",
+            "asset_bddl_path",
+            "asset_init_states_path",
+            "asset_bddl_sha256",
+            "asset_init_states_sha256",
+        ):
+            value = metadata.get(field)
+            if value is None:
+                raise _LiberoEvidenceValueError(
+                    f"LIBERO-Pro task metadata is missing {field!r}; rebuild the prepared "
+                    "dataset with its published asset manifest"
+                )
+            spec[field] = _required_identity_str(value, name=field)
     for field in _OPTIONAL_SPEC_STRINGS:
         if field in metadata and metadata[field] is not None:
             spec[field] = _required_identity_str(metadata[field], name=field)
     return distribution, spec
+
+
+def _resolve_asset_path(asset_root: Path, relative_path: str, *, label: str) -> Path:
+    """Resolve one manifest-relative asset without permitting path escape."""
+
+    root = asset_root.expanduser().resolve()
+    candidate = (root / relative_path).resolve()
+    if not _path_inside(candidate, root):
+        raise RobotProtocolError(f"LIBERO-Pro {label} path escapes the configured asset root")
+    if not candidate.is_file():
+        raise FileNotFoundError(f"LIBERO-Pro {label} does not exist: {candidate}")
+    return candidate
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _bddl_instruction(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"\(:language\s+(?:\"([^\"]+)\"|([^\)]+))\)", text, re.IGNORECASE)
+    if match is None:
+        raise RobotEvidenceError(f"LIBERO BDDL has no (:language ...) instruction: {path}")
+    instruction = (match.group(1) or match.group(2) or "").strip()
+    if not instruction:
+        raise RobotEvidenceError(f"LIBERO BDDL has an empty (:language ...) instruction: {path}")
+    return instruction
 
 
 def validate_libero_task(task: RobotTask) -> None:
@@ -789,10 +879,18 @@ def _task_environment_key(
         spec["bddl_file"],
         spec["init_states_file"],
         spec.get("source_revision"),
+        spec.get("asset_manifest_id"),
+        spec.get("asset_bddl_sha256"),
+        spec.get("asset_init_states_sha256"),
     )
 
 
-def _load_task_init_states(suite: Any, task_index: int) -> Any:
+def _load_task_init_states(
+    suite: Any,
+    task_index: int,
+    *,
+    asset_path: Path | None = None,
+) -> Any:
     """Read one task's initial states from the pinned LIBERO checkout.
 
     LIBERO reads its ``.pruned_init`` files with a bare ``torch.load``. PyTorch
@@ -819,7 +917,11 @@ def _load_task_init_states(suite: Any, task_index: int) -> Any:
             raise
         torch_module = None
     with libero_initial_state_load_context(torch_module):
-        return suite.get_task_init_states(task_index)
+        if asset_path is None:
+            return suite.get_task_init_states(task_index)
+        if torch_module is None:
+            raise RuntimeError("LIBERO-Pro initial-state assets require the torch dependency")
+        return torch_module.load(asset_path, map_location="cpu", weights_only=False)
 
 
 class LiberoBackend:
@@ -832,6 +934,7 @@ class LiberoBackend:
         camera_height: int = 256,
         camera_width: int = 256,
         environment_version: str | None = None,
+        asset_root: str | os.PathLike[str] | None = None,
         enable_depth: bool = False,
         record_dir: str | os.PathLike[str] | None = None,
         record_fps: int = 20,
@@ -848,6 +951,10 @@ class LiberoBackend:
         self._camera_width = _positive_int(camera_width, name="camera_width")
         if environment_version is not None:
             environment_version = _nonempty_str(environment_version, name="environment_version")
+        if asset_root is not None:
+            asset_root = Path(asset_root).expanduser().resolve()
+            if not asset_root.is_dir():
+                raise ValueError(f"LIBERO asset_root is not a directory: {asset_root}")
         if not isinstance(enable_depth, bool):
             raise TypeError("enable_depth must be a bool")
         if not callable(suite_loader):
@@ -862,6 +969,7 @@ class LiberoBackend:
             raise TypeError("clock must be callable")
         self._artifact_store = artifact_store
         self._environment_version = environment_version
+        self._asset_root = asset_root
         self._enable_depth = enable_depth
         self._recorder = (
             None
@@ -1016,10 +1124,49 @@ class LiberoBackend:
                         f"prepared {prepared_revision!r}, runtime {runtime_revision!r}"
                     )
 
+            asset_root = self._asset_root
+            asset_bddl_path: Path | None = None
+            asset_init_states_path: Path | None = None
+            if distribution.benchmark == "liberopro":
+                if asset_root is None:
+                    configured_root = os.environ.get("LIBEROPRO_ASSET_ROOT")
+                    if configured_root:
+                        asset_root = Path(configured_root).expanduser().resolve()
+                if asset_root is None:
+                    raise RobotEvidenceError(
+                        "LIBERO-Pro requires asset_root (or LIBEROPRO_ASSET_ROOT) so the "
+                        "prepared BDDL and initial-state manifest can be resolved"
+                    )
+                asset_bddl_path = _resolve_asset_path(
+                    asset_root, spec["asset_bddl_path"], label="BDDL"
+                )
+                asset_init_states_path = _resolve_asset_path(
+                    asset_root, spec["asset_init_states_path"], label="initial-state"
+                )
+                for path, field, label in (
+                    (asset_bddl_path, "asset_bddl_sha256", "BDDL"),
+                    (asset_init_states_path, "asset_init_states_sha256", "initial-state"),
+                ):
+                    actual_digest = _sha256_file(path)
+                    if actual_digest != spec[field]:
+                        raise RobotEvidenceError(
+                            f"LIBERO-Pro {label} hash mismatch: expected {spec[field]}, "
+                            f"got {actual_digest}"
+                        )
+
             suite = self._suite_loader(spec["suite"], spec["task_order_index"])
             suite_task = suite.get_task(spec["task_index"])
-            self._validate_suite_task(spec, suite_task, instruction=task.instruction)
-            init_states = _load_task_init_states(suite, spec["task_index"])
+            self._validate_suite_task(
+                spec,
+                suite_task,
+                instruction=task.instruction,
+                bddl_path=asset_bddl_path,
+            )
+            init_states = _load_task_init_states(
+                suite,
+                spec["task_index"],
+                asset_path=asset_init_states_path,
+            )
             if context.initial_state_index >= len(init_states):
                 raise _LiberoProtocolValueError(
                     f"LIBERO initial_state_index {context.initial_state_index} is out of "
@@ -1046,11 +1193,14 @@ class LiberoBackend:
                 }
                 if self._enable_depth:
                     env_options["camera_depths"] = True
-                env = self._env_factory(
-                    spec["problem_folder"],
-                    spec["bddl_file"],
-                    **env_options,
-                )
+                if distribution.benchmark == "liberopro" and self._uses_default_runtime:
+                    env_options.update(
+                        {
+                            "asset_root": asset_root,
+                            "asset_bddl_path": spec["asset_bddl_path"],
+                        }
+                    )
+                env = self._env_factory(spec["problem_folder"], spec["bddl_file"], **env_options)
                 self._env = env
                 self._environment_key = environment_key
                 self._simulator_seed = context.simulator_seed
@@ -1450,7 +1600,13 @@ class LiberoBackend:
             )
 
     @staticmethod
-    def _validate_suite_task(spec: Mapping[str, Any], suite_task: Any, *, instruction: str) -> None:
+    def _validate_suite_task(
+        spec: Mapping[str, Any],
+        suite_task: Any,
+        *,
+        instruction: str,
+        bddl_path: Path | None = None,
+    ) -> None:
         # Fail closed on absent attributes too: a suite task that cannot be
         # cross-checked is a task that cannot be verified as the prepared one.
         for field, attribute in (
@@ -1471,12 +1627,15 @@ class LiberoBackend:
                     f"{field}={spec[field]!r}, suite has {actual!r}; "
                     "refusing to run a different task"
                 )
-        language = getattr(suite_task, "language", None)
-        if not isinstance(language, str) or not language.strip():
-            raise _LiberoEvidenceValueError(
-                "LIBERO suite task does not expose its language; "
-                "cannot verify the prepared instruction — refusing to run"
-            )
+        if bddl_path is None:
+            language = getattr(suite_task, "language", None)
+            if not isinstance(language, str) or not language.strip():
+                raise _LiberoEvidenceValueError(
+                    "LIBERO suite task does not expose its language; "
+                    "cannot verify the prepared instruction — refusing to run"
+                )
+        else:
+            language = _bddl_instruction(bddl_path)
         if language.strip() != instruction.strip():
             raise _LiberoProtocolValueError(
                 "LIBERO task language does not match the prepared instruction; "

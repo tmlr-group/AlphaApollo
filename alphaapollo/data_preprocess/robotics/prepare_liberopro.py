@@ -97,8 +97,16 @@ def _normalizer(*, suite: str, output_version: str):
             "task_index": raw["task_index"],
             "task_name": raw["task_name"],
             "problem_folder": raw["problem_folder"],
-            "bddl_file": raw["bddl_file"],
-            "init_states_file": raw["init_states_file"],
+            # The suite registry identifies a task by its file names.  The
+            # manifest paths identify the immutable published assets that the
+            # backend must actually open.
+            "bddl_file": raw["bddl_file"].split("/")[-1],
+            "init_states_file": raw["init_states_file"].split("/")[-1],
+            "asset_bddl_path": raw["bddl_file"],
+            "asset_init_states_path": raw["init_states_file"],
+            "asset_bddl_sha256": raw["bddl_sha256"],
+            "asset_init_states_sha256": raw["init_states_sha256"],
+            "initial_state_count": raw["initial_state_count"],
         }
         return PreparedExample(
             task_uid=task_uid(context.source_id, raw["source_record_id"]),
@@ -169,6 +177,8 @@ def prepare(
                 "init_states_file": str(init.relative_to(asset_root)),
                 "instruction": instruction,
                 "initial_state_count": count,
+                "bddl_sha256": _sha256(bddl),
+                "init_states_sha256": _sha256(init),
             }
         )
     if len(rows) != 10:
