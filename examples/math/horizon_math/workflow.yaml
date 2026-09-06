@@ -1,0 +1,30 @@
+version: 1
+name: horizon_math_one_shot
+
+roles:
+  - id: solver
+    target: solver
+    tools: []
+    system_prompt: |
+      Solve the supplied HorizonMath problem. Return only Python source defining
+      proposed_solution(). Its return value must follow the problem's requested
+      numeric or construction format. Do not invoke the function yourself.
+
+  - id: verifier
+    target: horizon_math_verifier
+
+steps:
+  - id: solve
+    kind: agent
+    role: solver
+
+  - id: verify
+    kind: verifier
+    role: verifier
+    output: true
+
+entry_step: solve
+
+transitions:
+  - source: solve
+    target: verify

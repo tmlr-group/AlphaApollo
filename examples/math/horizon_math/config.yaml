@@ -1,0 +1,35 @@
+version: 1
+workflow: workflow.yaml
+dataset:
+  path: upstream/data/problems_full.json
+  format: json
+  input_key: prompt
+  id_key: id
+  metadata_keys: [domain, output_type, evaluation_mode, solvability]
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex
+      model: Codex CLI default
+      concurrency: 1
+      session:
+        timeout_s: 900
+        sandbox: workspace-write
+verifiers:
+  horizon_math_verifier:
+    type: custom
+    options:
+      name: math.horizon_math
+      config:
+        upstream_root: examples/math/horizon_math/upstream
+        source_revision: a138d4fa960027203efd010824f8cbc53f2396d4
+        required_digits: 20
+        timeout_s: 900
+        # Candidate Python runs on the host. Enable only inside an external sandbox.
+        allow_unsafe_host_execution: false
+environment:
+  type: none
+output:
+  directory: ../../../runs/math/horizon_math/apollo
+  format: jsonl
