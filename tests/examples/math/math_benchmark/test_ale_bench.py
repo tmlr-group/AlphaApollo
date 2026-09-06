@@ -113,7 +113,11 @@ def _request(
         problem=task.problem,
         candidate=candidate,
         candidate_ref=f"agent-{request_id}",
-        metadata=dict(task.metadata) if metadata is None else metadata,
+        metadata=(
+            {**dict(task.metadata), "workflow_input_id": task.input_id}
+            if metadata is None
+            else metadata
+        ),
     )
 
 
@@ -639,6 +643,20 @@ def test_injected_ale_session_is_diagnostic_without_provenance_guards() -> None:
 
     assert result.trust_level == 0
     assert result.false_positive_risk == 1.0
+
+
+def test_ale_request_rejects_mismatched_workflow_input_identity() -> None:
+    task = _task_input()
+    session = FakeAleSession(_fixture("accepted_public.json"))
+    request = _request(
+        task,
+        metadata={**dict(task.metadata), "workflow_input_id": "ahc039"},
+    )
+
+    with pytest.raises(ValueError, match="task_id does not match workflow_input_id"):
+        _verifier({"ahc017": session}, (task,)).verify(request)
+
+    assert session.calls == []
 
 
 def test_audited_trust_requires_source_and_archive_reattestation() -> None:

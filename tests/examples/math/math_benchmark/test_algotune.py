@@ -54,7 +54,7 @@ def _request(
         problem=task.problem,
         candidate=candidate,
         candidate_ref="candidate-one",
-        metadata=dict(task.metadata),
+        metadata={**dict(task.metadata), "workflow_input_id": task.input_id},
     )
 
 
@@ -568,13 +568,30 @@ def test_verifier_rejects_mismatched_task_provenance() -> None:
         _verifier(_FakeEvaluator((True, 2.0, ""))).verify(request)
 
 
+def test_verifier_rejects_mismatched_workflow_input_identity() -> None:
+    request = _request()
+    request = VerificationRequest(
+        request_id=request.request_id,
+        problem=request.problem,
+        candidate=request.candidate,
+        candidate_ref=request.candidate_ref,
+        metadata={**dict(request.metadata), "workflow_input_id": "different_task"},
+    )
+    evaluator = _FakeEvaluator((True, 2.0, ""))
+
+    with pytest.raises(ValueError, match="task_id does not match workflow_input_id"):
+        _verifier(evaluator).verify(request)
+
+    assert evaluator.calls == []
+
+
 def _request_for(task: WorkflowInput) -> VerificationRequest:
     return VerificationRequest(
         request_id=f"{task.input_id}:verify",
         problem=task.problem,
         candidate=DEFAULT_CANDIDATE,
         candidate_ref="candidate-one",
-        metadata=dict(task.metadata),
+        metadata={**dict(task.metadata), "workflow_input_id": task.input_id},
     )
 
 

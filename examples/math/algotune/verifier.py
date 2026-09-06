@@ -89,7 +89,7 @@ class AlgoTuneVerifier(Verifier):
         return [self._verify(request) for request in requests]
 
     def _verify(self, request: VerificationRequest) -> VerificationResult:
-        task_id = validate_task_id(request.metadata.get("task_id"))
+        task_id = _request_task_id(request.metadata)
         try:
             task = self._task_inputs[task_id]
         except KeyError as exc:
@@ -744,6 +744,17 @@ def _non_empty_text(value: object, *, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field} must be a non-empty string")
     return value.strip()
+
+
+def _request_task_id(metadata: Mapping[str, Any]) -> str:
+    task_id = validate_task_id(metadata.get("task_id"))
+    workflow_input_id = metadata.get("workflow_input_id")
+    if workflow_input_id is None:
+        return task_id
+    bound_id = _non_empty_text(workflow_input_id, field="workflow_input_id")
+    if bound_id != task_id:
+        raise ValueError("AlgoTune task_id does not match workflow_input_id")
+    return task_id
 
 
 def _diagnostic(stderr: str, stdout: str) -> str:

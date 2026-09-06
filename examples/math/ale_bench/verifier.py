@@ -249,7 +249,7 @@ class AleBenchVerifier(Verifier):
     ) -> tuple[VerificationRequest, WorkflowInput, str]:
         if not isinstance(request, VerificationRequest):
             raise TypeError("requests must contain VerificationRequest objects")
-        task_id = _non_empty_text(request.metadata.get("task_id"), where="task_id")
+        task_id = _request_task_id(request.metadata)
         try:
             task = self._task_inputs[task_id]
         except KeyError as exc:
@@ -673,6 +673,17 @@ def _toolkit_version(value: object) -> str:
             f"Install the supported release with: {_TOOLKIT_INSTALL_COMMAND}"
         )
     return _SUPPORTED_TOOLKIT_VERSION
+
+
+def _request_task_id(metadata: Mapping[str, Any]) -> str:
+    task_id = _non_empty_text(metadata.get("task_id"), where="task_id")
+    workflow_input_id = metadata.get("workflow_input_id")
+    if workflow_input_id is None:
+        return task_id
+    bound_id = _non_empty_text(workflow_input_id, where="workflow_input_id")
+    if bound_id != task_id:
+        raise ValueError("ALE-Bench task_id does not match workflow_input_id")
+    return task_id
 
 
 def _metadata_digest(metadata: Mapping[str, Any], name: str, *, where: str) -> str:
