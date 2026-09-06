@@ -1041,3 +1041,73 @@ def test_perception_pixels_and_model_visible_frames_share_one_orientation(
     provider_visible = _planner_visible_frame(np.asarray(source), orientation)
 
     np.testing.assert_array_equal(provider_visible, model_visible)
+
+
+def test_live_external_agent_calls_apollo_tools() -> None:
+    """Opt-in real CLI/model probe over a deterministic robot and VLA fixture.
+
+    ALPHAAPOLLO_ROBOTICS_LIVE_CONFIG names a JSON external-runtime options map
+    with agent, model, and session settings. No GPU or benchmark score is used.
+    """
+    import json
+    import os
+    from pathlib import Path
+
+    from alphaapollo.reasoning.runtime.external import session_factory
+    from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+    from alphaapollo.workflows.config import ResourceConfig
+    from alphaapollo.workflows.resources import _external_session_options
+
+    config_path = os.environ.get("ALPHAAPOLLO_ROBOTICS_LIVE_CONFIG")
+    if not config_path:
+        pytest.skip("set ALPHAAPOLLO_ROBOTICS_LIVE_CONFIG for a real CLI/model probe")
+    options = json.loads(Path(config_path).read_text())
+    assert options["agent"] in {"codex", "pi"}
+    tool_ids = ("vla_act", "finish")
+    session = _external_session_options(
+        ResourceConfig(type="external", options=options),
+        tool_ids,
+        where="live_probe",
+        environment_backed=True,
+    )
+    adapter = _Adapter()
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=adapter,
+        load_artifact=lambda _ref: b"",
+        system_prompt=(
+            "This is a bounded tool integration test. Call Apollo vla_act exactly once "
+            "with instruction 'put the cup away' and max_actions 1. Then call Apollo "
+            "finish with status 'stuck' and a short summary. Do not retry or use other tools. "
+            "This test does not ask you to achieve task success."
+        ),
+        prediction_horizon=10,
+        replan_steps=1,
+        max_vla_actions=1,
+        tool_timeout_s=15,
+        runtime_max_turns=None,
+        quarantine=lambda _error: None,
+        tool_ids=tool_ids,
+    )
+    runtime = ExternalAgentRuntime(
+        session_factory(options["agent"], session),
+        agent=options["agent"],
+        model=options["model"],
+        environment_factory=runner.environment_factory,
+        post_termination_grace_s=5,
+    )
+    runner.bind_runtime(runtime)
+    interaction = _interaction()
+    try:
+        outcome = runner(interaction)
+        assert len(adapter.calls) == 1
+        assert len(interaction._backend.actions) == 1
+        calls = [
+            call["function"]["name"].rsplit(".", 1)[-1]
+            for turn in outcome.evidence["trajectory"]["turns"]
+            for call in turn["generation_response"]["tool_calls"]
+        ]
+        assert calls == ["vla_act", "finish"]
+        assert outcome.termination_reason == "finish"
+    finally:
+        runtime.close()
+        interaction._backend.close()

@@ -33,17 +33,17 @@ Model routing stays config-driven: ``config_overrides`` are passed verbatim as
 operator's ``~/.codex/config.toml``.  ``mcp_servers`` uses the same mechanism,
 and its calls arrive as ``mcp_tool_call`` items this parser already projects.
 
-Bridging Codex costs the sandbox choice.  ``codex exec`` has no channel to
-answer an approval request, so every MCP tool call is auto-denied unless
-``--approve-for-me`` answers them, and the CLI refuses that flag together with
-``-s``.  A bridged run therefore passes ``sandbox=None``.  Codex's own shell
-then runs under ``--approve-for-me``'s workspace-write policy, one more reason
-it is not a matched condition against agents whose native tools switch off.
+Headless MCP calls need an explicit approval policy.  The adapter grants
+``approval_mode=\"approve\"`` only to the configured server/tool pairs and keeps
+Codex under its selected sandbox.  This avoids both interactive cancellation
+and the CLI's all-or-nothing no-sandbox escape hatch.
 """
 
 from __future__ import annotations
 
+import base64
 import json
+import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -51,7 +51,9 @@ from typing import Any
 
 from alphaapollo.common.generation.base import ToolCall
 from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+from alphaapollo.reasoning.runtime.external.bridge.content import mcp_content_blocks
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+    codex_approval_overrides,
     codex_config_overrides,
     normalize_mcp_servers,
 )
@@ -80,20 +82,20 @@ class CodexSession:
         cli: str = "codex",
         model: str | None = None,
         timeout_s: float = 600.0,
-        sandbox: str | None = "read-only",
+        sandbox: str = "read-only",
         config_overrides: Sequence[str] = (),
         mcp_servers: Mapping[str, Any] | None = None,
+        mcp_auto_approve_tools: Mapping[str, Sequence[str]] | None = None,
         ignore_user_config: bool = True,
+        eventless_error_retries: int = 0,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
     ) -> None:
         if model is not None and (not isinstance(model, str) or not model.strip()):
             raise ValueError("model must be a non-empty string when provided")
-        if sandbox is not None and sandbox not in _SANDBOX_MODES:
-            raise ValueError(
-                f"sandbox must be None or one of {list(_SANDBOX_MODES)}, got {sandbox!r}"
-            )
+        if sandbox not in _SANDBOX_MODES:
+            raise ValueError(f"sandbox must be one of {list(_SANDBOX_MODES)}, got {sandbox!r}")
         if isinstance(config_overrides, (str, bytes)) or not isinstance(config_overrides, Sequence):
             raise TypeError("config_overrides must be a sequence of arguments")
         for override in config_overrides:
@@ -101,22 +103,41 @@ class CodexSession:
                 raise ValueError("config_overrides entries must look like 'key=value'")
         if not isinstance(ignore_user_config, bool):
             raise TypeError("ignore_user_config must be a bool")
+        if (
+            isinstance(eventless_error_retries, bool)
+            or not isinstance(eventless_error_retries, int)
+            or not 0 <= eventless_error_retries <= 3
+        ):
+            raise ValueError("eventless_error_retries must be an int between 0 and 3")
         self._settings = CliSettings(
             cli=cli, timeout_s=timeout_s, env=env, extra_args=extra_args, runner=runner
         )
         self._model = model
         self._sandbox = sandbox
         servers = normalize_mcp_servers(mcp_servers)
-        if servers and sandbox is not None:
+        if mcp_auto_approve_tools is not None and not isinstance(mcp_auto_approve_tools, Mapping):
+            raise TypeError("mcp_auto_approve_tools must be a mapping")
+        approvals = dict(mcp_auto_approve_tools or {})
+        unknown_servers = set(approvals) - set(servers)
+        if unknown_servers:
             raise ValueError(
-                "codex exec auto-denies MCP tool calls unless --approve-for-me answers them, "
-                "and that flag cannot be combined with -s; a bridged run must set sandbox=None"
+                f"mcp_auto_approve_tools names undeclared servers: {sorted(unknown_servers)}"
             )
-        if not servers and sandbox is None:
-            raise ValueError("sandbox=None is only meaningful for a bridged run with mcp_servers")
-        self._config_overrides = tuple(config_overrides) + tuple(codex_config_overrides(servers))
+        if servers and set(approvals) != set(servers):
+            missing = sorted(set(servers) - set(approvals))
+            raise ValueError(
+                "headless Codex MCP servers need explicit auto-approved tool ids; "
+                f"missing approvals for {missing}"
+            )
+        self._config_overrides = (
+            tuple(config_overrides)
+            + tuple(codex_config_overrides(servers))
+            + tuple(codex_approval_overrides(approvals))
+        )
         self._ignore_user_config = ignore_user_config
+        self._eventless_error_retries = eventless_error_retries
         self._closed = False
+        self._initial_images: list[Path] = []
 
     def argv(self) -> list[str]:
         """Build the exact command line, exposed so tests can assert isolation."""
@@ -124,24 +145,18 @@ class CodexSession:
         argv = [self._settings.cli, "exec", "-", "--json", "--skip-git-repo-check", "--ephemeral"]
         if self._ignore_user_config:
             argv.extend(("--ignore-user-config", "--ignore-rules"))
-        if self._sandbox is not None:
-            argv.extend(("-s", self._sandbox))
-        else:
-            # Without this every bridged tool call comes back "user cancelled".
-            argv.append("--approve-for-me")
+        argv.extend(("-s", self._sandbox))
         if self._model is not None:
             argv.extend(("-m", self._model))
         for override in self._config_overrides:
             argv.extend(("-c", override))
+        for image in self._initial_images:
+            argv.extend(("--image", str(image)))
         argv.extend(self._settings.extra_args)
         return argv
 
     def run(
-        self,
-        task: AgentTask,
-        *,
-        workspace: Path,
-        cancel: threading.Event | None = None,
+        self, task: AgentTask, *, workspace: Path, cancel: threading.Event | None = None
     ) -> ExternalRunOutcome:
         if self._closed:
             raise RuntimeError("CodexSession is closed")
@@ -149,21 +164,67 @@ class CodexSession:
             raise TypeError("task must be an AgentTask")
         # Codex has no --system-prompt, so the role's system text is prepended.
         prompt = f"{task.system}\n\n{task.prompt}" if task.system else task.prompt
-        run = run_cli(
-            self.argv(),
-            prompt=prompt,
-            workspace=workspace,
-            settings=self._settings,
-            cancel=cancel,
-        )
-        return finalize_outcome(
-            parse_exec_json(run.stdout),
-            run,
-            timeout_s=self._settings.timeout_s,
-            extra={"system_prompt_inlined": bool(task.system)},
-        )
+        outcome: ExternalRunOutcome | None = None
+        retries = 0
+        for attempt in range(self._eventless_error_retries + 1):
+            run = run_cli(
+                self.argv(),
+                prompt=prompt,
+                workspace=workspace,
+                settings=self._settings,
+                cancel=cancel,
+            )
+            outcome = finalize_outcome(
+                parse_exec_json(run.stdout),
+                run,
+                timeout_s=self._settings.timeout_s,
+                extra={"system_prompt_inlined": bool(task.system)},
+            )
+            if outcome.termination_reason != "external_error" or outcome.events:
+                break
+            if attempt < self._eventless_error_retries:
+                retries += 1
+        assert outcome is not None
+        if retries:
+            outcome = ExternalRunOutcome(
+                final_text=outcome.final_text,
+                events=outcome.events,
+                termination_reason=outcome.termination_reason,
+                usage=outcome.usage,
+                provider_metadata={
+                    **dict(outcome.provider_metadata),
+                    "eventless_error_retries": retries,
+                },
+            )
+        return outcome
+
+    def prepare_initial_observation(self, observation: Any, *, prompt: str, workspace: Path) -> str:
+        """Attach Environment images using the standard Codex CLI image input."""
+
+        if self._closed:
+            raise RuntimeError("CodexSession is closed")
+        if self._initial_images:
+            raise RuntimeError("CodexSession already has a pending initial observation")
+        blocks = mcp_content_blocks(observation)
+        text = []
+        for block in blocks:
+            if block["type"] == "text":
+                text.append(block["text"])
+            else:
+                with tempfile.NamedTemporaryFile(
+                    prefix=".alphaapollo-observation-",
+                    suffix="." + block["mimeType"].split("/", 1)[1],
+                    dir=workspace,
+                    delete=False,
+                ) as image:
+                    self._initial_images.append(Path(image.name))
+                    image.write(base64.b64decode(block["data"], validate=True))
+        return "\n".join(text) or prompt
 
     def close(self) -> None:
+        for image in self._initial_images:
+            image.unlink(missing_ok=True)
+        self._initial_images.clear()
         self._closed = True
 
 

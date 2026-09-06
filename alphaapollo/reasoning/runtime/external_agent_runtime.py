@@ -583,6 +583,30 @@ def _continuation_messages(draft: _TurnDraft) -> list[dict[str, Any]]:
     return messages
 
 
+def _environment_outcome(outcome: ExternalRunOutcome) -> ExternalRunOutcome:
+    """Keep Codex-owned tools in metadata, outside the Environment step sequence."""
+
+    native = tuple(
+        event
+        for event in outcome.events
+        if event.raw.get("type") in {"command_execution", "file_change", "web_search"}
+        or (event.raw.get("type") == "mcp_tool_call" and event.raw.get("server") != "alphaapollo")
+    )
+    if not native:
+        return outcome
+    native_ids = {id(event) for event in native}
+    return replace(
+        outcome,
+        events=tuple(event for event in outcome.events if id(event) not in native_ids),
+        provider_metadata={
+            **outcome.provider_metadata,
+            "external_tool_events": [
+                dict(event.raw) for event in native if event.kind == "tool_call"
+            ],
+        },
+    )
+
+
 def project_outcome(
     task: AgentTask,
     outcome: ExternalRunOutcome,
@@ -612,6 +636,8 @@ def project_outcome(
     ):
         raise ValueError("rejected_post_termination_calls must be a non-negative integer")
 
+    if environment_transitions is not None:
+        outcome = _environment_outcome(outcome)
     drafts = _split_turns(outcome.events)
     if (
         environment_transitions is not None
@@ -1175,6 +1201,7 @@ class ExternalAgentRuntime(AgentRuntime):
                         )
                     transitions: list[EnvironmentTransition] | None = None
                     if environment is not None:
+                        outcome = _environment_outcome(outcome)
                         assert environment_socket is not None
                         environment_socket.close()
                         if environment_socket.errors:

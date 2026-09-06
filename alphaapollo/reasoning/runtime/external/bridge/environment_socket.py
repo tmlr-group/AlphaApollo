@@ -218,6 +218,15 @@ class RuntimeEnvironmentSocket:
             return
         action_attempted = False
         try:
+            if request.get("method") == "list_tools":
+                describe = getattr(self._environment, "tool_specs", None)
+                tools = (
+                    None
+                    if not callable(describe)
+                    else [spec.to_openai_tool() for spec in describe() if spec.model_visible]
+                )
+                self._send_response(connection, {"tools": tools})
+                return
             action = request.get("action")
             if not isinstance(action, Mapping):
                 raise TypeError("Environment bridge action must be a JSON object")
@@ -353,7 +362,7 @@ class EnvironmentSocketToolBridge:
     def __init__(self, path: Path | str) -> None:
         self._path = Path(path)
 
-    def dispatch(self, action: Any, _context: Any) -> _RemoteToolResult:
+    def _request(self, request: Mapping[str, Any]) -> dict[str, Any]:
         endpoint = json.loads(self._path.read_text(encoding="utf-8"))
         if not isinstance(endpoint, Mapping):
             raise TypeError("Environment bridge endpoint must be a JSON object")
@@ -366,8 +375,30 @@ class EnvironmentSocketToolBridge:
             raise ValueError("Environment bridge endpoint has no token")
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
             connection.connect((host, port))
-            _send_json(connection, {"token": token, "action": action})
+            _send_json(connection, {**request, "token": token})
             response = _receive_json(connection)
+        return response
+
+    def tool_specs(self) -> tuple[Any, ...] | None:
+        from alphaapollo.common.execution.tools.base import ToolSpec
+
+        response = self._request({"method": "list_tools"})
+        if "error" in response:
+            raise RuntimeError("Environment tool catalog request failed")
+        tools = response.get("tools")
+        if tools is None:
+            return None  # Legacy Environments use the canonical static catalog.
+        return tuple(
+            ToolSpec(
+                tool_id=tool["function"]["name"],
+                description=tool["function"]["description"],
+                parameters=tool["function"]["parameters"],
+            )
+            for tool in tools
+        )
+
+    def dispatch(self, action: Any, _context: Any) -> _RemoteToolResult:
+        response = self._request({"action": action})
         error = response.get("error")
         if isinstance(error, Mapping):
             return _RemoteToolResult(

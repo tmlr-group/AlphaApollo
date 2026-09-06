@@ -234,7 +234,7 @@ class TestEnvironmentRequirement:
             runtime = resources.runtimes["solver"]
             assert runtime._environment_factory is not None  # type: ignore[attr-defined]
 
-    def test_native_codex_refuses_an_environment_it_cannot_exclusively_own(
+    def test_native_codex_can_use_an_environment_with_its_native_tools(
         self, tmp_path: Path
     ) -> None:
         mapping = _run_mapping(tmp_path)
@@ -242,11 +242,10 @@ class TestEnvironmentRequirement:
         mapping["runtimes"]["solver"]["options"].update(
             agent="codex", session={"sandbox": "read-only"}
         )
-
-        with pytest.raises(ConfigError, match="Codex cannot disable all native execution tools"):
-            workflow_resources._validate_composition_config(
-                parse_run_config(mapping, base_dir=tmp_path)
-            )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+        workflow_resources._validate_composition_config(config)
+        with workflow_resources.compose_resources(config) as resources:
+            assert resources.runtimes["solver"]._environment_factory is not None
 
     def test_codex_via_pi_uses_the_runtime_model_and_exclusive_tool_mode(
         self, tmp_path: Path

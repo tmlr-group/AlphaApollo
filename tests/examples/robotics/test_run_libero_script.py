@@ -49,6 +49,7 @@ def _environment(prepared_build: Path, tmp_path: Path) -> dict[str, str]:
         "ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY": "openpi-assets/pi05_libero",
         "ALPHAAPOLLO_AGENT_BASE_URL": "http://127.0.0.1:8001/v1",
         "ALPHAAPOLLO_AGENT_MODEL": "served-model",
+        "ALPHAAPOLLO_PI_PROVIDER": "openai-codex",
     }
 
 
@@ -69,7 +70,7 @@ def _run(
 @pytest.mark.parametrize(
     "arguments, message",
     [
-        (("--agent-runtime", "codex"), "--agent-runtime must be 'alphaapollo' or 'pi'"),
+        (("--agent-runtime", "unknown"), "--agent-runtime must be"),
         (("--codex-auth", "api_key"), "unknown option"),
         (("--codex-auth=subscription",), "unknown option"),
     ],
@@ -115,16 +116,17 @@ def _composed(
     return compose_config_mapping(config)
 
 
-def test_pi_dry_run_selects_the_configured_default_leaf_without_native_agent_settings(
+@pytest.mark.parametrize("agent", ["codex", "pi"])
+def test_external_dry_run_selects_the_shared_adapter_without_native_agent_endpoint(
     prepared_build: Path,
     tmp_path: Path,
+    agent: str,
 ) -> None:
     env = _environment(prepared_build, tmp_path)
     env.pop("ALPHAAPOLLO_AGENT_BASE_URL")
-    env.pop("ALPHAAPOLLO_AGENT_MODEL")
 
     completed = subprocess.run(
-        ["bash", str(SCRIPT), "--agent-runtime", "pi", "--dry-run"],
+        ["bash", str(SCRIPT), "--agent-runtime", agent, "--dry-run"],
         capture_output=True,
         text=True,
         env=env,
@@ -132,7 +134,7 @@ def test_pi_dry_run_selects_the_configured_default_leaf_without_native_agent_set
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert "libero_openpi_pi05_pi_agentic.yaml" in completed.stdout
+    assert f"libero_openpi_pi05_{agent}_agentic.yaml" in completed.stdout
     assert "ALPHAAPOLLO_AGENT_BASE_URL" not in completed.stderr
     assert "ALPHAAPOLLO_AGENT_MODEL" not in completed.stderr
 
@@ -179,7 +181,10 @@ def test_pi_runtime_rejects_tool_and_perception_overrides(
     )
 
     assert completed.returncode == 2
-    assert "--tools and --perception-* are fixed for --agent-runtime pi" in completed.stderr
+    assert (
+        "--tools and --perception-* are fixed for external agent runtime recipes"
+        in completed.stderr
+    )
 
 
 def test_the_perception_override_applies_to_the_shipped_leaf(

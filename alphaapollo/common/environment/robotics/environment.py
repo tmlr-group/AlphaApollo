@@ -232,6 +232,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._agent_claim: str | None = None
         self._last_observation_str: str | None = None
 
+    def tool_specs(self) -> tuple[Any, ...]:
+        """Publish the same visible schemas that validate this Environment's calls."""
+
+        return (*self._catalog.list_specs(), *self._finish_catalog.list_specs())
+
     @property
     def session(self) -> EnvironmentSession | None:
         return self._session
