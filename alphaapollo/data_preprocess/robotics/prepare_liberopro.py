@@ -12,8 +12,10 @@ import hashlib
 import json
 import re
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.request import urlopen
 
 from alphaapollo.data_preprocess.core import (
     BuildRequest,
@@ -40,6 +42,11 @@ BUILDER_VERSION = "1"
 LIBEROPRO_SOURCE_URI = "https://github.com/Zxy-MLlab/LIBERO-PRO"
 LIBEROPRO_SOURCE_REVISION = "13613f0cc90e3869b157d34f7a88e7d6041cd423"
 LIBEROPRO_HF_REVISION = "c86fc3b8293185a6f373677018ff3e37f8391602"
+# SHA-256 of the canonical ``path\tblob_oid\n`` mapping returned by the
+# pinned HF tree API.  This makes the offline snapshot cache independently
+# verifiable instead of trusting a caller-edited manifest or cache.
+LIBEROPRO_HF_TREE_SHA256 = "a85649d768217f0c661e1dae255800d95781257ad933f4dd206f560f77ff49e1"
+LIBEROPRO_ROLLOUTS_PER_TASK = 50
 _BASE_SUITES = ("libero_goal", "libero_spatial", "libero_10", "libero_object")
 _PUBLISHED_PERTURBATIONS = ("object", "swap", "lan", "task")
 _UNPUBLISHED_PERTURBATIONS = ("env",)
@@ -116,13 +123,91 @@ def _trusted_asset_manifest(asset_root: Path) -> tuple[str, dict[str, str]]:
     return manifest_id, normalized
 
 
-def _verify_trusted_asset(asset_root: Path, relative: str, trusted_files: dict[str, str]) -> None:
+@lru_cache(maxsize=8)
+def _hf_file_oids(asset_root: Path) -> dict[str, str]:
+    """Return immutable file identities from the pinned HF tree revision.
+
+    A snapshot downloaded by ``huggingface_hub`` contains the same tree
+    metadata under ``.cache/huggingface/trees``.  Prefer that pinned cache so
+    offline GPU workers can validate assets; fall back to the HF API when the
+    cache is absent.
+    """
+
+    cache_path = asset_root / ".cache" / "huggingface" / "trees" / f"{LIBEROPRO_HF_REVISION}.json"
+    if cache_path.is_file():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            cached_files = cached.get("files", {})
+            files = {
+                path: value["blob_id"]
+                for path, value in cached_files.items()
+                if isinstance(path, str)
+                and isinstance(value, dict)
+                and isinstance(value.get("blob_id"), str)
+            }
+        except (OSError, json.JSONDecodeError, AttributeError, TypeError, KeyError) as exc:
+            raise ValueError(f"invalid pinned LIBERO-Pro HF tree cache: {cache_path}") from exc
+        if files and _hf_tree_digest(files) == LIBEROPRO_HF_TREE_SHA256:
+            return files
+        raise ValueError(f"pinned LIBERO-Pro HF tree cache digest mismatch: {cache_path}")
+
+    url = (
+        "https://huggingface.co/api/datasets/zhouxueyang/LIBERO-Pro/tree/"
+        f"{LIBEROPRO_HF_REVISION}?recursive=true&expand=false&limit=1000"
+    )
+    try:
+        with urlopen(url, timeout=30) as response:  # noqa: S310 - pinned HTTPS URL
+            entries = json.load(response)
+    except Exception as exc:  # noqa: BLE001 - preserve a reproducibility failure
+        raise ValueError(f"cannot resolve pinned LIBERO-Pro HF tree: {exc}") from exc
+    if not isinstance(entries, list):
+        raise ValueError("pinned LIBERO-Pro HF tree response is not a file list")
+    files = {
+        entry["path"]: entry["oid"]
+        for entry in entries
+        if isinstance(entry, dict)
+        and isinstance(entry.get("path"), str)
+        and isinstance(entry.get("oid"), str)
+        and entry.get("type") == "file"
+    }
+    if not files:
+        raise ValueError("pinned LIBERO-Pro HF tree contains no files")
+    if _hf_tree_digest(files) != LIBEROPRO_HF_TREE_SHA256:
+        raise ValueError("pinned LIBERO-Pro HF tree digest does not match the pinned revision")
+    return files
+
+
+def _hf_tree_digest(files: dict[str, str]) -> str:
+    canonical = "".join(f"{path}\t{files[path]}\n" for path in sorted(files))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _git_blob_oid(path: Path) -> str:
+    data = path.read_bytes()
+    header = f"blob {len(data)}\0".encode("ascii")
+    return hashlib.sha1(header + data).hexdigest()
+
+
+def _verify_trusted_asset(
+    asset_root: Path,
+    relative: str,
+    trusted_files: dict[str, str],
+    upstream_files: dict[str, str] | None = None,
+) -> None:
     expected = trusted_files.get(relative)
     local = asset_root / relative
     if expected is None:
         raise ValueError(f"LIBERO-Pro asset is absent from the trusted manifest: {relative}")
     if not local.is_file() or _sha256(local) != expected:
         raise ValueError(f"LIBERO-Pro asset does not match the trusted manifest: {relative}")
+    if upstream_files is not None:
+        upstream_oid = upstream_files.get(relative)
+        if upstream_oid is None:
+            raise ValueError(f"LIBERO-Pro asset is absent from the pinned HF tree: {relative}")
+        if _git_blob_oid(local) != upstream_oid:
+            raise ValueError(
+                f"LIBERO-Pro asset does not match the pinned HF tree identity: {relative}"
+            )
 
 
 def _official_task_names(suite: str) -> tuple[str, ...]:
@@ -164,6 +249,7 @@ def _normalizer(*, suite: str, output_version: str):
             "asset_bddl_sha256": raw["bddl_sha256"],
             "asset_init_states_sha256": raw["init_states_sha256"],
             "initial_state_count": raw["initial_state_count"],
+            "initial_state_index": raw["initial_state_index"],
         }
         return PreparedExample(
             task_uid=task_uid(context.source_id, raw["source_record_id"]),
@@ -215,6 +301,7 @@ def prepare(
             f"missing LIBERO-Pro asset directory for {suite}: {bddl_root} / {init_root}"
         )
     manifest_id, trusted_files = _trusted_asset_manifest(Path(asset_root))
+    upstream_files = _hf_file_oids(Path(asset_root))
     rows: list[dict[str, Any]] = []
     for index, task_name in enumerate(_official_task_names(suite)):
         bddl = bddl_root / f"{task_name}.bddl"
@@ -229,28 +316,32 @@ def prepare(
         instruction = _instruction(bddl)
         bddl_relative = str(bddl.relative_to(asset_root))
         init_relative = str(init.relative_to(asset_root))
-        _verify_trusted_asset(Path(asset_root), bddl_relative, trusted_files)
-        _verify_trusted_asset(Path(asset_root), init_relative, trusted_files)
-        rows.append(
-            {
-                "source_record_id": f"{suite}:{index}",
-                "asset_manifest_id": manifest_id,
-                "suite": suite,
-                "perturbation": perturbation,
-                "task_index": index,
-                "task_name": bddl.stem,
-                "problem_folder": suite,
-                "bddl_file": bddl_relative,
-                "init_states_file": init_relative,
-                "instruction": instruction,
-                "initial_state_count": count,
-                "bddl_sha256": _sha256(bddl),
-                "init_states_sha256": _sha256(init),
-            }
-        )
-    if len(rows) != 10:
+        _verify_trusted_asset(Path(asset_root), bddl_relative, trusted_files, upstream_files)
+        _verify_trusted_asset(Path(asset_root), init_relative, trusted_files, upstream_files)
+        for initial_state_index in range(LIBEROPRO_ROLLOUTS_PER_TASK):
+            rows.append(
+                {
+                    "source_record_id": f"{suite}:{index}:{initial_state_index}",
+                    "asset_manifest_id": manifest_id,
+                    "suite": suite,
+                    "perturbation": perturbation,
+                    "task_index": index,
+                    "task_name": bddl.stem,
+                    "problem_folder": suite,
+                    "bddl_file": bddl_relative,
+                    "init_states_file": init_relative,
+                    "instruction": instruction,
+                    "initial_state_count": count,
+                    "initial_state_index": initial_state_index,
+                    "bddl_sha256": _sha256(bddl),
+                    "init_states_sha256": _sha256(init),
+                }
+            )
+    expected_rows = 10 * LIBEROPRO_ROLLOUTS_PER_TASK
+    if len(rows) != expected_rows:
         raise ValueError(
-            f"LIBERO-Pro suite {suite} must contain exactly 10 tasks, found {len(rows)}"
+            f"LIBERO-Pro suite {suite} must contain exactly {expected_rows} indexed rows, "
+            f"found {len(rows)}"
         )
     request = BuildRequest(
         dataset_name=suite,

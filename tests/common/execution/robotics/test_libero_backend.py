@@ -27,8 +27,7 @@ from alphaapollo.common.execution.robotics.backends import (
 )
 from alphaapollo.common.execution.robotics.backends import libero as libero_backend
 from alphaapollo.common.execution.workspace import ArtifactStore
-from alphaapollo.data_preprocess.robotics import prepare_libero
-from alphaapollo.data_preprocess.robotics import prepare_liberopro
+from alphaapollo.data_preprocess.robotics import prepare_libero, prepare_liberopro
 from alphaapollo.reasoning.robotics import (
     DriverDecision,
     EpisodeFailureStage,
@@ -40,6 +39,19 @@ from alphaapollo.reasoning.robotics import (
 _INSTRUCTION = "pick up the black bowl and place it on the plate"
 _TASK_NAME = "pick_up_the_black_bowl_and_place_it_on_the_plate"
 _ACTION = (0.1, -0.2, 0.0, 0.0, 0.0, 0.0, -1.0)
+
+
+def test_liberopro_namespace_guard_rejects_mixed_checkout_paths(tmp_path: Path) -> None:
+    pro_root = tmp_path / "liberopro" / "libero"
+    standard_root = tmp_path / "libero" / "libero"
+    pro_root.mkdir(parents=True)
+    standard_root.mkdir(parents=True)
+
+    mixed = SimpleNamespace(__file__=None, __path__=(str(pro_root), str(standard_root)))
+    pro_only = SimpleNamespace(__file__=None, __path__=(str(pro_root),))
+
+    assert not libero_backend._module_uses_only_root(mixed, pro_root.parent)
+    assert libero_backend._module_uses_only_root(pro_only, pro_root.parent)
 
 
 def _task(**metadata: Any) -> RobotTask:

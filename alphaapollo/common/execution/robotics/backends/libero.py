@@ -439,7 +439,19 @@ def _preflight_official_liberopro_runtime() -> dict[str, Any]:
                 "LIBERO-Pro requires an isolated Python process: the standard "
                 "libero package is already imported"
             )
-    elif os.fspath(package_root) not in sys.path:
+        for name in ("libero.libero", "libero.libero.benchmark", "libero.libero.envs"):
+            module = sys.modules.get(name)
+            if module is not None:
+                _module_source(module, name=name, root=source_root)
+    else:
+        standard_root = _OFFICIAL_LIBERO_CHECKOUT.resolve()
+        sys.path[:] = [
+            entry
+            for entry in sys.path
+            if not isinstance(entry, (str, os.PathLike))
+            or not _path_inside(Path(entry or os.curdir).resolve(), standard_root)
+        ]
+    if os.fspath(package_root) not in sys.path:
         # The repository keeps both upstream projects under the same import
         # name.  The Pro checkout is selected before the first ``libero``
         # import; a process that already imported standard LIBERO fails closed.

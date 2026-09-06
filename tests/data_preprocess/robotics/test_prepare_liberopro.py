@@ -74,6 +74,19 @@ def test_trusted_manifest_rejects_modified_asset(tmp_path: Path) -> None:
         _verify_trusted_asset(tmp_path, "bddl.bddl", {"bddl.bddl": digest})
 
 
+def test_trusted_manifest_also_checks_pinned_upstream_identity(tmp_path: Path) -> None:
+    asset = tmp_path / "bddl.bddl"
+    asset.write_text("original", encoding="utf-8")
+    digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="pinned HF tree identity"):
+        _verify_trusted_asset(
+            tmp_path,
+            "bddl.bddl",
+            {"bddl.bddl": digest},
+            {"bddl.bddl": "0" * 40},
+        )
+
+
 def test_env_cell_fails_closed_until_published_mapping_exists(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="env assets are not published"):
         prepare(asset_root=tmp_path, suite="libero_goal_env")
@@ -99,6 +112,7 @@ def test_normalized_task_separates_registry_names_from_manifest_assets() -> None
             "bddl_sha256": "bddl-digest",
             "init_states_sha256": "init-digest",
             "initial_state_count": 50,
+            "initial_state_index": 7,
             "instruction": "move the mug",
             "source_record_id": "libero_goal_object:0",
         },
@@ -110,3 +124,64 @@ def test_normalized_task_separates_registry_names_from_manifest_assets() -> None
     assert example.env_payload["asset_init_states_path"] == (
         "init_files/libero_goal_object/task_0.pruned_init"
     )
+    assert example.env_payload["initial_state_index"] == 7
+
+
+def test_prepare_emits_one_indexed_row_per_scheduled_initial_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    suite = "libero_goal_object"
+    bddl_root = tmp_path / "bddl_files" / suite
+    init_root = tmp_path / "init_files" / suite
+    bddl_root.mkdir(parents=True)
+    init_root.mkdir(parents=True)
+    task_names = tuple(f"task_{index}" for index in range(10))
+    for name in task_names:
+        (bddl_root / f"{name}.bddl").write_text(
+            f'(define (:language "move {name}"))\n', encoding="utf-8"
+        )
+        (init_root / f"{name}.pruned_init").write_bytes(b"states")
+
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro._official_task_names",
+        lambda _: task_names,
+    )
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro._initial_state_count",
+        lambda _: 50,
+    )
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro._trusted_asset_manifest",
+        lambda _: ("manifest-1", {}),
+    )
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro._hf_file_oids",
+        lambda _: {},
+    )
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro._verify_trusted_asset",
+        lambda *args: None,
+    )
+    captured: dict[str, object] = {}
+
+    def capture(*args: object, **kwargs: object) -> object:
+        captured.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro.prepare_dataset", capture
+    )
+    prepare(asset_root=tmp_path, suite=suite)
+
+    rows = captured["source_rows"]
+    assert isinstance(rows, dict)
+    test_rows = rows["test"]
+    assert len(test_rows) == 10 * 50
+    assert {row["task_index"] for row in test_rows} == set(range(10))
+    for task_index in range(10):
+        indexes = [
+            row["initial_state_index"]
+            for row in test_rows
+            if row["task_index"] == task_index
+        ]
+        assert indexes == list(range(50))
