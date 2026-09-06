@@ -108,12 +108,6 @@ def _trusted_asset_manifest(asset_root: Path) -> tuple[str, dict[str, str]]:
         if not isinstance(relative, str) or not isinstance(digest, str):
             raise ValueError("LIBERO-Pro asset manifest entries must be string path/digest pairs")
         normalized[relative] = digest
-    for relative, expected in normalized.items():
-        local = asset_root / relative
-        if not local.is_file() or _sha256(local) != expected:
-            raise ValueError(
-                f"LIBERO-Pro asset does not match the trusted manifest: {relative}"
-            )
     manifest_id = raw.get("manifest_id")
     if not isinstance(manifest_id, str) or not manifest_id.strip():
         manifest_id = hashlib.sha256(
@@ -224,6 +218,18 @@ def prepare(
             raise ValueError(f"missing initial-state file for {bddl.name}: {init}")
         count = _initial_state_count(init)
         instruction = _instruction(bddl)
+        bddl_relative = str(bddl.relative_to(asset_root))
+        init_relative = str(init.relative_to(asset_root))
+        for relative, local in ((bddl_relative, bddl), (init_relative, init)):
+            expected = trusted_files.get(relative)
+            if expected is None:
+                raise ValueError(
+                    f"LIBERO-Pro asset is absent from the trusted manifest: {relative}"
+                )
+            if _sha256(local) != expected:
+                raise ValueError(
+                    f"LIBERO-Pro asset does not match the trusted manifest: {relative}"
+                )
         rows.append(
             {
                 "source_record_id": f"{suite}:{index}",
@@ -233,19 +239,14 @@ def prepare(
                 "task_index": index,
                 "task_name": bddl.stem,
                 "problem_folder": suite,
-                "bddl_file": str(bddl.relative_to(asset_root)),
-                "init_states_file": str(init.relative_to(asset_root)),
+                "bddl_file": bddl_relative,
+                "init_states_file": init_relative,
                 "instruction": instruction,
                 "initial_state_count": count,
                 "bddl_sha256": _sha256(bddl),
                 "init_states_sha256": _sha256(init),
             }
         )
-        for relative in (str(bddl.relative_to(asset_root)), str(init.relative_to(asset_root))):
-            if relative not in trusted_files:
-                raise ValueError(
-                    f"LIBERO-Pro asset is absent from the trusted manifest: {relative}"
-                )
     if len(rows) != 10:
         raise ValueError(
             f"LIBERO-Pro suite {suite} must contain exactly 10 tasks, found {len(rows)}"

@@ -11,6 +11,7 @@ from alphaapollo.data_preprocess.robotics.prepare_liberopro import (
     LIBEROPRO_UNAVAILABLE_SUITES,
     _instruction,
     _normalizer,
+    _official_task_names,
     prepare,
 )
 
@@ -31,6 +32,28 @@ def test_instruction_is_read_from_frozen_bddl(tmp_path: Path) -> None:
     bddl = tmp_path / "task.bddl"
     bddl.write_text('(define (:language "move the red mug"))\n', encoding="utf-8")
     assert _instruction(bddl) == "move the red mug"
+
+
+def test_official_task_order_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Benchmark:
+        def get_num_tasks(self) -> int:
+            return 2
+
+        def get_task(self, index: int):
+            return SimpleNamespace(name=("official_first", "official_second")[index])
+
+    class Context:
+        def __enter__(self):
+            return lambda: {"libero_goal_object": lambda _: Benchmark()}
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "alphaapollo.data_preprocess.robotics.prepare_liberopro.benchmark_api",
+        lambda _: Context(),
+    )
+    assert _official_task_names("libero_goal_object") == ("official_first", "official_second")
 
 
 def test_env_cell_fails_closed_until_published_mapping_exists(tmp_path: Path) -> None:
