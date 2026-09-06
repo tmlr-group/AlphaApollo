@@ -1128,10 +1128,14 @@ class LiberoBackend:
             asset_bddl_path: Path | None = None
             asset_init_states_path: Path | None = None
             if distribution.benchmark == "liberopro":
-                if asset_root is None:
-                    configured_root = os.environ.get("LIBEROPRO_ASSET_ROOT")
-                    if configured_root:
-                        asset_root = Path(configured_root).expanduser().resolve()
+                configured_root = os.environ.get("LIBEROPRO_ASSET_ROOT")
+                if configured_root:
+                    configured_root_path = Path(configured_root).expanduser().resolve()
+                    if asset_root is not None and asset_root != configured_root_path:
+                        raise RobotProtocolError(
+                            "LIBERO-Pro asset_root and LIBEROPRO_ASSET_ROOT disagree"
+                        )
+                    asset_root = asset_root or configured_root_path
                 if asset_root is None:
                     raise RobotEvidenceError(
                         "LIBERO-Pro requires asset_root (or LIBEROPRO_ASSET_ROOT) so the "
