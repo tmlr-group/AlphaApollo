@@ -896,6 +896,36 @@ class TestRunBatchContract:
         assert contexts[0].user_prompt == "public problem"
         assert "agent_memory_context" not in contexts[0].metadata
 
+    @pytest.mark.parametrize("observation", [None, ""])
+    @pytest.mark.parametrize("prompt_includes_memory", [False, True])
+    def test_memory_reaches_the_model_when_environment_has_no_initial_observation(
+        self, observation: object, prompt_includes_memory: bool
+    ) -> None:
+        prompts: list[str] = []
+
+        class Environment(_RecordingEnvironment):
+            def init(self, _context: object) -> EnvironmentInitResult:
+                return EnvironmentInitResult(observation=observation)
+
+        class Session(FakeExternalSession):
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                prompts.append(task.prompt)
+                return super().run(task, workspace=workspace)
+
+        runtime = ExternalAgentRuntime(
+            Session, agent="fake", model="m", environment_factory=lambda _: Environment()
+        )
+        prompt = "public problem"
+        memory = "Recall: use the left side."
+        if prompt_includes_memory:
+            prompt = f"{prompt}\n\n{memory}"
+        try:
+            runtime.run(_task(prompt=prompt, metadata={"agent_memory_context": memory}))
+        finally:
+            runtime.close()
+
+        assert prompts == [f"public problem\n\n{memory}"]
+
     def test_private_payload_reaches_only_the_environment_boundary(self) -> None:
         factory_tasks: list[AgentTask] = []
         contexts: list[object] = []

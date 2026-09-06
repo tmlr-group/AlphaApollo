@@ -841,9 +841,7 @@ def _external_session_options(
     if options["agent"] == "codex":
         configured_approvals = session.get("mcp_auto_approve_tools")
         if configured_approvals is not None and not isinstance(configured_approvals, Mapping):
-            raise ConfigError(
-                f"{where}.options.session.mcp_auto_approve_tools must be a mapping"
-            )
+            raise ConfigError(f"{where}.options.session.mcp_auto_approve_tools must be a mapping")
         approvals = dict(configured_approvals or {})
         configured_bridge_tools = approvals.get(BRIDGE_SERVER_NAME)
         if configured_bridge_tools is not None:

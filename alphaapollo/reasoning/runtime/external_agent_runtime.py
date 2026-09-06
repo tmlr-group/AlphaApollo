@@ -1180,6 +1180,15 @@ class ExternalAgentRuntime(AgentRuntime):
                                     memory_context=task.metadata.get("agent_memory_context"),
                                 ),
                             )
+                        else:
+                            memory_context = task.metadata.get("agent_memory_context")
+                            if isinstance(memory_context, str) and memory_context.strip():
+                                memory_suffix = f"\n\n{memory_context}"
+                                if not session_task.prompt.endswith(memory_suffix):
+                                    session_task = replace(
+                                        session_task,
+                                        prompt=f"{session_task.prompt}{memory_suffix}",
+                                    )
                         from alphaapollo.reasoning.runtime.external.bridge import (
                             environment_socket as socket_bridge,
                         )

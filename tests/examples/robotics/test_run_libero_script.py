@@ -171,8 +171,7 @@ def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
         "print(json.dumps({'config': raw, 'path': str(path)}))\n"
     )
     python.write_text(
-        "#!/bin/sh\n"
-        f"exec {shlex.quote(sys.executable)} {shlex.quote(str(python_impl))} \"$@\"\n"
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(python_impl))} "$@"\n'
     )
     python.chmod(0o755)
     for cli in ("pi", "codex"):
