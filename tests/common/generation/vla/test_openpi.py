@@ -294,6 +294,38 @@ def test_invalid_expected_identity_is_rejected_before_connecting(
     assert fake_client.constructed == []
 
 
+@pytest.mark.parametrize(
+    "accepted_source_revisions", [(), ("921c9a5",), ("0" * 41,), (None,), ("UPPER" * 8,)]
+)
+def test_invalid_accepted_source_revisions_are_rejected_before_connecting(
+    fake_client, reachable_port, accepted_source_revisions
+) -> None:
+    """The accepted set is validated like the expected identity itself: an
+    empty or malformed pin fails at construction, before any connection.
+    """
+
+    with pytest.raises(ValueError):
+        _policy(reachable_port, accepted_source_revisions=accepted_source_revisions)
+    assert fake_client.constructed == []
+
+
+def test_accepted_source_revisions_widen_the_identity_gate(fake_client, reachable_port) -> None:
+    """A non-default fork pin is refused by the LIBERO-only default and
+    accepted when the call site names it — the semantics the benchmark-keyed
+    compositions rely on.
+    """
+
+    fork_revision = "5" * 40
+    expected = dict(EXPECTED_IDENTITY, openpi_source_revision=fork_revision)
+    with pytest.raises(ValueError, match="accepted OpenPI revisions"):
+        _policy(reachable_port, expected=expected)
+    assert fake_client.constructed == []
+
+    fake_client.server_metadata = _server_metadata(openpi_source_revision=fork_revision)
+    policy = _policy(reachable_port, expected=expected, accepted_source_revisions=(fork_revision,))
+    assert policy.provenance["expected"]["openpi_source_revision"] == fork_revision
+
+
 def test_infer_deadline_closes_the_policy(fake_client, reachable_port) -> None:
     fake_client.stall_s = 5.0
     policy = _policy(reachable_port, infer_timeout_s=0.2)

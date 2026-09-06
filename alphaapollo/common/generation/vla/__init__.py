@@ -16,12 +16,19 @@
 
 from alphaapollo.common.generation.vla.adapters import (
     LIBERO_OPENPI_ADAPTER_IDENTITY,
+    ROBOCASA_OPENPI_ADAPTER_IDENTITY,
     LiberoOpenPIAdapter,
     LiberoOpenPIAdapterError,
     LiberoOpenPIAdapterIdentity,
     LiberoOpenPICompatibilityError,
     LiberoOpenPIEvidenceError,
     LiberoOpenPIProtocolError,
+    RoboCasaOpenPIAdapter,
+    RoboCasaOpenPIAdapterError,
+    RoboCasaOpenPIAdapterIdentity,
+    RoboCasaOpenPICompatibilityError,
+    RoboCasaOpenPIEvidenceError,
+    RoboCasaOpenPIProtocolError,
 )
 from alphaapollo.common.generation.vla.base import VLAPolicy
 from alphaapollo.common.generation.vla.openpi import OpenPIClientPolicy
@@ -35,6 +42,13 @@ __all__ = [
     "LiberoOpenPICompatibilityError",
     "LiberoOpenPIEvidenceError",
     "LiberoOpenPIProtocolError",
+    "ROBOCASA_OPENPI_ADAPTER_IDENTITY",
+    "RoboCasaOpenPIAdapter",
+    "RoboCasaOpenPIAdapterError",
+    "RoboCasaOpenPIAdapterIdentity",
+    "RoboCasaOpenPICompatibilityError",
+    "RoboCasaOpenPIEvidenceError",
+    "RoboCasaOpenPIProtocolError",
     "OpenPIClientPolicy",
     "VLAPolicy",
     "VLAResult",

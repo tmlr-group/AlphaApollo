@@ -45,6 +45,12 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+if TYPE_CHECKING:
+    from alphaapollo.common.generation.vla.adapters._openpi import (
+        OpenPIAdapterFactory,
+        OpenPIAdapterIdentity,
+    )
+
 from alphaapollo.common.execution.process_group import signal_process_group
 from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
 from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
@@ -86,9 +92,6 @@ from alphaapollo.workflows.config import (
 )
 from alphaapollo.workflows.memory.episode import build_robotics_episode_memory
 from alphaapollo.workflows.records import Workflow
-
-if TYPE_CHECKING:
-    from alphaapollo.reasoning.runtime.external.cli import CliRunner
 
 __all__ = [
     "ExecutionResources",
@@ -476,19 +479,14 @@ class _AgentVerifierSpec:
 
 def _validate_composition_config(
     config: RunConfig,
-    *,
-    external_runners: dict[str, CliRunner | None] | None = None,
 ) -> dict[str, _AgentVerifierSpec | None]:
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
     if config.execution.mode == "robotics_evaluation":
         _validate_robotics_evaluation_config(config)
         return {}
-    resolved_external_runners: dict[str, CliRunner | None] = {}
     for name, resource in config.runtimes.items():
-        runner = _validate_runtime_resource(name, resource)
-        if resource.type == "external":
-            resolved_external_runners[name] = runner
+        _validate_runtime_resource(name, resource)
     _validate_environment_resource(config.environment)
     for name, resource in config.verifiers.items():
         _validate_verifier_resource(name, resource, config)
@@ -542,13 +540,7 @@ def _validate_composition_config(
     # error before run_workflow creates a backend.
     _fake_verifier_formats(resolved)
     _validate_environment_requirement(config, resolved)
-    _validate_tool_composition(
-        config,
-        resolved,
-        external_runners=resolved_external_runners,
-    )
-    if external_runners is not None:
-        external_runners.update(resolved_external_runners)
+    _validate_tool_composition(config, resolved)
     return resolved
 
 
@@ -610,10 +602,11 @@ def _validate_non_agent_verifier_role(role: RoleConfig, *, verifier_type: str) -
         )
 
 
-def _validate_runtime_resource(name: str, resource: ResourceConfig) -> CliRunner | None:
+def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:
     where = f"runtime {name!r}"
     if resource.type == "external":
-        return _validate_external_runtime_resource(resource, where=where)
+        _validate_external_runtime_resource(resource, where=where)
+        return
     if resource.type != "alphaapollo":
         raise ConfigError(
             f"{where}.type must be 'alphaapollo' or 'external', got {resource.type!r}"
@@ -678,15 +671,10 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> CliRunner
     if not isinstance(provider_options, Mapping):
         raise ConfigError(f"{where}.options.sampling.provider_options must be a mapping")
     _validate_backend_options(options["backend"], where=f"{where}.options.backend")
-    return None
 
 
-def _validate_external_runtime_resource(
-    resource: ResourceConfig,
-    *,
-    where: str,
-) -> CliRunner | None:
-    """Validate one external runtime and resolve its launcher without starting it."""
+def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str) -> None:
+    """Validate one external agent runtime without importing its session module."""
 
     options = _closed_options(
         resource.options,
@@ -698,7 +686,6 @@ def _validate_external_runtime_resource(
             "keep_workspaces",
             "reuse_workspace",
             "post_termination_grace_s",
-            "launcher",
             "session",
             "tools",
         },
@@ -732,25 +719,9 @@ def _validate_external_runtime_resource(
         )
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
-    runner = _build_external_cli_runner(
-        options.get("launcher"),
-        where=f"{where}.options.launcher",
-    )
     _configured_runtime_tools(resource, where=where)
     # The session itself is bound in _validate_tool_composition, where the tool
     # grants that shape it are finally known.
-    return runner
-
-
-def _build_external_cli_runner(value: object, *, where: str) -> CliRunner | None:
-    """Resolve one closed launcher document and retain its configuration path."""
-
-    from alphaapollo.reasoning.runtime.external.launchers import build_cli_runner
-
-    try:
-        return build_cli_runner(_thaw_json(value))
-    except (TypeError, ValueError) as exc:
-        raise ConfigError(f"{where} cannot configure an external CLI launcher: {exc}") from exc
 
 
 def _external_agents() -> tuple[str, ...]:
@@ -770,17 +741,11 @@ def _uses_pi_configured_default(options: Mapping[str, Any]) -> bool:
     )
 
 
-def _probe_external_session(
-    agent: str,
-    options: Mapping[str, Any],
-    *,
-    runner: CliRunner | None,
-    where: str,
-) -> None:
+def _probe_external_session(agent: str, options: Mapping[str, Any], *, where: str) -> None:
     from alphaapollo.reasoning.runtime.external import session_factory
 
     try:
-        session = session_factory(agent, _thaw_json(options), runner=runner)()
+        session = session_factory(agent, _thaw_json(options))()
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{where} cannot configure the {agent!r} session: {exc}") from exc
     _shutdown_resources((session,))
@@ -1249,8 +1214,6 @@ def _runtime_tool_schemas(
 def _validate_tool_composition(
     config: RunConfig,
     verifier_specs: Mapping[str, _AgentVerifierSpec | None],
-    *,
-    external_runners: Mapping[str, CliRunner | None],
 ) -> None:
     runtime_names = _needed_runtime_keys(config, verifier_specs)
     native_names = [name for name in runtime_names if config.runtimes[name].type != "external"]
@@ -1292,7 +1255,6 @@ def _validate_tool_composition(
                 where=where,
                 environment_backed=config.environment.type != "none",
             ),
-            runner=external_runners[name],
             where=f"{where}.options.session",
         )
 
@@ -1308,7 +1270,6 @@ def _build_runtime(
     verifier_formats: Mapping[str, str],
     tools: Sequence[Mapping[str, Any]],
     tool_ids: Sequence[str] = (),
-    external_runner: CliRunner | None = None,
 ) -> tuple[object, object | None]:
     options = _thaw_json(resource.options)
     if resource.type == "external":
@@ -1318,7 +1279,6 @@ def _build_runtime(
                 options,
                 tool_ids,
                 environment_factory=environment_factory,
-                runner=external_runner,
                 where=f"runtimes.{name}",
             ),
             None,
@@ -1352,7 +1312,6 @@ def _build_external_runtime(
     tool_ids: Sequence[str],
     *,
     environment_factory: Any = None,
-    runner: CliRunner | None = None,
     where: str,
 ) -> object:
     from alphaapollo.reasoning.runtime.external import session_factory
@@ -1368,7 +1327,6 @@ def _build_external_runtime(
                 where=where,
                 environment_backed=environment_factory is not None,
             ),
-            runner=runner,
         ),
         agent=agent,
         model=options["model"],
@@ -1618,13 +1576,7 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
 
     if config.execution.mode != "workflow":
         raise ConfigError("compose_resources is defined only for Workflow execution")
-    # Resolve launchers once so the validation probe and the retained session
-    # factory cannot diverge on configuration or runner identity.
-    external_runners: dict[str, CliRunner | None] = {}
-    verifier_specs = _validate_composition_config(
-        config,
-        external_runners=external_runners,
-    )
+    verifier_specs = _validate_composition_config(config)
     workflow = Workflow.from_config(_effective_workflow_config(config, verifier_specs))
     owned: list[object] = []
     try:
@@ -1642,7 +1594,6 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
                 verifier_formats=verifier_formats.get(name, {}),
                 tools=_runtime_tool_schemas(config, verifier_specs, name),
                 tool_ids=_runtime_tool_ids(config, verifier_specs, name),
-                external_runner=external_runners.get(name),
             )
             owned.extend((backend, runtime))
             runtimes[name] = runtime
@@ -1707,6 +1658,30 @@ def _validate_evaluation_profile_ownership(config: RunConfig) -> None:
         )
 
 
+def _openpi_adapter_for_benchmark(
+    benchmark: str,
+) -> tuple[OpenPIAdapterIdentity, OpenPIAdapterFactory]:
+    """The pinned OpenPI adapter (identity, class) a benchmark evaluates with."""
+
+    from alphaapollo.common.generation.vla import (
+        LIBERO_OPENPI_ADAPTER_IDENTITY,
+        ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+        LiberoOpenPIAdapter,
+        RoboCasaOpenPIAdapter,
+    )
+
+    selected = {
+        "libero": (LIBERO_OPENPI_ADAPTER_IDENTITY, LiberoOpenPIAdapter),
+        "liberopro": (LIBERO_OPENPI_ADAPTER_IDENTITY, LiberoOpenPIAdapter),
+        "robocasa": (ROBOCASA_OPENPI_ADAPTER_IDENTITY, RoboCasaOpenPIAdapter),
+    }.get(benchmark)
+    if selected is None:
+        raise ConfigError(
+            f"robotics evaluation has no pinned OpenPI adapter for benchmark {benchmark!r}"
+        )
+    return selected
+
+
 def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     _validate_evaluation_profile_ownership(config)
     profile = config.evaluation_profile
@@ -1715,10 +1690,24 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
         raise ConfigError(
             "formal robotics evaluation requires at least one Profile Suite with formal_score=true"
         )
-    if (profile.camera_height, profile.camera_width) != (256, 256):
+    official_resolution = {
+        "libero": (256, 256),
+        "liberopro": (256, 256),
+        # RoboCasa365's official eval render resolution: the reference-fork
+        # eval builds envs through the GR00T-convention gym wrapper, which
+        # hardcodes 256x256 (UPSTREAM.md records the adjudication).
+        "robocasa": (256, 256),
+    }.get(profile.benchmark)
+    if official_resolution is None:
+        raise ConfigError(
+            f"robotics evaluation has no official render resolution for benchmark "
+            f"{profile.benchmark!r}"
+        )
+    if (profile.camera_height, profile.camera_width) != official_resolution:
         raise ConfigError(
             "robotics evaluation cannot enact a custom render resolution; "
-            "evaluation_profile.camera_height and camera_width must both be 256"
+            f"evaluation_profile.camera_height and camera_width for benchmark "
+            f"{profile.benchmark!r} must both be {official_resolution[0]}"
         )
     if config.environment.type != "robotics":
         raise ConfigError("robotics_evaluation requires environment.type='robotics'")
@@ -1740,21 +1729,23 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             raise ConfigError("fake robotics evaluation can only request diagnostic scope")
         return
 
-    if backend.type != "libero":
-        raise ConfigError(f"robotics evaluation {driver_type} driver requires a LIBERO Backend")
+    if backend.type not in {"libero", "robocasa"}:
+        raise ConfigError(
+            f"robotics evaluation {driver_type} driver requires a LIBERO or RoboCasa "
+            f"Backend, got {backend.type!r}"
+        )
     if profile.invalid_episode_retries != 0:
         raise ConfigError(
-            "real LIBERO robotics evaluation requires "
+            "real robotics evaluation requires "
             "evaluation_profile.invalid_episode_retries=0 because the current Backend "
             "cannot replay the same seeded task environment for an invalid retry"
         )
-    from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
-
-    adapter_identity = LIBERO_OPENPI_ADAPTER_IDENTITY
+    adapter_identity = _openpi_adapter_for_benchmark(profile.benchmark)[0]
     if profile.prediction_horizon != adapter_identity.native_action_chunk_size:
         raise ConfigError(
-            "evaluation_profile.prediction_horizon must match the OpenPI adapter native "
-            f"chunk size {adapter_identity.native_action_chunk_size}"
+            "evaluation_profile.prediction_horizon must match the "
+            f"{profile.benchmark!r} OpenPI adapter native chunk size "
+            f"{adapter_identity.native_action_chunk_size}"
         )
     if options.get("artifact_root") is None:
         raise ConfigError("real robotics evaluation requires environment.options.artifact_root")
@@ -1775,7 +1766,7 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
         )
     if config.deployment is None:
         raise ConfigError(f"robotics evaluation {driver_type} driver requires deployment")
-    _openpi_deployment_spec(config.deployment)
+    _openpi_deployment_spec(config.deployment, adapter_identity=adapter_identity)
 
     if driver_type == "direct":
         _closed_options(
@@ -1807,7 +1798,7 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     runtime = config.runtimes[runtime_name]
     if runtime.type not in {"alphaapollo", "external"}:
         raise ConfigError("robotics Agent runtime.type must be 'alphaapollo' or 'external'")
-    external_runner = _validate_runtime_resource(runtime_name, runtime)
+    _validate_runtime_resource(runtime_name, runtime)
     runtime_options = _thaw_json(runtime.options)
     tools = _configured_runtime_tools(runtime, where=f"runtime {runtime_name!r}")
     try:
@@ -1853,10 +1844,6 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             )
         if runtime_options.get("concurrency", 1) != 1:
             raise ConfigError("configured-default Pi robotics runtime concurrency must be 1")
-        if external_runner is not None:
-            raise ConfigError(
-                "configured-default Pi robotics requires the host launcher used by its preflight"
-            )
         if runtime_options.get("workspace_root") is not None:
             raise ConfigError("configured-default Pi robotics cannot set a custom workspace_root")
         if runtime_options.get("keep_workspaces", False):
@@ -1935,7 +1922,9 @@ class _OpenPIDeploymentSpec:
     api_key_env: str | None = None
 
 
-def _openpi_deployment_spec(resource: ResourceConfig) -> _OpenPIDeploymentSpec:
+def _openpi_deployment_spec(
+    resource: ResourceConfig, *, adapter_identity: OpenPIAdapterIdentity
+) -> _OpenPIDeploymentSpec:
     if resource.type != "openpi":
         raise ConfigError("deployment.type must be 'openpi'")
     raw = _closed_options(
@@ -1994,13 +1983,10 @@ def _openpi_deployment_spec(resource: ResourceConfig) -> _OpenPIDeploymentSpec:
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
 
-    from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
-
-    adapter = LIBERO_OPENPI_ADAPTER_IDENTITY
     required_identity = {
-        "openpi_source_revision": adapter.openpi_source_revision,
-        "policy_config": adapter.policy_config,
-        "model_type": adapter.model_type,
+        "openpi_source_revision": adapter_identity.openpi_source_revision,
+        "policy_config": adapter_identity.policy_config,
+        "model_type": adapter_identity.model_type,
     }
     for key, required in required_identity.items():
         if key in expected and expected[key] != required:
@@ -2017,6 +2003,13 @@ def _openpi_deployment_spec(resource: ResourceConfig) -> _OpenPIDeploymentSpec:
     checkpoint = raw.get("checkpoint")
     shutdown: float | None = None
     if lifecycle == "managed":
+        from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
+
+        if adapter_identity != LIBERO_OPENPI_ADAPTER_IDENTITY:
+            raise ConfigError(
+                "managed OpenPI deployment only supports the pinned LIBERO adapter; "
+                "use deployment.options.lifecycle='external' for this adapter"
+            )
         checkpoint = _non_empty_string_value(checkpoint, "deployment.options.checkpoint")
         shutdown = _positive_finite_number(
             raw.get("shutdown_timeout_s"), "deployment.options.shutdown_timeout_s"
@@ -2287,7 +2280,10 @@ def compose_robotics_evaluation_resources(
         )
 
     assert config.deployment is not None and config.evaluation_profile is not None
-    deployment = _openpi_deployment_spec(config.deployment)
+    adapter_identity, adapter_class = _openpi_adapter_for_benchmark(
+        config.evaluation_profile.benchmark
+    )
+    deployment = _openpi_deployment_spec(config.deployment, adapter_identity=adapter_identity)
     owned: list[object] = []
     try:
         api_key = _deployment_api_key(deployment)
@@ -2295,17 +2291,18 @@ def compose_robotics_evaluation_resources(
         if managed is not None:
             owned.append(managed)
         from alphaapollo.common.execution.workspace import ArtifactStore
-        from alphaapollo.common.generation.vla import (
-            LIBERO_OPENPI_ADAPTER_IDENTITY,
-            LiberoOpenPIAdapter,
-            OpenPIClientPolicy,
-        )
+        from alphaapollo.common.generation.vla import OpenPIClientPolicy
 
         policy_options: dict[str, Any] = {
             "host": deployment.host,
             "port": deployment.port,
             "api_key": api_key,
             "expected": deployment.expected,
+            # The client's own default accepts only the LIBERO fork pin; a
+            # RoboCasa deployment speaks the robocasa-benchmark fork, so the
+            # accepted set is the selected adapter's pin (which
+            # _openpi_deployment_spec already forced expected to match).
+            "accepted_source_revisions": (adapter_identity.openpi_source_revision,),
             "startup_timeout_s": deployment.startup_timeout_s,
             "infer_timeout_s": deployment.infer_timeout_s,
         }
@@ -2316,7 +2313,7 @@ def compose_robotics_evaluation_resources(
         )
         owned.append(policy)
         store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
-        adapter = LiberoOpenPIAdapter(policy=policy, load_artifact=store.get)
+        adapter = adapter_class(policy=policy, load_artifact=store.get)
         fatal_adapter = RunScopedVLAAdapter(adapter, close_policy=policy.close)
         profile = config.evaluation_profile
         deployment_identity, verified = _resolved_openpi_identity(policy, deployment, managed)
@@ -2326,19 +2323,32 @@ def compose_robotics_evaluation_resources(
                 "the current handshake reports checkpoint_identity_verified=false"
             )
         backend_identity = {
-            "type": "libero",
+            "type": backend_resource.type,
             "benchmark_revision": profile.benchmark_revision,
             "camera_height": profile.camera_height,
             "camera_width": profile.camera_width,
             "environment_version": backend_resource.options.get("environment_version"),
             "enable_depth": backend_resource.options.get("enable_depth", False),
         }
-        backend_factory = lambda: _libero_robot_backend(  # noqa: E731
-            config.environment.options["backend"],
-            artifact_store=store,
-            camera_height=profile.camera_height,
-            camera_width=profile.camera_width,
-        )
+        if backend_resource.type == "libero":
+            backend_factory = lambda: _libero_robot_backend(  # noqa: E731
+                config.environment.options["backend"],
+                artifact_store=store,
+                camera_height=profile.camera_height,
+                camera_width=profile.camera_width,
+            )
+        elif backend_resource.type == "robocasa":
+            backend_factory = lambda: _robocasa_robot_backend(  # noqa: E731
+                config.environment.options["backend"],
+                artifact_store=store,
+                camera_height=profile.camera_height,
+                camera_width=profile.camera_width,
+            )
+        else:
+            raise ConfigError(
+                "robotics evaluation composes LIBERO and RoboCasa backends only, "
+                f"got {backend_resource.type!r}"
+            )
 
         if config.driver.type == "direct":
             from alphaapollo.reasoning.robotics import DirectEvaluationMethod
@@ -2514,7 +2524,7 @@ def compose_robotics_evaluation_resources(
         return RobotEvaluationResources(
             driver=evaluation_method,
             method=method,
-            adapter_identity=LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict(),
+            adapter_identity=adapter_identity.to_dict(),
             deployment_identity=deployment_identity,
             backend_identity=backend_identity,
             checkpoint_identity_verified=verified,
@@ -2777,15 +2787,18 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
     if resource.type == "fake":
         _fake_robot_backend_spec(value)
         return
-    if resource.type not in {"libero", "remote"}:
+    if resource.type not in {"libero", "remote", "robocasa"}:
         raise ConfigError(
-            "environment.options.backend.type must be 'fake', 'libero', or 'remote', "
-            f"got {resource.type!r}"
+            "environment.options.backend.type must be 'fake', 'libero', 'remote', or "
+            f"'robocasa', got {resource.type!r}"
         )
     if artifact_root is None:
         raise ConfigError(
             f"environment.options.artifact_root is required for a {resource.type} backend"
         )
+    if resource.type == "robocasa":
+        _validate_robocasa_backend_options(resource.options)
+        return
     if resource.type == "libero":
         _validate_libero_backend_options(resource.options)
         return
@@ -2820,6 +2833,30 @@ def _validate_enable_depth(options: Mapping[str, Any]) -> None:
         return
     if not isinstance(options["enable_depth"], bool):
         raise ConfigError("environment.options.backend.options.enable_depth must be a boolean")
+
+
+def _validate_robocasa_backend_options(value: object) -> None:
+    """Validate the in-process RoboCasa simulator options without importing robocasa."""
+
+    options = _closed_options(
+        value,
+        allowed={"camera_height", "camera_width", "environment_version", "enable_depth"},
+        required=set(),
+        where="environment.options.backend.options",
+    )
+    if "environment_version" in options:
+        _non_empty_string(
+            options["environment_version"],
+            "environment.options.backend.options.environment_version",
+        )
+    _validate_enable_depth(options)
+    for name in ("camera_height", "camera_width"):
+        if name in options:
+            candidate = options[name]
+            if isinstance(candidate, bool) or not isinstance(candidate, int) or candidate < 1:
+                raise ConfigError(
+                    f"environment.options.backend.options.{name} must be a positive integer"
+                )
 
 
 def _validate_libero_backend_options(value: object) -> None:
@@ -2940,8 +2977,11 @@ def _fake_robot_backend_spec(value: object) -> tuple[object, tuple[object, ...],
     resource = _nested_resource(value, where="environment.options.backend")
     if resource.type != "fake":
         raise ConfigError("environment.options.backend.type currently must be 'fake'")
+    # The frozen options carry tuples where the config declared arrays; the
+    # observation records require JSON values, so thaw before building them
+    # (any realistic proprio vector otherwise fails composition).
     options = _closed_options(
-        resource.options,
+        _thaw_json(resource.options),
         allowed={"initial_observation", "transitions", "reset_info"},
         required={"initial_observation"},
         where="environment.options.backend.options",
@@ -3002,6 +3042,39 @@ def _libero_robot_backend(
         environment_version=options.get("environment_version"),
         record_dir=options.get("record_dir"),
         record_fps=options.get("record_fps", 20),
+        enable_depth=options.get("enable_depth", False),
+    )
+
+
+def _robocasa_robot_backend(
+    value: object,
+    *,
+    artifact_store: object,
+    camera_height: int | None = None,
+    camera_width: int | None = None,
+) -> object:
+    """Build the in-process RoboCasa simulator backend at the composition boundary."""
+
+    from alphaapollo.common.execution.robotics.backends import RoboCasaBackend
+    from alphaapollo.common.execution.workspace import ArtifactStore
+
+    if not isinstance(artifact_store, ArtifactStore):
+        raise TypeError("artifact_store must be an ArtifactStore")
+    resource = _nested_resource(value, where="environment.options.backend")
+    if resource.type != "robocasa":
+        raise ConfigError("environment.options.backend.type must be 'robocasa'")
+    _validate_robocasa_backend_options(resource.options)
+    options = dict(resource.options)
+    # Evaluation composition passes the Profile's pinned resolution through
+    # the keyword arguments; direct and agent-path callers default to the
+    # adjudicated official eval resolution (UPSTREAM.md), mirroring LIBERO.
+    return RoboCasaBackend(
+        artifact_store=artifact_store,
+        camera_height=(
+            options.get("camera_height", 256) if camera_height is None else camera_height
+        ),
+        camera_width=(options.get("camera_width", 256) if camera_width is None else camera_width),
+        environment_version=options.get("environment_version"),
         enable_depth=options.get("enable_depth", False),
     )
 
@@ -3513,14 +3586,20 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         if artifact_store is None:
             raise ConfigError("environment.options.artifact_root is required for a LIBERO backend")
         backend = _libero_robot_backend(options["backend"], artifact_store=artifact_store)
+    elif backend_resource.type == "robocasa":
+        if artifact_store is None:
+            raise ConfigError(
+                "environment.options.artifact_root is required for a RoboCasa backend"
+            )
+        backend = _robocasa_robot_backend(options["backend"], artifact_store=artifact_store)
     elif backend_resource.type == "remote":
         if artifact_store is None:
             raise ConfigError("environment.options.artifact_root is required for a remote backend")
         backend = _remote_robot_backend(options["backend"])
     else:  # validation normally catches this; keep the factory defensive for direct callers.
         raise ConfigError(
-            "environment.options.backend.type must be 'fake', 'libero', or 'remote', "
-            f"got {backend_resource.type!r}"
+            "environment.options.backend.type must be 'fake', 'libero', 'remote', or "
+            f"'robocasa', got {backend_resource.type!r}"
         )
     resources: list[object] = [backend]
     try:

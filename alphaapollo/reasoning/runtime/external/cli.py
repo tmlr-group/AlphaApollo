@@ -34,13 +34,12 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalRunOutcome
 
 __all__ = [
     "CliRun",
-    "CliRunner",
     "CliSettings",
     "finalize_outcome",
     "host_cli_runner",
@@ -86,25 +85,6 @@ class CliRun:
     cleanup_incomplete: bool = False
 
 
-class CliRunner(Protocol):
-    """Minimum contract for a host or isolated CLI launcher.
-
-    Implementations may additionally accept the optional ``cancel`` keyword;
-    :func:`run_cli` discovers and forwards that capability without excluding
-    existing five-argument runners from this public seam.
-    """
-
-    def __call__(
-        self,
-        argv: Sequence[str],
-        *,
-        prompt: str,
-        workspace: Path,
-        timeout_s: float,
-        env: Mapping[str, str] | None,
-    ) -> CliRun: ...
-
-
 @dataclass(frozen=True, slots=True)
 class CliSettings:
     """Validated settings shared by every CLI-backed session."""
@@ -117,7 +97,7 @@ class CliSettings:
     extra_args: Sequence[str] = ()
     #: Injected instead of spawning: same signature as :func:`host_cli_runner`, so a test
     #: describes the outcome it wants rather than faking a CompletedProcess.
-    runner: CliRunner | None = None
+    runner: Callable[..., CliRun] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.cli, str) or not self.cli.strip():

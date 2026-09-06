@@ -66,6 +66,24 @@ def _run(
     )
 
 
+@pytest.mark.parametrize(
+    "arguments, message",
+    [
+        (("--agent-runtime", "codex"), "--agent-runtime must be 'alphaapollo' or 'pi'"),
+        (("--codex-auth", "api_key"), "unknown option"),
+        (("--codex-auth=subscription",), "unknown option"),
+    ],
+)
+def test_removed_codex_options_fail_before_emitting_a_run(
+    prepared_build: Path, tmp_path: Path, arguments: tuple[str, ...], message: str
+) -> None:
+    completed = _run(prepared_build, tmp_path, *arguments, "--dry-run")
+
+    assert completed.returncode != 0
+    assert message in completed.stderr
+    assert completed.stdout == ""
+
+
 def _emit(prepared_build: Path, tmp_path: Path, *arguments: str) -> list[str]:
     """Return the argv the script would run, without running it."""
 

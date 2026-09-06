@@ -104,10 +104,8 @@ data = ["datasets>=2.16,<6", "pyarrow>=15,<26"]
 # dedicated robotics runtime must provide LIBERO's optional torch/robosuite/
 # MuJoCo dependencies; metadata-only AlphaApollo installations do not inherit
 # that environment stack.
-# LIBERO-Pro is also deliberately NOT an extra. `prepare_liberopro` imports
-# `rpent-liberopro==0.1.1` only while validating or generating rows; that
-# distribution declares the complete robosuite/MuJoCo environment stack, which
-# metadata-only and runtime-only AlphaApollo installations must not inherit.
+# LIBERO-Pro is deliberately not a package extra. The native integration owns
+# its pinned checkout and isolated simulator environment (see issue #463).
 # Symbolic answer grading; integer-answer benchmarks never need it.
 # Run against sympy 1.14.0; sympy 2 is unreleased and unmeasured.
 math = ["sympy>=1.12,<2"]
@@ -148,6 +146,7 @@ include-package-data = true
 "alphaapollo.common.prompts" = ["README.md"]
 "alphaapollo.common.prompts.resources.roles" = ["*.yaml"]
 "alphaapollo.common.prompts.resources.environments" = ["*.yaml"]
+"alphaapollo.data_preprocess.robotics.snapshots" = ["*.jsonl", "*.json", "README.md"]
 "alphaapollo.learning.adapters" = ["json/*.json"]
 # The pi tool bridge is a TypeScript extension pi loads with -e, not source.
 "alphaapollo.reasoning.runtime.external.bridge" = ["*.ts"]

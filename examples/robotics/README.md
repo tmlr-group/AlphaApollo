@@ -187,7 +187,7 @@ the AlphaApollo trajectory.
 
 This route is intentionally fixed: `--tools` and every `--perception-*`
 override are rejected with `--agent-runtime pi`; custom, reused, or retained
-task workspaces and the Podman launcher are also outside the #374 contract.
+task workspaces are also outside the #374 contract.
 The Robotics environment must include AlphaApollo's `mcp` extra because the Pi
 extension starts the real MCP bridge inside that environment.
 

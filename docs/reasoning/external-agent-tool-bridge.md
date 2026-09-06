@@ -11,12 +11,9 @@ bridge eagerly; without the extra, its module does not load and its tests skip.
 ## How one call travels
 
 ```
-ExternalAgentRuntime
-└── agent session (argv + event protocol)
-    └── CliRunner (host subprocess | per-task Podman container)
-        └── agent CLI ──spawn──▶ bridge process ──▶ ToolBridge ──▶ ToolGateway
-                ▲                      │
-                └──── MCP result ◀─────┘
+agent CLI  ──spawn──▶  bridge process  ──▶ ToolBridge ──▶ ToolGateway ──▶ podman
+    ▲                        │
+    └────── MCP result ◀─────┘
 ```
 
 | # | Step | File |
@@ -25,7 +22,7 @@ ExternalAgentRuntime
 | 2 | The session renders it into its CLI's dialect and adds the flags that pin the run to it. | `external/agents/{claude_code,codex,pi}.py` |
 | 3 | The CLI spawns the server: `python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server --tools bash`. For pi the client doing the spawning is ours. | `external/bridge/{mcp_server.py,pi_extension.ts}` |
 | 4 | `tools/list` is answered from the canonical `ToolCatalog`. | `common/execution/tools/registry.py` |
-| 5 | A `tools/call` becomes the same function-call action a model would emit. With `environment.type: none` it goes directly to a `ToolBridge`; with a configured Environment it crosses an authenticated per-task socket back to the Runtime process and calls `Environment.step`. Host children use loopback TCP; a Podman child uses the Unix socket already inside its one workspace mount. The Runtime also projects any Environment-owned continuation images while it still has access to their artifact bytes. | `external/bridge/{container.py,content.py,mcp_server.py,environment_socket.py}` |
+| 5 | A `tools/call` becomes the same function-call action a model would emit. With `environment.type: none` it goes directly to a `ToolBridge`; with a configured Environment it crosses an authenticated per-task loopback socket back to the Runtime process and calls `Environment.step`. The Runtime also projects any Environment-owned continuation images while it still has access to their artifact bytes. | `external/bridge/{content.py,mcp_server.py,environment_socket.py}` |
 | 6 | The selected owner applies allowlists, budgets, timeouts, and sandbox policy. Environment-backed runs retain every returned transition field and mark it as a real Environment step. | `common/environment/default/environment.py`, `external_agent_runtime.py` |
 | 7 | The result becomes the canonical structured observation plus MCP `TextContent` / `ImageContent`. | `common/environment/default/projection.py`, `external/bridge/mcp_server.py` |
 | 8 | The agent's stream reports the call, which the runtime projects into `AgentTurn` records as for any tool call. | `external_agent_runtime.py` |
@@ -61,92 +58,12 @@ a missing acknowledgement or matching extension error fails the run rather
 than silently continuing without images. `CodexViaPiSession` inherits the same
 path.
 
-## Choosing where the external CLI runs
-
-Omitting `runtime.options.launcher`, or selecting `type: host`, preserves the
-existing local subprocess behavior. `type: podman` injects the same shared
-runner into Claude Code, Codex, Codex-through-pi, and pi sessions; session code
-still owns only argv construction and stream parsing.
-
-```yaml
-runtimes:
-  solver:
-    type: external
-    options:
-      agent: codex
-      model: gpt-5.4
-      post_termination_grace_s: 30
-      launcher:
-        type: podman
-        options:
-          image: registry.example/alphaapollo-codex@sha256:<64-hex-digest>
-          network: true
-          host_loopback: false
-          pass_env: [OPENAI_API_KEY]
-          memory_bytes: 8589934592
-          cpus: 4
-          pids_limit: 256
-          control_timeout_s: 5
-          max_output_bytes: 67108864
-```
-
-The image is always selected by a local image ID or a repository digest and
-`--pull=never`; mutable tags are rejected. The image contract supplies the CLI,
-`python3`, and the AlphaApollo MCP bridge. A pi image also supplies the bundled
-extension at `/opt/alphaapollo/bridges/pi_extension.ts`. Image-defined
-environment variables belong to that pinned image contract. Host variables
-cross only through `pass_env` or the small, enumerated set of AlphaApollo bridge
-variables; their values stay out of the Podman argv. The runner overrides any
-image `ENTRYPOINT`, so the session's argv remains the complete invocation.
-Podman-, containers-, storage-, and XDG-control variables are rejected from
-`pass_env`; an agent session cannot redirect `run` away from the service or
-store used for cleanup. The evaluation host's own Podman configuration remains
-an operator-controlled part of the isolation boundary.
-
-Each call receives one resolved, read-write task workspace at `/workspace`, a
-read-only root filesystem, all Linux capabilities dropped, no-new-privileges,
-no implicit image volumes, a PID limit, and a unique container name. `/tmp` is
-a bounded tmpfs mounted `noexec`, and `HOME` points inside it: an agent CLI
-that writes a program under its home or temp directory and executes it will
-fail, deliberately. Image builders must place anything executable on the
-read-only image paths instead. Prompt and JSONL data remain on stdin/stdout.
-The launcher retains at most `max_output_bytes` of combined stdout and stderr
-(default 64 MiB). Exceeding the limit stops the container, discards the partial
-JSONL stream, and reports a nonzero run instead of parsing truncated records.
-Timeout and cancellation use bounded `stop`/`kill`; every path ends with
-bounded `rm --ignore` cleanup (`control_timeout_s`, default 5 seconds, bounds
-each control call and the host-loopback Podman version probe). If removal
-misses that deadline but `podman container exists` confirms the container is
-gone, the completed outcome is preserved;
-only a container that verifiably still exists fails the call. Selecting Podman
-never falls back to the host if Podman, the image, a bridge asset, or cleanup
-is unavailable.
-
-Networking has three deliberate states:
-
-- `network: false` (default) uses `--network none`.
-- `network: true` uses a private namespace with outbound access, but cannot
-  reach host loopback.
-- `network: true` plus `host_loopback: true` probes the bounded Podman client
-  version before spawn. Podman 3.x-5.x uses
-  `slirp4netns:allow_host_loopback=true`; Podman 6+ uses a dedicated pasta
-  `--map-host-loopback` address and an explicit `host.containers.internal`
-  entry because Podman 6 removed slirp4netns. Only then are explicit
-  `localhost`/`127.0.0.1` HTTP, WebSocket, and Codex provider URLs projected
-  to that hostname; otherwise such a declaration fails before spawn. The
-  mapping reaches only the host's IPv4 `127.0.0.1`, so IPv6 loopback (`::1`),
-  IPv4-mapped IPv6 loopback, and any other IPv4 loopback address (for example
-  `127.0.0.2`) fail before spawn regardless of `host_loopback` — bind the
-  service on `127.0.0.1`.
-
-Environment control does not require network access. While the container is
-alive, its authenticated descriptor declares both the host TCP transport and
-the fixed `/workspace/.alphaapollo-environment.sock` container transport. The
-child bridge selects the latter only when the launcher marker is present; the
-shared descriptor is never rewritten. This bind-mounted Unix-socket transport
-uses a short procfs dirfd address when the host workspace exceeds Linux's
-AF_UNIX path limit. It is supported for native Linux Podman evaluation hosts;
-Podman Machine is not an Environment bridge target.
+The external agent CLI runs as a local subprocess. The Podman/Bubblewrap
+external-agent launchers and the strict Codex app-server robotics route have
+been removed. `runtime.options.launcher` is no longer accepted; old launcher
+configurations fail validation before session creation. This does not remove
+the shared Podman tool sandbox described here or the configured-default host
+Pi diagnostic. Host process cancellation and Environment cleanup remain active.
 
 Two consequences of the shared sandbox:
 
@@ -333,21 +250,14 @@ protocol round trips over the SDK's in-memory transport, catalog and budget
 refusals, call serialization, image blocks, size bounds, the real subprocess
 entrypoint, and the per-agent wiring. `test_external_content.py` pins strict
 content conversion, while `test_pi_extension.py` drives the TypeScript extension
-through Node and verifies tool-result and initial-image preservation.
-`test_external_container_bridge.py` covers workspace, endpoint, and Unix-socket
-projection. `test_external_podman.py` pins the launcher argv and lifecycle. They
-run offline against fake backends by default.
+through Node and verifies tool-result and initial-image preservation. They run
+offline against fake backends.
 
 The live tests are skipped unless their variable is set:
 
 ```bash
 ALPHAAPOLLO_LIVE_BRIDGED_CLAUDE=1 ALPHAAPOLLO_LIVE_BRIDGED_PI=1 \
   python -m pytest tests/reasoning/runtime/test_external_bridge.py -k live
-
-# Credential-free launcher and workspace-Unix-socket smoke on a Linux host.
-ALPHAAPOLLO_RUN_REAL_PODMAN=1 \
-ALPHAAPOLLO_EXTERNAL_AGENT_SMOKE_IMAGE=sha256:<local-image-id> \
-  python -m pytest tests/reasoning/runtime/test_external_podman.py -k real_podman
 ```
 
 The gated live pi test additionally asserts the property the extension exists
