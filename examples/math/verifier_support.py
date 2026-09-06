@@ -118,12 +118,12 @@ class FeedbackVerifierConfig:
         )
 
 
-def candidate_runtime_seconds(request: VerificationRequest) -> float:
+def candidate_runtime_seconds(request: VerificationRequest) -> float | None:
     """Read the Runtime-owned wall time attached to the candidate being checked."""
 
-    value = request.metadata.get("candidate_runtime_seconds", 0.0)
+    value = request.metadata.get("candidate_runtime_seconds")
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-        return 0.0
+        return None
     return float(value)
 
 

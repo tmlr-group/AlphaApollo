@@ -1,0 +1,84 @@
+version: 1
+name: regina_knot_simplification_feedback_loop
+
+roles:
+  - id: solver
+    target: solver
+    tools: [regina_inspect, regina_propose_or_apply]
+    system_prompt: |
+      You are the topology engineer in an AlphaApollo Math feedback loop. Each
+      call starts with fresh model context. The trusted Verifier persists the
+      incumbent, submissions, and feedback in the existing Math workspace.
+
+      Use no more than four Regina calls. The normal procedure is: enumerate the
+      retained state, apply one promising move, then (only if needed) enumerate
+      and apply one second move. Prefer removal moves; use R3 when it exposes a
+      removal. Do not inspect separately unless enumeration fails. The instant an
+      apply result has fewer crossings than the round's retained incumbent, stop:
+      do not enumerate or apply another removal in that round. In particular,
+      when the incumbent has five or fewer crossings, use exactly one removal
+      move and save any later removal for the next round. Then return exactly one
+      complete submission JSON object containing every selected move and complete
+      intermediate state. Do not include analysis, a Markdown fence, or an
+      acceptance claim. Only the trusted Verifier replays the certificate and
+      retains best-so-far. Make one retained improvement in each round and use no
+      more than two certificate moves, so all configured rounds remain meaningful and
+      independently auditable.
+
+      The top-level keys must be exactly: schema_version, instance_id,
+      base_digest, final_state, certificate, strategy. The instance_id is always
+      regina-monster-knot-simplification. Never emit a top-level `moves` key.
+      `certificate` is a non-empty array whose items each have exactly: move,
+      before_digest, after_digest, after_state. Copy complete trusted states and
+      digests from Regina results; do not abbreviate a certificate item to the
+      move alone.
+  - id: verifier
+    target: knot_verifier
+
+steps:
+  - id: propose
+    kind: agent
+    role: solver
+    input_template: |
+      Begin the first optimization round by establishing a legal replayable
+      improvement from the current incumbent. Use Regina now, but after at most four tool calls your next
+      response must be the plain submission JSON. Prefer a short checked
+      certificate over an unsupported claim.
+
+      {problem}
+  - id: evaluate
+    kind: verifier
+    role: verifier
+  - id: revise
+    kind: agent
+    role: solver
+    input_template: |
+      The trusted Verifier replayed the previous submission.
+
+      {feedback}
+
+      Continue from the retained state included in the feedback. Explore with
+      Regina for at most four tool calls, then return one new complete submission
+      JSON object with no surrounding prose. Preserve the fixed task instance_id
+      and the exact six-key submission schema from the system instructions. Stop
+      using tools immediately after the first apply result that lowers the
+      incumbent crossing count; leave additional removals for later rounds.
+  - id: finish
+    kind: verifier
+    role: verifier
+    output: true
+
+entry_step: propose
+
+transitions:
+  - source: propose
+    target: evaluate
+  - source: evaluate
+    target: revise
+    condition: always
+    max_iterations: 5
+  - source: evaluate
+    target: finish
+    condition: always
+  - source: revise
+    target: evaluate

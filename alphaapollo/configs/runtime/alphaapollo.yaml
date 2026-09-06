@@ -10,6 +10,8 @@ options:
       max_retries: 3
       timeout: 300
       return_token_ids: false
+      # 1 is sequential compatibility mode; values >1 enable bounded client concurrency.
+      max_concurrency: 1
   model: served-model
   tools: []
   sampling:

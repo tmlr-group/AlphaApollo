@@ -62,7 +62,7 @@ from alphaapollo.data_preprocess.bio import (
 )
 from alphaapollo.evolving.memory import MemoryMode
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
-from alphaapollo.workflows.bio_memory import BioMemoryConfig, BioMemorySession
+from alphaapollo.workflows.memory.bio import BioMemoryConfig, BioMemorySession
 
 from .agent import AgentProposalTrace, ExternalAgentRankingProposer
 from .config import load_bio_experiment_config

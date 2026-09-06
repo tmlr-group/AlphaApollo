@@ -52,5 +52,8 @@ examples/bio/data/
 examples/bio/models/
 # Pre-layout Apollo-Bio source/tests retained only as a local migration backup.
 .apollo-bio-legacy/
+# Downloaded CGAL fixtures, generated meshes, and local binaries.
+examples/math/cgal_remeshing/artifacts/
+examples/math/cgal_remeshing/.build/
 # Prepared datasets are reproducible from their pinned source revision + manifest.
 data/

@@ -36,6 +36,7 @@
   let motionTick = 0;
   let mapfCache = null;
   let steinerCache = null;
+  let topologyCache = null;
   let treeReveal = 1;
   let preferRetainedBest = false;
   const view = {zoom: 1, panX: 0, panY: 0, yaw: -0.62, pitch: 0.42};
@@ -53,8 +54,15 @@
     return currentCase.solutions[frameIndex];
   }
 
+  function visibleEntry(item = frame()) {
+    if (preferRetainedBest && item.best) return {solution: item.best, source: "best"};
+    if (item.candidate) return {solution: item.candidate, source: "candidate"};
+    if (item.best) return {solution: item.best, source: "best"};
+    return {solution: null, source: null};
+  }
+
   function visibleSolution(item = frame()) {
-    return preferRetainedBest ? item.best || item.candidate : item.candidate || item.best;
+    return visibleEntry(item).solution;
   }
 
   function statusLabel(item) {
@@ -384,6 +392,105 @@
       + `${formatInteger(solution.added_points?.length || 0)} REPAIR POINTS`;
   }
 
+  function parseGaussToken(token) {
+    const match = /^([+-])([<>])(\d+)$/.exec(token);
+    return match ? {
+      pass: match[1] === "+" ? "over" : "under",
+      otherDirection: match[2] === ">" ? "left-to-right" : "right-to-left",
+      crossing: Number(match[3]),
+    } : null;
+  }
+
+  function completeGaussTokens(rawGauss, crossingCount) {
+    if (
+      !Array.isArray(rawGauss)
+      || !Number.isInteger(crossingCount)
+      || crossingCount < 0
+      || rawGauss.length !== 2 * crossingCount
+    ) return [];
+    const parsed = rawGauss.map(parseGaussToken);
+    if (!parsed.every(Boolean)) return [];
+    const passesByCrossing = new Map();
+    for (const token of parsed) {
+      if (token.crossing < 1 || token.crossing > crossingCount) return [];
+      const passes = passesByCrossing.get(token.crossing) || [];
+      passes.push(token.pass);
+      passesByCrossing.set(token.crossing, passes);
+    }
+    const complete = passesByCrossing.size === crossingCount
+      && [...passesByCrossing.values()].every(
+        (passes) => passes.length === 2 && new Set(passes).size === 2,
+      );
+    if (!complete) return [];
+    return parsed;
+  }
+
+  function drawKnot() {
+    clearCanvas();
+    const item = frame();
+    const {solution, source} = visibleEntry();
+    if (!solution) return;
+    const tokens = completeGaussTokens(solution.oriented_gauss, solution.crossing_count);
+    const centerX = width / 2 + view.panX;
+    const centerY = height / 2 + view.panY;
+    const radius = Math.max(28, Math.min(width, height) * 0.37 * view.zoom);
+    context.strokeStyle = "rgba(116,157,181,.46)";
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.arc(centerX, centerY, radius, 0, Math.PI * 2);
+    context.stroke();
+
+    const endpoints = tokens.map((token, index) => {
+      const angle = -Math.PI / 2 + (index / Math.max(1, tokens.length)) * Math.PI * 2;
+      return {...token, x: centerX + Math.cos(angle) * radius, y: centerY + Math.sin(angle) * radius};
+    });
+    const crossings = new Map();
+    endpoints.forEach((endpoint) => {
+      if (!crossings.has(endpoint.crossing)) crossings.set(endpoint.crossing, []);
+      crossings.get(endpoint.crossing).push(endpoint);
+    });
+    crossings.forEach((pair) => {
+      if (pair.length !== 2) return;
+      context.strokeStyle = "rgba(116,157,181,.58)";
+      context.lineWidth = 1.25;
+      context.beginPath();
+      context.moveTo(pair[0].x, pair[0].y);
+      context.lineTo(pair[1].x, pair[1].y);
+      context.stroke();
+    });
+    endpoints.forEach((endpoint) => {
+      context.fillStyle = endpoint.pass === "over" ? "#43f5a6" : "#ff9d52";
+      context.beginPath();
+      context.arc(endpoint.x, endpoint.y, endpoint.pass === "over" ? 3.2 : 2.2, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = "rgba(225,239,249,.76)";
+      context.font = "8px ui-monospace, monospace";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText(
+        endpoint.otherDirection === "left-to-right" ? "›" : "‹",
+        endpoint.x,
+        endpoint.y - 7,
+      );
+    });
+    if (tokens.length === 0) {
+      const zeroCrossing = solution.crossing_count === 0;
+      context.fillStyle = zeroCrossing ? "rgba(67,245,166,.9)" : "rgba(255,157,82,.92)";
+      context.font = "11px ui-monospace, monospace";
+      context.textAlign = "center";
+      context.fillText(
+        zeroCrossing ? "ZERO-CROSSING RETAINED STATE" : "GAUSS DATA UNAVAILABLE",
+        centerX,
+        centerY + 4,
+      );
+    }
+    fields.animation.textContent = source === "candidate"
+      ? `${formatInteger(solution.crossing_count)} CROSSINGS · `
+        + `${formatInteger(solution.moves?.length || 0)} REPLAYED MOVES`
+      : `${formatInteger(solution.crossing_count)} RETAINED CROSSINGS · NO CANDIDATE CERTIFICATE`;
+  }
+
+
   function drawJobshop() {
     clearCanvas();
     const solution = visibleSolution();
@@ -423,7 +530,225 @@
       + `${formatInteger(solution.assignments?.length || 0)} OPERATIONS`;
   }
 
-  const renderers = {steiner: drawSteiner, mapf: drawMapf, mesh: drawMesh, jobshop: drawJobshop};
+  function cgalPoint([sourceX, sourceY, sourceZ]) {
+    const yawX = sourceX * Math.cos(view.yaw) - sourceZ * Math.sin(view.yaw);
+    const yawDepth = sourceX * Math.sin(view.yaw) + sourceZ * Math.cos(view.yaw);
+    const pitchY = sourceY * Math.cos(view.pitch) - yawDepth * Math.sin(view.pitch);
+    const depth = sourceY * Math.sin(view.pitch) + yawDepth * Math.cos(view.pitch);
+    const span = Math.max(1, Math.min(width, height) - 64) * 0.42 * view.zoom;
+    const perspective = 1 / (1.35 - depth * 0.16);
+    return [
+      width / 2 + view.panX + yawX * span * perspective,
+      height / 2 + view.panY - pitchY * span * perspective,
+      depth,
+    ];
+  }
+
+  function cgalSurface() {
+    const vertices = [];
+    const triangles = [];
+    const rings = 12;
+    const segments = 24;
+    for (let ring = 0; ring <= rings; ring += 1) {
+      const latitude = -Math.PI / 2 + Math.PI * ring / rings;
+      for (let segment = 0; segment < segments; segment += 1) {
+        const longitude = Math.PI * 2 * segment / segments;
+        const radius = Math.cos(latitude);
+        vertices.push([
+          -0.18 + 1.18 * radius * Math.cos(longitude),
+          0.74 * Math.sin(latitude),
+          0.62 * radius * Math.sin(longitude),
+        ]);
+      }
+    }
+    for (let ring = 0; ring < rings; ring += 1) {
+      for (let segment = 0; segment < segments; segment += 1) {
+        const next = (segment + 1) % segments;
+        const a = ring * segments + segment;
+        const b = ring * segments + next;
+        const c = (ring + 1) * segments + segment;
+        const d = (ring + 1) * segments + next;
+        triangles.push([a, b, c], [b, d, c]);
+      }
+    }
+    const headStart = vertices.length;
+    const headRings = 7;
+    const headSegments = 16;
+    for (let ring = 0; ring <= headRings; ring += 1) {
+      const latitude = -Math.PI / 2 + Math.PI * ring / headRings;
+      for (let segment = 0; segment < headSegments; segment += 1) {
+        const longitude = Math.PI * 2 * segment / headSegments;
+        const radius = Math.cos(latitude);
+        vertices.push([
+          1.05 + 0.42 * radius * Math.cos(longitude),
+          0.35 + 0.38 * Math.sin(latitude),
+          0.34 * radius * Math.sin(longitude),
+        ]);
+      }
+    }
+    for (let ring = 0; ring < headRings; ring += 1) {
+      for (let segment = 0; segment < headSegments; segment += 1) {
+        const next = (segment + 1) % headSegments;
+        const a = headStart + ring * headSegments + segment;
+        const b = headStart + ring * headSegments + next;
+        const c = headStart + (ring + 1) * headSegments + segment;
+        const d = headStart + (ring + 1) * headSegments + next;
+        triangles.push([a, b, c], [b, d, c]);
+      }
+    }
+    return {vertices, triangles};
+  }
+
+  const cgalDiagnosticSurface = cgalSurface();
+
+  function drawCgal() {
+    clearCanvas();
+    const item = frame();
+    const solution = visibleSolution(item);
+    if (!solution) return;
+    const strategy = solution.strategy || {};
+    const focus = strategy.focus || "baseline";
+    const badRatio = Math.max(0, Math.min(1, solution.bad_triangles / solution.faces));
+    const projected = cgalDiagnosticSurface.vertices.map(cgalPoint);
+    const triangles = cgalDiagnosticSurface.triangles.map((indices, index) => {
+      const points = indices.map((vertex) => projected[vertex]);
+      return {indices, points, index, depth: points.reduce((sum, point) => sum + point[2], 0) / 3};
+    }).sort((left, right) => left.depth - right.depth);
+
+    for (const triangle of triangles) {
+      const center = triangle.indices.reduce(
+        (sum, vertex) => sum + cgalDiagnosticSurface.vertices[vertex][0], 0,
+      ) / 3;
+      const silhouette = Math.max(...triangle.indices.map(
+        (vertex) => Math.abs(cgalDiagnosticSurface.vertices[vertex][2]),
+      ));
+      const focusMatch = (focus === "head" && center > 0.62)
+        || (focus === "front" && center > 0.15)
+        || (focus === "silhouette" && silhouette > 0.52)
+        || (focus === "max_error" && triangle.index % 17 < 3)
+        || (focus === "quality" && triangle.index % 13 < 3);
+      const poor = ((triangle.index * 73 + item.iteration * 31) % 1000) / 1000 < badRatio;
+      context.beginPath();
+      context.moveTo(triangle.points[0][0], triangle.points[0][1]);
+      context.lineTo(triangle.points[1][0], triangle.points[1][1]);
+      context.lineTo(triangle.points[2][0], triangle.points[2][1]);
+      context.closePath();
+      context.fillStyle = item.status === "invalid" && triangle.index % 7 === 0
+        ? "rgba(255,104,119,.18)"
+        : focusMatch ? "rgba(66,216,255,.10)" : "rgba(45,74,94,.09)";
+      context.fill();
+      context.strokeStyle = poor
+        ? "rgba(255,104,119,.88)"
+        : focusMatch ? "rgba(66,216,255,.58)" : "rgba(130,166,184,.24)";
+      context.lineWidth = poor ? 1.15 : 0.55;
+      context.stroke();
+    }
+    context.fillStyle = item.status === "invalid" ? "#ff6877" : "#43f5a6";
+    context.font = "10px ui-monospace, monospace";
+    context.textAlign = "left";
+    context.fillText(`FOCUS · ${String(focus).toUpperCase()}`, 18, 24);
+    fields.animation.textContent = `${currentCase.engine_version} · `
+      + `${formatInteger(solution.faces)} FACES · `
+      + `${formatInteger(solution.bad_triangles)} POOR TRIANGLES`;
+  }
+
+  function topologyRaster(solution) {
+    if (topologyCache?.solution === solution) return topologyCache.canvas;
+    const raster = document.createElement("canvas");
+    raster.width = currentCase.nelx;
+    raster.height = currentCase.nely;
+    const rasterContext = raster.getContext("2d");
+    const image = rasterContext.createImageData(raster.width, raster.height);
+    const density = solution?.density || [];
+    for (let row = 0; row < raster.height; row += 1) {
+      for (let column = 0; column < raster.width; column += 1) {
+        const value = Math.max(0, Math.min(1, Number(density[row]?.[column]) || 0));
+        const offset = 4 * (row * raster.width + column);
+        image.data[offset] = Math.round(7 + 78 * value + 160 * value * value);
+        image.data[offset + 1] = Math.round(15 + 205 * value);
+        image.data[offset + 2] = Math.round(28 + 177 * (1 - Math.abs(2 * value - 1)));
+        image.data[offset + 3] = 255;
+      }
+    }
+    rasterContext.putImageData(image, 0, 0);
+    topologyCache = {solution, canvas: raster};
+    return raster;
+  }
+
+  function drawTopology() {
+    clearCanvas();
+    const solution = visibleSolution();
+    if (!solution?.density) return;
+    const padding = 28;
+    const base = Math.min(
+      (width - padding * 2) / currentCase.nelx,
+      (height - padding * 2) / currentCase.nely,
+    );
+    const cell = Math.max(0.01, base * view.zoom);
+    const gridWidth = currentCase.nelx * cell;
+    const gridHeight = currentCase.nely * cell;
+    const left = (width - gridWidth) / 2 + view.panX;
+    const top = (height - gridHeight) / 2 + view.panY;
+    context.imageSmoothingEnabled = false;
+    context.drawImage(topologyRaster(solution), left, top, gridWidth, gridHeight);
+    context.strokeStyle = "rgba(141,157,173,.45)";
+    context.lineWidth = 1;
+    context.strokeRect(left - 0.5, top - 0.5, gridWidth + 1, gridHeight + 1);
+    const metrics = solution.metrics || {};
+    fields.animation.textContent = `${formatInteger(currentCase.element_count)} ELEMENTS · `
+      + `${Number(metrics.volume_fraction || 0).toFixed(3)} MATERIAL FRACTION`;
+  }
+
+  function spectralPoint(node) {
+    const angle = -Math.PI / 2 + 2 * Math.PI * node / currentCase.node_count;
+    const radius = Math.max(1, Math.min(width, height) * 0.39) * view.zoom;
+    return [
+      width / 2 + view.panX + Math.cos(angle) * radius,
+      height / 2 + view.panY + Math.sin(angle) * radius,
+    ];
+  }
+
+  function drawSpectral() {
+    clearCanvas();
+    const solution = visibleSolution();
+    if (!solution?.edges) return;
+    context.strokeStyle = "rgba(117,151,169,.34)";
+    context.lineWidth = Math.max(0.5, Math.min(1.6, Math.sqrt(view.zoom)));
+    context.beginPath();
+    for (const [leftNode, rightNode] of solution.edges) {
+      const left = spectralPoint(leftNode);
+      const right = spectralPoint(rightNode);
+      context.moveTo(left[0], left[1]);
+      context.lineTo(right[0], right[1]);
+    }
+    context.stroke();
+    const fiedler = solution.metrics?.fiedler_vector || [];
+    const maximum = Math.max(1e-9, ...fiedler.map((value) => Math.abs(Number(value) || 0)));
+    const radius = Math.max(2, Math.min(5, 2.7 * Math.sqrt(view.zoom)));
+    for (let node = 0; node < currentCase.node_count; node += 1) {
+      const [x, y] = spectralPoint(node);
+      const value = (Number(fiedler[node]) || 0) / maximum;
+      context.fillStyle = value >= 0
+        ? `rgba(66,216,255,${0.45 + 0.5 * Math.abs(value)})`
+        : `rgba(255,111,120,${0.45 + 0.5 * Math.abs(value)})`;
+      context.beginPath();
+      context.arc(x, y, radius, 0, Math.PI * 2);
+      context.fill();
+    }
+    fields.animation.textContent = `${currentCase.node_count} NODES · `
+      + `${solution.edges.length} EDGES · FIEDLER-SIGNED COLOR`;
+  }
+
+  const renderers = {
+    steiner: drawSteiner,
+    mapf: drawMapf,
+    mesh: drawMesh,
+    jobshop: drawJobshop,
+    knot: drawKnot,
+    cgal: drawCgal,
+    topology: drawTopology,
+    spectral: drawSpectral,
+  };
 
   function drawNow() {
     context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
@@ -538,8 +863,9 @@
   function improvement(item, score, key) {
     if (Number.isFinite(item[key])) return item[key];
     const first = firstCandidateScore();
+    const direction = display.score_direction === "higher" ? -1 : 1;
     return Number.isFinite(first) && first !== 0 && Number.isFinite(score)
-      ? 100 * (1 - score / first)
+      ? direction * 100 * (1 - score / first)
       : null;
   }
 
@@ -585,6 +911,64 @@
         ],
       };
     }
+    if (taskType === "knot") {
+      const entry = visibleEntry(item);
+      const candidate = entry.source === "candidate" ? item.candidate : null;
+      return {
+        score, candidateImprovement, bestImprovement,
+        context: candidate
+          ? "GAUSS CHORD DIAGRAM"
+          : item.iteration === 0
+            ? "TRUSTED START STATE"
+            : item.status === "invalid" ? "RETAINED PRIOR BEST" : "RETAINED BEST",
+        metrics: [
+          [candidate ? "candidate crossings" : "retained crossings", solution.crossing_count],
+          ["components", solution.component_count],
+          ["certificate moves", candidate ? candidate.moves?.length || 0 : null],
+          ["peak crossings", candidate?.peak_crossing_count],
+        ],
+      };
+    }
+
+    if (taskType === "cgal") {
+      return {
+        score, candidateImprovement, bestImprovement,
+        context: currentCase.engine_version,
+        metrics: [
+          ["mesh faces", solution.faces],
+          ["poor triangles", solution.bad_triangles],
+          ["minimum angle", Number.isFinite(solution.minimum_angle_deg)
+            ? `${solution.minimum_angle_deg.toFixed(3)}°` : null],
+          ["feature drift", solution.features?.approx_symmetric_drift],
+        ],
+      };
+    }
+    if (taskType === "topology") {
+      const metrics = solution.metrics || {};
+      return {
+        score, candidateImprovement, bestImprovement,
+        context: `${currentCase.nelx} × ${currentCase.nely} GRID`,
+        metrics: [
+          ["elements", currentCase.element_count],
+          ["material fraction", metrics.volume_fraction],
+          ["max displacement", metrics.max_displacement],
+          ["gray fraction", metrics.gray_fraction],
+        ],
+      };
+    }
+    if (taskType === "spectral") {
+      const metrics = solution.metrics || {};
+      return {
+        score, candidateImprovement, bestImprovement,
+        context: `${currentCase.node_count} NODES · ${currentCase.edge_budget} EDGES`,
+        metrics: [
+          ["nodes", currentCase.node_count],
+          ["edges", solution.edges?.length || 0],
+          ["maximum degree", metrics.max_degree],
+          ["weak cut size", metrics.weak_cut_size],
+        ],
+      };
+    }
     return {
       score, candidateImprovement, bestImprovement,
       context: `${currentCase.machine_count} MACHINES`,
@@ -604,6 +988,7 @@
     motionTick = 0;
     mapfCache = null;
     steinerCache = null;
+    topologyCache = null;
     fields.round.textContent = item.iteration === 0 ? "START" : String(item.iteration).padStart(2, "0");
     fields.total.textContent = String(currentCase.solutions.length - 1).padStart(2, "0");
     fields.status.textContent = statusLabel(item);
@@ -682,7 +1067,9 @@
     if (!playing) return;
     roundTimer = window.setInterval(() => {
       const next = frameIndex >= currentCase.solutions.length - 1 ? 0 : frameIndex + 1;
-      if (taskType === "steiner" && currentCase.dimension === 3) view.yaw += 0.055;
+      if ((taskType === "steiner" && currentCase.dimension === 3) || taskType === "cgal") {
+        view.yaw += 0.055;
+      }
       showFrame(next);
     }, taskType === "mapf" ? 4500 : 1500);
     if (taskType === "mapf") {
@@ -721,6 +1108,26 @@
     fields.zoom.textContent = `${view.zoom.toFixed(1)}×`;
     requestDraw();
   }, {passive: false});
+  canvas.addEventListener("keydown", (event) => {
+    const panStep = 20;
+    if (event.key === "ArrowLeft") view.panX -= panStep;
+    else if (event.key === "ArrowRight") view.panX += panStep;
+    else if (event.key === "ArrowUp") view.panY -= panStep;
+    else if (event.key === "ArrowDown") view.panY += panStep;
+    else if (event.key === "+" || event.key === "=") {
+      view.zoom = Math.min(8, view.zoom * 1.2);
+    } else if (event.key === "-" || event.key === "_") {
+      view.zoom = Math.max(0.5, view.zoom / 1.2);
+    } else if (event.key === "0") {
+      resetView();
+      return;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    fields.zoom.textContent = String(view.zoom.toFixed(1)) + "×";
+    requestDraw();
+  });
   canvas.addEventListener("pointerdown", (event) => {
     drag = {
       x: event.clientX, y: event.clientY, panX: view.panX, panY: view.panY,
@@ -732,7 +1139,7 @@
     if (!drag) return;
     const dx = event.clientX - drag.x;
     const dy = event.clientY - drag.y;
-    if (taskType === "steiner" && currentCase.dimension === 3) {
+    if ((taskType === "steiner" && currentCase.dimension === 3) || taskType === "cgal") {
       view.yaw = drag.yaw + dx * 0.009;
       view.pitch = Math.max(-1.2, Math.min(1.2, drag.pitch + dy * 0.009));
     } else {

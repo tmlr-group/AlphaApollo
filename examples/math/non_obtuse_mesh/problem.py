@@ -107,7 +107,7 @@ class MeshRound:
     algorithm: str
     algorithm_sha256: str
     code_changed: bool
-    agent_seconds: float
+    agent_seconds: float | None
     evaluation_seconds: float
     cases: tuple[MeshCaseResult, ...]
     error: str | None = None

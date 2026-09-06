@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AlphaApollo · CGAL 保形网格优化</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand"><span>A</span><b>AlphaApollo</b><i>/</i><strong>Geometry Lab</strong></div>
+    <div class="heading">
+      <h1>保形网格优化</h1>
+      <p>Agent 策略如何通过 CGAL 转化为可验证的几何改进</p>
+    </div>
+    <div class="run-badge"><span>REAL WORKFLOW</span><b id="run-meta">加载运行数据…</b></div>
+  </header>
+
+  <main class="shell">
+    <section class="overview panel">
+      <div class="problem">
+        <span class="eyebrow">OPTIMIZATION OBJECTIVE</span>
+        <h2>减少最小角 &lt; 15° 的劣质三角形</h2>
+        <p>对象：Stanford Armadillo　·　固定规模：50,000 faces　·　指标越低越好</p>
+      </div>
+      <div class="constraints" aria-label="硬性约束">
+        <span>外形误差不增加</span><span>拓扑不变</span><span>无自相交</span>
+      </div>
+      <div class="headline-metric" id="total-result">
+        <small>RETAINED BEST</small>
+        <strong><span id="total-start">—</span><i>→</i><span id="total-end">—</span></strong>
+        <b id="total-outcome">读取中</b>
+      </div>
+    </section>
+
+    <section class="analysis-grid">
+      <article class="evolution panel">
+        <div class="panel-head">
+          <div><span class="eyebrow">SOLUTION EVOLUTION</span><h2>解与指标同步演进</h2></div>
+          <div class="legend"><span class="surface">真实网格</span><span class="defect">劣质三角形</span><span class="changed">本轮变化</span></div>
+        </div>
+        <div class="evolution-stage">
+          <section class="solution-view" aria-label="真实 CGAL 网格逐轮对比">
+            <div class="solution-title">
+              <span>REAL MESH SNAPSHOTS</span>
+              <b id="mesh-source">读取 CGAL 产物…</b>
+            </div>
+            <canvas id="mesh-preview"></canvas>
+            <div class="mesh-label baseline-label"><small>起点 · BASELINE</small><b id="mesh-baseline-score">—</b></div>
+            <div class="mesh-label current-label"><small id="mesh-round-label">当前解</small><b id="mesh-current-score">—</b></div>
+            <div class="change-chip"><b id="mesh-resolved">—</b><span>个劣质面已消除</span><i id="mesh-changed">—</i></div>
+          </section>
+          <section class="metric-view">
+            <div class="metric-title"><span>QUALITY METRIC</span><b>&lt;15° triangles · 越低越好</b></div>
+            <div class="chart-wrap"><svg id="curve" viewBox="0 0 380 280" role="img" aria-label="每轮劣质三角形数量"></svg></div>
+          </section>
+        </div>
+        <div class="timeline" id="timeline"></div>
+        <div class="controls">
+          <button id="prev" aria-label="上一轮">←</button>
+          <button id="play">▶ 播放迭代</button>
+          <button id="next" aria-label="下一轮">→</button>
+          <input id="step" type="range" min="0" value="0" aria-label="轮次">
+        </div>
+      </article>
+
+      <aside class="round-detail panel">
+        <div class="round-head">
+          <div><span class="eyebrow">SELECTED ITERATION</span><h2 id="round-label">读取中</h2></div>
+          <strong id="round-status">—</strong>
+        </div>
+        <div class="score-flow">
+          <div><small>进入本轮</small><b id="score-before">—</b></div><i>→</i>
+          <div><small>CGAL 候选</small><b id="score-candidate">—</b></div><i>→</i>
+          <div class="retained"><small>本轮后保留</small><b id="score-retained">—</b></div>
+        </div>
+        <div class="decision" id="decision-card"><b id="decision">读取决策</b><span id="decision-reason">—</span></div>
+
+        <div class="detail-section">
+          <span class="section-label">AGENT STRATEGY</span>
+          <div class="strategy-grid">
+            <div><small>优化区域</small><b id="focus">—</b></div>
+            <div><small>处理规模</small><b id="batch">—</b></div>
+            <div><small>目标边长</small><b id="scale">—</b></div>
+            <div><small>点位策略</small><b id="policy">—</b></div>
+          </div>
+        </div>
+
+        <div class="detail-section verification">
+          <span class="section-label">VERIFIER GATES</span>
+          <div class="check-grid">
+            <div><small>外形误差</small><b id="surface-check">—</b></div>
+            <div><small>拓扑</small><b id="topology-check">—</b></div>
+            <div><small>面数</small><b id="face-check">—</b></div>
+            <div><small>自相交</small><b id="intersection-check">—</b></div>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <section class="pipeline panel">
+      <div class="pipeline-title"><span class="eyebrow">EXECUTION PIPELINE</span><b>策略与几何执行分离</b></div>
+      <div class="pipeline-flow">
+        <article><span>01</span><div><small>gpt-5.6-sol · high</small><b>提出有界策略</b></div></article><i>→</i>
+        <article class="tool-node"><span>02</span><div><small>CGAL 6.1.1</small><b>生成真实候选网格</b></div></article><i>→</i>
+        <article><span>03</span><div><small>Protected reference</small><b>独立计算质量与约束</b></div></article><i>→</i>
+        <article><span>04</span><div><small>Selection gate</small><b>只保留更优合法解</b></div></article>
+      </div>
+      <div class="tool-proof"><b>CGAL 的不可替代作用</b><span>没有 CGAL，策略只是一段文本；有了 CGAL，才会产生可复核的网格、指标和 receipt。</span><strong id="run-summary">—</strong></div>
+    </section>
+  </main>
+
+  <script src="../bundles/math/cgal-remeshing/run-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

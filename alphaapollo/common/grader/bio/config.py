@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.resources
+import json
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import yaml
@@ -120,9 +122,16 @@ class BioSandboxConfig:
     def build(self, *, image: str) -> PodmanEvaluationSandbox:
         """Bind runtime-built protected contents to the declared limits."""
 
-        available = os.sched_getaffinity(0)
-        if not available:
-            raise RuntimeError("no CPU is available for protected Bio grading")
+        affinity = getattr(os, "sched_getaffinity", None)
+        if affinity is None:
+            cpus = 1.0
+            cpu_affinity = None
+        else:
+            available = affinity(0)
+            if not available:
+                raise RuntimeError("no CPU is available for protected Bio grading")
+            cpus = None
+            cpu_affinity = str(min(available))
         return PodmanEvaluationSandbox(
             image=image,
             entrypoint=self.entrypoint,
@@ -130,8 +139,8 @@ class BioSandboxConfig:
             max_input_bytes=self.max_input_bytes,
             max_output_bytes=self.max_output_bytes,
             memory=self.memory,
-            cpus=None,
-            cpu_affinity=str(min(available)),
+            cpus=cpus,
+            cpu_affinity=cpu_affinity,
             pids_limit=self.pids_limit,
         )
 
@@ -165,6 +174,18 @@ class BioGradingConfig:
 
     def validation_budget(self) -> ValidationBudget:
         return ValidationBudget(self.validation_max_calls)
+
+    @property
+    def digest(self) -> str:
+        """Identify every result-affecting value in the packaged grading recipe."""
+
+        payload = json.dumps(
+            asdict(self),
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode()
+        return f"sha256:{hashlib.sha256(payload).hexdigest()}"
 
 
 def load_packaged_bio_grading_config() -> BioGradingConfig:

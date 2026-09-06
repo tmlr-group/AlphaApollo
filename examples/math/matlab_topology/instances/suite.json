@@ -1,0 +1,11 @@
+{
+  "task_id": "fixed-material-multiload-topology",
+  "statement": "Reduce weighted compliance for three load cases while preserving the exact material fraction and density bounds.",
+  "suite_version": "fixed-material-multiload-topology-v1",
+  "nelx": 240,
+  "nely": 80,
+  "volume_fraction": 0.38,
+  "penalization": 2.5,
+  "filter_radius": 2.2,
+  "load_weights": [0.34, 0.33, 0.33]
+}

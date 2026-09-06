@@ -1,4 +1,4 @@
-"""Register the Math Verifiers owned by examples and benchmark adapters."""
+"""Register the Math Verifiers owned by runnable examples and benchmark adapters."""
 
 from __future__ import annotations
 
@@ -45,14 +45,38 @@ def _horizon_math(config: Mapping[str, Any]) -> Verifier:
     return create_verifier(dict(config))
 
 
+def _cgal_remeshing(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.cgal_remeshing.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
 def _ale_bench(config: Mapping[str, Any]) -> Verifier:
     from examples.math.ale_bench.verifier import create_verifier
 
     return create_verifier(dict(config))
 
 
+def _matlab_topology(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.matlab_topology.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
 def _algotune(config: Mapping[str, Any]) -> Verifier:
     from examples.math.algotune.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
+def _sage_spectral(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.sage_spectral.verifier import create_verifier
+
+    return create_verifier(dict(config))
+
+
+def _knot_simplification(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.knot_simplification.verifier import create_verifier
 
     return create_verifier(dict(config))
 
@@ -65,6 +89,10 @@ MATH_VERIFIERS: dict[str, MathVerifierFactory] = {
     "math.horizon_math": _horizon_math,
     "math.ale_bench": _ale_bench,
     "math.algotune": _algotune,
+    "math.cgal_remeshing": _cgal_remeshing,
+    "math.matlab_topology": _matlab_topology,
+    "math.sage_spectral": _sage_spectral,
+    "math.knot_simplification": _knot_simplification,
 }
 
 

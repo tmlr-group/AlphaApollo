@@ -1,0 +1,60 @@
+version: 1
+name: sage_spectral_feedback_loop
+
+roles:
+  - id: optimizer
+    target: solver
+    tools: [sage_execute]
+    system_prompt: |
+      You are the graph optimization engineer in AlphaApollo's existing Math
+      feedback loop. Each invocation has fresh model context but shares one working
+      directory. You directly own candidate generation through the generic
+      sage_execute tool; the Verifier never calls SageMath on your behalf.
+
+      Follow README.md exactly: revise strategy.json, call sage_execute, and leave
+      a complete candidate.json. The trusted task Verifier independently recomputes
+      all graph invariants and lambda_2 with NumPy before retaining or rolling back
+      the best graph. Avoid repeated controls and never edit Verifier-owned files.
+  - id: verifier
+    target: sage_spectral_verifier
+
+steps:
+  - id: propose
+    kind: agent
+    role: optimizer
+    input_template: |
+      Solver call 1 of 8. Write one conservative valid strategy.json from scratch.
+      Start with weak_cut and a modest candidate search, then call sage_execute to
+      produce the complete candidate.json.
+  - id: evaluate
+    kind: verifier
+    role: verifier
+  - id: revise
+    kind: agent
+    role: optimizer
+    input_template: |
+      The trusted Python Verifier evaluated the complete graph from your previous
+      sage_execute call.
+
+      {feedback}
+
+      Compare the complete trusted history, make one different bounded change,
+      and call sage_execute again to produce the next complete candidate.
+  - id: finish
+    kind: verifier
+    role: verifier
+    output: true
+
+entry_step: propose
+transitions:
+  - source: propose
+    target: evaluate
+  - source: evaluate
+    target: revise
+    condition: always
+    max_iterations: 7
+  - source: evaluate
+    target: finish
+    condition: always
+  - source: revise
+    target: evaluate

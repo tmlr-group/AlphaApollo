@@ -5,8 +5,10 @@ single-submission adapters for external Math benchmarks.
 
 ## Iterative Workflows
 
-These four examples use AlphaApollo to improve an algorithm from measured
-Verifier feedback over multiple rounds:
+These eight examples use AlphaApollo to improve an algorithm or control policy
+from measured Verifier feedback over multiple rounds:
+
+The knot task is a certificate-replay loop: each model call submits a structured Regina move certificate, and the trusted Verifier retains only replayed results.
 
 | CLI task | Problem | Calls | Primary objective |
 | --- | --- | ---: | --- |
@@ -14,6 +16,10 @@ Verifier feedback over multiple rounds:
 | `robot-routing` | Route robots on a shared grid | 10 | Collisions, then completion time |
 | `non-obtuse-mesh` | Repair a triangular mesh | 12 | Obtuse triangles, then added points |
 | `jobshop` | Schedule jobs on eligible machines | 10 | Makespan |
+| `cgal-remeshing` | Rebalance a fixed-budget surface mesh | 8 | Sampled error, then triangle quality |
+| `matlab-topology` | Tune a fixed-material, three-load topology | 8 | Weighted compliance |
+| `sage-spectral` | Rewire a fixed-budget simple graph | 8 | Algebraic connectivity |
+| `knot-simplification` | Simplify a Regina knot diagram | 6 | Crossing count |
 
 Each first call starts from an unimplemented scaffold. Later calls receive the
 Verifier's aggregate held-out measurements and revise the same source file in a
@@ -67,6 +73,10 @@ python -m examples.math.main steiner --validate-only --no-publish
 python -m examples.math.main robot-routing --validate-only --no-publish
 python -m examples.math.main non-obtuse-mesh --validate-only --no-publish
 python -m examples.math.main jobshop --validate-only --no-publish
+python -m examples.math.main cgal-remeshing --validate-only --no-publish
+python -m examples.math.main matlab-topology --validate-only --no-publish
+python -m examples.math.main sage-spectral --validate-only --no-publish
+python -m examples.math.main knot-simplification --validate-only --no-publish
 ```
 
 ## Run
@@ -100,7 +110,73 @@ AlphaApollo core provides only two generic additions used here:
 
 Problem generation, baselines, metrics, held-out suites, best-so-far logic,
 source snapshots, and replay conversion remain under `examples/math/`. The
-animation and charts remain under `demo/`. The iterative entry point binds a
-unique run directory and calls the native `alphaapollo.workflows.run.run(config)`
-path. External benchmark packages reuse the same record and Verifier contracts
-without changing that CLI or its replay behavior.
+animation and charts remain under `demo/`. The iterative entry point registers
+the runnable Math Verifiers, binds a unique run directory, and calls the native
+`alphaapollo.workflows.run.run(config)` path for execution and persistence.
+External benchmark packages reuse the same records and Verifier registry
+without changing that iterative CLI or its replay behavior.
+
+## CGAL runtime
+
+The CGAL task uses the same native Workflow entry point and a registered custom
+Verifier. Codex edits `strategy.json`, directly calls the granted
+`cgal_surface_remesh` MCP tool, observes its bounded preview, and submits the
+resulting candidate mesh. The Verifier separately uses the checksum-pinned
+Stanford Armadillo reference to recompute metrics, check the exact 50,000-face
+and topology invariants, and retain or roll back each candidate. Build the
+isolated GPL executable before a live run:
+
+```bash
+podman build --tag alphaapollo-cgal-remesh:6.1.1 \
+  examples/math/cgal_remeshing/tool
+python -m examples.math.main cgal-remeshing --no-publish
+```
+
+The sampled symmetric-distance metric is explicitly approximate; the demo does
+not hard-code or promise the illustrative `4.8 -> 2.1 mm` sequence. Fixture and
+GPL boundary details are documented in `cgal_remeshing/README.md`.
+
+## MATLAB and SageMath runtimes
+
+Both tasks use the existing Math Workflow and reused Agent workspace. Each Agent
+invocation edits a bounded `strategy.json`, directly calls its granted generic
+engine tool, receives the normal tool observation, and leaves a complete
+`candidate.json`. Only after the Agent finishes does the task Verifier parse and
+score that candidate, retain or roll back the best result, and return feedback
+for the next existing Workflow round. The checked-in configs pin `gpt-5.6-sol`;
+published evidence also records the resolved CLI, direct tool calls, and runtime
+versions available in the trajectory.
+
+SageMath is the free primary spectral backend. Activate an environment with
+`sage` on `PATH`, or set `ALPHAAPOLLO_SAGE_COMMAND` to its executable, then run:
+
+```bash
+python -m examples.math.main sage-spectral --no-publish
+```
+
+MATLAB requires a licensed installation plus the matching release of MATLAB
+Engine for Python; MATLAB Runtime alone is insufficient. Run the Workflow from
+the Python environment where `import matlab.engine` succeeds:
+
+```bash
+python -m examples.math.main matlab-topology --no-publish
+```
+
+`sage_execute` runs the open SageMath CLI as the Agent's candidate-generation
+tool. Its Verifier does not trust SageMath's metrics: it independently checks the
+graph and recomputes `lambda_2` with NumPy. `matlab_execute` owns one persistent
+MATLAB Engine session per Agent invocation; the MATLAB Verifier may use separate
+trusted task code only to score the complete density that the Agent already
+submitted.
+
+
+## Regina knot runtime
+
+The knot task uses the optional math-regina extra and the same native Workflow
+entry point. The model receives only the public Monster instance and two
+model-callable tools: regina_inspect and regina_propose_or_apply. The Common
+adapter bounds and serializes those calls in a child process; the trusted knot
+Verifier owns certificate replay, crossing-count retention, and feedback.
+The published trace is one public demo case, not a held-out training/evaluation
+split. Install the optional binding with python -m pip install -e .[math-regina]
+before running a live or validation workflow.

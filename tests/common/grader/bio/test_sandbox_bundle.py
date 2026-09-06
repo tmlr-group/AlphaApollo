@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import stat
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 import pytest
 
@@ -9,6 +11,7 @@ from alphaapollo.common.grader.bio import (
     EvaluationBudgetExhausted,
     EvaluationKey,
     EvaluationSandboxError,
+    EvaluationSandboxUnavailable,
     FinalEvaluationBundle,
     PodmanEvaluationSandbox,
     RankingSubmission,
@@ -78,6 +81,45 @@ def test_podman_command_can_use_explicit_cpu_affinity_fallback():
     command = sandbox.command()
     assert command[:4] == ("taskset", "--cpu-list", "0", "podman")
     assert not any(item.startswith("--cpus=") for item in command)
+
+
+def test_podman_cleanup_failure_is_redacted_and_fails_closed():
+    sandbox = PodmanEvaluationSandbox("registry.example/eval@sha256:" + "a" * 64)
+
+    with (
+        patch("subprocess.Popen", side_effect=OSError("runtime unavailable")),
+        patch(
+            "subprocess.run",
+            return_value=subprocess.CompletedProcess([], returncode=1),
+        ),
+        pytest.raises(EvaluationSandboxError, match="cleanup failed"),
+    ):
+        sandbox({"schema_version": 1})
+
+
+def test_podman_runtime_exit_125_is_unavailable():
+    sandbox = PodmanEvaluationSandbox("registry.example/eval@sha256:" + "a" * 64)
+    process = type(
+        "FailedPodman",
+        (),
+        {
+            "stdin": object(),
+            "stdout": object(),
+            "returncode": 125,
+            "poll": lambda self: 125,
+        },
+    )()
+
+    with (
+        patch("subprocess.Popen", return_value=process),
+        patch(
+            "alphaapollo.common.grader.bio.sandbox._bounded_exchange",
+            return_value=b"",
+        ),
+        patch("alphaapollo.common.grader.bio.sandbox._force_remove_container"),
+        pytest.raises(EvaluationSandboxUnavailable, match="runtime is unavailable"),
+    ):
+        sandbox({"schema_version": 1})
 
 
 def test_validation_claim_happens_before_runner_failure():
