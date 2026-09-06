@@ -1101,65 +1101,10 @@ class LiberoBackend:
                 raise TypeError("context must be an EpisodeResetContext")
             distribution, spec = _task_spec(task)
             self._validate_environment_version(task)
-            runtime_provenance: dict[str, Any] | None = None
-            if distribution.benchmark == "liberopro" and self._uses_default_runtime:
-                runtime_provenance = _preflight_official_liberopro_runtime()
-            elif distribution.benchmark == "libero" and self._uses_default_runtime:
-                prepared_revision = spec["source_revision"]
-                runtime_provenance = _preflight_official_libero_runtime()
-                if not isinstance(runtime_provenance, Mapping):
-                    raise RobotEvidenceError("official LIBERO runtime provenance must be a mapping")
-                for field in ("benchmark", "revision"):
-                    if field not in runtime_provenance:
-                        raise RobotEvidenceError(
-                            f"official LIBERO runtime provenance is missing {field!r}"
-                        )
-                if runtime_provenance["benchmark"] != task.benchmark:
-                    raise RobotProtocolError(
-                        "prepared LIBERO benchmark does not match the runtime provenance: "
-                        f"prepared {task.benchmark!r}, runtime "
-                        f"{runtime_provenance['benchmark']!r}"
-                    )
-                runtime_revision = runtime_provenance.get("revision")
-                if runtime_revision != prepared_revision:
-                    raise RobotProtocolError(
-                        "prepared LIBERO source_revision does not match the runtime checkout: "
-                        f"prepared {prepared_revision!r}, runtime {runtime_revision!r}"
-                    )
-
-            asset_root = self._asset_root
-            asset_bddl_path: Path | None = None
-            asset_init_states_path: Path | None = None
-            if distribution.benchmark == "liberopro":
-                configured_root = os.environ.get("LIBEROPRO_ASSET_ROOT")
-                if configured_root:
-                    configured_root_path = Path(configured_root).expanduser().resolve()
-                    if asset_root is not None and asset_root != configured_root_path:
-                        raise RobotProtocolError(
-                            "LIBERO-Pro asset_root and LIBEROPRO_ASSET_ROOT disagree"
-                        )
-                    asset_root = asset_root or configured_root_path
-                if asset_root is None:
-                    raise RobotEvidenceError(
-                        "LIBERO-Pro requires asset_root (or LIBEROPRO_ASSET_ROOT) so the "
-                        "prepared BDDL and initial-state manifest can be resolved"
-                    )
-                asset_bddl_path = _resolve_asset_path(
-                    asset_root, spec["asset_bddl_path"], label="BDDL"
-                )
-                asset_init_states_path = _resolve_asset_path(
-                    asset_root, spec["asset_init_states_path"], label="initial-state"
-                )
-                for path, field, label in (
-                    (asset_bddl_path, "asset_bddl_sha256", "BDDL"),
-                    (asset_init_states_path, "asset_init_states_sha256", "initial-state"),
-                ):
-                    actual_digest = _sha256_file(path)
-                    if actual_digest != spec[field]:
-                        raise RobotEvidenceError(
-                            f"LIBERO-Pro {label} hash mismatch: expected {spec[field]}, "
-                            f"got {actual_digest}"
-                        )
+            runtime_provenance = self._runtime_provenance(task, distribution, spec)
+            asset_root, asset_bddl_path, asset_init_states_path = self._resolve_pro_assets(
+                distribution, spec
+            )
 
             suite = self._suite_loader(spec["suite"], spec["task_order_index"])
             suite_task = suite.get_task(spec["task_index"])
@@ -1181,45 +1126,15 @@ class LiberoBackend:
                 )
 
             environment_key = _task_environment_key(task, distribution, spec)
-            environment_reused = (
-                self._env is not None
-                and self._environment_key == environment_key
-                and self._simulator_seed == context.simulator_seed
+            env, success_oracle, environment_reused, simulator_seed_applied = (
+                self._get_or_create_environment(
+                    distribution=distribution,
+                    spec=spec,
+                    context=context,
+                    asset_root=asset_root,
+                    environment_key=environment_key,
+                )
             )
-            simulator_seed_applied = False
-            if environment_reused:
-                env = self._env
-                success_oracle = self._success_oracle
-                if success_oracle is None:
-                    raise RobotEvidenceError("cached LIBERO environment has no success oracle")
-            else:
-                self._close_env()
-                env_options = {
-                    "camera_height": self._camera_height,
-                    "camera_width": self._camera_width,
-                }
-                if self._enable_depth:
-                    env_options["camera_depths"] = True
-                if distribution.benchmark == "liberopro" and self._uses_default_runtime:
-                    env_options.update(
-                        {
-                            "asset_root": asset_root,
-                            "asset_bddl_path": spec["asset_bddl_path"],
-                        }
-                    )
-                env = self._env_factory(spec["problem_folder"], spec["bddl_file"], **env_options)
-                self._env = env
-                self._environment_key = environment_key
-                self._simulator_seed = context.simulator_seed
-                seed = getattr(env, "seed", None)
-                if not callable(seed):
-                    raise RobotProtocolError(
-                        "LIBERO env exposes no seed(seed) API; refusing an unseeded Episode"
-                    )
-                seed(context.simulator_seed)
-                simulator_seed_applied = True
-                success_oracle = _resolve_success_oracle(env)
-                self._success_oracle = success_oracle
 
             env.reset()
             raw = env.set_init_state(init_states[context.initial_state_index])
@@ -1606,6 +1521,119 @@ class LiberoBackend:
                 f"{self._environment_version!r}"
             )
 
+    def _get_or_create_environment(
+        self,
+        *,
+        distribution: LiberoDistribution,
+        spec: Mapping[str, Any],
+        context: EpisodeResetContext,
+        asset_root: Path | None,
+        environment_key: tuple[Any, ...],
+    ) -> tuple[Any, Callable[[], Any], bool, bool]:
+        reused = (
+            self._env is not None
+            and self._environment_key == environment_key
+            and self._simulator_seed == context.simulator_seed
+        )
+        if reused:
+            if self._success_oracle is None:
+                raise RobotEvidenceError("cached LIBERO environment has no success oracle")
+            return self._env, self._success_oracle, True, False
+
+        self._close_env()
+        options: dict[str, Any] = {
+            "camera_height": self._camera_height,
+            "camera_width": self._camera_width,
+        }
+        if self._enable_depth:
+            options["camera_depths"] = True
+        if distribution.benchmark == "liberopro" and self._uses_default_runtime:
+            options.update({"asset_root": asset_root, "asset_bddl_path": spec["asset_bddl_path"]})
+        env = self._env_factory(spec["problem_folder"], spec["bddl_file"], **options)
+        seed = getattr(env, "seed", None)
+        if not callable(seed):
+            self._safe_close(env)
+            raise RobotProtocolError(
+                "LIBERO env exposes no seed(seed) API; refusing an unseeded Episode"
+            )
+        try:
+            seed(context.simulator_seed)
+            success_oracle = _resolve_success_oracle(env)
+        except BaseException:
+            self._safe_close(env)
+            raise
+        self._env = env
+        self._environment_key = environment_key
+        self._simulator_seed = context.simulator_seed
+        self._success_oracle = success_oracle
+        return env, success_oracle, False, True
+
+    def _runtime_provenance(
+        self,
+        task: RobotTask,
+        distribution: LiberoDistribution,
+        spec: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        if not self._uses_default_runtime:
+            return None
+        if distribution.benchmark == "liberopro":
+            return _preflight_official_liberopro_runtime()
+        if distribution.benchmark != "libero":
+            return None
+        provenance = _preflight_official_libero_runtime()
+        if not isinstance(provenance, Mapping):
+            raise RobotEvidenceError("official LIBERO runtime provenance must be a mapping")
+        for field in ("benchmark", "revision"):
+            if field not in provenance:
+                raise RobotEvidenceError(
+                    f"official LIBERO runtime provenance is missing {field!r}"
+                )
+        if provenance.get("benchmark") != task.benchmark:
+            raise RobotProtocolError(
+                "prepared LIBERO benchmark does not match the runtime provenance: "
+                f"prepared {task.benchmark!r}, runtime {provenance.get('benchmark')!r}"
+            )
+        if provenance.get("revision") != spec["source_revision"]:
+            raise RobotProtocolError(
+                "prepared LIBERO source_revision does not match the runtime checkout: "
+                f"prepared {spec['source_revision']!r}, runtime {provenance.get('revision')!r}"
+            )
+        return dict(provenance)
+
+    def _resolve_pro_assets(
+        self,
+        distribution: LiberoDistribution,
+        spec: Mapping[str, Any],
+    ) -> tuple[Path | None, Path | None, Path | None]:
+        asset_root = self._asset_root
+        if distribution.benchmark != "liberopro":
+            return asset_root, None, None
+        configured_root = os.environ.get("LIBEROPRO_ASSET_ROOT")
+        if configured_root:
+            configured_root_path = Path(configured_root).expanduser().resolve()
+            if asset_root is not None and asset_root != configured_root_path:
+                raise RobotProtocolError("LIBERO-Pro asset_root and LIBEROPRO_ASSET_ROOT disagree")
+            asset_root = asset_root or configured_root_path
+        if asset_root is None:
+            raise RobotEvidenceError(
+                "LIBERO-Pro requires asset_root (or LIBEROPRO_ASSET_ROOT) so the prepared "
+                "BDDL and initial-state manifest can be resolved"
+            )
+        bddl_path = _resolve_asset_path(asset_root, spec["asset_bddl_path"], label="BDDL")
+        init_states_path = _resolve_asset_path(
+            asset_root, spec["asset_init_states_path"], label="initial-state"
+        )
+        for path, field, label in (
+            (bddl_path, "asset_bddl_sha256", "BDDL"),
+            (init_states_path, "asset_init_states_sha256", "initial-state"),
+        ):
+            actual_digest = _sha256_file(path)
+            if actual_digest != spec[field]:
+                raise RobotEvidenceError(
+                    f"LIBERO-Pro {label} hash mismatch: expected {spec[field]}, got {actual_digest}"
+                )
+        return asset_root, bddl_path, init_states_path
+
     @staticmethod
     def _validate_suite_task(
         spec: Mapping[str, Any],
@@ -1662,31 +1690,7 @@ class LiberoBackend:
         if not isinstance(raw, Mapping):
             raise TypeError("LIBERO observation must be a mapping")
         depth_warnings = self._update_depth_maps(raw, environment=environment or self._env)
-        artifact_refs: list[ArtifactRef] = []
-        artifact_roles: dict[str, str] = {}
-        for source, role in _IMAGE_ROLES.items():
-            if not include_images:
-                continue
-            image = raw.get(source)
-            if image is None or getattr(image, "size", None) == 0:
-                continue
-            if isinstance(image, Sequence) and not image:
-                continue
-            if self._artifact_store is None:
-                raise RuntimeError(
-                    f"LIBERO observation contains {source!r}, but no artifact_store was configured"
-                )
-            encoded = self._image_encoder(image)
-            if not isinstance(encoded, bytes):
-                raise TypeError("image_encoder must return bytes")
-            artifact = self._artifact_store.put(
-                encoded,
-                type_="image/png",
-                created_by="libero-backend",
-            )
-            ref = self._artifact_store.ref(artifact)
-            artifact_refs.append(ref)
-            artifact_roles[role] = ref.id
+        artifact_refs, artifact_roles = self._encode_images(raw, include_images=include_images)
         proprio = {
             key: _to_json(raw[key], path=f"$.state.{key}") for key in _PROPRIO_KEYS if key in raw
         }
@@ -1705,6 +1709,33 @@ class LiberoBackend:
             timestamp=self._clock(),
             backend_metadata=metadata,
         )
+
+    def _encode_images(
+        self, raw: Mapping[str, Any], *, include_images: bool
+    ) -> tuple[list[ArtifactRef], dict[str, str]]:
+        if not include_images:
+            return [], {}
+        refs: list[ArtifactRef] = []
+        roles: dict[str, str] = {}
+        for source, role in _IMAGE_ROLES.items():
+            image = raw.get(source)
+            if image is None or getattr(image, "size", None) == 0:
+                continue
+            if isinstance(image, Sequence) and not image:
+                continue
+            if self._artifact_store is None:
+                raise RuntimeError(
+                    f"LIBERO observation contains {source!r}, but no artifact_store was configured"
+                )
+            encoded = self._image_encoder(image)
+            if not isinstance(encoded, bytes):
+                raise TypeError("image_encoder must return bytes")
+            ref = self._artifact_store.ref(
+                self._artifact_store.put(encoded, type_="image/png", created_by="libero-backend")
+            )
+            refs.append(ref)
+            roles[role] = ref.id
+        return refs, roles
 
     def _convert_observation_after_step(
         self,
