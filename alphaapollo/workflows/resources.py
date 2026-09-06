@@ -839,7 +839,26 @@ def _external_session_options(
     else:
         declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(tool_ids=tool_ids)
     if options["agent"] == "codex":
-        approvals = dict(session.get("mcp_auto_approve_tools") or {})
+        configured_approvals = session.get("mcp_auto_approve_tools")
+        if configured_approvals is not None and not isinstance(configured_approvals, Mapping):
+            raise ConfigError(
+                f"{where}.options.session.mcp_auto_approve_tools must be a mapping"
+            )
+        approvals = dict(configured_approvals or {})
+        configured_bridge_tools = approvals.get(BRIDGE_SERVER_NAME)
+        if configured_bridge_tools is not None:
+            if isinstance(configured_bridge_tools, (str, bytes)) or not isinstance(
+                configured_bridge_tools, Sequence
+            ):
+                raise ConfigError(
+                    f"{where}.options.session.mcp_auto_approve_tools"
+                    f".{BRIDGE_SERVER_NAME} must be a sequence"
+                )
+            if tuple(configured_bridge_tools) != tuple(tool_ids):
+                raise ConfigError(
+                    f"{where}.options.session.mcp_auto_approve_tools"
+                    f".{BRIDGE_SERVER_NAME} must match the granted tool ids"
+                )
         approvals[BRIDGE_SERVER_NAME] = list(tool_ids)
         session["mcp_auto_approve_tools"] = approvals
     session["mcp_servers"] = declared

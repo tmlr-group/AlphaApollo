@@ -1405,3 +1405,24 @@ def test_explicit_external_robotics_uses_shared_tool_bridge(tmp_path: Path, agen
     options["session"]["model"] = "different-model"
     with pytest.raises(ConfigError, match="must match"):
         resources_module.validate_composition_config(parse_run_config(raw))
+
+
+def test_codex_bridge_rejects_conflicting_explicit_approvals(tmp_path: Path) -> None:
+    raw = _configured_default_pi_raw_config(tmp_path)
+    options = raw["runtimes"]["robot_agent"]["options"]
+    options.update(
+        agent="codex",
+        model="test-model",
+        session={
+            "model": "test-model",
+            "mcp_auto_approve_tools": {"alphaapollo": ["finish"]},
+        },
+    )
+    config = parse_run_config(raw)
+    with pytest.raises(ConfigError, match="must match the granted tool ids"):
+        resources_module._external_session_options(
+            config.runtimes["robot_agent"],
+            ("vla_act", "finish"),
+            where="runtime",
+            environment_backed=True,
+        )

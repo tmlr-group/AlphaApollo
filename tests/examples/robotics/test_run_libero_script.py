@@ -160,8 +160,8 @@ def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     python = bin_dir / "python"
-    python.write_text(
-        f"#!{sys.executable}\n"
+    python_impl = bin_dir / "python_impl.py"
+    python_impl.write_text(
         "import json, sys\n"
         "from pathlib import Path\n"
         "from alphaapollo.workflows.config import compose_config_mapping, parse_run_config\n"
@@ -169,6 +169,10 @@ def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
         "raw = compose_config_mapping(path)\n"
         "parse_run_config(raw, base_dir=path.parent)\n"
         "print(json.dumps({'config': raw, 'path': str(path)}))\n"
+    )
+    python.write_text(
+        "#!/bin/sh\n"
+        f"exec {shlex.quote(sys.executable)} {shlex.quote(str(python_impl))} \"$@\"\n"
     )
     python.chmod(0o755)
     for cli in ("pi", "codex"):
