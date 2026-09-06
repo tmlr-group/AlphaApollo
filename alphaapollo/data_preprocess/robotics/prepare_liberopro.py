@@ -10,10 +10,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.request import urlopen
 
@@ -35,6 +37,7 @@ __all__ = [
     "LIBEROPRO_UNAVAILABLE_SUITES",
     "LIBEROPRO_SOURCE_REVISION",
     "prepare",
+    "prepare_assets",
 ]
 
 BUILDER_NAME = "liberopro"
@@ -101,7 +104,8 @@ def _trusted_asset_manifest(asset_root: Path) -> tuple[str, dict[str, str]]:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(
-            f"LIBERO-Pro asset snapshot must include a trusted manifest at {path}"
+            f"LIBERO-Pro asset snapshot must include a trusted manifest at {path}; "
+            "run this module with --asset-root <snapshot> --prepare-assets first"
         ) from exc
     if raw.get("hf_revision") != LIBEROPRO_HF_REVISION:
         raise ValueError("LIBERO-Pro asset manifest revision does not match the pinned HF revision")
@@ -125,8 +129,8 @@ def _trusted_asset_manifest(asset_root: Path) -> tuple[str, dict[str, str]]:
 def _hf_file_oids(asset_root: Path) -> dict[str, str]:
     """Return immutable file identities from the pinned HF tree revision.
 
-    A snapshot downloaded by ``huggingface_hub`` contains the same tree
-    metadata under ``.cache/huggingface/trees``.  Prefer that pinned cache so
+    ``prepare_assets`` stores the verified tree metadata under
+    ``.cache/huggingface/trees``. Prefer that pinned cache so
     offline GPU workers can validate assets; fall back to the HF API when the
     cache is absent.
     """
@@ -206,6 +210,72 @@ def _verify_trusted_asset(
             raise ValueError(
                 f"LIBERO-Pro asset does not match the pinned HF tree identity: {relative}"
             )
+
+
+def _write_new_asset_metadata(path: Path, data: dict[str, Any]) -> None:
+    """Publish a complete metadata file without replacing an existing one."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        staged = Path(stream.name)
+        try:
+            json.dump(data, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.link(staged, path)
+        finally:
+            staged.unlink()
+
+
+def prepare_assets(*, asset_root: Path) -> Path:
+    """Verify downloaded native cells and freeze their input manifest, without unpickling."""
+
+    suites = [
+        suite
+        for suite in LIBEROPRO_SUITES
+        if any((asset_root / folder / suite).exists() for folder in ("bddl_files", "init_files"))
+    ]
+    if not suites:
+        raise ValueError(f"no published LIBERO-Pro cell directories found at {asset_root}")
+    upstream_files = _hf_file_oids(asset_root)
+    files: dict[str, str] = {}
+    for suite in suites:
+        for folder, extension in (("bddl_files", ".bddl"), ("init_files", ".pruned_init")):
+            prefix = f"{folder}/{suite}/"
+            paths = sorted(
+                path
+                for path in upstream_files
+                if path.startswith(prefix) and path.endswith(extension)
+            )
+            if not paths:
+                raise ValueError(f"pinned HF tree has no {extension} assets for {suite}")
+            for relative in paths:
+                path = asset_root / relative
+                if not path.is_file():
+                    raise ValueError(f"incomplete LIBERO-Pro cell {suite}: missing {relative}")
+                files[relative] = _sha256(path)
+                _verify_trusted_asset(asset_root, relative, files, upstream_files)
+
+    manifest_path = asset_root / "manifest.json"
+    if manifest_path.exists():
+        _, existing_files = _trusted_asset_manifest(asset_root)
+        if existing_files != files:
+            raise ValueError(
+                "existing LIBERO-Pro manifest does not match the downloaded cells; "
+                "prepare a separate snapshot directory instead of replacing it"
+            )
+
+    cache_path = asset_root / ".cache" / "huggingface" / "trees" / f"{LIBEROPRO_HF_REVISION}.json"
+    if not cache_path.exists():
+        _write_new_asset_metadata(
+            cache_path,
+            {"files": {path: {"blob_id": oid} for path, oid in upstream_files.items()}},
+        )
+    if not manifest_path.exists():
+        _write_new_asset_metadata(
+            manifest_path, {"hf_revision": LIBEROPRO_HF_REVISION, "files": files}
+        )
+    return manifest_path
 
 
 def _official_task_names(suite: str) -> tuple[str, ...]:
@@ -310,12 +380,12 @@ def prepare(
         init = init_root / f"{bddl.stem}.pruned_init"
         if not init.is_file():
             raise ValueError(f"missing initial-state file for {bddl.name}: {init}")
-        count = _initial_state_count(init)
-        instruction = _instruction(bddl)
         bddl_relative = str(bddl.relative_to(asset_root))
         init_relative = str(init.relative_to(asset_root))
         _verify_trusted_asset(Path(asset_root), bddl_relative, trusted_files, upstream_files)
         _verify_trusted_asset(Path(asset_root), init_relative, trusted_files, upstream_files)
+        count = _initial_state_count(init)
+        instruction = _instruction(bddl)
         for initial_state_index in range(LIBEROPRO_ROLLOUTS_PER_TASK):
             rows.append(
                 {
@@ -369,12 +439,21 @@ def prepare(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--asset-root", type=Path, required=True)
-    parser.add_argument("--suite", choices=LIBEROPRO_SUITES, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--suite", choices=LIBEROPRO_SUITES)
+    mode.add_argument(
+        "--prepare-assets",
+        action="store_true",
+        help="verify downloaded cells and create their input manifest and offline tree metadata",
+    )
     parser.add_argument("--output-root", type=Path, default=default_root())
     parser.add_argument(
         "--format", choices=[item.value for item in OutputFormat], default="parquet"
     )
     args = parser.parse_args(argv)
+    if args.prepare_assets:
+        print(prepare_assets(asset_root=args.asset_root))
+        return 0
     print(
         prepare(
             asset_root=args.asset_root,

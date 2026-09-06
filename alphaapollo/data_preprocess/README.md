@@ -209,10 +209,56 @@ would let model prose impersonate Simulator truth.
 
 ## Prepare LIBERO-Pro task metadata
 
-The former RPent-based preparer was removed. Native LIBERO-Pro preparation,
-including official checkout validation, canonical task manifests, asset hashes,
-and the `liberopro_native_v1` profile, is tracked in issue #463 and will be
-implemented against the pinned upstream source and dataset described there.
+Native LIBERO-Pro uses the pinned official checkout installed by the Robotics
+installer and the published HF revision below. It does not use RPent. The
+installer does not download the dataset or create its input asset manifest.
+
+After installing AlphaApollo and the Hugging Face `hf` CLI, download the frozen
+assets and generate the input metadata on a network-connected machine:
+
+```bash
+export LIBEROPRO_ASSET_ROOT="$PWD/data/liberopro-assets/c86fc3b8293185a6f373677018ff3e37f8391602"
+hf download zhouxueyang/LIBERO-Pro \
+  --repo-type dataset \
+  --revision c86fc3b8293185a6f373677018ff3e37f8391602 \
+  --include 'bddl_files/*' 'init_files/*' \
+  --local-dir "$LIBEROPRO_ASSET_ROOT"
+
+python -m alphaapollo.data_preprocess.robotics.prepare_liberopro \
+  --asset-root "$LIBEROPRO_ASSET_ROOT" --prepare-assets
+```
+
+`--prepare-assets` checks downloaded files against the pinned HF tree before
+writing `manifest.json` and `.cache/huggingface/trees/<revision>.json`. It never
+loads initial-state pickles or imports the simulator. Each native cell present
+locally must contain all of its published BDDL and initial-state files; a
+complete subset of cells is supported for diagnostics. Repeating this command
+revalidates the files and preserves a matching manifest. A conflicting manifest
+is rejected rather than overwritten; use a separate snapshot directory when
+changing the downloaded cell set.
+
+For offline workers, transfer the entire asset directory, including `.cache/`.
+The cached upstream metadata is checked against the pinned tree identity.
+Then, in the installed Robotics environment, prepare one cell:
+
+```bash
+python -m alphaapollo.data_preprocess.robotics.prepare_liberopro \
+  --asset-root "$LIBEROPRO_ASSET_ROOT" \
+  --suite libero_goal_object \
+  --output-root data/prepared
+```
+
+This emits 500 indexed rows (10 tasks, 50 initial states each). Repeat for the
+16 combinations of `libero_goal`, `libero_spatial`, `libero_10`, `libero_object`
+with `object`, `swap`, `lan`, `task` to prepare the complete 8,000-episode
+`liberopro_native_v1` benchmark. The four `*_env` cells are unavailable and are
+not part of its denominator. Preparation verifies both asset files before
+loading initial states or parsing task instructions.
+
+The input manifest lives in the HF asset root; it is distinct from the prepared
+dataset's output `manifest.json`. Use the build directory printed by the
+preparer as the prepared dataset location. At runtime, set the backend's
+`asset_root` option or `LIBEROPRO_ASSET_ROOT` to the original HF asset root.
 
 ## Prepare custom data
 

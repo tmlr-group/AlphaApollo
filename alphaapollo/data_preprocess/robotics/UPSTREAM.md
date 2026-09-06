@@ -79,10 +79,23 @@ the official checkout.
 
 ## LIBERO-Pro upstream and provenance boundary
 
-The RPent package integration was removed. Native LIBERO-Pro source, dataset,
-asset, and runtime requirements are tracked in issue #463 and will be added by
-the `liberopro_native_v1` implementation. No packaged LIBERO-Pro distribution
-is an accepted source of benchmark identity.
+Native LIBERO-Pro follows issue #463 and profile `liberopro_native_v1`:
+
+- Official source: `Zxy-MLlab/LIBERO-PRO` at
+  `13613f0cc90e3869b157d34f7a88e7d6041cd423`, installed as `third_party/liberopro`.
+- Published assets: `zhouxueyang/LIBERO-Pro` at HF revision
+  `c86fc3b8293185a6f373677018ff3e37f8391602`.
+- The complete native benchmark contains 16 `object/swap/lan/task` cells;
+  unpublished `*_env` cells are outside its denominator.
+- `prepare_liberopro --prepare-assets` creates the AlphaApollo input manifest
+  from downloaded files only after checking their pinned upstream identities.
+  This manifest is not supplied by the HF dataset. The command also writes
+  verified upstream tree metadata for offline preparation.
+- Task preparation validates asset contents before loading initial states.
+  The runtime validates prepared asset identities again before reset.
+
+See [asset preparation commands](../README.md#prepare-libero-pro-task-metadata).
+No packaged LIBERO-Pro distribution is an accepted source of benchmark identity.
 
 ## RoboCasa365 upstream and provenance boundary
 
