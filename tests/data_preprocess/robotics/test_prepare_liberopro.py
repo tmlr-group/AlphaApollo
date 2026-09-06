@@ -180,8 +180,6 @@ def test_prepare_emits_one_indexed_row_per_scheduled_initial_state(
     assert {row["task_index"] for row in test_rows} == set(range(10))
     for task_index in range(10):
         indexes = [
-            row["initial_state_index"]
-            for row in test_rows
-            if row["task_index"] == task_index
+            row["initial_state_index"] for row in test_rows if row["task_index"] == task_index
         ]
         assert indexes == list(range(50))

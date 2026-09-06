@@ -1608,9 +1608,7 @@ class LiberoBackend:
             raise RobotEvidenceError("official LIBERO runtime provenance must be a mapping")
         for field in ("benchmark", "revision"):
             if field not in provenance:
-                raise RobotEvidenceError(
-                    f"official LIBERO runtime provenance is missing {field!r}"
-                )
+                raise RobotEvidenceError(f"official LIBERO runtime provenance is missing {field!r}")
         if provenance.get("benchmark") != task.benchmark:
             raise RobotProtocolError(
                 "prepared LIBERO benchmark does not match the runtime provenance: "

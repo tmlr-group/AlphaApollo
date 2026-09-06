@@ -162,16 +162,17 @@ def _create_replacing_sync_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str
         encoding="utf-8",
     )
 
-    libero = repository / "third_party" / "libero"
-    for relative in (
-        "setup.py",
-        "libero/libero/__init__.py",
-        "libero/libero/benchmark/__init__.py",
-        "libero/libero/envs/__init__.py",
-    ):
-        path = libero / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("# fixture\n", encoding="utf-8")
+    for source in ("libero", "liberopro"):
+        checkout = repository / "third_party" / source
+        for relative in (
+            "setup.py",
+            "libero/libero/__init__.py",
+            "libero/libero/benchmark/__init__.py",
+            "libero/libero/envs/__init__.py",
+        ):
+            path = checkout / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# fixture\n", encoding="utf-8")
     openpi = repository / "third_party" / "openpi"
     for relative in (
         "packages/openpi-client/pyproject.toml",

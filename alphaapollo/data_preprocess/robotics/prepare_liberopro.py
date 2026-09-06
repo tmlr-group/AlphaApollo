@@ -104,9 +104,7 @@ def _trusted_asset_manifest(asset_root: Path) -> tuple[str, dict[str, str]]:
             f"LIBERO-Pro asset snapshot must include a trusted manifest at {path}"
         ) from exc
     if raw.get("hf_revision") != LIBEROPRO_HF_REVISION:
-        raise ValueError(
-            "LIBERO-Pro asset manifest revision does not match the pinned HF revision"
-        )
+        raise ValueError("LIBERO-Pro asset manifest revision does not match the pinned HF revision")
     files = raw.get("files")
     if not isinstance(files, dict) or not files:
         raise ValueError("LIBERO-Pro asset manifest must contain a non-empty files mapping")
