@@ -414,7 +414,10 @@ def _preflight_official_liberopro_runtime() -> dict[str, Any]:
             f"LIBERO-Pro config is missing at {config_dir / 'config.yaml'}; configure "
             "LIBERO_CONFIG_PATH before starting the native profile"
         )
-    package_root = checkout / "libero"
+    # The checkout contains ``libero/libero/__init__.py``.  As with the
+    # standard LIBERO checkout, the checkout root—not the nested project
+    # directory—must be on sys.path for ``import libero.libero``.
+    package_root = checkout
     loaded = sys.modules.get("libero")
     if loaded is not None:
         loaded_file = getattr(loaded, "__file__", None)
