@@ -123,6 +123,7 @@ _MAX_ENSEMBLE_REPLICAS = 64
 _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES = MappingProxyType(
     {
         "openpi_pi05_libero_v1": ("evaluation_profile/robotics/libero/openpi_pi05_v1.yaml"),
+        "liberopro_native_v1": ("evaluation_profile/robotics/liberopro_native_v1.yaml"),
         "libero_lifelong_v1": ("evaluation_profile/robotics/libero/libero_lifelong_v1.yaml"),
         "robocasa365_v1": ("evaluation_profile/robotics/robocasa/robocasa365_v1.yaml"),
     }

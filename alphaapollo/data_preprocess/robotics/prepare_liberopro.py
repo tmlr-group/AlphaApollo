@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -25,6 +26,7 @@ from alphaapollo.data_preprocess.core import (
     task_uid,
 )
 from alphaapollo.data_preprocess.io import default_root
+from alphaapollo.data_preprocess.robotics._prepare_libero.checkout import benchmark_api
 
 __all__ = [
     "LIBEROPRO_SUITES",
@@ -47,6 +49,7 @@ LIBEROPRO_SUITES = tuple(
 LIBEROPRO_UNAVAILABLE_SUITES = tuple(
     f"{suite}_{kind}" for suite in _BASE_SUITES for kind in _UNPUBLISHED_PERTURBATIONS
 )
+LIBEROPRO_CHECKOUT = Path(__file__).resolve().parents[3] / "third_party" / "liberopro"
 
 
 def _sha256(path: Path) -> str:
@@ -81,6 +84,57 @@ def _initial_state_count(path: Path) -> int:
             f"LIBERO-Pro asset has {count} initial states, expected at least 50: {path}"
         )
     return count
+
+
+def _trusted_asset_manifest(asset_root: Path) -> tuple[str, dict[str, str]]:
+    """Load the revision-specific manifest shipped beside an HF snapshot."""
+
+    path = asset_root / "manifest.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            f"LIBERO-Pro asset snapshot must include a trusted manifest at {path}"
+        ) from exc
+    if raw.get("hf_revision") != LIBEROPRO_HF_REVISION:
+        raise ValueError(
+            "LIBERO-Pro asset manifest revision does not match the pinned HF revision"
+        )
+    files = raw.get("files")
+    if not isinstance(files, dict) or not files:
+        raise ValueError("LIBERO-Pro asset manifest must contain a non-empty files mapping")
+    normalized: dict[str, str] = {}
+    for relative, digest in files.items():
+        if not isinstance(relative, str) or not isinstance(digest, str):
+            raise ValueError("LIBERO-Pro asset manifest entries must be string path/digest pairs")
+        normalized[relative] = digest
+    for relative, expected in normalized.items():
+        local = asset_root / relative
+        if not local.is_file() or _sha256(local) != expected:
+            raise ValueError(
+                f"LIBERO-Pro asset does not match the trusted manifest: {relative}"
+            )
+    manifest_id = raw.get("manifest_id")
+    if not isinstance(manifest_id, str) or not manifest_id.strip():
+        manifest_id = hashlib.sha256(
+            "".join(f"{key}\t{normalized[key]}\n" for key in sorted(normalized)).encode()
+        ).hexdigest()
+    return manifest_id, normalized
+
+
+def _official_task_names(suite: str) -> tuple[str, ...]:
+    """Return task names in the order exposed by the pinned Pro registry."""
+
+    with benchmark_api(LIBEROPRO_CHECKOUT) as get_benchmark_dict:
+        benchmarks = get_benchmark_dict()
+        factory = next(
+            (value for name, value in benchmarks.items() if str(name).lower() == suite.lower()),
+            None,
+        )
+        if not callable(factory):
+            raise ValueError(f"LIBERO-Pro suite {suite!r} is not registered in the pinned checkout")
+        benchmark = factory(0)
+        return tuple(benchmark.get_task(index).name for index in range(benchmark.get_num_tasks()))
 
 
 def _normalizer(*, suite: str, output_version: str):
@@ -157,8 +211,14 @@ def prepare(
         raise ValueError(
             f"missing LIBERO-Pro asset directory for {suite}: {bddl_root} / {init_root}"
         )
+    manifest_id, trusted_files = _trusted_asset_manifest(Path(asset_root))
     rows: list[dict[str, Any]] = []
-    for index, bddl in enumerate(sorted(bddl_root.glob("*.bddl"))):
+    for index, task_name in enumerate(_official_task_names(suite)):
+        bddl = bddl_root / f"{task_name}.bddl"
+        if not bddl.is_file():
+            raise ValueError(
+                f"official task {task_name!r} is missing from the published asset snapshot: {bddl}"
+            )
         init = init_root / f"{bddl.stem}.pruned_init"
         if not init.is_file():
             raise ValueError(f"missing initial-state file for {bddl.name}: {init}")
@@ -167,7 +227,7 @@ def prepare(
         rows.append(
             {
                 "source_record_id": f"{suite}:{index}",
-                "asset_manifest_id": f"{suite}:{_sha256(bddl)[:16]}",
+                "asset_manifest_id": manifest_id,
                 "suite": suite,
                 "perturbation": perturbation,
                 "task_index": index,
@@ -181,6 +241,11 @@ def prepare(
                 "init_states_sha256": _sha256(init),
             }
         )
+        for relative in (str(bddl.relative_to(asset_root)), str(init.relative_to(asset_root))):
+            if relative not in trusted_files:
+                raise ValueError(
+                    f"LIBERO-Pro asset is absent from the trusted manifest: {relative}"
+                )
     if len(rows) != 10:
         raise ValueError(
             f"LIBERO-Pro suite {suite} must contain exactly 10 tasks, found {len(rows)}"
