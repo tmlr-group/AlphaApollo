@@ -15,6 +15,7 @@ from alphaapollo.data_preprocess.robotics.prepare_liberopro import (
     _normalizer,
     _official_task_names,
     _trusted_asset_manifest,
+    _verify_trusted_asset,
     prepare,
 )
 
@@ -70,7 +71,7 @@ def test_trusted_manifest_rejects_modified_asset(tmp_path: Path) -> None:
     assert _trusted_asset_manifest(tmp_path)[1]["bddl.bddl"] == digest
     asset.write_text("modified", encoding="utf-8")
     with pytest.raises(ValueError, match="does not match the trusted manifest"):
-        _trusted_asset_manifest(tmp_path)
+        _verify_trusted_asset(tmp_path, "bddl.bddl", {"bddl.bddl": digest})
 
 
 def test_env_cell_fails_closed_until_published_mapping_exists(tmp_path: Path) -> None:
