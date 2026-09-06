@@ -28,6 +28,7 @@ from alphaapollo.common.execution.robotics.backends import (
 from alphaapollo.common.execution.robotics.backends import libero as libero_backend
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.data_preprocess.robotics import prepare_libero
+from alphaapollo.data_preprocess.robotics import prepare_liberopro
 from alphaapollo.reasoning.robotics import (
     DriverDecision,
     EpisodeFailureStage,
@@ -1590,7 +1591,8 @@ def test_libero_distributions_cover_exactly_the_prepared_suites() -> None:
 
     suites = {record.benchmark: record.suites for record in libero_backend.LIBERO_DISTRIBUTIONS}
     assert suites["libero"] == prepare_libero.LIBERO_SUITES
-    assert set(suites) == {"libero"}
+    assert suites["liberopro"] == prepare_liberopro.LIBEROPRO_SUITES
+    assert set(suites) == {"libero", "liberopro"}
 
 
 def _stub_official_runtime(
