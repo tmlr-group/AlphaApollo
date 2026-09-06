@@ -109,10 +109,15 @@ async def _dispatch_in_worker(
     action: dict[str, Any],
     context: ExecutionContext,
 ) -> Any:
+    await anyio.lowlevel.checkpoint()
     future = executor.submit(bridge.dispatch, action, context)
-    while not future.done():
-        await anyio.sleep(0.01)
-    return future.result()
+    try:
+        while not future.done():
+            await anyio.sleep(0.01)
+        return future.result()
+    finally:
+        # Discard cancelled requests still queued; an in-flight dispatch must finish.
+        future.cancel()
 
 
 def _thaw(value: Any) -> Any:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import shutil
@@ -255,6 +256,91 @@ def test_parallel_calls_never_share_the_one_sandbox() -> None:
     anyio.run(_run)
 
     assert probe.max_active == 1
+
+
+@pytest.mark.parametrize("cancelled_command", ["first", "second"])
+def test_mcp_cancellation_discards_only_work_that_has_not_started(
+    monkeypatch: pytest.MonkeyPatch, cancelled_command: str
+) -> None:
+    from mcp import types
+    from mcp.shared.exceptions import McpError
+
+    from alphaapollo.common.execution.tools import mcp as shared_mcp
+
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    class Bridge:
+        def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+            command = action["function"]["arguments"]["command"]
+            calls.append(command)
+            if command == "first":
+                entered.set()
+                assert release.wait(5)
+            return _ok_result()
+
+    server = tool_bridge.build_server(Bridge(), CONTEXT, tool_ids=("bash",))
+
+    async def run() -> None:
+        queued = anyio.Event()
+        cancelled = anyio.Event()
+        submit = concurrent.futures.ThreadPoolExecutor.submit
+        dispatch = shared_mcp._dispatch_in_worker
+
+        def observe_submit(executor: Any, fn: Any, action: Any, context: Any) -> Any:
+            future = submit(executor, fn, action, context)
+            if action["function"]["arguments"]["command"] == "second":
+                queued.set()
+            return future
+
+        async def observe_dispatch(executor: Any, bridge: Any, action: Any, context: Any) -> Any:
+            try:
+                return await dispatch(executor, bridge, action, context)
+            finally:
+                if action["function"]["arguments"]["command"] == cancelled_command:
+                    cancelled.set()
+
+        monkeypatch.setattr(concurrent.futures.ThreadPoolExecutor, "submit", observe_submit)
+        monkeypatch.setattr(shared_mcp, "_dispatch_in_worker", observe_dispatch)
+        async with memory.create_connected_server_and_client_session(server) as client:
+
+            async def call(command: str) -> None:
+                if command == cancelled_command:
+                    with pytest.raises(McpError, match="Request cancelled"):
+                        await client.call_tool("bash", {"command": command})
+                else:
+                    await client.call_tool("bash", {"command": command})
+
+            async with anyio.create_task_group() as group:
+                try:
+                    first_id = client._request_id
+                    group.start_soon(call, "first")
+                    with anyio.fail_after(3):
+                        while not entered.is_set():
+                            await anyio.sleep(0.01)
+                        second_id = client._request_id
+                        group.start_soon(call, "second")
+                        await queued.wait()
+                        await client.send_notification(
+                            types.ClientNotification(
+                                types.CancelledNotification(
+                                    params=types.CancelledNotificationParams(
+                                        requestId=(
+                                            first_id if cancelled_command == "first" else second_id
+                                        ),
+                                        reason="cancel requested work",
+                                    )
+                                )
+                            )
+                        )
+                        await cancelled.wait()
+                finally:
+                    release.set()
+
+    anyio.run(run)
+
+    assert calls == (["first", "second"] if cancelled_command == "first" else ["first"])
 
 
 def test_mcp_call_steps_the_runtime_owned_environment(tmp_path: Path) -> None:

@@ -268,6 +268,7 @@ def _external_initial_prompt(
     *,
     prompt: str,
     workspace: Path,
+    memory_context: object = None,
 ) -> str:
     """Project one Environment-owned initial observation for an external CLI.
 
@@ -278,6 +279,17 @@ def _external_initial_prompt(
     instead of silently dropping images.
     """
 
+    # Recall belongs to the agent, not the Environment that authored this observation.
+    if isinstance(memory_context, str) and memory_context.strip():
+        if isinstance(observation, str):
+            observation = f"{observation}\n\n{memory_context}"
+        elif isinstance(observation, Sequence) and not isinstance(observation, (str, bytes)):
+            observation = [*observation, {"type": "text", "text": memory_context}]
+        else:
+            raise TypeError(
+                "cannot attach agent memory context to an environment "
+                f"observation of type {type(observation).__name__}"
+            )
     # Match the Environment contract: this value has already been selected as
     # model input, so ordinary free-form phrases inside it are not structural
     # evidence of evaluator-only data.  Wrapping it also keeps this second gate
@@ -1165,6 +1177,7 @@ class ExternalAgentRuntime(AgentRuntime):
                                     initial_observation,
                                     prompt=session_task.prompt,
                                     workspace=workspaces[index],
+                                    memory_context=task.metadata.get("agent_memory_context"),
                                 ),
                             )
                         from alphaapollo.reasoning.runtime.external.bridge import (

@@ -841,6 +841,61 @@ class TestRunBatchContract:
         with pytest.raises(TypeError, match="does not support a non-text"):
             runtime.run(_task("unsupported-rich-init"))
 
+    @pytest.mark.parametrize("rich", [False, True])
+    @pytest.mark.parametrize("memory_context", [None, "", " \n", "Recall: approach from the left."])
+    def test_memory_reaches_only_the_model_after_the_environment_observation(
+        self, rich: bool, memory_context: str | None
+    ) -> None:
+        observation = (
+            [
+                {"type": "text", "text": "Current robot observation"},
+                {"type": "image", "data": "cGl4ZWxz", "mimeType": "image/png"},
+            ]
+            if rich
+            else "Current robot observation"
+        )
+        contexts: list[object] = []
+        attached: list[object] = []
+        prompts: list[str] = []
+
+        class Environment(_RecordingEnvironment):
+            def init(self, context: object) -> EnvironmentInitResult:
+                contexts.append(context)
+                return EnvironmentInitResult(observation=observation)
+
+        class Session(FakeExternalSession):
+            def prepare_initial_observation(
+                self, content: object, *, prompt: str, workspace: Path
+            ) -> str:
+                attached.append(content)
+                return "Observation attached"
+
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                prompts.append(task.prompt)
+                return super().run(task, workspace=workspace)
+
+        runtime = ExternalAgentRuntime(
+            Session, agent="fake", model="m", environment_factory=lambda _: Environment()
+        )
+        try:
+            runtime.run(_task(metadata={"agent_memory_context": memory_context}))
+        finally:
+            runtime.close()
+
+        has_memory = isinstance(memory_context, str) and bool(memory_context.strip())
+        if rich:
+            expected = list(observation)
+            if has_memory:
+                expected.append({"type": "text", "text": memory_context})
+            assert attached == [expected]
+            assert len(observation) == 2, "runtime mutated the Environment's observation"
+            assert prompts == ["Observation attached"]
+        else:
+            assert attached == []
+            assert prompts == [f"{observation}\n\n{memory_context}" if has_memory else observation]
+        assert contexts[0].user_prompt == "public problem"
+        assert "agent_memory_context" not in contexts[0].metadata
+
     def test_private_payload_reaches_only_the_environment_boundary(self) -> None:
         factory_tasks: list[AgentTask] = []
         contexts: list[object] = []
