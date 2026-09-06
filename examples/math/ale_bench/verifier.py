@@ -112,6 +112,8 @@ class AleBenchVerifier(Verifier):
         session_factory: SessionFactory,
         archive_digest: ArchiveDigestResolver | None = None,
         source_audit: SourceAudit | None = None,
+        trust_level: int = 0,
+        false_positive_risk: float = 1.0,
         evaluation_split: str = "public",
         lite_version: bool = False,
         judge_version: str = "202301",
@@ -159,6 +161,18 @@ class AleBenchVerifier(Verifier):
         if source_audit is not None and not callable(source_audit):
             raise TypeError("source_audit must be callable when provided")
         self._source_audit = source_audit
+        if isinstance(trust_level, bool) or not isinstance(trust_level, int):
+            raise TypeError("trust_level must be an integer")
+        if isinstance(false_positive_risk, bool) or not isinstance(
+            false_positive_risk, (int, float)
+        ):
+            raise TypeError("false_positive_risk must be numeric")
+        trust = (trust_level, float(false_positive_risk))
+        if trust not in {(0, 1.0), (2, 0.0)}:
+            raise ValueError("ALE-Bench trust must be either diagnostic (0/1) or audited (2/0)")
+        if trust == (2, 0.0) and (source_audit is None or archive_digest is None):
+            raise ValueError("audited ALE-Bench trust requires source and archive re-attestation")
+        self._trust_level, self._false_positive_risk = trust
         if evaluation_split not in _EVALUATION_SPLITS:
             raise ValueError("evaluation_split must be 'public' or 'private'")
         self._evaluation_split = evaluation_split
@@ -419,8 +433,8 @@ class AleBenchVerifier(Verifier):
             candidate_ref=request.candidate_ref,
             feedback=feedback,
             details=details,
-            trust_level=2,
-            false_positive_risk=0.0,
+            trust_level=self._trust_level,
+            false_positive_risk=self._false_positive_risk,
         )
 
     def _evaluate(self, session: object, code: str) -> tuple[object, int | None, int | None]:
@@ -520,6 +534,8 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
             session_factory=session_factory,
             archive_digest=archive_digest,
             source_audit=source_audit,
+            trust_level=2,
+            false_positive_risk=0.0,
             evaluation_split=evaluation_split,
             lite_version=lite_version,
             judge_version=judge_version,

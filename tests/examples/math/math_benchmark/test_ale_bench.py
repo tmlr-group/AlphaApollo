@@ -630,6 +630,33 @@ def test_public_verifier_remains_repeatable() -> None:
     assert all(session.closed for session in sessions)
 
 
+def test_injected_ale_session_is_diagnostic_without_provenance_guards() -> None:
+    task = _task_input()
+    result = _verifier(
+        {"ahc017": FakeAleSession(_fixture("accepted_public.json"))},
+        (task,),
+    ).verify(_request(task))
+
+    assert result.trust_level == 0
+    assert result.false_positive_risk == 1.0
+
+
+def test_audited_trust_requires_source_and_archive_reattestation() -> None:
+    task = _task_input()
+
+    with pytest.raises(ValueError, match="requires source and archive re-attestation"):
+        AleBenchVerifier(
+            task_inputs=(task,),
+            source_revision=ALE_BENCH_SOURCE_REVISION,
+            session_factory=lambda task_id: (
+                FakeAleSession(_fixture("accepted_public.json")),
+                "1.6.1",
+            ),
+            trust_level=2,
+            false_positive_risk=0.0,
+        )
+
+
 def test_rejected_submission_has_no_common_score() -> None:
     rejected = deepcopy(_fixture("accepted_public.json"))
     rejected["overall_judge_result"] = "WRONG_ANSWER"
@@ -779,6 +806,8 @@ def test_official_dependency_session_and_data_environment_are_lazy(
     assert tool_roots and all(not path.exists() for path in tool_roots)
     assert session.closed is True
     assert result.details["toolkit_version"] == "1.6.1"
+    assert result.trust_level == 2
+    assert result.false_positive_risk == 0.0
 
     full_only_task = load_tasks(tmp_path)[1]
     with pytest.raises(ValueError, match="unknown ALE-Bench task_id 'ahc039'"):
