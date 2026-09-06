@@ -1,5 +1,7 @@
 """Contract tests for the native published-asset LIBERO-Pro preparer."""
 
+import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +14,7 @@ from alphaapollo.data_preprocess.robotics.prepare_liberopro import (
     _instruction,
     _normalizer,
     _official_task_names,
+    _trusted_asset_manifest,
     prepare,
 )
 
@@ -54,6 +57,20 @@ def test_official_task_order_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda _: Context(),
     )
     assert _official_task_names("libero_goal_object") == ("official_first", "official_second")
+
+
+def test_trusted_manifest_rejects_modified_asset(tmp_path: Path) -> None:
+    asset = tmp_path / "bddl.bddl"
+    asset.write_text("original", encoding="utf-8")
+    digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"hf_revision": LIBEROPRO_HF_REVISION, "files": {"bddl.bddl": digest}}),
+        encoding="utf-8",
+    )
+    assert _trusted_asset_manifest(tmp_path)[1]["bddl.bddl"] == digest
+    asset.write_text("modified", encoding="utf-8")
+    with pytest.raises(ValueError, match="does not match the trusted manifest"):
+        _trusted_asset_manifest(tmp_path)
 
 
 def test_env_cell_fails_closed_until_published_mapping_exists(tmp_path: Path) -> None:

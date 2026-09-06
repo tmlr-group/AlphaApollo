@@ -108,6 +108,12 @@ def _trusted_asset_manifest(asset_root: Path) -> tuple[str, dict[str, str]]:
         if not isinstance(relative, str) or not isinstance(digest, str):
             raise ValueError("LIBERO-Pro asset manifest entries must be string path/digest pairs")
         normalized[relative] = digest
+    for relative, expected in normalized.items():
+        local = asset_root / relative
+        if not local.is_file() or _sha256(local) != expected:
+            raise ValueError(
+                f"LIBERO-Pro asset does not match the trusted manifest: {relative}"
+            )
     manifest_id = raw.get("manifest_id")
     if not isinstance(manifest_id, str) or not manifest_id.strip():
         manifest_id = hashlib.sha256(

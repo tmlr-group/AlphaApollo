@@ -306,15 +306,16 @@ def _module_source(module: Any, *, name: str, root: Path) -> Path:
     return resolved
 
 
-def _module_uses_root(module: Any, root: Path) -> bool:
-    """Return whether a regular or namespace package resolves inside ``root``."""
+def _module_uses_only_root(module: Any, root: Path) -> bool:
+    """Return whether a regular or namespace package resolves only inside ``root``."""
 
     source = getattr(module, "__file__", None)
     if isinstance(source, str) and source:
         return _path_inside(Path(source).resolve(), root)
     paths = getattr(module, "__path__", ())
     try:
-        return any(_path_inside(Path(path).resolve(), root) for path in paths)
+        resolved = [Path(path).resolve() for path in paths]
+        return bool(resolved) and all(_path_inside(path, root) for path in resolved)
     except TypeError:
         return False
 
@@ -433,7 +434,7 @@ def _preflight_official_liberopro_runtime() -> dict[str, Any]:
     package_root = checkout
     loaded = sys.modules.get("libero")
     if loaded is not None:
-        if not _module_uses_root(loaded, (checkout / "libero").resolve()):
+        if not _module_uses_only_root(loaded, (checkout / "libero").resolve()):
             raise RobotProtocolError(
                 "LIBERO-Pro requires an isolated Python process: the standard "
                 "libero package is already imported"
