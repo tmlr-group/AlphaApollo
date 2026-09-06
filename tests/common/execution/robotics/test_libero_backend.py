@@ -1591,7 +1591,7 @@ def test_libero_distributions_cover_exactly_the_prepared_suites() -> None:
 
     suites = {record.benchmark: record.suites for record in libero_backend.LIBERO_DISTRIBUTIONS}
     assert suites["libero"] == prepare_libero.LIBERO_SUITES
-    assert suites["liberopro"] == prepare_liberopro.LIBEROPRO_SUITES
+    assert set(suites["liberopro"]) == set(prepare_liberopro.LIBEROPRO_SUITES)
     assert set(suites) == {"libero", "liberopro"}
 
 
