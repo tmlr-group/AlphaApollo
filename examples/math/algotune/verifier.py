@@ -208,8 +208,8 @@ class AlgoTuneVerifier(Verifier):
                 "dataset_provenance": dict(dataset_provenance),
                 "evaluation_settings": self._evaluation_settings,
             },
-            trust_level=2,
-            false_positive_risk=0.0,
+            trust_level=0,
+            false_positive_risk=1.0,
         )
 
 
@@ -293,13 +293,15 @@ class _OfficialAlgoTuneEvaluator:
 
     def _assert_source_unchanged(self) -> None:
         try:
-            audit_git_checkout(
+            source_revision_verified = audit_git_checkout(
                 self._upstream_root,
                 expected_revision=SOURCE_REVISION,
                 relevant_paths=_AUDITED_SOURCE_PATHS,
             )
         except ValueError as exc:
             raise RuntimeError("AlgoTune evaluator checkout changed after setup") from exc
+        if not source_revision_verified:
+            raise RuntimeError("AlgoTune evaluator checkout is no longer attestable")
 
 
 def create_verifier(config: Mapping[str, Any]) -> Verifier:
@@ -314,10 +316,19 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
         "timeout_s",
         "python_executable",
         "source_revision",
+        "allow_unsafe_host_execution",
     }
     unknown = set(config) - allowed
     if unknown:
         raise ValueError(f"unknown AlgoTune verifier config fields: {sorted(unknown)}")
+    allow_unsafe_host_execution = config.get("allow_unsafe_host_execution", False)
+    if not isinstance(allow_unsafe_host_execution, bool):
+        raise TypeError("AlgoTune allow_unsafe_host_execution must be boolean")
+    if not allow_unsafe_host_execution:
+        raise ValueError(
+            "AlgoTune official evaluation executes candidate Python on the host; set "
+            "allow_unsafe_host_execution=true only inside a disposable external sandbox"
+        )
     upstream_root = _configured_path(config, "upstream_root")
     data_dir = _configured_path(config, "data_dir")
     generation_file = _configured_path(
@@ -338,6 +349,11 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
         expected_revision=SOURCE_REVISION,
         relevant_paths=_AUDITED_SOURCE_PATHS,
     )
+    if not source_revision_verified:
+        raise ValueError(
+            "AlgoTune official evaluation requires an attested Git checkout at the pinned "
+            "source revision"
+        )
     evaluator = _OfficialAlgoTuneEvaluator(
         upstream_root=upstream_root,
         data_dir=data_dir,
@@ -359,6 +375,8 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
             "timeout_s": timeout_s,
             "python_executable": python_executable,
             "source_revision_verified": source_revision_verified,
+            "candidate_execution": "official_evaluator_on_host",
+            "allow_unsafe_host_execution": allow_unsafe_host_execution,
         },
         dataset_provenance=dataset_provenance.bind,
     )

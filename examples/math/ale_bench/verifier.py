@@ -10,6 +10,7 @@ import hashlib
 import math
 import os
 import re
+import sys
 import tempfile
 import threading
 import weakref
@@ -27,6 +28,7 @@ from examples.math.ale_bench.problem import (
     load_catalog,
     release_public_asset_directory,
 )
+from examples.math.verifier_support import audit_git_checkout
 
 _ACCEPTED = "ACCEPTED"
 _INTERNAL_ERROR = "INTERNAL_ERROR"
@@ -35,6 +37,7 @@ _SCORE_DIRECTIONS = frozenset(("minimize", "maximize"))
 _FENCED_CODE = re.compile(r"```[^\n]*\n(.*?)```", flags=re.DOTALL)
 _ALE_DATA_ENV_LOCK = threading.Lock()
 _SUPPORTED_TOOLKIT_VERSION = "1.6.1"
+_AUDITED_SOURCE_PATHS = ("pyproject.toml", "src/ale_bench")
 _TOOLKIT_INSTALL_COMMAND = (
     "python -m pip install "
     '"git+https://github.com/SakanaAI/ALE-Bench.git@'
@@ -53,6 +56,7 @@ _REQUEST_PROVENANCE_FIELDS = (
 
 SessionFactory = Callable[[str], tuple[object, str]]
 ArchiveDigestResolver = Callable[[str], str]
+SourceAudit = Callable[[], None]
 
 
 class _TemporaryFilesProxy:
@@ -107,6 +111,7 @@ class AleBenchVerifier(Verifier):
         source_revision: str,
         session_factory: SessionFactory,
         archive_digest: ArchiveDigestResolver | None = None,
+        source_audit: SourceAudit | None = None,
         evaluation_split: str = "public",
         lite_version: bool = False,
         judge_version: str = "202301",
@@ -151,9 +156,14 @@ class AleBenchVerifier(Verifier):
         if archive_digest is not None and not callable(archive_digest):
             raise TypeError("archive_digest must be callable when provided")
         self._archive_digest = archive_digest
+        if source_audit is not None and not callable(source_audit):
+            raise TypeError("source_audit must be callable when provided")
+        self._source_audit = source_audit
         if evaluation_split not in _EVALUATION_SPLITS:
             raise ValueError("evaluation_split must be 'public' or 'private'")
         self._evaluation_split = evaluation_split
+        self._private_claim_lock = threading.Lock()
+        self._private_claimed_task_ids: set[str] = set()
         if not isinstance(lite_version, bool):
             raise TypeError("lite_version must be a bool")
         self._lite_version = lite_version
@@ -183,10 +193,37 @@ class AleBenchVerifier(Verifier):
         requests: Sequence[VerificationRequest],
     ) -> list[VerificationResult]:
         prepared = [self._prepare_request(request) for request in requests]
+        self._claim_private_evaluations(prepared)
         return [
             self._verify(request, task=task, submitted_code=submitted_code)
             for request, task, submitted_code in prepared
         ]
+
+    def _claim_private_evaluations(
+        self,
+        prepared: Sequence[tuple[VerificationRequest, WorkflowInput, str]],
+    ) -> None:
+        """Consume the final private evaluation before any judge side effect."""
+
+        if self._evaluation_split != "private":
+            return
+        task_ids = tuple(task.input_id for _, task, _ in prepared)
+        duplicates = sorted(task_id for task_id in set(task_ids) if task_ids.count(task_id) > 1)
+        if duplicates:
+            raise RuntimeError(
+                "ALE-Bench private evaluation is final-only and accepts each task once per "
+                f"Verifier lifecycle; duplicate tasks in this batch: {duplicates}"
+            )
+        with self._private_claim_lock:
+            repeated = sorted(set(task_ids).intersection(self._private_claimed_task_ids))
+            if repeated:
+                raise RuntimeError(
+                    "ALE-Bench private evaluation is final-only and accepts each task once per "
+                    f"Verifier lifecycle; already evaluated: {repeated}"
+                )
+            # Fail closed: a setup, compilation, or judge failure still consumes the
+            # private attempt and therefore cannot become a hidden-data oracle.
+            self._private_claimed_task_ids.update(task_ids)
 
     def close(self) -> None:
         if self._asset_finalizer is not None:
@@ -220,6 +257,7 @@ class AleBenchVerifier(Verifier):
         submitted_code: str,
     ) -> VerificationResult:
         task_id = task.input_id
+        self._assert_source_unchanged()
         self._assert_archive_unchanged(task)
         session: object | None = None
         try:
@@ -246,7 +284,14 @@ class AleBenchVerifier(Verifier):
                     if callable(close):
                         close()
             finally:
-                self._assert_archive_unchanged(task)
+                try:
+                    self._assert_archive_unchanged(task)
+                finally:
+                    self._assert_source_unchanged()
+
+    def _assert_source_unchanged(self) -> None:
+        if self._source_audit is not None:
+            self._source_audit()
 
     def _assert_archive_unchanged(self, task: WorkflowInput) -> None:
         if self._archive_digest is None:
@@ -415,7 +460,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
 
     if not isinstance(config, Mapping):
         raise TypeError("ALE-Bench verifier config must be a mapping")
-    required = {"source_revision", "data_dir"}
+    required = {"source_revision", "upstream_root", "data_dir"}
     optional = {
         "evaluation_split",
         "lite_version",
@@ -432,6 +477,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
 
     source_revision = _non_empty_text(config["source_revision"], where="source_revision")
     source_revision = _source_revision(source_revision)
+    upstream_root = _configured_path(config["upstream_root"], where="upstream_root")
     data_dir = _configured_path(config["data_dir"], where="data_dir")
     evaluation_split = config.get("evaluation_split", "public")
     lite_version = config.get("lite_version", False)
@@ -450,6 +496,8 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
     if not isinstance(reuse_containers, bool):
         raise TypeError("reuse_containers must be a bool")
 
+    source_audit = _source_auditor(upstream_root)
+
     catalog_name = "problem_ids_lite.txt" if lite_version else "problem_ids.txt"
     if not (data_dir / catalog_name).is_file():
         raise ValueError(f"ALE-Bench data directory is missing {catalog_name}")
@@ -459,6 +507,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
         _materialize_public_assets=True,
     )
     session_factory = _official_session_factory(
+        upstream_root=upstream_root,
         data_dir=data_dir,
         lite_version=lite_version,
         num_workers=num_workers,
@@ -470,6 +519,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
             source_revision=source_revision,
             session_factory=session_factory,
             archive_digest=archive_digest,
+            source_audit=source_audit,
             evaluation_split=evaluation_split,
             lite_version=lite_version,
             judge_version=judge_version,
@@ -484,6 +534,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
 
 def _official_session_factory(
     *,
+    upstream_root: Path,
     data_dir: Path,
     lite_version: bool,
     num_workers: int,
@@ -495,6 +546,7 @@ def _official_session_factory(
             raise RuntimeError(
                 "ALE-Bench verification requires the optional official 'ale_bench' package"
             ) from exc
+        _assert_official_module_path(ale_bench, upstream_root)
         toolkit_version = _toolkit_version(getattr(ale_bench, "__version__", None))
         data_module = getattr(ale_bench, "data", None)
         if data_module is None or getattr(data_module, "tempfile", None) is None:
@@ -525,6 +577,39 @@ def _official_session_factory(
         return _ManagedSession(session, cache), toolkit_version
 
     return start_session
+
+
+def _source_auditor(upstream_root: Path) -> SourceAudit:
+    def audit() -> None:
+        verified = audit_git_checkout(
+            upstream_root,
+            expected_revision=ALE_BENCH_SOURCE_REVISION,
+            relevant_paths=_AUDITED_SOURCE_PATHS,
+        )
+        if not verified:
+            raise ValueError(
+                "ALE-Bench upstream_root must be a Git checkout at the audited revision"
+            )
+        imported = sys.modules.get("ale_bench")
+        if imported is not None:
+            _assert_official_module_path(imported, upstream_root)
+
+    audit()
+    return audit
+
+
+def _assert_official_module_path(module: object, upstream_root: Path) -> None:
+    value = getattr(module, "__file__", None)
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeError("imported ale_bench package has no concrete __file__")
+    try:
+        module_path = Path(value).expanduser().resolve(strict=True)
+        package_root = (upstream_root / "src" / "ale_bench").resolve(strict=True)
+        module_path.relative_to(package_root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RuntimeError(
+            "imported ale_bench package is not from the configured audited upstream_root"
+        ) from exc
 
 
 def _archive_digest_resolver(data_dir: Path) -> ArchiveDigestResolver:

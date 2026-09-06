@@ -94,19 +94,34 @@ def test_fresh_registry_composes_all_three_benchmark_verifiers(
     """Pin the documented registration -> config -> resource-build path."""
 
     monkeypatch.setattr(custom_verifier_registry, "_FACTORIES", {})
+    monkeypatch.setattr(
+        "examples.math.horizon_math.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
+    monkeypatch.setattr(
+        "examples.math.algotune.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
+    monkeypatch.setattr(
+        "examples.math.ale_bench.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
     roots = _benchmark_roots(tmp_path)
     verifier_configs = {
         "math.horizon_math": {
             "upstream_root": str(roots["horizon_math"]),
+            "allow_unsafe_host_execution": True,
         },
         "math.ale_bench": {
             "source_revision": ALE_BENCH_SOURCE_REVISION,
+            "upstream_root": str(roots["ale_bench_upstream"]),
             "data_dir": str(roots["ale_bench"]),
         },
         "math.algotune": {
             "upstream_root": str(roots["algotune"]),
             "data_dir": str(roots["algotune_data"]),
             "generation_file": str(roots["algotune_generation"]),
+            "allow_unsafe_host_execution": True,
         },
     }
     expected_types = {
@@ -180,7 +195,7 @@ def test_candidate_environment_keeps_temporary_outputs_in_workspace(tmp_path: Pa
 
 
 @pytest.mark.skipif(os.name != "posix", reason="candidate process supervision requires POSIX")
-def test_candidate_timeout_reaps_descendant_processes(tmp_path: Path) -> None:
+def test_candidate_timeout_reaps_same_group_descendant_processes(tmp_path: Path) -> None:
     ready = tmp_path / "descendant-started.txt"
     release = tmp_path / "release-descendant.txt"
     sentinel = tmp_path / "orphan-output.txt"
@@ -217,7 +232,7 @@ def test_candidate_timeout_reaps_descendant_processes(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="candidate process supervision requires POSIX")
-def test_candidate_success_reaps_descendant_processes(tmp_path: Path) -> None:
+def test_candidate_success_reaps_same_group_descendant_processes(tmp_path: Path) -> None:
     ready = tmp_path / "descendant-started.txt"
     release = tmp_path / "release-descendant.txt"
     sentinel = tmp_path / "orphan-output.txt"
@@ -266,6 +281,16 @@ def _benchmark_roots(tmp_path: Path) -> dict[str, Path]:
     ale_root.mkdir()
     (ale_root / "problem_ids.txt").write_text("ahc017\n", encoding="utf-8")
     _write_ale_archive(ale_root / "ahc017.zip")
+    ale_upstream = tmp_path / "ALE-Bench"
+    (ale_upstream / "src" / "ale_bench").mkdir(parents=True)
+    (ale_upstream / "src" / "ale_bench" / "__init__.py").write_text(
+        "# constructed package fixture\n",
+        encoding="utf-8",
+    )
+    (ale_upstream / "pyproject.toml").write_text(
+        "[project]\nname = 'ale-bench-fixture'\nversion = '0'\n",
+        encoding="utf-8",
+    )
 
     algotune_root = tmp_path / "AlgoTune"
     shutil.copytree(FIXTURE_ROOT / "algotune" / "AlgoTuneTasks", algotune_root / "AlgoTuneTasks")
@@ -280,6 +305,7 @@ def _benchmark_roots(tmp_path: Path) -> dict[str, Path]:
     return {
         "horizon_math": horizon_root,
         "ale_bench": ale_root,
+        "ale_bench_upstream": ale_upstream,
         "algotune": algotune_root,
         "algotune_data": algotune_data,
         "algotune_generation": generation_file,

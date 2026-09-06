@@ -9,8 +9,10 @@ import sys
 import tempfile
 import types
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from typing import Any
 
@@ -171,6 +173,35 @@ def _verifier(
     )
 
 
+@pytest.fixture
+def audited_upstream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "upstream"
+    package = root / "src" / "ale_bench"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("# official fixture\n", encoding="utf-8")
+    (root / "pyproject.toml").write_text("[project]\nname='ale_bench'\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "examples.math.ale_bench.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
+    return root
+
+
+def _official_module(
+    upstream_root: Path,
+    *,
+    version: str,
+    start: object,
+    data: object,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        __file__=str(upstream_root / "src" / "ale_bench" / "__init__.py"),
+        __version__=version,
+        start=start,
+        data=data,
+    )
+
+
 def test_load_tasks_preserves_official_statement_verbatim(
     tmp_path: Path,
 ) -> None:
@@ -224,6 +255,7 @@ def test_load_tasks_preserves_official_statement_verbatim(
 def test_public_image_isolated_and_reachable_from_an_agent_workspace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    audited_upstream: Path,
 ) -> None:
     dataset = tmp_path / "dataset"
     dataset.mkdir()
@@ -231,6 +263,7 @@ def test_public_image_isolated_and_reachable_from_an_agent_workspace(
     task = load_tasks(dataset)[0]
     verifier = create_verifier(
         {
+            "upstream_root": str(audited_upstream),
             "data_dir": str(dataset),
             "source_revision": ALE_BENCH_SOURCE_REVISION,
         }
@@ -286,6 +319,8 @@ def test_recipe_keeps_official_inputs_under_ignored_package_paths() -> None:
     run_config = read_config_mapping(PACKAGE_ROOT / "config.yaml")
     verifier_config = run_config["verifiers"]["ale_bench_verifier"]["options"]["config"]
     assert verifier_config["data_dir"] == "examples/math/ale_bench/data"
+    assert verifier_config["upstream_root"] == "examples/math/ale_bench/upstream"
+    assert verifier_config["evaluation_split"] == "public"
     ignored_paths = set((PACKAGE_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
     assert {"/data", "/upstream"} <= ignored_paths
 
@@ -428,6 +463,173 @@ def test_private_verifier_uses_leaderboard_performance_as_common_score() -> None
     assert session.closed is True
 
 
+def test_private_verifier_rejects_a_second_attempt_before_starting_a_session() -> None:
+    task = _task_input("ahc039", score_direction="maximize")
+    sessions: list[FakeAleSession] = []
+
+    def start(_task_id: str) -> tuple[FakeAleSession, str]:
+        session = FakeAleSession(
+            _fixture("accepted_private.json"),
+            task_id="ahc039",
+            score_direction="maximize",
+        )
+        sessions.append(session)
+        return session, "1.6.1"
+
+    verifier = AleBenchVerifier(
+        task_inputs=(task,),
+        source_revision=ALE_BENCH_SOURCE_REVISION,
+        session_factory=start,
+        evaluation_split="private",
+    )
+
+    verifier.verify(_request(task, request_id="final-one"))
+    with pytest.raises(RuntimeError, match="final-only.*already evaluated"):
+        verifier.verify(_request(task, request_id="final-two"))
+
+    assert len(sessions) == 1
+
+
+def test_private_verifier_rejects_duplicate_task_in_batch_before_any_session() -> None:
+    task = _task_input("ahc039", score_direction="maximize")
+    starts: list[str] = []
+    verifier = AleBenchVerifier(
+        task_inputs=(task,),
+        source_revision=ALE_BENCH_SOURCE_REVISION,
+        session_factory=lambda task_id: starts.append(task_id),
+        evaluation_split="private",
+    )
+
+    with pytest.raises(RuntimeError, match="final-only.*duplicate tasks"):
+        verifier.verify_batch(
+            (
+                _request(task, request_id="duplicate-one"),
+                _request(task, request_id="duplicate-two"),
+            )
+        )
+
+    assert starts == []
+
+
+def test_failed_private_attempt_remains_consumed() -> None:
+    task = _task_input("ahc039", score_direction="maximize")
+    starts: list[str] = []
+
+    def fail_start(task_id: str) -> tuple[object, str]:
+        starts.append(task_id)
+        raise RuntimeError("judge unavailable")
+
+    verifier = AleBenchVerifier(
+        task_inputs=(task,),
+        source_revision=ALE_BENCH_SOURCE_REVISION,
+        session_factory=fail_start,
+        evaluation_split="private",
+    )
+
+    with pytest.raises(RuntimeError, match="judge unavailable"):
+        verifier.verify(_request(task, request_id="failed-final"))
+    with pytest.raises(RuntimeError, match="final-only.*already evaluated"):
+        verifier.verify(_request(task, request_id="retry-final"))
+
+    assert starts == ["ahc039"]
+
+
+def test_private_verifier_allows_one_final_attempt_for_each_distinct_task() -> None:
+    tasks = (
+        _task_input("ahc017", score_direction="minimize"),
+        _task_input("ahc039", score_direction="maximize"),
+    )
+    sessions: list[FakeAleSession] = []
+
+    def start(task_id: str) -> tuple[FakeAleSession, str]:
+        result = (
+            _fixture("accepted_public.json")
+            if task_id == "ahc017"
+            else _fixture("accepted_private.json")
+        )
+        session = FakeAleSession(
+            result,
+            task_id=task_id,
+            score_direction="minimize" if task_id == "ahc017" else "maximize",
+        )
+        sessions.append(session)
+        return session, "1.6.1"
+
+    verifier = AleBenchVerifier(
+        task_inputs=tasks,
+        source_revision=ALE_BENCH_SOURCE_REVISION,
+        session_factory=start,
+        evaluation_split="private",
+    )
+
+    results = verifier.verify_batch(
+        tuple(_request(task, request_id=f"final-{task.input_id}") for task in tasks)
+    )
+
+    assert [result.verdict for result in results] == ["pass", "pass"]
+    assert len(sessions) == 2
+
+
+def test_private_claim_is_atomic_across_concurrent_requests() -> None:
+    task = _task_input("ahc039", score_direction="maximize")
+    entered = Event()
+    release = Event()
+    sessions: list[FakeAleSession] = []
+
+    def start(_task_id: str) -> tuple[FakeAleSession, str]:
+        session = FakeAleSession(
+            _fixture("accepted_private.json"),
+            task_id="ahc039",
+            score_direction="maximize",
+        )
+        sessions.append(session)
+        entered.set()
+        if not release.wait(timeout=5.0):
+            raise RuntimeError("concurrency fixture timed out")
+        return session, "1.6.1"
+
+    verifier = AleBenchVerifier(
+        task_inputs=(task,),
+        source_revision=ALE_BENCH_SOURCE_REVISION,
+        session_factory=start,
+        evaluation_split="private",
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(verifier.verify, _request(task, request_id="concurrent-one"))
+        assert entered.wait(timeout=5.0)
+        second = pool.submit(verifier.verify, _request(task, request_id="concurrent-two"))
+        with pytest.raises(RuntimeError, match="final-only.*already evaluated"):
+            second.result(timeout=5.0)
+        release.set()
+        assert first.result(timeout=5.0).verdict == "pass"
+
+    assert len(sessions) == 1
+
+
+def test_public_verifier_remains_repeatable() -> None:
+    task = _task_input()
+    sessions: list[FakeAleSession] = []
+
+    def start(_task_id: str) -> tuple[FakeAleSession, str]:
+        session = FakeAleSession(_fixture("accepted_public.json"))
+        sessions.append(session)
+        return session, "1.6.1"
+
+    verifier = AleBenchVerifier(
+        task_inputs=(task,),
+        source_revision=ALE_BENCH_SOURCE_REVISION,
+        session_factory=start,
+    )
+
+    first = verifier.verify(_request(task, request_id="public-one"))
+    second = verifier.verify(_request(task, request_id="public-two"))
+
+    assert [first.verdict, second.verdict] == ["pass", "pass"]
+    assert len(sessions) == 2
+    assert all(session.closed for session in sessions)
+
+
 def test_rejected_submission_has_no_common_score() -> None:
     rejected = deepcopy(_fixture("accepted_public.json"))
     rejected["overall_judge_result"] = "WRONG_ANSWER"
@@ -509,6 +711,7 @@ def test_batch_validates_every_request_before_starting_any_session() -> None:
 def test_official_dependency_session_and_data_environment_are_lazy(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    audited_upstream: Path,
 ) -> None:
     _write_dataset(tmp_path, ("ahc017", "minimize"), ("ahc039", "maximize"))
     (tmp_path / "problem_ids_lite.txt").write_text("ahc017\n", encoding="utf-8")
@@ -531,7 +734,12 @@ def test_official_dependency_session_and_data_environment_are_lazy(
     monkeypatch.setitem(
         sys.modules,
         "ale_bench",
-        types.SimpleNamespace(__version__="1.6.1", start=start, data=data_module),
+        _official_module(
+            audited_upstream,
+            version="1.6.1",
+            start=start,
+            data=data_module,
+        ),
     )
     previous_tempdir = tmp_path / "previous-tempdir"
     previous_tempdir.mkdir()
@@ -540,6 +748,7 @@ def test_official_dependency_session_and_data_environment_are_lazy(
     monkeypatch.setenv("ALE_BENCH_CACHE", "/previous/cache")
     verifier = create_verifier(
         {
+            "upstream_root": str(audited_upstream),
             "data_dir": str(tmp_path),
             "source_revision": ALE_BENCH_SOURCE_REVISION,
             "lite_version": True,
@@ -580,6 +789,7 @@ def test_official_dependency_session_and_data_environment_are_lazy(
 def test_official_session_start_failure_removes_cache_and_restores_environment(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    audited_upstream: Path,
 ) -> None:
     _write_dataset(tmp_path)
     task = load_tasks(tmp_path)[0]
@@ -598,12 +808,18 @@ def test_official_session_start_failure_removes_cache_and_restores_environment(
     monkeypatch.setitem(
         sys.modules,
         "ale_bench",
-        types.SimpleNamespace(__version__="1.6.1", start=start, data=data_module),
+        _official_module(
+            audited_upstream,
+            version="1.6.1",
+            start=start,
+            data=data_module,
+        ),
     )
     monkeypatch.setenv("ALE_BENCH_DATA", "/previous/dataset")
     monkeypatch.setenv("ALE_BENCH_CACHE", "/previous/cache")
     verifier = create_verifier(
         {
+            "upstream_root": str(audited_upstream),
             "data_dir": str(tmp_path),
             "source_revision": ALE_BENCH_SOURCE_REVISION,
         }
@@ -621,6 +837,7 @@ def test_official_session_start_failure_removes_cache_and_restores_environment(
 def test_official_evaluation_failure_removes_session_cache(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    audited_upstream: Path,
 ) -> None:
     _write_dataset(tmp_path)
     task = load_tasks(tmp_path)[0]
@@ -644,10 +861,16 @@ def test_official_evaluation_failure_removes_session_cache(
     monkeypatch.setitem(
         sys.modules,
         "ale_bench",
-        types.SimpleNamespace(__version__="1.6.1", start=start, data=data_module),
+        _official_module(
+            audited_upstream,
+            version="1.6.1",
+            start=start,
+            data=data_module,
+        ),
     )
     verifier = create_verifier(
         {
+            "upstream_root": str(audited_upstream),
             "data_dir": str(tmp_path),
             "source_revision": ALE_BENCH_SOURCE_REVISION,
         }
@@ -663,11 +886,13 @@ def test_official_evaluation_failure_removes_session_cache(
 
 def test_official_verifier_rejects_archive_changed_before_session_start(
     tmp_path: Path,
+    audited_upstream: Path,
 ) -> None:
     _write_dataset(tmp_path)
     task = load_tasks(tmp_path)[0]
     verifier = create_verifier(
         {
+            "upstream_root": str(audited_upstream),
             "data_dir": str(tmp_path),
             "source_revision": ALE_BENCH_SOURCE_REVISION,
         }
@@ -681,6 +906,7 @@ def test_official_verifier_rejects_archive_changed_before_session_start(
 def test_official_verifier_rejects_archive_changed_during_evaluation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    audited_upstream: Path,
 ) -> None:
     _write_dataset(tmp_path)
     task = load_tasks(tmp_path)[0]
@@ -695,14 +921,16 @@ def test_official_verifier_rejects_archive_changed_during_evaluation(
     monkeypatch.setitem(
         sys.modules,
         "ale_bench",
-        types.SimpleNamespace(
-            __version__="1.6.1",
+        _official_module(
+            audited_upstream,
+            version="1.6.1",
             start=lambda **options: session,
             data=data_module,
         ),
     )
     verifier = create_verifier(
         {
+            "upstream_root": str(audited_upstream),
             "data_dir": str(tmp_path),
             "source_revision": ALE_BENCH_SOURCE_REVISION,
         }
@@ -717,6 +945,7 @@ def test_official_verifier_rejects_archive_changed_during_evaluation(
 def test_factory_defaults_to_the_full_catalog(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    audited_upstream: Path,
 ) -> None:
     _write_dataset(tmp_path, ("ahc017", "minimize"), ("ahc039", "maximize"))
     (tmp_path / "problem_ids_lite.txt").write_text("ahc017\n", encoding="utf-8")
@@ -740,10 +969,16 @@ def test_factory_defaults_to_the_full_catalog(
     monkeypatch.setitem(
         sys.modules,
         "ale_bench",
-        types.SimpleNamespace(__version__="1.6.1", start=start, data=data_module),
+        _official_module(
+            audited_upstream,
+            version="1.6.1",
+            start=start,
+            data=data_module,
+        ),
     )
     verifier = create_verifier(
         {
+            "upstream_root": str(audited_upstream),
             "data_dir": str(tmp_path),
             "source_revision": ALE_BENCH_SOURCE_REVISION,
         }
@@ -803,22 +1038,176 @@ def test_unsupported_session_version_closes_session() -> None:
     assert session.closed is True
 
 
-def test_factory_rejects_unknown_config_and_unaudited_revision(tmp_path: Path) -> None:
+def test_factory_rejects_unknown_config_and_unaudited_revision(
+    tmp_path: Path,
+    audited_upstream: Path,
+) -> None:
     _write_dataset(tmp_path)
     base = {
+        "upstream_root": str(audited_upstream),
         "data_dir": str(tmp_path),
         "source_revision": ALE_BENCH_SOURCE_REVISION,
     }
 
+    with pytest.raises(ValueError, match="missing keys.*upstream_root"):
+        create_verifier({key: value for key, value in base.items() if key != "upstream_root"})
     with pytest.raises(ValueError, match="unknown keys"):
         create_verifier({**base, "task_id": "ahc017"})
     with pytest.raises(ValueError, match="audited ALE-Bench revision"):
         create_verifier({**base, "source_revision": "moving-main"})
 
 
+def test_factory_requires_an_attestable_pinned_upstream_checkout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_dataset(tmp_path)
+    upstream = tmp_path / "unattested-upstream"
+    (upstream / "src" / "ale_bench").mkdir(parents=True)
+    (upstream / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    monkeypatch.delitem(sys.modules, "ale_bench", raising=False)
+    monkeypatch.setattr(
+        "examples.math.ale_bench.verifier.audit_git_checkout",
+        lambda *args, **kwargs: False,
+    )
+
+    with pytest.raises(ValueError, match="must be a Git checkout at the audited revision"):
+        create_verifier(
+            {
+                "upstream_root": str(upstream),
+                "data_dir": str(tmp_path),
+                "source_revision": ALE_BENCH_SOURCE_REVISION,
+            }
+        )
+
+
+def test_official_source_is_audited_before_and_after_evaluation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    audited_upstream: Path,
+) -> None:
+    _write_dataset(tmp_path)
+    task = load_tasks(tmp_path)[0]
+    session = FakeAleSession(_fixture("accepted_public.json"))
+    data_module = types.SimpleNamespace(tempfile=tempfile)
+    audits: list[tuple[Path, str, tuple[str, ...]]] = []
+
+    def audit(
+        root: Path,
+        *,
+        expected_revision: str,
+        relevant_paths: tuple[str, ...],
+    ) -> bool:
+        audits.append((root, expected_revision, relevant_paths))
+        return True
+
+    monkeypatch.setattr("examples.math.ale_bench.verifier.audit_git_checkout", audit)
+    monkeypatch.setitem(
+        sys.modules,
+        "ale_bench",
+        _official_module(
+            audited_upstream,
+            version="1.6.1",
+            start=lambda **options: session,
+            data=data_module,
+        ),
+    )
+    verifier = create_verifier(
+        {
+            "upstream_root": str(audited_upstream),
+            "data_dir": str(tmp_path),
+            "source_revision": ALE_BENCH_SOURCE_REVISION,
+        }
+    )
+
+    assert verifier.verify(_request(task)).verdict == "pass"
+
+    assert len(audits) == 3
+    assert all(root == audited_upstream.resolve() for root, _, _ in audits)
+    assert all(revision == ALE_BENCH_SOURCE_REVISION for _, revision, _ in audits)
+    assert all(paths == ("pyproject.toml", "src/ale_bench") for _, _, paths in audits)
+
+
+def test_official_session_rejects_package_imported_outside_audited_checkout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    audited_upstream: Path,
+) -> None:
+    _write_dataset(tmp_path)
+    task = load_tasks(tmp_path)[0]
+    verifier = create_verifier(
+        {
+            "upstream_root": str(audited_upstream),
+            "data_dir": str(tmp_path),
+            "source_revision": ALE_BENCH_SOURCE_REVISION,
+        }
+    )
+    outside = tmp_path / "site-packages" / "ale_bench"
+    outside.mkdir(parents=True)
+    outside_init = outside / "__init__.py"
+    outside_init.write_text("# wrong package\n", encoding="utf-8")
+    starts: list[dict[str, Any]] = []
+    monkeypatch.setitem(
+        sys.modules,
+        "ale_bench",
+        SimpleNamespace(
+            __file__=str(outside_init),
+            __version__="1.6.1",
+            start=lambda **options: starts.append(options),
+            data=types.SimpleNamespace(tempfile=tempfile),
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="not from the configured audited upstream_root"):
+        verifier.verify(_request(task))
+
+    assert starts == []
+
+
+def test_official_session_rechecks_import_binding_after_evaluation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    audited_upstream: Path,
+) -> None:
+    _write_dataset(tmp_path)
+    task = load_tasks(tmp_path)[0]
+    outside = tmp_path / "replacement" / "ale_bench"
+    outside.mkdir(parents=True)
+    outside_init = outside / "__init__.py"
+    outside_init.write_text("# replacement package\n", encoding="utf-8")
+    session = FakeAleSession(_fixture("accepted_public.json"))
+    data_module = types.SimpleNamespace(tempfile=tempfile)
+    module = _official_module(
+        audited_upstream,
+        version="1.6.1",
+        start=lambda **options: session,
+        data=data_module,
+    )
+
+    def replace_import(code: str, **options: Any) -> dict[str, Any]:
+        module.__file__ = str(outside_init)
+        return _fixture("accepted_public.json")
+
+    monkeypatch.setattr(session, "public_eval", replace_import)
+    monkeypatch.setitem(sys.modules, "ale_bench", module)
+    verifier = create_verifier(
+        {
+            "upstream_root": str(audited_upstream),
+            "data_dir": str(tmp_path),
+            "source_revision": ALE_BENCH_SOURCE_REVISION,
+        }
+    )
+
+    with pytest.raises(RuntimeError, match="not from the configured audited upstream_root"):
+        verifier.verify(_request(task))
+
+    assert session.closed is True
+
+
 def test_unsupported_toolkit_version_fails_before_session_side_effects(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    audited_upstream: Path,
 ) -> None:
     _write_dataset(tmp_path)
     task = load_tasks(tmp_path)[0]
@@ -832,11 +1221,17 @@ def test_unsupported_toolkit_version_fails_before_session_side_effects(
     monkeypatch.setitem(
         sys.modules,
         "ale_bench",
-        types.SimpleNamespace(__version__="1.5.0", start=start, data=data_module),
+        _official_module(
+            audited_upstream,
+            version="1.5.0",
+            start=start,
+            data=data_module,
+        ),
     )
     monkeypatch.setenv("ALE_BENCH_DATA", "/previous/dataset")
     verifier = create_verifier(
         {
+            "upstream_root": str(audited_upstream),
             "data_dir": str(tmp_path),
             "source_revision": ALE_BENCH_SOURCE_REVISION,
         }
@@ -856,12 +1251,14 @@ def test_unsupported_toolkit_version_fails_before_session_side_effects(
 def test_missing_official_dependency_fails_loudly(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    audited_upstream: Path,
 ) -> None:
     _write_dataset(tmp_path)
     task = load_tasks(tmp_path)[0]
     monkeypatch.setitem(sys.modules, "ale_bench", None)
     verifier = create_verifier(
         {
+            "upstream_root": str(audited_upstream),
             "data_dir": str(tmp_path),
             "source_revision": ALE_BENCH_SOURCE_REVISION,
         }

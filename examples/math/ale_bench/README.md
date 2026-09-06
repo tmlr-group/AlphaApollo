@@ -45,14 +45,17 @@ hf download SakanaAI/ALE-Bench --repo-type dataset \
 ```
 
 Real scoring also requires Docker and the judge images documented upstream.
-The configured `data_dir` must already contain the selected full or lite
-catalog and every referenced task archive; this adapter never fills missing
-files or creates a package-owned cache. Each verification creates one official
-session in a disposable cache and removes it after either a result or an error.
-Only `ale_bench.data` is redirected to that cache while a session starts; the
-process-wide Python temporary-directory setting is never changed. The archive
-is rehashed before and after every score so mutated seeds, tools, or standings
-cannot be reported under stale provenance.
+The configured `upstream_root` is required to be a clean Git checkout at the
+pinned commit above, and the imported `ale_bench.__file__` must resolve under
+that checkout's `src/ale_bench/` directory. Both conditions are checked before
+and after scoring. The configured `data_dir` must already contain the selected
+full or lite catalog and every referenced task archive; this adapter never
+fills missing files or creates a package-owned cache. Each verification creates
+one official session in a disposable cache and removes it after either a result
+or an error. Only `ale_bench.data` is redirected to that cache while a session
+starts; the process-wide Python temporary-directory setting is never changed.
+The archive is rehashed before and after every score so mutated seeds, tools,
+or standings cannot be reported under stale provenance.
 
 ## Use
 
@@ -78,7 +81,17 @@ result = run_workflow(config, inputs=(load_tasks(data_dir)[0],))[0]
 The config's missing `injected-inputs.jsonl` is an explicit schema placeholder:
 official `WorkflowInput` objects supplied above are the task authority.
 
-Public evaluation exposes the official absolute score. Private evaluation
-exposes official estimated leaderboard performance. AlphaApollo reports a
-higher-is-better `score` (negating minimizing objectives); invalid submissions
-have `score=None`, with the complete judge diagnostics retained in `metrics`.
+Public evaluation exposes the official absolute score and may be repeated for
+iterative improvement. Private evaluation exposes official estimated
+leaderboard performance and is final-only: one attempt per task is accepted in
+each `AleBenchVerifier` lifecycle, including failed attempts. AlphaApollo
+reports a higher-is-better `score` (negating minimizing objectives); invalid
+submissions have `score=None`, with the complete judge diagnostics retained in
+`metrics`.
+
+The adapter prevents private scoring from becoming an in-workflow feedback
+oracle, but it does not sandbox an outer Solver process. Benchmark-comparable
+private runs therefore require an outer execution environment that cannot read
+the task archives, private seeds, standings, or session internals. The default
+recipe selects `evaluation_split: public`; switch to `private` only for the
+single final submission inside such an isolated environment.

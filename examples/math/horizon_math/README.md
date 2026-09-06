@@ -24,13 +24,14 @@ uses a different Python, set `python_executable` in `config.yaml`. Set
 ## Run
 
 `config.yaml` is a one-call Codex recipe and `workflow.yaml` contains only the
-solver-to-Verifier topology. To avoid launching all 136 tasks while testing,
-inject one selected task:
+solver-to-Verifier topology. The checked-in recipe refuses host execution by
+default. Inside a disposable external sandbox, explicitly acknowledge that
+risk and inject one selected task instead of launching all 136 tasks:
 
 ```python
 from pathlib import Path
 
-from alphaapollo.workflows.config import load_run_config
+from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
 from alphaapollo.workflows.run import run
 from examples.math.horizon_math import load_tasks
 from examples.math.registry import register_math_verifiers
@@ -38,7 +39,12 @@ from examples.math.registry import register_math_verifiers
 root = Path.cwd()
 upstream = root / "examples/math/horizon_math/upstream"
 register_math_verifiers()
-config = load_run_config(root / "examples/math/horizon_math/config.yaml")
+config_path = root / "examples/math/horizon_math/config.yaml"
+raw = compose_config_mapping(config_path)
+raw["verifiers"]["horizon_math_verifier"]["options"]["config"][
+    "allow_unsafe_host_execution"
+] = True
+config = parse_run_config(raw, base_dir=config_path.parent)
 result = run(config, inputs=(load_tasks(upstream)[0],))
 ```
 
@@ -60,9 +66,14 @@ evaluation modes:
 numeric threshold, strict baseline improvement, or construction success.
 Catalog and baseline hashes, the fixed revision, evaluator settings, and raw
 metrics are recorded once in each verification result rather than copied into
-every input row.
+every input row. The factory requires a clean Git checkout at the pinned
+revision; source archives without Git provenance are rejected.
 
 Each evaluator call uses a disposable temporary directory. Candidate files,
 temporary files, and bytecode caches are removed after success, failure, or
-timeout. The official evaluator still executes candidate Python on the host;
-use trusted candidates or isolate the complete process externally.
+timeout, and the inherited POSIX process group is stopped. The official
+evaluator still executes candidate Python on the host, can expose evaluator
+assets to it, and cannot stop a process that deliberately detaches into another
+session. `allow_unsafe_host_execution` is only an explicit acknowledgement; it
+does not add isolation. Run the complete evaluator inside an external sandbox.
+Results therefore use `trust_level=0` and `false_positive_risk=1.0`.

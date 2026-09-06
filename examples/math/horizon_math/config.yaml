@@ -26,6 +26,8 @@ verifiers:
         source_revision: a138d4fa960027203efd010824f8cbc53f2396d4
         required_digits: 20
         timeout_s: 900
+        # Candidate Python runs on the host. Enable only inside an external sandbox.
+        allow_unsafe_host_execution: false
 environment:
   type: none
 output:

@@ -120,6 +120,7 @@ def test_config_pins_source_and_requires_injected_inputs() -> None:
         "generation_file": "examples/math/algotune/upstream/reports/generation.json",
         "source_revision": SOURCE_REVISION,
         "timeout_s": 3600,
+        "allow_unsafe_host_execution": False,
     }
     runtime_options = config.runtimes["solver"].options
     assert "workspace_root" not in runtime_options
@@ -147,6 +148,8 @@ def test_verifier_exposes_correctness_and_speedup() -> None:
         "beats_reference": True,
     }
     assert result.details["dataset_provenance"] == {}
+    assert result.trust_level == 0
+    assert result.false_positive_risk == 1.0
     assert result.candidate_ref == "candidate-one"
     assert evaluator.calls == [("toy_speed", _request().candidate.strip())]
 
@@ -186,11 +189,84 @@ def test_verifier_marks_evaluator_failure_inconclusive() -> None:
     assert "dataset unavailable" in result.details["metrics"]["evaluation_error"]
 
 
+def test_factory_refuses_host_execution_without_explicit_acknowledgement(
+    tmp_path: Path,
+) -> None:
+    upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
+
+    with (
+        patch("examples.math.algotune.verifier.audit_git_checkout") as audit,
+        pytest.raises(ValueError, match="allow_unsafe_host_execution=true"),
+    ):
+        create_verifier(
+            {
+                "upstream_root": str(upstream_root),
+                "data_dir": str(data_dir),
+            }
+        )
+
+    audit.assert_not_called()
+
+
+def test_factory_rejects_non_boolean_host_execution_acknowledgement() -> None:
+    with pytest.raises(TypeError, match="must be boolean"):
+        create_verifier({"allow_unsafe_host_execution": "true"})
+
+
+def test_factory_refuses_unattested_source_after_acknowledgement(
+    tmp_path: Path,
+) -> None:
+    upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
+
+    with (
+        patch(
+            "examples.math.algotune.verifier.audit_git_checkout",
+            return_value=False,
+        ),
+        pytest.raises(ValueError, match="attested Git checkout"),
+    ):
+        create_verifier(
+            {
+                "upstream_root": str(upstream_root),
+                "data_dir": str(data_dir),
+                "allow_unsafe_host_execution": True,
+            }
+        )
+
+
+def test_official_verifier_rejects_source_that_becomes_unattestable(
+    tmp_path: Path,
+) -> None:
+    upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
+
+    with patch(
+        "examples.math.algotune.verifier.audit_git_checkout",
+        side_effect=(True, False),
+    ):
+        verifier = create_verifier(
+            {
+                "upstream_root": str(upstream_root),
+                "data_dir": str(data_dir),
+                "allow_unsafe_host_execution": True,
+            }
+        )
+        with patch("examples.math.algotune.verifier.run_candidate_process") as run:
+            result = verifier.verify(_request_for(load_tasks(upstream_root)[0]))
+
+    assert result.verdict == "inconclusive"
+    assert "no longer attestable" in result.feedback
+    run.assert_not_called()
+
+
 def test_create_verifier_defers_official_command_until_verification(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     upstream_root, data_dir, generation_file, _, _ = _official_layout(tmp_path)
     monkeypatch.setenv("ALPHAAPOLLO_TEST_API_KEY", "must-not-reach-candidate")
+    monkeypatch.setattr(
+        "examples.math.algotune.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
 
     verifier = create_verifier(
         {
@@ -198,6 +274,7 @@ def test_create_verifier_defers_official_command_until_verification(
             "data_dir": str(data_dir),
             "timeout_s": 12,
             "python_executable": "/fixture/algotune-python",
+            "allow_unsafe_host_execution": True,
         }
     )
 
@@ -255,7 +332,9 @@ def test_create_verifier_defers_official_command_until_verification(
         "evaluator": "scripts/evaluate_results.py",
         "timeout_s": 12.0,
         "python_executable": "/fixture/algotune-python",
-        "source_revision_verified": False,
+        "source_revision_verified": True,
+        "candidate_execution": "official_evaluator_on_host",
+        "allow_unsafe_host_execution": True,
     }
     command = run.call_args.args[0]
     assert command[0] == "/fixture/algotune-python"
@@ -277,12 +356,20 @@ def test_create_verifier_defers_official_command_until_verification(
     assert temporary_paths and all(not path.exists() for path in temporary_paths)
 
 
-def test_official_evaluator_cleans_temporary_files_after_failure(tmp_path: Path) -> None:
+def test_official_evaluator_cleans_temporary_files_after_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
+    monkeypatch.setattr(
+        "examples.math.algotune.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
     verifier = create_verifier(
         {
             "upstream_root": str(upstream_root),
             "data_dir": str(data_dir),
+            "allow_unsafe_host_execution": True,
         }
     )
     task = load_tasks(upstream_root)[0]
@@ -302,13 +389,21 @@ def test_official_evaluator_cleans_temporary_files_after_failure(tmp_path: Path)
     assert temporary_paths and all(not path.exists() for path in temporary_paths)
 
 
-def test_official_evaluator_cleans_temporary_files_after_timeout(tmp_path: Path) -> None:
+def test_official_evaluator_cleans_temporary_files_after_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
+    monkeypatch.setattr(
+        "examples.math.algotune.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
     verifier = create_verifier(
         {
             "upstream_root": str(upstream_root),
             "data_dir": str(data_dir),
             "timeout_s": 0.25,
+            "allow_unsafe_host_execution": True,
         }
     )
     task = load_tasks(upstream_root)[0]
@@ -330,14 +425,20 @@ def test_official_evaluator_cleans_temporary_files_after_timeout(tmp_path: Path)
 
 def test_official_verifier_rejects_root_baseline_data_changed_after_first_score(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
+    monkeypatch.setattr(
+        "examples.math.algotune.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
     root_baseline = data_dir / "toy_speed_T50ms_n2_size20_test.jsonl"
     root_baseline.write_text('{"problem": {"value": 20}}\n', encoding="utf-8")
     verifier = create_verifier(
         {
             "upstream_root": str(upstream_root),
             "data_dir": str(data_dir),
+            "allow_unsafe_host_execution": True,
         }
     )
     task = load_tasks(upstream_root)[0]
@@ -375,13 +476,19 @@ def test_official_verifier_rejects_root_baseline_data_changed_after_first_score(
 
 def test_official_verifier_rejects_external_data_changed_during_score(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     upstream_root, data_dir, _, _, _ = _official_layout(tmp_path)
+    monkeypatch.setattr(
+        "examples.math.algotune.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
     external_file = data_dir / "toy_speed" / "_npy_data" / "ab" / "fixture.npy"
     verifier = create_verifier(
         {
             "upstream_root": str(upstream_root),
             "data_dir": str(data_dir),
+            "allow_unsafe_host_execution": True,
         }
     )
     task = load_tasks(upstream_root)[0]
@@ -414,12 +521,18 @@ def test_official_verifier_rejects_external_data_changed_during_score(
 
 def test_official_verifier_rejects_generation_manifest_changed_after_creation(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     upstream_root, data_dir, generation_file, _, _ = _official_layout(tmp_path)
+    monkeypatch.setattr(
+        "examples.math.algotune.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
     verifier = create_verifier(
         {
             "upstream_root": str(upstream_root),
             "data_dir": str(data_dir),
+            "allow_unsafe_host_execution": True,
         }
     )
     generation_file.write_text('{"toy_speed": {"target_time_ms": 200}}\n', encoding="utf-8")

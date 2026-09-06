@@ -28,6 +28,8 @@ verifiers:
         generation_file: examples/math/algotune/upstream/reports/generation.json
         source_revision: dff9914c10800c7a031c9e8c3d4d1c8cd1b38906
         timeout_s: 3600
+        # Candidate Python runs on the host. Enable only inside an external sandbox.
+        allow_unsafe_host_execution: false
 environment:
   type: none
 output:

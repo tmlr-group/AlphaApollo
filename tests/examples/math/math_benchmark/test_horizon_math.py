@@ -95,6 +95,7 @@ def test_packaged_recipe_reads_an_external_catalog(upstream_root: Path) -> None:
     verifier_options = raw["verifiers"]["horizon_math_verifier"]["options"]["config"]
 
     assert verifier_options["source_revision"] == UPSTREAM_REVISION
+    assert verifier_options["allow_unsafe_host_execution"] is False
     assert raw["dataset"]["path"] == "upstream/data/problems_full.json"
     assert not {
         "workspace_root",
@@ -124,6 +125,8 @@ def test_packaged_recipe_reads_an_external_catalog(upstream_root: Path) -> None:
         evaluator=lambda **_: {"success": True, "matching_digits": 20},
     ).verify(request)
     assert result.verdict == "pass"
+    assert result.trust_level == 0
+    assert result.false_positive_risk == 1.0
 
 
 def test_load_tasks_rejects_duplicate_problem_ids(tmp_path: Path) -> None:
@@ -156,6 +159,10 @@ def test_official_cli_bridge_projects_all_three_evaluation_modes(
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     monkeypatch.setenv("EXAMPLE_API_KEY", "must-not-reach-the-evaluator")
     monkeypatch.setenv("SAGE_CMD", "ambient-sage-command-must-not-be-forwarded")
+    monkeypatch.setattr(
+        "examples.math.horizon_math.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
     configured_sage_command = shlex.join((sys.executable, "-I"))
     resolved_sage_command = shlex.join((str(Path(sys.executable).absolute()), "-I"))
     tasks = load_tasks(upstream_root)
@@ -165,6 +172,7 @@ def test_official_cli_bridge_projects_all_three_evaluation_modes(
             "timeout_s": 5,
             "required_digits": 20,
             "sage_command": configured_sage_command,
+            "allow_unsafe_host_execution": True,
         }
     )
 
@@ -187,6 +195,13 @@ def test_official_cli_bridge_projects_all_three_evaluation_modes(
     assert numeric.details["metrics"]["sage_command"] == resolved_sage_command
     assert numeric.details["metrics"]["upstream_data_visible_from_cwd"] is False
     assert numeric.details["evaluation_settings"]["sage_command"] == resolved_sage_command
+    assert numeric.details["evaluation_settings"]["candidate_execution"] == (
+        "official_evaluator_on_host"
+    )
+    assert numeric.details["evaluation_settings"]["allow_unsafe_host_execution"] is True
+    assert numeric.details["evaluation_settings"]["source_revision_verified"] is True
+    assert numeric.trust_level == 0
+    assert numeric.false_positive_risk == 1.0
     assert numeric.details["baseline"] is None
     assert os.environ["SAGE_CMD"] == "ambient-sage-command-must-not-be-forwarded"
 
@@ -221,6 +236,10 @@ def test_official_cli_cleans_temporary_files_after_failure_or_timeout(
     scratch = tmp_path / "evaluator-tmp"
     scratch.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    monkeypatch.setattr(
+        "examples.math.horizon_math.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
     (upstream_root / "scripts" / "evaluate.py").write_text(
         evaluator_source,
         encoding="utf-8",
@@ -228,9 +247,13 @@ def test_official_cli_cleans_temporary_files_after_failure_or_timeout(
     task = load_tasks(upstream_root)[0]
 
     with pytest.raises(HorizonMathEvaluationError, match=message):
-        create_verifier({"upstream_root": str(upstream_root), "timeout_s": timeout_s}).verify(
-            _request(task, 0)
-        )
+        create_verifier(
+            {
+                "upstream_root": str(upstream_root),
+                "timeout_s": timeout_s,
+                "allow_unsafe_host_execution": True,
+            }
+        ).verify(_request(task, 0))
 
     assert list(scratch.iterdir()) == []
 
@@ -422,6 +445,56 @@ def test_factory_rejects_unaudited_source_revision() -> None:
         )
 
 
+def test_factory_refuses_host_execution_without_explicit_acknowledgement(
+    upstream_root: Path,
+) -> None:
+    with pytest.raises(ValueError, match="allow_unsafe_host_execution=true"):
+        create_verifier({"upstream_root": str(upstream_root)})
+
+
+def test_factory_rejects_non_boolean_host_execution_acknowledgement(
+    upstream_root: Path,
+) -> None:
+    with pytest.raises(TypeError, match="must be boolean"):
+        create_verifier(
+            {
+                "upstream_root": str(upstream_root),
+                "allow_unsafe_host_execution": "true",
+            }
+        )
+
+
+def test_factory_refuses_unattested_source_after_acknowledgement(
+    upstream_root: Path,
+) -> None:
+    with pytest.raises(ValueError, match="attested Git checkout"):
+        create_verifier(
+            {
+                "upstream_root": str(upstream_root),
+                "allow_unsafe_host_execution": True,
+            }
+        )
+
+
+def test_verifier_rejects_source_that_becomes_unattestable(
+    upstream_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    audit_results = iter((True, False))
+    monkeypatch.setattr(
+        "examples.math.horizon_math.verifier.audit_git_checkout",
+        lambda *args, **kwargs: next(audit_results),
+    )
+    task = load_tasks(upstream_root)[0]
+    verifier = HorizonMathVerifier(
+        upstream_root,
+        evaluator=lambda **_: {"success": True, "matching_digits": 20},
+    )
+
+    with pytest.raises(HorizonMathEvaluationError, match="no longer attestable"):
+        verifier.verify(_request(task, 0))
+
+
 def test_factory_rejects_missing_sage_executable(upstream_root: Path) -> None:
     with pytest.raises(ValueError, match="sage_command executable was not found"):
         create_verifier(
@@ -437,9 +510,18 @@ def test_ambient_sage_command_is_not_forwarded_without_explicit_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SAGE_CMD", "ambient-sage-command-must-not-be-forwarded")
+    monkeypatch.setattr(
+        "examples.math.horizon_math.verifier.audit_git_checkout",
+        lambda *args, **kwargs: True,
+    )
     task = load_tasks(upstream_root)[0]
 
-    result = create_verifier({"upstream_root": str(upstream_root)}).verify(_request(task, 0))
+    result = create_verifier(
+        {
+            "upstream_root": str(upstream_root),
+            "allow_unsafe_host_execution": True,
+        }
+    ).verify(_request(task, 0))
 
     assert result.details["metrics"]["sage_command"] is None
     assert result.details["evaluation_settings"]["sage_command"] is None

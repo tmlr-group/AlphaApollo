@@ -155,7 +155,12 @@ def run_candidate_process(
     timeout_s: float,
     env: Mapping[str, str],
 ) -> subprocess.CompletedProcess[str]:
-    """Run an evaluator and reap its entire process tree on every exit path."""
+    """Run an evaluator and stop its inherited POSIX process group on exit.
+
+    This is lifecycle cleanup, not a security boundary: a candidate can create a
+    new session or process group that this helper cannot discover or terminate.
+    Callers that execute untrusted code must provide an external sandbox.
+    """
 
     if not command:
         raise ValueError("candidate process command must not be empty")
@@ -195,7 +200,7 @@ def run_candidate_process(
             try:
                 ready, _, _ = select.select((status_reader,), (), (), timeout_s)
                 if not ready:
-                    _stop_process_tree(process, grace_s=0.25)
+                    _stop_process_group(process, grace_s=0.25)
                     stopped = True
                     stdout = _captured_text(stdout_file)
                     stderr = _captured_text(stderr_file)
@@ -209,12 +214,12 @@ def run_candidate_process(
                 status = _process_status(status_bytes)
             except BaseException:
                 if not stopped:
-                    _stop_process_tree(process, grace_s=0.25)
+                    _stop_process_group(process, grace_s=0.25)
                 raise
             finally:
                 os.close(status_reader)
 
-            _stop_process_tree(process, grace_s=0.05)
+            _stop_process_group(process, grace_s=0.05)
             stdout = _captured_text(stdout_file)
             stderr = _captured_text(stderr_file)
 
@@ -228,8 +233,8 @@ def run_candidate_process(
     return subprocess.CompletedProcess(tuple(command), returncode, stdout, stderr)
 
 
-def _stop_process_tree(process: subprocess.Popen[bytes], *, grace_s: float) -> None:
-    """Best-effort teardown that never replaces the caller's result."""
+def _stop_process_group(process: subprocess.Popen[bytes], *, grace_s: float) -> None:
+    """Best-effort teardown of the supervisor's inherited process group."""
 
     signal_process_group(process, signal.SIGTERM)
     try:

@@ -52,6 +52,7 @@ class _VerifierConfig:
     timeout_s: float
     python_executable: str
     sage_command: str | None
+    allow_unsafe_host_execution: bool
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> _VerifierConfig:
@@ -65,6 +66,7 @@ class _VerifierConfig:
             "timeout_s",
             "python_executable",
             "sage_command",
+            "allow_unsafe_host_execution",
         }
         unknown = sorted(set(raw) - allowed)
         if unknown:
@@ -102,6 +104,9 @@ class _VerifierConfig:
         if not isinstance(python_executable, str) or not python_executable.strip():
             raise ValueError("HorizonMath python_executable must be a non-empty string")
         sage_command = _validated_sage_command(raw.get("sage_command"))
+        allow_unsafe_host_execution = raw.get("allow_unsafe_host_execution", False)
+        if not isinstance(allow_unsafe_host_execution, bool):
+            raise TypeError("HorizonMath allow_unsafe_host_execution must be boolean")
         return cls(
             upstream_root=Path(upstream_root).resolve(),
             source_revision=source_revision.strip(),
@@ -109,6 +114,7 @@ class _VerifierConfig:
             timeout_s=float(timeout_s),
             python_executable=python_executable.strip(),
             sage_command=sage_command,
+            allow_unsafe_host_execution=allow_unsafe_host_execution,
         )
 
 
@@ -215,6 +221,7 @@ class HorizonMathVerifier(Verifier):
         python_executable: str = sys.executable,
         sage_command: str | None = None,
         evaluator: _Evaluator | None = None,
+        allow_unsafe_host_execution: bool = False,
     ) -> None:
         if source_revision != UPSTREAM_REVISION:
             raise ValueError(
@@ -236,22 +243,39 @@ class HorizonMathVerifier(Verifier):
             raise ValueError("timeout_s must be finite and positive")
         if not isinstance(python_executable, str) or not python_executable.strip():
             raise ValueError("python_executable must be a non-empty string")
+        if not isinstance(allow_unsafe_host_execution, bool):
+            raise TypeError("allow_unsafe_host_execution must be boolean")
+        if evaluator is None and not allow_unsafe_host_execution:
+            raise ValueError(
+                "HorizonMath official evaluation executes candidate Python on the host; "
+                "set allow_unsafe_host_execution=true only inside a disposable external sandbox"
+            )
         resolved_sage_command = _validated_sage_command(sage_command)
-        records, catalog_sha256 = _load_problem_records(upstream_root)
         resolved_root = upstream_root.resolve()
+        source_revision_verified = audit_git_checkout(
+            resolved_root,
+            expected_revision=UPSTREAM_REVISION,
+            relevant_paths=_AUDITED_EVALUATOR_PATHS,
+        )
+        if evaluator is None and not source_revision_verified:
+            raise ValueError(
+                "HorizonMath official evaluation requires an attested Git checkout at the "
+                "pinned source revision"
+            )
+        records, catalog_sha256 = _load_problem_records(resolved_root)
         self._problems = {record["id"]: record for record in records}
         self._catalog_sha256 = catalog_sha256
         self._baselines_sha256 = _required_file_sha256(resolved_root / "data" / "baselines.json")
         self._upstream_root = resolved_root
         self._source_revision = source_revision
-        self._source_revision_verified = audit_git_checkout(
-            resolved_root,
-            expected_revision=UPSTREAM_REVISION,
-            relevant_paths=_AUDITED_EVALUATOR_PATHS,
-        )
+        self._source_revision_verified = source_revision_verified
         self._required_digits = required_digits
         self._timeout_s = timeout_s
         self._sage_command = resolved_sage_command
+        self._candidate_execution = (
+            "official_evaluator_on_host" if evaluator is None else "injected_evaluator"
+        )
+        self._allow_unsafe_host_execution = allow_unsafe_host_execution
         if evaluator is None:
             self._evaluator = _OfficialEvaluator(
                 resolved_root,
@@ -302,6 +326,8 @@ class HorizonMathVerifier(Verifier):
             baselines_sha256=self._baselines_sha256,
             source_revision_verified=self._source_revision_verified,
             sage_command=self._sage_command,
+            candidate_execution=self._candidate_execution,
+            allow_unsafe_host_execution=self._allow_unsafe_host_execution,
         )
         return VerificationResult(
             request_id=request.request_id,
@@ -310,8 +336,8 @@ class HorizonMathVerifier(Verifier):
             candidate_ref=request.candidate_ref,
             feedback=_feedback(task_id, mode, details),
             details=details,
-            trust_level=2,
-            false_positive_risk=0.0,
+            trust_level=0,
+            false_positive_risk=1.0,
         )
 
     def _assert_upstream_unchanged(self) -> None:
@@ -323,15 +349,19 @@ class HorizonMathVerifier(Verifier):
             )
         if self._source_revision_verified:
             try:
-                audit_git_checkout(
+                source_revision_verified = audit_git_checkout(
                     self._upstream_root,
                     expected_revision=UPSTREAM_REVISION,
                     relevant_paths=_AUDITED_EVALUATOR_PATHS,
                 )
-            except ValueError as exc:
+            except (RuntimeError, ValueError) as exc:
                 raise HorizonMathEvaluationError(
                     "HorizonMath evaluator checkout changed after verifier creation"
                 ) from exc
+            if not source_revision_verified:
+                raise HorizonMathEvaluationError(
+                    "HorizonMath evaluator checkout is no longer attestable"
+                )
 
 
 def create_verifier(config: Mapping[str, Any]) -> Verifier:
@@ -345,6 +375,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
         timeout_s=resolved.timeout_s,
         python_executable=resolved.python_executable,
         sage_command=resolved.sage_command,
+        allow_unsafe_host_execution=resolved.allow_unsafe_host_execution,
     )
 
 
@@ -360,6 +391,8 @@ def _project_result(
     baselines_sha256: str,
     source_revision_verified: bool,
     sage_command: str | None,
+    candidate_execution: str,
+    allow_unsafe_host_execution: bool,
 ) -> dict[str, Any]:
     metrics = dict(result)
     baseline = metrics.pop("baseline_comparison", None)
@@ -418,6 +451,8 @@ def _project_result(
             "timeout_s": timeout_s,
             "source_revision_verified": source_revision_verified,
             "sage_command": sage_command,
+            "candidate_execution": candidate_execution,
+            "allow_unsafe_host_execution": allow_unsafe_host_execution,
         },
     }
     return details

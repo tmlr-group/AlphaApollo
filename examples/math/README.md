@@ -45,8 +45,10 @@ package README gives the exact revision and one-task command.
 All three results expose validity, benchmark success, raw metrics, a
 higher-is-better task score, evaluator settings, and provenance. Evaluator
 scratch directories are removed after success, failure, or timeout. HorizonMath
-and AlgoTune still execute candidate Python on the host, so use trusted code or
-an external sandbox.
+and AlgoTune execute candidate Python on the host, so their checked-in configs
+fail closed until `allow_unsafe_host_execution` is explicitly enabled inside a
+disposable external sandbox. The acknowledgement does not create a sandbox, and
+these results remain low-trust diagnostics.
 
 ## Set up
 
@@ -61,10 +63,12 @@ come from the base package. A live run also requires an authenticated `codex`
 CLI on `PATH`.
 
 Live runs execute Agent-produced candidate programs as bounded local Python
-subprocesses. Their environment excludes credential variables, but this is not
-a container security boundary; run live evolution only on a machine where
-executing generated code is acceptable. Viewing the checked-in replay does not
-execute candidate Python.
+subprocesses. Their environment excludes credential variables and their
+inherited POSIX process group is stopped after evaluation, but this is not a
+container security boundary: candidate code can create a detached process and
+can read any host path allowed to the evaluator. Run live evolution only inside
+an external sandbox whose contents may be discarded. Viewing the checked-in
+replay does not execute candidate Python.
 
 Validate any complete RunConfig without calling the model:
 
