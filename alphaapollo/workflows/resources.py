@@ -2950,6 +2950,7 @@ def _validate_libero_backend_options(value: object) -> None:
             "camera_height",
             "camera_width",
             "environment_version",
+            "asset_root",
             "record_dir",
             "record_fps",
             "enable_depth",
@@ -2970,6 +2971,8 @@ def _validate_libero_backend_options(value: object) -> None:
             options["environment_version"],
             "environment.options.backend.options.environment_version",
         )
+    if "asset_root" in options:
+        _non_empty_string(options["asset_root"], "environment.options.backend.options.asset_root")
     if "record_dir" in options:
         _non_empty_string(
             options["record_dir"],
@@ -3109,6 +3112,7 @@ def _libero_robot_backend(
         ),
         camera_width=(options.get("camera_width", 256) if camera_width is None else camera_width),
         environment_version=options.get("environment_version"),
+        asset_root=options.get("asset_root"),
         record_dir=options.get("record_dir"),
         record_fps=options.get("record_fps", 20),
         enable_depth=options.get("enable_depth", False),

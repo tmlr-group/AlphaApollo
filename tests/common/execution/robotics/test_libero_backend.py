@@ -27,7 +27,7 @@ from alphaapollo.common.execution.robotics.backends import (
 )
 from alphaapollo.common.execution.robotics.backends import libero as libero_backend
 from alphaapollo.common.execution.workspace import ArtifactStore
-from alphaapollo.data_preprocess.robotics import prepare_libero
+from alphaapollo.data_preprocess.robotics import prepare_libero, prepare_liberopro
 from alphaapollo.reasoning.robotics import (
     DriverDecision,
     EpisodeFailureStage,
@@ -39,6 +39,19 @@ from alphaapollo.reasoning.robotics import (
 _INSTRUCTION = "pick up the black bowl and place it on the plate"
 _TASK_NAME = "pick_up_the_black_bowl_and_place_it_on_the_plate"
 _ACTION = (0.1, -0.2, 0.0, 0.0, 0.0, 0.0, -1.0)
+
+
+def test_liberopro_namespace_guard_rejects_mixed_checkout_paths(tmp_path: Path) -> None:
+    pro_root = tmp_path / "liberopro" / "libero"
+    standard_root = tmp_path / "libero" / "libero"
+    pro_root.mkdir(parents=True)
+    standard_root.mkdir(parents=True)
+
+    mixed = SimpleNamespace(__file__=None, __path__=(str(pro_root), str(standard_root)))
+    pro_only = SimpleNamespace(__file__=None, __path__=(str(pro_root),))
+
+    assert not libero_backend._module_uses_only_root(mixed, pro_root.parent)
+    assert libero_backend._module_uses_only_root(pro_only, pro_root.parent)
 
 
 def _task(**metadata: Any) -> RobotTask:
@@ -1590,7 +1603,8 @@ def test_libero_distributions_cover_exactly_the_prepared_suites() -> None:
 
     suites = {record.benchmark: record.suites for record in libero_backend.LIBERO_DISTRIBUTIONS}
     assert suites["libero"] == prepare_libero.LIBERO_SUITES
-    assert set(suites) == {"libero"}
+    assert set(suites["liberopro"]) == set(prepare_liberopro.LIBEROPRO_SUITES)
+    assert set(suites) == {"libero", "liberopro"}
 
 
 def _stub_official_runtime(
@@ -1943,3 +1957,85 @@ def test_numpy_init_states_load_under_torch_defaults(tmp_path: Path) -> None:
     loaded = _load_task_init_states(_TorchSuite(), 0)
 
     assert loaded.shape == (50, 92)
+
+
+@pytest.mark.parametrize(
+    "swapped_assets", [(), ("bddl",), ("init_states",), ("bddl", "init_states")]
+)
+def test_liberopro_reset_binds_hashed_assets_to_registry_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swapped_assets: tuple[str, ...]
+) -> None:
+    """Synthetic assets exercise the reset boundary without a simulator dependency."""
+    monkeypatch.delenv("LIBEROPRO_ASSET_ROOT", raising=False)
+    asset_root = tmp_path / "assets"
+    suite_name = "libero_goal_object"
+    assets = {}
+    for index in (0, 9):
+        task_assets = {}
+        for kind, folder, extension, content in (
+            ("bddl", "bddl_files", ".bddl", f'(define (:language "move task_{index}"))'),
+            ("init_states", "init_files", ".pruned_init", f"synthetic states {index}"),
+        ):
+            relative = f"{folder}/{suite_name}/task_{index}{extension}"
+            path = asset_root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+            task_assets[f"asset_{kind}_path"] = relative
+            task_assets[f"asset_{kind}_sha256"] = libero_backend._sha256_file(path)
+        assets[index] = task_assets
+    metadata = {
+        "suite": suite_name,
+        "task_order_index": 0,
+        "task_index": 0,
+        "task_name": "task_0",
+        "problem_folder": suite_name,
+        "bddl_file": "task_0.bddl",
+        "init_states_file": "task_0.pruned_init",
+        "source_revision": libero_backend._OFFICIAL_LIBEROPRO_REVISION,
+        "asset_manifest_id": "synthetic-snapshot",
+        **assets[0],
+    }
+    for kind in swapped_assets:
+        for suffix in ("path", "sha256"):
+            field = f"asset_{kind}_{suffix}"
+            metadata[field] = assets[9][field]
+    task = RobotTask(
+        task_id="liberopro-task-0",
+        benchmark="liberopro",
+        instruction="move task_9" if "bddl" in swapped_assets else "move task_0",
+        environment_version="liberopro_native_v1",
+        backend_metadata=metadata,
+    )
+    suite = _Suite()
+    suite.task = SimpleNamespace(
+        name="task_0",
+        problem_folder=suite_name,
+        bddl_file="task_0.bddl",
+        init_states_file="task_0.pruned_init",
+        language="filename language is not authoritative",
+    )
+    loaded = []
+
+    def load_states(selected_suite, task_index, *, asset_path):
+        assert not swapped_assets, "mismatched assets must be rejected before loading states"
+        assert selected_suite is suite and task_index == 0
+        assert asset_path == asset_root / assets[0]["asset_init_states_path"]
+        loaded.append(asset_path)
+        return [[0.0], [1.0]]
+
+    monkeypatch.setattr(libero_backend, "_load_task_init_states", load_states)
+    env = _Env()
+    backend = _backend(env, tmp_path / "artifacts", suite=suite, asset_root=asset_root)
+    try:
+        if swapped_assets:
+            with pytest.raises(RobotProtocolError, match="does not match the declared task"):
+                backend.reset(task, _context())
+            assert not loaded
+            assert env.reset_calls == 0
+        else:
+            result = backend.reset(task, _context())
+            assert result.info["environment"]["task_index"] == 0
+            assert len(loaded) == 1
+            assert env.init_state == [1.0]
+    finally:
+        backend.close()
