@@ -30,7 +30,11 @@ reasoning/
 ├── robotics/
 │   ├── profile.py                  # immutable benchmark evaluation authority
 │   ├── planning.py                 # prepared-row validation and Episode scheduling
-│   ├── controller.py               # one Episode's evaluation state machine
+│   ├── controller.py               # facade: supported Episode controller imports
+│   ├── _controller/
+│   │   ├── contracts.py            # Episode/Driver types and execution evidence
+│   │   ├── reset.py                # reset evidence and settling actions
+│   │   └── runner.py               # driver execution and result classification
 │   ├── interaction.py              # policy horizon, action ledger, Agent Backend view
 │   ├── evaluator.py                # ordered run, retry, cache, and fatal semantics
 │   ├── methods/                    # implementations of the evaluation-method protocol
