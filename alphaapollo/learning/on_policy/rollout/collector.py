@@ -304,14 +304,14 @@ class TrajectoryCollector:
             envs,
             group_size=group_size,
             validate=validate,
-        )
-        if self.trajectory_postprocessor is not None:
-            trajectories = self.trajectory_postprocessor(
-                trajectories,
-                is_train=self._rollout_is_train,
+            postprocess=(
+                lambda trajectories: self.trajectory_postprocessor(
+                    trajectories, is_train=self._rollout_is_train
+                )
             )
-            if not isinstance(trajectories, LearningTrajectoryBatch):
-                raise TypeError("trajectory postprocessor must return LearningTrajectoryBatch")
+            if self.trajectory_postprocessor is not None
+            else None,
+        )
         total_batch_list = self.reasoning_consumer.to_step_rows(trajectories)
         episode_rewards = np.asarray(
             [sum(float(row["raw_env_reward"]) for row in rows) for rows in total_batch_list],

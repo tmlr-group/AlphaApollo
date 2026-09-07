@@ -1,0 +1,8 @@
+{
+  "task_id": "fixed-budget-spectral-network",
+  "statement": "Improve algebraic connectivity by bounded edge swaps while preserving a simple connected fixed-budget graph and its maximum degree.",
+  "suite_version": "fixed-budget-spectral-network-v1",
+  "node_count": 80,
+  "edge_budget": 120,
+  "max_degree": 5
+}

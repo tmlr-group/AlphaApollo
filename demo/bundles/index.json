@@ -29,6 +29,22 @@
         {
           "id": "jobshop",
           "path": "jobshop/run-data.js"
+        },
+        {
+          "id": "cgal-remeshing",
+          "path": "cgal-remeshing/run-data.js"
+        },
+        {
+          "id": "matlab-topology",
+          "path": "matlab-topology/run-data.js"
+        },
+        {
+          "id": "sage-spectral",
+          "path": "sage-spectral/run-data.js"
+        },
+        {
+          "id": "knot-simplification",
+          "path": "knot-simplification/run-data.js"
         }
       ]
     }

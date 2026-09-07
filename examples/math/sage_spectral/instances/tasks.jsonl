@@ -1,0 +1,1 @@
+{"task_id":"fixed-budget-spectral-network","question":"Use measured SageMath feedback over eight calls to improve the fixed-budget graph's algebraic connectivity without violating graph invariants.","task":"sage-spectral"}

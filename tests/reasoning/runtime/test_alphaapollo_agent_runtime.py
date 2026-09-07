@@ -713,6 +713,26 @@ def test_common_model_output_termination_normalizes_to_final() -> None:
     assert result.termination_reason == "final"
 
 
+@pytest.mark.parametrize("failure", [RuntimeError("observer"), asyncio.CancelledError()])
+def test_runtime_observer_failure_cannot_cancel_execution(failure) -> None:
+    events = []
+    backend = _Backend({"a": [_Response("unused", "answer")]})
+    environment = _Environment("a", [_final()], events)
+    observed = []
+
+    def observer(event):
+        observed.append(event.stage.value)
+        raise failure
+
+    runtime = AlphaApolloAgentRuntime(
+        backend, model="fake", environment_factory=lambda _: environment, observer=observer
+    )
+    result = runtime.run(_task("a"))
+    assert result.termination_reason == "final"
+    assert observed == ["init", "generate", "environment_step"]
+    assert ("a", "close", None) in events
+
+
 @pytest.mark.parametrize(
     "failure",
     [RuntimeError("backend failed"), KeyboardInterrupt(), asyncio.CancelledError()],
@@ -1408,6 +1428,51 @@ def test_generation_request_surface_matches_pr_189_contract() -> None:
     result = runtime.run(_task("a", model="role-model", routing_key="local", tools=["python"]))
 
     assert result.final_text == "compatible"
+
+
+def test_auxiliary_generation_uses_runtime_model_policy_and_structured_format() -> None:
+    captured: list[Any] = []
+
+    class Backend:
+        def generate_batch(self, requests: Sequence[Any]) -> list[_Response]:
+            captured.extend(requests)
+            return [_echo(requests[0], content='{"paradigms": []}')]
+
+    runtime = AlphaApolloAgentRuntime(
+        Backend(),
+        model="solver-model",
+        environment_factory=lambda _task: object(),
+        temperature=0.25,
+        max_tokens=128,
+        top_p=0.9,
+        seed=17,
+        provider_options={"extra_body": {"thinking": False}},
+    )
+
+    response = runtime.generate_auxiliary(
+        request_id="packing:ada-paradigm:0",
+        system="generate a paradigm",
+        prompt="find a new construction family",
+        response_format={"type": "json_object"},
+    )
+
+    assert response.content == '{"paradigms": []}'
+    assert len(captured) == 1
+    request = captured[0]
+    assert request.model == "solver-model"
+    assert request.messages == (
+        {"role": "system", "content": "generate a paradigm"},
+        {"role": "user", "content": "find a new construction family"},
+    )
+    assert request.sampling.temperature == 0.25
+    assert request.sampling.max_tokens == 128
+    assert request.sampling.top_p == 0.9
+    assert request.tools == ()
+    assert request.provider_options == {
+        "extra_body": {"thinking": False},
+        "response_format": {"type": "json_object"},
+        "seed": 17,
+    }
 
 
 def test_generation_and_environment_identity_is_typed_stable_and_sample_specific() -> None:

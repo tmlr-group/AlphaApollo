@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -26,6 +28,7 @@ from alphaapollo.learning.on_policy.rollout.reasoning_consumer import (
     ReasoningRolloutConsumer,
 )
 from alphaapollo.learning.on_policy.rollout.sequential import RolloutBatchError
+from alphaapollo.learning.rollout_contract import LearningTrajectoryBatch
 from alphaapollo.reasoning.runtime import AgentResult
 
 
@@ -224,12 +227,13 @@ def test_reasoning_consumer_batches_active_trajectories_and_preserves_signals():
     assert not any("queue_" in name for name in metrics)
 
 
-def test_observer_failure_cannot_change_consumer_results() -> None:
+@pytest.mark.parametrize("failure", [RuntimeError("observer"), asyncio.CancelledError()])
+def test_observer_failure_cannot_change_consumer_results(failure) -> None:
     consumer = ReasoningRolloutConsumer(
         backend=_Backend(),
         tokenizer=SimpleNamespace(pad_token_id=0),
         config=_config(),
-        observer=lambda _event: (_ for _ in ()).throw(RuntimeError("observer")),
+        observer=lambda _event: (_ for _ in ()).throw(failure),
     )
     batch = SimpleNamespace(
         batch=np.zeros((1, 1)),
@@ -245,6 +249,131 @@ def test_observer_failure_cannot_change_consumer_results() -> None:
 
     assert len(trajectories.trajectories) == 1
     assert trajectories.trajectories[0].termination_reason == "success"
+
+
+@pytest.mark.parametrize("stage", ["init", "generate", "environment_step"])
+def test_runtime_failure_stage_reaches_scheduler_and_events(stage):
+    class Backend(_Backend):
+        def _generate_batch(self, requests):
+            if stage == "generate":
+                raise RuntimeError("failed generation")
+            return super()._generate_batch(requests)
+
+    class Environment(_Environment):
+        def init(self, context):
+            if stage == "init":
+                raise RuntimeError("failed init")
+            return super().init(context)
+
+        def step(self, action):
+            if stage == "environment_step":
+                raise RuntimeError("failed step")
+            return super().step(action)
+
+    observer = RolloutMetricsObserver()
+    consumer = ReasoningRolloutConsumer(
+        backend=Backend(),
+        tokenizer=SimpleNamespace(pad_token_id=0),
+        config=_config(),
+        observer=observer,
+    )
+    batch = SimpleNamespace(
+        batch=np.zeros((1, 1)),
+        non_tensor_batch={"env_kwargs": np.asarray([{"case": 1}], dtype=object)},
+    )
+    with pytest.raises(RolloutBatchError) as captured:
+        consumer.collect(
+            batch,
+            EnvironmentProvider(_Pool(), lambda slot, payload: Environment(slot, payload)),
+            group_size=1,
+            validate=False,
+        )
+    assert captured.value.failure.stage == stage
+    assert captured.value.failure.reason == "RuntimeError"
+    failures = [event for event in observer.events if event.failure_reason is not None]
+    assert len(failures) == 1
+    assert failures[0].stage == stage
+    assert consumer.last_scheduled_rollout is None
+
+
+@pytest.mark.parametrize("change", ["missing", "identity", "policy", "tokenizer", "invalid_type"])
+def test_postprocessor_cannot_bypass_group_integrity(change):
+    consumer = ReasoningRolloutConsumer(
+        backend=_Backend(), tokenizer=SimpleNamespace(pad_token_id=0), config=_config()
+    )
+    batch = SimpleNamespace(
+        batch=np.zeros((2, 1)),
+        non_tensor_batch={"env_kwargs": np.asarray([{"case": 1}, {"case": 2}], dtype=object)},
+    )
+
+    def postprocess(trajectories):
+        first, second = trajectories.trajectories
+        if change == "missing":
+            return LearningTrajectoryBatch((first,))
+        if change == "identity":
+            first = replace(first, group_id="forged")
+        if change == "policy":
+            first = replace(
+                first,
+                turns=tuple(
+                    replace(turn, provenance=replace(turn.provenance, weights_version="old"))
+                    for turn in first.turns
+                ),
+            )
+        if change == "tokenizer":
+            first = replace(
+                first,
+                turns=tuple(
+                    replace(turn, provenance=replace(turn.provenance, tokenizer_id="forged"))
+                    for turn in first.turns
+                ),
+            )
+            second = replace(
+                second,
+                turns=tuple(
+                    replace(turn, provenance=replace(turn.provenance, tokenizer_id="forged"))
+                    for turn in second.turns
+                ),
+            )
+        if change == "invalid_type":
+            return None
+        return LearningTrajectoryBatch((first, second))
+
+    with pytest.raises(RolloutBatchError):
+        consumer.collect(
+            batch,
+            EnvironmentProvider(_Pool(), lambda slot, payload: _Environment(slot, payload)),
+            group_size=2,
+            validate=False,
+            postprocess=postprocess,
+        )
+    assert consumer.last_scheduled_rollout is None
+
+
+def test_postprocessor_result_is_the_scheduled_trainer_bound_result():
+    consumer = ReasoningRolloutConsumer(
+        backend=_Backend(), tokenizer=SimpleNamespace(pad_token_id=0), config=_config()
+    )
+    batch = SimpleNamespace(
+        batch=np.zeros((2, 1)),
+        non_tensor_batch={"env_kwargs": np.asarray([{"case": 1}, {"case": 2}], dtype=object)},
+    )
+
+    def postprocess(trajectories):
+        first = trajectories.trajectories[0]
+        return LearningTrajectoryBatch((replace(first, metadata={"postprocessed": True}),))
+
+    result = consumer.collect(
+        batch,
+        EnvironmentProvider(_Pool(), lambda slot, payload: _Environment(slot, payload)),
+        group_size=1,
+        validate=False,
+        postprocess=postprocess,
+    )
+    assert len(result.trajectories) == 1
+    assert result.trajectories[0].metadata["postprocessed"] is True
+    assert consumer.last_scheduled_rollout.trajectories == result
+    assert consumer.last_scheduled_rollout.outcomes[0].trajectory == result.trajectories[0]
 
 
 def test_model_and_environment_seed_streams_are_independent() -> None:

@@ -9,6 +9,7 @@ import re
 import selectors
 import subprocess
 import time
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -19,6 +20,10 @@ from .models import RankingSubmission
 
 class EvaluationSandboxError(RuntimeError):
     """A deliberately redacted evaluator failure."""
+
+
+class EvaluationSandboxUnavailable(EvaluationSandboxError):
+    """The protected container runtime could not execute or clean up a request."""
 
 
 class AggregateRunner(Protocol):
@@ -38,6 +43,7 @@ class PodmanEvaluationSandbox:
     cpus: float | None = 1.0
     cpu_affinity: str | None = None
     pids_limit: int = 64
+    executable: str = "podman"
 
     def __post_init__(self) -> None:
         digest = self.image.rsplit("@sha256:", 1)
@@ -69,6 +75,8 @@ class PodmanEvaluationSandbox:
             raise ValueError("CPU affinity must be a numeric CPU list")
         if self.pids_limit <= 0 or re.fullmatch(r"[1-9][0-9]*[kKmMgG]", self.memory) is None:
             raise ValueError("container resource limits must be positive and bounded")
+        if not self.executable or self.executable.startswith("-") or "\x00" in self.executable:
+            raise ValueError("container executable must be non-empty")
 
     def __call__(self, request: Mapping[str, object]) -> Mapping[str, object]:
         try:
@@ -77,7 +85,9 @@ class PodmanEvaluationSandbox:
             raise EvaluationSandboxError("evaluator request is not valid JSON") from None
         if len(payload) > self.max_input_bytes:
             raise EvaluationSandboxError("evaluator request exceeds size limit")
-        command = list(self.command())
+        container_name = f"alphaapollo-bio-grader-{uuid.uuid4().hex}"
+        command = list(self.command(container_name=container_name))
+        process: subprocess.Popen[bytes] | None = None
         try:
             process = subprocess.Popen(  # noqa: S603 - fixed production command
                 command,
@@ -91,7 +101,17 @@ class PodmanEvaluationSandbox:
                 process, payload, self.timeout_seconds, self.max_output_bytes
             )
         except (OSError, subprocess.SubprocessError):
-            raise EvaluationSandboxError("protected evaluator could not be executed") from None
+            raise EvaluationSandboxUnavailable(
+                "protected evaluator could not be executed"
+            ) from None
+        finally:
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait()
+            _force_remove_container(self.executable, container_name)
+        assert process is not None
+        if process.returncode == 125:
+            raise EvaluationSandboxUnavailable("protected evaluator runtime is unavailable")
         if process.returncode != 0:
             raise EvaluationSandboxError("protected evaluator failed")
         try:
@@ -104,11 +124,11 @@ class PodmanEvaluationSandbox:
             raise EvaluationSandboxError("protected evaluator returned invalid aggregate JSON")
         return result
 
-    def command(self) -> tuple[str, ...]:
+    def command(self, *, container_name: str | None = None) -> tuple[str, ...]:
         """Return the fixed, inspectable container security boundary."""
 
         command = [
-            "podman",
+            self.executable,
             "run",
             "--rm",
             "--interactive",
@@ -120,6 +140,8 @@ class PodmanEvaluationSandbox:
             f"--pids-limit={self.pids_limit}",
             f"--memory={self.memory}",
         ]
+        if container_name is not None:
+            command.append(f"--name={container_name}")
         if self.cpus is not None:
             command.append(f"--cpus={self.cpus}")
         command.extend(("--entrypoint", self.entrypoint, self.image))
@@ -230,6 +252,23 @@ def _metric(value: object) -> float:
     if not math.isfinite(result) or not 0 <= result <= 1:
         raise EvaluationSandboxError("protected evaluator returned an invalid metric")
     return result
+
+
+def _force_remove_container(executable: str, container_name: str) -> None:
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed cleanup command
+            [executable, "rm", "--force", "--ignore", container_name],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise EvaluationSandboxUnavailable("protected evaluator cleanup failed") from None
+    if completed.returncode != 0:
+        raise EvaluationSandboxUnavailable("protected evaluator cleanup failed")
 
 
 def _safe_name(value: str) -> bool:

@@ -15,7 +15,7 @@ implementations never depend on Reasoning classes directly.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -74,6 +74,7 @@ class ReasoningRolloutConsumer:
         *,
         group_size: int,
         validate: bool,
+        postprocess: Callable[[LearningTrajectoryBatch], LearningTrajectoryBatch] | None = None,
     ) -> LearningTrajectoryBatch:
         self.last_scheduled_rollout = None
         batch_size = len(gen_batch.batch)
@@ -155,20 +156,36 @@ class ReasoningRolloutConsumer:
         scheduler = SequentialRolloutScheduler(
             observer=self.observer,
         )
-        scheduled = scheduler.run(
-            groups,
-            attempts,
-            execute=lambda active: runtime.run_batch(
-                [tasks_by_attempt[attempt.attempt_id] for attempt in active]
-            ),
-            evaluate=lambda results: self.consume_results(
+
+        def evaluate(results: Sequence[AgentResult]) -> LearningTrajectoryBatch:
+            trajectories = self.consume_results(
                 results,
                 group_ids=group_ids,
                 trajectory_ids=trajectory_ids,
                 data_sources=data_sources,
                 attempts=attempts,
                 expected_provenance=expected_provenance,
+            )
+            if postprocess is not None:
+                trajectories = postprocess(trajectories)
+                if not isinstance(trajectories, LearningTrajectoryBatch):
+                    raise TypeError("trajectory postprocessor must return LearningTrajectoryBatch")
+                for trajectory in trajectories.trajectories:
+                    for turn in trajectory.turns:
+                        _validate_provenance(
+                            turn.provenance,
+                            expected_model=str(self.config.actor_rollout_ref.model.path),
+                            expected=expected_provenance,
+                        )
+            return trajectories
+
+        scheduled = scheduler.run(
+            groups,
+            attempts,
+            execute=lambda active: runtime.run_batch(
+                [tasks_by_attempt[attempt.attempt_id] for attempt in active]
             ),
+            evaluate=evaluate,
         )
         self.last_scheduled_rollout = scheduled
         return scheduled.trajectories

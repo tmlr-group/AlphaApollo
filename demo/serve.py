@@ -73,7 +73,7 @@ def main() -> None:
     parser.add_argument(
         "--math-data",
         type=Path,
-        help="open one compatible MATH replay instead of the registered four-task bundle",
+        help="open one compatible MATH replay instead of the registered task bundle",
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=7862)

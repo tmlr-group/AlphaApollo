@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -28,6 +29,24 @@ from alphaapollo.data_preprocess.core import (
 )
 from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
 from alphaapollo.data_preprocess.prepare_custom_data import prepare as prepare_custom_data
+
+
+def test_commit_directory_treats_backup_cleanup_as_post_commit(tmp_path: Path) -> None:
+    staged = tmp_path / "staged"
+    destination = tmp_path / "published"
+    staged.mkdir()
+    destination.mkdir()
+    (staged / "value").write_text("new", encoding="utf-8")
+    (destination / "value").write_text("old", encoding="utf-8")
+
+    with patch("shutil.rmtree", side_effect=PermissionError("cleanup denied")):
+        io.commit_directory(staged, destination, replace=True)
+
+    assert (destination / "value").read_text(encoding="utf-8") == "new"
+    assert not staged.exists()
+    backups = tuple(tmp_path.glob(".published.backup-*"))
+    assert len(backups) == 1
+    assert (backups[0] / "value").read_text(encoding="utf-8") == "old"
 
 
 def _write_jsonl(path: Path, rows: list[dict]) -> Path:

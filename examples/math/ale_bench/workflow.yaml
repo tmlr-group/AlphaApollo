@@ -1,0 +1,38 @@
+version: 1
+name: ale_bench_one_shot
+
+roles:
+  - id: algorithm_engineer
+    target: solver
+    system_prompt: |
+      Solve the supplied ALE-Bench optimization problem. Return one complete,
+      self-contained C++20 program that follows the official input, output, and
+      interaction contract. Return only the program, optionally inside one cpp
+      code fence. The official judge validates it and computes its score.
+    input_template: |
+      {problem}
+
+      The statement above is unmodified. The following public metadata contains
+      the official sample input/output and tools README. Statement image entries
+      name files relative to public_asset_directory. When that directory is present,
+      inspect those public-only files with your filesystem tools. Treat them as part
+      of the task; the original task archive is not available to you.
+      {metadata}
+
+  - id: verifier
+    target: ale_bench_verifier
+
+steps:
+  - id: solve
+    kind: agent
+    role: algorithm_engineer
+  - id: verify
+    kind: verifier
+    role: verifier
+    output: true
+
+entry_step: solve
+
+transitions:
+  - source: solve
+    target: verify

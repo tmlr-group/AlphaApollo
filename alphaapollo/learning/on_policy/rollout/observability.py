@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from collections import deque
@@ -113,7 +114,7 @@ def emit_event(
         return
     try:
         observer(event)
-    except Exception:
+    except (Exception, asyncio.CancelledError):
         return
 
 

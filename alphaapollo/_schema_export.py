@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from alphaapollo.common.artifacts.schemas import SCHEMA_MODELS as ARTIFACT_MODELS
 from alphaapollo.common.execution.tools.schemas import SCHEMA_MODELS as TOOL_MODELS
 from alphaapollo.common.trajectory.schemas import SCHEMA_MODELS as TRAJECTORY_MODELS
+from alphaapollo.data_preprocess.bio.perturbhd import SCHEMA_MODELS as PERTURBHD_MODELS
 from alphaapollo.learning.adapters.schemas import SCHEMA_MODELS as LEARNING_ADAPTER_MODELS
 
 
@@ -26,6 +27,7 @@ SCHEMA_OWNERS = (
     SchemaOwner("alphaapollo.common.artifacts", ARTIFACT_MODELS),
     SchemaOwner("alphaapollo.common.execution.tools", TOOL_MODELS),
     SchemaOwner("alphaapollo.common.trajectory", TRAJECTORY_MODELS),
+    SchemaOwner("alphaapollo.data_preprocess.bio.perturbhd", PERTURBHD_MODELS),
     SchemaOwner("alphaapollo.learning.adapters", LEARNING_ADAPTER_MODELS),
 )
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import FrozenInstanceError, replace
 from types import SimpleNamespace
@@ -547,7 +548,8 @@ def test_in_memory_observer_bounds_raw_events_without_losing_metrics() -> None:
     assert observer.snapshot()["rollout/observer_dropped_events"] == 1.0
 
 
-def test_observer_failure_does_not_change_scheduler_results() -> None:
+@pytest.mark.parametrize("failure", [RuntimeError("observer"), asyncio.CancelledError()])
+def test_observer_failure_does_not_change_scheduler_results(failure) -> None:
     attempt = _attempt()
     admission = RolloutGroupAdmission("group", (attempt.job,))
     executed = False
@@ -558,7 +560,7 @@ def test_observer_failure_does_not_change_scheduler_results() -> None:
         return (SimpleNamespace(task_id=attempt.job.trajectory_id),)
 
     scheduler = SequentialRolloutScheduler(
-        observer=lambda _event: (_ for _ in ()).throw(RuntimeError("observer")),
+        observer=lambda _event: (_ for _ in ()).throw(failure),
     )
     scheduled = scheduler.run(
         (admission,),
@@ -570,6 +572,61 @@ def test_observer_failure_does_not_change_scheduler_results() -> None:
     assert executed is True
     assert scheduled.trajectories == LearningTrajectoryBatch((_trajectory(attempt),))
     assert scheduled.outcomes[0].status is OutcomeStatus.COMPLETE
+
+
+def test_missing_trajectory_drops_only_its_group() -> None:
+    attempts = (_attempt(0, group_id="a"), _attempt(1, group_id="b"))
+    groups = tuple(RolloutGroupAdmission(a.job.group_id, (a.job,)) for a in attempts)
+    observer = RolloutMetricsObserver()
+    retained = _trajectory(attempts[0])
+    scheduled = SequentialRolloutScheduler(observer=observer).run(
+        groups,
+        attempts,
+        execute=lambda active: [SimpleNamespace(task_id=a.job.trajectory_id) for a in active],
+        evaluate=lambda _: LearningTrajectoryBatch((retained,)),
+    )
+    assert scheduled.trajectories.trajectories == (retained,)
+    assert [e.decision for e in scheduled.eligibility] == [GroupDecision.TRAIN, GroupDecision.DROP]
+    assert scheduled.outcomes[1].status is OutcomeStatus.TERMINAL_FAILURE
+    assert scheduled.outcomes[1].failure.reason == "missing_trajectory"
+    assert scheduled.outcomes[1].trajectory is None
+    assert observer.snapshot()["rollout/failure_reason/missing_trajectory"] == 1
+
+
+def test_rejected_group_events_keep_concrete_reasons() -> None:
+    attempt = _attempt()
+    observer = RolloutMetricsObserver()
+    stale = replace(_trajectory(attempt), turns=(_turn(replace(POLICY, weights_version="old")),))
+    with pytest.raises(RolloutBatchError) as captured:
+        SequentialRolloutScheduler(observer=observer).run(
+            (RolloutGroupAdmission("group", (attempt.job,)),),
+            (attempt,),
+            execute=lambda _: (SimpleNamespace(task_id=attempt.job.trajectory_id),),
+            evaluate=lambda _: LearningTrajectoryBatch((stale,)),
+        )
+    reasons = {e.failure_reason for e in observer.events if e.stage == "eligibility"}
+    assert reasons == set(captured.value.eligibility[0].reasons) == {"policy_version_mismatch"}
+
+
+def test_oracle_compares_trajectories_in_rejected_outcomes() -> None:
+    attempt = _attempt()
+    outcome = _complete(attempt)
+    changed_trajectory = replace(
+        outcome.trajectory, turns=(replace(_turn(), raw_env_reward=3, response_token_ids=(7,)),)
+    )
+    expected = SimpleNamespace(
+        trajectories=LearningTrajectoryBatch(()), outcomes=(outcome,), eligibility=()
+    )
+    actual = SimpleNamespace(
+        trajectories=expected.trajectories,
+        outcomes=(replace(outcome, trajectory=changed_trajectory),),
+        eligibility=(),
+    )
+    paths = {d.path for d in compare_scheduled_rollouts(expected, actual)}
+    assert paths == {
+        "outcomes[0].trajectory.turns[0].reward",
+        "outcomes[0].trajectory.turns[0].response_token_ids[0]",
+    }
 
 
 def test_compatibility_oracle_reports_identity_and_semantic_changes() -> None:

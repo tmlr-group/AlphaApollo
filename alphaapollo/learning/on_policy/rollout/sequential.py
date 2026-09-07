@@ -27,6 +27,7 @@ from alphaapollo.learning.on_policy.rollout.observability import (
     event_for_attempt,
 )
 from alphaapollo.learning.rollout_contract import LearningTrajectoryBatch
+from alphaapollo.reasoning.runtime.observability import RuntimeStage
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +105,9 @@ class SequentialRolloutScheduler:
             )
             outcomes = self._complete_outcomes(attempts, trajectories)
             for outcome in outcomes:
+                if outcome.failure is not None:
+                    self._emit_failure((outcome.attempt,), outcome.failure)
+                    continue
                 assert outcome.observed_policy is not None
                 emit_event(
                     self.observer,
@@ -127,13 +131,16 @@ class SequentialRolloutScheduler:
                     reason="group_ineligible",
                     stage="eligibility",
                 )
-                rejected_groups = {item.group_id for item in rejected}
-                self._emit_failure(
-                    tuple(
-                        attempt for attempt in attempts if attempt.job.group_id in rejected_groups
-                    ),
-                    failure,
-                )
+                for item in rejected:
+                    for reason in item.reasons:
+                        self._emit_failure(
+                            tuple(a for a in attempts if a.job.group_id == item.group_id),
+                            RolloutFailure(
+                                scope=FailureScope.GROUP_LOCAL,
+                                reason=reason,
+                                stage="eligibility",
+                            ),
+                        )
                 trainable_groups = {
                     item.group_id for item in eligibility if item.decision is GroupDecision.TRAIN
                 }
@@ -155,10 +162,16 @@ class SequentialRolloutScheduler:
         except RolloutBatchError:
             raise
         except (KeyboardInterrupt, asyncio.CancelledError) as exc:
+            runtime_stage = getattr(exc, "runtime_stage", None)
+            if isinstance(runtime_stage, RuntimeStage):
+                current_stage = runtime_stage.value
             failure, outcomes = self._cancelled_outcomes(attempts, exc, stage=current_stage)
             self._emit_failure(attempts, failure)
             raise RolloutCancelledError(failure, outcomes) from exc
         except Exception as exc:
+            runtime_stage = getattr(exc, "runtime_stage", None)
+            if isinstance(runtime_stage, RuntimeStage):
+                current_stage = runtime_stage.value
             failure = RolloutFailure(
                 scope=FailureScope.BATCH_FATAL,
                 reason=type(exc).__name__,
@@ -281,14 +294,26 @@ class SequentialRolloutScheduler:
         attempts: Sequence[RolloutAttempt], trajectories: LearningTrajectoryBatch
     ) -> tuple[RolloutOutcome, ...]:
         by_id = {trajectory.trajectory_id: trajectory for trajectory in trajectories.trajectories}
-        if len(by_id) != len(attempts):
-            raise RuntimeError(
-                "Learning evaluation did not return exactly one trajectory per attempt"
-            )
+        expected_ids = {attempt.job.trajectory_id for attempt in attempts}
+        if len(by_id) != len(trajectories.trajectories) or set(by_id) - expected_ids:
+            raise RuntimeError("Learning evaluation returned duplicate or unadmitted trajectories")
         outcomes: list[RolloutOutcome] = []
         for attempt in attempts:
             trajectory = by_id.get(attempt.job.trajectory_id)
-            if trajectory is None or not trajectory.turns:
+            if trajectory is None:
+                outcomes.append(
+                    RolloutOutcome(
+                        attempt=attempt,
+                        status=OutcomeStatus.TERMINAL_FAILURE,
+                        failure=RolloutFailure(
+                            scope=FailureScope.JOB_LOCAL,
+                            reason="missing_trajectory",
+                            stage="evaluate",
+                        ),
+                    )
+                )
+                continue
+            if not trajectory.turns:
                 raise RuntimeError("successful rollout requires a non-empty canonical trajectory")
             identities = {
                 RolloutPolicyIdentity.from_provenance(turn.provenance) for turn in trajectory.turns

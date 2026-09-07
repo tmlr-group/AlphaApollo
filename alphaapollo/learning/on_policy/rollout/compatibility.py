@@ -151,6 +151,11 @@ def _outcome_semantics(outcome: Any) -> dict[str, Any]:
         "requested_weights_version": outcome.attempt.job.requested_weights_version,
         "status": outcome.status.value,
         "observed_policy": policy,
+        "trajectory": (
+            _trajectory_semantics(LearningTrajectoryBatch((outcome.trajectory,)))[0]
+            if outcome.trajectory is not None
+            else None
+        ),
         "failure_scope": failure.scope.value if failure is not None else None,
         "failure_reason": failure.reason if failure is not None else None,
         "failure_stage": failure.stage if failure is not None else None,

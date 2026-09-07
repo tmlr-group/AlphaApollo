@@ -27,6 +27,9 @@ and then returned to the Agent.
 
 Apollo-Bio does not invent its own scientific task, split, label, or metric.
 
+The canonical PerturbHD reconstruction, trust boundaries, commands, output tree,
+and current freeze limitations are documented in [`perturbhd.md`](perturbhd.md).
+
 - **G1 — Gene hit discovery.** Uses the public [PerturbHD](https://github.com/snap-stanford/perturb-hd)
   CRISPRi hit definition, splits, and Recall@Budget/Recall@FDR measurements. The Agent must use an
   eligible public Replogle STATE checkpoint and may use other explicitly granted scientific tools.

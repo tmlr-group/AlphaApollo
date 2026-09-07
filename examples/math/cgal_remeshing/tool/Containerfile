@@ -1,0 +1,32 @@
+FROM ubuntu:22.04 AS build
+
+ARG CGAL_VERSION=6.1.1
+ARG CGAL_SHA256=52506935f70e247ed2777e3c65f20e86f79208c2a2d0e180ae7475daf11c96ef
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates cmake curl g++ libboost-dev libeigen3-dev libgmp-dev libmpfr-dev \
+      ninja-build nlohmann-json3-dev xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl --fail --location --retry 3 \
+      --output /tmp/cgal.tar.xz \
+      "https://github.com/CGAL/cgal/releases/download/v${CGAL_VERSION}/CGAL-${CGAL_VERSION}.tar.xz" \
+    && echo "${CGAL_SHA256}  /tmp/cgal.tar.xz" | sha256sum --check - \
+    && tar --extract --xz --file /tmp/cgal.tar.xz --directory /opt \
+    && rm /tmp/cgal.tar.xz
+
+WORKDIR /src
+COPY CMakeLists.txt main.cpp ./
+RUN cmake -S . -B /tmp/build \
+      -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCGAL_DIR="/opt/CGAL-${CGAL_VERSION}" \
+    && cmake --build /tmp/build --parallel 2
+
+FROM ubuntu:22.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      libgmp10 libmpfr6 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 10001 cgal
+COPY --from=build /tmp/build/cgal_feature_remesh /usr/local/bin/cgal_feature_remesh
+USER cgal
+ENTRYPOINT ["/usr/local/bin/cgal_feature_remesh"]
