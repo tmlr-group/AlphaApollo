@@ -52,7 +52,7 @@ def _verify_source_tree(root: Path) -> None:
         marker = chr(entry[0])
         if marker == "S" or marker.islower():
             raise RuntimeError(
-                "third_party/libero uses assume-unchanged or skip-worktree flags; "
+                f"{root.name} uses assume-unchanged or skip-worktree flags; "
                 "cannot verify the pinned source"
             )
 
@@ -66,7 +66,7 @@ def _verify_source_tree(root: Path) -> None:
     )
     if status:
         raise RuntimeError(
-            "third_party/libero has tracked or submodule changes; preparation requires "
+            f"{root.name} has tracked or submodule changes; preparation requires "
             "content matching the pinned commit"
         )
 
@@ -87,7 +87,7 @@ def _verify_source_tree(root: Path) -> None:
             if _is_non_source_runtime_file(relative):
                 continue
             raise RuntimeError(
-                "third_party/libero contains an untracked or ignored file that can affect "
+                f"{root.name} contains an untracked or ignored file that can affect "
                 f"dataset preparation: {relative}"
             )
 
@@ -109,12 +109,21 @@ def require_pinned_source() -> tuple[Path, str]:
             "`git submodule update --init --depth 1 third_party/libero`"
         )
 
-    revision = os.fsdecode(_git_output(root, "rev-parse", "--verify", "HEAD^{commit}")).strip()
-    if revision != PINNED_LIBERO_REVISION:
+    return root, verify_pinned_source(root, PINNED_LIBERO_REVISION)
+
+
+def verify_pinned_source(root: Path, expected_revision: str) -> str:
+    """Verify a LIBERO-family checkout before importing its task registry."""
+
+    if not (root / ".git").exists():
         raise RuntimeError(
-            f"third_party/libero is at revision {revision!r}, expected "
-            f"{PINNED_LIBERO_REVISION!r}; run "
-            "`git submodule update --init --checkout third_party/libero`"
+            f"{root.name} submodule is not initialized; initialize the pinned checkout"
+        )
+    revision = os.fsdecode(_git_output(root, "rev-parse", "--verify", "HEAD^{commit}")).strip()
+    if revision != expected_revision:
+        raise RuntimeError(
+            f"{root.name} is at revision {revision!r}, expected {expected_revision!r}; "
+            "restore the pinned checkout before preparation"
         )
     _verify_source_tree(root)
-    return root, revision
+    return revision

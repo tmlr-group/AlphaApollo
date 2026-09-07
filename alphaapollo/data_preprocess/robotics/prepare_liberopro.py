@@ -31,6 +31,7 @@ from alphaapollo.data_preprocess.core import (
 )
 from alphaapollo.data_preprocess.io import default_root
 from alphaapollo.data_preprocess.robotics._prepare_libero.checkout import benchmark_api
+from alphaapollo.data_preprocess.robotics._prepare_libero.provenance import verify_pinned_source
 
 __all__ = [
     "LIBEROPRO_SUITES",
@@ -281,6 +282,7 @@ def prepare_assets(*, asset_root: Path) -> Path:
 def _official_task_names(suite: str) -> tuple[str, ...]:
     """Return task names in the order exposed by the pinned Pro registry."""
 
+    verify_pinned_source(LIBEROPRO_CHECKOUT, LIBEROPRO_SOURCE_REVISION)
     with benchmark_api(LIBEROPRO_CHECKOUT) as get_benchmark_dict:
         benchmarks = get_benchmark_dict()
         factory = next(
@@ -428,6 +430,7 @@ def prepare(
         builder_version=BUILDER_VERSION,
         build_options={
             "source_mode": "published-hf-assets",
+            "environment_version": environment_version,
             "hf_revision": LIBEROPRO_HF_REVISION,
             "source_revision": LIBEROPRO_SOURCE_REVISION,
             "suite": suite,

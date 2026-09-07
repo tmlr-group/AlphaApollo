@@ -91,8 +91,14 @@ Native LIBERO-Pro follows issue #463 and profile `liberopro_native_v1`:
   from downloaded files only after checking their pinned upstream identities.
   This manifest is not supplied by the HF dataset. The command also writes
   verified upstream tree metadata for offline preparation.
-- Task preparation validates asset contents before loading initial states.
-  The runtime validates prepared asset identities again before reset.
+- Task preparation validates the Pro checkout revision and source integrity before
+  importing its registry, and validates asset contents before loading initial states.
+  The runtime requires each prepared asset path to match its registry task as well
+  as its recorded hash before reset.
+- The Python preparer includes `environment_version` in the build identity. Reusing
+  a build with a different version is rejected; use a separate output root or
+  explicitly rebuild with `if_exists="refresh"`. Builds created before this field
+  was fingerprinted also require rebuilding.
 
 See [asset preparation commands](../README.md#prepare-libero-pro-task-metadata).
 No packaged LIBERO-Pro distribution is an accepted source of benchmark identity.

@@ -1640,6 +1640,18 @@ class LiberoBackend:
                 "LIBERO-Pro requires asset_root (or LIBEROPRO_ASSET_ROOT) so the prepared "
                 "BDDL and initial-state manifest can be resolved"
             )
+        # Hashes identify file contents, but must also belong to the task whose
+        # registry identity is checked below, before any initial states are loaded.
+        for path_field, folder, file_field in (
+            ("asset_bddl_path", "bddl_files", "bddl_file"),
+            ("asset_init_states_path", "init_files", "init_states_file"),
+        ):
+            expected_path = f"{folder}/{spec['problem_folder']}/{spec[file_field]}"
+            if spec[path_field] != expected_path:
+                raise RobotProtocolError(
+                    f"LIBERO-Pro {path_field} does not match the declared task: "
+                    f"expected {expected_path!r}, got {spec[path_field]!r}"
+                )
         bddl_path = _resolve_asset_path(asset_root, spec["asset_bddl_path"], label="BDDL")
         init_states_path = _resolve_asset_path(
             asset_root, spec["asset_init_states_path"], label="initial-state"

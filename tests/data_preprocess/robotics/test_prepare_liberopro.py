@@ -3,6 +3,8 @@
 import hashlib
 import io
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -174,26 +176,106 @@ def test_instruction_is_read_from_frozen_bddl(tmp_path: Path) -> None:
     assert _instruction(bddl) == "move the red mug"
 
 
-def test_official_task_order_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Benchmark:
-        def get_num_tasks(self) -> int:
-            return 2
-
-        def get_task(self, index: int):
-            return SimpleNamespace(name=("official_first", "official_second")[index])
-
-    class Context:
-        def __enter__(self):
-            return lambda: {"libero_goal_object": lambda _: Benchmark()}
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-    monkeypatch.setattr(
-        "alphaapollo.data_preprocess.robotics.prepare_liberopro.benchmark_api",
-        lambda _: Context(),
+@pytest.fixture
+def official_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Import a synthetic registry through the real Git and import checks."""
+    source = tmp_path / "liberopro"
+    package = source / "libero/libero"
+    registry = package / "benchmark/__init__.py"
+    registry.parent.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    registry.write_text(
+        "from types import SimpleNamespace\n"
+        "class Benchmark:\n"
+        "    def get_num_tasks(self): return 10\n"
+        "    def get_task(self, index): return SimpleNamespace(name=f'task_{9-index}')\n"
+        "def get_benchmark_dict():\n"
+        "    return {'libero_goal_object': lambda order: Benchmark()}\n",
+        encoding="utf-8",
     )
-    assert _official_task_names("libero_goal_object") == ("official_first", "official_second")
+    for args in (
+        ("init",),
+        ("add", "."),
+        (
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "Synthetic registry",
+        ),
+    ):
+        subprocess.run(["git", "-C", str(source), *args], check=True, capture_output=True)
+    revision = subprocess.check_output(
+        ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
+    ).strip()
+    monkeypatch.setattr(pro, "LIBEROPRO_CHECKOUT", source)
+    monkeypatch.setattr(pro, "LIBEROPRO_SOURCE_REVISION", revision)
+    return source
+
+
+def test_official_task_order_is_used(official_checkout: Path) -> None:
+    assert _official_task_names("libero_goal_object") == tuple(
+        f"task_{index}" for index in reversed(range(10))
+    )
+
+
+@pytest.mark.parametrize(
+    "change", ["missing_git", "wrong_revision", "dirty", "untracked", "ignored"]
+)
+def test_official_task_names_reject_unverified_source_before_import(
+    official_checkout: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    # Validate once, then change the checkout to catch accidental validation caching.
+    _official_task_names("libero_goal_object")
+    registry = official_checkout / "libero/libero/benchmark/__init__.py"
+    if change == "missing_git":
+        shutil.rmtree(official_checkout / ".git")
+        message = "not initialized"
+    elif change == "wrong_revision":
+        monkeypatch.setattr(pro, "LIBEROPRO_SOURCE_REVISION", "0" * 40)
+        message = "expected"
+    elif change == "dirty":
+        registry.write_text("raise AssertionError('must not import changed source')\n")
+        message = "tracked or submodule changes"
+    else:
+        shadow = registry.with_name("shadow.py")
+        shadow.write_text("SHADOW = True\n")
+        if change == "ignored":
+            (official_checkout / ".git/info/exclude").write_text("shadow.py\n")
+        message = "can affect dataset preparation"
+
+    def forbidden_import(*args):
+        pytest.fail("unverified checkout must be rejected before importing its registry")
+
+    monkeypatch.setattr(pro, "benchmark_api", forbidden_import)
+    with pytest.raises(RuntimeError, match=message):
+        _official_task_names("libero_goal_object")
+
+
+def test_environment_version_changes_require_refresh(
+    published_cell, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assets, suite, _ = published_cell
+    pro.prepare_assets(asset_root=assets)
+    monkeypatch.setattr(pro, "_initial_state_count", lambda _: 50)
+    options = dict(
+        asset_root=assets, suite=suite, output_root=tmp_path / "output", output_format="jsonl"
+    )
+    original = prepare(**options, environment_version="v1")
+    original_bytes = original.private_splits["test"].read_bytes()
+    reused = prepare(**options, environment_version="v1")
+    assert reused.build_id == original.build_id
+    with pytest.raises(ValueError, match="built from a different spec"):
+        prepare(**options, environment_version="v2")
+    assert original.private_splits["test"].read_bytes() == original_bytes
+    refreshed = prepare(**options, environment_version="v2", if_exists="refresh")
+    assert refreshed.build_id != original.build_id
+    rows = [json.loads(line) for line in refreshed.private_splits["test"].read_text().splitlines()]
+    assert {json.loads(row["env_payload"])["environment_version"] for row in rows} == {"v2"}
 
 
 def test_trusted_manifest_rejects_modified_asset(tmp_path: Path) -> None:
