@@ -3,8 +3,7 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-
-"""Episode specifications, driver contracts, and immutable execution evidence."""
+"""Episode specifications, driver contracts, and execution evidence."""
 
 from __future__ import annotations
 
@@ -372,3 +371,51 @@ class _EpisodeEvidenceError(RuntimeError):
 
 # Compatibility view for callers inspecting valid decisions.
 DriverCallEvidence = DriverAttemptEvidence
+
+
+@dataclass(slots=True)
+class _EpisodeEvidence:
+    """Accumulate one Episode's evidence, including partially completed phases.
+
+    ``stage`` identifies a failure's location; policy progress and Backend
+    ownership remain exclusively with EpisodeInteraction.
+    """
+
+    spec: EpisodeSpec
+    actions: list[ActionEvidence] = field(default_factory=list)
+    action_attempts: list[ActionAttemptEvidence] = field(default_factory=list)
+    driver_attempts: list[DriverAttemptEvidence] = field(default_factory=list)
+    reset: RobotResetResult | None = None
+    stage: EpisodeFailureStage = EpisodeFailureStage.RESET
+
+    def result(
+        self,
+        *,
+        validity: EpisodeValidity,
+        outcome: EpisodeOutcome | None,
+        failure_stage: EpisodeFailureStage | None,
+        terminal_reason: str,
+        error: str | None = None,
+    ) -> EpisodeResult:
+        """Freeze all evidence at the same boundary for every result exit."""
+
+        return EpisodeResult(
+            spec=self.spec,
+            validity=validity,
+            outcome=outcome,
+            failure_stage=failure_stage,
+            terminal_reason=terminal_reason,
+            actions=tuple(self.actions),
+            action_attempts=tuple(self.action_attempts),
+            driver_attempts=tuple(self.driver_attempts),
+            reset=self.reset,
+            error=error,
+        )
+
+    def failure(self, *, stage: EpisodeFailureStage, reason: str) -> EpisodeResult:
+        return self.result(
+            validity=EpisodeValidity.VALID,
+            outcome=EpisodeOutcome.FAILURE,
+            failure_stage=stage,
+            terminal_reason=reason,
+        )

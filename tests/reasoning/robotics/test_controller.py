@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 
 from alphaapollo.common.execution.robotics import (
@@ -33,106 +31,46 @@ from alphaapollo.reasoning.robotics import (
 from alphaapollo.reasoning.robotics.controller import (
     EpisodeSpec as ControllerEpisodeSpec,
 )
-
-
-def _observation(step: int = 0) -> RobotObservation:
-    return RobotObservation(state={"step": step})
-
-
-def _transition(step: int, *, success: bool | None = None) -> RobotTransition:
-    done = success is not None
-    return RobotTransition(
-        observation=_observation(step),
-        steps_used=step,
-        terminated=done,
-        truncated=False,
-        success=success,
-        termination_reason="task_success" if success else "failure" if done else None,
-    )
-
-
-def _action(name: str = "move") -> RobotAction:
-    return RobotAction(kind=name, provenance={"provider": "test"})
-
-
-def _spec(**changes: object) -> EpisodeSpec:
-    base = EpisodeSpec(
-        episode_id="run:suite:000:000",
-        profile_id="profile-v1",
-        profile_digest="a" * 64,
-        suite="suite",
-        task_uid="suite:0:task",
-        task_index=0,
-        rollout_index=0,
-        initial_state_index=0,
-        reset_seed=7,
-        simulator_seed_scope="task_environment",
-        settling_action=_action("settle"),
-        settling_steps=1,
-        prediction_horizon=2,
-        replan_steps=1,
-        policy_horizon=2,
-        requested_scope="diagnostic",
-        formal_scope=False,
-        run_manifest_digest="a" * 64,
-        driver_identity="fake-v1",
-        task=RobotTask(
-            task_id="row-0",
-            benchmark="libero",
-            instruction="do task",
-            environment_version="libero-v1",
-            backend_metadata={"source_revision": "b" * 40},
-        ),
-    )
-    return replace(base, **changes)
-
-
-def _formal_reset_info(spec: EpisodeSpec) -> dict[str, object]:
-    reset_context = {
-        "episode_id": spec.episode_id,
-        "initial_state_index": spec.initial_state_index,
-        "simulator_seed": spec.reset_seed,
-    }
-    seed_lifecycle = {
-        "simulator_seed_applied": spec.rollout_index == 0,
-        "environment_reused": spec.rollout_index > 0,
-        "seed_scope": spec.simulator_seed_scope,
-    }
-    return {
-        "reset_context": reset_context,
-        "initial_success": False,
-        "initial_states_available": 50,
-        "seed_lifecycle": seed_lifecycle,
-        "environment": {
-            "benchmark": spec.task.benchmark,
-            "task_id": spec.task.task_id,
-            "environment_version": spec.task.environment_version,
-            "reset_context": reset_context,
-            "seed_lifecycle": seed_lifecycle,
-        },
-        "runtime_provenance": {
-            "benchmark": spec.task.benchmark,
-            "revision": spec.task.backend_metadata["source_revision"],
-        },
-    }
-
-
-class _Driver:
-    def __init__(self, decision: DriverDecision) -> None:
-        self.decision = decision
-        self.calls = 0
-
-    def decide(self, _request: object) -> DriverDecision:
-        self.calls += 1
-        return self.decision
+from tests.reasoning.robotics._controller_fixtures import (
+    _action,
+    _Driver,
+    _observation,
+    _spec,
+    _transition,
+)
 
 
 class _RaisingDriver:
-    def __init__(self, error: Exception) -> None:
+    def __init__(self, error: BaseException) -> None:
         self.error = error
 
     def decide(self, _request: object) -> DriverDecision:
         raise self.error
+
+
+@pytest.mark.parametrize("signal", [KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("interactive", [False, True])
+def test_driver_interrupt_propagates_instead_of_becoming_an_invalid_result(
+    signal: type[BaseException], interactive: bool
+) -> None:
+    error = signal("cancel evaluation")
+
+    class InterruptedAgent:
+        def run_episode(self, interaction: EpisodeInteraction) -> object:
+            interaction.execute_policy(_action())
+            raise error
+
+    backend = FakeBackend(
+        initial_observation=_observation(), transitions=(_transition(1), _transition(2))
+    )
+    driver = InterruptedAgent() if interactive else _RaisingDriver(error)
+    with pytest.raises(signal) as caught:
+        run_robot_episode(_spec(), driver, backend)
+
+    assert caught.value is error
+    assert backend.steps_used == (2 if interactive else 1)
+    # The evaluator owns cleanup; the controller must leave this Backend usable.
+    assert backend.observe() == _observation(backend.steps_used)
 
 
 class _CapturingDriver(_Driver):
@@ -683,21 +621,6 @@ def test_driver_cannot_execute_the_backend_as_a_side_effect() -> None:
     assert "cumulative steps" in (attempt.error or "")
 
 
-def test_terminal_settling_is_protocol_invalid() -> None:
-    backend = FakeBackend(
-        initial_observation=_observation(), transitions=(_transition(1, success=True),)
-    )
-    result = run_robot_episode(
-        _spec(),
-        _Driver(DriverDecision(actions=(_action("a"), _action("b")))),
-        backend,
-    )
-
-    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
-    assert result.failure_stage is EpisodeFailureStage.SETTLING
-    assert result.reset is not None
-
-
 def test_policy_horizon_exhaustion_is_a_valid_failure() -> None:
     backend = FakeBackend(
         initial_observation=_observation(),
@@ -714,156 +637,3 @@ def test_policy_horizon_exhaustion_is_a_valid_failure() -> None:
     assert result.failure_stage is EpisodeFailureStage.HORIZON
     assert result.terminal_reason == "policy_horizon_exhausted"
     assert result.reset is not None
-
-
-def test_complete_formal_reset_evidence_is_preserved() -> None:
-    spec = _spec(formal_scope=True, requested_scope="formal")
-    backend = FakeBackend(
-        initial_observation=_observation(),
-        transitions=(_transition(1),),
-        reset_info=_formal_reset_info(spec),
-    )
-
-    result = run_robot_episode(
-        spec,
-        _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED)),
-        backend,
-    )
-
-    assert result.validity is EpisodeValidity.VALID
-    assert result.reset is not None
-    assert result.reset.info["reset_context"]["episode_id"] == spec.episode_id
-
-
-def test_missing_formal_reset_provenance_is_evidence_invalid() -> None:
-    spec = _spec(formal_scope=True, requested_scope="formal")
-    info = _formal_reset_info(spec)
-    del info["runtime_provenance"]
-    backend = FakeBackend(
-        initial_observation=_observation(),
-        transitions=(_transition(1),),
-        reset_info=info,
-    )
-
-    result = run_robot_episode(
-        spec,
-        _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED)),
-        backend,
-    )
-
-    assert result.validity is EpisodeValidity.EVIDENCE_INVALID
-    assert result.failure_stage is EpisodeFailureStage.RESET
-    assert result.correct is None
-    assert result.reset is not None
-    assert "runtime_provenance" in (result.error or "")
-
-
-def test_mismatched_formal_reset_context_is_evidence_invalid() -> None:
-    spec = _spec(formal_scope=True, requested_scope="formal")
-    info = _formal_reset_info(spec)
-    info["reset_context"] = {
-        "episode_id": "different-episode",
-        "initial_state_index": spec.initial_state_index,
-        "simulator_seed": spec.reset_seed,
-    }
-    backend = FakeBackend(
-        initial_observation=_observation(),
-        transitions=(_transition(1),),
-        reset_info=info,
-    )
-
-    result = run_robot_episode(
-        spec,
-        _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED)),
-        backend,
-    )
-
-    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
-    assert result.reset is not None
-    assert "reset_context" in (result.error or "")
-
-
-def test_wrong_formal_seed_scope_is_protocol_invalid() -> None:
-    spec = _spec(formal_scope=True, requested_scope="formal")
-    info = _formal_reset_info(spec)
-    lifecycle = dict(info["seed_lifecycle"])  # type: ignore[arg-type]
-    lifecycle["seed_scope"] = "episode"
-    info["seed_lifecycle"] = lifecycle
-    environment = dict(info["environment"])  # type: ignore[arg-type]
-    environment["seed_lifecycle"] = lifecycle
-    info["environment"] = environment
-    backend = FakeBackend(
-        initial_observation=_observation(),
-        transitions=(_transition(1),),
-        reset_info=info,
-    )
-
-    result = run_robot_episode(
-        spec,
-        _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED)),
-        backend,
-    )
-
-    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
-    assert "seed_scope" in (result.error or "")
-
-
-def test_reseeding_a_later_formal_rollout_is_protocol_invalid() -> None:
-    spec = _spec(
-        formal_scope=True,
-        requested_scope="formal",
-        rollout_index=1,
-        initial_state_index=1,
-    )
-    info = _formal_reset_info(spec)
-    lifecycle = dict(info["seed_lifecycle"])  # type: ignore[arg-type]
-    lifecycle.update(simulator_seed_applied=True, environment_reused=False)
-    info["seed_lifecycle"] = lifecycle
-    environment = dict(info["environment"])  # type: ignore[arg-type]
-    environment["seed_lifecycle"] = lifecycle
-    info["environment"] = environment
-    backend = FakeBackend(
-        initial_observation=_observation(),
-        transitions=(_transition(1),),
-        reset_info=info,
-    )
-
-    result = run_robot_episode(
-        spec,
-        _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED)),
-        backend,
-    )
-
-    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
-    assert "rollout 0" in (result.error or "")
-
-
-def test_malformed_reset_result_is_protocol_invalid() -> None:
-    class _BadResetBackend:
-        steps_used = 0
-        terminated = False
-        truncated = False
-        success = None
-        termination_reason = None
-
-        def reset(self, _task: object, _context: object) -> object:
-            return object()
-
-        def observe(self) -> RobotObservation:
-            return _observation()
-
-        def execute(self, _action: object) -> RobotTransition:
-            raise AssertionError("must not execute")
-
-        def close(self) -> None:
-            return None
-
-    result = run_robot_episode(
-        _spec(),
-        _Driver(DriverDecision(actions=(_action("a"), _action("b")))),
-        _BadResetBackend(),  # type: ignore[arg-type]
-    )
-
-    assert result.validity is EpisodeValidity.PROTOCOL_INVALID
-    assert result.failure_stage is EpisodeFailureStage.RESET
-    assert result.reset is None

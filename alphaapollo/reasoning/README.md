@@ -60,6 +60,20 @@ reasoning/
 YAML and prepared data, selects concrete resources, supplies persistence
 callbacks, and calls the Reasoning evaluator.
 
+`robotics/controller.py` preserves the public Episode and Driver imports.
+Inside `_controller`, `runner.py` delegates reset and settling to `reset.py`,
+then executes either an interactive Agent or a decision Driver. The private
+evidence accumulator in `contracts.py` retains partial reset/action evidence
+and freezes it at every result exit; it does not own the Backend or a second
+policy cursor. `interaction.py` remains the authority for policy steps, and
+`evaluator.py` owns Backend cleanup and cross-Episode scheduling.
+
+The split keeps Episode JSON schemas and execution semantics unchanged.
+Concrete classes now report `_controller.contracts` as their defining module;
+the supported imports still resolve to those same classes. Source moves also
+change the Workflow evaluator's source digest, so earlier evidence must pass
+the existing evaluator-identity checks rather than bypass them for resume.
+
 `runtime/external/` is the registry the composition root selects a vendor
 through: `cli.py` owns spawning, timeouts, and the process group for all of
 them; `agents/` holds one module per vendor supplying only its argument vector

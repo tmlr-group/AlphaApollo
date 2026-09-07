@@ -3,7 +3,6 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-
 """Reset evidence validation and settling action execution."""
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ from alphaapollo.common.execution.robotics.protocol import (
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
+    RobotObservation,
     RobotResetResult,
     RobotTransition,
 )
@@ -25,9 +25,65 @@ from alphaapollo.reasoning.robotics._controller.contracts import (
     ActionPhase,
     EpisodeFailureStage,
     EpisodeSpec,
+    _EpisodeEvidence,
     _EpisodeEvidenceError,
     _EpisodeProtocolError,
 )
+from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
+
+
+def prepare_episode(backend: RobotBackend, evidence: _EpisodeEvidence) -> EpisodeInteraction:
+    """Reset, validate, and settle an Episode while retaining partial failure evidence."""
+
+    spec = evidence.spec
+    reset_context = EpisodeResetContext(
+        episode_id=spec.episode_id,
+        initial_state_index=spec.initial_state_index,
+        simulator_seed=spec.reset_seed,
+    )
+    candidate_reset = backend.reset(spec.task, reset_context)
+    if not isinstance(candidate_reset, RobotResetResult):
+        raise _EpisodeProtocolError(
+            "backend.reset() must return RobotResetResult", stage=EpisodeFailureStage.RESET
+        )
+    evidence.reset = candidate_reset
+    _validate_backend_state(backend, expected_steps=0, stage=EpisodeFailureStage.RESET)
+    observed = backend.observe()
+    if not isinstance(observed, RobotObservation) or observed != evidence.reset.observation:
+        raise _EpisodeProtocolError(
+            "backend.observe() must reproduce the reset observation",
+            stage=EpisodeFailureStage.RESET,
+        )
+    if backend.terminated or backend.truncated or backend.success is not None:
+        raise _EpisodeProtocolError(
+            "reset must be non-terminal with unknown success", stage=EpisodeFailureStage.RESET
+        )
+    if spec.formal_scope:
+        _validate_formal_reset_evidence(spec, evidence.reset, reset_context)
+    observation = evidence.reset.observation
+    evidence.stage = EpisodeFailureStage.SETTLING
+    for index in range(spec.settling_steps):
+        action_evidence, transition = _execute_settling_action(
+            backend,
+            spec.settling_action,
+            phase_index=index,
+            attempts=evidence.action_attempts,
+        )
+        evidence.actions.append(action_evidence)
+        observation = transition.observation
+        if transition.done or transition.success is not None:
+            raise _EpisodeProtocolError(
+                "settling must not terminate or decide benchmark success",
+                stage=EpisodeFailureStage.SETTLING,
+            )
+    return EpisodeInteraction(
+        backend=backend,
+        task=spec.task,
+        reset_context=reset_context,
+        reset=evidence.reset,
+        observation=observation,
+        policy_horizon=spec.policy_horizon,
+    )
 
 
 def _validate_formal_reset_evidence(
@@ -179,13 +235,11 @@ def _validate_backend_state(
         )
 
 
-def _execute_action(
+def _execute_settling_action(
     backend: RobotBackend,
     action: RobotAction,
     *,
-    phase: ActionPhase,
     phase_index: int,
-    stage: EpisodeFailureStage,
     attempts: list[ActionAttemptEvidence],
 ) -> tuple[ActionEvidence, RobotTransition]:
     before = backend.steps_used
@@ -194,14 +248,14 @@ def _execute_action(
         candidate = backend.execute(action)
         if not isinstance(candidate, RobotTransition):
             raise _EpisodeProtocolError(
-                "backend.execute() must return RobotTransition", stage=stage
+                "backend.execute() must return RobotTransition", stage=EpisodeFailureStage.SETTLING
             )
         transition = candidate
         after = backend.steps_used
         if after != before + 1 or transition.steps_used != after:
             raise _EpisodeProtocolError(
                 "each native Action must advance cumulative Backend steps exactly once",
-                stage=stage,
+                stage=EpisodeFailureStage.SETTLING,
             )
         if (
             transition.terminated != backend.terminated
@@ -210,12 +264,13 @@ def _execute_action(
             or transition.termination_reason != backend.termination_reason
         ):
             raise _EpisodeProtocolError(
-                "RobotTransition disagrees with authoritative Backend state", stage=stage
+                "RobotTransition disagrees with authoritative Backend state",
+                stage=EpisodeFailureStage.SETTLING,
             )
     except Exception as exc:
         attempts.append(
             ActionAttemptEvidence(
-                phase=phase,
+                phase=ActionPhase.SETTLING,
                 phase_index=phase_index,
                 action=action,
                 steps_before=before,
@@ -227,7 +282,7 @@ def _execute_action(
         raise
 
     evidence = ActionEvidence(
-        phase=phase,
+        phase=ActionPhase.SETTLING,
         phase_index=phase_index,
         action=action,
         steps_before=before,
@@ -235,7 +290,7 @@ def _execute_action(
     )
     attempts.append(
         ActionAttemptEvidence(
-            phase=phase,
+            phase=ActionPhase.SETTLING,
             phase_index=phase_index,
             action=action,
             steps_before=before,
