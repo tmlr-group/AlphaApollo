@@ -203,19 +203,8 @@ def _mapping_differences(
 
 
 def _differences(expected: Any, actual: Any, *, path: str) -> tuple[CompatibilityDifference, ...]:
-    if isinstance(expected, np.ndarray) or isinstance(actual, np.ndarray):
-        equal = np.array_equal(np.asarray(expected), np.asarray(actual))
-    elif hasattr(expected, "detach") and hasattr(actual, "detach"):
-        equal = np.array_equal(expected.detach().cpu().numpy(), actual.detach().cpu().numpy())
-    else:
-        try:
-            equal = expected == actual
-        except (TypeError, ValueError):
-            equal = False
-        if isinstance(equal, np.ndarray):
-            equal = bool(equal.all())
-    if equal:
-        return ()
+    # Compare containers structurally before asking for equality: a dict/list
+    # containing a multi-element Tensor has no scalar truth value.
     if isinstance(expected, Mapping) and isinstance(actual, Mapping):
         return tuple(_mapping_differences(expected, actual, path))
     if (
@@ -229,6 +218,29 @@ def _differences(expected: Any, actual: Any, *, path: str) -> tuple[Compatibilit
         for index, (left, right) in enumerate(zip(expected, actual, strict=True)):
             differences.extend(_differences(left, right, path=f"{path}[{index}]"))
         return tuple(differences)
+
+    # Keep torch optional and support tensor dtypes (for example bfloat16) that
+    # cannot be exposed directly through Tensor.numpy(). Preserve empty shapes.
+    if hasattr(expected, "detach"):
+        expected = np.asarray(expected.detach().cpu().tolist()).reshape(tuple(expected.shape))
+    if hasattr(actual, "detach"):
+        actual = np.asarray(actual.detach().cpu().tolist()).reshape(tuple(actual.shape))
+    if isinstance(expected, np.ndarray) or isinstance(actual, np.ndarray):
+        left_array, right_array = np.asarray(expected), np.asarray(actual)
+        if left_array.shape != right_array.shape:
+            return (CompatibilityDifference(path, expected, actual),)
+        if left_array.dtype.hasobject or right_array.dtype.hasobject:
+            return _differences(left_array.tolist(), right_array.tolist(), path=path)
+        equal = np.array_equal(left_array, right_array)
+    else:
+        try:
+            equal = expected == actual
+        except (TypeError, ValueError, RuntimeError):
+            equal = False
+        if isinstance(equal, np.ndarray):
+            equal = bool(equal.all())
+    if equal:
+        return ()
     return (CompatibilityDifference(path, expected, actual),)
 
 

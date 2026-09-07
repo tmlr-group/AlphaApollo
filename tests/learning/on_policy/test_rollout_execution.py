@@ -748,3 +748,36 @@ def test_compatibility_oracle_covers_trainer_visible_rollout_batch() -> None:
     )
     differences = compare_rollout_batches(expected, actual)
     assert [difference.path for difference in differences] == ["tensors.responses"]
+
+
+@pytest.mark.parametrize("kind", ["tensor", "bfloat16", "object_array"])
+def test_oracle_compares_independent_nested_observation_arrays(kind):
+    def observation(value):
+        if kind == "object_array":
+            array = np.empty(1, dtype=object)
+            array[0] = {"state": np.asarray([1, value])}
+            return {"sensors": array}
+        torch = pytest.importorskip("torch")
+        dtype = torch.bfloat16 if kind == "bfloat16" else torch.float32
+        return {"sensors": [{"state": torch.tensor([1, value], dtype=dtype)}]}
+
+    def batch(value):
+        return LearningTrajectoryBatch(
+            (replace(_trajectory(_attempt()), initial_observation=observation(value)),)
+        )
+
+    assert compare_trajectory_batches(batch(2), batch(2)) == ()
+    differences = compare_trajectory_batches(batch(2), batch(3))
+    assert len(differences) == 1
+    assert differences[0].path == "trajectories[0].initial_observation.sensors[0].state"
+
+
+def test_oracle_preserves_empty_tensor_shapes():
+    torch = pytest.importorskip("torch")
+    first = replace(_trajectory(_attempt()), initial_observation=torch.empty((0, 2)))
+    second = replace(first, initial_observation=torch.empty((0, 3)))
+    differences = compare_trajectory_batches(
+        LearningTrajectoryBatch((first,)), LearningTrajectoryBatch((second,))
+    )
+    assert len(differences) == 1
+    assert differences[0].path == "trajectories[0].initial_observation"
