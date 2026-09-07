@@ -778,6 +778,24 @@ def test_termination_failure_isolated_and_primary_failure_preserved() -> None:
     assert {task for task, kind, _ in events if kind == "close"} == {"a", "b"}
 
 
+def test_failure_attribution_cannot_replace_backend_error_or_skip_cleanup():
+    class BackendError(RuntimeError):
+        def __setattr__(self, name, value):
+            if name == "runtime_stage":
+                raise AttributeError("backend error is read-only")
+            super().__setattr__(name, value)
+
+    events = []
+    failure = BackendError("generation failed")
+    backend = _Backend({"a": [failure]})
+    environment = _Environment("a", [_final()], events)
+    with pytest.raises(BackendError) as captured:
+        _runtime(backend, {"a": environment}).run(_task("a"))
+    assert captured.value is failure
+    assert ("a", "terminate", "runtime_error") in events
+    assert ("a", "close", None) in events
+
+
 def test_environment_failure_cleans_up_all_slots_and_preserves_exception() -> None:
     events: list[tuple[str, str, Any]] = []
     backend = _Backend({"a": [_Response("unused", "x")], "b": [_Response("unused", "y")]})

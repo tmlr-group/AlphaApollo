@@ -36,6 +36,8 @@ evaluated trajectory becomes a job-local terminal failure and drops its group;
 unrelated complete groups remain trainable. Duplicate, unknown, or inconsistent
 trajectory identities still fail the batch. `last_scheduled_rollout` records the
 postprocessed, eligible trajectories that proceed to collation.
+Dynamic reward filtering uses the actual retained group identities and preserves
+row order, so rejecting a group does not leave configured-batch index holes.
 
 For a reproducible raw baseline, install `JsonlRolloutObserver(path)` on the
 `TrajectoryCollector` with `set_rollout_observer(...)` before setting the

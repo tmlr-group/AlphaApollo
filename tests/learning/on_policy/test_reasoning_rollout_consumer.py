@@ -552,3 +552,41 @@ def test_consumer_rejects_mismatched_reasoning_result_identity() -> None:
             trajectory_ids=["expected"],
             data_sources=["test"],
         )
+
+
+@pytest.mark.parametrize("group_size", [1, 2])
+def test_collector_postprocessor_runs_once_before_eligibility(group_size):
+    from alphaapollo.learning.on_policy.rollout.collector import TrajectoryCollector
+
+    collector = TrajectoryCollector(config=_config(), tokenizer=SimpleNamespace(pad_token_id=0))
+    collector.set_generation_backend(_Backend())
+    collector._rollout_is_train = False
+    called = []
+
+    def postprocess(trajectories, *, is_train):
+        called.append(is_train)
+        return LearningTrajectoryBatch(trajectories.trajectories[:1])
+
+    collector.set_trajectory_postprocessor(postprocess)
+    batch = SimpleNamespace(
+        batch=np.zeros((2, 1)),
+        non_tensor_batch={"env_kwargs": np.asarray([{"case": 1}, {"case": 2}], dtype=object)},
+    )
+    provider = EnvironmentProvider(_Pool(), lambda slot, payload: _Environment(slot, payload))
+    if group_size == 2:
+        with pytest.raises(RolloutBatchError):
+            collector.vanilla_multi_turn_loop(batch, provider, group_size=group_size)
+        assert collector.reasoning_consumer.last_scheduled_rollout is None
+    else:
+        rows, rewards, lengths, success, ids, tools = collector.vanilla_multi_turn_loop(
+            batch, provider, group_size=group_size
+        )
+        assert len(rows) == len(rewards) == len(lengths) == len(ids) == len(tools) == 1
+        assert (
+            rows[0][0]["traj_uid"]
+            == collector.reasoning_consumer.last_scheduled_rollout.trajectories.trajectories[
+                0
+            ].trajectory_id
+        )
+        assert len(success["success_rate"]) == 1
+    assert called == [False]

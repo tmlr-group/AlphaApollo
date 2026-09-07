@@ -270,6 +270,8 @@ class SequentialRolloutScheduler:
         admitted = {job.job_id: job for job in admitted_jobs}
         if len(admitted) != len(admitted_jobs):
             raise ValueError("admitted job identities must be globally unique")
+        if len({job.trajectory_id for job in admitted_jobs}) != len(admitted_jobs):
+            raise ValueError("admitted trajectory identities must be globally unique")
         attempt_jobs = [attempt.job.job_id for attempt in attempts]
         if len(attempt_jobs) != len(set(attempt_jobs)) or set(attempt_jobs) != set(admitted):
             raise ValueError("sequential attempts must exactly cover admitted jobs once")

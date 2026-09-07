@@ -536,7 +536,12 @@ class AlphaApolloAgentRuntime(AgentRuntime):
             primary_error = exc
             # Preserve the original exception type and cleanup semantics while
             # letting Learning attribute a shared failure to its Runtime stage.
-            exc.runtime_stage = current_stage
+            try:
+                exc.runtime_stage = current_stage
+            except Exception:
+                # Some backend exception types prohibit new attributes. Failure
+                # attribution must never replace the error or skip cleanup.
+                pass
             active_mask = [slot.active for slot in slots] if init_completed else [True] * len(slots)
             reason = "cancelled" if _is_cancellation(exc) else "runtime_error"
             try:

@@ -396,6 +396,22 @@ def test_sequential_scheduler_rejects_empty_admission_before_callbacks() -> None
     assert evaluate_called is False
 
 
+def test_admission_rejects_trajectory_identity_shared_across_groups():
+    first = _attempt(0, group_id="a")
+    second = replace(
+        _attempt(1, group_id="b"),
+        job=replace(_job(1, group_id="b"), trajectory_id=first.job.trajectory_id),
+    )
+    groups = tuple(RolloutGroupAdmission(a.job.group_id, (a.job,)) for a in (first, second))
+    with pytest.raises(ValueError, match="trajectory identities must be globally unique"):
+        SequentialRolloutScheduler().run(
+            groups,
+            (first, second),
+            execute=lambda _: pytest.fail("must reject before Runtime"),
+            evaluate=lambda _: pytest.fail("must reject before evaluation"),
+        )
+
+
 def test_batch_failure_cancels_every_attempt_without_fabricating_trajectory() -> None:
     attempt = _attempt()
     admission = RolloutGroupAdmission("group", (attempt.job,))
