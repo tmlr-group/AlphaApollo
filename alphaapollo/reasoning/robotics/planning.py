@@ -318,10 +318,11 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
         initial_state_index = metadata.get(sample_index_key)
         if not isinstance(suite, str) or not suite:
             raise PreparedRobotRowError(f"prepared robotics row {row_index} has invalid suite")
-        if suite not in {item.name for item in profile.suites}:
-            raise PreparedRobotRowError(
-                f"prepared robotics row {row_index} suite {suite!r} is absent from the Profile"
-            )
+        # A prepared dataset can cover more suites than this evaluation.
+        # Resolve suite-specific Profile budgets only for requested coverage;
+        # build_episode_plan already checks that coverage belongs to the Profile.
+        if suite not in request.coverage.suites:
+            continue
         if isinstance(task_index, bool) or not isinstance(task_index, int) or task_index < 0:
             raise PreparedRobotRowError(f"prepared robotics row {row_index} has invalid task_index")
         if not isinstance(task_name, str) or not task_name:
