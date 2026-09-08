@@ -268,6 +268,7 @@ def _external_initial_prompt(
     *,
     prompt: str,
     workspace: Path,
+    memory_context: object = None,
 ) -> str:
     """Project one Environment-owned initial observation for an external CLI.
 
@@ -278,6 +279,17 @@ def _external_initial_prompt(
     instead of silently dropping images.
     """
 
+    # Recall belongs to the agent, not the Environment that authored this observation.
+    if isinstance(memory_context, str) and memory_context.strip():
+        if isinstance(observation, str):
+            observation = f"{observation}\n\n{memory_context}"
+        elif isinstance(observation, Sequence) and not isinstance(observation, (str, bytes)):
+            observation = [*observation, {"type": "text", "text": memory_context}]
+        else:
+            raise TypeError(
+                "cannot attach agent memory context to an environment "
+                f"observation of type {type(observation).__name__}"
+            )
     # Match the Environment contract: this value has already been selected as
     # model input, so ordinary free-form phrases inside it are not structural
     # evidence of evaluator-only data.  Wrapping it also keeps this second gate
@@ -583,6 +595,30 @@ def _continuation_messages(draft: _TurnDraft) -> list[dict[str, Any]]:
     return messages
 
 
+def _environment_outcome(outcome: ExternalRunOutcome) -> ExternalRunOutcome:
+    """Keep Codex-owned tools in metadata, outside the Environment step sequence."""
+
+    native = tuple(
+        event
+        for event in outcome.events
+        if event.raw.get("type") in {"command_execution", "file_change", "web_search"}
+        or (event.raw.get("type") == "mcp_tool_call" and event.raw.get("server") != "alphaapollo")
+    )
+    if not native:
+        return outcome
+    native_ids = {id(event) for event in native}
+    return replace(
+        outcome,
+        events=tuple(event for event in outcome.events if id(event) not in native_ids),
+        provider_metadata={
+            **outcome.provider_metadata,
+            "external_tool_events": [
+                dict(event.raw) for event in native if event.kind == "tool_call"
+            ],
+        },
+    )
+
+
 def project_outcome(
     task: AgentTask,
     outcome: ExternalRunOutcome,
@@ -612,6 +648,8 @@ def project_outcome(
     ):
         raise ValueError("rejected_post_termination_calls must be a non-negative integer")
 
+    if environment_transitions is not None:
+        outcome = _environment_outcome(outcome)
     drafts = _split_turns(outcome.events)
     if (
         environment_transitions is not None
@@ -1139,8 +1177,18 @@ class ExternalAgentRuntime(AgentRuntime):
                                     initial_observation,
                                     prompt=session_task.prompt,
                                     workspace=workspaces[index],
+                                    memory_context=task.metadata.get("agent_memory_context"),
                                 ),
                             )
+                        else:
+                            memory_context = task.metadata.get("agent_memory_context")
+                            if isinstance(memory_context, str) and memory_context.strip():
+                                memory_suffix = f"\n\n{memory_context}"
+                                if not session_task.prompt.endswith(memory_suffix):
+                                    session_task = replace(
+                                        session_task,
+                                        prompt=f"{session_task.prompt}{memory_suffix}",
+                                    )
                         from alphaapollo.reasoning.runtime.external.bridge import (
                             environment_socket as socket_bridge,
                         )
@@ -1175,6 +1223,7 @@ class ExternalAgentRuntime(AgentRuntime):
                         )
                     transitions: list[EnvironmentTransition] | None = None
                     if environment is not None:
+                        outcome = _environment_outcome(outcome)
                         assert environment_socket is not None
                         environment_socket.close()
                         if environment_socket.errors:

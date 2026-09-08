@@ -13,8 +13,11 @@ the leaf does not define is rejected.
 
 from __future__ import annotations
 
+import json
 import shlex
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +52,7 @@ def _environment(prepared_build: Path, tmp_path: Path) -> dict[str, str]:
         "ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY": "openpi-assets/pi05_libero",
         "ALPHAAPOLLO_AGENT_BASE_URL": "http://127.0.0.1:8001/v1",
         "ALPHAAPOLLO_AGENT_MODEL": "served-model",
+        "ALPHAAPOLLO_PI_PROVIDER": "openai-codex",
     }
 
 
@@ -69,7 +73,7 @@ def _run(
 @pytest.mark.parametrize(
     "arguments, message",
     [
-        (("--agent-runtime", "codex"), "--agent-runtime must be 'alphaapollo' or 'pi'"),
+        (("--agent-runtime", "unknown"), "--agent-runtime must be"),
         (("--codex-auth", "api_key"), "unknown option"),
         (("--codex-auth=subscription",), "unknown option"),
     ],
@@ -115,16 +119,17 @@ def _composed(
     return compose_config_mapping(config)
 
 
-def test_pi_dry_run_selects_the_configured_default_leaf_without_native_agent_settings(
+@pytest.mark.parametrize("agent", ["codex", "pi"])
+def test_external_dry_run_selects_the_shared_adapter_without_native_agent_endpoint(
     prepared_build: Path,
     tmp_path: Path,
+    agent: str,
 ) -> None:
     env = _environment(prepared_build, tmp_path)
     env.pop("ALPHAAPOLLO_AGENT_BASE_URL")
-    env.pop("ALPHAAPOLLO_AGENT_MODEL")
 
     completed = subprocess.run(
-        ["bash", str(SCRIPT), "--agent-runtime", "pi", "--dry-run"],
+        ["bash", str(SCRIPT), "--agent-runtime", agent, "--dry-run"],
         capture_output=True,
         text=True,
         env=env,
@@ -132,9 +137,97 @@ def test_pi_dry_run_selects_the_configured_default_leaf_without_native_agent_set
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert "libero_openpi_pi05_pi_agentic.yaml" in completed.stdout
+    assert f"libero_openpi_pi05_{agent}_agentic.yaml" in completed.stdout
     assert "ALPHAAPOLLO_AGENT_BASE_URL" not in completed.stderr
     assert "ALPHAAPOLLO_AGENT_MODEL" not in completed.stderr
+
+
+@pytest.mark.parametrize(
+    "driver,agent",
+    [("agent", "alphaapollo"), ("direct", "alphaapollo"), ("agent", "pi"), ("agent", "codex")],
+)
+@pytest.mark.parametrize("deployment", ["local", "remote"])
+def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
+    prepared_build: Path, tmp_path: Path, driver: str, agent: str, deployment: str
+) -> None:
+    # Execute the real shell path in a disposable checkout. The final Python
+    # command composes its generated config, without starting any model or robot.
+    checkout = tmp_path / "checkout"
+    script = checkout / "examples/robotics/run_libero.sh"
+    script.parent.mkdir(parents=True)
+    shutil.copy2(SCRIPT, script)
+    shutil.copytree(RUNS_DIR, script.parent / "configs/runs")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python = bin_dir / "python"
+    python_impl = bin_dir / "python_impl.py"
+    python_impl.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from alphaapollo.workflows.config import compose_config_mapping, parse_run_config\n"
+        "path = Path(sys.argv[sys.argv.index('--config') + 1])\n"
+        "raw = compose_config_mapping(path)\n"
+        "parse_run_config(raw, base_dir=path.parent)\n"
+        "print(json.dumps({'config': raw, 'path': str(path)}))\n"
+    )
+    python.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(python_impl))} "$@"\n'
+    )
+    python.chmod(0o755)
+    for cli in ("pi", "codex"):
+        executable = bin_dir / cli
+        executable.write_text("#!/bin/sh\nexit 0\n")
+        executable.chmod(0o755)
+    env = _environment(prepared_build, tmp_path)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["PYTHONPATH"] = str(REPOSITORY_ROOT)
+    if deployment == "remote":
+        env.pop("ALPHAAPOLLO_OPENPI_CHECKPOINT")
+
+    completed = subprocess.run(
+        [
+            "bash",
+            str(script),
+            "--driver",
+            driver,
+            "--agent-runtime",
+            agent,
+            "--openpi",
+            deployment,
+            "--openpi-host",
+            "robot.example.test",
+            "--openpi-port",
+            "8123",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    emitted = json.loads(completed.stdout.splitlines()[-1])
+    options = emitted["config"]["deployment"]["options"]
+    assert (
+        options["expected"]["checkpoint_identity"] == env["ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY"]
+    )
+    if deployment == "remote":
+        assert options["lifecycle"] == "external"
+        assert options["host"] == "robot.example.test"
+        assert options["port"] == 8123
+        assert "checkpoint" not in options
+        assert "shutdown_timeout_s" not in options
+        assert not Path(emitted["path"]).exists()
+    else:
+        assert options["lifecycle"] == "managed"
+        assert options["checkpoint"] == env["ALPHAAPOLLO_OPENPI_CHECKPOINT"]
+        assert Path(emitted["path"]).is_file()
+    if driver == "agent" and agent in {"codex", "pi"}:
+        runtime = emitted["config"]["runtimes"]["robot_agent"]["options"]
+        assert runtime["agent"] == agent
+        assert runtime["session"]["model"] == env["ALPHAAPOLLO_AGENT_MODEL"]
+        if agent == "pi":
+            assert runtime["session"]["provider"] == env["ALPHAAPOLLO_PI_PROVIDER"]
 
 
 def test_pi_runtime_is_rejected_for_the_direct_driver(
@@ -179,7 +272,10 @@ def test_pi_runtime_rejects_tool_and_perception_overrides(
     )
 
     assert completed.returncode == 2
-    assert "--tools and --perception-* are fixed for --agent-runtime pi" in completed.stderr
+    assert (
+        "--tools and --perception-* are fixed for external agent runtime recipes"
+        in completed.stderr
+    )
 
 
 def test_the_perception_override_applies_to_the_shipped_leaf(

@@ -17,6 +17,7 @@ from typing import Any
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 LIBERO_REVISION = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
+LIBEROPRO_REVISION = "13613f0cc90e3869b157d34f7a88e7d6041cd423"
 OPENPI_REVISION = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
 
 EXACT_DISTRIBUTIONS = {
@@ -305,6 +306,7 @@ def verify_environment() -> dict[str, Any]:
 
     versions = verify_distribution_versions()
     verify_source_checkout(REPOSITORY_ROOT / "third_party" / "libero", LIBERO_REVISION)
+    verify_source_checkout(REPOSITORY_ROOT / "third_party" / "liberopro", LIBEROPRO_REVISION)
     verify_source_checkout(REPOSITORY_ROOT / "third_party" / "openpi", OPENPI_REVISION)
     config_file = verify_libero_config(REPOSITORY_ROOT, venv)
     source_registration = verify_libero_source_registration(REPOSITORY_ROOT, venv)

@@ -13,3 +13,6 @@
 [submodule "third_party/calvin_env"]
 	path = third_party/calvin_env
 	url = https://github.com/mees/calvin_env.git
+[submodule "third_party/liberopro"]
+	path = third_party/liberopro
+	url = https://github.com/Zxy-MLlab/LIBERO-PRO.git

@@ -1379,3 +1379,50 @@ def test_a_driver_perception_error_names_the_key_the_operator_wrote(tmp_path: Pa
 
     assert "driver.options.perception" in str(error.value)
     assert "environment.options.providers" not in str(error.value)
+
+
+@pytest.mark.parametrize("agent", ["codex", "pi"])
+def test_explicit_external_robotics_uses_shared_tool_bridge(tmp_path: Path, agent: str) -> None:
+    raw = _configured_default_pi_raw_config(tmp_path)
+    options = raw["runtimes"]["robot_agent"]["options"]
+    options.update(agent=agent, model="test-model", session={"model": "test-model"})
+    if agent == "pi":
+        options["session"]["provider"] = "openai-codex"
+    config = parse_run_config(raw)
+    resources_module.validate_composition_config(config)
+    session = resources_module._external_session_options(
+        config.runtimes["robot_agent"],
+        ("vla_act", "finish"),
+        where="runtime",
+        environment_backed=True,
+    )
+    assert "--environment-socket" in session["mcp_servers"]["alphaapollo"]["args"]
+    if agent == "codex":
+        assert session["mcp_auto_approve_tools"] == {"alphaapollo": ["vla_act", "finish"]}
+    else:
+        assert session["provider"] == "openai-codex"
+        assert session["tool_mode"] == "no_builtin"
+    options["session"]["model"] = "different-model"
+    with pytest.raises(ConfigError, match="must match"):
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+
+def test_codex_bridge_rejects_conflicting_explicit_approvals(tmp_path: Path) -> None:
+    raw = _configured_default_pi_raw_config(tmp_path)
+    options = raw["runtimes"]["robot_agent"]["options"]
+    options.update(
+        agent="codex",
+        model="test-model",
+        session={
+            "model": "test-model",
+            "mcp_auto_approve_tools": {"alphaapollo": ["finish"]},
+        },
+    )
+    config = parse_run_config(raw)
+    with pytest.raises(ConfigError, match="must match the granted tool ids"):
+        resources_module._external_session_options(
+            config.runtimes["robot_agent"],
+            ("vla_act", "finish"),
+            where="runtime",
+            environment_backed=True,
+        )

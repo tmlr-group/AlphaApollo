@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import shutil
@@ -255,6 +256,91 @@ def test_parallel_calls_never_share_the_one_sandbox() -> None:
     anyio.run(_run)
 
     assert probe.max_active == 1
+
+
+@pytest.mark.parametrize("cancelled_command", ["first", "second"])
+def test_mcp_cancellation_discards_only_work_that_has_not_started(
+    monkeypatch: pytest.MonkeyPatch, cancelled_command: str
+) -> None:
+    from mcp import types
+    from mcp.shared.exceptions import McpError
+
+    from alphaapollo.common.execution.tools import mcp as shared_mcp
+
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    class Bridge:
+        def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+            command = action["function"]["arguments"]["command"]
+            calls.append(command)
+            if command == "first":
+                entered.set()
+                assert release.wait(5)
+            return _ok_result()
+
+    server = tool_bridge.build_server(Bridge(), CONTEXT, tool_ids=("bash",))
+
+    async def run() -> None:
+        queued = anyio.Event()
+        cancelled = anyio.Event()
+        submit = concurrent.futures.ThreadPoolExecutor.submit
+        dispatch = shared_mcp._dispatch_in_worker
+
+        def observe_submit(executor: Any, fn: Any, action: Any, context: Any) -> Any:
+            future = submit(executor, fn, action, context)
+            if action["function"]["arguments"]["command"] == "second":
+                queued.set()
+            return future
+
+        async def observe_dispatch(executor: Any, bridge: Any, action: Any, context: Any) -> Any:
+            try:
+                return await dispatch(executor, bridge, action, context)
+            finally:
+                if action["function"]["arguments"]["command"] == cancelled_command:
+                    cancelled.set()
+
+        monkeypatch.setattr(concurrent.futures.ThreadPoolExecutor, "submit", observe_submit)
+        monkeypatch.setattr(shared_mcp, "_dispatch_in_worker", observe_dispatch)
+        async with memory.create_connected_server_and_client_session(server) as client:
+
+            async def call(command: str) -> None:
+                if command == cancelled_command:
+                    with pytest.raises(McpError, match="Request cancelled"):
+                        await client.call_tool("bash", {"command": command})
+                else:
+                    await client.call_tool("bash", {"command": command})
+
+            async with anyio.create_task_group() as group:
+                try:
+                    first_id = client._request_id
+                    group.start_soon(call, "first")
+                    with anyio.fail_after(3):
+                        while not entered.is_set():
+                            await anyio.sleep(0.01)
+                        second_id = client._request_id
+                        group.start_soon(call, "second")
+                        await queued.wait()
+                        await client.send_notification(
+                            types.ClientNotification(
+                                types.CancelledNotification(
+                                    params=types.CancelledNotificationParams(
+                                        requestId=(
+                                            first_id if cancelled_command == "first" else second_id
+                                        ),
+                                        reason="cancel requested work",
+                                    )
+                                )
+                            )
+                        )
+                        await cancelled.wait()
+                finally:
+                    release.set()
+
+    anyio.run(run)
+
+    assert calls == (["first", "second"] if cancelled_command == "first" else ["first"])
 
 
 def test_mcp_call_steps_the_runtime_owned_environment(tmp_path: Path) -> None:
@@ -781,6 +867,7 @@ def test_the_environment_entrypoint_serves_tools_over_real_stdio(tmp_path: Path)
 
 def test_the_bridge_declaration_names_this_interpreter_and_its_limits() -> None:
     assert alphaapollo_bridge(tool_ids=("read", "bash"), timeout_s=30, max_tool_calls=4) == {
+        "env": {"PYTHONPATH": str(Path(tool_bridge.__file__).resolve().parents[5])},
         # sys.executable, not `python`: the CLI inherits the operator's PATH.
         "command": sys.executable,
         "args": [
@@ -826,7 +913,7 @@ def test_claude_argv_pins_the_run_to_the_declared_servers() -> None:
 
 def test_codex_argv_appends_bridge_overrides_after_explicit_ones() -> None:
     argv = CodexSession(
-        sandbox=None,
+        mcp_auto_approve_tools={"alphaapollo": ["bash"]},
         config_overrides=("model_provider=oss",),
         mcp_servers={"alphaapollo": {"command": "python", "args": ["-m", BRIDGE_MODULE]}},
     ).argv()
@@ -834,10 +921,9 @@ def test_codex_argv_appends_bridge_overrides_after_explicit_ones() -> None:
     assert argv[argv.index("model_provider=oss") + 1] == "-c"
     assert 'mcp_servers.alphaapollo.command="python"' in argv
     assert f'mcp_servers.alphaapollo.args=["-m", "{BRIDGE_MODULE}"]' in argv
-    # codex exec cannot answer an approval request any other way, and the CLI
-    # refuses --approve-for-me together with -s.
-    assert "--approve-for-me" in argv
-    assert "-s" not in argv
+    assert 'mcp_servers.alphaapollo.tools.bash.approval_mode="approve"' in argv
+    assert "--approve-for-me" not in argv
+    assert argv[argv.index("-s") + 1] == "read-only"
 
 
 def test_pi_loads_the_bundled_extension_and_keeps_its_credentials() -> None:
@@ -863,11 +949,9 @@ def test_each_agent_refuses_the_setting_that_would_silently_drop_the_bridge() ->
     # --safe-mode disables MCP servers even when named on the command line.
     with pytest.raises(ValueError, match="safe_mode"):
         ClaudeCodeSession(safe_mode=True, mcp_servers=stdio)
-    # --approve-for-me is the only way codex exec can answer an approval
-    # request, and it cannot be combined with -s.
-    with pytest.raises(ValueError, match="sandbox=None"):
-        CodexSession(sandbox="read-only", mcp_servers=stdio)
-    with pytest.raises(ValueError, match="only meaningful"):
+    with pytest.raises(ValueError, match="explicit auto-approved tool ids"):
+        CodexSession(mcp_servers=stdio)
+    with pytest.raises(ValueError, match="sandbox must be"):
         CodexSession(sandbox=None)
     # --no-tools would disable extension tools too; the default mode would leave
     # pi's own tools beside ours.
@@ -1429,3 +1513,39 @@ def test_an_unresolvable_id_says_both_catalogs_were_consulted() -> None:
     assert workspace_only.value.__cause__ is not None
     assert environment_backed.value.__cause__ is not None
     assert "neither the workspace catalog" in str(environment_backed.value)
+
+
+def test_mcp_catalog_uses_runtime_environment_schema_and_refuses_ungranted_tools(
+    tmp_path: Path,
+) -> None:
+    from alphaapollo.common.execution.tools.robotics import vla_act_spec
+
+    narrowed = vla_act_spec(max_actions_limit=3)
+
+    class Environment:
+        def tool_specs(self) -> tuple[Any, ...]:
+            return (narrowed,)
+
+        def step(self, action: Any) -> Any:
+            raise AssertionError("catalog discovery must not execute an action")
+
+    owner = RuntimeEnvironmentSocket(Environment(), tmp_path / ENVIRONMENT_SOCKET_NAME)
+    bridge = EnvironmentSocketToolBridge(tmp_path / ENVIRONMENT_SOCKET_NAME)
+    try:
+        server = tool_bridge.build_server(
+            bridge, CONTEXT, tool_ids=("vla_act",), environment_owned=True
+        )
+
+        async def discover() -> Any:
+            async with memory.create_connected_server_and_client_session(
+                server, raise_exceptions=True
+            ) as client:
+                return await client.list_tools()
+
+        listed = anyio.run(discover)
+        assert listed.tools[0].inputSchema == narrowed.to_openai_tool()["function"]["parameters"]
+        assert owner.transitions == ()
+        with pytest.raises(KeyError, match="finish"):
+            tool_bridge.build_server(bridge, CONTEXT, tool_ids=("finish",), environment_owned=True)
+    finally:
+        owner.close()

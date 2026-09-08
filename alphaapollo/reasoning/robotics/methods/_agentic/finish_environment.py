@@ -40,6 +40,9 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
             raise TypeError("environment must be a RobotEnvironment")
         self._environment = environment
 
+    def tool_specs(self) -> tuple[Any, ...]:
+        return self._environment.tool_specs()
+
     def init(self, context: EnvironmentContext) -> EnvironmentInitResult:
         return self._environment.init(context)
 

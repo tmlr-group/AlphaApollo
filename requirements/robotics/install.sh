@@ -172,11 +172,12 @@ preflight_submodule() {
 }
 
 preflight_submodule third_party/libero
+preflight_submodule third_party/liberopro
 preflight_submodule third_party/openpi
 
 echo "Initializing pinned Robotics sources"
 GIT_LFS_SKIP_SMUDGE=1 git -C "$REPOSITORY_ROOT" submodule update --init --depth 1 \
-  --checkout -- third_party/libero third_party/openpi
+  --checkout -- third_party/libero third_party/liberopro third_party/openpi
 
 verify_submodule() {
   local path="$1"
@@ -198,6 +199,10 @@ verify_submodule() {
 }
 
 verify_submodule third_party/libero \
+  setup.py \
+  libero/libero/benchmark/__init__.py \
+  libero/libero/envs/__init__.py
+verify_submodule third_party/liberopro \
   setup.py \
   libero/libero/benchmark/__init__.py \
   libero/libero/envs/__init__.py

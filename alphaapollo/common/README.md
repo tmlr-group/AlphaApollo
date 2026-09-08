@@ -85,6 +85,9 @@ primitive. Their filenames are kept stable for import compatibility:
   Protected labels do not cross this grading boundary. Bio grading code imports
   this package directly; the former `execution/bio/evaluation/` compatibility
   package has been removed.
+- `execution/tools/mcp.py` owns MCP server projection for every tool bridge;
+  `execution/tools/mcp_content.py` validates shared inline text/image blocks.
+  The external runtime content module re-exports these converters for compatibility.
 - `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
   executor. `environment/bio/environment.py` binds that executor to the shared
   `DefaultEnvironment` grant and budget policy.

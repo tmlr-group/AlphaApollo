@@ -784,12 +784,6 @@ def _external_session_options(
         session["model"] = runtime_model
     if environment_backed:
         agent = options["agent"]
-        if agent == "codex":
-            raise ConfigError(
-                f"{where} cannot use an Environment because Codex cannot disable all "
-                "native execution tools; use environment.type 'none' or agent "
-                "'codex_via_pi'"
-            )
         if agent == "claude_code":
             native_tools = session.get("tools")
             if native_tools not in (None, (), []):
@@ -814,6 +808,8 @@ def _external_session_options(
                     "Environment owns Pi's tools"
                 )
             session["isolate_discovery"] = True
+        elif agent == "codex":
+            pass  # Native tool activity is recorded separately from Environment steps.
         elif agent == "fake":
             if tool_ids:
                 raise ConfigError(
@@ -842,6 +838,27 @@ def _external_session_options(
         )
     else:
         declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(tool_ids=tool_ids)
+    if options["agent"] == "codex":
+        configured_approvals = session.get("mcp_auto_approve_tools")
+        if configured_approvals is not None and not isinstance(configured_approvals, Mapping):
+            raise ConfigError(f"{where}.options.session.mcp_auto_approve_tools must be a mapping")
+        approvals = dict(configured_approvals or {})
+        configured_bridge_tools = approvals.get(BRIDGE_SERVER_NAME)
+        if configured_bridge_tools is not None:
+            if isinstance(configured_bridge_tools, (str, bytes)) or not isinstance(
+                configured_bridge_tools, Sequence
+            ):
+                raise ConfigError(
+                    f"{where}.options.session.mcp_auto_approve_tools"
+                    f".{BRIDGE_SERVER_NAME} must be a sequence"
+                )
+            if tuple(configured_bridge_tools) != tuple(tool_ids):
+                raise ConfigError(
+                    f"{where}.options.session.mcp_auto_approve_tools"
+                    f".{BRIDGE_SERVER_NAME} must match the granted tool ids"
+                )
+        approvals[BRIDGE_SERVER_NAME] = list(tool_ids)
+        session["mcp_auto_approve_tools"] = approvals
     session["mcp_servers"] = declared
     return session
 
@@ -1830,6 +1847,22 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             require_model=True,
         )
     if runtime.type == "external":
+        configured_default = _uses_pi_configured_default(runtime_options)
+        if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
+            raise ConfigError(
+                "configured-default Pi robotics requires session.configured_default=true"
+            )
+        if not configured_default:
+            if runtime_options["agent"] not in {"codex", "pi"}:
+                raise ConfigError("external robotics requires agent 'codex' or 'pi'")
+            if config.execution.scope != "diagnostic":
+                raise ConfigError("external robotics runs are diagnostic-only")
+            session = runtime_options.get("session", {})
+            if session.get("model") != runtime_options["model"]:
+                raise ConfigError("external robotics session.model must match runtime model")
+            if runtime_options["agent"] == "pi" and not session.get("provider"):
+                raise ConfigError("external Pi robotics requires session.provider")
+            return
         if config.execution.scope != "diagnostic":
             raise ConfigError("configured-default Pi robotics runs are diagnostic-only")
         if runtime_options["agent"] != "pi":
@@ -2219,7 +2252,9 @@ def compose_robotics_evaluation_resources(
     if config.driver.type == "agent":
         driver_options = _thaw_json(config.driver.options)
         runtime_resource = config.runtimes[driver_options["runtime"]]
-        if runtime_resource.type == "external":
+        if runtime_resource.type == "external" and _uses_pi_configured_default(
+            runtime_resource.options
+        ):
             from alphaapollo.reasoning.runtime.external.agents.pi import (
                 probe_pi_cli_version,
                 probe_pi_configured_default,
@@ -2367,7 +2402,9 @@ def compose_robotics_evaluation_resources(
             runtime_resource = config.runtimes[runtime_name]
             runtime_options = _thaw_json(runtime_resource.options)
             runtime_max_turns = (
-                None if pi_configured_default else int(runtime_options.get("max_turns", 6))
+                None
+                if runtime_resource.type == "external"
+                else int(runtime_options.get("max_turns", 6))
             )
             granted_tools = validate_evaluation_tool_ids(
                 _configured_runtime_tools(runtime_resource, where=f"runtime {runtime_name!r}")
@@ -2415,7 +2452,7 @@ def compose_robotics_evaluation_resources(
             bridge.bind_runtime(runtime)
             evaluation_method = AgenticEvaluationMethod(bridge)
             sampling = dict(runtime_options.get("sampling", {}))
-            if runtime_resource.type == "external":
+            if pi_configured_default:
                 if pi_runner_version is None:
                     raise RuntimeError("external Pi runner version was not resolved")
                 session = dict(runtime_options.get("session", {}))
@@ -2443,6 +2480,38 @@ def compose_robotics_evaluation_resources(
                     "seed": None,
                     "tool_choice": None,
                     "reasoning": "provider_default",
+                }
+            elif runtime_resource.type == "external":
+                session = dict(runtime_options.get("session", {}))
+                generation_identity = {
+                    "type": "external",
+                    "agent": runtime_options["agent"],
+                    "model": session["model"],
+                    "provider": session.get("provider"),
+                    "identity_verified": False,
+                    "model_selection": "explicit",
+                    "config": {
+                        "session_timeout_s": session.get("timeout_s", 600),
+                        "post_termination_grace_s": runtime_options.get(
+                            "post_termination_grace_s", 30
+                        ),
+                        "thinking": session.get("thinking"),
+                        "sandbox": session.get("sandbox", "read-only")
+                        if runtime_options["agent"] == "codex"
+                        else None,
+                        "session_config_sha256": hashlib.sha256(
+                            json.dumps(session, sort_keys=True, separators=(",", ":")).encode()
+                        ).hexdigest(),
+                    },
+                }
+                image_history_messages = session.get("image_history_messages")
+                sampling_identity = {
+                    "temperature": None,
+                    "max_tokens": None,
+                    "top_p": None,
+                    "seed": None,
+                    "tool_choice": None,
+                    "reasoning": session.get("thinking", "provider_default"),
                 }
             else:
                 generation_backend_config = runtime_options["backend"]
@@ -2881,6 +2950,7 @@ def _validate_libero_backend_options(value: object) -> None:
             "camera_height",
             "camera_width",
             "environment_version",
+            "asset_root",
             "record_dir",
             "record_fps",
             "enable_depth",
@@ -2901,6 +2971,8 @@ def _validate_libero_backend_options(value: object) -> None:
             options["environment_version"],
             "environment.options.backend.options.environment_version",
         )
+    if "asset_root" in options:
+        _non_empty_string(options["asset_root"], "environment.options.backend.options.asset_root")
     if "record_dir" in options:
         _non_empty_string(
             options["record_dir"],
@@ -3040,6 +3112,7 @@ def _libero_robot_backend(
         ),
         camera_width=(options.get("camera_width", 256) if camera_width is None else camera_width),
         environment_version=options.get("environment_version"),
+        asset_root=options.get("asset_root"),
         record_dir=options.get("record_dir"),
         record_fps=options.get("record_fps", 20),
         enable_depth=options.get("enable_depth", False),

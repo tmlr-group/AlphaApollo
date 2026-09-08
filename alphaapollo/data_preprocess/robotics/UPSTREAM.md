@@ -228,10 +228,29 @@ between profile, prepared task, and executing backend.
 
 ## LIBERO-Pro upstream and provenance boundary
 
-The RPent package integration was removed. Native LIBERO-Pro source, dataset,
-asset, and runtime requirements are tracked in issue #463 and will be added by
-the `liberopro_native_v1` implementation. No packaged LIBERO-Pro distribution
-is an accepted source of benchmark identity.
+Native LIBERO-Pro follows issue #463 and profile `liberopro_native_v1`:
+
+- Official source: `Zxy-MLlab/LIBERO-PRO` at
+  `13613f0cc90e3869b157d34f7a88e7d6041cd423`, installed as `third_party/liberopro`.
+- Published assets: `zhouxueyang/LIBERO-Pro` at HF revision
+  `c86fc3b8293185a6f373677018ff3e37f8391602`.
+- The complete native benchmark contains 16 `object/swap/lan/task` cells;
+  unpublished `*_env` cells are outside its denominator.
+- `prepare_liberopro --prepare-assets` creates the AlphaApollo input manifest
+  from downloaded files only after checking their pinned upstream identities.
+  This manifest is not supplied by the HF dataset. The command also writes
+  verified upstream tree metadata for offline preparation.
+- Task preparation validates the Pro checkout revision and source integrity before
+  importing its registry, and validates asset contents before loading initial states.
+  The runtime requires each prepared asset path to match its registry task as well
+  as its recorded hash before reset.
+- The Python preparer includes `environment_version` in the build identity. Reusing
+  a build with a different version is rejected; use a separate output root or
+  explicitly rebuild with `if_exists="refresh"`. Builds created before this field
+  was fingerprinted also require rebuilding.
+
+See [asset preparation commands](../README.md#prepare-libero-pro-task-metadata).
+No packaged LIBERO-Pro distribution is an accepted source of benchmark identity.
 
 ## RoboCasa365 upstream and provenance boundary
 
