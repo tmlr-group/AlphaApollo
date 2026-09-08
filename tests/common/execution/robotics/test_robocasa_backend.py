@@ -151,6 +151,52 @@ def test_runtime_provenance_checks_measured_sources(monkeypatch, tmp_path, fault
         }
 
 
+@pytest.mark.parametrize("tracked", [False, True], ids=["archive-in-venv", "tracked-source"])
+def test_runtime_provenance_requires_git_to_track_the_imported_package(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tracked: bool
+) -> None:
+    """Use real Git discovery: an ignored venv inherits its parent project's HEAD."""
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(tmp_path), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout.strip()
+
+    git("init")
+    (tmp_path / ".gitignore").write_text(".venv/\n")
+    modules = {}
+    for name in ("robocasa", "robosuite"):
+        package = tmp_path / ("src" if tracked else ".venv/lib/python/site-packages") / name
+        package.mkdir(parents=True)
+        source = package / "__init__.py"
+        source.write_text("# Installed package fixture.\n")
+        modules[name] = SimpleNamespace(__file__=str(source))
+    git("add", ".")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture")
+    revision = git("rev-parse", "HEAD")
+    monkeypatch.setattr(robocasa_backend.importlib, "import_module", modules.__getitem__)
+    task = replace(
+        _task(source_revision=revision),
+        environment_version=f"robocasa-{revision}+robosuite-{revision}",
+    )
+    if tracked:
+        assert robocasa_backend._runtime_provenance(task) == {
+            "benchmark": "robocasa",
+            "revision": revision,
+            "robosuite_revision": revision,
+        }
+    else:
+        # Neither a matching declaration nor a mismatched declaration makes
+        # the enclosing project's commit evidence for the installed packages.
+        assert robocasa_backend._runtime_provenance(task) is None
+        task = replace(task, environment_version=f"robocasa-{'a' * 40}+robosuite-{'b' * 40}")
+        assert robocasa_backend._runtime_provenance(task) is None
+
+
 def test_robocasa_backend_rebuilds_exact_scene_and_uses_native_success(
     tmp_path: Path,
 ) -> None:

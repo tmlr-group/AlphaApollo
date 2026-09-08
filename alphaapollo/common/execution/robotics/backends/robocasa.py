@@ -293,6 +293,15 @@ def _runtime_provenance(task: RobotTask) -> dict[str, Any] | None:
             raise _RoboCasaEvidenceValueError(f"cannot locate imported {name} source")
         root = Path(source).resolve().parent
         try:
+            # Git discovery can escape an ignored .venv into its enclosing
+            # project. Its HEAD is evidence only if it tracks this package.
+            subprocess.run(
+                ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", Path(source).name],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
             measured = subprocess.run(
                 ["git", "-C", str(root), "rev-parse", "HEAD"],
                 check=True,
