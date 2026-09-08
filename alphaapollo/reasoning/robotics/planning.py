@@ -118,11 +118,11 @@ class EvaluationCoverage:
 
 @dataclass(frozen=True, slots=True)
 class PreparedRobotRow:
-    """One explicit prepared Initial State row consumed by planning.
+    """One prepared Initial State or benchmark scenario consumed by planning.
 
-    ``backend_metadata`` still contains ``initial_state_index`` because that is
-    row identity.  Planning removes it before constructing the semantic
-    :class:`RobotTask` shared by every Initial State of the same Task.
+    LIBERO's ``initial_state_index`` is removed before constructing its shared
+    semantic :class:`RobotTask`. RoboCasa's ``scenario_index`` remains scene
+    identity; planning resolves its seed and policy budget into EpisodeSpec.
     """
 
     input_id: str
@@ -255,17 +255,28 @@ class EvaluationPlanRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class _PreparedEpisode:
+    """Resolved simulator inputs for one sample, independent of task aggregation."""
+
+    task: RobotTask
+    initial_state_index: int
+    reset_seed: int
+    policy_horizon: int
+
+
+@dataclass(frozen=True, slots=True)
 class _PreparedRobotTask:
     suite: str
     task_uid: str
     task_index: int
     task_name: str
-    initial_states: tuple[RobotTask, ...]
+    samples: tuple[_PreparedEpisode, ...]
 
 
 def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobotTask, ...]:
     profile = request.profile
-    groups: dict[tuple[str, int, str], dict[int, RobotTask]] = defaultdict(dict)
+    scenarios = profile.initial_state_selection == "prepared_scenario"
+    groups: dict[tuple[str, int, str], dict[int, _PreparedEpisode]] = defaultdict(dict)
     task_signatures: dict[tuple[str, int, str], str] = {}
     task_names_by_index: dict[tuple[str, int], str] = {}
 
@@ -303,9 +314,14 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
         suite = metadata.get("suite")
         task_index = metadata.get("task_index")
         task_name = metadata.get("task_name")
-        initial_state_index = metadata.get("initial_state_index")
+        sample_index_key = "scenario_index" if scenarios else "initial_state_index"
+        initial_state_index = metadata.get(sample_index_key)
         if not isinstance(suite, str) or not suite:
             raise PreparedRobotRowError(f"prepared robotics row {row_index} has invalid suite")
+        if suite not in {item.name for item in profile.suites}:
+            raise PreparedRobotRowError(
+                f"prepared robotics row {row_index} suite {suite!r} is absent from the Profile"
+            )
         if isinstance(task_index, bool) or not isinstance(task_index, int) or task_index < 0:
             raise PreparedRobotRowError(f"prepared robotics row {row_index} has invalid task_index")
         if not isinstance(task_name, str) or not task_name:
@@ -316,7 +332,8 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
             or initial_state_index < 0
         ):
             raise PreparedRobotRowError(
-                f"prepared robotics row {row_index} has invalid initial_state_index"
+                f"prepared robotics row {row_index} has invalid {sample_index_key}; "
+                "rebuild prepared data if it predates this planning contract"
             )
 
         index_key = (suite, task_index)
@@ -328,7 +345,39 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
             )
         key = (suite, task_index, task_name)
         semantic_metadata = dict(metadata)
-        semantic_metadata.pop("initial_state_index", None)
+        reset_seed = profile.simulator_seed
+        policy_horizon = profile.suite(suite).policy_horizon
+        if scenarios:
+            if "initial_state_index" in metadata:
+                raise PreparedRobotRowError(
+                    "RoboCasa scenarios use scenario_index, not initial_state_index"
+                )
+            generator_seed = metadata.get("scenario_generator_seed")
+            if type(generator_seed) is not int or generator_seed != profile.simulator_seed:
+                raise PreparedRobotRowError(
+                    "RoboCasa scenario_generator_seed must match Profile simulator_seed"
+                )
+            reset_seed = semantic_metadata.pop("simulator_seed", None)
+            policy_horizon = semantic_metadata.pop("max_episode_steps", None)
+            if type(reset_seed) is not int or reset_seed < 0:
+                raise PreparedRobotRowError(
+                    "RoboCasa scenario requires a non-negative simulator_seed"
+                )
+            if (
+                type(policy_horizon) is not int
+                or not 0 < policy_horizon <= profile.suite(suite).policy_horizon
+            ):
+                raise PreparedRobotRowError(
+                    "RoboCasa max_episode_steps must be positive and within "
+                    "the Profile suite ceiling"
+                )
+            if (
+                request.requested_scope == "formal"
+                and metadata.get("obj_instance_split") != "pretrain"
+            ):
+                raise PreparedRobotRowError("formal RoboCasa scenarios require the pretrain split")
+        else:
+            semantic_metadata.pop("initial_state_index", None)
         # Formal planning validates task_order_index against the Profile, while
         # the LIBERO Backend still needs the prepared copy to resolve its Task.
         profile_owned = sorted(
@@ -357,12 +406,19 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
                 f"invalid prepared robotics row {row_index}: {exc}"
             ) from exc
 
+        signature_metadata = dict(semantic_metadata)
+        if scenarios:
+            # Scene identity may vary within a statistical Task; every other
+            # declaration (including runtime, split and horizon) must agree.
+            for name in ("scenario_index", "layout_id", "style_id"):
+                signature_metadata.pop(name, None)
         signature = json.dumps(
             {
-                "instruction": row.instruction,
+                "instruction": None if scenarios else row.instruction,
                 "benchmark": row.benchmark,
                 "environment_version": row.environment_version,
-                "backend_metadata": semantic_metadata,
+                "backend_metadata": signature_metadata,
+                "policy_horizon": policy_horizon,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -376,7 +432,12 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
             raise PreparedRobotRowError(
                 f"duplicate Initial State {initial_state_index} for {suite}/{task_index}"
             )
-        groups[key][initial_state_index] = task
+        groups[key][initial_state_index] = _PreparedEpisode(
+            task=task,
+            initial_state_index=0 if scenarios else initial_state_index,
+            reset_seed=reset_seed,
+            policy_horizon=policy_horizon,
+        )
 
     tasks: list[_PreparedRobotTask] = []
     for (suite, task_index, task_name), states in groups.items():
@@ -391,7 +452,7 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
                 task_uid=f"{suite}:{task_index}:{task_name}",
                 task_index=task_index,
                 task_name=task_name,
-                initial_states=tuple(states[index] for index in indexes),
+                samples=tuple(states[index] for index in indexes),
             )
         )
     return tuple(tasks)
@@ -492,11 +553,11 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                     f"Task index {task.task_index} exceeds Profile task_count for {suite_name}"
                 )
             if (
-                profile.initial_state_selection == "rollout_index"
-                and len(task.initial_states) < profile.rollouts_per_task
+                profile.initial_state_selection in {"rollout_index", "prepared_scenario"}
+                and len(task.samples) < profile.rollouts_per_task
             ):
                 raise PreparedRobotRowError(
-                    f"{task.task_uid} has {len(task.initial_states)} Initial States; "
+                    f"{task.task_uid} has {len(task.samples)} Initial States or scenarios; "
                     f"Profile requires {profile.rollouts_per_task}"
                 )
             for rollout_index in range(profile.rollouts_per_task):
@@ -504,9 +565,10 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                     continue
                 state_index = (
                     rollout_index
-                    if profile.initial_state_selection == "rollout_index"
-                    else rollout_index % len(task.initial_states)
+                    if profile.initial_state_selection in {"rollout_index", "prepared_scenario"}
+                    else rollout_index % len(task.samples)
                 )
+                sample = task.samples[state_index]
                 episodes.append(
                     EpisodeSpec(
                         episode_id=(
@@ -519,14 +581,14 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                         task_uid=task.task_uid,
                         task_index=task.task_index,
                         rollout_index=rollout_index,
-                        initial_state_index=state_index,
-                        reset_seed=profile.simulator_seed,
+                        initial_state_index=sample.initial_state_index,
+                        reset_seed=sample.reset_seed,
                         simulator_seed_scope=profile.simulator_seed_scope,
                         settling_action=settling_action,
                         settling_steps=profile.settling_steps,
                         prediction_horizon=profile.prediction_horizon,
                         replan_steps=profile.replan_steps,
-                        policy_horizon=suite_profile.policy_horizon,
+                        policy_horizon=sample.policy_horizon,
                         requested_scope=request.requested_scope,
                         formal_scope=(
                             suite_profile.formal_score
@@ -535,7 +597,7 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                         ),
                         run_manifest_digest=request.run_manifest_digest,
                         driver_identity=request.driver_identity,
-                        task=task.initial_states[state_index],
+                        task=sample.task,
                     )
                 )
     if not episodes:

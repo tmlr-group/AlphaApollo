@@ -196,8 +196,13 @@ class RobotEvaluationProfile:
         if self.initial_state_selection not in {
             "rollout_index",
             "rollout_index_mod_available",
+            "prepared_scenario",
         }:
             raise ProfileError("evaluation_profile.initial_state_selection is unsupported")
+        if self.initial_state_selection == "prepared_scenario" and (
+            self.benchmark != "robocasa" or self.simulator_seed_scope != "episode"
+        ):
+            raise ProfileError("prepared_scenario requires RoboCasa with episode-scoped seeds")
         if self.success_metric != "backend_task_success":
             raise ProfileError("evaluation_profile.success_metric must be 'backend_task_success'")
 

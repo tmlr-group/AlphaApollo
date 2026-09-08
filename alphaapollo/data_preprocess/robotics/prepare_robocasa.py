@@ -32,8 +32,8 @@ metadata. ``obj_instance_split`` pins the official object pool
 disjoint diagnostic split); the scenario's ``simulator_seed`` rides under
 that name so the evaluator-owned seed rule consumes it, and the official
 per-task horizon from the upstream ``dataset_registry`` rides as
-``max_episode_steps`` so ``RobotEnvironment`` terminates episodes on the
-task's own budget. The environment version is a *required* build-time input,
+``max_episode_steps`` so both evaluation entry points use the task's own
+policy budget. The environment version is a *required* build-time input,
 not provenance: it names the robocasa/robosuite checkout that sampled the
 scenes, which is exactly what decides the instructions' wording — a dataset
 prepared against one checkout will not validate on another (#256 review).
@@ -42,9 +42,9 @@ The snapshot is regenerated deterministically from the installed
 RoboCasa365 runtime (``generate_robocasa_snapshot``) under the ENPIRE
 (arXiv 2606.19980) task-stable-seed protocol from generator seed 42; each
 row's instruction is recorded from that scenario's own ``ep_meta`` lang, so
-it embeds the sampled object names. One prepared dataset covers one
-``--suite`` (``atomic_seen``, ``composite_seen``, or ``composite_unseen``)
-of the official ``target50`` task set.
+it embeds the sampled object names. A prepared dataset covers the selected
+``--suite`` (``atomic_seen``, ``composite_seen``, or ``composite_unseen``),
+or all three with ``--suite all``, of the official ``target50`` task set.
 
 The snapshot is an AlphaApollo-derived task-suite manifest, not the official
 RoboCasa demonstration datasets (LeRobot trajectory data for VLA training,
@@ -82,7 +82,7 @@ from alphaapollo.data_preprocess.io import default_root
 __all__ = ["SNAPSHOT_PATH", "SUITES", "prepare"]
 
 BUILDER_NAME = "robocasa"
-BUILDER_VERSION = "2"
+BUILDER_VERSION = "3"
 # The vendored snapshot ships as package data beside this module; io.py
 # fingerprints a local path by content, which is exactly the provenance a
 # machine-generated snapshot has (no Hub commit to name). The committed file
@@ -158,7 +158,7 @@ def _measured_commit(pin: object, package: str, sidecar: Path) -> str:
 
 def _validate_snapshot_provenance(
     snapshot: Path, *, environment_version: str, source_revision: str
-) -> None:
+) -> int:
     """Bind the stamped identity to the checkout the snapshot measured.
 
     The generator records the robocasa and robosuite checkouts it actually
@@ -222,6 +222,10 @@ def _validate_snapshot_provenance(
                 f"the snapshot sidecar measured {measured[package]!r} ({sidecar}); "
                 "the rows were not generated on the requested checkout"
             )
+    protocol = meta.get("protocol")
+    if not isinstance(protocol, Mapping):
+        raise ValueError("RoboCasa snapshot sidecar must record its generator protocol")
+    return _integer_field(protocol, "generator_seed", "snapshot protocol", minimum=0)
 
 
 def _snapshot_rows(path: Path, suite: str) -> list[dict[str, Any]]:
@@ -236,7 +240,7 @@ def _snapshot_rows(path: Path, suite: str) -> list[dict[str, Any]]:
     rows = [json.loads(line) for line in text.splitlines() if line.strip()]
     if not rows:
         raise ValueError(f"RoboCasa snapshot is empty: {path}")
-    selected = [row for row in rows if row.get("suite") == suite]
+    selected = rows if suite == "all" else [row for row in rows if row.get("suite") == suite]
     if not selected:
         raise ValueError(
             f"RoboCasa snapshot {path} carries no rows for suite {suite!r}; available suites: "
@@ -294,8 +298,8 @@ def prepare(
     if not environment_version:
         raise ValueError("environment_version must be a non-empty string")
     suite = suite.strip()
-    if suite not in SUITES:
-        raise ValueError(f"RoboCasa suite must be one of {sorted(SUITES)}, got {suite!r}")
+    if suite not in SUITES | {"all"}:
+        raise ValueError(f"RoboCasa suite must be one of {sorted(SUITES | {'all'})}, got {suite!r}")
     source_revision = source_revision.strip()
     if not source_revision:
         raise ValueError("RoboCasa source_revision must be a non-empty string")
@@ -311,9 +315,24 @@ def prepare(
     # every suite, and each build's identity is fingerprinted from its own
     # rows instead of the whole multi-suite file.
     suite_rows = _snapshot_rows(source_path, suite)
-    _validate_snapshot_provenance(
+    generator_seed = _validate_snapshot_provenance(
         source_path, environment_version=environment_version, source_revision=source_revision
     )
+    # The generator traverses sorted task names. Assign category indexes before
+    # filtering coverage so scenario selection never renumbers statistical Tasks.
+    task_indexes = {
+        (suite_name, name): index
+        for suite_name in SUITES
+        for index, name in enumerate(
+            sorted(
+                {
+                    str(row.get("task_name", "")).strip()
+                    for row in suite_rows
+                    if row.get("suite") == suite_name
+                }
+            )
+        )
+    }
     request = BuildRequest(
         dataset_name=dataset_name or f"robocasa365_{suite}",
         dataset_version=dataset_version,
@@ -338,7 +357,8 @@ def prepare(
         task_name = raw["task_name"].strip()
         if not task_name:
             raise ValueError(f"RoboCasa row {record_id!r} has an empty task_name")
-        if str(raw.get("suite", "")).strip() != suite:
+        row_suite = str(raw.get("suite", "")).strip()
+        if row_suite not in SUITES or (suite != "all" and row_suite != suite):
             raise ValueError(
                 f"RoboCasa row {record_id!r} belongs to suite {raw.get('suite')!r}, "
                 f"not the requested {suite!r}"
@@ -349,17 +369,23 @@ def prepare(
                 f"RoboCasa row {record_id!r} needs obj_instance_split "
                 f"{'pretrain'!r} or {'target'!r}, got {obj_instance_split!r}"
             )
-        # No task_index / initial_state_index here on purpose: the robotics
-        # planner models one Task with interchangeable Initial States, while
-        # a RoboCasa scenario is a distinct scene (layout, style, seed, and
-        # instruction all differ). Mapping scenarios onto either field is an
-        # evaluator decision recorded in UPSTREAM.md, not a preparer guess.
+        prefix = f"{task_name}-"
+        suffix = record_id.removeprefix(prefix)
+        if not record_id.startswith(prefix) or not suffix.isascii() or not suffix.isdigit():
+            raise ValueError(f"RoboCasa row id must be '{task_name}-<scenario index>'")
+        scenario_index = int(suffix)
+        if record_id != f"{task_name}-{scenario_index:03d}":
+            raise ValueError(f"RoboCasa row id is not canonical: {record_id!r}")
         env_payload: dict[str, Any] = {
             "benchmark": "robocasa",
             "environment_version": environment_version,
             "source_revision": source_revision,
-            "suite": suite,
+            "suite": row_suite,
             "task_name": task_name,
+            "task_order_index": 0,
+            "task_index": task_indexes[row_suite, task_name],
+            "scenario_index": scenario_index,
+            "scenario_generator_seed": generator_seed,
             "obj_instance_split": str(obj_instance_split),
         }
         for field in ("layout_id", "style_id"):
@@ -383,7 +409,7 @@ def prepare(
             source_record_id=record_id,
             source_order=context.source_order,
             split=context.split,
-            group_id=suite,
+            group_id=row_suite,
             statement=statement,
             domain="robotics",
             answer="environment",
@@ -416,6 +442,7 @@ def prepare(
             # REUSE would silently return a dataset recorded under another
             # revision (the sibling contract, prepare_libero).
             "source_revision": source_revision,
+            "scenario_generator_seed": generator_seed,
         },
     )
 
@@ -436,8 +463,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--suite",
         required=True,
-        choices=sorted(SUITES),
-        help="One suite of the official target50 task set to prepare.",
+        choices=sorted(SUITES | {"all"}),
+        help="One suite, or all suites for the canonical target50 evaluation.",
     )
     parser.add_argument(
         "--source-revision",
