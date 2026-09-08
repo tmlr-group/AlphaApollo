@@ -684,6 +684,32 @@ def _validate_environment_requirement(
     """
 
     needed = _needed_runtime_keys(config, verifier_specs)
+    for name in needed:
+        resource = config.runtimes[name]
+        if (
+            resource.type != "external"
+            or resource.options.get("environment_mode") != "final_response"
+        ):
+            continue
+        if (
+            config.memory is None
+            or config.memory.adapter != "math"
+            or config.environment.type != "circle_packing"
+        ):
+            raise ConfigError(
+                f"runtime {name!r} final_response mode requires MathMemory and "
+                "environment.type='circle_packing'"
+            )
+        for role in config.workflow.roles:
+            if (
+                role.target == name
+                and role.model is not None
+                and role.model != resource.options["model"]
+            ):
+                raise ConfigError(
+                    f"role {role.id!r}.model and runtime {name!r}.options.model must match "
+                    "in final_response mode"
+                )
     alphaapollo_runtimes = sorted(
         name for name in needed if config.runtimes[name].type == "alphaapollo"
     )
@@ -815,6 +841,7 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
             "reuse_workspace",
             "session",
             "tools",
+            "environment_mode",
         },
         required={"agent", "model"},
         where=f"{where}.options",
@@ -825,6 +852,10 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
             f"{where}.options.agent must be one of {sorted(_external_agents())}, got {agent!r}"
         )
     _non_empty_string(options["model"], f"{where}.options.model")
+    if options.get("environment_mode", "tool_loop") not in ("tool_loop", "final_response"):
+        raise ConfigError(
+            f"{where}.options.environment_mode must be 'tool_loop' or 'final_response'"
+        )
     _positive_int(options.get("concurrency", 1), f"{where}.options.concurrency")
     workspace_root = options.get("workspace_root")
     if workspace_root is not None:
@@ -878,6 +909,50 @@ def _external_session_options(
 
     options = _thaw_json(resource.options)
     session = dict(options.get("session", {}))
+    if options.get("environment_mode") == "final_response":
+        agent = options["agent"]
+        if not environment_backed:
+            raise ConfigError(f"{where} final_response mode requires an Environment")
+        if agent not in {"codex", "claude_code", "pi", "codex_via_pi"}:
+            raise ConfigError(f"{where} final_response mode requires a registered non-fake session")
+        if tool_ids:
+            raise ConfigError(
+                f"{where} final_response mode keeps native tools; AlphaApollo tools are unsupported"
+            )
+        if session.get("extra_args"):
+            raise ConfigError(
+                f"{where} final_response mode does not support session.extra_args; "
+                "use declared session options to preserve model, prompt, and tool controls"
+            )
+        if agent == "codex":
+            overrides = session.get("config_overrides", ())
+            if isinstance(overrides, (str, bytes)) or not isinstance(overrides, Sequence):
+                raise ConfigError(f"{where} final_response config_overrides must be a sequence")
+            for override in overrides:
+                key = override.partition("=")[0].strip() if isinstance(override, str) else ""
+                if key not in {
+                    "model_provider",
+                    "model_reasoning_effort",
+                    "model_reasoning_summary",
+                } and not key.startswith("model_providers."):
+                    raise ConfigError(
+                        f"{where} final_response config_overrides only support provider routing "
+                        "and reasoning settings; model and native instructions/tools are fixed"
+                    )
+        if (agent == "claude_code" and session.get("tools") is not None) or (
+            agent in {"pi", "codex_via_pi"}
+            and (session.get("tool_mode", "default") != "default" or session.get("tools"))
+        ):
+            raise ConfigError(
+                f"{where} final_response mode requires the native session tool defaults"
+            )
+        if session.get("model") not in (None, options["model"]):
+            raise ConfigError(
+                f"{where}.options.model and {where}.options.session.model must match "
+                "in final_response mode"
+            )
+        session["model"] = options["model"]
+        return session
     if options["agent"] == "codex_via_pi":
         runtime_model = options["model"]
         session_model = session.get("model")
@@ -1524,6 +1599,7 @@ def _build_external_runtime(
         reuse_workspace=options.get("reuse_workspace", False),
         concurrency=options.get("concurrency", 1),
         environment_factory=environment_factory,
+        environment_mode=options.get("environment_mode", "tool_loop"),
     )
 
 
