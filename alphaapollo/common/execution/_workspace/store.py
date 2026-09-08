@@ -254,12 +254,12 @@ class InMemoryArtifactStore(ArtifactStore):
 
     Subclasses :class:`ArtifactStore` so existing type checks accept it;
     put/put_file/get/verify are overridden to work from the in-memory mapping
-    (``ref`` is stateless and inherited). ``_contents``
-    must map sha256(content) to exactly those bytes — ``put`` overrides that
-    store transformed bytes under the inherited digest would silently break
-    ``get``/``verify``, which trust the key. put/get/verify may be called from
-    multiple threads: the mapping is mutated only through atomic dict
-    operations on immutable values.
+    (``ref`` is stateless and inherited). ``_contents`` must map
+    sha256(content) to exactly those bytes — a ``put``/``put_file`` override
+    that stores transformed bytes under the inherited digest would silently
+    break ``get``/``verify``, which trust the key. put/put_file/get/verify may
+    be called from multiple threads: the mapping is mutated only through
+    atomic dict operations on immutable values.
 
     The caller owns the lifetime and the memory bound: retained bytes equal the
     sum of unique content stored, with no eviction — a long robotics episode

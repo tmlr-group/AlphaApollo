@@ -83,6 +83,12 @@ def test_put_rejects_non_bytes_and_empty_metadata(tmp_path: Path) -> None:
         store.put(b"x", type_="", created_by="x")
     with pytest.raises(ValueError):
         store.put(b"x", type_="text", created_by="")
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"x")
+    with pytest.raises(ValueError):
+        store.put_file(source, type_="", created_by="x")
+    with pytest.raises(ValueError):
+        store.put_file(source, type_="text", created_by="")
 
 
 def test_artifact_store_uses_owner_only_permissions_and_tightens_existing_blob(
@@ -196,7 +202,7 @@ def test_in_memory_verify_missing_content_fails_loudly() -> None:
         dropped.verify(ref)
 
 
-def test_in_memory_put_rejects_non_bytes_and_empty_metadata() -> None:
+def test_in_memory_put_rejects_non_bytes_and_empty_metadata(tmp_path: Path) -> None:
     store = InMemoryArtifactStore()
     with pytest.raises(TypeError):
         store.put("text", type_="text", created_by="x")  # type: ignore[arg-type]
@@ -204,6 +210,12 @@ def test_in_memory_put_rejects_non_bytes_and_empty_metadata() -> None:
         store.put(b"x", type_="", created_by="x")
     with pytest.raises(ValueError):
         store.put(b"x", type_="text", created_by="")
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"x")
+    with pytest.raises(ValueError):
+        store.put_file(source, type_="", created_by="x")
+    with pytest.raises(ValueError):
+        store.put_file(source, type_="text", created_by="")
 
 
 def test_in_memory_put_file_reads_source_into_the_store(tmp_path: Path) -> None:
