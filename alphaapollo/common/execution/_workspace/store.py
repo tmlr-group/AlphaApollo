@@ -252,8 +252,9 @@ class InMemoryArtifactStore(ArtifactStore):
     ``put_file`` loads its source fully into memory, and ``verify`` only checks
     presence, because stored bytes cannot drift from their digest.
 
-    Subclasses :class:`ArtifactStore` so existing type checks accept it; every
-    data method is overridden to work from the in-memory mapping. ``_contents``
+    Subclasses :class:`ArtifactStore` so existing type checks accept it;
+    put/put_file/get/verify are overridden to work from the in-memory mapping
+    (``ref`` is stateless and inherited). ``_contents``
     must map sha256(content) to exactly those bytes — ``put`` overrides that
     store transformed bytes under the inherited digest would silently break
     ``get``/``verify``, which trust the key. put/get/verify may be called from
@@ -327,9 +328,6 @@ class InMemoryArtifactStore(ArtifactStore):
             provenance=provenance,
             contamination_flags=contamination_flags,
         )
-
-    def ref(self, artifact: Artifact) -> ArtifactRef:
-        return _ref_for(artifact)
 
     def get(self, ref: ArtifactRef) -> bytes:
         digest = _validate_sha256_digest(ref.hash)
