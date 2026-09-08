@@ -36,9 +36,7 @@ def _validate_sha256_digest(digest: str | None) -> str:
     return digest
 
 
-def _validate_put_content(content: bytes, type_: str, created_by: str) -> None:
-    if not isinstance(content, bytes):
-        raise TypeError("ArtifactStore.put expects bytes")
+def _validate_put_metadata(type_: str, created_by: str) -> None:
     if not type_.strip():
         raise ValueError("artifact type must be non-empty")
     if not created_by.strip():
@@ -104,7 +102,9 @@ class ArtifactStore:
         provenance: ProvenanceRef | None = None,
         contamination_flags: list[str] | None = None,
     ) -> Artifact:
-        _validate_put_content(content, type_, created_by)
+        if not isinstance(content, bytes):
+            raise TypeError("ArtifactStore.put expects bytes")
+        _validate_put_metadata(type_, created_by)
         digest = hashlib.sha256(content).hexdigest()
         path = self._path_for(digest)
         shard_existed = path.parent.exists()
@@ -153,11 +153,8 @@ class ArtifactStore:
         """Store a file without loading its full content into memory."""
         source = Path(source)
         if not source.is_file():
-            raise ValueError("ArtifactStore.put_file source must be a file")
-        if not type_.strip():
-            raise ValueError("artifact type must be non-empty")
-        if not created_by.strip():
-            raise ValueError("created_by must be non-empty")
+            raise ValueError(f"ArtifactStore.put_file source must be a file: {source}")
+        _validate_put_metadata(type_, created_by)
 
         digest_builder = hashlib.sha256()
         with source.open("rb") as handle:
@@ -253,16 +250,26 @@ class InMemoryArtifactStore(ArtifactStore):
     store forces on such callers.
 
     Subclasses :class:`ArtifactStore` so existing type checks accept it; every
-    data method is overridden to work from the in-memory mapping, and ``root``
-    is intentionally left uninitialized so any on-disk assumption fails loudly.
+    data method is overridden to work from the in-memory mapping.
 
-    The caller owns the lifetime: dropping the store drops every artifact, so
-    anything that must survive the process (exports, trajectories, evidence)
-    needs a file-backed ``ArtifactStore``.
+    The caller owns the lifetime and the memory bound: retained bytes equal the
+    sum of unique content stored, with no eviction — a long robotics episode
+    accumulates roughly 1 GiB per thousand simulator steps at three 256px PNG
+    observations per step, so this store is for short-lived per-run stores only.
+    Dropping the store drops every artifact; anything that must survive the
+    process (exports, trajectories, evidence) needs a file-backed
+    ``ArtifactStore``.
     """
 
     def __init__(self) -> None:
         self._contents: dict[str, bytes] = {}
+
+    @property
+    def root(self) -> Path:
+        raise AttributeError(
+            "InMemoryArtifactStore keeps artifacts in process memory and has no "
+            "root; use a file-backed ArtifactStore for on-disk paths"
+        )
 
     def put(
         self,
@@ -273,7 +280,9 @@ class InMemoryArtifactStore(ArtifactStore):
         provenance: ProvenanceRef | None = None,
         contamination_flags: list[str] | None = None,
     ) -> Artifact:
-        _validate_put_content(content, type_, created_by)
+        if not isinstance(content, bytes):
+            raise TypeError("ArtifactStore.put expects bytes")
+        _validate_put_metadata(type_, created_by)
         digest = hashlib.sha256(content).hexdigest()
         self._contents.setdefault(digest, content)
         return _artifact_for(
@@ -293,9 +302,16 @@ class InMemoryArtifactStore(ArtifactStore):
         provenance: ProvenanceRef | None = None,
         contamination_flags: list[str] | None = None,
     ) -> Artifact:
+        """Store a file's content; the source is loaded fully into memory.
+
+        The file-backed variant's bounded-memory guarantee does not apply here
+        because the content itself lives in the mapping.
+        """
+
         source = Path(source)
         if not source.is_file():
-            raise ValueError("ArtifactStore.put_file source must be a file")
+            raise ValueError(f"ArtifactStore.put_file source must be a file: {source}")
+        _validate_put_metadata(type_, created_by)
         return self.put(
             source.read_bytes(),
             type_=type_,
@@ -311,11 +327,12 @@ class InMemoryArtifactStore(ArtifactStore):
         digest = _validate_sha256_digest(ref.hash)
         if ref.id != digest:
             raise ValueError("ArtifactRef id and hash must match")
+        # No re-hash here, unlike the file store: entries are keyed by the
+        # sha256 of the bytes they hold and bytes are immutable, so content can
+        # never drift from its digest after put().
         content = self._contents.get(digest)
         if content is None:
             raise ValueError(f"artifact content is missing for {digest}")
-        if hashlib.sha256(content).hexdigest() != digest:
-            raise ValueError(f"artifact content hash mismatch for {digest}")
         return content
 
     def verify(self, ref: ArtifactRef) -> None:

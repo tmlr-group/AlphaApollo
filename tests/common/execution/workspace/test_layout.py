@@ -6,11 +6,15 @@ from alphaapollo.common.execution._workspace.snapshot import (
     WorkspaceSnapshotter as SplitSnapshotter,
 )
 from alphaapollo.common.execution._workspace.store import ArtifactStore as SplitArtifactStore
+from alphaapollo.common.execution._workspace.store import (
+    InMemoryArtifactStore as SplitInMemoryArtifactStore,
+)
 from alphaapollo.common.execution._workspace.verifier import (
     VerifierWorkspace as SplitVerifierWorkspace,
 )
 from alphaapollo.common.execution.workspace import (
     ArtifactStore,
+    InMemoryArtifactStore,
     VerifierWorkspace,
     WorkspaceExporter,
     WorkspaceLease,
@@ -20,6 +24,7 @@ from alphaapollo.common.execution.workspace import (
 
 def test_workspace_facade_reexports_split_implementations() -> None:
     assert ArtifactStore is SplitArtifactStore
+    assert InMemoryArtifactStore is SplitInMemoryArtifactStore
     assert WorkspaceLease is SplitLease
     assert WorkspaceSnapshotter is SplitSnapshotter
     assert WorkspaceExporter is SplitExporter

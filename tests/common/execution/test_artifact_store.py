@@ -177,6 +177,25 @@ def test_in_memory_get_rejects_missing_content_and_bad_refs() -> None:
         store.get(ArtifactRef(id="nothex", hash="nothex"))
 
 
+@pytest.mark.parametrize(
+    "store_factory", [ArtifactStore, InMemoryArtifactStore], ids=["file", "memory"]
+)
+def test_stores_reject_well_formed_hash_that_mismatches_id(
+    tmp_path: Path, store_factory: type[ArtifactStore]
+) -> None:
+    store = store_factory(tmp_path) if store_factory is ArtifactStore else store_factory()
+    with pytest.raises(ValueError, match="id and hash must match"):
+        store.get(ArtifactRef(id="a" * 64, hash="b" * 64))
+
+
+def test_in_memory_verify_missing_content_fails_loudly() -> None:
+    store = InMemoryArtifactStore()
+    ref = store.ref(store.put(b"gone", type_="log", created_by="tool"))
+    dropped = InMemoryArtifactStore()
+    with pytest.raises(ValueError, match="artifact content is missing"):
+        dropped.verify(ref)
+
+
 def test_in_memory_put_rejects_non_bytes_and_empty_metadata() -> None:
     store = InMemoryArtifactStore()
     with pytest.raises(TypeError):
@@ -199,6 +218,6 @@ def test_in_memory_put_file_reads_source_into_the_store(tmp_path: Path) -> None:
         store.put_file(tmp_path / "absent.bin", type_="blob", created_by="x")
 
 
-def test_in_memory_store_has_no_root_and_fails_loudly() -> None:
-    with pytest.raises(AttributeError):
+def test_in_memory_store_has_no_root_and_names_the_mistake() -> None:
+    with pytest.raises(AttributeError, match="no root; use a file-backed ArtifactStore"):
         InMemoryArtifactStore().root  # noqa: B018 - asserting the loud failure
