@@ -548,8 +548,9 @@ def test_unverified_method_budget_stop_is_evidence_invalid() -> None:
     assert result.terminal_reason == "driver_stop:method_budget_exhausted"
     assert result.correct is None
     assert result.reset is not None
-    assert len(result.driver_calls) == 1
-    assert result.driver_calls[0].error == result.error
+    assert len(result.driver_attempts) == 1
+    assert result.driver_attempts[0].decision is not None
+    assert result.driver_attempts[0].error == result.error
     assert "predeclared method budget" in (result.error or "")
 
 
@@ -561,7 +562,6 @@ def test_wrong_action_chunk_is_protocol_invalid() -> None:
     assert result.failure_stage is EpisodeFailureStage.DRIVER
     assert result.correct is None
     assert result.reset is not None
-    assert len(result.driver_calls) == 1
     assert len(result.driver_attempts) == 1
     assert result.driver_attempts[0].decision is not None
     assert "ActionChunk length" in (result.driver_attempts[0].error or "")
@@ -579,7 +579,8 @@ def test_backend_exception_is_system_invalid() -> None:
     assert result.failure_stage is EpisodeFailureStage.POLICY
     assert result.correct is None
     assert result.reset is not None
-    assert len(result.driver_calls) == 1
+    assert len(result.driver_attempts) == 1
+    assert result.driver_attempts[0].decision is not None
     assert result.action_attempts[-1].error is not None
 
 
@@ -596,8 +597,9 @@ def test_consumed_action_and_driver_decision_survive_a_backend_exception() -> No
 
     assert result.validity is EpisodeValidity.SYSTEM_INVALID
     assert result.policy_steps == 1
-    assert len(result.driver_calls) == 1
-    assert result.driver_calls[0].executed_actions == 1
+    assert len(result.driver_attempts) == 1
+    assert result.driver_attempts[0].decision is not None
+    assert result.driver_attempts[0].executed_actions == 1
     assert result.action_attempts[-1].phase.value == "policy"
     assert result.action_attempts[-1].consumed is True
     assert "failure after native step consumption" in (result.action_attempts[-1].error or "")
@@ -611,7 +613,6 @@ def test_driver_exception_is_system_invalid() -> None:
 
     assert result.validity is EpisodeValidity.SYSTEM_INVALID
     assert result.failure_stage is EpisodeFailureStage.DRIVER
-    assert result.driver_calls == ()
     assert len(result.driver_attempts) == 1
     assert result.driver_attempts[0].request.call_index == 0
     assert result.driver_attempts[0].decision is None
@@ -651,7 +652,6 @@ def test_invalid_driver_return_type_is_preserved_as_protocol_evidence() -> None:
 
     assert result.validity is EpisodeValidity.PROTOCOL_INVALID
     assert result.failure_stage is EpisodeFailureStage.DRIVER
-    assert result.driver_calls == ()
     assert len(result.driver_attempts) == 1
     attempt = result.driver_attempts[0]
     assert attempt.decision is None
