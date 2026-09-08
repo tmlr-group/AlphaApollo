@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, TypeAlias
 
 from alphaapollo.common.execution.robotics.schemas import RobotAction, RobotTask
-from alphaapollo.reasoning._immutable import _freeze_json_mapping
+from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
 from alphaapollo.reasoning.robotics.controller import EpisodeSpec
 from alphaapollo.reasoning.robotics.profile import (
     PROFILE_OWNED_OPTION_KEYS,
@@ -327,7 +327,12 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
                 f"{previous_name!r} vs {task_name!r}"
             )
         key = (suite, task_index, task_name)
-        semantic_metadata = dict(metadata)
+        # PreparedRobotRow freezes its metadata, which turns every JSON array
+        # into a tuple, and RobotTask's JSON gate accepts list but not tuple.
+        # Thaw at this boundary, as the Environment lifecycle already does
+        # before it builds a Task, so a benchmark whose prepared row carries an
+        # array is not rejected for the shape our own immutability imposed.
+        semantic_metadata = _thaw_json(metadata)
         semantic_metadata.pop("initial_state_index", None)
         # Formal planning validates task_order_index against the Profile, while
         # the LIBERO Backend still needs the prepared copy to resolve its Task.

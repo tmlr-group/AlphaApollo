@@ -42,6 +42,10 @@ OFFICIAL_NUM_SEQUENCES = 1000
 OFFICIAL_EP_LEN = 360
 CHAIN_LENGTH = 5
 
+# A chain carries exactly one prepared initial condition, so every chain is its
+# own single-Initial-State Task and the CALVIN backend accepts no other index.
+CHAIN_INITIAL_STATE_INDEX = 0
+
 # SHA-256 over the canonical JSON of the official 1,000 chains, measured against
 # calvin@fa03f01. Upstream's enumeration is seeded and worker-count independent,
 # so this is a fixed point: if a build ever computes something else, the chains
@@ -122,6 +126,20 @@ def chain_digest(initial_condition: Mapping[str, Any], subtasks: Sequence[str]) 
             }
         )
     )[:32]
+
+
+def chain_task_name(chain_index: int) -> str:
+    """Return the evaluator-facing Task name for one chain.
+
+    Planning builds its Task uid as ``suite:task_index:task_name`` and a run
+    config selects Tasks by that string, so the name must be stable and carry
+    no delimiter or whitespace. It stays opaque for the same reason
+    ``source_record_id`` is a digest: the uid is written into run configs,
+    manifests, metrics and reports, and a name spelling the five subtasks out
+    would leak the private chain onto every one of those surfaces.
+    """
+
+    return f"chain_{nonnegative_integer(chain_index, field='chain_index'):04d}"
 
 
 def _initial_condition(value: Any, *, chain_index: int) -> dict[str, Any]:
@@ -324,6 +342,14 @@ def canonical_normalizer(
                 "source_revision": source_revision,
                 "calvin_env_revision": calvin_env_revision,
                 "suite": suite,
+                # Evaluation planning schedules a Suite of Tasks, each with its
+                # own Initial States, and rejects a row that names none. A
+                # chain is that unit here, so it is both the Task and its single
+                # Initial State. ``chain_index`` stays as well: it is what the
+                # backend resolves the chain by.
+                "task_index": chain_index,
+                "task_name": chain_task_name(chain_index),
+                "initial_state_index": CHAIN_INITIAL_STATE_INDEX,
                 "chain_index": chain_index,
                 "initial_condition": condition,
                 "subtasks": subtasks,

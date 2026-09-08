@@ -47,7 +47,11 @@ __all__ = [
 ]
 
 BUILDER_NAME = "calvin"
-BUILDER_VERSION = "1"
+# 2 added the evaluator Task identity (task_index, task_name,
+# initial_state_index) to the payload. The upstream enumeration is unchanged, so
+# the source fingerprint is too; without this bump `reuse` would return a
+# pre-identity build that reads cleanly and then fails at plan time.
+BUILDER_VERSION = "2"
 
 
 def prepare(
