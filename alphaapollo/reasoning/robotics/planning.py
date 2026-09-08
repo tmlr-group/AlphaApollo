@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, TypeAlias
 
 from alphaapollo.common.execution.robotics.schemas import RobotAction, RobotTask
-from alphaapollo.reasoning._immutable import _freeze_json_mapping
+from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
 from alphaapollo.reasoning.robotics.controller import EpisodeSpec
 from alphaapollo.reasoning.robotics.profile import (
     PROFILE_OWNED_OPTION_KEYS,
@@ -344,7 +344,9 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
                 f"{previous_name!r} vs {task_name!r}"
             )
         key = (suite, task_index, task_name)
-        semantic_metadata = dict(metadata)
+        # Prepared rows freeze JSON arrays into tuples; RobotTask needs their
+        # original JSON shape, including CALVIN's instruction sequences.
+        semantic_metadata = _thaw_json(metadata)
         reset_seed = profile.simulator_seed
         policy_horizon = profile.suite(suite).policy_horizon
         if scenarios:
