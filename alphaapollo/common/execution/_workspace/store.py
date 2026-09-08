@@ -242,15 +242,23 @@ class ArtifactStore:
 class InMemoryArtifactStore(ArtifactStore):
     """Content-addressed artifact storage kept in process memory.
 
-    Serves the same put/put_file/ref/get/verify contract as :class:`ArtifactStore`
-    for callers whose artifacts never outlive the run — for example a robotics
-    evaluation episode that publishes per-step observations and consumes them
-    through the model adapter immediately. Avoiding the disk removes both the
-    per-step write/read I/O and the scratch-directory lifecycle a file-backed
-    store forces on such callers.
+    Exposes the same content-addressed put/put_file/ref/get/verify interface as
+    :class:`ArtifactStore` for callers whose artifacts never outlive the run —
+    for example a robotics evaluation episode that publishes per-step
+    observations and consumes them through the model adapter immediately.
+    Avoiding the disk removes both the per-step write/read I/O and the
+    scratch-directory lifecycle a file-backed store forces on such callers.
+    Two interface guarantees are weaker than the file-backed variant:
+    ``put_file`` loads its source fully into memory, and ``verify`` only checks
+    presence, because stored bytes cannot drift from their digest.
 
     Subclasses :class:`ArtifactStore` so existing type checks accept it; every
-    data method is overridden to work from the in-memory mapping.
+    data method is overridden to work from the in-memory mapping. ``_contents``
+    must map sha256(content) to exactly those bytes — ``put`` overrides that
+    store transformed bytes under the inherited digest would silently break
+    ``get``/``verify``, which trust the key. put/get/verify may be called from
+    multiple threads: the mapping is mutated only through atomic dict
+    operations on immutable values.
 
     The caller owns the lifetime and the memory bound: retained bytes equal the
     sum of unique content stored, with no eviction — a long robotics episode
