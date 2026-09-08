@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, ProvenanceRef
-from alphaapollo.common.execution import ArtifactStore
+from alphaapollo.common.execution import ArtifactStore, InMemoryArtifactStore
 
 
 def test_put_ref_get_round_trip_is_content_addressed(tmp_path: Path) -> None:
@@ -130,3 +130,75 @@ def test_verify_streams_and_detects_tampering_without_returning_content(tmp_path
     (store.root / (artifact.content_ref or "")).write_bytes(b"tampered")
     with pytest.raises(ValueError, match="hash mismatch"):
         store.verify(ref)
+
+
+# InMemoryArtifactStore --------------------------------------------------------
+def test_in_memory_round_trip_is_content_addressed() -> None:
+    store = InMemoryArtifactStore()
+    artifact = store.put(
+        b"proof",
+        type_="witness",
+        created_by="verifier",
+        provenance=ProvenanceRef(id="run-1"),
+        contamination_flags=["b", "a", "a"],
+    )
+    digest = hashlib.sha256(b"proof").hexdigest()
+
+    assert artifact.id == digest
+    assert artifact.content_ref == f"{digest[:2]}/{digest}"
+    ref = store.ref(artifact)
+    assert ref.type == "witness"
+    assert ref.contamination_flags == ["a", "b"]
+    assert store.get(ref) == b"proof"
+    assert store.verify(ref) is None
+
+
+def test_in_memory_store_is_an_artifact_store_for_type_checks() -> None:
+    assert isinstance(InMemoryArtifactStore(), ArtifactStore)
+
+
+def test_in_memory_put_is_idempotent_per_digest() -> None:
+    store = InMemoryArtifactStore()
+    first = store.put(b"payload", type_="observation", created_by="backend")
+    second = store.put(b"payload", type_="observation", created_by="backend")
+
+    assert first.id == second.id
+    assert store.get(store.ref(first)) == b"payload"
+
+
+def test_in_memory_get_rejects_missing_content_and_bad_refs() -> None:
+    store = InMemoryArtifactStore()
+    missing = store.put(b"gone", type_="log", created_by="tool")
+    dropped = InMemoryArtifactStore()
+
+    with pytest.raises(ValueError, match="artifact content is missing"):
+        dropped.get(store.ref(missing))
+    with pytest.raises(ValueError):
+        store.get(ArtifactRef(id="nothex", hash="nothex"))
+
+
+def test_in_memory_put_rejects_non_bytes_and_empty_metadata() -> None:
+    store = InMemoryArtifactStore()
+    with pytest.raises(TypeError):
+        store.put("text", type_="text", created_by="x")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        store.put(b"x", type_="", created_by="x")
+    with pytest.raises(ValueError):
+        store.put(b"x", type_="text", created_by="")
+
+
+def test_in_memory_put_file_reads_source_into_the_store(tmp_path: Path) -> None:
+    source = tmp_path / "episode-summary.json"
+    source.write_bytes(b'{"steps": 12}')
+    store = InMemoryArtifactStore()
+
+    ref = store.ref(store.put_file(source, type_="application/json", created_by="recorder"))
+
+    assert store.get(ref) == b'{"steps": 12}'
+    with pytest.raises(ValueError, match="must be a file"):
+        store.put_file(tmp_path / "absent.bin", type_="blob", created_by="x")
+
+
+def test_in_memory_store_has_no_root_and_fails_loudly() -> None:
+    with pytest.raises(AttributeError):
+        InMemoryArtifactStore().root  # noqa: B018 - asserting the loud failure
