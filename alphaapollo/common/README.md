@@ -30,6 +30,14 @@ primitive. Their filenames are kept stable for import compatibility:
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.
+- `environment/robotics/environment.py` owns `RobotEnvironment`, its episode
+  lifecycle, tool routing, budget precedence and termination decisions. The
+  class stays at its established import path. `robotics/projection.py` owns
+  planner-visible observations and message assembly; `robotics/_recording.py`
+  owns audit event payloads, raw tool captures and event-sink failure isolation.
+  Recording receives the environment's session explicitly and never advances
+  or terminates it. Prose and tool observation paths remain separate because
+  their budget and advisory-claim semantics differ.
 - `environment/model_content.py` owns the transport-neutral block and encoded
   image ceilings shared by Environment projections and external bridges, so a
   projection cannot return content that the next boundary is guaranteed to

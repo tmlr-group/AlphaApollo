@@ -10,6 +10,8 @@ module owns the narrower, fail-closed projection sent to a planner: resolved RGB
 content, public view labels, normalized tool outcomes, authoritative episode
 truth, and budget counters. Backend state and provenance remain available to the
 execution and trajectory layers without becoming model-visible by default.
+Initial and continuation messages are assembled here from already-loaded image
+blocks; episode state and artifact-loading failure timing remain with the caller.
 """
 
 from __future__ import annotations
@@ -44,11 +46,14 @@ from alphaapollo.common.execution.robotics import (
 __all__ = [
     "agent_observation_payload",
     "agent_tool_response_payload",
+    "continuation_from_response",
     "format_observation",
+    "initial_model_content",
     "load_observation_image_blocks",
     "observation_payload",
     "observation_to_payload",
     "project_model_action",
+    "project_model_response",
     "robot_continuation_messages",
     "tool_call_payload",
 ]
@@ -115,6 +120,69 @@ def project_model_action(action: Any) -> ToolRequest | ToolError | None:
     if isinstance(action, str):
         return None
     return normalize(_without_text_tool_syntax(action))
+
+
+def initial_model_content(
+    *,
+    instruction: str,
+    observation_text: str,
+    image_blocks: tuple[Mapping[str, Any], ...],
+) -> str | list[dict[str, Any]]:
+    """Combine the public instruction, observation text and already-loaded images."""
+
+    if not image_blocks:
+        return f"{instruction}\n\n{observation_text}"
+    return [
+        {"type": "text", "text": instruction},
+        {"type": "text", "text": observation_text},
+        *[dict(block) for block in image_blocks],
+    ]
+
+
+def project_model_response(response: object) -> Any:
+    """Project a generation into the message shape ``normalize`` accepts."""
+
+    tool_calls = getattr(response, "tool_calls", ())
+    if tool_calls:
+        projected: dict[str, Any] = {
+            "content": getattr(response, "content", "") or "",
+            "tool_calls": [tool_call_payload(call) for call in tool_calls],
+        }
+        reasoning = getattr(response, "reasoning_content", None)
+        if isinstance(reasoning, str):
+            projected["reasoning_content"] = reasoning
+        return projected
+    return getattr(response, "content", "") or ""
+
+
+def continuation_from_response(
+    response: object,
+    *,
+    observation_text: str,
+    image_blocks: Sequence[Mapping[str, Any]] = (),
+    call_id: str | None = None,
+) -> tuple[Mapping[str, Any], ...]:
+    """Pair a planner response with feedback using its single matching tool call."""
+
+    assistant: dict[str, Any] = {
+        "role": "assistant",
+        "content": getattr(response, "content", "") or "",
+    }
+    reasoning = getattr(response, "reasoning_content", None)
+    if isinstance(reasoning, str):
+        assistant["reasoning_content"] = reasoning
+    raw_calls = getattr(response, "tool_calls", ())
+    tool_calls = [tool_call_payload(call) for call in raw_calls] if raw_calls else []
+    matching_calls = [call for call in tool_calls if call.get("id") == call_id]
+    call_id = call_id if len(matching_calls) == 1 else None
+    if call_id is not None:
+        assistant["tool_calls"] = matching_calls
+    return robot_continuation_messages(
+        assistant_message=assistant,
+        observation_text=observation_text,
+        image_blocks=image_blocks,
+        call_id=call_id,
+    )
 
 
 def agent_observation_payload(observation: PublicRobotObservation) -> dict[str, Any]:
