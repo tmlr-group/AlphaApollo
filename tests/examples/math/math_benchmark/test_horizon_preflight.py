@@ -344,8 +344,8 @@ def test_verifier_routes_four_mechanisms_without_leaking_numeric_target_in_feedb
     assert mechanisms == [
         "numeric_constant",
         "numeric_function",
-        "objective_with_baseline",
-        "binary_construction",
+        "objective",
+        "binary",
     ]
     assert results[2].details["score"] == -2.8
     assert results[2].details["benchmark_success"] is False

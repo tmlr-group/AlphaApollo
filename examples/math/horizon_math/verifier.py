@@ -594,9 +594,9 @@ def _verification_mechanism(problem: Mapping[str, Any]) -> str:
             "HorizonMath ground_truth_computable tasks must have constant or function output"
         )
     if mode == "benchmark_best_known":
-        return "objective_with_baseline"
+        return "objective"
     if mode == "new_construction":
-        return "binary_construction"
+        return "binary"
     raise HorizonMathEvaluationError(f"unsupported HorizonMath mode {mode!r}")
 
 
