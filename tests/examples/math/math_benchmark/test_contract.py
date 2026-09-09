@@ -84,7 +84,15 @@ def test_benchmark_packages_do_not_vendor_upstream_suites() -> None:
             for line in completed.stdout.splitlines()
             if line and (repository_root / line).is_file()
         }
-        assert tracked_names == THIN_PACKAGE_FILES
+        expected = THIN_PACKAGE_FILES
+        if package == "horizon_math":
+            expected = expected | {
+                "main.py",
+                "qualification.py",
+                "qualification.json",
+                "VALIDATION.md",
+            }
+        assert tracked_names == expected
 
 
 def test_fresh_registry_composes_all_three_benchmark_verifiers(
