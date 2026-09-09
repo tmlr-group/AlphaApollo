@@ -258,11 +258,11 @@ def agent_tool_response_payload(
             decoded = None
         output: Mapping[str, Any] | None = decoded if isinstance(decoded, Mapping) else None
         if result.exit_code == 0:
-            public_result = _tool_result(result.tool_id, output)
+            public_result = _project_tool_result(result.tool_id, output)
             if public_result:
                 payload["result"] = public_result
         else:
-            payload.update(_tool_failure(output))
+            payload.update(_project_tool_failure(output))
             payload["isError"] = True
         return _bound_agent_payload(payload)
 
@@ -382,7 +382,7 @@ _BACK_PROJECT_FIELDS = frozenset(
 )
 
 
-def _tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict[str, Any]:
+def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict[str, Any]:
     """Select each tool's public fields; absent output exposes no result."""
 
     if output is None:
@@ -432,7 +432,7 @@ def _tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict[str, An
     return {}
 
 
-def _tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
+def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
     """Select the error envelope, using a generic error when output is absent."""
 
     raw = output if output is not None else {}

@@ -1,0 +1,772 @@
+# Copyright 2026 TMLR Group
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""Tests for robotics planner projection: actions, public feedback, and images."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from alphaapollo.common.artifacts.schemas import ArtifactRef
+from alphaapollo.common.environment.robotics.projection import project_model_action
+from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
+from alphaapollo.common.execution.robotics import RobotObservation, to_public_robot_observation
+
+
+def _png_bytes(top_left: tuple[int, int, int] = (255, 0, 0)) -> bytes:
+    """A real 2x2 PNG whose corners differ, so a rotation is detectable."""
+
+    import io
+
+    from PIL import Image
+
+    image = Image.new("RGB", (2, 2), (0, 0, 255))
+    image.putpixel((0, 0), top_left)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _vla_tool_call() -> dict[str, Any]:
+    return {
+        "tool_calls": [
+            {
+                "id": "c1",
+                "type": "function",
+                "function": {
+                    "name": "vla_act",
+                    "arguments": json.dumps({"instruction": "pick the red cube"}),
+                },
+            }
+        ]
+    }
+
+
+def test_project_model_action_text_is_none() -> None:
+    assert project_model_action("some planner prose") is None
+
+
+def test_project_model_action_does_not_treat_python_tags_as_robot_tools() -> None:
+    assert project_model_action("<python_code>print('inspect')</python_code>") is None
+    assert project_model_action({"content": "<python_code>print('inspect')</python_code>"}) is None
+
+
+def test_project_model_action_tool_call() -> None:
+    projected = project_model_action(_vla_tool_call())
+    assert isinstance(projected, ToolRequest)
+    assert projected.tool_id == "vla_act"
+
+
+def test_structured_robot_call_ignores_python_tags_in_assistant_content() -> None:
+    action = {
+        "content": "<python_code>print('reasoning only')</python_code>",
+        **_vla_tool_call(),
+    }
+
+    projected = project_model_action(action)
+
+    assert isinstance(projected, ToolRequest)
+    assert projected.tool_id == "vla_act"
+
+
+def test_agent_observation_payload_is_a_fail_closed_allowlist() -> None:
+    from alphaapollo.common.environment.robotics.projection import observation_to_payload
+
+    digest = "a" * 64
+    canaries = {
+        "state": "PRIVATE-STATE-CANARY",
+        "timestamp": "PRIVATE-TIMESTAMP-CANARY",
+        "metadata": "PRIVATE-METADATA-CANARY",
+        "role": "PRIVATE-ROLE-CANARY",
+    }
+    observation = RobotObservation(
+        state={
+            "proprio": {
+                "robot0_eef_pos": [0.1, 0.2, 0.3],
+                "oracle": canaries["state"],
+            }
+        },
+        artifact_refs=(ArtifactRef(id=digest, type="image/png", created_by="test"),),
+        timestamp=canaries["timestamp"],
+        backend_metadata={
+            "environment": {"bddl": canaries["metadata"]},
+            "artifact_roles": {canaries["role"]: digest},
+        },
+    )
+
+    public_observation = to_public_robot_observation(observation)
+    assert public_observation.proprioception is not None
+    payload = observation_to_payload(public_observation)
+
+    assert payload == {"visible_views": ["camera_view_1"]}
+    encoded = json.dumps(payload, sort_keys=True)
+    assert all(canary not in encoded for canary in canaries.values())
+    internal = json.dumps(observation.to_dict(), sort_keys=True)
+    assert all(canary in internal for canary in canaries.values())
+
+
+def test_agent_tool_result_exposes_only_the_vla_outcome_allowlist() -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    canary = "PRIVATE-TOOL-RESULT-CANARY"
+    response = ToolResponse(
+        call_id="c1",
+        tool_id="vla_act",
+        stdout=json.dumps(
+            {
+                "actions_requested": 5,
+                "actions_executed": 4,
+                "simulator_steps_executed": 4,
+                "provider": canary,
+                "provider_metadata": {"secret": canary},
+                "inference_metadata": [
+                    {"checkpoint": canary, "prompt": f"private prompt: {canary}"}
+                ],
+                "backend_info": {"oracle": canary},
+                "observation": {"backend_metadata": {"bddl": canary}},
+            }
+        ),
+    )
+
+    payload = agent_tool_response_payload(response)
+
+    assert payload == {
+        "ok": True,
+        "call_id": "c1",
+        "tool_id": "vla_act",
+        "exit_code": 0,
+        "result": {
+            "actions_executed": 4,
+            "simulator_steps_executed": 4,
+        },
+    }
+    assert canary not in json.dumps(payload, sort_keys=True)
+
+
+@pytest.mark.parametrize("tool_id", ["segment", "view_env_state", "view_camera_meta"])
+@pytest.mark.parametrize("stdout", ["not JSON", "null", "[]", "42", '"text"'])
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_unstructured_tool_output_does_not_invent_results(
+    tool_id: str, stdout: str, exit_code: int
+) -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    payload = agent_tool_response_payload(
+        ToolResponse(call_id="c1", tool_id=tool_id, stdout=stdout, exit_code=exit_code)
+    )
+
+    expected = {
+        "ok": exit_code == 0,
+        "call_id": "c1",
+        "tool_id": tool_id,
+        "exit_code": exit_code,
+    }
+    if exit_code:
+        expected.update(error="robotics tool failed", isError=True, status="failed")
+    assert payload == expected
+
+
+@pytest.mark.parametrize(
+    ("tool_id", "expected"),
+    [
+        ("segment", {"operation": "segment", "query": None, "items": [], "count": 0}),
+        ("view_env_state", {"proprio": {}}),
+        ("view_camera_meta", {"cameras": []}),
+    ],
+)
+def test_empty_tool_output_keeps_its_structured_projection(
+    tool_id: str, expected: dict[str, Any]
+) -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    payload = agent_tool_response_payload(ToolResponse(call_id="c1", tool_id=tool_id, stdout="{}"))
+
+    assert payload == {
+        "ok": True,
+        "call_id": "c1",
+        "tool_id": tool_id,
+        "exit_code": 0,
+        "result": expected,
+    }
+
+
+def test_agent_tool_counter_projection_uses_explicit_delta_and_cumulative_names() -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    primitive = agent_tool_response_payload(
+        ToolResponse(
+            call_id="primitive-1",
+            tool_id="move_to",
+            stdout=json.dumps(
+                {
+                    "primitive": "move_to",
+                    "reached": True,
+                    "error": 0.0,
+                    "simulator_steps_executed": 4,
+                    "steps_used": "AMBIGUOUS-COUNTER-CANARY",
+                }
+            ),
+        )
+    )
+    state = agent_tool_response_payload(
+        ToolResponse(
+            call_id="state-1",
+            tool_id="view_env_state",
+            stdout=json.dumps(
+                {
+                    "proprio": {},
+                    "episode_steps_used": 12,
+                    "reset_settle_steps": 9,
+                }
+            ),
+        )
+    )
+    grounded = agent_tool_response_payload(
+        ToolResponse(
+            call_id="point-1",
+            tool_id="back_project",
+            stdout=json.dumps(
+                {
+                    "camera": "fixed_camera",
+                    "episode_steps_used": 12,
+                    "steps_used": "AMBIGUOUS-COUNTER-CANARY",
+                }
+            ),
+        )
+    )
+
+    assert primitive["result"]["simulator_steps_executed"] == 4
+    assert state["result"] == {"proprio": {}, "episode_steps_used": 12}
+    assert grounded["result"] == {
+        "camera": "fixed_camera",
+        "episode_steps_used": 12,
+    }
+    assert "AMBIGUOUS-COUNTER-CANARY" not in json.dumps(
+        {"primitive": primitive, "state": state, "grounded": grounded},
+        sort_keys=True,
+    )
+
+
+def test_agent_tool_failures_follow_rpent_debug_contract() -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    canary = "PRIVATE-TOOL-ERROR-CANARY"
+    failed = agent_tool_response_payload(
+        ToolResponse(
+            call_id="c1",
+            tool_id="vla_act",
+            stdout=json.dumps({"error": canary, "traceback": f"trace: {canary}"}),
+            exit_code=1,
+        )
+    )
+    raw_stream_canary = "PRIVATE-RAW-STREAM-CANARY"
+    unstructured = agent_tool_response_payload(
+        ToolResponse(
+            call_id="c3",
+            tool_id="vla_act",
+            stdout=raw_stream_canary,
+            stderr=raw_stream_canary,
+            exit_code=1,
+        )
+    )
+    rejected = agent_tool_response_payload(
+        ToolError(stage="catalog", code="unknown_tool", message=canary, call_id="c2")
+    )
+
+    assert canary in json.dumps({"failed": failed, "rejected": rejected}, sort_keys=True)
+    assert failed["error"] == canary
+    assert failed["traceback"] == f"trace: {canary}"
+    assert failed["isError"] is True
+    assert unstructured["error"] == "robotics tool failed"
+    assert raw_stream_canary not in json.dumps(unstructured, sort_keys=True)
+    assert rejected["error"] == canary
+    assert rejected["isError"] is True
+
+
+def test_agent_segment_projection_keeps_documented_mask_statistics() -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    response = ToolResponse(
+        call_id="seg-1",
+        tool_id="segment",
+        stdout=json.dumps(
+            {
+                "operation": "segment",
+                "query": "black bowl",
+                "items": [
+                    {
+                        "label": "black bowl",
+                        "score": 0.91,
+                        "box": [1, 2, 3, 4],
+                        "mask_area_fraction": 0.01734,
+                        "centroid_pixel": {"x": 2, "y": 3},
+                        "provider_debug": "PRIVATE",
+                    }
+                ],
+                "count": 1,
+            }
+        ),
+    )
+
+    payload = agent_tool_response_payload(response)
+
+    item = payload["result"]["items"][0]
+    assert item["mask_area_fraction"] == 0.01734
+    assert "provider_debug" not in item
+
+
+def test_agent_tool_payloads_preserve_the_retained_feedback_size_bound() -> None:
+    from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    # A provider may return arbitrarily many items; the retained planner
+    # payload must stay bounded with a visible truncation marker.
+    items = [
+        {
+            "label": f"instance-{index}",
+            "score": 0.5,
+            "box": [index, index, index + 10, index + 10],
+            "centroid_pixel": {"x": index, "y": index},
+        }
+        for index in range(1000)
+    ]
+    oversized_success = ToolResponse(
+        call_id="seg-big",
+        tool_id="segment",
+        stdout=json.dumps({"operation": "segment", "query": "bowl", "items": items}),
+    )
+    payload = agent_tool_response_payload(oversized_success)
+    result = payload["result"]
+    encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
+    assert len(encoded) <= MAX_OBSERVATION_STREAM_BYTES + 512
+    assert result["count"] == 1000
+    assert result["items_truncated"] == 1000 - len(result["items"])
+    assert result["items_truncated"] > 0
+
+    oversized_failure = ToolResponse(
+        call_id="seg-boom",
+        tool_id="segment",
+        stdout=json.dumps({"error": "provider exploded", "traceback": "trace-line\n" * 8000}),
+        exit_code=1,
+    )
+    failure = agent_tool_response_payload(oversized_failure)
+    assert failure["isError"] is True
+    assert len(failure["traceback"].encode("utf-8")) <= MAX_OBSERVATION_STREAM_BYTES + 256
+    assert "truncated" in failure["traceback"]
+
+    oversized_arguments = {"query": "x" * 50_000}
+    rejected = agent_tool_response_payload(
+        ToolError(
+            stage="catalog",
+            code="invalid_arguments",
+            message="bad query",
+            call_id="seg-args",
+            tool_id="segment",
+        ),
+        request=ToolRequest(call_id="seg-args", tool_id="segment", arguments=oversized_arguments),
+    )
+    assert len(json.dumps(rejected, sort_keys=True).encode("utf-8")) <= (
+        MAX_OBSERVATION_STREAM_BYTES + 512
+    )
+    assert "truncated" in rejected["got"]
+
+
+def test_agent_failure_counters_are_validated_and_bounded() -> None:
+    from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    def _failure(fields: dict) -> dict:
+        response = ToolResponse(
+            call_id="vla-bad-counters",
+            tool_id="vla_act",
+            stdout=json.dumps({"error": "provider exploded", **fields}),
+            exit_code=1,
+        )
+        return agent_tool_response_payload(response)
+
+    # Stdout is tool-controlled: oversized strings, objects, negatives, and
+    # booleans must never cross the boundary as counters.
+    malformed = _failure(
+        {
+            "actions_executed": "x" * 50_000,
+            "simulator_steps_executed": {"nested": "y" * 50_000},
+        }
+    )
+    assert "actions_executed" not in malformed
+    assert "simulator_steps_executed" not in malformed
+    assert len(json.dumps(malformed, sort_keys=True).encode("utf-8")) <= (
+        MAX_OBSERVATION_STREAM_BYTES + 512
+    )
+
+    rejected = _failure({"actions_executed": -3, "simulator_steps_executed": True})
+    assert "actions_executed" not in rejected
+    assert "simulator_steps_executed" not in rejected
+
+    valid = _failure(
+        {
+            "actions_executed": 2,
+            "simulator_steps_executed": 6,
+            "vla_inference_calls": 2,
+            "action_chunks": 1,
+            "inference_metadata": [
+                {
+                    "checkpoint": "PRIVATE-CHECKPOINT-CANARY",
+                    "prompt": "PRIVATE-PROMPT-CANARY",
+                }
+            ],
+        }
+    )
+    assert valid["actions_executed"] == 2
+    assert valid["simulator_steps_executed"] == 6
+    # Provider/runtime accounting is trajectory data, not Agent feedback.
+    assert "vla_inference_calls" not in valid
+    assert "action_chunks" not in valid
+    assert "inference_metadata" not in valid
+    assert "PRIVATE-CHECKPOINT-CANARY" not in json.dumps(valid, sort_keys=True)
+    assert "PRIVATE-PROMPT-CANARY" not in json.dumps(valid, sort_keys=True)
+
+    uncertain = _failure(
+        {
+            "progress_uncertain": True,
+            "actions_executed": 0,
+            "simulator_steps_executed": 0,
+        }
+    )
+    assert uncertain["progress_uncertain"] is True
+    assert "actions_executed" not in uncertain
+    assert "simulator_steps_executed" not in uncertain
+
+    # Arbitrary-precision integers must be dropped rather than truncated into
+    # strings that violate the exact integer counter contract.
+    huge = _failure(
+        {
+            "actions_executed": 10**4000,
+            "simulator_steps_executed": 10**4000,
+        }
+    )
+    assert len(json.dumps(huge, sort_keys=True).encode("utf-8")) <= (
+        MAX_OBSERVATION_STREAM_BYTES + 512
+    )
+    assert "actions_executed" not in huge
+    assert "simulator_steps_executed" not in huge
+
+    # Beyond CPython's integer string conversion limit the whole stdout
+    # fails to parse; the projection must fail closed, not raise.
+    absurd = ToolResponse(
+        call_id="vla-absurd-counters",
+        tool_id="vla_act",
+        stdout='{"error": "boom", "actions_executed": ' + "9" * 50_000 + "}",
+        exit_code=1,
+    )
+    from alphaapollo.common.environment.robotics.projection import (
+        agent_tool_response_payload as _project,
+    )
+
+    fail_closed = _project(absurd)
+    # Interpreters with the conversion limit (3.10.7+/3.11+) fail the whole
+    # parse closed; older ones parse the huge int and drop the oversized
+    # counter. Either way: no exception, no type change, bounded payload.
+    assert fail_closed["isError"] is True
+    assert fail_closed["error"] in {"robotics tool failed", "boom"}
+    assert "actions_executed" not in fail_closed
+    assert len(json.dumps(fail_closed, sort_keys=True).encode("utf-8")) <= (
+        MAX_OBSERVATION_STREAM_BYTES + 512
+    )
+
+
+class TestModelVisibleImageOrientation:
+    """The planner must see the physical scene upright.
+
+    A MuJoCo Backend stores the raw render buffer, which is upside down. The
+    VLA adapter applies its own training-pinned orientation, while a planner
+    reading the same stored bytes needs the true upright scene for spatial
+    questions such as which bowl is between two others. Without that projection
+    nothing failed; the answers were just worse.
+    """
+
+    @staticmethod
+    def _decode(block):
+        import base64
+        import io
+
+        from PIL import Image
+
+        url = block["image_url"]["url"]
+        data = base64.b64decode(url.split(",", 1)[1])
+        return Image.open(io.BytesIO(data)).convert("RGB")
+
+    def _decode_bytes(self, data):
+        import io
+
+        from PIL import Image
+
+        return Image.open(io.BytesIO(data)).convert("RGB")
+
+    def _blocks(self, stored_orientation):
+        from alphaapollo.common.environment.robotics.projection import (
+            load_observation_image_blocks,
+        )
+        from alphaapollo.common.execution.robotics.schemas import (
+            ArtifactRef,
+            PublicRobotObservation,
+            PublicRobotRGBView,
+            RobotCameraRole,
+        )
+
+        # The orientation is read from the view the Backend published, not
+        # supplied by the caller: the Backend is the only party that knows how
+        # it stored the frame.
+        view = PublicRobotRGBView(
+            name="fixed_camera",
+            role=RobotCameraRole.FIXED,
+            artifact_ref=ArtifactRef(id="1" * 64, type="image/png", created_by="test"),
+            orientation=stored_orientation,
+        )
+        observation = PublicRobotObservation(rgb_views=(view,))
+        return load_observation_image_blocks(observation, lambda ref: _png_bytes())
+
+    def test_raw_frames_are_turned_the_right_way_up(self) -> None:
+        blocks = self._blocks("raw")
+
+        image = self._decode(blocks[1])
+
+        # _png_bytes marks the top-left corner. The raw buffer differs from the
+        # scene by its row order alone, so the mark lands bottom-LEFT. Landing
+        # bottom-right would mean the frame was turned 180 degrees, which also
+        # mirrors it -- see the dedicated test below.
+        assert image.getpixel((0, 1)) == (255, 0, 0)
+        assert image.getpixel((0, 0)) == (0, 0, 255)
+
+    def test_correcting_a_raw_frame_never_mirrors_it(self) -> None:
+        """Guard the axis, not just the result.
+
+        A top-to-bottom flip and a 180-degree turn both put an upside-down scene
+        the right way up, and only the turn also swaps left for right. That is
+        the worse failure: the picture then looks correct while every left-right
+        relation in it is reversed, and the planner is asked exactly those
+        questions -- which object is between two others, which is on the left.
+        """
+
+        import numpy
+        from PIL import Image
+
+        blocks = self._blocks("raw")
+        corrected = numpy.array(self._decode(blocks[1]))
+        source = self._decode_bytes(_png_bytes())
+
+        flipped = numpy.array(source.transpose(Image.Transpose.FLIP_TOP_BOTTOM))
+        turned = numpy.array(source.rotate(180))
+        # The two differ only in whether left and right survive, and the marked
+        # corner alone cannot tell them apart on a symmetric image.
+        assert not numpy.array_equal(flipped, turned)
+
+        assert numpy.array_equal(corrected, flipped)
+        assert not numpy.array_equal(corrected, turned)
+
+    @pytest.mark.parametrize(
+        ("stored", "corner"),
+        [
+            # raw differs from the scene by row order alone, so the mark that
+            # starts top-left lands bottom-left.
+            ("raw", (0, 1)),
+            # rotate_180 is the raw buffer already turned, which cancels the
+            # flip and leaves the scene mirrored: undoing it is a left-right
+            # flip, and the mark lands top-right. Turning it again would only
+            # put it back to raw, still upside down.
+            ("rotate_180", (1, 0)),
+            ("upright", (0, 0)),
+        ],
+    )
+    def test_every_declared_orientation_lands_the_scene_upright(self, stored, corner) -> None:
+        blocks = self._blocks(stored)
+
+        image = self._decode(blocks[1])
+
+        assert image.getpixel(corner) == (255, 0, 0)
+
+    def test_the_corrected_copy_is_announced_as_png(self) -> None:
+        """Re-encoding changes the format, so the data URL has to change too.
+
+        The view contract admits any ``image/*``. Re-saving in the source format
+        would put a lossy codec in the middle of a model-visible frame, so the
+        corrected copy is always PNG -- and a data URL that still claimed the
+        stored type would be describing bytes that are no longer that type.
+        """
+
+        raw_block = self._blocks("raw")[1]
+        untouched_block = self._blocks("upright")[1]
+
+        assert raw_block["image_url"]["url"].startswith("data:image/png;base64,")
+        # An untouched frame keeps whatever the artifact declared.
+        assert untouched_block["image_url"]["url"].startswith("data:image/png;base64,")
+
+    @staticmethod
+    def _high_entropy_jpeg() -> bytes:
+        import io
+
+        from PIL import Image
+
+        width = height = 96
+        pixels = bytes((index * 73 + index // 11 * 29) % 256 for index in range(width * height * 3))
+        buffer = io.BytesIO()
+        Image.frombytes("RGB", (width, height), pixels).save(buffer, format="JPEG", quality=85)
+        return buffer.getvalue()
+
+    def test_orientation_correction_checks_the_final_inline_image_budget(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A small JPEG may become a much larger lossless corrected frame."""
+
+        import base64
+
+        from alphaapollo.common.environment.robotics import projection
+        from alphaapollo.common.execution.robotics.schemas import (
+            ArtifactRef,
+            PublicRobotObservation,
+            PublicRobotRGBView,
+            RobotCameraRole,
+        )
+
+        stored = self._high_entropy_jpeg()
+        corrected = projection._upright_png(stored, "raw")
+        assert corrected is not None
+        stored_chars = len(base64.b64encode(stored))
+        corrected_chars = len(base64.b64encode(corrected))
+        assert stored_chars < corrected_chars
+        monkeypatch.setattr(
+            projection,
+            "MAX_MODEL_INLINE_IMAGE_DATA_CHARS",
+            corrected_chars - 1,
+        )
+        view = PublicRobotRGBView(
+            name="fixed_camera",
+            role=RobotCameraRole.FIXED,
+            artifact_ref=ArtifactRef(id="1" * 64, type="image/jpeg", created_by="test"),
+            orientation="raw",
+        )
+
+        with pytest.raises(ValueError, match="after orientation correction.*inline size limit"):
+            projection.load_observation_image_blocks(
+                PublicRobotObservation(rgb_views=(view,)),
+                lambda _ref: stored,
+            )
+
+    def test_all_corrected_views_share_one_final_aggregate_budget(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import base64
+
+        from alphaapollo.common.environment.robotics import projection
+        from alphaapollo.common.execution.robotics.schemas import (
+            ArtifactRef,
+            PublicRobotObservation,
+            PublicRobotRGBView,
+            RobotCameraRole,
+        )
+
+        stored = self._high_entropy_jpeg()
+        corrected = projection._upright_png(stored, "raw")
+        assert corrected is not None
+        encoded_chars = len(base64.b64encode(corrected))
+        names = ("fixed_camera", "wrist_camera")
+        total_chars = 2 * encoded_chars + sum(len(name.upper()) for name in names)
+        monkeypatch.setattr(
+            projection,
+            "MAX_MODEL_PROJECTED_CONTENT_CHARS",
+            total_chars - 1,
+        )
+        views = tuple(
+            PublicRobotRGBView(
+                name=name,
+                role=role,
+                artifact_ref=ArtifactRef(
+                    id=str(index) * 64,
+                    type="image/jpeg",
+                    created_by="test",
+                ),
+                orientation="raw",
+            )
+            for index, (name, role) in enumerate(
+                (
+                    (names[0], RobotCameraRole.FIXED),
+                    (names[1], RobotCameraRole.WRIST),
+                ),
+                start=1,
+            )
+        )
+
+        with pytest.raises(ValueError, match="aggregate size limit"):
+            projection.load_observation_image_blocks(
+                PublicRobotObservation(rgb_views=views),
+                lambda _ref: stored,
+            )
+
+    def test_a_frame_too_large_to_decode_is_refused(self) -> None:
+        """Decoding is the one step whose cost the file's contents set.
+
+        A solid 8000x8000 PNG is under 200 KB encoded and over 350 MB once
+        decoded and transposed, so the bound is checked before materializing it.
+        """
+
+        import io
+
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (8192, 8192), (0, 0, 255)).save(buffer, format="PNG")
+        oversized = buffer.getvalue()
+
+        from alphaapollo.common.environment.robotics.projection import (
+            load_observation_image_blocks,
+        )
+        from alphaapollo.common.execution.robotics.schemas import (
+            ArtifactRef,
+            PublicRobotObservation,
+            PublicRobotRGBView,
+            RobotCameraRole,
+        )
+
+        view = PublicRobotRGBView(
+            name="fixed_camera",
+            role=RobotCameraRole.FIXED,
+            artifact_ref=ArtifactRef(id="1" * 64, type="image/png", created_by="test"),
+            orientation="raw",
+        )
+
+        with pytest.raises(ValueError, match="over the"):
+            load_observation_image_blocks(
+                PublicRobotObservation(rgb_views=(view,)),
+                lambda ref: oversized,
+            )
+
+    def test_upright_frames_are_passed_through_untouched(self) -> None:
+        blocks = self._blocks("upright")
+
+        image = self._decode(blocks[1])
+
+        assert image.getpixel((0, 0)) == (255, 0, 0)
+
+    def test_an_undeclared_orientation_is_left_alone(self) -> None:
+        """Correcting on a guess is the failure this whole path removes.
+
+        A Backend that declares nothing has not claimed its frames are raw. The
+        shipped MuJoCo Backends all declare it; the fake one renders synthetic
+        frames with no true orientation.
+        """
+
+        blocks = self._blocks(None)
+
+        image = self._decode(blocks[1])
+
+        assert image.getpixel((0, 0)) == (255, 0, 0)
+
+    def test_an_unknown_orientation_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="orientation is unsupported"):
+            self._blocks("sideways")
