@@ -78,6 +78,66 @@ def test_complete_formal_metrics_use_unweighted_suite_macro_average() -> None:
     assert metrics.task("suite_a:0:task").score_scope == "FORMAL"
 
 
+def test_formal_average_gives_unequal_suites_equal_weight() -> None:
+    episodes = [
+        _episode(
+            suite=suite,
+            task_index=0,
+            rollout_index=rollout,
+            correct=suite == "suite_a",
+            rollouts_per_task=count,
+        )
+        for suite, count in (("suite_a", 1), ("suite_b", 3))
+        for rollout in range(count)
+    ]
+
+    metrics = aggregate_robotics_metrics(episodes, schedule=_schedule(episodes))
+
+    assert metrics.overall.status == "COMPLETE"
+    assert metrics.overall.expected_episodes == 4
+    assert metrics.overall.successes == 1
+    assert metrics.overall.success_rate == 0.5
+
+
+@pytest.mark.parametrize("other_task", ["missing", "invalid"])
+def test_complete_task_needs_complete_suite_for_formal_scope(other_task: str) -> None:
+    episodes = [
+        _episode(
+            suite="suite_a",
+            task_index=0,
+            rollout_index=0,
+            correct=True,
+            suite_task_count=2,
+            rollouts_per_task=1,
+            formal_suites=("suite_a",),
+        )
+    ]
+    if other_task == "invalid":
+        episodes.append(
+            _episode(
+                suite="suite_a",
+                task_index=1,
+                rollout_index=0,
+                correct=None,
+                validity="PROTOCOL_INVALID",
+                suite_task_count=2,
+                rollouts_per_task=1,
+                formal_suites=("suite_a",),
+            )
+        )
+
+    metrics = aggregate_robotics_metrics(episodes, schedule=_schedule(episodes))
+    task = metrics.task("suite_a:0:task")
+
+    assert task.status == "COMPLETE"
+    assert task.success_rate == 1.0
+    assert task.score_scope == "DIAGNOSTIC"
+    assert metrics.suite("suite_a").status == "INCOMPLETE_NOT_SCORED"
+    assert metrics.suite("suite_a").failures == 0
+    assert metrics.overall.success_rate is None
+    assert "success_rate" not in metrics.overall.to_json()
+
+
 def test_formal_metrics_fail_closed_without_exact_external_schedule() -> None:
     episodes = [
         _episode(suite=suite, task_index=0, rollout_index=rollout, correct=True)
