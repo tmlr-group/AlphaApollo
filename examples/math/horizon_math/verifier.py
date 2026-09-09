@@ -38,10 +38,29 @@ _AUDITED_EVALUATOR_PATHS = (
     "validators",
     "conjectures",
 )
+_SAGE_TASK_INDICES = {
+    "elliptic_curve_rank_30": 35,
+    "elliptic_curve_rank_torsion_z7z": 36,
+    "inverse_galois_m23": 96,
+    "inverse_galois_suzuki": 97,
+}
+_SAGE_PREFLIGHT_TIMEOUT_S = 5.0
+_SAGE_PREFLIGHT_MARKER = "alphaapollo-horizon-math-sage-ready"
+_PYTHON_MODULE_TASKS = {
+    "lattice_packing_dim12": (65, ("cysignals", "fpylll")),
+}
+_PYTHON_MODULE_PREFLIGHT_TIMEOUT_S = 5.0
+_PYTHON_MODULE_PREFLIGHT_MARKER = "alphaapollo-horizon-math-python-modules-ready"
+_CANDIDATE_ERROR_TYPES = frozenset({"comparison", "execution", "extraction"})
+_INFRASTRUCTURE_ERROR_TYPES = frozenset({"no_ground_truth", "no_validator", "validation"})
 
 
 class HorizonMathEvaluationError(RuntimeError):
     """The official HorizonMath evaluator could not produce a trustworthy result."""
+
+
+class HorizonMathSetupError(HorizonMathEvaluationError):
+    """A selected task cannot be evaluated in the configured environment."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +290,7 @@ class HorizonMathVerifier(Verifier):
         self._source_revision_verified = source_revision_verified
         self._required_digits = required_digits
         self._timeout_s = timeout_s
+        self._python_executable = python_executable.strip()
         self._sage_command = resolved_sage_command
         self._candidate_execution = (
             "official_evaluator_on_host" if evaluator is None else "injected_evaluator"
@@ -287,19 +307,54 @@ class HorizonMathVerifier(Verifier):
         else:
             self._evaluator = evaluator
 
+    def preflight(self, task_id: str) -> None:
+        """Validate one exact task and its evaluator dependencies without scoring it.
+
+        Callers that select a task dynamically must call this method before starting
+        the Solver. ``verify_batch`` repeats the check as defense in depth, but by
+        then a Solver may already have run.
+        """
+
+        resolved_task_id = _validated_task_id(task_id)
+        if resolved_task_id not in self._problems:
+            raise ValueError(f"unknown HorizonMath task_id {resolved_task_id!r}")
+        _verification_mechanism(self._problems[resolved_task_id])
+        self._assert_upstream_unchanged()
+        sage_task_index = _SAGE_TASK_INDICES.get(resolved_task_id)
+        if sage_task_index is not None:
+            if self._sage_command is None:
+                raise _sage_setup_error(
+                    resolved_task_id,
+                    sage_task_index,
+                    "no explicit sage_command was configured",
+                )
+            _probe_sage_command(
+                self._sage_command,
+                task_id=resolved_task_id,
+                task_index=sage_task_index,
+            )
+        python_requirement = _PYTHON_MODULE_TASKS.get(resolved_task_id)
+        if python_requirement is not None:
+            task_index, modules = python_requirement
+            _probe_python_modules(
+                self._python_executable,
+                modules,
+                task_id=resolved_task_id,
+                task_index=task_index,
+            )
+
     def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:
         return [self._verify(request) for request in requests]
 
     def _verify(self, request: VerificationRequest) -> VerificationResult:
         task_id = _request_task_id(request.metadata)
-        try:
-            problem = self._problems[task_id]
-        except KeyError as exc:
-            raise ValueError(f"unknown HorizonMath task_id {task_id!r}") from exc
+        self.preflight(task_id)
+        problem = self._problems[task_id]
         if request.problem != problem["prompt"]:
             raise ValueError(f"HorizonMath request problem does not match catalog task {task_id!r}")
 
         mode = problem["evaluation_mode"]
+        mechanism = _verification_mechanism(problem)
         self._assert_upstream_unchanged()
         try:
             raw_result = self._evaluator(
@@ -315,9 +370,11 @@ class HorizonMathVerifier(Verifier):
             raise HorizonMathEvaluationError(
                 f"HorizonMath evaluator changed task identity to {reported_task_id!r}"
             )
+        _raise_evaluator_infrastructure_failure(task_id, result)
         details = _project_result(
             task_id=task_id,
             mode=mode,
+            mechanism=mechanism,
             result=result,
             source_revision=self._source_revision,
             required_digits=self._required_digits,
@@ -383,6 +440,7 @@ def _project_result(
     *,
     task_id: str,
     mode: str,
+    mechanism: str,
     result: dict[str, Any],
     source_revision: str,
     required_digits: int,
@@ -447,6 +505,7 @@ def _project_result(
         },
         "evaluation_settings": {
             "evaluation_mode": mode,
+            "verification_mechanism": mechanism,
             "required_digits": required_digits,
             "timeout_s": timeout_s,
             "source_revision_verified": source_revision_verified,
@@ -459,7 +518,13 @@ def _project_result(
 
 
 def _feedback(task_id: str, mode: str, details: Mapping[str, Any]) -> str:
-    validity = "VALID" if details["valid"] else "INVALID"
+    metrics = details.get("metrics")
+    error_type = metrics.get("error_type") if isinstance(metrics, Mapping) else None
+    normalized_error = error_type.strip().lower() if isinstance(error_type, str) else None
+    if not details["valid"] and normalized_error in {"execution", "extraction"}:
+        validity = f"CANDIDATE_ERROR[{normalized_error}]"
+    else:
+        validity = "VALID" if details["valid"] else "INVALID"
     benchmark_status = "PASS" if details["benchmark_success"] else "FAIL"
     parts = [
         f"HorizonMath {task_id} ({mode}): {validity}",
@@ -474,7 +539,6 @@ def _feedback(task_id: str, mode: str, details: Mapping[str, Any]) -> str:
         baseline_value = baseline.get("baseline_value")
         direction = baseline.get("direction")
         parts.append(f"baseline={comparison} ({baseline_value}, {direction})")
-    metrics = details.get("metrics")
     if isinstance(metrics, Mapping):
         message = metrics.get("error_message") or metrics.get("validator_message")
         if isinstance(message, str) and message.strip():
@@ -512,6 +576,80 @@ def _request_task_id(metadata: Mapping[str, Any]) -> str:
     return resolved.strip()
 
 
+def _validated_task_id(value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("HorizonMath task_id must be a non-empty string")
+    return value.strip()
+
+
+def _verification_mechanism(problem: Mapping[str, Any]) -> str:
+    mode = problem.get("evaluation_mode")
+    output_type = problem.get("output_type")
+    if mode == "ground_truth_computable":
+        if output_type == "constant":
+            return "numeric_constant"
+        if output_type == "function":
+            return "numeric_function"
+        raise HorizonMathEvaluationError(
+            "HorizonMath ground_truth_computable tasks must have constant or function output"
+        )
+    if mode == "benchmark_best_known":
+        return "objective_with_baseline"
+    if mode == "new_construction":
+        return "binary_construction"
+    raise HorizonMathEvaluationError(f"unsupported HorizonMath mode {mode!r}")
+
+
+def _raise_evaluator_infrastructure_failure(
+    task_id: str,
+    result: Mapping[str, Any],
+) -> None:
+    error_type = result.get("error_type")
+    if error_type is not None and not isinstance(error_type, str):
+        raise HorizonMathEvaluationError(
+            "HorizonMath evaluator field 'error_type' must be a string or null"
+        )
+    normalized_error = error_type.strip().lower() if isinstance(error_type, str) else None
+    if normalized_error in _INFRASTRUCTURE_ERROR_TYPES:
+        message = result.get("error_message")
+        description = (
+            message.strip() if isinstance(message, str) and message.strip() else error_type
+        )
+        raise HorizonMathEvaluationError(
+            f"HorizonMath evaluator infrastructure failure for task {task_id!r}: {description}; "
+            "no candidate validity judgment or score was produced"
+        )
+    if normalized_error is not None and normalized_error not in _CANDIDATE_ERROR_TYPES:
+        raise HorizonMathEvaluationError(
+            f"HorizonMath evaluator returned unsupported error_type {error_type!r} for task "
+            f"{task_id!r}; no candidate validity judgment or score was produced"
+        )
+
+    validator_message = result.get("validator_message")
+    if not isinstance(validator_message, str):
+        return
+    normalized_message = validator_message.strip().lower()
+    if "sagemath not found" in normalized_message:
+        task_index = _SAGE_TASK_INDICES.get(task_id)
+        if task_index is not None:
+            raise _sage_setup_error(
+                task_id,
+                task_index,
+                "the official validator could not start SageMath",
+            )
+        raise HorizonMathSetupError(
+            f"HorizonMath task {task_id!r} evaluator setup failure at pinned revision "
+            f"{UPSTREAM_REVISION}: the official validator could not start SageMath; "
+            "configure verifier option sage_command with an explicit Sage executable; "
+            "no candidate was evaluated"
+        )
+    if normalized_message.startswith(("validator timed out", "validator subprocess error")):
+        raise HorizonMathEvaluationError(
+            f"HorizonMath evaluator infrastructure failure for task {task_id!r}: "
+            f"{validator_message.strip()}; no candidate validity judgment or score was produced"
+        )
+
+
 def _required_bool(result: Mapping[str, Any], name: str) -> bool:
     value = result.get(name)
     if not isinstance(value, bool):
@@ -544,8 +682,130 @@ def _validated_sage_command(value: object) -> str | None:
     return shlex.join((str(Path(executable).absolute()), *arguments[1:]))
 
 
+def _probe_sage_command(command: str, *, task_id: str, task_index: int) -> None:
+    arguments = shlex.split(command)
+    probe = (
+        f"from sage.all import ZZ; assert ZZ(2) + ZZ(2) == ZZ(4); print({_SAGE_PREFLIGHT_MARKER!r})"
+    )
+    with tempfile.TemporaryDirectory(
+        prefix="alphaapollo-horizon-math-sage-preflight-"
+    ) as directory:
+        workspace = Path(directory)
+        try:
+            completed = run_candidate_process(
+                [*arguments, "-c", probe],
+                cwd=workspace,
+                timeout_s=_SAGE_PREFLIGHT_TIMEOUT_S,
+                env=candidate_process_environment(workspace),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise _sage_setup_error(
+                task_id,
+                task_index,
+                f"sage_command did not finish a trivial probe within "
+                f"{_SAGE_PREFLIGHT_TIMEOUT_S:.1f}s",
+            ) from exc
+        except OSError as exc:
+            raise _sage_setup_error(
+                task_id,
+                task_index,
+                f"sage_command could not be started: {exc}",
+            ) from exc
+    if completed.returncode != 0:
+        stderr = completed.stderr.strip()[-500:]
+        raise _sage_setup_error(
+            task_id,
+            task_index,
+            f"sage_command failed a trivial probe with exit {completed.returncode}: "
+            f"{stderr or 'no stderr'}",
+        )
+    if _SAGE_PREFLIGHT_MARKER not in completed.stdout.splitlines():
+        raise _sage_setup_error(
+            task_id,
+            task_index,
+            "sage_command did not execute the configured trivial probe",
+        )
+
+
+def _probe_python_modules(
+    python_executable: str,
+    modules: Sequence[str],
+    *,
+    task_id: str,
+    task_index: int,
+) -> None:
+    imports = "; ".join(f"import {module}" for module in modules)
+    probe = f"{imports}; print({_PYTHON_MODULE_PREFLIGHT_MARKER!r})"
+    with tempfile.TemporaryDirectory(
+        prefix="alphaapollo-horizon-math-module-preflight-"
+    ) as directory:
+        workspace = Path(directory)
+        try:
+            completed = run_candidate_process(
+                [python_executable, "-I", "-c", probe],
+                cwd=workspace,
+                timeout_s=_PYTHON_MODULE_PREFLIGHT_TIMEOUT_S,
+                env=candidate_process_environment(workspace),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise _python_module_setup_error(
+                task_id,
+                task_index,
+                modules,
+                f"the configured evaluator Python did not finish the import probe within "
+                f"{_PYTHON_MODULE_PREFLIGHT_TIMEOUT_S:.1f}s",
+            ) from exc
+        except OSError as exc:
+            raise _python_module_setup_error(
+                task_id,
+                task_index,
+                modules,
+                f"the configured evaluator Python could not be started: {exc}",
+            ) from exc
+    if completed.returncode != 0:
+        stderr = completed.stderr.strip()[-500:]
+        raise _python_module_setup_error(
+            task_id,
+            task_index,
+            modules,
+            f"the dependency import probe exited {completed.returncode}: {stderr or 'no stderr'}",
+        )
+    if _PYTHON_MODULE_PREFLIGHT_MARKER not in completed.stdout.splitlines():
+        raise _python_module_setup_error(
+            task_id,
+            task_index,
+            modules,
+            "the configured evaluator Python did not execute the dependency import probe",
+        )
+
+
+def _sage_setup_error(task_id: str, task_index: int, reason: str) -> HorizonMathSetupError:
+    return HorizonMathSetupError(
+        f"HorizonMath task {task_index} ({task_id!r}) setup failure at pinned revision "
+        f"{UPSTREAM_REVISION}: SageMath is required but {reason}; configure verifier option "
+        "sage_command with an explicit Sage executable (for example, /path/to/sage); "
+        "no candidate was evaluated"
+    )
+
+
+def _python_module_setup_error(
+    task_id: str,
+    task_index: int,
+    modules: Sequence[str],
+    reason: str,
+) -> HorizonMathSetupError:
+    dependencies = ", ".join(modules)
+    return HorizonMathSetupError(
+        f"HorizonMath task {task_index} ({task_id!r}) setup failure at pinned revision "
+        f"{UPSTREAM_REVISION}: evaluator dependencies {dependencies} are required but {reason}; "
+        "install the pinned HorizonMath dependencies in python_executable; "
+        "no candidate was evaluated"
+    )
+
+
 __all__ = [
     "HorizonMathEvaluationError",
+    "HorizonMathSetupError",
     "HorizonMathVerifier",
     "create_verifier",
 ]
