@@ -593,6 +593,100 @@ def test_runtime_agent_finish_stops_the_canonical_runtime_before_further_work() 
     assert transition["termination_reason"] == "finish"
 
 
+@pytest.mark.parametrize("backend_success", [True, None], ids=["success", "policy-budget"])
+def test_withheld_finish_cannot_stop_before_environment_or_budget(
+    backend_success: bool | None,
+) -> None:
+    class Generation:
+        calls = 0
+
+        def generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
+            self.calls += 1
+            request = requests[0]
+            assert {tool["function"]["name"] for tool in request.tools} == {"vla_act"}
+            # Even a hallucinated stop must not be executable when withheld.
+            name = "finish" if self.calls == 1 else "vla_act"
+            arguments = (
+                '{"status":"success","summary":"looks done"}'
+                if name == "finish"
+                else '{"instruction":"put the cup away","max_actions":1}'
+            )
+            return [
+                GenerationResponse(
+                    request_id=request.request_id,
+                    group_id=request.group_id,
+                    sample_id=request.sample_id,
+                    content="",
+                    finish_reason="tool_calls",
+                    tool_calls=(ToolCall(id=f"call-{self.calls}", name=name, arguments=arguments),),
+                )
+            ]
+
+    generation = Generation()
+    runner = _tool_runner(("vla_act",))
+    runner.bind_runtime(
+        AlphaApolloAgentRuntime(
+            generation,
+            model="fake",
+            environment_factory=runner.environment_factory,
+            max_turns=4,
+            tools=tuple(spec.to_openai_tool() for spec in runner.tool_specs()),
+        )
+    )
+    backend = FakeBackend(
+        initial_observation=RobotObservation(state={"step": 0}),
+        transitions=tuple(
+            RobotTransition(
+                observation=RobotObservation(state={"step": step}),
+                steps_used=step,
+                terminated=step == 2 and backend_success is True,
+                truncated=False,
+                success=backend_success if step == 2 else None,
+                termination_reason="task_success" if step == 2 and backend_success else None,
+            )
+            for step in (1, 2)
+        ),
+    )
+    result = run_robot_episode(
+        _episode_spec(policy_horizon=1), AgenticEvaluationMethod(runner), backend
+    )
+
+    assert generation.calls == 2
+    assert result.validity is EpisodeValidity.VALID
+    assert result.outcome.value == ("SUCCESS" if backend_success else "FAILURE")
+
+
+def test_read_only_grant_without_finish_ends_at_turn_budget() -> None:
+    class Generation:
+        def generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
+            request = requests[0]
+            return [
+                GenerationResponse(
+                    request_id=request.request_id,
+                    group_id=request.group_id,
+                    sample_id=request.sample_id,
+                    content="",
+                    finish_reason="tool_calls",
+                    tool_calls=(ToolCall(id="read", name="view_env_state", arguments="{}"),),
+                )
+            ]
+
+    runner = _tool_runner(("view_env_state",))
+    runner.bind_runtime(
+        AlphaApolloAgentRuntime(
+            Generation(),
+            model="fake",
+            environment_factory=runner.environment_factory,
+            max_turns=4,
+            tools=tuple(spec.to_openai_tool() for spec in runner.tool_specs()),
+        )
+    )
+    interaction = _interaction()
+    outcome = runner(interaction)
+    assert outcome.termination_reason == "max_turns"
+    assert interaction.policy_steps == 0
+
+
 def test_agentic_method_latches_an_invalid_runner_result() -> None:
     interaction = _interaction()
     method = AgenticEvaluationMethod(lambda _interaction: {"status": "done"})
@@ -611,7 +705,7 @@ def test_agentic_outcome_rejects_non_json_evidence() -> None:
         )
 
 
-def test_evaluation_tool_grant_normalizes_and_requires_the_mandatory_tools() -> None:
+def test_evaluation_tool_grant_normalizes_explicit_subsets() -> None:
     assert validate_evaluation_tool_ids(["finish", "move_to", "vla_act"]) == (
         "vla_act",
         "move_to",
@@ -619,10 +713,10 @@ def test_evaluation_tool_grant_normalizes_and_requires_the_mandatory_tools() -> 
     )
     assert validate_evaluation_tool_ids(EVALUATION_TOOL_IDS) == EVALUATION_TOOL_IDS
 
-    with pytest.raises(ValueError, match=r"requires the tools \['finish'\]"):
-        validate_evaluation_tool_ids(["vla_act"])
-    with pytest.raises(ValueError, match=r"requires the tools \['vla_act'\]"):
-        validate_evaluation_tool_ids(["finish", "move_to"])
+    assert validate_evaluation_tool_ids(["vla_act"]) == ("vla_act",)
+    assert validate_evaluation_tool_ids(["finish", "move_to"]) == ("move_to", "finish")
+    with pytest.raises(ValueError, match="at least one tool"):
+        validate_evaluation_tool_ids([])
     with pytest.raises(ValueError, match="duplicate"):
         validate_evaluation_tool_ids(["vla_act", "vla_act", "finish"])
 
@@ -687,9 +781,13 @@ def _tool_runner(tool_ids: Sequence[str]) -> RuntimeAgentEpisodeRunner:
     )
 
 
-def test_environment_factory_registers_only_the_granted_tools() -> None:
+@pytest.mark.parametrize(
+    "tool_ids",
+    [EVALUATION_TOOL_IDS, ("vla_act",), ("view_env_state",), ("finish",)],
+)
+def test_environment_factory_registers_only_the_granted_tools(tool_ids: tuple[str, ...]) -> None:
     interaction = _interaction()
-    runner = _tool_runner(EVALUATION_TOOL_IDS)
+    runner = _tool_runner(tool_ids)
     runner._interaction = interaction
 
     environment = runner.environment_factory(None)
@@ -699,8 +797,8 @@ def test_environment_factory_registers_only_the_granted_tools() -> None:
 
     # RobotEnvironment holds finish in its own catalog, so the executable half is
     # exactly what the bridge dispatches.
-    assert executable_ids == set(EVALUATION_TOOL_IDS) - {"finish"}
-    assert finish_ids == {"finish"}
+    assert executable_ids == set(tool_ids) - {"finish"}
+    assert finish_ids == set(tool_ids) & {"finish"}
 
 
 def test_environment_factory_defaults_to_the_minimal_grant() -> None:

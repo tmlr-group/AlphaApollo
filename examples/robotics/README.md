@@ -14,11 +14,35 @@ one canonical CLI:
 The Agent's tool grant is `runtimes.<name>.options.tools`. Both shipped leaves
 grant `[vla_act, finish]`; an evaluation Agent may additionally be granted
 `move_to`, `set_gripper`, `retreat`, `rotate_wrist`, `view_env_state`,
-`segment`, and `detect_objects`. `vla_act` and `finish` are mandatory — the run
-measures a policy, and the method needs a typed STOP. Note that the primitives
+`segment`, and `detect_objects`. An explicit grant may select any non-empty
+subset of these supported tools; omitted tools are neither advertised nor
+callable. Without `finish`, environment termination and the configured runtime
+and policy budgets still end the episode. Defaults remain `[vla_act, finish]`.
+Note that the primitives
 execute through the same controller ledger as `vla_act`, so their steps count
 against the Profile's `policy_horizon`; `view_env_state` is read-only and
 consumes no step.
+
+For example, to let the policy run without an Agent-issued stop, change the
+existing run leaf (this is a fragment, not a standalone run):
+
+```yaml
+runtimes:
+  robot_agent:
+    options:
+      tools: [vla_act, view_env_state, segment, detect_objects]
+driver:
+  options:
+    max_vla_actions: 100
+    # Also configure perception as described below for these two tools.
+```
+
+Use a prompt consistent with the grant; do not ask the Agent to call withheld
+tools. Tool selection does not change the VLA deployment or benchmark profile,
+and the current evaluation composition still requires a compatible OpenPI
+deployment even for a grant without `vla_act`. The separately pinned Pi
+`configured_default` comparison retains its exact `[vla_act, finish]` contract;
+use an explicitly configured runtime for custom grants.
 
 `segment` and `detect_objects` additionally need a perception provider, which
 is configured as `driver.options.perception` because perception is a capability

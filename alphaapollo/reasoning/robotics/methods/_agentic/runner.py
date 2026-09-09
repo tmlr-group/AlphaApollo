@@ -346,14 +346,14 @@ class RuntimeAgentEpisodeRunner:
         # advertised schema is narrowed to match: nothing validates arguments
         # against the catalog, so a model told "maximum 200" would otherwise
         # ask for it and be refused.
-        executors: dict[str, ToolExecutor] = {
-            "vla_act": VLAActTool(
+        executors: dict[str, ToolExecutor] = {}
+        if "vla_act" in self._tool_ids:
+            executors["vla_act"] = VLAActTool(
                 provider=provider,
                 episode=episode,
                 default_max_actions=self._max_vla_actions,
                 max_actions_limit=self._max_vla_actions,
             )
-        }
         primitive_ids = tuple(id_ for id_ in _PRIMITIVE_TOOL_IDS if id_ in self._tool_ids)
         if primitive_ids:
             primitives = PrimitiveTools(episode=episode)
@@ -379,6 +379,7 @@ class RuntimeAgentEpisodeRunner:
                 benchmark=interaction.task.benchmark,
                 tool_bridge=bridge,
                 catalog=ToolCatalog(self.tool_specs()),
+                finish_tool_id="finish" if "finish" in self._tool_ids else None,
                 max_turns=self._runtime_max_turns,
                 max_episode_steps=interaction.policy_horizon,
                 tool_timeout_s=self._tool_timeout_s,

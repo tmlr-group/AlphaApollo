@@ -1276,10 +1276,17 @@ def test_common_mcp_perception_keeps_the_model_optional() -> None:
     )
 
 
-def test_agent_driver_requires_the_mandatory_tools(tmp_path: Path) -> None:
-    raw = _agent_raw_config(tmp_path, ["vla_act", "move_to"])
+@pytest.mark.parametrize("tools", [["vla_act"], ["vla_act", "move_to"], ["view_env_state"]])
+def test_agent_driver_accepts_explicit_tool_subsets(tmp_path: Path, tools: list[str]) -> None:
+    raw = _agent_raw_config(tmp_path, tools)
 
-    with pytest.raises(ConfigError, match=r"requires the tools \['finish'\]"):
+    resources_module.validate_composition_config(parse_run_config(raw))
+
+
+def test_agent_driver_rejects_an_empty_tool_grant(tmp_path: Path) -> None:
+    raw = _agent_raw_config(tmp_path, [])
+
+    with pytest.raises(ConfigError, match="at least one tool"):
         resources_module.validate_composition_config(parse_run_config(raw))
 
 
