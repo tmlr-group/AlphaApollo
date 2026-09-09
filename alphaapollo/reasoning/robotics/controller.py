@@ -307,10 +307,6 @@ class DriverAttemptEvidence:
             _non_empty(self.error, path="$.error")
 
 
-# Backward-compatible name for consumers that only inspect valid decisions.
-DriverCallEvidence = DriverAttemptEvidence
-
-
 @dataclass(frozen=True, slots=True)
 class EpisodeResult:
     spec: EpisodeSpec
@@ -342,12 +338,6 @@ class EpisodeResult:
         if self.validity is not EpisodeValidity.VALID:
             return None
         return self.outcome is EpisodeOutcome.SUCCESS
-
-    @property
-    def driver_calls(self) -> tuple[DriverAttemptEvidence, ...]:
-        """Return the compatibility view of attempts with a valid decision."""
-
-        return tuple(attempt for attempt in self.driver_attempts if attempt.decision is not None)
 
     @property
     def policy_steps(self) -> int:
@@ -1325,7 +1315,6 @@ __all__ = [
     "ActionEvidence",
     "ActionAttemptEvidence",
     "ActionPhase",
-    "DriverCallEvidence",
     "DriverAttemptEvidence",
     "DriverDecision",
     "DriverRequest",

@@ -108,6 +108,19 @@ def _prepare(tmp_path: Path, *, dataset_name: str = "robocasa_test", suite: str 
     )
 
 
+def test_prepare_all_suites_preserves_category_and_scenario_indexes(tmp_path: Path) -> None:
+    _prepare(tmp_path, suite="all")
+    rows = read_prepared("robocasa_test", "v1", tmp_path / "prepared", split="train")
+    assert [
+        (
+            row.env_payload["suite"],
+            row.env_payload["task_index"],
+            row.env_payload["scenario_index"],
+        )
+        for row in rows
+    ] == [("atomic_seen", 0, 0), ("atomic_seen", 0, 1), ("composite_unseen", 0, 0)]
+
+
 def test_prepare_separates_public_and_private_rows(tmp_path: Path) -> None:
     prepared = _prepare(tmp_path)
 
@@ -142,6 +155,10 @@ def test_env_payload_carries_envelope_scenario_and_budget(tmp_path: Path) -> Non
         "suite": "atomic_seen",
         "task_name": "CoffeeSetupMug",
         "obj_instance_split": "pretrain",
+        "task_order_index": 0,
+        "task_index": 0,
+        "scenario_index": 0,
+        "scenario_generator_seed": 42,
         "layout_id": 2,
         "style_id": 5,
         "simulator_seed": 42,
@@ -278,7 +295,7 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
         },
         # layout id 0 breaks robocasa's registry with a cryptic KeyError
         {
-            "id": "x-003",
+            "id": "T-003",
             "task_name": "T",
             "instruction": "do it",
             "suite": "atomic_seen",
@@ -290,7 +307,7 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
         },
         # fractional ids truncate silently if not refused
         {
-            "id": "x-004",
+            "id": "T-004",
             "task_name": "T",
             "instruction": "do it",
             "suite": "atomic_seen",
@@ -302,7 +319,7 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
         },
         # booleans pass int() as 1; refuse them like prepare_aime does
         {
-            "id": "x-005",
+            "id": "T-005",
             "task_name": "T",
             "instruction": "do it",
             "suite": "atomic_seen",
@@ -314,7 +331,7 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
         },
         # a negative scenario seed is not a seed the runtime accepts
         {
-            "id": "x-seed",
+            "id": "T-010",
             "task_name": "T",
             "instruction": "do it",
             "suite": "atomic_seen",
@@ -327,7 +344,7 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
         # without the budget the termination contract falls back to the
         # env-wide default; a row that cannot set it fails the build
         {
-            "id": "x-006",
+            "id": "T-006",
             "task_name": "T",
             "instruction": "do it",
             "suite": "atomic_seen",
@@ -339,7 +356,7 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
         # and a fake budget (zero, boolean, fractional) must not reach the
         # execution payload either
         {
-            "id": "x-007",
+            "id": "T-007",
             "task_name": "T",
             "instruction": "do it",
             "suite": "atomic_seen",
@@ -350,7 +367,7 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
             "horizon": 0,
         },
         {
-            "id": "x-008",
+            "id": "T-008",
             "task_name": "T",
             "instruction": "do it",
             "suite": "atomic_seen",
@@ -361,7 +378,7 @@ def test_malformed_rows_fail_with_actionable_errors(tmp_path: Path) -> None:
             "horizon": True,
         },
         {
-            "id": "x-009",
+            "id": "T-009",
             "task_name": "T",
             "instruction": "do it",
             "suite": "atomic_seen",

@@ -94,6 +94,20 @@ def _request(
     )
 
 
+@pytest.mark.parametrize("requested_scope", ["diagnostic", "formal"])
+def test_subset_profile_ignores_other_prepared_suites(requested_scope: str) -> None:
+    selected = (_row(0), _row(1))
+    plan = build_episode_plan(
+        _request(
+            (*selected, _row(0, suite="suite_b"), _row(1, suite="suite_b")),
+            requested_scope=requested_scope,
+        )
+    )
+    expected = build_episode_plan(_request(selected, requested_scope=requested_scope))
+    assert plan == expected
+    assert [episode.policy_horizon for episode in plan] == [20, 20]
+
+
 def test_episode_plan_preserves_profile_rollout_and_initial_state_order() -> None:
     plan = build_episode_plan(_request((_row(1), _row(0))))
 

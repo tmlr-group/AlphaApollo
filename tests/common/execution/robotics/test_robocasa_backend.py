@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import threading
 from dataclasses import replace
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
 
+import alphaapollo.common.execution.robotics.backends.robocasa as robocasa_backend
 from alphaapollo.common.execution.robotics import (
     EpisodeResetContext,
     RobotAction,
@@ -109,6 +111,90 @@ def _context(
         initial_state_index=initial_state_index,
         simulator_seed=simulator_seed,
     )
+
+
+@pytest.mark.parametrize("fault", [None, "dirty", "revision", "declared", "archive"])
+def test_runtime_provenance_checks_measured_sources(monkeypatch, tmp_path, fault) -> None:
+    robocasa_revision, robosuite_revision = "a" * 40, "b" * 40
+    task = replace(
+        _task(source_revision="c" * 40 if fault == "declared" else robocasa_revision),
+        environment_version=f"robocasa-{robocasa_revision}+robosuite-{robosuite_revision}",
+    )
+    modules = {
+        name: SimpleNamespace(__file__=str(tmp_path / name / "__init__.py"))
+        for name in ("robocasa", "robosuite")
+    }
+    monkeypatch.setattr(robocasa_backend.importlib, "import_module", modules.__getitem__)
+
+    def git_result(args, **kwargs):
+        if fault == "archive":
+            raise subprocess.CalledProcessError(128, args)
+        if "status" in args:
+            output = " M code.py" if fault == "dirty" else ""
+        else:
+            output = robocasa_revision if Path(args[2]).name == "robocasa" else robosuite_revision
+            if fault == "revision":
+                output = "d" * 40
+        return subprocess.CompletedProcess(args, 0, stdout=output)
+
+    monkeypatch.setattr(robocasa_backend.subprocess, "run", git_result)
+    if fault == "archive":
+        assert robocasa_backend._runtime_provenance(task) is None
+    elif fault:
+        with pytest.raises(RobotProtocolError):
+            robocasa_backend._runtime_provenance(task)
+    else:
+        assert robocasa_backend._runtime_provenance(task) == {
+            "benchmark": "robocasa",
+            "revision": robocasa_revision,
+            "robosuite_revision": robosuite_revision,
+        }
+
+
+@pytest.mark.parametrize("tracked", [False, True], ids=["archive-in-venv", "tracked-source"])
+def test_runtime_provenance_requires_git_to_track_the_imported_package(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tracked: bool
+) -> None:
+    """Use real Git discovery: an ignored venv inherits its parent project's HEAD."""
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(tmp_path), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout.strip()
+
+    git("init")
+    (tmp_path / ".gitignore").write_text(".venv/\n")
+    modules = {}
+    for name in ("robocasa", "robosuite"):
+        package = tmp_path / ("src" if tracked else ".venv/lib/python/site-packages") / name
+        package.mkdir(parents=True)
+        source = package / "__init__.py"
+        source.write_text("# Installed package fixture.\n")
+        modules[name] = SimpleNamespace(__file__=str(source))
+    git("add", ".")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture")
+    revision = git("rev-parse", "HEAD")
+    monkeypatch.setattr(robocasa_backend.importlib, "import_module", modules.__getitem__)
+    task = replace(
+        _task(source_revision=revision),
+        environment_version=f"robocasa-{revision}+robosuite-{revision}",
+    )
+    if tracked:
+        assert robocasa_backend._runtime_provenance(task) == {
+            "benchmark": "robocasa",
+            "revision": revision,
+            "robosuite_revision": revision,
+        }
+    else:
+        # Neither a matching declaration nor a mismatched declaration makes
+        # the enclosing project's commit evidence for the installed packages.
+        assert robocasa_backend._runtime_provenance(task) is None
+        task = replace(task, environment_version=f"robocasa-{'a' * 40}+robosuite-{'b' * 40}")
+        assert robocasa_backend._runtime_provenance(task) is None
 
 
 def test_robocasa_backend_rebuilds_exact_scene_and_uses_native_success(

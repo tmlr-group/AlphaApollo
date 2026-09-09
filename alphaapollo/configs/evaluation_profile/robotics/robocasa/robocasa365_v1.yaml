@@ -1,8 +1,8 @@
 # Canonical runtime authority for the leaderboard-matched RoboCasa365
 # evaluation: the target50 task set evaluated on the `pretrain` scene split
 # (the setting the official leaderboard publishes its numbers under).
-# Per-task horizons ride prepared as max_episode_steps and are enforced by
-# RobotEnvironment; the per-suite policy_horizon is the suite's official
+# Prepared scenarios supply EpisodeSpec reset seeds and per-task policy
+# horizons; the per-suite policy_horizon is the suite's official
 # maximum, an outer ceiling rather than the per-task budget. Every scenario
 # seed is prepared per row, so simulator_seed here records the snapshot
 # protocol's generator seed and the per-episode scope, not an
@@ -28,7 +28,7 @@ settling_steps: 1
 prediction_horizon: 50
 replan_steps: 5
 invalid_episode_retries: 0
-initial_state_selection: rollout_index
+initial_state_selection: prepared_scenario
 suites:
   - name: atomic_seen
     task_count: 18

@@ -383,30 +383,35 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
   Supporting a managed RoboCasa server is separate deployment work. The
   pre-v3 adapter was validated end-to-end on the real runtime (A800, GPU): backend
   → projection → adapter → fork pi05 server → 50×12 actions → backend
-  execute, steady-state inference 0.08–0.11 s. Past that, under any real
-  driver `robotics_evaluation` still refuses every prepared RoboCasa row. The
-  rows deliberately carry no `task_index`/`initial_state_index` (mapping
-  scenarios onto them would contradict the backend and the planner), so
-  planning refuses at "invalid task_index" first; past that, three more
-  blockers all need a robotics-evaluator decision rather than a preparer
-  fix. (1) Rows carry `simulator_seed` and `max_episode_steps` for the
-  agent-environment path, and `PROFILE_OWNED_OPTION_KEYS` rejects both in
-  `backend_metadata` — the per-scenario seed and per-task horizon must
-  become expressible in `EpisodeSpec`. (2) The planner models one Task with
-  interchangeable Initial States that must share their metadata, while a
-  RoboCasa scenario is a distinct scene (layout, style, seed, and
-  instruction all differ): whether scenarios become Tasks (one rollout
-  each) or the agreement invariant gains a benchmark-scoped exception is an
-  evaluator-semantics decision. (3) `reset_seed` comes from the
-  Profile-wide `simulator_seed` on that path, never the row's scenario
-  seed, so the pinned build would not reproduce the prepared instruction.
-  The agent-environment path (`_bind_robot_episode`: task_payload
-  simulator_seed / max_episode_steps) is today the only runnable consumer.
+  execute, steady-state inference 0.08–0.11 s. Prepared builder v3 also feeds
+  `robotics_evaluation` through `initial_state_selection: prepared_scenario`.
+  Sorted task names define category indexes within each suite; contiguous
+  scenario indexes define rollouts within a category. Each EpisodeSpec uses
+  the row's seed, instruction, layout and style, native initial state 0,
+  and its task's horizon (bounded by the profile's suite ceiling). Scenarios
+  remain rollouts of one statistical Task. LIBERO retains its Initial State
+  semantics. The profile seed declares the snapshot generator seed; it is
+  checked against sidecar-derived metadata, not substituted for a row seed.
+  This check does not independently regenerate or certify the snapshot.
+  Rebuild old prepared datasets with builder v3; `--suite all` produces the
+  multi-suite input required by the canonical profile. Old rows are rejected
+  rather than inferred. Both entry points consume the same row seed and
+  policy budget. Native reset evidence measures the installed source commits
+  and tracked checkout cleanliness before publishing runtime provenance;
+  injected test factories and source archives without Git evidence cannot
+  establish formal provenance. Archive installs can still run diagnostics.
+  On 2026-09-08, two captured native scenes (ArrangeBreadBasket seed 446562792,
+  horizon 4350; ArrangeTea seed 311432850, horizon 2250) passed planner →
+  backend reset → one settling step → one 12-D policy action → evidence on
+  A800 with OSMesa. Missing runtime provenance was rejected in formal mode.
+  This was a diagnostic smoke without a model, not a success-rate evaluation
+  or certification of the installed source archives. The preparer/loader
+  integration is separately covered by constructed snapshots.
   Two further issue promises are not implemented: placement-failure
   resampling at reset (the controller records a failed reset as invalid
   evidence instead), and per-task sharding (`run.py` refuses `--shard`); the
   target-split secondary diagnostic profile is not yet delivered. All three
-  items belong on the #418 review agenda alongside the seed decision.
+  items remain follow-up work.
 - Known follow-ups on the runnable agent-environment path: the shared
   manipulation primitives (`set_gripper`, `move_to`, `rotate_wrist`, `retreat`)
   emit LIBERO's 7-D action shape and fail the RoboCasa backend's 12-D check —

@@ -16,20 +16,24 @@ split). The simulator seed is not scene metadata on the merged contract: it
 arrives per episode through ``EpisodeResetContext.simulator_seed``.
 
 Upstream constructs every environment with ``ignore_done=True``, so the
-simulator's ``done`` never ends an episode; ``RobotEnvironment`` enforces the
-prepared ``max_episode_steps`` horizon as the sole owner, exactly as for every
-other benchmark. The native ``_check_success`` oracle alone decides success.
+simulator's ``done`` never ends an episode. The consuming RobotEnvironment or
+episode controller enforces the prepared policy budget. The native
+``_check_success`` oracle alone decides success.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
+import importlib
 import logging
 import math
+import re
+import subprocess
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from numbers import Integral
+from pathlib import Path
 from typing import Any, Protocol
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
@@ -269,6 +273,67 @@ def validate_robocasa_task(task: RobotTask) -> None:
     _scene_metadata(task)
 
 
+def _runtime_provenance(task: RobotTask) -> dict[str, Any] | None:
+    """Measure source checkouts; archive installs remain diagnostic-only.
+
+    Missing Git evidence is absence, never a copy of the prepared declaration.
+    The formal controller rejects that absence; diagnostic consumers can run.
+    """
+
+    expected = re.fullmatch(
+        r"robocasa-([0-9a-f]{40})\+robosuite-([0-9a-f]{40})", task.environment_version
+    )
+    if expected is None:
+        return None
+    revisions: dict[str, str] = {}
+    for name, revision in zip(("robocasa", "robosuite"), expected.groups(), strict=True):
+        module = importlib.import_module(name)
+        source = getattr(module, "__file__", None)
+        if not isinstance(source, str):
+            raise _RoboCasaEvidenceValueError(f"cannot locate imported {name} source")
+        root = Path(source).resolve().parent
+        try:
+            # Git discovery can escape an ignored .venv into its enclosing
+            # project. Its HEAD is evidence only if it tracks this package.
+            subprocess.run(
+                ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", Path(source).name],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            measured = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            ).stdout.strip()
+            dirty = subprocess.run(
+                ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if measured != revision or dirty:
+            raise _RoboCasaProtocolValueError(
+                f"{name} runtime must be the clean prepared checkout {revision}; got {measured}"
+            )
+        revisions[name] = measured
+    if revisions["robocasa"] != task.backend_metadata.get("source_revision"):
+        raise _RoboCasaProtocolValueError(
+            "RoboCasa runtime disagrees with prepared source_revision"
+        )
+    return {
+        "benchmark": "robocasa",
+        "revision": revisions["robocasa"],
+        "robosuite_revision": revisions["robosuite"],
+    }
+
+
 def create_robocasa_environment(
     task: RobotTask,
     simulator_seed: int,
@@ -383,6 +448,7 @@ class RoboCasaBackend:
             if environment_factory is create_robocasa_environment
             else environment_factory
         )
+        self._uses_native_factory = environment_factory is create_robocasa_environment
         self._artifact_store = artifact_store
         self._environment_version = environment_version
         self._enable_depth = enable_depth
@@ -505,6 +571,11 @@ class RoboCasaBackend:
                 f"{task.environment_version!r}, this backend serves "
                 f"{self._environment_version!r}"
             )
+        provenance = (
+            _runtime_provenance(task)
+            if self._uses_native_factory and "source_revision" in task.backend_metadata
+            else None
+        )
         try:
             environment = self._on_gl_thread(
                 self._environment_factory,
@@ -521,6 +592,11 @@ class RoboCasaBackend:
         # Published on every observation of the episode: the public
         # projection reads image_orientation from here (#388 lesson: an
         # undeclared orientation is what corrupted planner frames).
+        seed_lifecycle = {
+            "simulator_seed_applied": True,
+            "environment_reused": False,
+            "seed_scope": "episode",
+        }
         environment_metadata = {
             "backend": "robocasa",
             "benchmark": task.benchmark,
@@ -528,6 +604,8 @@ class RoboCasaBackend:
             "environment_version": task.environment_version,
             "backend_metadata": dict(task.backend_metadata),
             "image_orientation": _ROBOCASA_IMAGE_ORIENTATION,
+            "reset_context": context.to_dict(),
+            "seed_lifecycle": seed_lifecycle,
             **scene,
         }
         try:
@@ -575,6 +653,10 @@ class RoboCasaBackend:
                 "scene": scene,
                 "action_dim": action_dim,
                 "environment": dict(environment_metadata),
+                "initial_success": False,
+                "initial_states_available": 1,
+                "seed_lifecycle": seed_lifecycle,
+                **({"runtime_provenance": provenance} if provenance is not None else {}),
             },
         )
 
