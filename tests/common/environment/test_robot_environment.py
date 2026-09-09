@@ -46,7 +46,10 @@ from alphaapollo.common.execution.tools import ToolCatalog
 from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS, VLA_ACT_SPEC
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 from alphaapollo.common.generation import ToolCall
-from alphaapollo.common.trajectory.recorder import EnvironmentEventKind
+from alphaapollo.common.trajectory.recorder import (
+    EnvironmentEventKind,
+    RecordingEnvironmentEventSink,
+)
 
 
 def _png_bytes(top_left: tuple[int, int, int] = (255, 0, 0)) -> bytes:
@@ -940,6 +943,118 @@ def test_event_sink_failures_are_recorded_and_reported_on_close() -> None:
     assert env.session is not None
     assert env.session.event_errors == [expected]
     assert sink.payloads[EnvironmentEventKind.CLOSED]["event_errors"] == [expected]
+
+
+def test_robot_event_order_preserves_advisory_rejection_and_execution_boundaries() -> None:
+    sink = RecordingEnvironmentEventSink()
+    backend = FakeRobotBackend()
+    bridge = ScriptedBridge([_ok_result(call_id="executed")])
+    env = _environment(backend=backend, tool_bridge=bridge, event_sink=sink)
+    env.init(_context())
+
+    rejected = env.step(_tool_call("unknown_tool", call_id="rejected"))
+    claimed = env.step(_finish())
+    assert bridge.dispatched == []
+    assert rejected.done is False
+    assert claimed.done is False
+    backend.terminated = True
+    backend.success = True
+    backend.termination_reason = "task_completed"
+    completed = env.step(_tool_call("vla_act", call_id="executed"))
+    env.close()
+
+    assert [event.kind for event in sink.events] == [
+        EnvironmentEventKind.INITIALIZED,
+        EnvironmentEventKind.ACTION_RECEIVED,
+        EnvironmentEventKind.PREFLIGHT_FAILED,
+        EnvironmentEventKind.ACTION_RECEIVED,
+        EnvironmentEventKind.TOOL_REQUESTED,
+        EnvironmentEventKind.ACTION_RECEIVED,
+        EnvironmentEventKind.TOOL_REQUESTED,
+        EnvironmentEventKind.EXECUTION_ATTEMPTED,
+        EnvironmentEventKind.EXECUTION_COMPLETED,
+        EnvironmentEventKind.TERMINATED,
+        EnvironmentEventKind.CLOSED,
+    ]
+    assert [event.session["step_index"] for event in sink.events] == [
+        0,
+        1,
+        1,
+        2,
+        2,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+    ]
+    rejection, claim, request, execution, terminal = (
+        sink.events[index] for index in (2, 4, 6, 8, 9)
+    )
+    assert rejection.payload == {
+        "call_id": "rejected",
+        "tool_id": "unknown_tool",
+        "stage": "catalog",
+        "code": "unknown_tool",
+        "attempted": False,
+    }
+    assert rejection.capture is not None
+    assert rejection.capture["content"] == rejected.metadata["tool_error"]
+    assert claim.payload == {"call_id": "c1", "tool_id": "finish", "advisory": True}
+    assert claim.capture is not None
+    assert claim.capture["content"] == claimed.metadata["tool_request"]
+    assert request.payload == {"call_id": "executed", "tool_id": "vla_act", "source": "direct"}
+    assert execution.payload == {
+        "call_id": "executed",
+        "tool_id": "vla_act",
+        "ok": True,
+        "attempted": True,
+        "exit_code": 0,
+    }
+    assert execution.capture is not None
+    assert execution.capture["content"] == completed.metadata["tool_response"]
+    assert terminal.session["state"] == "terminated"
+    assert terminal.capture is not None
+    assert terminal.capture["content"] == {"role": "assistant", "content": completed.observation}
+    assert sink.events[-1].session["state"] == "closed"
+    assert completed.success is True
+
+
+@pytest.mark.parametrize(
+    "failed_kind",
+    [
+        EnvironmentEventKind.ACTION_RECEIVED,
+        EnvironmentEventKind.TOOL_REQUESTED,
+        EnvironmentEventKind.EXECUTION_ATTEMPTED,
+        EnvironmentEventKind.EXECUTION_COMPLETED,
+        EnvironmentEventKind.TERMINATED,
+    ],
+)
+def test_robot_recording_failure_does_not_change_a_successful_turn(
+    failed_kind: EnvironmentEventKind,
+) -> None:
+    sink = SelectiveFailingSink(failed_kind)
+    backend = FakeRobotBackend()
+    bridge = ScriptedBridge([_ok_result()])
+    env = _environment(backend=backend, tool_bridge=bridge, event_sink=sink)
+    env.init(_context())
+    backend.terminated = True
+    backend.success = True
+    backend.termination_reason = "task_completed"
+
+    transition = env.step(_tool_call("vla_act"))
+    env.close()
+
+    expected_error = f"{failed_kind.value}: RuntimeError: event recording failed"
+    assert transition.success is True
+    assert transition.reward == 1.0
+    assert transition.termination_reason == "task_completed"
+    assert transition.metadata["session"]["event_errors"] == [expected_error]
+    assert transition.metadata["tool_response"]["stdout"] == "{}"
+    assert sink.payloads[EnvironmentEventKind.CLOSED]["event_errors"] == [expected_error]
+    assert len(bridge.dispatched) == 1
+    assert backend.close_count == 1
 
 
 def test_close_before_init_logs_cleanup_failures(caplog: pytest.LogCaptureFixture) -> None:
