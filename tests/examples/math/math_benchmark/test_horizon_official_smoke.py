@@ -130,3 +130,14 @@ def test_invalid_construction(official, index, source):
     assert result.verdict == "fail"
     assert result.details["score"] is None
     assert result.details["metrics"]["validator_message"]
+
+
+def test_candidate_execution_error(official):
+    result = _verify(
+        official,
+        30,
+        "def proposed_solution():\n    return 1 / 0\n",
+    )
+    assert result.details["metrics"]["error_type"] == "execution"
+    assert "ZeroDivisionError" in result.details["metrics"]["error_message"]
+    assert result.details["score"] is None

@@ -6,7 +6,7 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -85,7 +85,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             raw["output"]["directory"] = str(args.output_directory.resolve())
         else:
             # Keep native results, without overwriting earlier task evidence.
-            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
             output = (source.parent / raw["output"]["directory"]).resolve()
             raw["output"]["directory"] = str(output / f"{stamp}-{uuid4().hex[:8]}")
         config = parse_run_config(raw, base_dir=source.parent)
