@@ -898,9 +898,54 @@ class TestRecordedToolStream:
         outcome = parse_mode_json(recorded_tool_stream)
         assert outcome.termination_reason == "final"
         assert outcome.final_text == "Final answer: 204"
-        assert outcome.usage["totalTokens"] == 836
+        # Each model call has its own usage; turn_end repeats message_end.
+        assert {key: value for key, value in outcome.usage.items() if key != "cost"} == {
+            "input": 1500,
+            "output": 128,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 77,
+            "totalTokens": 1628,
+        }
+        assert outcome.usage["cost"] == pytest.approx(
+            {
+                "input": 0.001125,
+                "output": 0.000576,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0.001701,
+            }
+        )
         assert outcome.provider_metadata["provider"] == "openai-codex"
         assert outcome.provider_metadata["model"] == "gpt-5.4-mini"
+
+    @pytest.mark.parametrize("usage", [None, {}, {"totalTokens": 0, "cost": {"total": 0}}])
+    def test_later_response_without_usage_preserves_consumed_tokens(
+        self, recorded_tool_stream: str, usage: dict[str, Any] | None
+    ) -> None:
+        # Construct a closing response with missing or zero usage after the capture.
+        message: dict[str, Any] = {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "Done"}],
+            "provider": "openai-codex",
+            "model": "gpt-5.4-mini",
+            "stopReason": "stop",
+        }
+        if usage is not None:
+            message["usage"] = usage
+        records = [json.loads(line) for line in recorded_tool_stream.splitlines()]
+        end_index = next(i for i, record in enumerate(records) if record["type"] == "agent_end")
+        records.insert(end_index, {"type": "message_end", "message": message})
+        records[end_index + 1]["messages"] = [
+            record["message"] for record in records if record["type"] == "message_end"
+        ]
+        stream = "\n".join(json.dumps(record) for record in records)
+
+        outcome = parse_mode_json(stream)
+
+        assert outcome.final_text == "Done"
+        assert outcome.usage["totalTokens"] == 1628
+        assert outcome.usage["cost"]["total"] == pytest.approx(0.001701)
 
     def test_projection_yields_a_tool_turn_and_a_final_turn(
         self, recorded_tool_stream: str
@@ -919,6 +964,9 @@ class TestRecordedToolStream:
         assert result.turns[0].environment_transition.done is False
         assert result.turns[1].generation_response.content == "Final answer: 204"
         assert result.turns[1].environment_transition.done is True
+        assert result.turns[0].generation_response.usage == {}
+        assert result.turns[1].generation_response.usage["totalTokens"] == 1628
+        assert result.turns[1].generation_response.usage["cost"]["total"] == pytest.approx(0.001701)
         assert result.metadata["trainable"] is False
 
 
