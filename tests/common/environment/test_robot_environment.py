@@ -1700,6 +1700,53 @@ def test_agent_tool_result_exposes_only_the_vla_outcome_allowlist() -> None:
     assert canary not in json.dumps(payload, sort_keys=True)
 
 
+@pytest.mark.parametrize("tool_id", ["segment", "view_env_state", "view_camera_meta"])
+@pytest.mark.parametrize("stdout", ["not JSON", "null", "[]", "42", '"text"'])
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_unstructured_tool_output_does_not_invent_results(
+    tool_id: str, stdout: str, exit_code: int
+) -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    payload = agent_tool_response_payload(
+        ToolResponse(call_id="c1", tool_id=tool_id, stdout=stdout, exit_code=exit_code)
+    )
+
+    expected = {
+        "ok": exit_code == 0,
+        "call_id": "c1",
+        "tool_id": tool_id,
+        "exit_code": exit_code,
+    }
+    if exit_code:
+        expected.update(error="robotics tool failed", isError=True, status="failed")
+    assert payload == expected
+
+
+@pytest.mark.parametrize(
+    ("tool_id", "expected"),
+    [
+        ("segment", {"operation": "segment", "query": None, "items": [], "count": 0}),
+        ("view_env_state", {"proprio": {}}),
+        ("view_camera_meta", {"cameras": []}),
+    ],
+)
+def test_empty_tool_output_keeps_its_structured_projection(
+    tool_id: str, expected: dict[str, Any]
+) -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    payload = agent_tool_response_payload(ToolResponse(call_id="c1", tool_id=tool_id, stdout="{}"))
+
+    assert payload == {
+        "ok": True,
+        "call_id": "c1",
+        "tool_id": tool_id,
+        "exit_code": 0,
+        "result": expected,
+    }
+
+
 def test_agent_tool_counter_projection_uses_explicit_delta_and_cumulative_names() -> None:
     from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
 
