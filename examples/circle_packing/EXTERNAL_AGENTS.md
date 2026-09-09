@@ -29,7 +29,9 @@ generations are non-trainable; unavailable token IDs/log probabilities remain
 absent.
 
 The existing `tool_loop` default still requires Environment-owned tools.
-Direct-runtime Math recipes retain their current behavior. In the new mode,
+The Math diff adapter scopes the standalone Environment's complete-program
+instruction to the evaluator: the Agent returns only SEARCH/REPLACE blocks,
+and AlphaApollo submits the materialized program. In the new mode,
 configuration validation requires MathMemory, Circle Packing, and a registered
 non-fake session. It rejects AlphaApollo tool grants, a conflicting role/session
 model, disabled/replaced native tool sets, and arbitrary `session.extra_args`.
@@ -59,18 +61,21 @@ CLI integration results, and these smokes are not performance comparisons.
 
 | Search method | `codex` | `claude_code` | `pi` | `codex_via_pi` |
 | --- | --- | --- | --- | --- |
-| Top-K | blocked C | blocked H | blocked H | blocked H |
-| Best-of-N | blocked C | blocked H | blocked H | blocked H |
-| Beam Search | blocked C | blocked H | blocked H | blocked H |
-| OpenEvolve Native | blocked C | blocked H | blocked H | blocked H |
-| AdaEvolve | blocked C | blocked H | blocked H | blocked H |
+| Top-K | supported T1 | supported T2 | supported T3 | supported T4 |
+| Best-of-N | supported C1 | blocked E | blocked E | blocked E |
+| Beam Search | supported C2 | blocked E | blocked E | blocked E |
+| OpenEvolve Native | supported C3 | blocked E | blocked E | blocked E |
+| AdaEvolve | supported C4 | blocked E | blocked E | blocked E |
 
-- **C:** Codex CLI 0.153.4 was found and its help inspected; no real run was
-  performed. The canonical Podman evaluator and an approved model execution
-  plan are still needed.
-- **H:** No Claude/Pi CLI was found during the initial host inspection. Install
-  and qualify that CLI, provide its model/provider access and the canonical
-  Podman evaluator, then retain real-run evidence.
+- **T1–T4:** Bounded local Mac integration evidence is recorded below. Support
+  means two completed mutation/evaluation attempts and a valid generated result;
+  it does not promise two valid mathematical candidates or reliable completion
+  on every run. The Claude and Pi qualifications are part of these statuses.
+- **C1–C4:** The remaining native Codex column has two valid generated candidates
+  per method. C2 retained recovered network warnings. C4 kept auxiliary planning
+  enabled but did not trigger it; that branch remains unverified by real runs.
+- **E:** No retained real-run evidence for this method/session cell yet. Having
+  the CLI, authentication, and evaluator ready does not validate another method.
 
 | Session | Actual loop | Model/provider and tool constraints |
 | --- | --- | --- |
@@ -144,7 +149,125 @@ The implementation was developed from AlphaApollo revision
 `6d1be0e1fe3b5235b10554b0ab2ad5fef06e8aae`. SkyDiscover remains pinned to
 `dc10ece02c55f49fd2f20cc1b5355fab4d8ba9e9`. The final implementation revision
 and the execution host's CLI/provider versions must accompany each real run.
-No real-run results are included here yet.
+The Top-K row was exercised on macOS arm64 on 2026-09-08 with Codex CLI
+0.153.4, Claude Code 2.1.263, Pi 0.85.1, and Podman 6.1.0. All four final runs
+used source base `bbdcd90f28c353a6514f2214e80a30087190e2d6` plus the retained
+Math prompt-boundary fix and regression test. Each manifest includes the same
+`source.patch` SHA-256:
+`c1873fc6866d2416f4d64653f6af49609709995ce45ed460be0a3b28be5bd375`.
+
+| Evidence | Session / actual model | Valid candidates | Selected reward | Duration (s) |
+| --- | --- | --- | --- | --- |
+| T1 | native Codex / `gpt-6-astra`, high | 2/2 | 0.999731461 | 438.4 |
+| T2 | Claude Code / `claude-sonnet-5` | 1/2 | 0.994163123 | 278.7 |
+| T3 | Pi / `openai-codex`, `gpt-6-astra`, high | 2/2 | 1.000373077 | 463.6 |
+| T4 | Codex via Pi / `openai-codex`, `gpt-6-astra`, high | 2/2 | 0.997296518 | 289.2 |
+
+The two Pi entries exercise different registered configuration paths over the
+same native Pi loop and provider; they are not independent harnesses. Each run
+used two candidate attempts plus a seed evaluation, a 600-second native-session
+timeout, and the same no-network Podman evaluator image
+`bf0eb0c9fc6b9f5f30aae61e58332b1bd888f408fe6cf6a1d9de0877b0e7a814`.
+Some runs overlapped in time. These scores and durations are integration
+observations, not a performance ranking.
+
+Qualifications and retained failures:
+
+- T2's first mutation materialized correctly but failed geometry validation
+  because circles overlapped. It received zero; the second mutation was valid
+  and selected. Both final T2 sessions advertised native tools but did not call
+  them, so this run does not establish successful native tool execution.
+- An earlier Claude run returned a full program instead of a diff on its first
+  attempt. That failure motivated the prompt-boundary fix. Its native tool
+  events and permission denials remain retained with the failed run.
+- The first Pi run had a valid first candidate, then hit the 600-second native
+  timeout without a final response on its second attempt. T3 is a repeat with
+  the same configuration. The timeout and partial stream remain retained;
+  successful repetition does not erase that reliability observation.
+- Pi's adapter currently reports the terminal assistant message's usage rather
+  than total native-session usage. Do not use those values for cost comparisons.
+
+Local evidence roots under `runs/math-external/`:
+
+| Evidence | Directory |
+| --- | --- |
+| T1 | `mac-topk-codex-20260908T101925Z` |
+| T2 | `mac-topk-claude_code-20260908T101528Z` |
+| T3 | `mac-topk-pi-20260908T103244Z` |
+| T4 | `mac-topk-codex_via_pi-20260908T102216Z` |
+| Earlier Claude format failure | `mac-topk-claude_code-20260908T100547Z` |
+| Earlier Pi timeout | `mac-topk-pi-20260908T101649Z` |
+
+These ignored local directories contain manifests, exact commands, resolved
+configurations, source patches, trajectories, candidate programs, and audit
+results. They are retained on the execution host and are not bundled with the
+repository or published to GitHub. Sanitize and attach the needed traces when
+sharing the contribution. The other 12 cells and AdaEvolve's real auxiliary
+branch remain unverified.
+
+### Remaining native Codex column
+
+Four additional sequential Mac runs on 2026-09-08 used native Codex CLI
+0.153.4, `gpt-6-astra` with high reasoning effort, the same seed program and
+evaluator image, and two candidate attempts plus one seed evaluation per run.
+The native-session and evaluator timeouts remained 600 seconds each. Every
+candidate completed generation and canonical evaluation successfully, and every
+run exercised native Codex tools.
+
+| Evidence | Search method | Valid candidates | Selected reward | Duration (s) |
+| --- | --- | --- | --- | --- |
+| C1 | Best-of-N | 2/2 | 0.998052390 | 338.2 |
+| C2 | Beam Search | 2/2 | 1.000373086 | 684.8 |
+| C3 | OpenEvolve Native | 2/2 | 1.000373086 | 340.9 |
+| C4 | AdaEvolve | 2/2 | 1.000373087 | 301.8 |
+
+These runs used the same source HEAD and implementation/test patch as T1–T4.
+Their complete retained worktree patches also include the earlier Top-K
+documentation update, with SHA-256
+`d41035b7c28ff9e0ed8467728018436fb665470cd1d5efb433957f260b19957a`.
+The implementation/test portions still have SHA-256
+`c1873fc6866d2416f4d64653f6af49609709995ce45ed460be0a3b28be5bd375`.
+This column required no further implementation fix.
+
+The audits verify the configured method against the Workflow and Math journal,
+sampled parent/context lineage, raw-diff application, actual evaluated program
+hashes, no-network canonical execution, native tools, and the highest-scoring
+final selection. C2 also retains the Beam expansion state; C3 retains the
+OpenEvolve island/archive state; C4 retains adaptive iteration and best-score
+state. The final two-candidate budgets were respected.
+
+Qualifications:
+
+- C1 retains pinned Best-of-N `best_of_n=5`; two attempts do not complete a full
+  five-candidate parent cycle. C2 retains beam width five and does not exercise
+  pruning beyond that width. C3 does not establish island migration behavior.
+- C2 recovered from a network reconnection and WebSocket-to-HTTPS fallback.
+  Both native sessions returned final candidates within their individual
+  timeouts. The warnings remain in its audit and raw evidence.
+- C4 keeps `use_paradigm_breakthrough=true` and explicitly sets
+  `paradigm_window_size=2`, `paradigm_improvement_threshold=0.75`, and
+  `paradigm_num_to_generate=1`. The seed and first candidate both improved the
+  recorded best score, so the threshold was not met before the second attempt.
+  No auxiliary model call occurred. Island seed copies are treated as migrations
+  and excluded from improvement history. Enabling the feature does not validate
+  its invocation, JSON response, or use in a later candidate.
+- These bounded runs are integration evidence, not algorithm rankings or
+  evidence of long-run convergence. They cover all five search methods when
+  combined with T1; the full issue's remaining acceptance criteria still apply.
+
+Local evidence roots under `runs/math-external/`:
+
+| Evidence | Directory |
+| --- | --- |
+| C1 | `mac-best_of_n-codex-20260908T114848Z` |
+| C2 | `mac-beam_search-codex-20260908T115454Z` |
+| C3 | `mac-openevolve_native-codex-20260908T120657Z` |
+| C4 | `mac-adaevolve-codex-20260908T121358Z` |
+
+Each directory retains exact launch arguments, resolved configuration, source
+patch, native trajectories, candidate programs, `audit.py`, and `audit.json`.
+The local `codex-column-20260908` directory contains a consolidated summary.
+These ignored artifacts have not been published to GitHub.
 
 Offline coverage uses the actual pinned search implementations, registered
 session argument builders/event parsers, Math diff materialization, canonical

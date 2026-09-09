@@ -41,7 +41,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.environment.base import EnvironmentTransition
+from alphaapollo.common.environment.base import EnvironmentInitResult, EnvironmentTransition
 from alphaapollo.reasoning.runtime import AlphaApolloAgentRuntime
 from alphaapollo.reasoning.verification import (
     AgentVerifier,
@@ -209,8 +209,28 @@ class _MathDiffEnvironment:
         self._diff_block_count = 0
         self._matched_diff_block_count = 0
 
-    def init(self, context: object) -> object:
-        return self._environment.init(context)  # type: ignore[attr-defined, no-any-return]
+    def init(self, context: object) -> EnvironmentInitResult:
+        initial = self._environment.init(context)  # type: ignore[attr-defined]
+        if not isinstance(initial, EnvironmentInitResult) or not isinstance(
+            initial.observation, str
+        ):
+            raise TypeError("Math diff environment requires a text EnvironmentInitResult")
+        # The wrapped evaluator consumes a complete program; the agent produces
+        # a mutation. Scope its standalone format instruction to that boundary.
+        return replace(
+            initial,
+            observation=(
+                "This Math workflow submits mutations to AlphaApollo. The following "
+                "contract describes the materialized program consumed by the evaluator, "
+                "not the format of your response.\n\n"
+                f"<canonical_evaluator_contract>\n{initial.observation}\n"
+                "</canonical_evaluator_contract>\n\n"
+                "Return only SEARCH/REPLACE blocks that apply exactly to the selected "
+                "parent in the SkyDiscover context. AlphaApollo applies your blocks "
+                "and wraps the resulting program for the evaluator. Do not return a "
+                "complete program or <program> block in your response."
+            ),
+        )
 
     def project_response(self, response: object) -> str:
         content = getattr(response, "content", None)
