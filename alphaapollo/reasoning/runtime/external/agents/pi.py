@@ -577,7 +577,9 @@ def parse_mode_json(stdout: str) -> ExternalRunOutcome:
                     if text:
                         final_text = text
                     last_provider_error = None
-                usage = _usage(message) or usage
+                raw_usage = message.get("usage")
+                if isinstance(raw_usage, Mapping):
+                    _accumulate_usage(usage, raw_usage)
                 provider = message.get("provider")
                 model = message.get("model")
                 if (
@@ -800,9 +802,19 @@ def _initial_content_document(blocks: Sequence[Mapping[str, Any]]) -> bytes:
     return bytes(document)
 
 
-def _usage(message: Mapping[str, Any]) -> dict[str, Any]:
-    raw = message.get("usage")
-    return dict(raw) if isinstance(raw, Mapping) else {}
+def _accumulate_usage(total: dict[str, Any], current: Mapping[str, Any]) -> None:
+    """Sum per-message counters and nested costs; retain other provider fields."""
+
+    for key, value in current.items():
+        previous = total.get(key)
+        if isinstance(value, Mapping):
+            nested = dict(previous) if isinstance(previous, Mapping) else {}
+            _accumulate_usage(nested, value)
+            total[key] = nested
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            total[key] = value + (previous if isinstance(previous, (int, float)) else 0)
+        else:
+            total[key] = value
 
 
 def _project_assistant(
