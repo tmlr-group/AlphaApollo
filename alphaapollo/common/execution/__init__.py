@@ -11,6 +11,7 @@ _EXPORTS = {
     "ExecutionContext": "alphaapollo.common.execution.tools.base",
     "ExecutionRuntime": "alphaapollo.common.execution.session",
     "ExecutionRuntimeSession": "alphaapollo.common.execution.session",
+    "InMemoryArtifactStore": "alphaapollo.common.execution.workspace",
     "OutputChunk": "alphaapollo.common.execution.sandbox.base",
     "OutputSink": "alphaapollo.common.execution.sandbox.base",
     "SandboxSession": "alphaapollo.common.execution.session",

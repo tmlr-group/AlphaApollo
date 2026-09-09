@@ -18,7 +18,7 @@ from alphaapollo.common.execution._workspace.export import (
 )
 from alphaapollo.common.execution._workspace.lease import WorkspaceLease, WorkspaceProvider
 from alphaapollo.common.execution._workspace.snapshot import SnapshotError, WorkspaceSnapshotter
-from alphaapollo.common.execution._workspace.store import ArtifactStore
+from alphaapollo.common.execution._workspace.store import ArtifactStore, InMemoryArtifactStore
 from alphaapollo.common.execution._workspace.verifier import (
     VerifierWorkspace,
     VerifierWorkspaceError,
@@ -27,6 +27,7 @@ from alphaapollo.common.execution._workspace.verifier import (
 __all__ = [
     "ArtifactStore",
     "ExportResult",
+    "InMemoryArtifactStore",
     "RUNS_DIR_ENV",
     "RUNS_MAX_ENV",
     "SnapshotError",
