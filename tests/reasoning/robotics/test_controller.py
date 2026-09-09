@@ -13,11 +13,13 @@ from alphaapollo.common.execution.robotics import (
     RobotTransition,
 )
 from alphaapollo.common.execution.robotics.backends import FakeBackend
+from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError, RobotProtocolError
 from alphaapollo.common.generation.vla import (
     LiberoOpenPIEvidenceError,
     LiberoOpenPIProtocolError,
 )
 from alphaapollo.reasoning.robotics import (
+    ActionPhase,
     AgenticRunFailure,
     AgenticRunOutcome,
     DriverDecision,
@@ -128,7 +130,7 @@ class _Driver:
 
 
 class _RaisingDriver:
-    def __init__(self, error: Exception) -> None:
+    def __init__(self, error: BaseException) -> None:
         self.error = error
 
     def decide(self, _request: object) -> DriverDecision:
@@ -867,3 +869,206 @@ def test_malformed_reset_result_is_protocol_invalid() -> None:
     assert result.validity is EpisodeValidity.PROTOCOL_INVALID
     assert result.failure_stage is EpisodeFailureStage.RESET
     assert result.reset is None
+
+
+@pytest.mark.parametrize("signal", [KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("interactive", [False, True])
+def test_driver_interrupt_propagates_instead_of_becoming_an_invalid_result(
+    signal: type[BaseException], interactive: bool
+) -> None:
+    error = signal("cancel evaluation")
+
+    class InterruptedAgent:
+        def run_episode(self, interaction: EpisodeInteraction) -> object:
+            interaction.execute_policy(_action())
+            raise error
+
+    backend = FakeBackend(
+        initial_observation=_observation(), transitions=(_transition(1), _transition(2))
+    )
+    driver = InterruptedAgent() if interactive else _RaisingDriver(error)
+    with pytest.raises(signal) as caught:
+        run_robot_episode(_spec(), driver, backend)
+
+    assert caught.value is error
+    assert backend.steps_used == (2 if interactive else 1)
+    # The evaluator owns cleanup; the controller must leave this Backend usable.
+    assert backend.observe() == _observation(backend.steps_used)
+
+
+@pytest.mark.parametrize(
+    ("error_type", "validity"),
+    [
+        (RobotEvidenceError, EpisodeValidity.EVIDENCE_INVALID),
+        (RobotProtocolError, EpisodeValidity.PROTOCOL_INVALID),
+        (RuntimeError, EpisodeValidity.SYSTEM_INVALID),
+    ],
+)
+def test_post_reset_failure_retains_reset_and_never_calls_driver(
+    error_type: type[Exception], validity: EpisodeValidity
+) -> None:
+    class FailingObservationBackend(FakeBackend):
+        def observe(self) -> RobotObservation:
+            raise error_type("observation unavailable")
+
+    driver = _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED))
+    result = run_robot_episode(
+        _spec(), driver, FailingObservationBackend(initial_observation=_observation())
+    )
+
+    assert result.validity is validity
+    assert result.failure_stage is EpisodeFailureStage.RESET
+    assert result.reset is not None
+    assert result.correct is None
+    assert result.actions == result.action_attempts == result.driver_attempts == ()
+    assert driver.calls == 0
+
+
+def test_settling_failure_retains_consumed_step_without_counting_it_as_policy() -> None:
+    class ConsumeThenFailBackend(FakeBackend):
+        def execute(self, action: RobotAction) -> RobotTransition:
+            super().execute(action)
+            raise RuntimeError("settling failed after moving")
+
+    backend = ConsumeThenFailBackend(
+        initial_observation=_observation(), transitions=(_transition(1),)
+    )
+    driver = _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED))
+    result = run_robot_episode(_spec(), driver, backend)
+
+    assert result.validity is EpisodeValidity.SYSTEM_INVALID
+    assert result.failure_stage is EpisodeFailureStage.SETTLING
+    assert result.reset is not None
+    assert result.actions == result.driver_attempts == ()
+    assert len(result.action_attempts) == 1
+    attempt = result.action_attempts[0]
+    assert attempt.phase is ActionPhase.SETTLING
+    assert (attempt.phase_index, attempt.steps_before, attempt.steps_after) == (0, 0, 1)
+    assert attempt.consumed is True
+    assert attempt.transition is None
+    assert attempt.error == "RuntimeError: settling failed after moving"
+    assert result.policy_steps == 0
+    assert driver.calls == 0
+
+
+@pytest.mark.parametrize("consumed", [False, True])
+@pytest.mark.parametrize(
+    ("error_type", "validity"),
+    [
+        (RuntimeError, EpisodeValidity.SYSTEM_INVALID),
+        (RobotProtocolError, EpisodeValidity.PROTOCOL_INVALID),
+        (RobotEvidenceError, EpisodeValidity.EVIDENCE_INVALID),
+    ],
+)
+def test_later_chunk_failure_retains_each_attempt_once(
+    consumed: bool, error_type: type[Exception], validity: EpisodeValidity
+) -> None:
+    class FailingBackend(FakeBackend):
+        def execute(self, action: RobotAction) -> RobotTransition:
+            if self.steps_used == 3:
+                if consumed:
+                    super().execute(action)
+                raise error_type("later chunk failed")
+            return super().execute(action)
+
+    backend = FailingBackend(
+        initial_observation=_observation(),
+        transitions=tuple(_transition(step) for step in range(1, 5)),
+    )
+    result = run_robot_episode(
+        _spec(replan_steps=2, policy_horizon=5),
+        _Driver(DriverDecision(actions=(_action("a"), _action("b")))),
+        backend,
+    )
+
+    assert result.validity is validity
+    assert result.failure_stage is EpisodeFailureStage.POLICY
+    assert result.policy_steps == 2 + int(consumed)
+    assert [item.phase for item in result.actions] == [
+        ActionPhase.SETTLING,
+        ActionPhase.POLICY,
+        ActionPhase.POLICY,
+    ]
+    assert [item.phase_index for item in result.action_attempts] == [0, 0, 1, 2]
+    assert [item.request.call_index for item in result.driver_attempts] == [0, 1]
+    assert [item.executed_actions for item in result.driver_attempts] == [2, int(consumed)]
+    assert result.driver_attempts[0].error is None
+    assert result.driver_attempts[1].error == f"{error_type.__name__}: later chunk failed"
+    assert result.action_attempts[-1].consumed is consumed
+
+
+@pytest.mark.parametrize(
+    ("stop", "budget", "horizon", "validity", "reason"),
+    [
+        ("max_turns", {}, 2, EpisodeValidity.EVIDENCE_INVALID, "evidence_invalid"),
+        ("internal_error", {}, 2, EpisodeValidity.SYSTEM_INVALID, "system_invalid"),
+        (
+            "max_turns",
+            {"kind": "agent_turns", "limit": 3, "used": 3, "exhausted": True},
+            2,
+            EpisodeValidity.VALID,
+            "driver_stop:method_budget_exhausted",
+        ),
+        ("max_turns", {}, 1, EpisodeValidity.VALID, "policy_horizon_exhausted"),
+    ],
+)
+def test_agent_stop_classification_records_one_complete_attempt(
+    stop: str,
+    budget: dict[str, object],
+    horizon: int,
+    validity: EpisodeValidity,
+    reason: str,
+) -> None:
+    class Agent:
+        def run_episode(self, interaction: EpisodeInteraction) -> AgenticRunOutcome:
+            interaction.execute_policy(_action())
+            return AgenticRunOutcome(
+                termination_reason=stop,
+                evidence={"method_budget": budget},
+            )
+
+    result = run_robot_episode(
+        _spec(policy_horizon=horizon),
+        Agent(),
+        FakeBackend(
+            initial_observation=_observation(), transitions=(_transition(1), _transition(2))
+        ),
+    )
+
+    assert result.validity is validity
+    assert result.terminal_reason == reason
+    assert result.policy_steps == 1
+    assert len(result.actions) == len(result.action_attempts) == 2
+    assert len(result.driver_attempts) == 1
+    attempt = result.driver_attempts[0]
+    assert attempt.executed_actions == 1
+    assert (attempt.error is None) is (validity is EpisodeValidity.VALID)
+    assert attempt.decision is not None
+    assert attempt.decision.evidence["action_attempt_start"] == 1
+    assert attempt.decision.evidence["action_attempt_end"] == 2
+    assert attempt.decision.evidence["agent_termination_reason"] == stop
+
+
+def test_malformed_agent_failure_payload_keeps_actions_without_inventing_a_decision() -> None:
+    class InvalidFailure(RuntimeError):
+        evidence = {"not_json": object()}
+
+    class Agent:
+        def run_episode(self, interaction: EpisodeInteraction) -> object:
+            interaction.execute_policy(_action())
+            raise InvalidFailure("agent failed")
+
+    result = run_robot_episode(
+        _spec(),
+        Agent(),
+        FakeBackend(
+            initial_observation=_observation(), transitions=(_transition(1), _transition(2))
+        ),
+    )
+
+    assert result.validity is EpisodeValidity.SYSTEM_INVALID
+    assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert result.policy_steps == 1
+    assert len(result.actions) == len(result.action_attempts) == 2
+    assert result.driver_attempts == ()
+    assert "not_json" in result.error
