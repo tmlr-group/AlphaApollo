@@ -19,6 +19,10 @@ This is a configuration fragment for a custom Agent runtime, not a complete
 evaluation recipe. Existing runtime defaults remain `[vla_act, finish]`.
 These tools do not require a perception service or a new model. They work with
 the same public RGB artifact loader used by LIBERO and RoboCasa observations.
+The ordinary robotics workflow also filters these Environment-owned tools by
+the task's grants before constructing the catalog. Direct Python compositions
+must likewise pass a catalog containing only authorized observation tools:
+the provider bridge's allowlist cannot guard tools executed by the Environment.
 
 ## Inspect a view
 
@@ -60,6 +64,9 @@ Both tools consume one tool turn and zero simulator actions. Successful image
 requests replace the automatic current-camera images **for that response** with
 the requested, labeled images; current status and budgets still appear in the
 text feedback. Ordinary action responses continue to show current views.
+History listings and observation-tool errors return text only. These tools load
+only the requested artifacts, so an expired current-camera frame cannot prevent
+reviewing an available older frame or turn an image error into episode failure.
 Images use the existing continuation-message path, also consumed by external
 runtime bridges. No backend metadata, hidden object state, new camera render,
 or changed VLA input is introduced. Existing per-image and aggregate model

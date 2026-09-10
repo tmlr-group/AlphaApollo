@@ -135,6 +135,88 @@ def _robotics_options() -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize("tool_id", ["inspect_image", "review_history"])
+@pytest.mark.parametrize(
+    "grants",
+    [
+        (),
+        ("vla_act",),
+        ("inspect_image",),
+        ("review_history",),
+        ("inspect_image", "review_history"),
+    ],
+)
+def test_robotics_observation_tools_honor_task_grants(tmp_path, tool_id, grants):
+    """Use the production factory: its provider bridge cannot guard local tools."""
+    import io
+
+    from PIL import Image
+
+    from alphaapollo.common.environment.base import EnvironmentContext
+    from alphaapollo.common.generation import ToolCall
+
+    root = tmp_path / "artifacts"
+    store = ArtifactStore(root)
+    png = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(png, format="PNG")
+    ref = store.ref(store.put(png.getvalue(), type_="image/png", created_by="test"))
+    options = _robotics_options()
+    options["artifact_root"] = str(root)
+    options["backend"]["options"]["initial_observation"] = {
+        "state": {},
+        "artifact_refs": [ref.model_dump(mode="json")],
+        "backend_metadata": {"artifact_roles": {"fixed_camera": ref.id}},
+    }
+    task = _robot_task(tools=grants)
+    environment = workflow_resources._robotics_environment(task, options)
+    try:
+        environment.init(
+            EnvironmentContext(
+                session_id="grant-test",
+                actor="solver",
+                task_id=task.task_id,
+                user_prompt=task.prompt,
+                task_payload=task.task_payload,
+            )
+        )
+        arguments = {"camera": "fixed_camera"}
+        if tool_id == "inspect_image":
+            arguments.update(observation_id=0, bbox=[0, 0, 0.5, 0.5])
+        else:
+            arguments["observation_ids"] = [0]
+        call = {
+            "id": "read",
+            "type": "function",
+            "function": {
+                "name": tool_id,
+                "arguments": json.dumps(arguments),
+            },
+        }
+        transition = environment.step({"tool_calls": [call]})
+        granted = tool_id in grants
+        assert transition.env_action_valid is granted
+        payload = json.loads(transition.observation)
+        assert payload["tool"]["ok"] is granted
+        assert transition.metadata["episode_steps_used"] == 0
+        assert transition.metadata["turns_used"] == 1
+        assert not transition.done
+        published = {spec.tool_id for spec in environment.tool_specs()}
+        assert published & {"inspect_image", "review_history"} == set(grants) & {
+            "inspect_image",
+            "review_history",
+        }
+        if granted:
+            response = SimpleNamespace(
+                content="",
+                tool_calls=(ToolCall(id="read", name=tool_id, arguments=json.dumps(arguments)),),
+            )
+            messages = environment.continuation_messages(response, transition)
+            assert "OBSERVATION 0" in messages[-1]["content"][0]["text"]
+            assert messages[-1]["content"][-1]["type"] == "image_url"
+    finally:
+        environment.close()
+
+
 def test_robotics_resources_run_closed_loop_through_generic_workflow(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

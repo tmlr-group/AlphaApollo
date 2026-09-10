@@ -180,12 +180,98 @@ def test_history_captures_action_boundaries_and_replays_old_camera():
         )
     )
     assert not review.done
-    assert loaded[:2] == [first, second]
+    assert loaded == [first, second]
     assert backend.steps_used == 5
     frames = _payload(review)["tool"]["result"]["frames"]
     assert [f["episode_steps_used"] for f in frames] == [0, 5]
     assert frames[1]["preceding_tool"] == "vla_act"
     env.close()
+
+
+@pytest.mark.parametrize("tool_id", ["inspect_image", "review_history"])
+@pytest.mark.parametrize("observation_id", [0, 1, None])
+def test_observation_request_survives_expired_current_frame(tool_id, observation_id):
+    backend = FakeRobotBackend()
+    bridge = ScriptedBridge([])
+    first, current = "1" * 64, "2" * 64
+    artifacts = {first: _png_bytes(), current: _png_bytes((0, 255, 0))}
+    loaded = []
+
+    def frame(digest):
+        return RobotObservation(
+            state=[],
+            artifact_refs=(ArtifactRef(id=digest, type="image/png", created_by="test"),),
+            backend_metadata={"artifact_roles": {"fixed_camera": digest}},
+        )
+
+    def load(ref):
+        loaded.append(ref.id)
+        if ref.id not in artifacts:
+            raise FileNotFoundError("camera artifact expired")
+        return artifacts[ref.id]
+
+    backend._observation = frame(first)
+    env = _environment(
+        backend=backend,
+        tool_bridge=bridge,
+        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        load_artifact=load,
+    )
+    try:
+        env.init(_context())
+        backend.steps_used = 5
+        backend._observation = frame(current)
+        assert not env.step("observe the updated state").done
+        del artifacts[current]
+        loaded.clear()
+        arguments = {"camera": "fixed_camera"}
+        if tool_id == "inspect_image":
+            arguments.update(observation_id=observation_id, bbox=[0, 0, 0.5, 0.5])
+        else:
+            arguments["observation_ids"] = [observation_id]
+        transition = env.step(_tool_call(tool_id, json.dumps(arguments)))
+
+        assert not transition.done
+        assert env.state is EnvironmentState.ACTIVE
+        assert transition.metadata["turns_used"] == 1
+        assert backend.steps_used == 5
+        assert not bridge.dispatched
+        expected_loads = (
+            [] if observation_id is None else [first if observation_id == 0 else current]
+        )
+        assert loaded == expected_loads
+        payload = _payload(transition)
+        assert payload["tool"]["ok"] is (observation_id == 0)
+        response = SimpleNamespace(
+            content="",
+            tool_calls=(ToolCall(id="c1", name=tool_id, arguments=json.dumps(arguments)),),
+        )
+        messages = env.continuation_messages(response, transition)
+        if observation_id == 0:
+            assert "OBSERVATION 0" in messages[-1]["content"][0]["text"]
+            assert messages[-1]["content"][-1]["type"] == "image_url"
+        else:
+            expected_error = (
+                "bad arguments" if observation_id is None else "camera artifact expired"
+            )
+            assert expected_error in payload["tool"]["error"]
+            assert len(messages) == 2
+
+        loaded.clear()
+        listing = env.step(_tool_call("review_history"))
+        assert not listing.done
+        assert _payload(listing)["tool"]["result"]["available_ids"] == [0, 1]
+        assert loaded == []
+
+        # A subsequent ordinary turn still loads and publishes the current view.
+        artifacts[current] = _png_bytes((0, 255, 0))
+        feedback = env.step("observe the current state")
+        assert not feedback.done
+        assert loaded == [current]
+        messages = env.continuation_messages(SimpleNamespace(content="", tool_calls=()), feedback)
+        assert messages[-1]["content"][0]["text"] == "FIXED_CAMERA"
+    finally:
+        env.close()
 
 
 def _context(
