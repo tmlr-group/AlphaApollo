@@ -74,7 +74,13 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.data_preprocess.robotics.prepare_robocasa import SNAPSHOT_PATH
+import numpy as np
+
+from alphaapollo.data_preprocess.robotics.prepare_robocasa import (
+    SNAPSHOT_PATH,
+    SNAPSHOT_PROTOCOL_VERSION,
+    _validate_snapshot_protocol_version,
+)
 
 __all__ = [
     "DEFAULT_OUTPUT",
@@ -229,6 +235,12 @@ def _sample_layout_style(task_name: str, scene_split: str, scenario_seed: int) -
 
     from robocasa.utils.env_utils import create_env
 
+    # Pin the global numpy stream to the scenario seed: some fixture
+    # geometry draws read the global stream (e.g. counter collision-block
+    # rgba), which shifts placement retries and with them the seeded env
+    # rng's consumption sequence — the drift the first full sweep's --check
+    # caught (see UPSTREAM.md). The backend's factory pins the same way.
+    np.random.seed(scenario_seed)
     sampler = create_env(
         env_name=task_name, split=scene_split, seed=scenario_seed, render_onscreen=False
     )
@@ -255,11 +267,14 @@ def _replay_row(
     consumption, so only this replay can validate (see #256: the two ice
     cubes). ``split`` is deliberately omitted: the upstream split branches
     discard a pinned pair, so the object pool travels via
-    ``obj_instance_split`` instead.
+    ``obj_instance_split`` instead. Like the sampling phase, the global
+    numpy stream is pinned to the scenario seed first (the backend's factory
+    does the same).
     """
 
     from robocasa.utils.env_utils import create_env
 
+    np.random.seed(scenario_seed)
     env = create_env(
         env_name=task_name,
         layout_and_style_ids=[(layout_id, style_id)],
@@ -404,6 +419,7 @@ def _write_meta(
     """
 
     protocol: dict[str, Any] = {
+        "version": SNAPSHOT_PROTOCOL_VERSION,
         "generator_seed": seed,
         "task_set": task_set,
         "scene_split": scene_split,
@@ -485,6 +501,11 @@ def _check(snapshot: Path) -> int:
         return 1
     if not isinstance(meta, dict):
         print(f"sidecar must contain a JSON object: {meta_path}", file=sys.stderr)
+        return 1
+    try:
+        _validate_snapshot_protocol_version(meta, meta_path)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
         return 1
     protocol = meta.get("protocol", {})
     if not isinstance(protocol, dict):
@@ -718,6 +739,11 @@ def _merge_shards(snapshots: Sequence[Path], output: Path) -> int:
             return 1
         if not isinstance(meta, dict) or not isinstance(meta.get("protocol"), dict):
             print(f"shard sidecar must contain a protocol object: {sidecar}", file=sys.stderr)
+            return 1
+        try:
+            _validate_snapshot_protocol_version(meta, sidecar)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
             return 1
         loaded.append((snapshot, rows, meta))
 

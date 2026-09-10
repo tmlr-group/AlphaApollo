@@ -355,6 +355,11 @@ def create_robocasa_environment(
         raise _RoboCasaProtocolTypeError("RoboCasa simulator_seed must be an integer")
     if simulator_seed < 0:
         raise _RoboCasaProtocolValueError("RoboCasa simulator_seed must be non-negative")
+    if simulator_seed >= 2**32:
+        # numpy's global seed range; rejecting here keeps the failure in
+        # this module's error contract instead of a bare ValueError from
+        # np.random.seed deep inside a reset.
+        raise _RoboCasaProtocolValueError("RoboCasa simulator_seed must be below 2**32")
     scene = _scene_metadata(task)
     try:
         from robocasa.utils.env_utils import create_env
@@ -378,6 +383,17 @@ def create_robocasa_environment(
         options["camera_widths"] = int(camera_width)
     if enable_depth:
         options["camera_depths"] = True
+    # Some fixture geometry draws read the *global* numpy stream (e.g.
+    # counter collision-block rgba), which shifts placement retries and with
+    # them the seeded env rng's consumption sequence — so the same pinned
+    # scene could rebuild with different objects and a different
+    # instruction. Pinning the global stream to the scenario seed removes
+    # that coupling; note upstream construction is not fully deterministic
+    # beyond it (full re-derivation is the authoritative gate — see
+    # data_preprocess/robotics/UPSTREAM.md).
+    import numpy as np
+
+    np.random.seed(int(simulator_seed))
     return create_env(**options)
 
 

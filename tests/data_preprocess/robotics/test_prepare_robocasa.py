@@ -66,7 +66,7 @@ def _write_sidecar(
     path.write_text(
         json.dumps(
             {
-                "protocol": {"generator_seed": 42},
+                "protocol": {"version": 2, "generator_seed": 42},
                 "upstream_pins": {
                     "robocasa": f"1.0.1+{robocasa_commit}",
                     "robosuite": robosuite_commit,
@@ -722,3 +722,27 @@ def test_prepare_rejects_a_malformed_sidecar(tmp_path: Path, sidecar_body: str) 
             data_source=str(source),
             output_root=tmp_path / "prepared",
         )
+
+
+@pytest.mark.parametrize("version", [None, 1, 3, "2", 2.0, True])
+def test_prepare_rejects_unsupported_snapshot_protocol_before_building(
+    tmp_path: Path, version: object
+) -> None:
+    source = _write_snapshot(tmp_path / "snapshot.jsonl")
+    sidecar = source.with_suffix(".meta.json")
+    meta = json.loads(sidecar.read_text())
+    if version is None:
+        meta["protocol"].pop("version")
+    else:
+        meta["protocol"]["version"] = version
+    sidecar.write_text(json.dumps(meta))
+
+    with pytest.raises(ValueError, match=r"protocol.version.*regenerate"):
+        prepare(
+            environment_version=_ENVIRONMENT_VERSION,
+            suite="atomic_seen",
+            source_revision=_ROBOCASA_SHA,
+            data_source=str(source),
+            output_root=tmp_path / "prepared",
+        )
+    assert not (tmp_path / "prepared").exists()

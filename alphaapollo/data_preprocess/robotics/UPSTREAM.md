@@ -442,6 +442,35 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
   truncated `--limit` smokes by design (the sidecar names the full task
   set); only a full sweep is checkable — verify smoke rows by direct
   replay instead.
+- **Third RNG layer (2026-09-05, found by the first full sweep's
+  re-derivation check):** robocasa's scene construction consumes the
+  *global* numpy stream in fixture geometry (counter collision-block rgba
+  in `models/fixtures/counter.py`), which shifts placement retries and with
+  them the seeded env rng's consumption sequence — so the objects placed
+  into a scene (and any instruction naming them) drifted with process
+  history, even though instance selection itself draws from the seeded env
+  rng that `create_env`'s seed covers. The generator's two build phases and
+  the backend factory now pin `np.random.seed(scenario_seed)` before every
+  `create_env` call, removing that coupling. **This is necessary but not
+  sufficient:** independent re-measurement found residual intermittent
+  drift in fixture geometry even with the pin in place — the fourth source
+  is scene assembly iterating objects in `id()` order, which differs per
+  process and per build, so assembled geometry can differ even with every
+  RNG stream pinned. It is not eliminable from the integration side; the
+  authoritative
+  gate is therefore full re-derivation — a snapshot lands only if its rows
+  rebuild identically — and regeneration must start from a clean sweep
+  directory. Generated sidecars now declare integer `protocol.version: 2`,
+  identifying the global-numpy pin before both scene builds. `--check`,
+  `--merge-shards`, and `prepare_robocasa` reject missing, malformed, or
+  unsupported versions before rebuilding scenes or publishing output. Old
+  snapshots and shards must be regenerated as row/sidecar pairs; do not
+  add the version field to old data. Prepared datasets must then be rebuilt
+  with builder version 4, whose build options record the snapshot protocol
+  version so an older prepared build is not silently reused. This version
+  records construction semantics, not a successful re-derivation; `--check`
+  remains necessary. Any snapshot generated before this fix is invalid for
+  tasks whose scenes or instructions name sampled objects.
 - **Regeneration status:** the committed snapshot is produced inside the
   robocasa robotics runtime by
   `python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot`
