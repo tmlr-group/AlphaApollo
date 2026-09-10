@@ -326,6 +326,8 @@ def test_specs_are_semantic_provider_neutral_and_catalog_compatible() -> None:
         "retreat",
         "move_to",
         "rotate_wrist",
+        "inspect_image",
+        "review_history",
     ]
     assert [spec.tool_id for spec in ROBOTICS_TOOL_SPECS] == expected
     assert [spec.tool_id for spec in ToolCatalog(ROBOTICS_TOOL_SPECS).list_specs()] == expected

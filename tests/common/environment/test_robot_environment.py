@@ -68,6 +68,126 @@ def _observation() -> RobotObservation:
     return RobotObservation(state=[0.0, 0.0, 0.0], artifact_refs=())
 
 
+@pytest.mark.parametrize(
+    "tool_id,arguments",
+    [
+        (
+            "inspect_image",
+            {"observation_id": 0, "camera": "wrist_camera", "bbox": [0, 0, 0.5, 0.5]},
+        ),
+        ("review_history", {"observation_ids": [0], "camera": "wrist_camera"}),
+    ],
+)
+def test_observation_tools_reach_continuation_without_acting(tool_id, arguments):
+    backend = FakeRobotBackend()
+    digest = "1" * 64
+    backend._observation = RobotObservation(
+        state={"hidden_target": "PRIVATE-CANARY"},
+        artifact_refs=(ArtifactRef(id=digest, type="image/png", created_by="test"),),
+        backend_metadata={"artifact_roles": {"wrist_camera": digest}},
+    )
+    bridge = ScriptedBridge([])
+    sink = RecordingEnvironmentEventSink()
+    env = _environment(
+        backend=backend,
+        tool_bridge=bridge,
+        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        load_artifact=lambda _: _png_bytes(),
+        event_sink=sink,
+    )
+    initial = env.init(_context())
+    assert _initial_payload(initial)["observation_id"] == 0
+    transition = env.step(_tool_call(tool_id, json.dumps(arguments)))
+    assert not transition.done
+    assert backend.steps_used == 0
+    assert len(backend.reset_calls) == 1
+    assert not bridge.dispatched
+    assert transition.metadata["turns_used"] == 1
+    assert transition.metadata["tool_response"]["exit_code"] == 0
+    response = SimpleNamespace(
+        content="", tool_calls=(ToolCall(id="c1", name=tool_id, arguments=json.dumps(arguments)),)
+    )
+    messages = env.continuation_messages(response, transition)
+    images = messages[-1]["content"]
+    assert "OBSERVATION 0" in images[0]["text"]
+    assert images[-1]["type"] == "image_url"
+    assert "PRIVATE-CANARY" not in json.dumps(messages)
+    assert digest not in json.dumps(messages)
+    env.close()
+    assert not env._observation_tools._snapshots
+
+
+def test_observation_tools_are_not_granted_by_default():
+    backend = FakeRobotBackend()
+    env = _environment(backend=backend, tool_bridge=ScriptedBridge([]))
+    env.init(_context())
+    transition = env.step(_tool_call("review_history"))
+    assert transition.env_action_valid is False
+    assert env._observation_tools is None
+    env.close()
+
+
+def test_history_captures_action_boundaries_and_replays_old_camera():
+    backend = FakeRobotBackend()
+    first, second = "1" * 64, "2" * 64
+
+    def frame(digest):
+        return RobotObservation(
+            state=[],
+            artifact_refs=(ArtifactRef(id=digest, type="image/png", created_by="test"),),
+            backend_metadata={"artifact_roles": {"fixed_camera": digest}},
+        )
+
+    class MovingBridge:
+        def dispatch(self, action, context):
+            backend.steps_used = 5
+            backend._observation = frame(second)
+            request = ToolRequest(call_id="c1", tool_id="vla_act", arguments={})
+            response = ToolResponse(call_id="c1", tool_id="vla_act", stdout="{}")
+            return ToolBridgeResult(
+                request=request,
+                response=response,
+                record=ToolCallRecord(tool_id="vla_act", stdout="{}"),
+            )
+
+    backend._observation = frame(first)
+    loaded = []
+
+    def load(ref):
+        loaded.append(ref.id)
+        return _png_bytes()
+
+    env = _environment(
+        backend=backend,
+        tool_bridge=MovingBridge(),
+        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        load_artifact=load,
+    )
+    env.init(_context())
+    moved = env.step(_tool_call("vla_act"))
+    assert _payload(moved)["observation_id"] == 1
+    assert _payload(moved)["episode_steps_used"] == 5
+    loaded.clear()
+    review = env.step(
+        _tool_call(
+            "review_history",
+            json.dumps(
+                {
+                    "observation_ids": [0, 1],
+                    "camera": "fixed_camera",
+                }
+            ),
+        )
+    )
+    assert not review.done
+    assert loaded[:2] == [first, second]
+    assert backend.steps_used == 5
+    frames = _payload(review)["tool"]["result"]["frames"]
+    assert [f["episode_steps_used"] for f in frames] == [0, 5]
+    assert frames[1]["preceding_tool"] == "vla_act"
+    env.close()
+
+
 def _context(
     *,
     task_payload: dict[str, Any] | None = None,

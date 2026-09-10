@@ -41,6 +41,7 @@ from alphaapollo.common.environment.base import (
 )
 from alphaapollo.common.environment.default.bridge import ToolBridge, ToolBridgeResult
 from alphaapollo.common.environment.default.projection import FEEDBACK_MODES, FeedbackMode
+from alphaapollo.common.environment.robotics._observation_tools import ObservationTools
 from alphaapollo.common.environment.robotics._recording import (
     RobotEventRecorder,
     capture_model_action,
@@ -67,8 +68,10 @@ from alphaapollo.common.execution.robotics import (
 from alphaapollo.common.execution.tools import ToolCatalog
 from alphaapollo.common.execution.tools.robotics import (
     FINISH_SPEC,
+    OBSERVATION_TOOL_SPECS,
     ROBOTICS_EXECUTABLE_SPECS,
 )
+from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 from alphaapollo.common.trajectory.recorder import (
     EnvironmentEventKind,
     EnvironmentEventSink,
@@ -239,6 +242,13 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._feedback_mode = feedback_mode
         self._finish_tool_id = finish_tool_id
         self._load_artifact = load_artifact
+        observation_ids = {spec.tool_id for spec in OBSERVATION_TOOL_SPECS}
+        self._observation_tool_ids = observation_ids.intersection(
+            spec.tool_id for spec in supplied_specs
+        )
+        self._observation_tools = (
+            ObservationTools(load_artifact) if self._observation_tool_ids else None
+        )
         self._session: EnvironmentSession | None = None
         self._closed = False
         self._turns_used = 0
@@ -299,6 +309,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             )
             initial_observation["turns_used"] = 0
             initial_observation["episode_steps_used"] = self._steps_used
+            self._remember_observation(initial_observation, public_observation)
             observation_text = format_observation(initial_observation)
             model_content = initial_model_content(
                 instruction=self._instruction,
@@ -389,6 +400,29 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             self._recorder.record_finish_claim(session, request)
             return self._observe_after_tool(None, request=request)
 
+        if request.tool_id in self._observation_tool_ids:
+            response, images = self._observation_tools.execute(request)
+            self._recorder.record_tool_result(
+                session,
+                ToolBridgeResult(
+                    request=request,
+                    response=response,
+                    record=ToolCallRecord(
+                        tool_id=request.tool_id,
+                        args=request.arguments,
+                        stdout=response.stdout,
+                        exit_code=response.exit_code,
+                    ),
+                ),
+            )
+            self._last_result = response
+            transition = self._observe_after_tool(response, request=request)
+            if not transition.done and images:
+                # Requested snapshots replace automatic current-camera images for this
+                # turn, so history and crops reach every runtime without ambiguity.
+                self._last_image_blocks = images
+            return transition
+
         return self._execute_tool(request, session)
 
     def terminate(self, reason: str = "runtime_requested") -> None:
@@ -402,6 +436,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         if self._closed:
             return
         self._closed = True
+        if self._observation_tools is not None:
+            self._observation_tools.close()
         session = self._session
         cleanup_errors = session.cleanup_errors if session is not None else []
         try:
@@ -536,6 +572,19 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._steps_used = status.episode_steps_used
         return self._episode.observe(), status
 
+    def _remember_observation(
+        self,
+        payload: dict[str, Any],
+        observation: PublicRobotObservation,
+        request: ToolRequest | None = None,
+    ) -> None:
+        if self._observation_tools is not None:
+            payload["observation_id"] = self._observation_tools.record(
+                observation,
+                self._steps_used,
+                request,
+            )
+
     def _observe_after_text(self, action: Any) -> EnvironmentTransition:
         """Return fresh feedback without consuming a tool turn or claiming success."""
 
@@ -556,6 +605,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             feedback_mode=self._feedback_mode,
         )
         payload["planner_text"] = capture_model_action(action)
+        self._remember_observation(payload, observation)
         payload["turns_used"] = self._turns_used
         payload["episode_steps_used"] = self._steps_used
         self._last_observation_text = format_observation(payload)
@@ -604,6 +654,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         payload["episode_steps_used"] = self._steps_used
         if self._agent_claim is not None:
             payload["agent_claim"] = self._agent_claim
+        self._remember_observation(payload, observation, request)
         self._last_observation_text = format_observation(payload)
         # An overrun invalidates even a successful backend result. Success
         # exactly at the limit remains valid; exhaustion only stops a live episode.
