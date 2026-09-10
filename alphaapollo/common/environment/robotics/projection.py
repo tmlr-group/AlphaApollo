@@ -339,6 +339,10 @@ _PUBLIC_PROPRIO_FIELDS = frozenset(
         "end_effector_position_m",
         "end_effector_quaternion_xyzw",
         "end_effector_frame",
+        "base_position_m",
+        "base_quaternion_xyzw",
+        "end_effector_position_in_base_m",
+        "end_effector_quaternion_in_base_xyzw",
     }
 )
 _PERCEPTION_ITEM_FIELDS = frozenset(

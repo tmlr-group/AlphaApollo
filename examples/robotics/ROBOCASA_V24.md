@@ -1,0 +1,74 @@
+# RoboCasa365 with the v24 four-tool Agent
+
+`configs/runs/robocasa365_openpi_pi05_v24.yaml` selects the existing native
+RoboCasa365 profile and OpenPI adapter with exactly `vla_act`, `view_env_state`,
+`segment`, and `detect_objects`. It preserves the supplied v24 system prompt:
+complete instruction first, decomposition only after progress stalls. The
+existing two-tool `robocasa365_openpi_pi05_agentic.yaml` remains available.
+
+## Services and inputs
+
+Set these environment variables before composing the recipe:
+
+- `ALPHAAPOLLO_ROBOCASA_DATASET`: prepared dataset root with public/private parquet.
+- `ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT`: shared image artifact root accessible to
+  both the evaluator and SAM3. Use the same directory in SAM3's `--artifact-root`.
+- `ALPHAAPOLLO_ROBOTICS_RUN_DIR`: a new output directory for this run.
+- `ALPHAAPOLLO_AGENT_BASE_URL` and `ALPHAAPOLLO_AGENT_MODEL`: existing Qwen
+  OpenAI-compatible endpoint and served model name.
+- `ALPHAAPOLLO_AGENT_API_KEY`: optional endpoint credential, supplied out of band.
+- `ALPHAAPOLLO_SAM3_ENDPOINT`: reachable SAM3 MCP endpoint.
+- `ALPHAAPOLLO_ROBOCASA_CKPT_IDENTITY`: identity advertised by the independently
+  launched RoboCasa OpenPI service. The inherited deployment expects loopback
+  port 18102; reserve it before launch or explicitly configure another port.
+
+The VLA must use `pi05_pretrain_human300` and its own normalization statistics,
+not a LIBERO checkpoint. The existing RoboCasa adapter supplies three images,
+16-D proprioception, a 50-action prediction chunk, and the 12-D environment
+action conversion. The profile controls the replanning interval and native
+per-task horizon; `max_vla_actions=100` is a per-call ceiling, not that horizon.
+
+The recipe selects all scenarios in all three target50 subsets. With the
+profile's 50 rollouts/task, coverage is 900 atomic-seen, 800 composite-seen,
+and 800 composite-unseen episodes. Use a separate diagnostic coverage for
+smoke tests; never combine smoke outcomes into the scored denominator.
+
+## Public observations and geometry
+
+`view_env_state` preserves the canonical robot-only mobile state fields:
+`base_position_m`, `base_quaternion_xyzw`, `end_effector_position_in_base_m`,
+and `end_effector_quaternion_in_base_xyzw`. World and base-relative fields
+remain explicitly named. Private object positions and simulator metadata
+remain outside the Agent's allowlist.
+
+The recipe enables backend metric depth. `segment` grounds centroids through
+the episode camera alias/orientation conversion and RoboCasa calibration.
+Missing depth/calibration produces `grounding_valid=false` and null geometry,
+not fabricated coordinates. Perception remains read-only and cannot certify
+task success. The tests cover the visible-to-raw vertical flip with asymmetric
+depth rows, plus degradation when depth is disabled.
+
+The SAM3 HF service currently uses the fixed camera only. `detect_objects`
+uses query-conditioned segmentation (default query `object`), not an automatic
+semantic class inventory. The v24 recipe does not introduce new camera-selection
+or classification capabilities.
+
+## Method identity and validation boundary
+
+The shared VLA tool description follows the supplied v24 wording, including
+stall recovery. This wording is visible to other Agent recipes using that tool;
+numeric action ceilings, execution and Direct inference behavior are unchanged.
+Narrowed tool schemas append the enforced default/maximum to that description.
+
+The Agent keeps 60 turns, image history 2, temperature 0, top-p 1, seed 7,
+2048 output tokens, and thinking disabled. There is no `finish`, primitive arm
+tool, or cross-episode memory. Long tasks may exhaust the Agent turn budget
+before the native horizon. Long conversations can still exceed the planner's
+context window; this change does not silently truncate history or alter the
+model's context limit.
+
+Contract tests use constructed simulator/policy/perception outputs. Before a
+full campaign, validate live RoboCasa resets across multiple consecutive
+episodes, real OpenPI base/gripper/mode actions, and SAM3 depth grounding in
+at least an atomic and a composite scene. Passing contracts alone is not a
+measured RoboCasa success rate or a full GPU-policy validation.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import threading
@@ -348,6 +349,62 @@ def test_robocasa_back_project_uses_current_metric_depth_and_calibration(
     # (0, 0, 1) and the point lands at y=0.2 — the a2472cd2 defect shape.
     assert point.depth_m == 1.5
     assert point.world_xyz == pytest.approx((-0.1, 1.7, 1.8))
+
+
+@pytest.mark.parametrize("enable_depth", [True, False])
+def test_segment_routes_visible_pixels_through_robocasa_depth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enable_depth: bool
+) -> None:
+    from alphaapollo.common.execution.robotics import BackendRobotEpisode
+    from alphaapollo.common.execution.tools import ExecutionContext, ToolRequest
+    from alphaapollo.common.execution.tools.robotics import PerceptionResult, PerceptionTools
+
+    monkeypatch.setattr(
+        robocasa_backend,
+        "_camera_metadata",
+        lambda *args: {
+            "robot0_agentview_left_image": {
+                "name": "robot0_agentview_left",
+                "height": 2,
+                "width": 2,
+                "intrinsics": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                "extrinsics": [[1, 0, 0, -0.1], [0, 1, 0, 0.2], [0, 0, 1, 0.3], [0, 0, 0, 1]],
+            }
+        },
+    )
+    backend = RoboCasaBackend(
+        environment_factory=lambda task, simulator_seed: _Environment(succeeds_after=None),
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        enable_depth=enable_depth,
+        image_encoder=lambda image: b"png",
+        depth_converter=lambda env, depth: depth,
+    )
+    episode = BackendRobotEpisode(backend=backend, task=_task(), reset_context=_context())
+    episode.reset()
+    provider = SimpleNamespace(
+        inspect=lambda request: PerceptionResult(
+            items=({"label": "cup", "centroid": [0, 0], "score": 0.9},),
+            provider="constructed-segment",
+        )
+    )
+    try:
+        response = PerceptionTools(provider=provider, episode=episode).execute(
+            ToolRequest(call_id="segment", tool_id="segment", arguments={"query": "cup"}),
+            ExecutionContext(session_id="robocasa-segment"),
+        )
+        item = json.loads(response.stdout)["items"][0]
+        assert item["camera"] == "fixed_camera"
+        assert item["grounding_valid"] is enable_depth
+        if enable_depth:
+            # Visible top-left addresses raw bottom-left depth, not raw top-left.
+            assert item["depth_m"] == 0.5
+            assert item["world_xyz"] == pytest.approx([-0.1, 0.2, 0.8])
+        else:
+            assert item["world_xyz"] is None and item["depth_m"] is None
+            assert item["grounding_error"]
+        assert episode.status().episode_steps_used == 0
+    finally:
+        episode.close()
 
 
 @pytest.mark.parametrize(
