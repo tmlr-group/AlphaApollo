@@ -110,6 +110,25 @@ def test_agent_observation_payload_is_a_fail_closed_allowlist() -> None:
     assert all(canary in internal for canary in canaries.values())
 
 
+def test_view_env_state_preserves_mobile_robot_frames_without_private_state() -> None:
+    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+
+    mobile_state = {
+        "base_position_m": [1.0, 2.0, 0.0],
+        "base_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "end_effector_position_in_base_m": [0.2, 0.3, 0.4],
+        "end_effector_quaternion_in_base_xyzw": [0.0, 0.0, 0.0, 1.0],
+    }
+    response = ToolResponse(
+        call_id="state",
+        tool_id="view_env_state",
+        stdout=json.dumps({"proprio": {**mobile_state, "object_positions": "PRIVATE"}}),
+    )
+    payload = agent_tool_response_payload(response)
+    assert payload["result"]["proprio"] == mobile_state
+    assert "PRIVATE" not in json.dumps(payload)
+
+
 def test_agent_tool_result_exposes_only_the_vla_outcome_allowlist() -> None:
     from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
 

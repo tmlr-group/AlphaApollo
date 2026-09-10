@@ -1171,6 +1171,34 @@ def test_view_env_state_reports_proprio_and_episode_accounting() -> None:
     assert payload["terminated"] is False
 
 
+def test_view_env_state_preserves_mobile_robot_proprioception(monkeypatch) -> None:
+    from alphaapollo.common.execution.robotics.schemas import PublicRobotProprioception
+    from alphaapollo.common.execution.tools.robotics.inspection import InspectionTools
+
+    _, backend = _servo_handlers()
+    episode = _episode(backend)
+    public = episode.observe()
+    mobile = {
+        "base_position_m": (1.0, 2.0, 0.0),
+        "base_quaternion_xyzw": (0.0, 0.0, 0.0, 1.0),
+        "end_effector_position_in_base_m": (0.4, 0.1, 0.8),
+        "end_effector_quaternion_in_base_xyzw": (0.0, 0.0, 0.0, 1.0),
+    }
+    monkeypatch.setattr(
+        type(episode),
+        "observe",
+        lambda self: replace(public, proprioception=PublicRobotProprioception(**mobile)),
+    )
+    response = InspectionTools(episode=episode).execute(
+        ToolRequest(call_id="mobile", tool_id="view_env_state", arguments={}),
+        ExecutionContext(session_id="mobile"),
+    )
+    assert response.exit_code == 0
+    payload = json.loads(response.stdout)["proprio"]
+    for key, value in mobile.items():
+        assert payload[key] == list(value)
+
+
 def test_view_camera_meta_selects_and_rejects_cameras() -> None:
     handlers, _ = _servo_handlers()
     ok = _invoke(

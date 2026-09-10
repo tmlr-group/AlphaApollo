@@ -1,5 +1,9 @@
 # Robotics demo
 
+For RoboCasa365 with the v24 four-tool Agent and metric-depth segmentation,
+see [RoboCasa v24](ROBOCASA_V24.md) and
+`configs/runs/robocasa365_openpi_pi05_v24.yaml`.
+
 ## Canonical OpenPI evaluation runs
 
 The two leaves under `configs/runs/` exercise the shared evaluator through its
