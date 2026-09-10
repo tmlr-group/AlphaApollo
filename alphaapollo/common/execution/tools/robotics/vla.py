@@ -52,34 +52,41 @@ _monotonic = time.monotonic
 VLA_ACT_SPEC = ToolSpec(
     tool_id="vla_act",
     description=(
-        "The primary way to act. Runs a learned vision-language-action policy and "
-        "executes it, returning the updated observation. The policy was trained "
-        "on complete task instructions, so passing the task exactly as written "
-        "with a large max_actions budget is the strongest call, and repeating "
-        "that call continues the run from where it stopped. It is better at "
-        "contact than hand-driven motion -- reaching, grasping, placing, opening, "
-        "closing. When a run stops making progress, narrow the instruction to the "
-        "single stuck motion in plain visual language, then return to the full "
-        "task."
+        "Run the learned manipulation policy on the robot for up to max_actions actions and return "
+        "the updated observation. The policy was fine-tuned on complete task instructions like the "
+        "one you were given and recognizes an instruction as a whole, so passing that instruction "
+        "exactly as given -- same words, casing and punctuation -- with the default budget is the "
+        "strongest call you can make, and calling again with the same instruction continues the "
+        "run from where it stopped. Rewordings, shortenings and sub-steps are outside its training "
+        "and usually leave it doing the original task or degrade it. The policy re-predicts from a "
+        "fresh camera frame every few actions, so a long budget is still closed-loop, and the call "
+        "ends early only when the episode ends. It never judges or reports success: the result "
+        "carries actions_executed and simulator_steps_executed beside the environment fields, and "
+        "the images that follow show the scene after the call."
     ),
     parameters=object_schema(
         {
             "instruction": {
                 "type": "string",
-                "description": "The immediate robot objective stated without provider names.",
+                "description": (
+                    "The task for the policy in plain language, without provider or model names. "
+                    "Pass the instruction you were given exactly as written, matching its casing "
+                    "and punctuation; the policy's text input is not normalized, and any other "
+                    "wording is outside its training."
+                ),
             },
             "max_actions": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": MAX_ACTIONS_LIMIT,
                 "description": (
-                    "Upper bound on VLA actions executed in this call. The tool "
-                    "re-predicts between chunks until the budget is spent or the "
-                    "episode ends. Use the advertised maximum when passing the "
-                    "whole task instruction, and smaller values only for a narrow "
-                    "single-motion objective. Simulator steps may exceed this "
-                    "count when the backend expands one action into several "
-                    "steps; the response reports both."
+                    "Upper bound on policy actions executed in this call. Omit it to use the run's "
+                    "default; the maximum in this schema is the ceiling the run enforces, and "
+                    "asking for more fails the call. Leave it at the default: the policy "
+                    "re-predicts from a fresh camera frame every few actions, so a long call is "
+                    "still closed-loop, and the call ends as soon as the episode ends. A smaller "
+                    "value only hands control back before the policy has completed what it "
+                    "started. The response reports actions_executed and simulator_steps_executed."
                 ),
             },
         },
@@ -87,11 +94,6 @@ VLA_ACT_SPEC = ToolSpec(
     ),
     source=VLA_TOOL_SOURCE,
 )
-
-
-def _positive_int(value: object, *, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
 
 
 def _positive_int(value: object, *, name: str) -> int:
@@ -118,8 +120,12 @@ def vla_act_spec(*, max_actions_limit: int = MAX_ACTIONS_LIMIT) -> ToolSpec:
     max_actions = parameters["properties"]["max_actions"]
     max_actions["maximum"] = limit
     max_actions["description"] = (
-        str(max_actions["description"])
-        + f" The default and maximum {limit} for this run are enforced; asking for more fails."
+        f"Upper bound on policy actions executed in this call (default and maximum {limit} for "
+        "this run); asking for more fails the call. Leave it at the default: the policy "
+        "re-predicts from a fresh camera frame every few actions, so a long call is still "
+        "closed-loop, and the call ends as soon as the episode ends. A smaller value only hands "
+        "control back before the policy has completed what it started. The response reports "
+        "actions_executed and simulator_steps_executed."
     )
     return replace(VLA_ACT_SPEC, parameters=parameters)
 

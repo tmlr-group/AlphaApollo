@@ -55,10 +55,12 @@ or classification capabilities.
 
 ## Method identity and validation boundary
 
-The shared VLA tool description follows the supplied v24 wording, including
-stall recovery. This wording is visible to other Agent recipes using that tool;
-numeric action ceilings, execution and Direct inference behavior are unchanged.
-Narrowed tool schemas append the enforced default/maximum to that description.
+The four tool descriptions retain the wording from PR #438. The VLA description
+emphasizes passing the complete instruction verbatim and keeping the default
+action budget. Narrowed schemas state the run's enforced default/maximum using
+that same version's wording. The system prompt remains the supplied v24 prompt.
+Shared tool wording is visible to other Agent recipes; numeric action ceilings,
+execution and Direct inference behavior are unchanged.
 
 The Agent keeps 60 turns, image history 2, temperature 0, top-p 1, seed 7,
 2048 output tokens. Thinking behavior follows the existing server's chat template;
