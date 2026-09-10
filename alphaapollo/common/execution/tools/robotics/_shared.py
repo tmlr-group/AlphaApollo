@@ -99,6 +99,10 @@ def public_proprioception_payload(
             "gripper_joint_positions_m",
             "end_effector_position_m",
             "end_effector_quaternion_xyzw",
+            "base_position_m",
+            "base_quaternion_xyzw",
+            "end_effector_position_in_base_m",
+            "end_effector_quaternion_in_base_xyzw",
         )
         if (value := getattr(proprioception, name)) is not None
     }

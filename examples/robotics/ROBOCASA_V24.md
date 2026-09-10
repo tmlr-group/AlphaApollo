@@ -61,11 +61,15 @@ numeric action ceilings, execution and Direct inference behavior are unchanged.
 Narrowed tool schemas append the enforced default/maximum to that description.
 
 The Agent keeps 60 turns, image history 2, temperature 0, top-p 1, seed 7,
-2048 output tokens, and thinking disabled. There is no `finish`, primitive arm
+2048 output tokens. Thinking behavior follows the existing server's chat template;
+the recipe does not override it (robotics rejects provider-specific sampling options
+that are absent from the resolved method identity). There is no `finish`, primitive arm
 tool, or cross-episode memory. Long tasks may exhaust the Agent turn budget
 before the native horizon. Long conversations can still exceed the planner's
-context window; this change does not silently truncate history or alter the
-model's context limit.
+context window. RoboCasa emits three images per observation, so the planner
+service must accept at least six images per request for two retained snapshots
+(vLLM: `--limit-mm-per-prompt '{"image":6}'`). This does not alter the model's
+context limit.
 
 Contract tests use constructed simulator/policy/perception outputs. Before a
 full campaign, validate live RoboCasa resets across multiple consecutive

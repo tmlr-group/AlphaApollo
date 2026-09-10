@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
+from alphaapollo.workflows.resources import validate_composition_config
 
 
 def test_robocasa_v24_recipe_binds_four_tools_depth_and_native_profile(monkeypatch):
@@ -21,7 +22,7 @@ def test_robocasa_v24_recipe_binds_four_tools_depth_and_native_profile(monkeypat
         / "examples/robotics/configs/runs/robocasa365_openpi_pi05_v24.yaml"
     )
     raw = compose_config_mapping(path)
-    parse_run_config(raw)
+    validate_composition_config(parse_run_config(raw))
     backend = raw["environment"]["options"]["backend"]
     assert backend["type"] == "robocasa"
     assert backend["options"]["enable_depth"] is True
@@ -29,12 +30,7 @@ def test_robocasa_v24_recipe_binds_four_tools_depth_and_native_profile(monkeypat
     assert agent["tools"] == ["vla_act", "view_env_state", "segment", "detect_objects"]
     assert agent["max_turns"] == 60
     assert agent["image_history_messages"] == 2
-    assert (
-        agent["sampling"]["provider_options"]["extra_body"]["chat_template_kwargs"][
-            "enable_thinking"
-        ]
-        is False
-    )
+    assert not agent["sampling"].get("provider_options")
     assert raw["driver"]["options"]["max_vla_actions"] == 100
     assert raw["evaluation_profile"]["benchmark"] == "robocasa"
     assert raw["execution"]["coverage"] == {

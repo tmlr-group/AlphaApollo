@@ -44,11 +44,8 @@ runtimes:
         top_p: 1.0
         seed: 7
         tool_choice: null
-        provider_options:
-          extra_body:
-            chat_template_kwargs:
-              enable_thinking: false
       max_turns: 60
+      # RoboCasa emits three camera images; the planner must accept at least six.
       image_history_messages: 2
 
 driver:
