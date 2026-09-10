@@ -416,12 +416,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 ),
             )
             self._last_result = response
-            transition = self._observe_after_tool(response, request=request)
-            if not transition.done and images:
-                # Requested snapshots replace automatic current-camera images for this
-                # turn, so history and crops reach every runtime without ambiguity.
-                self._last_image_blocks = images
-            return transition
+            return self._observe_after_tool(response, request=request, image_blocks=images)
 
         return self._execute_tool(request, session)
 
@@ -621,11 +616,14 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         outcome: ToolResponse | ToolError | None,
         *,
         request: ToolRequest | None,
+        image_blocks: tuple[Mapping[str, Any], ...] | None = None,
     ) -> EnvironmentTransition:
         """Read the post-call state and enforce the simulator-step budget.
 
         This also handles rejected calls and advisory finish claims: the tool
         outcome is feedback, while the episode status alone decides success.
+        Preloaded observation-tool images replace current-camera loading; an
+        empty tuple keeps listings and recoverable image failures text-only.
         """
 
         try:
@@ -635,9 +633,10 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 self._max_episode_steps is not None and self._steps_used > self._max_episode_steps
             )
             steps_exhausted = not done and self._remaining_steps() == 0
-            image_blocks = (
-                () if done or budget_overrun or steps_exhausted else self._load_images(observation)
-            )
+            if done or budget_overrun or steps_exhausted:
+                image_blocks = ()
+            elif image_blocks is None:
+                image_blocks = self._load_images(observation)
         except Exception as exc:  # noqa: BLE001 - observation faults end only this episode
             return self._fail_episode(exc)
         self._last_image_blocks = image_blocks
@@ -765,7 +764,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._last_result = error
         self._last_call_id = error.call_id
         self._recorder.record_tool_rejection(self._session, error)
-        return self._observe_after_tool(error, request=request)
+        image_blocks = () if request and request.tool_id in self._observation_tool_ids else None
+        return self._observe_after_tool(error, request=request, image_blocks=image_blocks)
 
     def _build_metadata(self, payload: dict[str, Any]) -> dict[str, Any]:
         session = self._session

@@ -60,6 +60,9 @@ Both tools consume one tool turn and zero simulator actions. Successful image
 requests replace the automatic current-camera images **for that response** with
 the requested, labeled images; current status and budgets still appear in the
 text feedback. Ordinary action responses continue to show current views.
+History listings and observation-tool errors return text only. These tools load
+only the requested artifacts, so an expired current-camera frame cannot prevent
+reviewing an available older frame or turn an image error into episode failure.
 Images use the existing continuation-message path, also consumed by external
 runtime bridges. No backend metadata, hidden object state, new camera render,
 or changed VLA input is introduced. Existing per-image and aggregate model
