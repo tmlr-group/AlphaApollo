@@ -19,6 +19,10 @@ This is a configuration fragment for a custom Agent runtime, not a complete
 evaluation recipe. Existing runtime defaults remain `[vla_act, finish]`.
 These tools do not require a perception service or a new model. They work with
 the same public RGB artifact loader used by LIBERO and RoboCasa observations.
+The ordinary robotics workflow also filters these Environment-owned tools by
+the task's grants before constructing the catalog. Direct Python compositions
+must likewise pass a catalog containing only authorized observation tools:
+the provider bridge's allowlist cannot guard tools executed by the Environment.
 
 ## Inspect a view
 

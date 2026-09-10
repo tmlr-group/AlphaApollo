@@ -3642,6 +3642,7 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     from alphaapollo.common.environment.robotics import RobotEnvironment
     from alphaapollo.common.execution.tools import ToolCatalog
     from alphaapollo.common.execution.tools.robotics import (
+        OBSERVATION_TOOL_SPECS,
         ROBOTICS_TOOL_SPECS,
         RoboticsToolExecutor,
         build_robotics_tool_executors,
@@ -3692,6 +3693,15 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         )
         resources = [episode, executor]
         allowed_tools = tuple(getattr(task, "tools", ()) or ())
+        # Observation tools execute inside RobotEnvironment, before provider-bridge
+        # dispatch. Apply the same task grant to their catalog entries; otherwise
+        # the bridge's allowlist never gets a chance to refuse these requests.
+        observation_tool_ids = {spec.tool_id for spec in OBSERVATION_TOOL_SPECS}
+        environment_specs = tuple(
+            spec
+            for spec in ROBOTICS_TOOL_SPECS
+            if spec.tool_id not in observation_tool_ids or spec.tool_id in allowed_tools
+        )
         bridge = ExecutorToolBridge(
             executor,
             allowed_tool_ids=allowed_tools,
@@ -3713,7 +3723,7 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
             # Argument validation stays a precondition of execution; the
             # environment resolves requests through the catalog before
             # dispatch, keeping the shared bridge robotics-free.
-            catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+            catalog=ToolCatalog(environment_specs),
             max_turns=options.get("max_turns"),
             max_episode_steps=_resolve_robot_horizon(task_payload, options),
             tool_timeout_s=options.get("tool_timeout_s"),
