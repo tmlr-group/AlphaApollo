@@ -1,0 +1,15 @@
+# Run-owned external OpenPI deployment for the RoboCasa365 Pi0.5 checkpoint.
+# The robocasa365 checkpoint serves through the benchmark fork's runtime with
+# norm stats read from the checkpoint assets, which the managed launcher
+# (pi05_libero) does not cover; the operator starts that server out of band
+# and this recipe only pins the endpoint and the expected identity.
+type: openpi
+options:
+  lifecycle: external
+  host: 127.0.0.1
+  port: 18102
+  infer_timeout_s: 300
+  expected:
+    openpi_source_revision: 5a6beda9ff99da30b4e1b59320f6a32971d7c397
+    policy_config: pi05_pretrain_human300
+    checkpoint_identity: ${oc.env:ALPHAAPOLLO_ROBOCASA_CKPT_IDENTITY}
