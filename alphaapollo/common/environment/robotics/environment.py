@@ -156,7 +156,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         max_episode_steps: int | None = None,
         tool_timeout_s: float | None = None,
         feedback_mode: FeedbackMode = "differentiated",
-        finish_tool_id: str = "finish",
+        finish_tool_id: str | None = "finish",
         load_artifact: ArtifactLoader | None = None,
         catalog: ToolCatalog | None = None,
     ) -> None:
@@ -178,17 +178,23 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             raise ValueError(
                 f"unknown feedback_mode {feedback_mode!r}; expected one of {sorted(FEEDBACK_MODES)}"
             )
-        if not isinstance(finish_tool_id, str) or not finish_tool_id.strip():
+        if finish_tool_id is not None and (
+            not isinstance(finish_tool_id, str) or not finish_tool_id.strip()
+        ):
             raise ValueError("finish_tool_id must be non-empty")
         if load_artifact is not None and not callable(load_artifact):
             raise TypeError("load_artifact must be callable when provided")
         if catalog is not None and not isinstance(catalog, ToolCatalog):
             raise TypeError("catalog must be a ToolCatalog when provided")
-        finish_spec = (
-            FINISH_SPEC
-            if finish_tool_id == FINISH_SPEC.tool_id
-            else replace(FINISH_SPEC, tool_id=finish_tool_id)
-        )
+        # None explicitly withholds the advisory stop; the default preserves
+        # existing callers that rely on an automatically supplied finish tool.
+        finish_spec = None
+        if finish_tool_id is not None:
+            finish_spec = (
+                FINISH_SPEC
+                if finish_tool_id == FINISH_SPEC.tool_id
+                else replace(FINISH_SPEC, tool_id=finish_tool_id)
+            )
         # A caller-supplied catalog may legitimately declare the finish tool so
         # the model sees its schema -- `ROBOTICS_TOOL_SPECS` is exactly that,
         # `FINISH_SPEC` bundled with the executable specs, and
@@ -221,7 +227,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._task_id = task_id
         self._benchmark = benchmark
         self._tool_bridge = tool_bridge
-        self._finish_catalog = ToolCatalog((finish_spec,))
+        self._finish_catalog = ToolCatalog(() if finish_spec is None else (finish_spec,))
         self._catalog = executable_catalog
         self._recorder = RobotEventRecorder(event_sink or NullEnvironmentEventSink())
         self._max_turns = _positive_int_or_none(max_turns, name="max_turns")
