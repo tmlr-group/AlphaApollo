@@ -37,6 +37,8 @@ EVALUATION_TOOL_IDS = (
     _VLA_ACT_TOOL_ID,
     *_PRIMITIVE_TOOL_IDS,
     _VIEW_ENV_STATE_TOOL_ID,
+    "inspect_image",
+    "review_history",
     *_PERCEPTION_TOOL_IDS,
     _FINISH_TOOL_ID,
 )

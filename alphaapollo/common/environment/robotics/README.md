@@ -1,0 +1,78 @@
+# Robotics observation tools
+
+`RobotEnvironment` owns episode lifecycle and budgets. `projection.py` owns
+planner-visible text and upright image loading. `_observation_tools.py` keeps
+bounded public observation references and resolves inspection/history requests;
+it has no backend access. Tool schemas live in
+`common/execution/tools/robotics/observations.py`.
+
+Opt in through an evaluation Agent runtime's existing grants:
+
+```yaml
+runtimes:
+  agent:
+    options:
+      tools: [vla_act, inspect_image, review_history]
+```
+
+This is a configuration fragment for a custom Agent runtime, not a complete
+evaluation recipe. Existing runtime defaults remain `[vla_act, finish]`.
+These tools do not require a perception service or a new model. They work with
+the same public RGB artifact loader used by LIBERO and RoboCasa observations.
+
+## Inspect a view
+
+Each observation message publishes an episode-local `observation_id` when either
+tool is granted. Choose an exact camera name from `observation.visible_views`:
+
+```json
+{"observation_id": 0, "camera": "wrist_camera", "bbox": [0.25, 0.25, 0.75, 0.75]}
+```
+
+Call `inspect_image` with this object. Omit `bbox` to view the whole camera image.
+The optional box uses normalized `[left, top, right, bottom]` coordinates in the
+**upright planner-visible image for that ID**. Bounds round outwards to pixels;
+crops are resized to a 512-pixel long edge while preserving aspect ratio. This
+does not add sensor detail. Agent-selected boxes or detection results must refer
+to this same observation and coordinate system; raw detector pixel boxes are
+not directly interchangeable with normalized boxes.
+
+## Review action boundaries
+
+Call `review_history` with `{}` to list retained IDs, then request images:
+
+```json
+{"observation_ids": [0, 1], "camera": "fixed_camera"}
+```
+
+The result contains labeled images, absolute episode step counts and preceding
+tool names. It does not infer progress or success. It retains the latest 32
+observations at distinct environment step counts (initial reset and post-action
+boundaries), not a video of the intermediate steps. Each request selects at most
+four distinct IDs and one camera; stale IDs and missing cameras return errors.
+Read-only calls and rejected calls do not evict action history. Histories are
+episode-local and cleared on close; artifact lifetime remains owned by the run's
+artifact store. Missing/expired artifacts produce visible tool errors.
+
+## Runtime behavior and limits
+
+Both tools consume one tool turn and zero simulator actions. Successful image
+requests replace the automatic current-camera images **for that response** with
+the requested, labeled images; current status and budgets still appear in the
+text feedback. Ordinary action responses continue to show current views.
+Images use the existing continuation-message path, also consumed by external
+runtime bridges. No backend metadata, hidden object state, new camera render,
+or changed VLA input is introduced. Existing per-image and aggregate model
+content size limits apply. Image processing uses the existing Pillow dependency.
+
+The tests use constructed RGB fixtures and a deterministic backend to check
+orientation, crop coordinates, history retention, grants, errors, cleanup and
+actual continuation images. These checks do not measure policy success-rate
+improvements or certify a live GPU/model rollout.
+
+A live `qwen3-vl-plus` API smoke test also exercised the real Environment tool
+and continuation path with constructed frames: the model called `inspect_image`
+and `review_history`, received one crop and two historical images, and correctly
+reported the object's color and displacement. The tools left the environment's
+step count unchanged. This is a multimodal integration check, not a LIBERO-Pro
+or RoboCasa policy rollout or a benchmark result.

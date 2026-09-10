@@ -28,6 +28,7 @@ from alphaapollo.common.execution.tools.robotics.mcp import (
     MCPVLAProvider,
     StreamableHTTPMCPClient,
 )
+from alphaapollo.common.execution.tools.robotics.observations import OBSERVATION_TOOL_SPECS
 from alphaapollo.common.execution.tools.robotics.perception import (
     DETECT_OBJECTS_SPEC,
     SEGMENT_SPEC,
@@ -93,7 +94,7 @@ ROBOTICS_EXECUTABLE_SPECS = (
     MOVE_TO_SPEC,
     ROTATE_WRIST_SPEC,
 )
-ROBOTICS_TOOL_SPECS = (FINISH_SPEC, *ROBOTICS_EXECUTABLE_SPECS)
+ROBOTICS_TOOL_SPECS = (FINISH_SPEC, *ROBOTICS_EXECUTABLE_SPECS, *OBSERVATION_TOOL_SPECS)
 
 
 class RoboticsToolExecutor:
@@ -178,6 +179,7 @@ def build_robotics_tool_executors(
 
 
 __all__ = [
+    "OBSERVATION_TOOL_SPECS",
     "BACK_PROJECT_SPEC",
     "DETECT_OBJECTS_SPEC",
     "FINISH_SPEC",

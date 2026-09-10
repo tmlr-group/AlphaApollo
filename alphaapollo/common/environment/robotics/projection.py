@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
@@ -393,6 +394,8 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
             output,
             {"actions_executed", "simulator_steps_executed"},
         )
+    if tool_id in {"inspect_image", "review_history"}:
+        return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
     if tool_id in _PERCEPTION_TOOL_IDS:
         items = output.get("items")
         public_items = (
@@ -573,6 +576,8 @@ def _copy_fields(value: Mapping[str, Any], fields: set[str] | frozenset[str]) ->
 def load_observation_image_blocks(
     observation: PublicRobotObservation,
     load_artifact: Callable[[Any], bytes],
+    *,
+    bbox: list[float] | None = None,
 ) -> tuple[Mapping[str, Any], ...]:
     """Resolve image artifacts while the environment can isolate failures.
 
@@ -609,6 +614,8 @@ def load_observation_image_blocks(
             # The corrected copy is a PNG regardless of what was stored, so the
             # data URL has to say so rather than repeat the artifact's type.
             data, media_type = corrected, "image/png"
+        if bbox is not None:
+            data, media_type = _crop_png(data, bbox), "image/png"
         role_label = role.upper()
         encoded = base64.b64encode(data).decode("ascii")
         if len(encoded) > MAX_MODEL_INLINE_IMAGE_DATA_CHARS:
@@ -629,6 +636,53 @@ def load_observation_image_blocks(
             }
         )
     return tuple(blocks)
+
+
+def _crop_png(data: bytes, bbox: list[float]) -> bytes:
+    """Crop the already upright frame; normalized bounds round outwards."""
+    import io
+
+    from PIL import Image
+
+    from alphaapollo.common.execution.tools.robotics._shared import ToolArgumentError
+
+    if (
+        not isinstance(bbox, list)
+        or len(bbox) != 4
+        or any(
+            isinstance(v, bool)
+            or not isinstance(v, (int, float))
+            or not math.isfinite(v)
+            or not 0 <= v <= 1
+            for v in bbox
+        )
+        or bbox[0] >= bbox[2]
+        or bbox[1] >= bbox[3]
+    ):
+        raise ToolArgumentError(
+            "bbox must be [left, top, right, bottom] with "
+            "0 <= left < right <= 1 and 0 <= top < bottom <= 1"
+        )
+    _reject_oversized_frame(data)
+    with Image.open(io.BytesIO(data)) as image:
+        _reject_oversized_frame(data, size=image.size)
+        width, height = image.size
+        cropped = image.crop(
+            (
+                math.floor(bbox[0] * width),
+                math.floor(bbox[1] * height),
+                math.ceil(bbox[2] * width),
+                math.ceil(bbox[3] * height),
+            )
+        )
+        scale = 512 / max(cropped.size)
+        cropped = cropped.convert("RGB").resize(
+            tuple(max(1, round(edge * scale)) for edge in cropped.size),
+            Image.Resampling.BICUBIC,
+        )
+        output = io.BytesIO()
+        cropped.save(output, format="PNG")
+    return output.getvalue()
 
 
 #: Bounds on a model-visible frame this projection will decode. A camera frame

@@ -783,7 +783,14 @@ def _tool_runner(tool_ids: Sequence[str]) -> RuntimeAgentEpisodeRunner:
 
 @pytest.mark.parametrize(
     "tool_ids",
-    [EVALUATION_TOOL_IDS, ("vla_act",), ("view_env_state",), ("finish",)],
+    [
+        EVALUATION_TOOL_IDS,
+        ("vla_act",),
+        ("view_env_state",),
+        ("finish",),
+        ("inspect_image",),
+        ("review_history",),
+    ],
 )
 def test_environment_factory_registers_only_the_granted_tools(tool_ids: tuple[str, ...]) -> None:
     interaction = _interaction()
@@ -795,8 +802,7 @@ def test_environment_factory_registers_only_the_granted_tools(tool_ids: tuple[st
     executable_ids = {spec.tool_id for spec in robot_environment._catalog.list_specs()}
     finish_ids = {spec.tool_id for spec in robot_environment._finish_catalog.list_specs()}
 
-    # RobotEnvironment holds finish in its own catalog, so the executable half is
-    # exactly what the bridge dispatches.
+    # Finish has its own catalog; observation tools are executed by the Environment.
     assert executable_ids == set(tool_ids) - {"finish"}
     assert finish_ids == set(tool_ids) & {"finish"}
 
