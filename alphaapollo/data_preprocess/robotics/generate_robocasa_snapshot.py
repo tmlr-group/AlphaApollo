@@ -76,7 +76,11 @@ from typing import Any
 
 import numpy as np
 
-from alphaapollo.data_preprocess.robotics.prepare_robocasa import SNAPSHOT_PATH
+from alphaapollo.data_preprocess.robotics.prepare_robocasa import (
+    SNAPSHOT_PATH,
+    SNAPSHOT_PROTOCOL_VERSION,
+    _validate_snapshot_protocol_version,
+)
 
 __all__ = [
     "DEFAULT_OUTPUT",
@@ -415,6 +419,7 @@ def _write_meta(
     """
 
     protocol: dict[str, Any] = {
+        "version": SNAPSHOT_PROTOCOL_VERSION,
         "generator_seed": seed,
         "task_set": task_set,
         "scene_split": scene_split,
@@ -496,6 +501,11 @@ def _check(snapshot: Path) -> int:
         return 1
     if not isinstance(meta, dict):
         print(f"sidecar must contain a JSON object: {meta_path}", file=sys.stderr)
+        return 1
+    try:
+        _validate_snapshot_protocol_version(meta, meta_path)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
         return 1
     protocol = meta.get("protocol", {})
     if not isinstance(protocol, dict):
@@ -729,6 +739,11 @@ def _merge_shards(snapshots: Sequence[Path], output: Path) -> int:
             return 1
         if not isinstance(meta, dict) or not isinstance(meta.get("protocol"), dict):
             print(f"shard sidecar must contain a protocol object: {sidecar}", file=sys.stderr)
+            return 1
+        try:
+            _validate_snapshot_protocol_version(meta, sidecar)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
             return 1
         loaded.append((snapshot, rows, meta))
 

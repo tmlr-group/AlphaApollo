@@ -82,7 +82,10 @@ from alphaapollo.data_preprocess.io import default_root
 __all__ = ["SNAPSHOT_PATH", "SUITES", "prepare"]
 
 BUILDER_NAME = "robocasa"
-BUILDER_VERSION = "3"
+BUILDER_VERSION = "4"
+# Version 2 pins global numpy before both scene builds. Unversioned snapshots
+# used the old construction protocol and must be regenerated, not relabeled.
+SNAPSHOT_PROTOCOL_VERSION = 2
 # The vendored snapshot ships as package data beside this module; io.py
 # fingerprints a local path by content, which is exactly the provenance a
 # machine-generated snapshot has (no Hub commit to name). The committed file
@@ -156,6 +159,19 @@ def _measured_commit(pin: object, package: str, sidecar: Path) -> str:
     return segments[0]
 
 
+def _validate_snapshot_protocol_version(meta: Mapping[str, Any], sidecar: Path) -> None:
+    """Refuse incompatible scene-generation semantics at every snapshot reader."""
+
+    protocol = meta.get("protocol")
+    version = protocol.get("version") if isinstance(protocol, Mapping) else None
+    if type(version) is not int or version != SNAPSHOT_PROTOCOL_VERSION:
+        raise ValueError(
+            f"RoboCasa snapshot sidecar {sidecar} has unsupported protocol.version "
+            f"{version!r}; expected {SNAPSHOT_PROTOCOL_VERSION}; regenerate the snapshot "
+            "with generate_robocasa_snapshot in a clean sweep directory, then run --check"
+        )
+
+
 def _validate_snapshot_provenance(
     snapshot: Path, *, environment_version: str, source_revision: str
 ) -> int:
@@ -180,6 +196,7 @@ def _validate_snapshot_provenance(
         raise ValueError(f"RoboCasa snapshot sidecar is not valid JSON: {sidecar}: {exc}") from exc
     if not isinstance(meta, dict):
         raise ValueError(f"RoboCasa snapshot sidecar must contain a JSON object: {sidecar}")
+    _validate_snapshot_protocol_version(meta, sidecar)
     pins = meta.get("upstream_pins")
     if not isinstance(pins, Mapping) or {"robocasa", "robosuite"} - pins.keys():
         raise ValueError(
@@ -443,6 +460,7 @@ def prepare(
             # revision (the sibling contract, prepare_libero).
             "source_revision": source_revision,
             "scenario_generator_seed": generator_seed,
+            "snapshot_protocol_version": SNAPSHOT_PROTOCOL_VERSION,
         },
     )
 

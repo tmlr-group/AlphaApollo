@@ -92,6 +92,7 @@ def test_write_meta_records_the_run_it_was_given(tmp_path: Path) -> None:
     assert meta["row_count"] == 2
     assert meta["horizon_env_default"] == ["Beta"]
     protocol = meta["protocol"]
+    assert protocol["version"] == 2
     assert protocol["generator_seed"] == 7
     assert protocol["task_set"] == "target50"
     assert protocol["scene_split"] == "target"
@@ -367,6 +368,28 @@ def test_check_accepts_rows_that_reconstruct(runtime: _Runtime, tmp_path: Path) 
     snapshot = _write_pair(tmp_path, gen.generate_rows(scenarios_per_task=1))
 
     assert gen._check(snapshot) == 0
+
+
+@pytest.mark.parametrize("version", [None, 1, 3, "2", 2.0, True])
+def test_check_rejects_unsupported_protocol_before_rebuilding(
+    runtime: _Runtime,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    version: object,
+) -> None:
+    snapshot = _write_pair(tmp_path, gen.generate_rows(scenarios_per_task=1))
+    sidecar = snapshot.with_suffix(".meta.json")
+    meta = json.loads(sidecar.read_text())
+    if version is None:
+        meta["protocol"].pop("version", None)
+    else:
+        meta["protocol"]["version"] = version
+    sidecar.write_text(json.dumps(meta))
+    monkeypatch.setattr(gen, "_registry", lambda: pytest.fail("must refuse before loading runtime"))
+
+    assert gen._check(snapshot) == 1
+    assert "protocol.version" in capsys.readouterr().err
 
 
 def test_check_names_regeneration_when_the_snapshot_is_absent(
@@ -815,6 +838,36 @@ def test_merge_shards_reproduces_the_serial_sweep_byte_for_byte(
         merged.with_suffix(".meta.json").read_bytes()
         == serial.with_suffix(".meta.json").read_bytes()
     )
+
+
+@pytest.mark.parametrize("version", [None, 1, 3, "2", 2.0, True])
+def test_merge_shards_rejects_an_old_or_malformed_protocol_without_overwriting(
+    runtime: _Runtime,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    version: object,
+) -> None:
+    shards = [tmp_path / f"shard{i}.jsonl" for i in range(2)]
+    for i, shard in enumerate(shards):
+        assert (
+            gen.main(["--shard", f"{i}/2", "--scenarios-per-task", "1", "--output", str(shard)])
+            == 0
+        )
+    sidecar = shards[1].with_suffix(".meta.json")
+    meta = json.loads(sidecar.read_text())
+    if version is None:
+        meta["protocol"].pop("version", None)
+    else:
+        meta["protocol"]["version"] = version
+    sidecar.write_text(json.dumps(meta))
+    output = tmp_path / "merged.jsonl"
+    output.write_text("existing snapshot\n")
+    output.with_suffix(".meta.json").write_text("existing metadata\n")
+
+    assert gen.main(["--merge-shards", *map(str, shards), "--output", str(output)]) == 1
+    assert "protocol.version" in capsys.readouterr().err
+    assert output.read_text() == "existing snapshot\n"
+    assert output.with_suffix(".meta.json").read_text() == "existing metadata\n"
 
 
 def test_merge_shards_refuses_protocol_or_pin_disagreement(

@@ -460,9 +460,17 @@ the pins the execution backend validates against (`alphaapollo/common/execution/
   authoritative
   gate is therefore full re-derivation — a snapshot lands only if its rows
   rebuild identically — and regeneration must start from a clean sweep
-  directory (rows from different pinning protocols are not distinguishable
-  on disk). Any snapshot generated before this fix is invalid for tasks
-  whose scenes or instructions name sampled objects.
+  directory. Generated sidecars now declare integer `protocol.version: 2`,
+  identifying the global-numpy pin before both scene builds. `--check`,
+  `--merge-shards`, and `prepare_robocasa` reject missing, malformed, or
+  unsupported versions before rebuilding scenes or publishing output. Old
+  snapshots and shards must be regenerated as row/sidecar pairs; do not
+  add the version field to old data. Prepared datasets must then be rebuilt
+  with builder version 4, whose build options record the snapshot protocol
+  version so an older prepared build is not silently reused. This version
+  records construction semantics, not a successful re-derivation; `--check`
+  remains necessary. Any snapshot generated before this fix is invalid for
+  tasks whose scenes or instructions name sampled objects.
 - **Regeneration status:** the committed snapshot is produced inside the
   robocasa robotics runtime by
   `python -m alphaapollo.data_preprocess.robotics.generate_robocasa_snapshot`
