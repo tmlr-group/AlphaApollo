@@ -389,7 +389,10 @@ def test_agent_segment_projection_keeps_documented_mask_statistics() -> None:
 
 def test_agent_tool_payloads_preserve_the_retained_feedback_size_bound() -> None:
     from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
-    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
+    from alphaapollo.common.environment.robotics.projection import (
+        MAX_PERCEPTION_RESULT_BYTES,
+        agent_tool_response_payload,
+    )
 
     # A provider may return arbitrarily many items; the retained planner
     # payload must stay bounded with a visible truncation marker.
@@ -410,7 +413,7 @@ def test_agent_tool_payloads_preserve_the_retained_feedback_size_bound() -> None
     payload = agent_tool_response_payload(oversized_success)
     result = payload["result"]
     encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
-    assert len(encoded) <= MAX_OBSERVATION_STREAM_BYTES + 512
+    assert len(encoded) <= MAX_PERCEPTION_RESULT_BYTES + 512
     assert result["count"] == 1000
     assert result["items_truncated"] == 1000 - len(result["items"])
     assert result["items_truncated"] > 0

@@ -331,6 +331,10 @@ def format_observation(payload: Mapping[str, Any]) -> str:
 # Public fields are defined beside the tool-specific projections that use them.
 _VLA_TOOL_ID = "vla_act"
 _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
+# Ten fully grounded SAM3 instances from the captured RoboCasa probe require
+# about 6 KiB. Keep their per-instance contract intact within a bounded 8 KiB
+# result; errors and other tools retain the shared 1 KiB stream limit.
+MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
 _PRIMITIVE_TOOL_IDS = frozenset({"set_gripper", "retreat", "move_to", "rotate_wrist"})
 
 _PUBLIC_PROPRIO_FIELDS = frozenset(
@@ -505,14 +509,14 @@ def _bound_perception_items(result: dict[str, Any]) -> dict[str, Any]:
         return len(json.dumps(value, sort_keys=True).encode("utf-8"))
 
     items = result["items"]
-    if _size(result) <= MAX_OBSERVATION_STREAM_BYTES:
+    if _size(result) <= MAX_PERCEPTION_RESULT_BYTES:
         return result
     total = len(items)
     low, high = 0, total
     while low < high:
         keep = (low + high + 1) // 2
         probe = {**result, "items": items[:keep], "items_truncated": total - keep}
-        if _size(probe) <= MAX_OBSERVATION_STREAM_BYTES:
+        if _size(probe) <= MAX_PERCEPTION_RESULT_BYTES:
             low = keep
         else:
             high = keep - 1
@@ -525,9 +529,10 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Limit retained feedback fields in place and return the same payload dict.
 
     The agent projection reparses the tool's raw stdout, so without this bound
-    a large provider result or traceback would bypass the 1 KiB stream limit
-    the base ``tool_response_payload`` applies and grow the retained planner
-    context without limit. Oversized descriptive fields are replaced by their
+    a large provider result or traceback could grow the retained planner
+    context without limit. Successful perception results have their own bounded
+    allowance; all other fields retain the shared 1 KiB limit. Oversized
+    descriptive fields are replaced by their
     serialized form truncated with the standard visible marker; execution
     counters are dropped instead so their integer-only contract stays intact.
     ``truncate_tail`` keeps the end, where an error or traceback carries its
@@ -539,7 +544,14 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         value = payload[key]
         text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
-        if len(text.encode("utf-8")) <= MAX_OBSERVATION_STREAM_BYTES:
+        limit = MAX_OBSERVATION_STREAM_BYTES
+        if (
+            key == "result"
+            and payload.get("tool_id") in _PERCEPTION_TOOL_IDS
+            and payload.get("exit_code") == 0
+        ):
+            limit = MAX_PERCEPTION_RESULT_BYTES
+        if len(text.encode("utf-8")) <= limit:
             continue
         if key in _EXECUTION_COUNTER_KEYS:
             # Counter fields keep an integer-only contract. Dropping an

@@ -527,6 +527,14 @@ not grow. The overlay digest and source digest are recorded in the tool result,
 and omitted-instance counts are explicit. The service needs write access to
 the shared artifact store as well as read access.
 
+Successful perception results have a separate 8 KiB Agent-text allowance so
+the ten-instance SAM3 response can retain per-instance coordinates and grounding
+diagnostics alongside its numbered image. Other tools and error fields retain
+the shared 1 KiB limit. Pathologically large results still truncate explicitly:
+`instances_omitted` counts detections dropped by the service, whereas
+`items_truncated` counts instance details omitted from Agent text. Neither count
+should be interpreted as the other. The raw trajectory record remains unchanged.
+
 For `segment`, up to 64 distinct foreground pixels per mask are sent internally
 to the Episode for depth grounding; sample arrays are removed from Agent text.
 At least three valid positive-depth samples are required. The coordinate-wise
