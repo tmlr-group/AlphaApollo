@@ -76,6 +76,10 @@ the simulator. Public image coordinates are converted to stored pixels by the
 Episode, while the attachment translates the backend's step count to policy
 steps, excluding controller settling. Depth adds rendering cost and is recorded
 in backend identity; it does not add depth to the VLA's RGB/proprio inputs.
+The locked robotics environment includes `h5py`, required by robosuite's camera
+utilities. Reinstall older environments with the updated lock and run the
+installer's verification; importing `robosuite` alone does not verify that its
+camera utilities can load.
 
 Standalone inspection tools (`view_camera_meta`, `back_project`) remain outside
 the evaluation tool allowlist. `segment` uses the Episode's grounding capability

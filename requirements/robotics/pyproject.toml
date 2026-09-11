@@ -9,6 +9,8 @@ dependencies = [
     "easydict==1.9",
     "future==1.0.0",
     "gym==0.25.2",
+    # robosuite.camera_utils imports h5py for depth conversion and calibration.
+    "h5py==3.16.0",
     "imageio[ffmpeg]>=2.36,<3",
     "libero==0.1.0",
     "matplotlib>=3.8,<4",

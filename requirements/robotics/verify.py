@@ -27,6 +27,7 @@ EXACT_DISTRIBUTIONS = {
     "easydict": "1.9",
     "future": "1.0.0",
     "gym": "0.25.2",
+    "h5py": "3.16.0",
     "libero": "0.1.0",
     "mujoco": "2.3.7",
     "numpy": "1.26.4",
@@ -333,6 +334,9 @@ def verify_environment() -> dict[str, Any]:
             / "openpi_client",
         ),
         "robosuite": require_module_origin("robosuite", robosuite_macros.parent),
+        "robosuite_camera_utils": require_module_origin(
+            "robosuite.utils.camera_utils", robosuite_macros.parent
+        ),
     }
     if "robosuite.utils.log_utils" in sys.modules:
         raise VerificationError(
