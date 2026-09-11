@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
+from alphaapollo.common.artifacts import ArtifactRef
 from alphaapollo.common.environment.default.projection import (
     MAX_OBSERVATION_STREAM_BYTES,
     FeedbackMode,
@@ -347,6 +348,7 @@ _PUBLIC_PROPRIO_FIELDS = frozenset(
 )
 _PERCEPTION_ITEM_FIELDS = frozenset(
     {
+        "instance_id",
         "label",
         "score",
         "box",
@@ -359,6 +361,11 @@ _PERCEPTION_ITEM_FIELDS = frozenset(
         "depth_m",
         "grounding_valid",
         "grounding_episode_steps_used",
+        "grounding_observation_timestamp",
+        "grounding_method",
+        "grounding_sample_count",
+        "grounding_valid_count",
+        "grounding_error",
     }
 )
 _CAMERA_FIELDS = frozenset({"width", "height", "intrinsics", "extrinsics"})
@@ -411,14 +418,16 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
             if isinstance(items, list)
             else []
         )
-        return _bound_perception_items(
-            {
-                "operation": tool_id,
-                "query": deepcopy(output.get("query")),
-                "items": public_items,
-                "count": len(public_items),
-            }
-        )
+        result = {
+            "operation": tool_id,
+            "query": deepcopy(output.get("query")),
+            "items": public_items,
+            "count": len(public_items),
+        }
+        if "overlay" in output:
+            result["overlay"] = _copy_fields(output["overlay"], {"camera"})
+            result["instances_omitted"] = output.get("instances_omitted", 0)
+        return _bound_perception_items(result)
     if tool_id in _PRIMITIVE_TOOL_IDS:
         return _copy_fields(output, _PRIMITIVE_RESULT_FIELDS)
     if tool_id == "view_env_state":
@@ -582,6 +591,7 @@ def load_observation_image_blocks(
     load_artifact: Callable[[Any], bytes],
     *,
     bbox: list[float] | None = None,
+    overlay: Mapping[str, Any] | None = None,
 ) -> tuple[Mapping[str, Any], ...]:
     """Resolve image artifacts while the environment can isolate failures.
 
@@ -596,6 +606,11 @@ def load_observation_image_blocks(
         raise TypeError("observation must be a PublicRobotObservation")
     if not callable(load_artifact):
         raise TypeError("load_artifact must be callable")
+    if overlay is not None and not any(
+        v.name == overlay.get("camera") and v.artifact_ref.id == overlay.get("source_artifact_id")
+        for v in observation.rgb_views
+    ):
+        raise ValueError("perception overlay does not match the current camera frame")
     block_count = 2 * len(observation.rgb_views)
     if block_count > MAX_MODEL_CONTENT_BLOCKS:
         raise ValueError(
@@ -607,13 +622,18 @@ def load_observation_image_blocks(
     for view in observation.rgb_views:
         ref = view.artifact_ref
         role = view.name
+        orientation = view.orientation
+        if overlay is not None and role == overlay["camera"]:
+            ref = ArtifactRef(id=overlay["artifact_id"], type="image/png")
+            orientation = None  # SAM3 already drew on the planner-visible raster.
+            role += " (SEGMENTATION OVERLAY; NUMBERS ARE INSTANCE_ID)"
         media_type = ref.type or ""
         data = load_artifact(ref)
         if not isinstance(data, bytes):
             raise TypeError(f"image artifact {ref.id!r} loader must return bytes")
         if not data:
             raise ValueError(f"image artifact {ref.id!r} is empty")
-        corrected = _upright_png(data, view.orientation)
+        corrected = _upright_png(data, orientation)
         if corrected is not None:
             # The corrected copy is a PNG regardless of what was stored, so the
             # data URL has to say so rather than repeat the artifact's type.

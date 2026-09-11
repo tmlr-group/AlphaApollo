@@ -78,7 +78,7 @@ steps, excluding controller settling. Depth adds rendering cost and is recorded
 in backend identity; it does not add depth to the VLA's RGB/proprio inputs.
 The locked robotics environment includes `h5py`, required by robosuite's camera
 utilities. Reinstall older environments with the updated lock and run the
-installer's verification; importing `robosuite` alone does not verify that its
+installer’s verification; importing `robosuite` alone does not verify that its
 camera utilities can load.
 
 Standalone inspection tools (`view_camera_meta`, `back_project`) remain outside
@@ -514,7 +514,33 @@ out of the shared artifact store (`root/<digest[:2]>/<digest>`), so
 both sides from the repository root or pass absolute paths on both sides. It
 uses each public view's stored-orientation declaration to present SAM3 with the
 same upright pixels shown to the planner; returned boxes and centroids are in
-that planner-visible frame. It does not authenticate its callers: keep `--host`
+that planner-visible frame. Both tools accept `camera` using an existing public
+view name (`fixed_camera` by default, `wrist_camera`, or `camera_view_N`). An
+unavailable camera or a provider that fails to acknowledge the selected source
+image is rejected instead of falling back to another view.
+
+The HF service returns up to ten instances in score order, with `instance_id`
+labels on a stored segmentation overlay. The current Agent image for the
+selected camera is replaced by this already-upright overlay for that turn;
+other views, raw artifacts, and VLA inputs are unchanged. The image count does
+not grow. The overlay digest and source digest are recorded in the tool result,
+and omitted-instance counts are explicit. The service needs write access to
+the shared artifact store as well as read access.
+
+For `segment`, up to 64 distinct foreground pixels per mask are sent internally
+to the Episode for depth grounding; sample arrays are removed from Agent text.
+At least three valid positive-depth samples are required. The coordinate-wise
+median of their world positions and median depth are reported with
+`grounding_sample_count`, `grounding_valid_count`, `grounding_method`, current
+policy step, timestamp, and any grounding error. These are representative
+visible-surface estimates, not object centers or grasp poses. Sampling bounds
+work; it does not guarantee correct segmentation or centimeter-level accuracy.
+Legacy providers without mask samples retain explicitly labeled
+`centroid_pixel` grounding. Restart the SAM3 service with this code to enable
+mask sampling and overlays. `detect_objects` uses query-conditioned masks;
+its labels echo the query and are not independently recognized categories.
+
+It does not authenticate its callers: keep `--host`
 on the loopback interface.
 Requested artifact ids are accepted only in the store's own form, a lowercase
 64-character sha256 digest, so a request body cannot address a file outside the

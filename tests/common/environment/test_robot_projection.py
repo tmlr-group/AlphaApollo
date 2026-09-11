@@ -47,6 +47,54 @@ def _vla_tool_call() -> dict[str, Any]:
     }
 
 
+def test_overlay_replaces_only_selected_image_without_second_orientation_transform() -> None:
+    import base64
+
+    from alphaapollo.common.environment.robotics.projection import load_observation_image_blocks
+    from alphaapollo.common.execution.robotics import (
+        PublicRobotObservation,
+        PublicRobotRGBView,
+        RobotCameraRole,
+    )
+
+    views = tuple(
+        PublicRobotRGBView(
+            name=name,
+            role=role,
+            artifact_ref=ArtifactRef(id=digest, type="image/png"),
+            orientation="raw",
+        )
+        for name, role, digest in (
+            ("fixed_camera", RobotCameraRole.FIXED, "a" * 64),
+            ("wrist_camera", RobotCameraRole.WRIST, "b" * 64),
+        )
+    )
+    observation = PublicRobotObservation(rgb_views=views)
+    overlay_bytes = _png_bytes((0, 255, 0))
+    loaded = []
+
+    def load(ref):
+        loaded.append(ref.id)
+        return overlay_bytes if ref.id == "c" * 64 else _png_bytes()
+
+    overlay = {"camera": "wrist_camera", "source_artifact_id": "b" * 64, "artifact_id": "c" * 64}
+    blocks = load_observation_image_blocks(observation, load, overlay=overlay)
+    assert len(blocks) == 4
+    assert loaded == ["a" * 64, "c" * 64]
+    assert "SEGMENTATION OVERLAY" in blocks[2]["text"]
+    assert base64.b64decode(blocks[3]["image_url"]["url"].split(",")[1]) == overlay_bytes
+    assert observation.rgb_views[1].artifact_ref.id == "b" * 64
+    with pytest.raises(ValueError, match="does not match the current camera frame"):
+        load_observation_image_blocks(
+            observation,
+            load,
+            overlay={
+                **overlay,
+                "source_artifact_id": "d" * 64,
+            },
+        )
+
+
 def test_project_model_action_text_is_none() -> None:
     assert project_model_action("some planner prose") is None
 
