@@ -56,9 +56,30 @@ either, is a preflight error rather than a mid-Episode failure or a service
 nobody can reach. Because it widens the method difference beyond the prompt, a
 matched Direct-vs-Agent comparison should leave perception out of the grant.
 
-The depth-based inspection tools (`view_camera_meta`, `back_project`) remain
-rejected: the controller's attach-only Backend view does not expose the
-inspection capability they need.
+For metric-depth grounding of `segment` results, explicitly enable the backend
+depth side channel in the run leaf (LIBERO, LIBERO-Pro, and RoboCasa):
+
+```yaml
+environment:
+  options:
+    backend:
+      options:
+        enable_depth: true
+```
+
+Granting `segment` alone does not enable depth rendering. With depth disabled,
+2D detections remain available but their `world_xyz` is null and
+`grounding_valid` is false. Missing depth or calibration also leaves that item
+ungrounded; a nonempty detection list is not proof of valid 3D localization.
+The controller attachment forwards current depth grounding without advancing
+the simulator. Public image coordinates are converted to stored pixels by the
+Episode, while the attachment translates the backend's step count to policy
+steps, excluding controller settling. Depth adds rendering cost and is recorded
+in backend identity; it does not add depth to the VLA's RGB/proprio inputs.
+
+Standalone inspection tools (`view_camera_meta`, `back_project`) remain outside
+the evaluation tool allowlist. `segment` uses the Episode's grounding capability
+internally and requires no additional tool grant.
 
 Configuration has three owners. The packaged evaluation Profile owns benchmark
 semantics (suite sizes, seeds, camera shape, settling, horizons, and retry

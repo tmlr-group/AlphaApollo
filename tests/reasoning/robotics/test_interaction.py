@@ -9,6 +9,7 @@ from alphaapollo.common.execution.robotics import (
     EpisodeResetContext,
     RobotAction,
     RobotEpisode,
+    RobotGroundedPoint,
     RobotObservation,
     RobotProtocolError,
     RobotTask,
@@ -109,6 +110,92 @@ def test_proxy_reset_attaches_without_resetting_or_owning_the_raw_backend() -> N
     assert backend.observe() == _observation(1)
     with pytest.raises(RuntimeError, match="exactly one"):
         interaction.attach_backend()
+
+
+class _GeometryBackend(_CountingBackend):
+    stale_point = False
+
+    def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
+        return RobotGroundedPoint(
+            camera=camera,
+            pixel_x=pixel_x,
+            pixel_y=pixel_y,
+            image_width=8,
+            image_height=8,
+            depth_m=0.5,
+            world_xyz=(0.1, 0.2, 0.3),
+            steps_used=self.steps_used - int(self.stale_point),
+            observation_timestamp=self.observe().timestamp,
+        )
+
+
+def test_proxy_grounding_preserves_geometry_and_uses_policy_relative_steps() -> None:
+    interaction, backend = _started_interaction(backend_type=_GeometryBackend)
+    proxy = interaction.attach_backend()
+    with pytest.raises(RuntimeError, match="initialized"):
+        proxy.back_project(camera="fixed_camera", pixel_x=2, pixel_y=3)
+    proxy.reset(_task(), _context())
+    for policy_steps in (0, 1):
+        point = proxy.back_project(camera="fixed_camera", pixel_x=2, pixel_y=3)
+        assert point.steps_used == policy_steps
+        assert (point.camera, point.pixel_x, point.pixel_y) == ("fixed_camera", 2, 3)
+        assert point.world_xyz == (0.1, 0.2, 0.3)
+        assert point.depth_m == 0.5
+        assert point.observation_timestamp == interaction.observation.timestamp
+        assert backend.steps_used == 1 + policy_steps
+        assert len(interaction.actions) == policy_steps
+        if policy_steps == 0:
+            proxy.execute(_action())
+    proxy.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        proxy.back_project(camera="fixed_camera", pixel_x=2, pixel_y=3)
+    assert backend.close_calls == 0
+
+
+def test_proxy_grounding_rejects_stale_raw_steps_before_translating() -> None:
+    interaction, backend = _started_interaction(backend_type=_GeometryBackend)
+    proxy = interaction.attach_backend()
+    proxy.reset(_task(), _context())
+    backend.stale_point = True
+    with pytest.raises(RobotProtocolError, match="grounded point step count"):
+        proxy.back_project(camera="fixed_camera", pixel_x=2, pixel_y=3)
+    assert interaction.policy_steps == 0
+
+
+def test_proxy_grounding_rejects_unsupported_and_fatal_backends() -> None:
+    interaction, _ = _started_interaction()
+    proxy = interaction.attach_backend()
+    proxy.reset(_task(), _context())
+    with pytest.raises(RuntimeError, match="does not expose live metric depth"):
+        proxy.back_project(camera="fixed_camera", pixel_x=2, pixel_y=3)
+    interaction.latch_fatal(RobotProtocolError("lost backend"))
+    with pytest.raises(RobotProtocolError, match="lost backend"):
+        proxy.back_project(camera="fixed_camera", pixel_x=2, pixel_y=3)
+
+
+def test_proxy_grounding_rejects_stale_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
+    interaction, backend = _started_interaction(backend_type=_GeometryBackend)
+    proxy = interaction.attach_backend()
+    proxy.reset(_task(), _context())
+    original = backend.back_project
+    monkeypatch.setattr(
+        backend,
+        "back_project",
+        lambda **kwargs: replace(original(**kwargs), observation_timestamp="stale-frame"),
+    )
+    with pytest.raises(RobotProtocolError, match="timestamp"):
+        proxy.back_project(camera="fixed_camera", pixel_x=2, pixel_y=3)
+    assert backend.steps_used == 1
+
+
+def test_proxy_grounding_rejects_steps_taken_outside_controller() -> None:
+    interaction, backend = _started_interaction(backend_type=_GeometryBackend)
+    proxy = interaction.attach_backend()
+    proxy.reset(_task(), _context())
+    backend.execute(_action("out-of-band"))
+    with pytest.raises(RobotProtocolError, match="outside EpisodeInteraction"):
+        proxy.back_project(camera="fixed_camera", pixel_x=2, pixel_y=3)
+    assert interaction.fatal_error is not None
 
 
 def test_proxy_rejects_a_reset_context_that_does_not_match_the_controller() -> None:

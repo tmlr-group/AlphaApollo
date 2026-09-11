@@ -19,17 +19,19 @@ the reverse dependency would create a cycle at the composition boundary.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from inspect import getattr_static
 
 from alphaapollo.common.execution.robotics.protocol import (
     RobotBackend,
+    RobotGeometryBackend,
     RobotProtocolError,
 )
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
     RobotEpisodeStatus,
+    RobotGroundedPoint,
     RobotObservation,
     RobotResetResult,
     RobotTask,
@@ -481,6 +483,31 @@ class ControllerBackendProxy:
         self._require_initialized()
         transition = self._interaction.execute_policy(action)
         return self._interaction._proxy_transition(transition)
+
+    def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
+        """Forward stored-pixel geometry with the attachment's policy step clock.
+
+        BackendRobotEpisode owns camera aliases and visible-to-stored pixel
+        conversion. This boundary only validates the raw observation and removes
+        controller settling from the returned step count; it never steps or
+        resets the simulator.
+        """
+
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        backend = self._interaction._backend
+        if not isinstance(backend, RobotGeometryBackend):
+            raise RuntimeError("this episode does not expose live metric depth")
+        self.status()  # Refuse raw steps taken outside the controller before reading depth.
+        point = backend.back_project(camera=camera, pixel_x=pixel_x, pixel_y=pixel_y)
+        status = self.status()
+        if not isinstance(point, RobotGroundedPoint):
+            raise RobotProtocolError("backend.back_project() must return RobotGroundedPoint")
+        if point.steps_used != self._interaction.raw_step_origin + status.episode_steps_used:
+            raise RobotProtocolError("grounded point step count disagrees with raw backend status")
+        if point.observation_timestamp != self._interaction.observation.timestamp:
+            raise RobotProtocolError("grounded point timestamp disagrees with current observation")
+        return replace(point, steps_used=status.episode_steps_used)
 
     def status(self) -> RobotEpisodeStatus:
         """Return the atomic policy-relative state for ``BackendRobotEpisode``.
