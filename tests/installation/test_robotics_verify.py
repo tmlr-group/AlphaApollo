@@ -66,6 +66,19 @@ def test_distribution_versions_reject_drift() -> None:
         )
 
 
+def test_robotics_lock_includes_the_camera_utils_dependency() -> None:
+    import tomllib
+
+    directory = VERIFY_PATH.parent
+    manifest = tomllib.loads((directory / "pyproject.toml").read_text())
+    lock = tomllib.loads((directory / "uv.lock").read_text())
+    version = verify.EXACT_DISTRIBUTIONS["h5py"]
+    assert f"h5py=={version}" in manifest["project"]["dependencies"]
+    packages = {package["name"]: package for package in lock["package"]}
+    assert packages["h5py"]["version"] == version
+    assert {"name": "h5py"} in packages["alphaapollo-robotics-environment"]["dependencies"]
+
+
 def test_module_origin_rejects_a_foreign_package(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

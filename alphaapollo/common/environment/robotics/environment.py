@@ -550,6 +550,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
     def _load_images(
         self,
         observation: PublicRobotObservation,
+        overlay: Mapping[str, Any] | None = None,
     ) -> tuple[Mapping[str, Any], ...]:
         if self._load_artifact is None:
             if observation.rgb_views:
@@ -558,7 +559,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     "loader is configured"
                 )
             return ()
-        return load_observation_image_blocks(observation, self._load_artifact)
+        return load_observation_image_blocks(observation, self._load_artifact, overlay=overlay)
 
     def _observe_episode(self) -> tuple[PublicRobotObservation, RobotEpisodeStatus]:
         """Snapshot status once and retain consumed steps even if observation fails."""
@@ -636,7 +637,20 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             if done or budget_overrun or steps_exhausted:
                 image_blocks = ()
             elif image_blocks is None:
-                image_blocks = self._load_images(observation)
+                overlay = None
+                if (
+                    isinstance(outcome, ToolResponse)
+                    and outcome.tool_id in {"segment", "detect_objects"}
+                    and outcome.exit_code == 0
+                ):
+                    output = json.loads(outcome.stdout)
+                    overlay = output.get("overlay")
+                    if overlay is not None and not any(
+                        ref.id == overlay.get("artifact_id") and ref.type == "image/png"
+                        for ref in outcome.artifacts
+                    ):
+                        raise ValueError("perception overlay is not a declared image artifact")
+                image_blocks = self._load_images(observation, overlay=overlay)
         except Exception as exc:  # noqa: BLE001 - observation faults end only this episode
             return self._fail_episode(exc)
         self._last_image_blocks = image_blocks

@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
+from alphaapollo.common.artifacts import ArtifactRef
 from alphaapollo.common.environment.default.projection import (
     MAX_OBSERVATION_STREAM_BYTES,
     FeedbackMode,
@@ -330,6 +331,10 @@ def format_observation(payload: Mapping[str, Any]) -> str:
 # Public fields are defined beside the tool-specific projections that use them.
 _VLA_TOOL_ID = "vla_act"
 _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
+# Ten fully grounded SAM3 instances from the captured RoboCasa probe require
+# about 6 KiB. Keep their per-instance contract intact within a bounded 8 KiB
+# result; errors and other tools retain the shared 1 KiB stream limit.
+MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
 _PRIMITIVE_TOOL_IDS = frozenset({"set_gripper", "retreat", "move_to", "rotate_wrist"})
 
 _PUBLIC_PROPRIO_FIELDS = frozenset(
@@ -347,6 +352,7 @@ _PUBLIC_PROPRIO_FIELDS = frozenset(
 )
 _PERCEPTION_ITEM_FIELDS = frozenset(
     {
+        "instance_id",
         "label",
         "score",
         "box",
@@ -359,6 +365,11 @@ _PERCEPTION_ITEM_FIELDS = frozenset(
         "depth_m",
         "grounding_valid",
         "grounding_episode_steps_used",
+        "grounding_observation_timestamp",
+        "grounding_method",
+        "grounding_sample_count",
+        "grounding_valid_count",
+        "grounding_error",
     }
 )
 _CAMERA_FIELDS = frozenset({"width", "height", "intrinsics", "extrinsics"})
@@ -411,14 +422,16 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
             if isinstance(items, list)
             else []
         )
-        return _bound_perception_items(
-            {
-                "operation": tool_id,
-                "query": deepcopy(output.get("query")),
-                "items": public_items,
-                "count": len(public_items),
-            }
-        )
+        result = {
+            "operation": tool_id,
+            "query": deepcopy(output.get("query")),
+            "items": public_items,
+            "count": len(public_items),
+        }
+        if "overlay" in output:
+            result["overlay"] = _copy_fields(output["overlay"], {"camera"})
+            result["instances_omitted"] = output.get("instances_omitted", 0)
+        return _bound_perception_items(result)
     if tool_id in _PRIMITIVE_TOOL_IDS:
         return _copy_fields(output, _PRIMITIVE_RESULT_FIELDS)
     if tool_id == "view_env_state":
@@ -496,14 +509,14 @@ def _bound_perception_items(result: dict[str, Any]) -> dict[str, Any]:
         return len(json.dumps(value, sort_keys=True).encode("utf-8"))
 
     items = result["items"]
-    if _size(result) <= MAX_OBSERVATION_STREAM_BYTES:
+    if _size(result) <= MAX_PERCEPTION_RESULT_BYTES:
         return result
     total = len(items)
     low, high = 0, total
     while low < high:
         keep = (low + high + 1) // 2
         probe = {**result, "items": items[:keep], "items_truncated": total - keep}
-        if _size(probe) <= MAX_OBSERVATION_STREAM_BYTES:
+        if _size(probe) <= MAX_PERCEPTION_RESULT_BYTES:
             low = keep
         else:
             high = keep - 1
@@ -516,9 +529,10 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Limit retained feedback fields in place and return the same payload dict.
 
     The agent projection reparses the tool's raw stdout, so without this bound
-    a large provider result or traceback would bypass the 1 KiB stream limit
-    the base ``tool_response_payload`` applies and grow the retained planner
-    context without limit. Oversized descriptive fields are replaced by their
+    a large provider result or traceback could grow the retained planner
+    context without limit. Successful perception results have their own bounded
+    allowance; all other fields retain the shared 1 KiB limit. Oversized
+    descriptive fields are replaced by their
     serialized form truncated with the standard visible marker; execution
     counters are dropped instead so their integer-only contract stays intact.
     ``truncate_tail`` keeps the end, where an error or traceback carries its
@@ -530,7 +544,14 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         value = payload[key]
         text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
-        if len(text.encode("utf-8")) <= MAX_OBSERVATION_STREAM_BYTES:
+        limit = MAX_OBSERVATION_STREAM_BYTES
+        if (
+            key == "result"
+            and payload.get("tool_id") in _PERCEPTION_TOOL_IDS
+            and payload.get("exit_code") == 0
+        ):
+            limit = MAX_PERCEPTION_RESULT_BYTES
+        if len(text.encode("utf-8")) <= limit:
             continue
         if key in _EXECUTION_COUNTER_KEYS:
             # Counter fields keep an integer-only contract. Dropping an
@@ -582,6 +603,7 @@ def load_observation_image_blocks(
     load_artifact: Callable[[Any], bytes],
     *,
     bbox: list[float] | None = None,
+    overlay: Mapping[str, Any] | None = None,
 ) -> tuple[Mapping[str, Any], ...]:
     """Resolve image artifacts while the environment can isolate failures.
 
@@ -596,6 +618,11 @@ def load_observation_image_blocks(
         raise TypeError("observation must be a PublicRobotObservation")
     if not callable(load_artifact):
         raise TypeError("load_artifact must be callable")
+    if overlay is not None and not any(
+        v.name == overlay.get("camera") and v.artifact_ref.id == overlay.get("source_artifact_id")
+        for v in observation.rgb_views
+    ):
+        raise ValueError("perception overlay does not match the current camera frame")
     block_count = 2 * len(observation.rgb_views)
     if block_count > MAX_MODEL_CONTENT_BLOCKS:
         raise ValueError(
@@ -607,13 +634,18 @@ def load_observation_image_blocks(
     for view in observation.rgb_views:
         ref = view.artifact_ref
         role = view.name
+        orientation = view.orientation
+        if overlay is not None and role == overlay["camera"]:
+            ref = ArtifactRef(id=overlay["artifact_id"], type="image/png")
+            orientation = None  # SAM3 already drew on the planner-visible raster.
+            role += " (SEGMENTATION OVERLAY; NUMBERS ARE INSTANCE_ID)"
         media_type = ref.type or ""
         data = load_artifact(ref)
         if not isinstance(data, bytes):
             raise TypeError(f"image artifact {ref.id!r} loader must return bytes")
         if not data:
             raise ValueError(f"image artifact {ref.id!r} is empty")
-        corrected = _upright_png(data, view.orientation)
+        corrected = _upright_png(data, orientation)
         if corrected is not None:
             # The corrected copy is a PNG regardless of what was stored, so the
             # data URL has to say so rather than repeat the artifact's type.

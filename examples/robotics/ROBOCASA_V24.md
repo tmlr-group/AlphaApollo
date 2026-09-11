@@ -41,21 +41,47 @@ and `end_effector_quaternion_in_base_xyzw`. World and base-relative fields
 remain explicitly named. Private object positions and simulator metadata
 remain outside the Agent's allowlist.
 
-The recipe enables backend metric depth. `segment` grounds centroids through
+The recipe enables backend metric depth. `segment` grounds mask-interior samples through
 the episode camera alias/orientation conversion and RoboCasa calibration.
 Missing depth/calibration produces `grounding_valid=false` and null geometry,
 not fabricated coordinates. Perception remains read-only and cannot certify
-task success. The tests cover the visible-to-raw vertical flip with asymmetric
-depth rows, plus degradation when depth is disabled.
+task success. Evaluation runs attach through `ControllerBackendProxy`, which
+must forward grounding as well as actions. The proxy validates the raw point's
+step count and timestamp before translating to policy steps; the public Episode
+owns camera aliases and pixel orientation. A test that wraps the raw backend
+directly does not exercise this evaluation boundary.
 
-The SAM3 HF service currently uses the fixed camera only. `detect_objects`
+The regression tests cover both attachment paths, with asymmetric depth rows,
+a moving camera pose, nonzero settling, and a later policy action. They assert
+that perception consumes no simulator steps, reports the current timestamp and
+policy-relative step count, and preserves the 2D detection when depth is
+disabled. RoboCasa and SAM3 need the same image artifact root; the RoboCasa
+environment must also be able to import `robosuite.utils.camera_utils` and its
+`h5py` dependency. Installing it only in the separate SAM3 environment does not
+enable simulator depth conversion.
+
+The SAM3 HF service accepts an existing public `camera` name, defaulting to
+`fixed_camera`. `segment` reports a median over up to 64 valid-depth queries
+inside each mask (at least three must succeed), with counts and observation
+time. Its numbered overlay replaces that camera's Agent image for the current
+turn without changing VLA RGB inputs. Missing objects may require another
+already-published camera; selecting a camera does not move the robot.
+`detect_objects`
 uses query-conditioned segmentation (default query `object`), not an automatic
-semantic class inventory. The v24 recipe does not introduce new camera-selection
-or classification capabilities.
+semantic class inventory. Labels echo the query.
+
+For a live grounding check, pass real SAM3 detections through the evaluation
+attachment, then compare their `world_xyz`, timestamp, and step count with the
+median of the corresponding mask samples' `back_project` results before and after an action. Use an object
+visible in the fixed-camera image. A task may name an object inside a drawer
+or on another counter; an empty query result does not test depth conversion
+and does not establish that the object is absent from the environment.
 
 ## Method identity and validation boundary
 
-The four tool descriptions retain the wording from PR #438. The VLA description
+The perception descriptions clarify camera selection, mask grounding, and
+query-label semantics; record the rendered tool catalog when comparing runs
+against the original PR #438 wording. The VLA description
 emphasizes passing the complete instruction verbatim and keeping the default
 action budget. Narrowed schemas state the run's enforced default/maximum using
 that same version's wording. The system prompt remains the supplied v24 prompt.

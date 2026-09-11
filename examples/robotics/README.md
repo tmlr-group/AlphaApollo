@@ -56,9 +56,34 @@ either, is a preflight error rather than a mid-Episode failure or a service
 nobody can reach. Because it widens the method difference beyond the prompt, a
 matched Direct-vs-Agent comparison should leave perception out of the grant.
 
-The depth-based inspection tools (`view_camera_meta`, `back_project`) remain
-rejected: the controller's attach-only Backend view does not expose the
-inspection capability they need.
+For metric-depth grounding of `segment` results, explicitly enable the backend
+depth side channel in the run leaf (LIBERO, LIBERO-Pro, and RoboCasa):
+
+```yaml
+environment:
+  options:
+    backend:
+      options:
+        enable_depth: true
+```
+
+Granting `segment` alone does not enable depth rendering. With depth disabled,
+2D detections remain available but their `world_xyz` is null and
+`grounding_valid` is false. Missing depth or calibration also leaves that item
+ungrounded; a nonempty detection list is not proof of valid 3D localization.
+The controller attachment forwards current depth grounding without advancing
+the simulator. Public image coordinates are converted to stored pixels by the
+Episode, while the attachment translates the backend's step count to policy
+steps, excluding controller settling. Depth adds rendering cost and is recorded
+in backend identity; it does not add depth to the VLA's RGB/proprio inputs.
+The locked robotics environment includes `h5py`, required by robosuite's camera
+utilities. Reinstall older environments with the updated lock and run the
+installer’s verification; importing `robosuite` alone does not verify that its
+camera utilities can load.
+
+Standalone inspection tools (`view_camera_meta`, `back_project`) remain outside
+the evaluation tool allowlist. `segment` uses the Episode's grounding capability
+internally and requires no additional tool grant.
 
 Configuration has three owners. The packaged evaluation Profile owns benchmark
 semantics (suite sizes, seeds, camera shape, settling, horizons, and retry
@@ -489,7 +514,41 @@ out of the shared artifact store (`root/<digest[:2]>/<digest>`), so
 both sides from the repository root or pass absolute paths on both sides. It
 uses each public view's stored-orientation declaration to present SAM3 with the
 same upright pixels shown to the planner; returned boxes and centroids are in
-that planner-visible frame. It does not authenticate its callers: keep `--host`
+that planner-visible frame. Both tools accept `camera` using an existing public
+view name (`fixed_camera` by default, `wrist_camera`, or `camera_view_N`). An
+unavailable camera or a provider that fails to acknowledge the selected source
+image is rejected instead of falling back to another view.
+
+The HF service returns up to ten instances in score order, with `instance_id`
+labels on a stored segmentation overlay. The current Agent image for the
+selected camera is replaced by this already-upright overlay for that turn;
+other views, raw artifacts, and VLA inputs are unchanged. The image count does
+not grow. The overlay digest and source digest are recorded in the tool result,
+and omitted-instance counts are explicit. The service needs write access to
+the shared artifact store as well as read access.
+
+Successful perception results have a separate 8 KiB Agent-text allowance so
+the ten-instance SAM3 response can retain per-instance coordinates and grounding
+diagnostics alongside its numbered image. Other tools and error fields retain
+the shared 1 KiB limit. Pathologically large results still truncate explicitly:
+`instances_omitted` counts detections dropped by the service, whereas
+`items_truncated` counts instance details omitted from Agent text. Neither count
+should be interpreted as the other. The raw trajectory record remains unchanged.
+
+For `segment`, up to 64 distinct foreground pixels per mask are sent internally
+to the Episode for depth grounding; sample arrays are removed from Agent text.
+At least three valid positive-depth samples are required. The coordinate-wise
+median of their world positions and median depth are reported with
+`grounding_sample_count`, `grounding_valid_count`, `grounding_method`, current
+policy step, timestamp, and any grounding error. These are representative
+visible-surface estimates, not object centers or grasp poses. Sampling bounds
+work; it does not guarantee correct segmentation or centimeter-level accuracy.
+Legacy providers without mask samples retain explicitly labeled
+`centroid_pixel` grounding. Restart the SAM3 service with this code to enable
+mask sampling and overlays. `detect_objects` uses query-conditioned masks;
+its labels echo the query and are not independently recognized categories.
+
+It does not authenticate its callers: keep `--host`
 on the loopback interface.
 Requested artifact ids are accepted only in the store's own form, a lowercase
 64-character sha256 digest, so a request body cannot address a file outside the

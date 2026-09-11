@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -26,11 +27,14 @@ from alphaapollo.common.execution.robotics.backends import (
     LiberoConformanceError,
 )
 from alphaapollo.common.execution.robotics.backends import libero as libero_backend
+from alphaapollo.common.execution.tools import ExecutionContext, ToolRequest
+from alphaapollo.common.execution.tools.robotics import PerceptionResult, PerceptionTools
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.data_preprocess.robotics import prepare_libero, prepare_liberopro
 from alphaapollo.reasoning.robotics import (
     DriverDecision,
     EpisodeFailureStage,
+    EpisodeInteraction,
     EpisodeSpec,
     EpisodeValidity,
     run_robot_episode,
@@ -558,6 +562,77 @@ def test_public_back_project_maps_the_upright_pixel_to_libero_raw_depth(
     assert (point.pixel_x, point.pixel_y) == _GEOMETRY_UPRIGHT_PIXEL
     assert point.depth_m == _GEOMETRY_DEPTH
     assert point.world_xyz == pytest.approx(_GEOMETRY_WORLD)
+
+
+@pytest.mark.parametrize("missing_depth", [False, True])
+def test_evaluation_segment_grounds_current_depth_through_controller_attachment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing_depth: bool
+) -> None:
+    """Constructed camera fixture exercises the actual evaluation attachment.
+
+    SAM3's visible pixel must reach the raw depth pixel once, and settling must
+    not make a current point look stale. Missing depth keeps the 2D detection.
+    """
+    backend = _geometry_backend(tmp_path, monkeypatch)
+    if missing_depth:
+        monkeypatch.setattr(backend, "_depth_converter", lambda env, value: None)
+    reset = backend.reset(_task(), _context())
+    action = RobotAction(kind="continuous", arguments={"values": list(_ACTION)})
+    for _ in range(10):
+        backend.execute(action)
+    interaction = EpisodeInteraction(
+        backend=backend,
+        task=_task(),
+        reset_context=_context(),
+        reset=reset,
+        observation=backend.observe(),
+        policy_horizon=20,
+    )
+    episode = BackendRobotEpisode(
+        backend=interaction.attach_backend(),
+        task=_task(),
+        reset_context=_context(),
+    )
+    episode.reset()
+
+    class Provider:
+        def inspect(self, request):
+            return PerceptionResult(
+                items=(
+                    {
+                        "camera": "fixed_camera",
+                        "centroid_pixel": list(_GEOMETRY_UPRIGHT_PIXEL),
+                        "label": "bowl",
+                        "score": 0.9,
+                    },
+                ),
+                provider="constructed-sam3-pixel",
+            )
+
+    tools = PerceptionTools(provider=Provider(), episode=episode)
+    for policy_step in (0, 1):
+        response = tools.execute(
+            ToolRequest(call_id="segment-test", tool_id="segment", arguments={"query": "bowl"}),
+            ExecutionContext(session_id="geometry-test"),
+        )
+        payload = json.loads(response.stdout)
+        assert payload.get("count") == 1, payload
+        item = payload["items"][0]
+        assert item["grounding_valid"] is not missing_depth
+        if missing_depth:
+            assert item["world_xyz"] is None
+            assert item["grounding_error"]
+        else:
+            assert item["world_xyz"] == pytest.approx(_GEOMETRY_WORLD)
+            assert item["depth_m"] == _GEOMETRY_DEPTH
+            assert item["grounding_episode_steps_used"] == policy_step
+            assert item["grounding_observation_timestamp"] == backend.observe().timestamp
+        assert backend.steps_used == 10 + policy_step
+        assert len(interaction.actions) == policy_step
+        if policy_step == 0:
+            episode.execute(action)
+    episode.close()
+    backend.close()
 
 
 def test_libero_depth_failure_keeps_images_and_the_terminal_transition(

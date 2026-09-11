@@ -352,23 +352,33 @@ def test_robocasa_back_project_uses_current_metric_depth_and_calibration(
 
 
 @pytest.mark.parametrize("enable_depth", [True, False])
+@pytest.mark.parametrize("controller_attachment", [False, True], ids=["public", "evaluation"])
 def test_segment_routes_visible_pixels_through_robocasa_depth(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enable_depth: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    enable_depth: bool,
+    controller_attachment: bool,
 ) -> None:
     from alphaapollo.common.execution.robotics import BackendRobotEpisode
     from alphaapollo.common.execution.tools import ExecutionContext, ToolRequest
     from alphaapollo.common.execution.tools.robotics import PerceptionResult, PerceptionTools
+    from alphaapollo.reasoning.robotics import EpisodeInteraction
 
     monkeypatch.setattr(
         robocasa_backend,
         "_camera_metadata",
-        lambda *args: {
+        lambda env, raw: {
             "robot0_agentview_left_image": {
                 "name": "robot0_agentview_left",
                 "height": 2,
                 "width": 2,
                 "intrinsics": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
-                "extrinsics": [[1, 0, 0, -0.1], [0, 1, 0, 0.2], [0, 0, 1, 0.3], [0, 0, 0, 1]],
+                "extrinsics": [
+                    [1, 0, 0, -0.1 + env.steps],
+                    [0, 1, 0, 0.2],
+                    [0, 0, 1, 0.3],
+                    [0, 0, 0, 1],
+                ],
             }
         },
     )
@@ -379,7 +389,25 @@ def test_segment_routes_visible_pixels_through_robocasa_depth(
         image_encoder=lambda image: b"png",
         depth_converter=lambda env, depth: depth,
     )
-    episode = BackendRobotEpisode(backend=backend, task=_task(), reset_context=_context())
+    interaction = None
+    settling_steps = 2 if controller_attachment else 0
+    if controller_attachment:
+        reset = backend.reset(_task(), _context())
+        for _ in range(settling_steps):
+            backend.execute(_action())
+        interaction = EpisodeInteraction(
+            backend=backend,
+            task=_task(),
+            reset_context=_context(),
+            reset=reset,
+            observation=backend.observe(),
+            policy_horizon=5,
+        )
+    episode = BackendRobotEpisode(
+        backend=interaction.attach_backend() if interaction else backend,
+        task=_task(),
+        reset_context=_context(),
+    )
     episode.reset()
     provider = SimpleNamespace(
         inspect=lambda request: PerceptionResult(
@@ -388,23 +416,35 @@ def test_segment_routes_visible_pixels_through_robocasa_depth(
         )
     )
     try:
-        response = PerceptionTools(provider=provider, episode=episode).execute(
-            ToolRequest(call_id="segment", tool_id="segment", arguments={"query": "cup"}),
-            ExecutionContext(session_id="robocasa-segment"),
-        )
-        item = json.loads(response.stdout)["items"][0]
-        assert item["camera"] == "fixed_camera"
-        assert item["grounding_valid"] is enable_depth
-        if enable_depth:
-            # Visible top-left addresses raw bottom-left depth, not raw top-left.
-            assert item["depth_m"] == 0.5
-            assert item["world_xyz"] == pytest.approx([-0.1, 0.2, 0.8])
-        else:
-            assert item["world_xyz"] is None and item["depth_m"] is None
-            assert item["grounding_error"]
-        assert episode.status().episode_steps_used == 0
+        for policy_steps in (0, 1):
+            response = PerceptionTools(provider=provider, episode=episode).execute(
+                ToolRequest(call_id="segment", tool_id="segment", arguments={"query": "cup"}),
+                ExecutionContext(session_id="robocasa-segment"),
+            )
+            item = json.loads(response.stdout)["items"][0]
+            assert item["camera"] == "fixed_camera"
+            assert item["grounding_valid"] is enable_depth
+            if enable_depth:
+                # SAM3's visible top-left maps to raw bottom-left depth once.
+                # The camera pose changes after every raw simulator step.
+                assert item["depth_m"] == 0.5
+                assert item["world_xyz"] == pytest.approx(
+                    [-0.1 + settling_steps + policy_steps, 0.2, 0.8]
+                )
+                assert item["grounding_episode_steps_used"] == policy_steps
+                assert item["grounding_observation_timestamp"] == backend.observe().timestamp
+            else:
+                assert item["world_xyz"] is None and item["depth_m"] is None
+                assert item["grounding_error"]
+            assert episode.status().episode_steps_used == policy_steps
+            assert backend.steps_used == settling_steps + policy_steps
+            if interaction:
+                assert len(interaction.actions) == policy_steps
+            if policy_steps == 0:
+                episode.execute(_action())
     finally:
         episode.close()
+        backend.close()
 
 
 @pytest.mark.parametrize(

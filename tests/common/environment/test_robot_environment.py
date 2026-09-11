@@ -127,6 +127,93 @@ def test_observation_tools_are_not_granted_by_default():
     env.close()
 
 
+@pytest.mark.parametrize("instance_count", [2, 10])
+def test_segment_overlay_reaches_agent_then_next_turn_returns_to_raw_rgb(instance_count):
+    backend = FakeRobotBackend()
+    source, overlay = "a" * 64, "b" * 64
+    backend._observation = RobotObservation(
+        state=[],
+        artifact_refs=(ArtifactRef(id=source, type="image/png"),),
+        backend_metadata={"artifact_roles": {"fixed_camera": source}},
+    )
+    request = ToolRequest(call_id="c1", tool_id="segment", arguments={"query": "cup"})
+    items = [
+        {
+            "instance_id": i,
+            "label": "cup",
+            "score": 0.95,
+            "camera": "fixed_camera",
+            "box": [10 + i, 20, 60 + i, 90],
+            "centroid_pixel": {"x": 35, "y": 55},
+            "mask_area_fraction": 0.12,
+            "world_xyz": [i * 0.123456789, -0.123456789, 0.87654321],
+            "depth_m": 0.7654321,
+            "grounding_valid": True,
+            "grounding_error": None,
+            "grounding_method": "mask_median",
+            "grounding_sample_count": 64,
+            "grounding_valid_count": 60,
+            "grounding_episode_steps_used": 0,
+            "grounding_observation_timestamp": "2026-09-11T03:23:30.502998Z",
+        }
+        for i in range(1, instance_count + 1)
+    ]
+    output = json.dumps(
+        {
+            "items": items,
+            "query": "cup",
+            "instances_omitted": 0,
+            "overlay": {
+                "camera": "fixed_camera",
+                "source_artifact_id": source,
+                "artifact_id": overlay,
+            },
+        }
+    )
+    result = ToolBridgeResult(
+        request=request,
+        response=ToolResponse(
+            call_id="c1",
+            tool_id="segment",
+            stdout=output,
+            artifacts=(ArtifactRef(id=overlay, type="image/png"),),
+        ),
+        record=ToolCallRecord(tool_id="segment", stdout=output),
+    )
+    loaded = []
+
+    def load(ref):
+        loaded.append(ref.id)
+        return _png_bytes()
+
+    env = _environment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([result, _ok_result()]),
+        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        load_artifact=load,
+    )
+    env.init(_context())
+    transition = env.step(_tool_call("segment", '{"query":"cup"}'))
+    assert not transition.done
+    assert loaded[-1] == overlay
+    response = SimpleNamespace(
+        content="", tool_calls=(ToolCall(id="c1", name="segment", arguments='{"query":"cup"}'),)
+    )
+    messages = env.continuation_messages(response, transition)
+    feedback = json.loads(next(m["content"] for m in messages if m["role"] == "tool"))
+    projected = feedback["tool"]["result"]
+    assert projected["items"] == items
+    assert projected.get("items_truncated", 0) == 0
+    assert projected["instances_omitted"] == 0
+    assert "SEGMENTATION OVERLAY" in json.dumps(messages)
+    assert source not in json.dumps(messages) and overlay not in json.dumps(messages)
+    assert backend._observation.artifact_refs[0].id == source
+    assert backend.steps_used == 0
+    env.step(_tool_call("vla_act"))
+    assert loaded[-1] == source
+    env.close()
+
+
 def test_history_captures_action_boundaries_and_replays_old_camera():
     backend = FakeRobotBackend()
     first, second = "1" * 64, "2" * 64

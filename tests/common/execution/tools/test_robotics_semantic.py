@@ -1327,6 +1327,117 @@ def test_segment_returns_world_xyz_verifiable_by_back_project() -> None:
     assert item["depth_m"] == point["depth_m"]
 
 
+@pytest.mark.parametrize("invalid", [0, 2, 4])
+def test_mask_grounding_uses_valid_surface_median_and_reports_missing_depth(invalid) -> None:
+    class MaskBackend(_ServoBackend):
+        def back_project(self, *, camera, pixel_x, pixel_y):
+            # The centroid lies in a hole; it must never be queried.
+            assert (pixel_x, pixel_y) != (1, 1)
+            index = pixel_x + pixel_y
+            if index < invalid:
+                raise ValueError("missing metric depth")
+            point = super().back_project(camera=camera, pixel_x=pixel_x, pixel_y=pixel_y)
+            return replace(
+                point, world_xyz=(float(index), 2.0, 3.0), depth_m=100.0 if index == 3 else 1.0
+            )
+
+    tools = PerceptionTools(provider=_PerceptionProvider(), episode=_episode(MaskBackend()))
+    item = tools._ground_segment_items(
+        (
+            {
+                "centroid": [1, 1],
+                "grounding_pixels": [[0, 0], [1, 0], [2, 0], [3, 0]],
+            },
+        )
+    )[0]
+    assert "grounding_pixels" not in item
+    assert item["grounding_method"] == "mask_median"
+    assert item["grounding_sample_count"] == 4
+    assert item["grounding_valid_count"] == 4 - invalid
+    assert item["grounding_valid"] is (invalid == 0)
+    if invalid == 0:
+        assert item["world_xyz"] == [1.5, 2.0, 3.0]
+        assert item["depth_m"] == 1.0  # isolated outlier does not dominate
+        assert item["grounding_episode_steps_used"] == 0
+        assert item["grounding_observation_timestamp"] == "2026-08-16T00:00:00Z"
+    else:
+        assert item["world_xyz"] is None
+        assert "insufficient valid depth" in item["grounding_error"]
+
+
+def test_perception_rejects_wrong_camera_acknowledgment_before_grounding() -> None:
+    class WrongCameraProvider(_PerceptionProvider):
+        def inspect(self, request):
+            return PerceptionResult(
+                items=({"grounding_pixels": [[0, 0]]},),
+                provider="test",
+                metadata={"camera": "wrist_camera"},
+            )
+
+    tools = PerceptionTools(provider=WrongCameraProvider(), episode=_episode(_Backend()))
+    response = tools.execute(
+        ToolRequest(call_id="mask", tool_id="segment", arguments={"query": "cup"}),
+        ExecutionContext(session_id="test"),
+    )
+    assert response.exit_code != 0
+    assert "acknowledge the selected camera" in response.stdout + response.stderr
+
+
+@pytest.mark.parametrize("pixels", [None, [], [[0, 0], [0, 0], [0, 0]], [[1.5, 2]]])
+def test_bad_mask_samples_do_not_fall_back_to_a_valid_centroid(pixels) -> None:
+    tools = PerceptionTools(provider=_PerceptionProvider(), episode=_episode(_ServoBackend()))
+    item = tools._ground_segment_items(
+        (
+            {
+                "centroid": [1, 2],
+                "grounding_pixels": pixels,
+                "grounding_observation_timestamp": "stale-provider-timestamp",
+            },
+        )
+    )[0]
+    assert item["grounding_valid"] is False
+    assert item["grounding_method"] == "mask_median"
+    assert item["grounding_observation_timestamp"] is None
+    assert item["world_xyz"] is None
+    assert item["grounding_error"]
+
+
+def test_perception_rejects_frame_changed_while_provider_was_running() -> None:
+    backend = _Backend()
+    episode = _episode(backend)
+
+    class StaleProvider:
+        def inspect(self, request):
+            view = request.observation.rgb_views[0]
+            # Same RGB could recur after an action; the step ledger must still
+            # invalidate a mask from before that action.
+            backend.calls.append(RobotAction(kind="noop", arguments={}))
+            return PerceptionResult(
+                provider="test",
+                items=(),
+                metadata={
+                    "camera": view.name,
+                    "source_artifact_id": view.artifact_ref.id,
+                    "pixel_frame": "planner_visible",
+                },
+            )
+
+    tool = PerceptionTools(provider=StaleProvider(), episode=episode)
+    response = tool.execute(
+        ToolRequest(
+            call_id="stale",
+            tool_id="segment",
+            arguments={
+                "query": "cup",
+                "camera": "camera_view_1",
+            },
+        ),
+        ExecutionContext(session_id="test"),
+    )
+    assert response.exit_code != 0
+    assert "observation changed" in response.stdout + response.stderr
+
+
 def test_set_gripper_holds_the_command_and_reports_state() -> None:
     handlers, backend = _servo_handlers()
     response = _invoke(

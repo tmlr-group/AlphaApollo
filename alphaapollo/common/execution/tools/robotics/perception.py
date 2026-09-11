@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
+from statistics import median
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from alphaapollo.common.artifacts import ArtifactRef
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
     RobotEpisode,
@@ -42,6 +45,10 @@ _MIN_SCORE = {
     "maximum": 1.0,
     "description": "Minimum provider confidence included in the result.",
 }
+_CAMERA = {
+    "type": "string",
+    "description": "Existing public camera name from rgb_views; defaults to fixed_camera.",
+}
 
 SEGMENT_SPEC = ToolSpec(
     tool_id="segment",
@@ -54,9 +61,12 @@ SEGMENT_SPEC = ToolSpec(
         "grounding_valid is false, so plan on image coordinates. Phrase the query as visible "
         "attributes plus one spatial relation to something else in view, in the form 'the [color] "
         "[object] on the [surface]', and avoid dataset-internal or brand names, which ground "
-        "poorly. Use detect_objects instead when you cannot name the object. Check that the top "
+        "poorly. Try another existing camera when the object is occluded. Check that the top "
         "instance is plausible before acting on it; it tells you where something is, not whether "
         "the task is done."
+        " Select camera to inspect another existing view. Numbered overlays identify instances. "
+        "Mask-based world_xyz is a median visible-surface estimate, not a grasp pose or object "
+        "center; inspect grounding_valid_count and grounding_error before trusting it."
     ),
     parameters=object_schema(
         {
@@ -74,6 +84,7 @@ SEGMENT_SPEC = ToolSpec(
                 ),
             },
             "min_score": _MIN_SCORE,
+            "camera": _CAMERA,
         },
         required=("query",),
     ),
@@ -83,13 +94,15 @@ SEGMENT_SPEC = ToolSpec(
 DETECT_OBJECTS_SPEC = ToolSpec(
     tool_id="detect_objects",
     description=(
-        "List the object instances visible in the current camera frame; read-only, never moves the "
+        "Find instances matching a category or visual query in a selected camera; read-only, "
+        "never moves the "
         "robot and does not change what the policy does. Returns per-instance label, score and "
         "pixel bounding box in pixel units of that camera's image, not normalized, optionally "
         "filtered by a short visual query -- attributes plus a spatial relation, not "
-        "dataset-internal names. Use it when you cannot name the thing you need or want an "
-        "inventory of what is in view; use segment instead to locate one object you can already "
-        "name. Like segment, it says where things are and nothing about task completion."
+        "dataset-internal names. With SAM3 the label echoes the query; it is not an independently "
+        "recognized object category. An omitted query searches for 'object', which can miss "
+        "small objects; an empty result does not establish absence. Use segment for depth "
+        "grounding. Neither tool establishes task completion."
     ),
     parameters=object_schema(
         {
@@ -98,6 +111,7 @@ DETECT_OBJECTS_SPEC = ToolSpec(
                 "description": "Optional semantic filter for returned objects.",
             },
             "min_score": _MIN_SCORE,
+            "camera": _CAMERA,
         }
     ),
     source=PERCEPTION_TOOL_SOURCE,
@@ -121,12 +135,15 @@ class PerceptionRequest:
     point: tuple[float, float] | None = None
     min_score: float = 0.2
     timeout_s: float | None = None
+    camera: str = "fixed_camera"
 
     def __post_init__(self) -> None:
         if self.operation not in ("segment", "detect_objects"):
             raise ValueError("unsupported perception operation")
         if not isinstance(self.observation, PublicRobotObservation):
             raise TypeError("observation must be a PublicRobotObservation")
+        if not isinstance(self.camera, str) or not self.camera.strip():
+            raise ValueError("camera must be a non-empty public camera name")
         if self.query is not None and (not isinstance(self.query, str) or not self.query.strip()):
             raise ValueError("query must be non-empty when provided")
         if self.operation == "segment" and self.query is None:
@@ -165,6 +182,10 @@ class PerceptionRequest:
             payload["query"] = self.query
         if self.point is not None:
             payload["point"] = list(self.point)
+        # Preserve the default wire contract for older providers. Non-default
+        # selection requires an explicit source acknowledgment in the response.
+        if self.camera != "fixed_camera":
+            payload["camera"] = self.camera
         return payload
 
 
@@ -246,7 +267,14 @@ class PerceptionTools:
             item["depth_m"] = None
             item["grounding_valid"] = False
             item["grounding_error"] = None
+            item["grounding_episode_steps_used"] = None
+            item["grounding_observation_timestamp"] = None
             camera = item.get("camera", "fixed_camera")
+            has_samples = "grounding_pixels" in item
+            samples = item.pop("grounding_pixels", None)
+            item["grounding_method"] = "mask_median" if has_samples else "centroid_pixel"
+            item["grounding_sample_count"] = 0
+            item["grounding_valid_count"] = 0
             try:
                 if not isinstance(camera, str) or not camera.strip():
                     raise ValueError("segment item camera must be a non-empty string")
@@ -255,15 +283,57 @@ class PerceptionTools:
                 item["centroid_pixel"] = {"x": pixel_x, "y": pixel_y}
                 if not is_robot_inspection_episode(self.episode):
                     raise RuntimeError("episode does not expose live metric depth")
-                point = self.episode.back_project(
-                    camera=camera,
-                    pixel_x=pixel_x,
-                    pixel_y=pixel_y,
-                )
+                if not has_samples:
+                    samples = [[pixel_x, pixel_y]]
+                if not isinstance(samples, list) or len(samples) > 64:
+                    raise ValueError("grounding_pixels must contain at most 64 mask pixels")
+                pixels = []
+                for sample in samples:
+                    if (
+                        not isinstance(sample, list)
+                        or len(sample) != 2
+                        or any(
+                            isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in sample
+                        )
+                    ):
+                        raise ValueError("grounding_pixels must contain non-negative integer x/y")
+                    if tuple(sample) in pixels:
+                        raise ValueError("grounding_pixels must be distinct")
+                    pixels.append(tuple(sample))
+                item["grounding_sample_count"] = len(pixels)
+                points = []
+                first_error = None
+                for x, y in pixels:
+                    try:
+                        candidate = self.episode.back_project(camera=camera, pixel_x=x, pixel_y=y)
+                    except Exception as exc:  # noqa: BLE001 - invalid depth samples are counted
+                        if first_error is None:
+                            first_error = exc
+                        continue
+                    if candidate.depth_m > 0 and all(
+                        math.isfinite(v) for v in (*candidate.world_xyz, candidate.depth_m)
+                    ):
+                        points.append(candidate)
+                item["grounding_valid_count"] = len(points)
+                # Require multiple independent pixels for mask estimates. Tiny
+                # masks with fewer than three valid samples remain explicitly ungrounded.
+                required = 1 if item["grounding_method"] == "centroid_pixel" else 3
+                if len(points) < required:
+                    detail = "" if first_error is None else f"; {first_error}"
+                    raise ValueError(
+                        f"insufficient valid depth samples: {len(points)}/{required}{detail}"
+                    )
+                point = points[0]
+                if any(
+                    (p.steps_used, p.observation_timestamp)
+                    != (point.steps_used, point.observation_timestamp)
+                    for p in points
+                ):
+                    raise ValueError("observation changed during mask grounding")
                 item.update(
                     {
-                        "world_xyz": list(point.world_xyz),
-                        "depth_m": point.depth_m,
+                        "world_xyz": [median(p.world_xyz[i] for p in points) for i in range(3)],
+                        "depth_m": median(p.depth_m for p in points),
                         "grounding_valid": True,
                         "grounding_error": None,
                         "grounding_episode_steps_used": point.steps_used,
@@ -282,6 +352,11 @@ class PerceptionTools:
         point = None if raw_point is None else tuple(raw_point)
         try:
             observation = self.episode.observe()
+            source_steps = self.episode.status().episode_steps_used
+            camera = request.arguments.get("camera", "fixed_camera")
+            view = next((v for v in observation.rgb_views if v.name == camera), None)
+            if camera != "fixed_camera" and view is None:
+                raise ValueError(f"observation has no camera {camera!r}")
             result = self.provider.inspect(
                 PerceptionRequest(
                     operation=request.tool_id,
@@ -290,14 +365,41 @@ class PerceptionTools:
                     point=point,
                     min_score=request.arguments.get("min_score", self.default_min_score),
                     timeout_s=context.effective_timeout_s(),
+                    camera=camera,
                 )
             )
+            has_mask = any("grounding_pixels" in item for item in result.items)
+            overlay_id = result.metadata.get("overlay_artifact_id")
+            if camera != "fixed_camera" or has_mask or overlay_id is not None:
+                if (
+                    view is None
+                    or result.metadata.get("camera") != camera
+                    or (result.metadata.get("source_artifact_id") != view.artifact_ref.id)
+                    or result.metadata.get("pixel_frame") != "planner_visible"
+                ):
+                    raise ValueError("perception did not acknowledge the selected camera frame")
+                if any(item.get("camera") != camera for item in result.items):
+                    raise ValueError("perception item camera differs from selected camera")
+                current = self.episode.observe()
+                if (
+                    current != observation
+                    or self.episode.status().episode_steps_used != source_steps
+                ):
+                    raise ValueError("observation changed during perception inference")
+            artifacts = ()
+            if overlay_id is not None:
+                if not isinstance(overlay_id, str) or not re.fullmatch(r"[0-9a-f]{64}", overlay_id):
+                    raise ValueError("overlay artifact must be a sha256 digest")
+                artifacts = (ArtifactRef(id=overlay_id, type="image/png"),)
         except Exception as exc:  # noqa: BLE001 - provider faults are episode data
             return runtime_failure(request, exc)
         items = (
             self._ground_segment_items(result.items)
             if request.tool_id == SEGMENT_SPEC.tool_id
-            else [deepcopy(dict(item)) for item in result.items]
+            else [
+                deepcopy({k: v for k, v in item.items() if k != "grounding_pixels"})
+                for item in result.items
+            ]
         )
         payload: dict[str, Any] = {
             "operation": request.tool_id,
@@ -305,10 +407,18 @@ class PerceptionTools:
             "items": items,
             "count": len(result.items),
         }
+        if artifacts:
+            payload["overlay"] = {
+                "camera": camera,
+                "source_artifact_id": view.artifact_ref.id,
+                "artifact_id": artifacts[0].id,
+            }
+            payload["instances_omitted"] = result.metadata.get("instances_omitted", 0)
         return ToolResponse(
             call_id=request.call_id,
             tool_id=request.tool_id,
             stdout=json.dumps(payload, sort_keys=True),
+            artifacts=artifacts,
         )
 
     def close(self) -> None:

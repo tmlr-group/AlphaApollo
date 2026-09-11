@@ -50,7 +50,7 @@ def test_fixed_camera_reference_keeps_the_selected_views_orientation() -> None:
         ]
     }
 
-    assert sam3_hf_server._fixed_camera_frame_reference(observation) == (
+    assert sam3_hf_server._camera_frame_reference(observation) == (
         artifact_id,
         "raw",
     )
@@ -68,7 +68,76 @@ def test_fixed_camera_reference_rejects_an_unknown_orientation() -> None:
     }
 
     with pytest.raises(ValueError, match="image orientation is unsupported"):
-        sam3_hf_server._fixed_camera_frame_reference(observation)
+        sam3_hf_server._camera_frame_reference(observation)
+
+
+def test_camera_selection_uses_public_name_without_falling_back() -> None:
+    observation = {
+        "rgb_views": [
+            {
+                "name": "fixed_camera",
+                "role": "fixed_camera",
+                "image_handle": {"artifact_id": "a" * 64},
+            },
+            {
+                "name": "camera_view_1",
+                "role": "auxiliary_camera",
+                "orientation": "raw",
+                "image_handle": {"artifact_id": "b" * 64},
+            },
+        ]
+    }
+    assert sam3_hf_server._camera_frame_reference(observation, "camera_view_1") == (
+        "b" * 64,
+        "raw",
+    )
+    with pytest.raises(ValueError, match="no wrist_camera"):
+        sam3_hf_server._camera_frame_reference(observation, "wrist_camera")
+
+
+def test_mask_sampling_avoids_holes_and_bounds_work() -> None:
+    mask = np.ones((30, 40), dtype=bool)
+    mask[5:25, 5:35] = False
+    pixels = sam3_hf_server._mask_pixels(mask)
+    assert len(pixels) == len({tuple(p) for p in pixels}) == 64
+    assert all(mask[y, x] for x, y in pixels)
+    assert sam3_hf_server._mask_pixels(np.zeros((3, 4), dtype=bool)) == []
+
+
+def test_overlay_keeps_source_rgb_and_draws_numbered_masks(tmp_path) -> None:
+    from PIL import Image
+
+    frame = np.zeros((40, 40, 3), dtype=np.uint8)
+    mask = np.zeros((40, 40), dtype=bool)
+    mask[5:35, 5:35] = True
+    digest = sam3_hf_server._store_overlay(
+        frame, [({"grounding_pixels": [[5, 5], [10, 10], [20, 20]]}, mask)], tmp_path
+    )
+    rendered = np.asarray(Image.open(tmp_path / digest[:2] / digest))
+    assert not frame.any()
+    assert rendered.shape == frame.shape
+    assert rendered[30, 30].any()  # mask tint
+    assert (rendered[11:24, 10:30] > 100).any()  # antialiased white instance number
+
+
+def test_overlay_labels_stay_visible_and_separate_at_image_edge(tmp_path, monkeypatch) -> None:
+    from PIL import ImageDraw
+
+    labels = []
+    original = ImageDraw.ImageDraw.text
+
+    def record(self, xy, text, *args, **kwargs):
+        labels.append((xy, text))
+        return original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
+    frame = np.zeros((256, 256, 3), dtype=np.uint8)
+    sam3_hf_server._store_overlay(
+        frame, [({"grounding_pixels": [[255, 255]]}, None) for _ in range(10)], tmp_path
+    )
+    assert [text for _, text in labels] == [str(i) for i in range(1, 11)]
+    assert len({xy for xy, _ in labels}) == 10
+    assert all(0 <= x <= 236 and 0 <= y <= 241 for (x, y), _ in labels)
 
 
 def test_server_runs_inference_on_the_planner_visible_fixed_frame(
