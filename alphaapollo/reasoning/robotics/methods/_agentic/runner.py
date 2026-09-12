@@ -17,6 +17,7 @@ from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 
 if TYPE_CHECKING:
     from alphaapollo.common.execution.tools.robotics.perception import PerceptionProvider
+    from alphaapollo.reasoning.robotics.controller import EpisodeResult
 from alphaapollo.reasoning.robotics.methods._agentic.finish_environment import (
     _EvaluationFinishEnvironment,
 )
@@ -171,6 +172,15 @@ class AgenticEvaluationMethod:
         if callable(settle):
             settle(episode_id=episode_id, accepted=accepted)
 
+    def settle_episode_result(self, *, result: EpisodeResult, accepted: bool) -> None:
+        """Offer the persisted controller outcome without rewriting Agent turns."""
+
+        settle_result = getattr(self._runner, "settle_episode_result", None)
+        if callable(settle_result):
+            settle_result(result=result, accepted=accepted)
+        else:
+            self.settle_episode_memory(episode_id=result.spec.episode_id, accepted=accepted)
+
     def close(self) -> None:
         """The injected Workflows runner owns its run-scoped resources."""
 
@@ -276,6 +286,17 @@ class RuntimeAgentEpisodeRunner:
         if self._memory is None:
             return
         self._memory.settle(episode_id=episode_id, accepted=accepted)
+
+    def settle_episode_result(self, *, result: EpisodeResult, accepted: bool) -> None:
+        """Prefer controller-aware memory while retaining existing EpisodeMemory implementations."""
+
+        if self._memory is None:
+            return
+        settle_result = getattr(self._memory, "settle_result", None)
+        if callable(settle_result):
+            settle_result(result=result, accepted=accepted)
+        else:
+            self.settle_episode_memory(episode_id=result.spec.episode_id, accepted=accepted)
 
     def tool_specs(self) -> tuple[Any, ...]:
         """Return the exact specs this runner publishes.

@@ -21,7 +21,7 @@ class _LiveEpisode:
     def episode_done(self) -> bool:
         return False
 
-    def remaining_agent_turns(self) -> int:
+    def remaining_environment_turns(self) -> int:
         return 20
 
 

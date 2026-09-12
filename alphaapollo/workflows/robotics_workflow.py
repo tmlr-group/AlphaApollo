@@ -73,11 +73,16 @@ class _RecordedVerifier(Verifier):
 
 class _RecordedStageRuntime(AgentRuntime):
     def __init__(
-        self, name: str, runtime: AgentRuntime, invocations: list[_StageInvocation]
+        self,
+        name: str,
+        runtime: AgentRuntime,
+        invocations: list[_StageInvocation],
+        runner: WorkflowAgentEpisodeRunner,
     ) -> None:
         self._name = name
         self._runtime = runtime
         self._invocations = invocations
+        self._runner = runner
 
     def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
         if len(tasks) != 1:
@@ -86,6 +91,26 @@ class _RecordedStageRuntime(AgentRuntime):
         self._invocations.append(invocation)
         try:
             invocation.result = self._runtime.run(tasks[0])
+            external = invocation.result.metadata.get("external", {})
+            identity_error = (
+                external.get("identity_error") if isinstance(external, Mapping) else None
+            )
+            failed_return = invocation.result.termination_reason in {
+                "external_error",
+                "truncated",
+                "runtime_error",
+                "timeout",
+                "cancelled",
+                "internal_error",
+            }
+            # Returned Runtime stops still belong to the controller: its
+            # measured oracle/horizon outranks them. Identity violations and
+            # raised failures remain fatal; a method budget grants no exemption.
+            if identity_error or (failed_return and not self._runner.controller_terminated()):
+                raise RuntimeError(
+                    f"Workflow stage {tasks[0].task_id!r} failed: "
+                    f"{identity_error or invocation.result.termination_reason}"
+                )
             if not invocation.result.final_text and invocation.result.turns:
                 stage = invocation.result.turns[-1].environment_transition.metadata.get(
                     "workflow_stage", {}
@@ -110,15 +135,18 @@ class RoboticsWorkflowRuntime(AgentRuntime):
         workflow: Workflow,
         runner: WorkflowAgentEpisodeRunner,
         runtimes: Mapping[str, AgentRuntime],
+        *,
+        branch_index: int | None = None,
     ) -> None:
-        if workflow.config.ensemble is not None:
+        if workflow.config.ensemble is not None and branch_index is None:
             raise ValueError("Robotics Workflow branches cannot share one mutable episode")
         self._workflow = workflow
+        self._branch_index = branch_index
         self._runner = runner
         self._invocations: list[_StageInvocation] = []
         self._verifier_invocations: list[_VerifierInvocation] = []
         self.runtimes = {
-            name: _RecordedStageRuntime(name, runtime, self._invocations)
+            name: _RecordedStageRuntime(name, runtime, self._invocations, runner)
             for name, runtime in runtimes.items()
         }
         self._verifiers: Mapping[str, Verifier] | None = None
@@ -158,6 +186,7 @@ class RoboticsWorkflowRuntime(AgentRuntime):
                 self.runtimes,
                 self._verifiers,
                 stop_condition=self._runner.episode_done,
+                branch_index=self._branch_index,
             )
             result = executor.run(workflow_input)
             aggregate = self._aggregate(task, result)
@@ -238,7 +267,7 @@ class RoboticsWorkflowRuntime(AgentRuntime):
             reason = last_reason
         if failed:
             reason = "workflow_error"
-        elif self._runner.remaining_agent_turns() == 0:
+        elif reason == "completed" and self._runner.remaining_environment_turns() == 0:
             reason = "max_turns"
         return AgentResult(
             task_id=task.task_id,
@@ -254,6 +283,11 @@ class RoboticsWorkflowRuntime(AgentRuntime):
                     "selected_step_id": None if result is None else result.selected_step_id,
                     "episode_stopped": self._runner.episode_done() if not failed else False,
                     "stages": stages,
+                    "output": (
+                        None
+                        if result is None or result.output is None
+                        else _workflow_output_record(result.output, include_payload=True)
+                    ),
                     "steps": (
                         None
                         if result is None

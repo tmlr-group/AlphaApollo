@@ -166,11 +166,15 @@ def test_workflow_requires_a_positive_integer_total_turn_budget(
 
 
 @pytest.mark.parametrize("strategy", ["first", "majority_vote"])
-def test_robotics_workflow_rejects_ensemble(tmp_path: Path, strategy: str) -> None:
+def test_robotics_workflow_supports_diagnostic_ensemble(tmp_path: Path, strategy: str) -> None:
     raw = _workflow_raw_config(tmp_path)
     raw["workflow"]["ensemble"] = {"replicas": 2, "strategy": strategy}
 
-    with pytest.raises(ConfigError, match="ensemble"):
+    config = parse_run_config(raw)
+    validate_composition_config(config)
+    assert config.workflow.ensemble.replicas == 2
+    raw["execution"]["scope"] = "formal"
+    with pytest.raises(ConfigError, match="diagnostic scope"):
         parse_run_config(raw)
 
 
@@ -186,7 +190,7 @@ def test_workflow_rejects_unknown_role_target_at_parse(
 
 
 @pytest.mark.parametrize("runtime_name", ["planner", "executor", "judge_runtime"])
-def test_workflow_rejects_external_runtime_before_resource_acquisition(
+def test_workflow_accepts_external_runtime_without_resource_acquisition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_name: str
 ) -> None:
     raw = _workflow_raw_config(tmp_path)
@@ -198,8 +202,19 @@ def test_workflow_rejects_external_runtime_before_resource_acquisition(
 
     monkeypatch.setattr(resources_module, "_start_managed_openpi", unexpected_acquisition)
     monkeypatch.setattr(resources_module, "_build_runtime", unexpected_acquisition)
-    with pytest.raises(ConfigError, match="alphaapollo"):
-        resources_module.compose_robotics_evaluation_resources(parse_run_config(raw))
+    validate_composition_config(parse_run_config(raw))
+
+
+def test_workflow_preserves_native_provider_options(tmp_path: Path) -> None:
+    raw = _workflow_raw_config(tmp_path)
+    raw["runtimes"]["planner"]["options"]["sampling"] = {
+        "provider_options": {"reasoning_effort": "high"}
+    }
+    config = parse_run_config(raw)
+    validate_composition_config(config)
+    assert config.runtimes["planner"].options["sampling"]["provider_options"] == {
+        "reasoning_effort": "high"
+    }
 
 
 @pytest.mark.parametrize(
@@ -334,14 +349,22 @@ def test_robotics_preserves_shared_workflow_rejection_of_unused_roles(tmp_path: 
 
 
 @pytest.mark.parametrize("adapter", ["robotics", "unified"])
-def test_workflow_rejects_memory_until_controller_outcomes_can_be_stored(
-    tmp_path: Path, adapter: str
+@pytest.mark.parametrize("scope", ["diagnostic", "formal"])
+def test_workflow_memory_accepts_diagnostic_and_keeps_formal_rejection(
+    tmp_path: Path, adapter: str, scope: str
 ) -> None:
     raw = _workflow_raw_config(tmp_path)
+    raw["execution"]["scope"] = scope
     raw["memory"] = {"mode": "working", "adapter": adapter, "profile": "full"}
 
-    with pytest.raises(ConfigError, match="Robotics Workflow memory is not supported yet"):
-        parse_run_config(raw)
+    if scope == "formal":
+        with pytest.raises(ConfigError, match="scope='diagnostic'"):
+            parse_run_config(raw)
+    else:
+        config = parse_run_config(raw)
+        validate_composition_config(config)
+        assert config.workflow is not None
+        assert config.memory.adapter == adapter
 
 
 @pytest.mark.parametrize("adapter", ["robotics", "unified"])

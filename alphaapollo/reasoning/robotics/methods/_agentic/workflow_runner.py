@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
@@ -32,7 +33,7 @@ from alphaapollo.reasoning.runtime import AgentTask
 
 
 class WorkflowAgentEpisodeRunner(RuntimeAgentEpisodeRunner):
-    """Keep episode resources and the Agent turn budget across Workflow stages.
+    """Keep episode resources and the interaction budget across Workflow stages.
 
     The injected Runtime interprets the Workflow and returns its ordered,
     aggregated AgentResult. Each of its actual Runtime invocations receives a
@@ -44,18 +45,27 @@ class WorkflowAgentEpisodeRunner(RuntimeAgentEpisodeRunner):
         if self._interaction is not None:
             raise RuntimeError("Agent episode runner is single-consumer")
         if self._runtime_max_turns is None:
-            raise ValueError("a Workflow episode requires a total Agent turn budget")
+            raise ValueError("a Workflow episode requires a total Environment turn budget")
         self._environment: RobotEnvironment | None = None
         self._active_stage: _WorkflowStageEnvironment | None = None
-        self._agent_turns = 0
+        self._environment_turns = 0
         try:
             outcome = super().__call__(interaction)
-            if outcome.usage["agent_turns"] != self._agent_turns:
-                raise AgenticRunFailure(
-                    "Workflow trajectory does not account for every Agent turn",
-                    evidence=outcome.evidence,
-                )
-            return outcome
+            evidence = dict(outcome.evidence)
+            if outcome.termination_reason == "max_turns":
+                evidence["method_budget"] = {
+                    "kind": "environment_turns",
+                    "limit": self._runtime_max_turns,
+                    "used": self._environment_turns,
+                    "exhausted": self._environment_turns == self._runtime_max_turns,
+                }
+            # An external generation can dispatch several Environment actions.
+            # Its reconstructed trajectory is evidence, not a budget counter.
+            return replace(
+                outcome,
+                usage={**outcome.usage, "environment_turns": self._environment_turns},
+                evidence=evidence,
+            )
         except AgenticRunFailure as exc:
             raise AgenticRunFailure(
                 str(exc),
@@ -67,21 +77,31 @@ class WorkflowAgentEpisodeRunner(RuntimeAgentEpisodeRunner):
                 },
             ) from exc
         finally:
-            if self._environment is not None:
+            if self._active_stage is not None:
+                # External Runtime may hand an in-flight bridge call its final
+                # cleanup after a close timeout. Keep the borrowed Environment
+                # alive until that owner releases the stage.
+                self._active_stage.close_episode_when_released()
+            elif self._environment is not None:
                 self._environment.close()
             self._active_stage = None
             self._environment = None
 
-    def remaining_agent_turns(self) -> int:
-        """Read the remaining whole-Workflow generation budget while bound."""
+    def remaining_environment_turns(self) -> int:
+        """Read the shared budget of actual Environment.step invocations.
+
+        Native runtimes step once per generation; external runtimes step once
+        per bridged action or final submission. Hidden external model calls are
+        governed by the external session's own limits, not this counter.
+        """
 
         if self._interaction is None:
-            raise RuntimeError("Agent turn budget requested outside a bound Episode")
+            raise RuntimeError("Environment turn budget requested outside a bound Episode")
         assert self._runtime_max_turns is not None
-        return max(0, self._runtime_max_turns - self._agent_turns)
+        return max(0, self._runtime_max_turns - self._environment_turns)
 
     def episode_done(self) -> bool:
-        """Stop scheduling after the oracle, policy/Agent budget, or a fatal exit."""
+        """Stop after the oracle, policy/interaction budget, or a fatal exit."""
 
         interaction = self._interaction
         if interaction is None:
@@ -89,13 +109,21 @@ class WorkflowAgentEpisodeRunner(RuntimeAgentEpisodeRunner):
         return (
             interaction.fatal_error is not None
             or interaction.terminal
-            or self.remaining_agent_turns() == 0
+            or self.remaining_environment_turns() == 0
             or (
                 self._environment is not None
                 and self._environment.state
                 not in {EnvironmentState.CREATED, EnvironmentState.ACTIVE}
             )
         )
+
+    def controller_terminated(self) -> bool:
+        """Read physical/horizon completion without treating method limits as an oracle."""
+
+        interaction = self._interaction
+        if interaction is None:
+            raise RuntimeError("Episode state requested outside a bound Episode")
+        return interaction.terminal and interaction.fatal_error is None
 
     def environment_factory(self, task: object) -> object:
         if not isinstance(task, AgentTask):
@@ -130,6 +158,8 @@ class _WorkflowStageEnvironment(BaseEnvironment[str, Any]):
         self._initialized = False
         self._done = False
         self._closed = False
+        self._release_lock = threading.Lock()
+        self._close_episode = False
 
     def tool_specs(self) -> tuple[Any, ...]:
         return tuple(
@@ -184,8 +214,15 @@ class _WorkflowStageEnvironment(BaseEnvironment[str, Any]):
             raise EnvironmentLifecycleError("Workflow stage step requires an active invocation")
         if self._runner.episode_done():
             raise EnvironmentLifecycleError("cannot act after the Episode has ended")
-        self._runner._agent_turns += 1
+        self._runner._environment_turns += 1
         transition = self._environment.step(action, allowed_tool_ids=self._allowed_tool_ids)
+        transition = replace(
+            transition,
+            metadata={
+                **transition.metadata,
+                "workflow_environment_turn": self._runner._environment_turns,
+            },
+        )
         if transition.done:
             self._done = True
             if transition.termination_reason == "internal_error":
@@ -197,7 +234,7 @@ class _WorkflowStageEnvironment(BaseEnvironment[str, Any]):
             not self._allowed_tool_ids and project_model_action(action) is None
         ):
             return self._finish_stage(transition, "final")
-        if self._runner.remaining_agent_turns() == 0:
+        if self._runner.remaining_environment_turns() == 0:
             return self._finish_stage(transition, "max_turns")
         return transition
 
@@ -255,8 +292,21 @@ class _WorkflowStageEnvironment(BaseEnvironment[str, Any]):
                 )
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
+        with self._release_lock:
+            if self._closed:
+                return
+            self._closed = True
+            close_episode = self._close_episode
         if self._runner._active_stage is self:
             self._runner._active_stage = None
+        if close_episode:
+            self._environment.close()
+
+    def close_episode_when_released(self) -> None:
+        """Let the Runtime finish an outstanding action before final cleanup."""
+
+        with self._release_lock:
+            self._close_episode = True
+            close_now = self._closed
+        if close_now:
+            self._environment.close()

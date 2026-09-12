@@ -317,6 +317,47 @@ def test_shared_prompt_provenance_reaches_the_agent_task() -> None:
     assert task.metadata["prompt_digest"] == prompt_digest("", "2 + 2")
 
 
+def test_selected_replica_preserves_identity_and_abstention_before_global_voting() -> None:
+    raw = {
+        **_branching_config(),
+        "ensemble": {"replicas": 3, "strategy": "majority_vote"},
+    }
+    runtime = FakeRuntime(lambda _task: "")
+    verifier = FakeVerifier(lambda _request: "pass")
+    result = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": runtime},
+        verifiers={"judge": verifier},
+        stop_condition=lambda: True,
+        branch_index=2,
+    ).run(WorkflowInput(input_id="isolated", problem="P"))
+
+    assert result.status == "incomplete"
+    assert result.selected_branch_index == 2
+    assert isinstance(result.output, AgentResult)
+    assert result.output.final_text == ""
+    assert result.trajectory_refs == ("isolated:branch-2:propose:iteration-1",)
+    assert runtime.batches[0][0].metadata["branch_index"] == 2
+    assert runtime.batches[0][0].sample_id == 2
+    assert len(runtime.batches) == 1
+    assert not verifier.batches
+
+
+@pytest.mark.parametrize("branch_index", [-1, 2, True, "1"])
+def test_invalid_replica_is_rejected_before_running(branch_index: object) -> None:
+    raw = {**_branching_config(), "ensemble": {"replicas": 2, "strategy": "first"}}
+    runtime = FakeRuntime(lambda task: task.prompt)
+    verifier = FakeVerifier(lambda _request: "pass")
+    with pytest.raises(ValueError, match="existing Workflow replica"):
+        WorkflowExecutor(
+            Workflow.from_config(parse_workflow_config(raw)),
+            runtimes={"runtime": runtime},
+            verifiers={"judge": verifier},
+            branch_index=branch_index,
+        )
+    assert not runtime.batches
+
+
 def test_bounded_revise_loop_uses_fallback_after_budget() -> None:
     raw = {
         "version": 1,

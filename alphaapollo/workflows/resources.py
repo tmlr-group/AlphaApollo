@@ -2240,6 +2240,7 @@ def compose_robotics_evaluation_resources(
     config: RunConfig,
     *,
     root: Path | None = None,
+    workflow_replica_index: int | None = None,
 ) -> RobotEvaluationResources:
     """Acquire one run-scoped robotics method without resetting the simulator.
 
@@ -2247,6 +2248,24 @@ def compose_robotics_evaluation_resources(
     can move off ``output.directory``. Only memory reads it, and only so its
     journal stays with the run whose Episodes it describes.
     """
+
+    if (
+        config.workflow is not None
+        and config.workflow.ensemble is not None
+        and workflow_replica_index is None
+    ):
+        raise ConfigError(
+            "compose one Robotics ensemble replica at a time; use "
+            "run_robotics_evaluation for ensemble orchestration"
+        )
+    if workflow_replica_index is not None and (
+        isinstance(workflow_replica_index, bool)
+        or not isinstance(workflow_replica_index, int)
+        or config.workflow is None
+        or config.workflow.ensemble is None
+        or not 0 <= workflow_replica_index < config.workflow.ensemble.replicas
+    ):
+        raise ConfigError("workflow_replica_index must select a configured ensemble replica")
 
     verifier_specs = _validate_composition_config(config)
     backend_resource = _nested_resource(
@@ -2399,6 +2418,8 @@ def compose_robotics_evaluation_resources(
         elif config.workflow is not None:
             evaluation_method, method = _build_robotics_workflow_method(
                 config,
+                root=root,
+                workflow_replica_index=workflow_replica_index,
                 verifier_specs=verifier_specs,
                 adapter=fatal_adapter,
                 load_artifact=store.get,
@@ -2640,17 +2661,11 @@ def _validate_robotics_workflow_options(
     if options.get("tool_timeout_s") is not None:
         _positive_finite_number(options["tool_timeout_s"], "driver.options.tool_timeout_s")
     for name, runtime in config.runtimes.items():
-        if runtime.type != "alphaapollo":
-            raise ConfigError(
-                f"Robotics Workflow runtime {name!r} must use type='alphaapollo': "
-                "external stages cannot enforce the shared Agent generation-turn budget; "
-                "use the existing single-Agent driver for external runtimes"
-            )
         _validate_runtime_resource(name, runtime)
-        sampling = _thaw_json(runtime.options).get("sampling", {})
-        if sampling.get("provider_options"):
+        if runtime.type == "external" and config.execution.scope != "diagnostic":
             raise ConfigError(
-                f"Robotics Workflow runtime {name!r} sampling.provider_options must be empty"
+                "external robotics runs are diagnostic-only: the external agent owns "
+                "model selection and sampling"
             )
     effective = Workflow.from_config(_effective_workflow_config(config, verifier_specs))
     tools = {
@@ -2676,6 +2691,8 @@ def _validate_robotics_workflow_options(
 def _build_robotics_workflow_method(
     config: RunConfig,
     *,
+    root: Path | None = None,
+    workflow_replica_index: int | None = None,
     verifier_specs: Mapping[str, _AgentVerifierSpec | None],
     adapter: Any,
     load_artifact: Callable[..., bytes],
@@ -2717,6 +2734,7 @@ def _build_robotics_workflow_method(
         tool_timeout_s=options.get("tool_timeout_s"),
         runtime_max_turns=options["max_turns"],
         quarantine=adapter.quarantine,
+        memory=build_robotics_episode_memory(config, root=root),
         tool_ids=tool_ids,
         perception_provider=perception_provider,
     )
@@ -2737,20 +2755,32 @@ def _build_robotics_workflow_method(
         owned.extend((backend, runtime))
         runtimes[name] = runtime
         runtime_config = _thaw_json(config.runtimes[name].options)
-        generation = runtime_config["backend"]
-        public_options = dict(generation.get("options", {}))
-        for location in ("api_key", "base_url"):
-            public_options.pop(location, None)
-        runtime_config["backend"]["options"] = public_options
+        external = config.runtimes[name].type == "external"
+        if not external:
+            generation = runtime_config["backend"]
+            public_options = dict(generation.get("options", {}))
+            for location in ("api_key", "base_url"):
+                public_options.pop(location, None)
+            runtime_config["backend"]["options"] = public_options
         runtime_identities[name] = {
             "type": config.runtimes[name].type,
             "model": runtime_config["model"],
-            "identity_verified": generation["type"] == "fake",
+            "identity_verified": not external and generation["type"] == "fake",
             "config_sha256": _robotics_workflow_digest(runtime_config),
             "tools": list(selected),
-            "max_turns": runtime_config.get("max_turns", 6),
+            "max_turns": None if external else runtime_config.get("max_turns", 6),
         }
-    graph_runtime = RoboticsWorkflowRuntime(workflow, bridge, runtimes)
+        if external:
+            session = runtime_config.get("session", {})
+            runtime_identities[name].update(
+                agent=runtime_config["agent"],
+                sampling_controlled_by="external_agent",
+                session_timeout_s=session.get("timeout_s", 600),
+                post_termination_grace_s=runtime_config.get("post_termination_grace_s", 30),
+            )
+    graph_runtime = RoboticsWorkflowRuntime(
+        workflow, bridge, runtimes, branch_index=workflow_replica_index
+    )
     verifiers: dict[str, object] = {}
     for name, spec in verifier_specs.items():
         if spec is not None:
@@ -2773,6 +2803,7 @@ def _build_robotics_workflow_method(
         "runtimes": runtime_identities,
         "verifiers_sha256": _robotics_workflow_digest(_jsonable(config.verifiers)),
         "max_turns": options["max_turns"],
+        "turn_budget_unit": "environment_turns",
         "max_vla_actions": options.get("max_vla_actions", 25),
         "tool_timeout_s": options.get("tool_timeout_s"),
         "tools": list(tool_ids),
@@ -2780,6 +2811,11 @@ def _build_robotics_workflow_method(
     perception_identity = _robotics_perception_identity(options.get("perception"))
     if perception_identity is not None:
         method["perception"] = perception_identity
+    memory_identity = _robotics_memory_identity(config.memory)
+    if memory_identity is not None:
+        method["memory"] = memory_identity
+    if workflow_replica_index is not None:
+        method["ensemble_replica_index"] = workflow_replica_index
     return AgenticEvaluationMethod(bridge), method
 
 

@@ -262,7 +262,7 @@ instruction verbatim; planning text is separate context.
 
 | Setting | Meaning in this example |
 | --- | --- |
-| `driver.options.max_turns: 60` | Total model generations for the whole Episode, including planning, rejected calls, retries and AgentVerifier calls. |
+| `driver.options.max_turns: 60` | Total Environment interactions for the whole Episode, including planning submissions, rejected calls, retries and AgentVerifier submissions. Native runtimes step once per generation; external runtimes step once per bridged action or final submission. |
 | `runtimes.robot_agent.options.max_turns: 7` | Maximum generations for one stage invocation. Reaching it permits the graph to continue if the Episode and total budget remain live. |
 | `transitions[].max_iterations: 2` | At most two traversals of the review-to-revise retry edge. |
 | Profile `policy_horizon` | Total executed simulator actions across all stages; the controller remains its authority. |
@@ -283,14 +283,74 @@ positive `driver.options.max_turns`. Keep runtime `tools: []` when grants should
 be role-specific. Each stage enforces its effective grant, including the local
 `inspect_image`, `review_history` and `finish` tools.
 
-This route currently supports native `alphaapollo` runtimes and one sequential
-Workflow branch per Episode. External runtimes and `ensemble` are rejected for
-this shared-episode route. The existing Direct and single-Agent configurations
-retain `workflow: null`, including their existing external-runtime support and
-single-Agent `finish` and memory behavior. The new Workflow route rejects
-`memory`: storing its normal and budget stops needs the controller's final
-Episode outcome, which the current memory adapter does not receive. Formal
-runs still reject memory.
+Roles may use native `alphaapollo` or existing `external` runtimes, including a
+mixture in one graph. External evaluation remains diagnostic. To use Codex for
+the example, change the runtime defaults entry to
+`runtime@runtimes.robot_agent: external` and replace the entire `robot_agent`
+runtime block with:
+
+```yaml
+robot_agent:
+  type: external
+  options:
+    agent: codex
+    model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL}
+    tools: []
+    post_termination_grace_s: 30
+    session:
+      model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL}
+      timeout_s: 900
+      sandbox: read-only
+```
+
+The installed external Agent owns its model connection and internal loop.
+Its session timeout and other configured limits remain in effect. The shared
+`max_turns` prevents further Environment interactions after exhaustion; it
+cannot cap model calls hidden inside an external process. Evidence records
+`usage.environment_turns` separately from the reconstructed trajectory's
+`usage.agent_turns`. One external generation may dispatch several tools.
+
+An `ensemble` runs replicas sequentially with separate simulators, resets,
+budgets, resources and persisted Episode results. Add this to the topology:
+
+```yaml
+ensemble:
+  replicas: 3
+  strategy: majority_vote
+  selection_key: exact_text
+```
+
+It uses the shared `first` or `majority_vote`
+output-selection policy, with `exact_text` or `declared_answer` keys. Selection
+does not use the benchmark oracle and does not combine actions across replicas.
+All replica results remain available; the ensemble is a diagnostic method with
+its total execution cost recorded separately from ordinary single-run scores.
+An invalid replica fails the run. Empty answers and non-passing verifier outputs
+abstain from majority voting; no eligible answer fails selection. The root
+`ensemble.json` indexes all attempted replicas, including a failed replica, and
+the root `report.json` summarizes selection and total attempts/actions. Each
+`replicas/<index>/` directory retains its own `run_manifest.json`, report and
+`episodes/*/{result,episode}.json`. Inspect these child runs using the ordinary
+Episode evidence checks. Existing real-evaluation resume restrictions still apply.
+
+Workflow memory supports the existing `robotics` and `unified` adapters and
+working/persistent stores. A completed Episode contributes memory only after the
+controller judges it valid and the evaluator persists it; stage `finish` never
+creates an invented success or failure. For working memory, add this to the run
+recipe:
+
+```yaml
+memory:
+  mode: working
+  adapter: robotics
+```
+
+`cross_run` requires a persistent store. As in main, enabling it deliberately
+shares same-task memory across runs and ensemble replicas: later replicas may
+recall earlier outcomes. Without it, replica memory is isolated by run identity.
+Formal runs still reject memory.
+The existing Direct and single-Agent configurations retain `workflow: null`
+and their existing finish, external-runtime and memory behavior.
 
 `run_libero.sh` selects its existing Direct/native-Agent/Codex/Pi leaves and does
 not accept an arbitrary Workflow config; use the CLI command above for this leaf.

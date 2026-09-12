@@ -12,12 +12,17 @@ from alphaapollo.evolving.memory import (
     MemoryProvenance,
     MemoryScope,
 )
+from alphaapollo.reasoning.robotics.controller import (
+    EpisodeOutcome,
+    EpisodeResult,
+    EpisodeValidity,
+)
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.workflows.memory.adapter import WorkflowMemoryContext
 
 
 class RoboticsMemoryAdapter:
-    """Store only explicit terminal results from a Robotics environment episode.
+    """Store explicit environment terminals or controller-judged Episodes.
 
     With ``cross_run`` (#340) the terminal outcomes become explicit per-run
     evidence that outlives the run: lifetime turns ``PERSISTENT`` and the task
@@ -57,6 +62,8 @@ class RoboticsMemoryAdapter:
         context: WorkflowMemoryContext,
         scope: MemoryScope,
     ) -> MemoryEntry | None:
+        if isinstance(output, EpisodeResult):
+            return self._project_episode(output, context=context, scope=scope)
         if not isinstance(output, AgentResult) or not output.turns:
             return None
         # Environment identity, not terminal shape, is this projector's
@@ -101,6 +108,67 @@ class RoboticsMemoryAdapter:
             ),
             lifetime=MemoryLifetime.PERSISTENT if self._cross_run else MemoryLifetime.RUN,
         )
+
+    def _project_episode(
+        self,
+        result: EpisodeResult,
+        *,
+        context: WorkflowMemoryContext,
+        scope: MemoryScope,
+    ) -> MemoryEntry | None:
+        # A Workflow may complete between physical actions, with no terminal
+        # Agent turn. The controller still owns a measured Episode outcome;
+        # do not manufacture an Agent terminal to feed the legacy projector.
+        if result.validity is not EpisodeValidity.VALID or (
+            result.outcome is not EpisodeOutcome.SUCCESS
+            and result.outcome is not EpisodeOutcome.FAILURE
+        ):
+            return None
+        success = result.outcome is EpisodeOutcome.SUCCESS
+        record = {
+            "schema_version": 2,
+            "source": "robotics-controller",
+            "workflow_name": context.workflow_name,
+            "input_id": context.workflow_input.input_id,
+            "branch_index": context.branch_index,
+            "step_id": context.step_id,
+            "episode_id": result.spec.episode_id,
+            "profile_digest": result.spec.profile_digest,
+            "run_manifest_digest": result.spec.run_manifest_digest,
+            "success": success,
+            "termination_reason": result.terminal_reason,
+            "policy_steps": result.policy_steps,
+            "agent_summary": _episode_agent_summary(result),
+            "agent_summary_trust": "untrusted",
+        }
+        return MemoryEntry(
+            kind=MemoryKind.RESULT if success else MemoryKind.FAILURE,
+            content=json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+            scope=scope,
+            provenance=MemoryProvenance(
+                actor_id="robotics-controller",
+                source_event_id=result.spec.episode_id,
+                artifact_ids=(result.spec.episode_id,),
+            ),
+            lifetime=MemoryLifetime.PERSISTENT if self._cross_run else MemoryLifetime.RUN,
+        )
+
+
+def _episode_agent_summary(result: EpisodeResult) -> str:
+    """Read bounded, untrusted text from the controller's persisted evidence."""
+
+    for attempt in reversed(result.driver_attempts):
+        if attempt.decision is None:
+            continue
+        agent = attempt.decision.evidence.get("agent")
+        if not isinstance(agent, Mapping):
+            continue
+        trajectory = agent.get("trajectory")
+        if isinstance(trajectory, Mapping):
+            summary = trajectory.get("final_text")
+            if isinstance(summary, str):
+                return summary[:12_000]
+    return ""
 
 
 def _scalar_terminal_metadata(metadata: Mapping[str, object]) -> dict[str, object]:

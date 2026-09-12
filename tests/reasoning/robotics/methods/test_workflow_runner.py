@@ -169,7 +169,7 @@ class _Stages(AgentRuntime):
                         transition, done=False, success=None, termination_reason=None
                     )
                 turns.append(replace(turn, index=len(turns), environment_transition=transition))
-        reason = "max_turns" if self.runner.remaining_agent_turns() == 0 else "completed"
+        reason = "max_turns" if self.runner.remaining_environment_turns() == 0 else "completed"
         return [
             AgentResult(
                 task_id=root.task_id,
@@ -299,7 +299,7 @@ def test_total_turn_budget_counts_prose_across_stages_and_has_exact_evidence():
     assert len(generation.requests) == 2
     assert outcome.termination_reason == "max_turns"
     assert outcome.evidence["method_budget"] == {
-        "kind": "agent_turns",
+        "kind": "environment_turns",
         "limit": 2,
         "used": 2,
         "exhausted": True,

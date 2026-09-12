@@ -227,7 +227,11 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
 
             return _monotonic() - started
 
-        stored = self._persist(index, spec, result, elapsed_seconds)
+        try:
+            stored = self._persist(index, spec, result, elapsed_seconds)
+        except BaseException:
+            self._settle_episode_memory(result, accepted=False)
+            raise
 
         # Read again after persistence so a concurrently latched fatal error is
         # not published as an ordinary invalid result.  Preserve an error seen
@@ -241,7 +245,7 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
         # hand. An invalid or fatal Episode is infrastructure noise, so its
         # trajectory is dropped rather than stored as evidence about the task.
         self._settle_episode_memory(
-            spec.episode_id,
+            result,
             accepted=result.validity is EpisodeValidity.VALID and fatal is None,
         )
         if fatal is not None:
@@ -251,7 +255,7 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
             ) from fatal
         return stored
 
-    def _settle_episode_memory(self, episode_id: str, *, accepted: bool) -> None:
+    def _settle_episode_memory(self, result: EpisodeResult, *, accepted: bool) -> None:
         """Tell a memory-carrying method whether this Episode was accepted.
 
         Optional by design: only the Agentic method carries episode memory, and
@@ -259,11 +263,14 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
         persisted.
         """
 
-        settle = getattr(self._method, "settle_episode_memory", None)
-        if not callable(settle):
-            return
         try:
-            settle(episode_id=episode_id, accepted=accepted)
+            settle_result = getattr(self._method, "settle_episode_result", None)
+            if callable(settle_result):
+                settle_result(result=result, accepted=accepted)
+                return
+            settle = getattr(self._method, "settle_episode_memory", None)
+            if callable(settle):
+                settle(episode_id=result.spec.episode_id, accepted=accepted)
         except Exception:
             logger.exception("robotics episode memory settle failed; episode result preserved")
 

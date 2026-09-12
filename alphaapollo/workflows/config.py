@@ -854,10 +854,10 @@ class RunConfig:
                     raise ConfigError(
                         "robotics_evaluation non-agent execution requires workflow: null"
                     )
-                if self.workflow.ensemble is not None:
+                if self.workflow.ensemble is not None and self.execution.scope == "formal":
                     raise ConfigError(
-                        "robotics_evaluation workflow rejects ensemble: branches cannot "
-                        "share a mutable simulator episode"
+                        "Robotics Workflow ensemble requires diagnostic scope: its independent "
+                        "attempts exceed the Profile's formal rollout schedule"
                     )
                 conflicts = {"runtime", "system_prompt"}.intersection(self.driver.options)
                 if conflicts:
@@ -868,13 +868,6 @@ class RunConfig:
                 _require_positive_int(
                     self.driver.options.get("max_turns"), "driver.options.max_turns"
                 )
-                if self.memory is not None:
-                    raise ConfigError(
-                        "Robotics Workflow memory is not supported yet: episode memory "
-                        "must consume the controller's final outcome, including Workflow "
-                        "completion and shared-budget stops; use the single-Agent path "
-                        "for memory-enabled evaluation"
-                    )
             if driver_type in {"fake", "direct"} and runtimes:
                 raise ConfigError(
                     f"robotics_evaluation {driver_type} driver requires runtimes: {{}}"

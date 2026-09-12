@@ -73,6 +73,7 @@ def _compose(tmp_path, monkeypatch, *, budget=20, success_after=None, fail_revie
         verifier_specs=verifier_specs,
         adapter=adapter,
         load_artifact=lambda _ref: b"",
+        root=tmp_path,
         owned=owned,
     )
     backend = _Backend(
@@ -154,7 +155,7 @@ def test_total_agent_budget_includes_planning_and_verification(tmp_path, monkeyp
     assert len(requests) == 4
     evidence = _evidence(result)
     assert evidence["method_budget"] == {
-        "kind": "agent_turns",
+        "kind": "environment_turns",
         "limit": 4,
         "used": 4,
         "exhausted": True,
@@ -205,14 +206,10 @@ def test_workflow_failure_retains_completed_stage_evidence(tmp_path, monkeypatch
     assert len(evidence["trajectory"]["turns"]) == 1
 
 
-def test_workflow_composition_persists_manifest_and_episode_before_cleanup(tmp_path, monkeypatch):
-    import alphaapollo.common.generation.vla as vla_module
+def _prepared_workflow_config(tmp_path):
     from alphaapollo.data_preprocess.core import BuildRequest, OutputFormat, prepare_dataset
     from alphaapollo.data_preprocess.robotics._prepare_libero.rows import canonical_normalizer
-    from alphaapollo.workflows.data import load_prepared_inputs
-    from alphaapollo.workflows.robotics import run_robotics_evaluation
     from tests.workflows.test_robotics_evaluation import _real_libero_input
-    from tests.workflows.test_robotics_resources import _install_healthy_policy
 
     raw = _workflow_raw_config(tmp_path)
     for resource in raw["runtimes"].values():
@@ -265,6 +262,16 @@ def test_workflow_composition_persists_manifest_and_episode_before_cleanup(tmp_p
         "task_payload_key": "env_payload",
         "task_payload_envelope": "robot_task",
     }
+    return raw, expected_input
+
+
+def test_workflow_composition_persists_manifest_and_episode_before_cleanup(tmp_path, monkeypatch):
+    import alphaapollo.common.generation.vla as vla_module
+    from alphaapollo.workflows.data import load_prepared_inputs
+    from alphaapollo.workflows.robotics import run_robotics_evaluation
+    from tests.workflows.test_robotics_resources import _install_healthy_policy
+
+    raw, expected_input = _prepared_workflow_config(tmp_path)
     policies = _install_healthy_policy(monkeypatch)
     backend = _Backend(
         initial_observation=RobotObservation(state={}),
