@@ -344,7 +344,54 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             },
         )
 
-    def step(self, action: Any) -> EnvironmentTransition:
+    def current_input(self) -> EnvironmentInitResult:
+        """Project the live episode for another agent without resetting its state.
+
+        The caller borrows this Environment; it does not acquire another reset
+        or cleanup right. Observation history and the last public tool feedback
+        remain attached to the same episode.
+        """
+
+        self._require_session()
+        observation, status = self._observe_episode()
+        if status.done:
+            raise EnvironmentLifecycleError("cannot start another agent on a terminal episode")
+        payload = observation_payload(
+            self._last_result,
+            request=self._last_request,
+            observation=observation,
+            environment_terminated=False,
+            environment_success=None,
+            next_action_required=True,
+            feedback_mode=self._feedback_mode,
+        )
+        payload["turns_used"] = self._turns_used
+        payload["episode_steps_used"] = self._steps_used
+        self._remember_observation(payload, observation)
+        observation_text = format_observation(payload)
+        self._last_observation_text = observation_text
+        self._last_image_blocks = self._load_images(observation)
+        return EnvironmentInitResult(
+            observation=initial_model_content(
+                instruction=self._instruction,
+                observation_text=observation_text,
+                image_blocks=self._last_image_blocks,
+            ),
+            metadata={
+                "session": self._session.snapshot(),
+                "task_id": self._task_id,
+                "benchmark": self._benchmark,
+                "max_turns": self._max_turns,
+                "max_episode_steps": self._max_episode_steps,
+            },
+        )
+
+    def step(
+        self,
+        action: Any,
+        *,
+        allowed_tool_ids: frozenset[str] | None = None,
+    ) -> EnvironmentTransition:
         """Validate one agent turn, dispatch its tool, then observe the episode.
 
         Prose only requests feedback. ``finish`` records a claim without tool
@@ -387,6 +434,21 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         request = projected
         self._last_request = request
         self._last_call_id = request.call_id
+
+        # Runtime grants may narrow the episode catalog for an individual
+        # agent. Check before local observation/finish dispatch as well as the
+        # executable bridge: local tools must not bypass a role's grant.
+        if allowed_tool_ids is not None and request.tool_id not in allowed_tool_ids:
+            return self._reject_tool(
+                ToolError(
+                    stage="policy",
+                    code="tool_not_allowed",
+                    message=f"tool {request.tool_id!r} is not granted to this agent",
+                    tool_id=request.tool_id,
+                    call_id=request.call_id,
+                ),
+                request=request,
+            )
 
         catalog = self._finish_catalog if request.tool_id == self._finish_tool_id else self._catalog
         resolved = catalog.resolve(request)

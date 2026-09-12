@@ -1001,6 +1001,20 @@ def test_later_chunk_failure_retains_each_attempt_once(
     ("stop", "budget", "horizon", "validity", "reason"),
     [
         ("max_turns", {}, 2, EpisodeValidity.EVIDENCE_INVALID, "evidence_invalid"),
+        (
+            "max_turns",
+            {"kind": [], "limit": 3, "used": 3, "exhausted": True},
+            2,
+            EpisodeValidity.EVIDENCE_INVALID,
+            "evidence_invalid",
+        ),
+        (
+            "max_turns",
+            {"kind": "environment_turns", "limit": 3, "used": 3, "exhausted": True},
+            2,
+            EpisodeValidity.VALID,
+            "driver_stop:method_budget_exhausted",
+        ),
         ("internal_error", {}, 2, EpisodeValidity.SYSTEM_INVALID, "system_invalid"),
         (
             "max_turns",

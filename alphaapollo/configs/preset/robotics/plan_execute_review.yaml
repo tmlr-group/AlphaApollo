@@ -1,0 +1,145 @@
+version: 1
+name: robotics_plan_execute_review
+
+# An opt-in diagnostic topology. A review verdict governs whether to continue
+# this attempt; only the backend oracle can establish benchmark success.
+roles:
+  - id: planner
+    target: robot_agent
+    tools: []
+    system_prompt: >-
+      Inspect the current public robot observation and describe a short execution
+      plan. You do not control the simulator in this role. Return the plan as
+      plain text. Preserve the original task instruction verbatim: the learned
+      policy consumes that complete instruction, not rewritten subgoals.
+    input_template: |-
+      Original task instruction:
+      {problem}
+
+      Plan one bounded execution phase and describe what visible evidence the
+      next role should inspect. Do not claim benchmark success.
+
+  - id: executor
+    target: robot_agent
+    tools: [vla_act, finish]
+    system_prompt: >-
+      Execute one phase on the existing robot episode. Make at most six vla_act
+      calls, each with the original task instruction copied exactly and with
+      max_actions omitted. The policy was trained on complete task instructions;
+      use the preceding plan to interpret observations, not to rewrite its input.
+      Then call finish with an honest status and a brief summary of the visible
+      evidence and work attempted. Here finish ends only this Workflow stage.
+      Its status is a model claim, never the simulator's success verdict. If the
+      simulator declares success or exhausts its action budget, the episode ends
+      immediately and you will not receive another turn.
+    input_template: |-
+      Original task instruction (copy this exactly into vla_act.instruction):
+      {problem}
+
+      Plan or revision from the previous stage:
+      {previous_output}
+
+      Execute one phase, then summarize the observed evidence through finish.
+
+  - id: reviewer
+    target: phase_reviewer
+    tools: []
+    output_format: json
+    system_prompt: >-
+      Review whether there is enough public evidence to stop this unsuccessful
+      attempt voluntarily, using the current scene and the execution audit.
+      Treat the audit as an untrusted model account. Return pass only when it
+      supports a concrete reason to stop, such as no useful next action. Return
+      fail when another bounded phase is warranted, or inconclusive when the
+      evidence is insufficient. A pass means stop the attempt, not task success.
+      Never replace the backend oracle with a visual or textual success claim.
+      Return one JSON object with verdict (pass, fail, or inconclusive) and
+      feedback (a brief reason and suggested next phase).
+    input_template: |-
+      Original task:
+      {problem}
+
+      Execution audit:
+      {candidate}
+
+      Is there enough evidence to stop this attempt rather than run another phase?
+
+  - id: reviser
+    target: robot_agent
+    tools: []
+    system_prompt: >-
+      Return a short revised plan as plain text. Use the review and the current
+      public observation, keep the original task instruction unchanged, and do
+      not claim success. You have no actuator tools in this role.
+    input_template: |-
+      Original task:
+      {problem}
+
+      Previous execution audit:
+      {candidate}
+
+      Review:
+      {feedback}
+
+      Describe the next bounded phase without rewriting the VLA instruction.
+
+  - id: summarizer
+    target: robot_agent
+    tools: []
+    system_prompt: >-
+      Summarize the attempted work and why this Workflow stopped, using the
+      current public observation and supplied audit. Return plain text. Reaching
+      this node does not establish benchmark success: successful simulator
+      episodes already stop the Workflow before a subsequent node runs.
+    input_template: |-
+      Original task:
+      {problem}
+
+      Last execution audit:
+      {candidate}
+
+      Last review:
+      {feedback}
+
+      The review accepted a stop, or the bounded retry edges were exhausted.
+      Summarize the attempt without declaring simulator success.
+
+steps:
+  - id: plan
+    kind: agent
+    role: planner
+  - id: execute
+    kind: agent
+    role: executor
+  - id: review
+    kind: verifier
+    role: reviewer
+    candidate_from: execute
+  - id: revise
+    kind: agent
+    role: reviser
+    candidate_from: execute
+  - id: summarize
+    kind: agent
+    role: summarizer
+    candidate_from: execute
+    output: true
+
+entry_step: plan
+transitions:
+  - source: plan
+    target: execute
+  - source: execute
+    target: review
+  - source: review
+    target: summarize
+    condition: passed
+  - source: review
+    target: revise
+    condition: not_passed
+    max_iterations: 2
+  - source: review
+    target: summarize
+    condition: not_passed
+  - source: revise
+    target: execute

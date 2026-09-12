@@ -1,0 +1,157 @@
+"""Normalized verifier evidence using constructed graph and runtime fixtures."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+import pytest
+
+from alphaapollo.reasoning.robotics import AgenticRunFailure
+from alphaapollo.reasoning.runtime import AgentTask
+from alphaapollo.reasoning.runtime.evidence import json_value
+from alphaapollo.reasoning.verification import AgentVerifier, AgentVerifierConfig
+from alphaapollo.workflows.config import parse_workflow_config
+from alphaapollo.workflows.records import Workflow
+from alphaapollo.workflows.robotics_workflow import RoboticsWorkflowRuntime
+from tests.workflows.core.test_executor import FakeRuntime, FakeVerifier
+
+
+class _LiveEpisode:
+    def episode_done(self) -> bool:
+        return False
+
+    def remaining_environment_turns(self) -> int:
+        return 20
+
+
+def _graph(*, fail_at: str | None = None):
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "verifier-evidence",
+                "roles": [
+                    {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+                    {"id": "checker", "target": "custom"},
+                    {"id": "reviewer", "target": "agent"},
+                    {"id": "finalizer", "target": "runtime", "system_prompt": "final"},
+                ],
+                "steps": [
+                    {"id": "solve", "kind": "agent", "role": "solver"},
+                    {"id": "check", "kind": "verifier", "role": "checker"},
+                    {"id": "review", "kind": "verifier", "role": "reviewer"},
+                    {"id": "final", "kind": "agent", "role": "finalizer", "output": True},
+                ],
+                "entry_step": "solve",
+                "transitions": [
+                    {"source": "solve", "target": "check"},
+                    {"source": "check", "target": "review"},
+                    {"source": "review", "target": "final"},
+                ],
+            }
+        )
+    )
+
+    def answer(task: AgentTask) -> str:
+        if task.system == fail_at:
+            raise RuntimeError(f"{fail_at} unavailable")
+        if task.system == "review":
+            return json.dumps(
+                {"verdict": "pass", "feedback": "agent judgment", "details": {"checked": True}}
+            )
+        return "actual candidate"
+
+    runtime = FakeRuntime(answer)
+    graph = RoboticsWorkflowRuntime(
+        workflow, _LiveEpisode(), {"runtime": runtime, "judge": runtime}
+    )
+
+    class CustomVerifier(FakeVerifier):
+        def verify_batch(self, requests):
+            if fail_at == "check":
+                raise RuntimeError("custom checker unavailable")
+            results = super().verify_batch(requests)
+            return [
+                replace(result, feedback="custom judgment", details={"recomputed": True})
+                for result in results
+            ]
+
+    custom = CustomVerifier(lambda _request: "pass")
+    agent = AgentVerifier(
+        graph.runtimes["judge"],
+        AgentVerifierConfig(
+            system_prompt="review",
+            input_template="{problem}\n{candidate}",
+            role="reviewer",
+            model="fixture",
+            tools=(),
+            output_format="json",
+        ),
+    )
+    graph.bind_verifiers({"custom": custom, "agent": agent})
+    return graph
+
+
+def test_custom_and_agent_verifier_outputs_are_preserved_without_duplicate_trajectories() -> None:
+    result = _graph().run(AgentTask(task_id="episode", system="episode", prompt="robot task"))
+    workflow = json_value(result.metadata["workflow"])
+
+    assert workflow["status"] == "completed"
+    assert [step["step_id"] for step in workflow["steps"]] == ["solve", "check", "review", "final"]
+    assert [stage["step_id"] for stage in workflow["stages"]] == ["solve", "review", "final"]
+    custom, agent = workflow["verifications"]
+    assert [custom["step_id"], agent["step_id"]] == ["check", "review"]
+    assert custom["output"]["feedback"] == "custom judgment"
+    assert custom["output"]["details"] == {"recomputed": True}
+    assert custom["output"]["agent_trajectory_ref"] is None
+    assert agent["output"]["feedback"] == "agent judgment"
+    assert agent["output"]["details"]["checked"] is True
+    assert agent["output"]["agent_trajectory_ref"] == workflow["stages"][1]["invocation_id"]
+    for verification in (custom, agent):
+        output = verification["output"]
+        assert output["verdict"] == "pass"
+        assert output["candidate"] == "actual candidate"
+        assert output["candidate_ref"] == workflow["stages"][0]["invocation_id"]
+        assert output["candidate_sha256"] == verification["candidate_sha256"]
+        assert output["request_id"] == verification["request_id"]
+        assert "agent_result" not in output and "turns" not in output
+        assert verification["error_type"] is None
+
+
+@pytest.mark.parametrize("fail_at", ["final", "review", "check"])
+def test_verifier_evidence_survives_later_runtime_or_verifier_failure(fail_at: str) -> None:
+    with pytest.raises(AgenticRunFailure) as caught:
+        _graph(fail_at=fail_at).run(
+            AgentTask(task_id="episode", system="episode", prompt="robot task")
+        )
+
+    workflow = caught.value.evidence["workflow"]
+    assert workflow["status"] == "failed"
+    assert workflow["steps"] is None
+    verifications = workflow["verifications"]
+    if fail_at == "check":
+        assert len(verifications) == 1
+        assert verifications[0]["output"] is None
+        assert verifications[0]["error_type"] == "RuntimeError"
+        assert [stage["step_id"] for stage in workflow["stages"]] == ["solve"]
+    else:
+        assert len(verifications) == 2
+        assert verifications[0]["output"]["feedback"] == "custom judgment"
+        if fail_at == "review":
+            assert verifications[1]["output"] is None
+            assert verifications[1]["error_type"] == "RuntimeError"
+        else:
+            assert verifications[1]["output"]["feedback"] == "agent judgment"
+            assert verifications[1]["error_type"] is None
+        assert workflow["stages"][-1]["error_type"] == "RuntimeError"
+
+
+def test_verifier_evidence_does_not_leak_between_episodes() -> None:
+    graph = _graph()
+    graph.run(AgentTask(task_id="first", system="episode", prompt="first task"))
+    result = graph.run(AgentTask(task_id="second", system="episode", prompt="second task"))
+    verifications = result.metadata["workflow"]["verifications"]
+
+    assert len(verifications) == 2
+    assert all(verification["request_id"].startswith("second:") for verification in verifications)

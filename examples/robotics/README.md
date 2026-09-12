@@ -6,17 +6,20 @@ see [RoboCasa v24](ROBOCASA_V24.md) and
 
 ## Canonical OpenPI evaluation runs
 
-The two leaves under `configs/runs/` exercise the shared evaluator through its
+The run leaves under `configs/runs/` exercise the shared evaluator through its
 one canonical CLI:
 
 - `libero_openpi_pi05_direct.yaml` calls OpenPI directly and lets the evaluator
   execute five actions from every native ten-action prediction;
 - `libero_openpi_pi05_agentic.yaml` adds an AlphaApollo Agent that can use only
   `vla_act` and `finish`. The Agent attaches to the already-reset Episode and
-  cannot reset, close, or step the raw Backend outside the controller ledger.
+  cannot reset, close, or step the raw Backend outside the controller ledger;
+- `libero_openpi_pi05_workflow.yaml` opts into configurable planning, execution,
+  review and bounded retry stages sharing that same Episode. See
+  [Workflow configuration](#workflow-configuration) below.
 
-The Agent's tool grant is `runtimes.<name>.options.tools`. Both shipped leaves
-grant `[vla_act, finish]`; an evaluation Agent may additionally be granted
+For a single-Agent run, the tool grant is `runtimes.<name>.options.tools`.
+The native Agent leaf grants `[vla_act, finish]`; an evaluation Agent may additionally be granted
 `move_to`, `set_gripper`, `retreat`, `rotate_wrist`, `view_env_state`,
 `segment`, and `detect_objects`. An explicit grant may select any non-empty
 subset of these supported tools; omitted tools are neither advertised nor
@@ -92,7 +95,7 @@ output. `alphaapollo/configs/deployment/openpi/{local,remote}.yaml` owns how the
 OpenPI service is reached or launched. Duplicating a Profile-owned field in a
 run, deployment, runtime, or Backend config is a preflight error.
 
-Both runnable leaves select the managed `local` deployment. To use an
+The Direct, native Agent and Workflow leaves select the managed `local` deployment. To use an
 operator-owned service, copy the desired run leaf and change only its deployment
 default from `local` to `remote`, then fill the host, port, and expected public
 checkpoint identity in that deployment selection. The external recipe contains
@@ -212,6 +215,151 @@ python -m alphaapollo.workflows.main \
   --set "dataset.path=${ALPHAAPOLLO_LIBERO_DATASET}/public/test.jsonl" \
   --set "dataset.task_payload_path=${ALPHAAPOLLO_LIBERO_DATASET}/private/test.jsonl"
 ```
+
+### Workflow configuration
+
+`libero_openpi_pi05_workflow.yaml` uses the same prepared dataset, OpenPI
+deployment and model environment variables as the native Agent example above.
+Run it through the canonical CLI, with fresh output and recording directories:
+
+```bash
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/workflow
+export ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT=/absolute/path/to/run/workflow-artifacts
+
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml \
+  --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
+  --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/workflow'
+```
+
+The opt-in topology is defined in
+[`plan_execute_review.yaml`](../../alphaapollo/configs/preset/robotics/plan_execute_review.yaml):
+
+```mermaid
+flowchart LR
+    plan --> execute --> review
+    review -->|passed| summarize
+    review -->|not_passed, at most twice| revise
+    revise --> execute
+    review -->|retry limit reached| summarize
+```
+
+The reviewer decides whether public evidence warrants voluntarily stopping this
+attempt. Its `pass` means stop, and its `fail` or `inconclusive` asks for another
+bounded execution phase. These are method decisions: they do not establish
+benchmark success. The example demonstrates orchestration and makes no claim
+that this strategy improves the existing Agent baseline.
+
+All roles use the native `robot_agent` runtime; each role declares its own prompt
+and tools. The runtime's shared `tools` list is empty: runtime grants are added
+to each role's grant, so a shared actuator grant would also reach the planner
+and reviewer. Planner, reviewer, reviser and summarizer have an empty tool grant and
+finish on a text response. The executor receives `vla_act` and `finish`.
+An accepted `finish` ends only its stage. Its validated `summary` becomes the
+stage output even when the response includes other text; the original response
+remains in the trajectory. It neither resets the simulator nor turns an Agent's
+status claim into the oracle's answer. VLA calls retain the original benchmark
+instruction verbatim; planning text is separate context.
+
+| Setting | Meaning in this example |
+| --- | --- |
+| `driver.options.max_turns: 60` | Total Environment interactions for the whole Episode, including planning submissions, rejected calls, retries and AgentVerifier submissions. Native runtimes step once per generation; external runtimes step once per bridged action or final submission. |
+| `runtimes.robot_agent.options.max_turns: 7` | Maximum generations for one stage invocation. Reaching it permits the graph to continue if the Episode and total budget remain live. |
+| `transitions[].max_iterations: 2` | At most two traversals of the review-to-revise retry edge. |
+| Profile `policy_horizon` | Total executed simulator actions across all stages; the controller remains its authority. |
+
+The simulator is reset and settled once. Stages share the latest public
+observation, the Episode's bounded image-observation history, VLA provider and
+cumulative action budget. Each Runtime invocation starts its own conversation;
+templates pass stage outputs through `{previous_output}` or `{candidate}` and
+verifier feedback through `{feedback}`. Native success, exhausted Episode
+budgets or fatal errors stop scheduling further stages, even before the
+configured summary node. The controller decides the final Episode result.
+
+To customize the graph, copy the topology preset and set `workflow` in the run
+recipe to its path, or provide an inline `workflow` mapping. Roles own runtime
+selection and prompts, so omit `driver.options.runtime` and
+`driver.options.system_prompt` when `workflow` is configured. Keep an explicit
+positive `driver.options.max_turns`. Keep runtime `tools: []` when grants should
+be role-specific. Each stage enforces its effective grant, including the local
+`inspect_image`, `review_history` and `finish` tools.
+
+Roles may use native `alphaapollo` or existing `external` runtimes, including a
+mixture in one graph. External evaluation remains diagnostic. To use Codex for
+the example, change the runtime defaults entry to
+`runtime@runtimes.robot_agent: external` and replace the entire `robot_agent`
+runtime block with:
+
+```yaml
+robot_agent:
+  type: external
+  options:
+    agent: codex
+    model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL}
+    tools: []
+    post_termination_grace_s: 30
+    session:
+      model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL}
+      timeout_s: 900
+      sandbox: read-only
+```
+
+The installed external Agent owns its model connection and internal loop.
+Its session timeout and other configured limits remain in effect. The shared
+`max_turns` prevents further Environment interactions after exhaustion; it
+cannot cap model calls hidden inside an external process. Evidence records
+`usage.environment_turns` separately from the reconstructed trajectory's
+`usage.agent_turns`. One external generation may dispatch several tools.
+
+An `ensemble` runs replicas sequentially with separate simulators, resets,
+budgets, resources and persisted Episode results. Add this to the topology:
+
+```yaml
+ensemble:
+  replicas: 3
+  strategy: majority_vote
+  selection_key: exact_text
+```
+
+It uses the shared `first` or `majority_vote`
+output-selection policy, with `exact_text` or `declared_answer` keys. Selection
+does not use the benchmark oracle and does not combine actions across replicas.
+All replica results remain available; the ensemble is a diagnostic method with
+its total execution cost recorded separately from ordinary single-run scores.
+An invalid replica fails the run. Empty answers and non-passing verifier outputs
+abstain from majority voting; no eligible answer fails selection. The root
+`ensemble.json` indexes all attempted replicas, including a failed replica, and
+the root `report.json` summarizes selection and total attempts/actions. Each
+`replicas/<index>/` directory retains its own `run_manifest.json`, report and
+`episodes/*/{result,episode}.json`. Inspect these child runs using the ordinary
+Episode evidence checks. Existing real-evaluation resume restrictions still apply.
+
+Workflow memory supports the existing `robotics` and `unified` adapters and
+working/persistent stores. A completed Episode contributes memory only after the
+controller judges it valid and the evaluator persists it; stage `finish` never
+creates an invented success or failure. For working memory, add this to the run
+recipe:
+
+```yaml
+memory:
+  mode: working
+  adapter: robotics
+```
+
+`cross_run` requires a persistent store. As in main, enabling it deliberately
+shares same-task memory across runs and ensemble replicas: later replicas may
+recall earlier outcomes. Without it, replica memory is isolated by run identity.
+Formal runs still reject memory.
+The existing Direct and single-Agent configurations retain `workflow: null`
+and their existing finish, external-runtime and memory behavior.
+
+`run_libero.sh` selects its existing Direct/native-Agent/Codex/Pi leaves and does
+not accept an arbitrary Workflow config; use the CLI command above for this leaf.
+The same three JSONL dataset overrides and `local`/`remote` deployment selection
+described above also apply. Evidence contains the ordered stage invocations and
+their boundaries alongside the Episode trajectory and action ledger.
+
+### External single-Agent runtimes
 
 Codex and Pi use the shared external-agent CLI adapters and Apollo MCP bridge.
 The diagnostic recipes grant `vla_act` and `finish` and schedule one episode:

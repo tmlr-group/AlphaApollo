@@ -833,20 +833,8 @@ class RunConfig:
                 raise ConfigError(
                     "workflow execution rejects evaluation_profile, deployment, and driver"
                 )
-            roles = {role.id: role for role in self.workflow.roles}
-            for step in self.workflow.steps:
-                role = roles[step.role]
-                available = runtimes if step.kind == "agent" else verifiers
-                resource_kind = "runtime" if step.kind == "agent" else "verifier"
-                if role.target not in available:
-                    raise ConfigError(
-                        f"step {step.id!r} role {role.id!r} targets unknown {resource_kind} "
-                        f"{role.target!r}"
-                    )
         else:
-            if self.workflow is not None:
-                raise ConfigError("robotics_evaluation execution requires workflow: null")
-            if verifiers:
+            if self.workflow is None and verifiers:
                 raise ConfigError("robotics_evaluation execution requires verifiers: {}")
             if self.evaluation_profile is None:
                 raise ConfigError("robotics_evaluation execution requires evaluation_profile")
@@ -861,6 +849,25 @@ class RunConfig:
                 raise ConfigError(
                     "robotics_evaluation driver.type must be 'fake', 'direct', or 'agent'"
                 )
+            if self.workflow is not None:
+                if driver_type != "agent":
+                    raise ConfigError(
+                        "robotics_evaluation non-agent execution requires workflow: null"
+                    )
+                if self.workflow.ensemble is not None and self.execution.scope == "formal":
+                    raise ConfigError(
+                        "Robotics Workflow ensemble requires diagnostic scope: its independent "
+                        "attempts exceed the Profile's formal rollout schedule"
+                    )
+                conflicts = {"runtime", "system_prompt"}.intersection(self.driver.options)
+                if conflicts:
+                    raise ConfigError(
+                        "robotics Workflow roles own runtime and prompts; remove "
+                        f"driver.options fields: {sorted(conflicts)}"
+                    )
+                _require_positive_int(
+                    self.driver.options.get("max_turns"), "driver.options.max_turns"
+                )
             if driver_type in {"fake", "direct"} and runtimes:
                 raise ConfigError(
                     f"robotics_evaluation {driver_type} driver requires runtimes: {{}}"
@@ -873,7 +880,7 @@ class RunConfig:
                     raise ConfigError(
                         f"robotics_evaluation {driver_type} driver requires deployment"
                     )
-            if driver_type == "agent":
+            if driver_type == "agent" and self.workflow is None:
                 runtime = self.driver.options.get("runtime")
                 _require_non_empty_string(runtime, "driver.options.runtime")
                 assert isinstance(runtime, str)
@@ -882,34 +889,45 @@ class RunConfig:
                         "robotics_evaluation agent driver requires runtimes to contain exactly "
                         f"driver.options.runtime {runtime!r}"
                     )
-            if self.memory is not None:
-                # Memory reaches the episode loop through the agent driver's
-                # runner. Under any other driver there is no agent prompt to
-                # recall into, and accepting the block would read as honored
-                # while doing nothing.
-                if driver_type != "agent":
+
+        if self.workflow is not None:
+            roles = {role.id: role for role in self.workflow.roles}
+            for step in self.workflow.steps:
+                role = roles[step.role]
+                available = runtimes if step.kind == "agent" else verifiers
+                resource_kind = "runtime" if step.kind == "agent" else "verifier"
+                if role.target not in available:
                     raise ConfigError(
-                        "robotics_evaluation memory requires driver.type='agent'; "
-                        f"got {driver_type!r}"
+                        f"step {step.id!r} role {role.id!r} targets unknown {resource_kind} "
+                        f"{role.target!r}"
                     )
-                # Recall shares one task's outcomes across its rollouts, which
-                # a formal score samples as independent repetitions.
-                if self.execution.scope == "formal":
-                    raise ConfigError(
-                        "robotics_evaluation memory requires execution.scope='diagnostic'; "
-                        "recall shares evidence across the rollouts a formal score samples"
-                    )
-                # `adapter` defaults to 'verification', which projects verifier
-                # verdicts and returns nothing for this route's terminal
-                # AgentResult. Left to the default, `memory: {mode: working}`
-                # would compose, run, and store nothing -- the silent no-op the
-                # other checks here exist to prevent.
-                if self.memory.adapter not in {"robotics", "unified"}:
-                    raise ConfigError(
-                        "robotics_evaluation memory requires memory.adapter='robotics' or "
-                        f"'unified'; got {self.memory.adapter!r}, which projects no robotics "
-                        "episode outcome"
-                    )
+        if self.execution.mode == "robotics_evaluation" and self.memory is not None:
+            # Memory reaches the episode loop through the agent driver's
+            # runner. Under any other driver there is no agent prompt to
+            # recall into, and accepting the block would read as honored
+            # while doing nothing.
+            if driver_type != "agent":
+                raise ConfigError(
+                    f"robotics_evaluation memory requires driver.type='agent'; got {driver_type!r}"
+                )
+            # Recall shares one task's outcomes across its rollouts, which
+            # a formal score samples as independent repetitions.
+            if self.execution.scope == "formal":
+                raise ConfigError(
+                    "robotics_evaluation memory requires execution.scope='diagnostic'; "
+                    "recall shares evidence across the rollouts a formal score samples"
+                )
+            # `adapter` defaults to 'verification', which projects verifier
+            # verdicts and returns nothing for this route's terminal
+            # AgentResult. Left to the default, `memory: {mode: working}`
+            # would compose, run, and store nothing -- the silent no-op the
+            # other checks here exist to prevent.
+            if self.memory.adapter not in {"robotics", "unified"}:
+                raise ConfigError(
+                    "robotics_evaluation memory requires memory.adapter='robotics' or "
+                    f"'unified'; got {self.memory.adapter!r}, which projects no robotics "
+                    "episode outcome"
+                )
 
 
 # ---- 2. Loading and Hydra composition -------------------------------------

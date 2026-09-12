@@ -1,12 +1,10 @@
 """Workflow memory for the robotics evaluation route.
 
-The evaluation route has no Workflow topology and no step loop, so it cannot
-reach memory the way :mod:`alphaapollo.workflows.run` wires it. What it has is
-an episode loop, and an episode is the unit an agent can learn from: the
-Environment's terminal verdict for attempt *n* is exactly the evidence attempt
-*n+1* wants. This module is the seam between the two — it owns the session
-lifetime and the Workflow-side value types, and hands the Reasoning layer a
-small ``EpisodeMemory`` it can call without importing Workflows.
+An episode, rather than an individual Workflow stage, is the learning unit.
+The controller's persisted verdict for attempt *n* is the evidence attempt
+*n+1* can recall. This module owns the session lifetime and Workflow-side value
+types, and hands Reasoning a small ``EpisodeMemory`` implementation. The legacy
+single-Agent path keeps its terminal AgentResult projection.
 """
 
 from __future__ import annotations
@@ -14,6 +12,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from alphaapollo.reasoning.robotics.controller import EpisodeResult
 from alphaapollo.workflows.config import (
     ConfigError,
     MemoryConfig,
@@ -42,10 +41,13 @@ _EPISODE_STEP_ID = "episode"
 class RoboticsEpisodeMemory:
     """Adapt one :class:`WorkflowMemorySession` to the episode loop."""
 
-    def __init__(self, session: WorkflowMemorySession) -> None:
+    def __init__(
+        self, session: WorkflowMemorySession, *, controller_outcomes: bool = False
+    ) -> None:
         if not isinstance(session, WorkflowMemorySession):
             raise TypeError("session must be a WorkflowMemorySession")
         self._session = session
+        self._controller_outcomes = controller_outcomes
         # episode_id -> the trajectory awaiting the evaluator's verdict.
         self._staged: dict[str, tuple[str, str, object]] = {}
 
@@ -105,6 +107,29 @@ class RoboticsEpisodeMemory:
             # score; losing its memory entry must not lose the episode.
             logger.exception("robotics episode memory write failed; episode result preserved")
 
+    def settle_result(self, *, result: EpisodeResult, accepted: bool) -> None:
+        """Store one accepted controller outcome after its evidence is durable."""
+
+        if not isinstance(result, EpisodeResult):
+            raise TypeError("result must be an EpisodeResult")
+        episode_id = result.spec.episode_id
+        if not self._controller_outcomes:
+            self.settle(episode_id=episode_id, accepted=accepted)
+            return
+        staged = self._staged.pop(episode_id, None)
+        if staged is None or not accepted:
+            return
+        task_key, instruction, _agent_result = staged
+        try:
+            self._session.observe_output(
+                WorkflowInput(input_id=task_key, problem=instruction),
+                branch_index=_EPISODE_BRANCH_INDEX,
+                step_id=_EPISODE_STEP_ID,
+                output=result,
+            )
+        except Exception:
+            logger.exception("robotics episode memory write failed; episode result preserved")
+
 
 def build_robotics_episode_memory(
     config: RunConfig,
@@ -160,7 +185,7 @@ def build_robotics_episode_memory(
         run_id=run_id,
         journal_path=directory / "workflow-memory.jsonl",
     )
-    return RoboticsEpisodeMemory(session)
+    return RoboticsEpisodeMemory(session, controller_outcomes=config.workflow is not None)
 
 
 __all__ = ["RoboticsEpisodeMemory", "build_robotics_episode_memory"]

@@ -158,6 +158,132 @@ def test_batch_branching_routing_and_input_order() -> None:
     assert results[0].status == results[1].status == "completed"
 
 
+@pytest.mark.parametrize("stop_after", [1, 2])
+def test_stop_condition_preserves_real_outputs_without_running_later_nodes(
+    stop_after: int,
+) -> None:
+    class RecordingMemory:
+        def __init__(self) -> None:
+            self.outputs: list[AgentResult | VerificationResult] = []
+
+        def render_context(self, *_args, **_kwargs) -> str:
+            return ""
+
+        def observe_output(self, _workflow_input, *, output, **_kwargs) -> None:
+            self.outputs.append(output)
+
+    workflow = Workflow.from_config(parse_workflow_config(_branching_config()))
+    runtime = FakeRuntime(lambda _task: "actual candidate")
+    verifier = FakeVerifier(lambda _request: "pass")
+    memory = RecordingMemory()
+    result = WorkflowExecutor(
+        workflow,
+        runtimes={"runtime": runtime},
+        verifiers={"judge": verifier},
+        memory=memory,
+        stop_condition=lambda: len(memory.outputs) >= stop_after,
+    ).run(WorkflowInput(input_id="stop", problem="P"))
+
+    assert [step.step_id for step in result.steps] == ["propose", "verify"][:stop_after]
+    assert result.status == "incomplete"
+    assert result.output is result.steps[-1].output is memory.outputs[-1]
+    assert result.selected_step_id == result.steps[-1].step_id
+    assert result.selected_step_id != workflow.output_step_id
+    assert result.selected_branch_index == 0
+    assert result.trajectory_refs == ("stop:branch-0:propose:iteration-1",)
+    assert result.steps[0].output.final_text == "actual candidate"
+    assert len(runtime.batches) == 1
+    assert len(verifier.batches) == stop_after - 1
+
+
+@pytest.mark.parametrize("stop_mode", ["none", "never", "at_output"])
+def test_stop_condition_keeps_normal_completion_when_output_node_is_reached(
+    stop_mode: str,
+) -> None:
+    workflow = Workflow.from_config(parse_workflow_config(_branching_config()))
+    runtime = FakeRuntime(lambda task: task.prompt)
+    verifier = FakeVerifier(lambda _request: "pass")
+    checked_steps: list[int] = []
+
+    def stop_condition() -> bool:
+        executions = len(runtime.batches) + len(verifier.batches)
+        checked_steps.append(executions)
+        return stop_mode == "at_output" and executions == 3
+
+    result = WorkflowExecutor(
+        workflow,
+        runtimes={"runtime": runtime},
+        verifiers={"judge": verifier},
+        stop_condition=None if stop_mode == "none" else stop_condition,
+    ).run(WorkflowInput(input_id="complete", problem="P"))
+
+    assert result.status == "completed"
+    assert [step.step_id for step in result.steps] == ["propose", "verify", "accepted"]
+    assert result.selected_step_id == workflow.output_step_id == "accepted"
+    assert result.output is result.steps[-1].output
+    assert checked_steps == ([] if stop_mode == "none" else [1, 2, 3])
+
+
+def test_stop_condition_exception_propagates_without_running_later_nodes() -> None:
+    workflow = Workflow.from_config(parse_workflow_config(_branching_config()))
+    runtime = FakeRuntime(lambda task: task.prompt)
+    verifier = FakeVerifier(lambda _request: "pass")
+    failure = RuntimeError("controller state unavailable")
+
+    def stop_condition() -> bool:
+        raise failure
+
+    executor = WorkflowExecutor(
+        workflow,
+        runtimes={"runtime": runtime},
+        verifiers={"judge": verifier},
+        stop_condition=stop_condition,
+    )
+    with pytest.raises(RuntimeError) as caught:
+        executor.run(WorkflowInput(input_id="failed", problem="P"))
+
+    assert caught.value is failure
+    assert len(runtime.batches) == 1
+    assert not verifier.batches
+
+
+def test_stop_condition_rejects_multiple_inputs_before_running() -> None:
+    workflow = Workflow.from_config(parse_workflow_config(_branching_config()))
+    runtime = FakeRuntime(lambda task: task.prompt)
+    verifier = FakeVerifier(lambda _request: "pass")
+    executor = WorkflowExecutor(
+        workflow,
+        runtimes={"runtime": runtime},
+        verifiers={"judge": verifier},
+        stop_condition=lambda: True,
+    )
+
+    with pytest.raises(ValueError, match="single Workflow input"):
+        executor.run_batch(
+            [WorkflowInput(input_id="one", problem="P"), WorkflowInput(input_id="two", problem="P")]
+        )
+
+    assert not runtime.batches
+    assert not verifier.batches
+
+
+def test_stop_condition_rejects_ensemble_before_running() -> None:
+    raw = {**_branching_config(), "ensemble": {"replicas": 2, "strategy": "first"}}
+    runtime = FakeRuntime(lambda task: task.prompt)
+    verifier = FakeVerifier(lambda _request: "pass")
+
+    with pytest.raises(ValueError, match="does not support Workflow ensembles"):
+        WorkflowExecutor(
+            Workflow.from_config(parse_workflow_config(raw)),
+            runtimes={"runtime": runtime},
+            verifiers={"judge": verifier},
+            stop_condition=lambda: True,
+        )
+
+    assert not runtime.batches
+    assert not verifier.batches
+
+
 def test_shared_prompt_provenance_reaches_the_agent_task() -> None:
     workflow = Workflow.from_config(
         parse_workflow_config(
@@ -189,6 +315,47 @@ def test_shared_prompt_provenance_reaches_the_agent_task() -> None:
     assert task.metadata["prompt_ref"] == "roles.model_default"
     assert task.metadata["prompt_version"] == 1
     assert task.metadata["prompt_digest"] == prompt_digest("", "2 + 2")
+
+
+def test_selected_replica_preserves_identity_and_abstention_before_global_voting() -> None:
+    raw = {
+        **_branching_config(),
+        "ensemble": {"replicas": 3, "strategy": "majority_vote"},
+    }
+    runtime = FakeRuntime(lambda _task: "")
+    verifier = FakeVerifier(lambda _request: "pass")
+    result = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": runtime},
+        verifiers={"judge": verifier},
+        stop_condition=lambda: True,
+        branch_index=2,
+    ).run(WorkflowInput(input_id="isolated", problem="P"))
+
+    assert result.status == "incomplete"
+    assert result.selected_branch_index == 2
+    assert isinstance(result.output, AgentResult)
+    assert result.output.final_text == ""
+    assert result.trajectory_refs == ("isolated:branch-2:propose:iteration-1",)
+    assert runtime.batches[0][0].metadata["branch_index"] == 2
+    assert runtime.batches[0][0].sample_id == 2
+    assert len(runtime.batches) == 1
+    assert not verifier.batches
+
+
+@pytest.mark.parametrize("branch_index", [-1, 2, True, "1"])
+def test_invalid_replica_is_rejected_before_running(branch_index: object) -> None:
+    raw = {**_branching_config(), "ensemble": {"replicas": 2, "strategy": "first"}}
+    runtime = FakeRuntime(lambda task: task.prompt)
+    verifier = FakeVerifier(lambda _request: "pass")
+    with pytest.raises(ValueError, match="existing Workflow replica"):
+        WorkflowExecutor(
+            Workflow.from_config(parse_workflow_config(raw)),
+            runtimes={"runtime": runtime},
+            verifiers={"judge": verifier},
+            branch_index=branch_index,
+        )
+    assert not runtime.batches
 
 
 def test_bounded_revise_loop_uses_fallback_after_budget() -> None:

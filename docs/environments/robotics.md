@@ -272,6 +272,46 @@ python -m alphaapollo.workflows.main \
   --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/agentic'
 ```
 
+## Run a configured Workflow in one Episode
+
+The opt-in `libero_openpi_pi05_workflow.yaml` leaf runs planning, execution,
+AgentVerifier review and bounded retries through the shared Workflow executor.
+Use the same dataset, deployment and model variables as above:
+
+```bash
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/workflow
+export ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT=/absolute/path/to/run/workflow-artifacts
+
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml \
+  --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
+  --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/workflow'
+```
+
+Stages share one reset/settling operation, current observations and the
+controller's cumulative action budget. `finish` ends only the current stage;
+the backend oracle remains the sole success authority. The driver's explicit
+`max_turns` caps actual Environment interactions across all stages, including
+verifier submissions. Native runtimes step once per generation; external runtimes
+step once per bridged action or final submission. External internal model calls
+remain under that session's own controls and timeout. Evidence distinguishes
+`environment_turns` from reconstructed trajectory `agent_turns`.
+
+Native and external runtimes can be mixed in one graph. Ensembles execute
+sequential replicas with separate simulators and persisted evidence, selecting outputs using the
+shared Workflow voting rules, without voting on oracle outcomes. External and
+ensemble evaluation remain diagnostic. Episode memory writes only after the
+controller's final valid outcome has been persisted, including normal completion
+and shared-budget stops. Existing memory store and cross-run rules apply:
+enabling persistent `cross_run` also shares same-task memory across replicas;
+formal evaluation still rejects memory. Existing `workflow: null` Direct and
+single-Agent recipes are unchanged.
+
+See [Workflow configuration](../../examples/robotics/README.md#workflow-configuration)
+for role/tool boundaries, topology editing, retry semantics and evidence. Use
+the canonical CLI directly; `run_libero.sh` currently selects only the existing
+Direct and single-Agent leaves.
+
 ## Acceptance evidence
 
 For each valid, completed one-Episode diagnostic, the fresh run directory
@@ -283,6 +323,11 @@ contains:
 <run-dir>/episodes/*/result.json
 <run-dir>/episodes/*/episode.json
 ```
+
+For an ensemble, each replica owns this layout under `<run-dir>/replicas/<index>/`.
+The parent `ensemble.json` indexes every attempted replica and the parent report
+records the selected real Episodes and total attempts/actions. Apply the checks
+below to each replica directory; the parent report has type `robotics_ensemble`.
 
 When recording is enabled, its initially empty directory contains:
 

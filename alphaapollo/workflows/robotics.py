@@ -416,6 +416,25 @@ def run_robotics_evaluation(
         raise ConfigError("run_robotics_evaluation requires robotics_evaluation mode")
 
     validate_composition_config(normalized)
+    if normalized.workflow is not None and normalized.workflow.ensemble is not None:
+        from alphaapollo.workflows.robotics_ensemble import run_robotics_ensemble
+
+        return run_robotics_ensemble(normalized, inputs=inputs, workdir=workdir, resume=resume)
+    return _run_robotics_evaluation_replica(
+        normalized, inputs=inputs, workdir=workdir, resume=resume
+    )
+
+
+def _run_robotics_evaluation_replica(
+    normalized: RunConfig,
+    *,
+    inputs: Sequence[WorkflowInput] | None = None,
+    workdir: str | Path | None = None,
+    resume: bool | None = None,
+    replica_index: int | None = None,
+) -> dict[str, Any]:
+    """Run one controller schedule with its own backend and persistence root."""
+
     profile = normalized.evaluation_profile
     assert profile is not None and normalized.driver is not None
     root = Path(workdir or normalized.output.directory)
@@ -443,7 +462,10 @@ def run_robotics_evaluation(
     evaluator_identity = _robotics_evaluator_identity()
     schedule_identity = _robotics_schedule_identity(normalized, provisional_episodes)
 
-    with compose_robotics_evaluation_resources(normalized, root=root) as resources:
+    resource_options = {} if replica_index is None else {"workflow_replica_index": replica_index}
+    with compose_robotics_evaluation_resources(
+        normalized, root=root, **resource_options
+    ) as resources:
         manifest = RoboticsRunManifest(
             requested_scope=normalized.execution.scope or "diagnostic",
             profile={

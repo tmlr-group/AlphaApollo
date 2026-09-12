@@ -797,7 +797,7 @@ def _validate_auditable_method_budget(evidence: Mapping[str, object]) -> None:
     limit = budget["limit"]
     used = budget["used"]
     if (
-        budget["kind"] != "agent_turns"
+        budget["kind"] not in ("agent_turns", "environment_turns")
         or isinstance(limit, bool)
         or not isinstance(limit, int)
         or limit <= 0
@@ -807,7 +807,7 @@ def _validate_auditable_method_budget(evidence: Mapping[str, object]) -> None:
         or budget["exhausted"] is not True
     ):
         raise _EpisodeEvidenceError(
-            "method_budget does not prove exact exhaustion of the declared Agent turn limit",
+            "method_budget does not prove exact exhaustion of the declared turn limit",
             stage=EpisodeFailureStage.DRIVER,
         )
 

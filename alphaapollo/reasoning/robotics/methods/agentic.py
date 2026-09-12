@@ -10,7 +10,8 @@ This module is the supported import surface; the implementations live in the
 sibling private package ``_agentic``, one lifecycle or boundary per module:
 ``grants`` (the tool vocabulary), ``vla_provider`` (inference with timeout and
 quarantine), ``finish_environment`` (the typed STOP boundary), ``outcome`` (the
-run outcome contract), and ``runner`` (the episode runner and its memory seam).
+run outcome contract), ``runner`` (the episode runner and its memory seam), and
+``workflow_runner`` (sequential stages sharing one episode).
 """
 
 from alphaapollo.reasoning.robotics.methods._agentic.grants import (
@@ -29,6 +30,9 @@ from alphaapollo.reasoning.robotics.methods._agentic.runner import (
     RuntimeAgentEpisodeRunner,
 )
 from alphaapollo.reasoning.robotics.methods._agentic.vla_provider import AgenticVLAProvider
+from alphaapollo.reasoning.robotics.methods._agentic.workflow_runner import (
+    WorkflowAgentEpisodeRunner,
+)
 
 __all__ = [
     "EVALUATION_TOOL_IDS",
@@ -40,5 +44,6 @@ __all__ = [
     "AgenticVLAProvider",
     "EpisodeMemory",
     "RuntimeAgentEpisodeRunner",
+    "WorkflowAgentEpisodeRunner",
     "validate_evaluation_tool_ids",
 ]
