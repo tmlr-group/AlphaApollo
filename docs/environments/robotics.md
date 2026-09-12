@@ -272,6 +272,37 @@ python -m alphaapollo.workflows.main \
   --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/agentic'
 ```
 
+## Run a configured Workflow in one Episode
+
+The opt-in `libero_openpi_pi05_workflow.yaml` leaf runs planning, execution,
+AgentVerifier review and bounded retries through the shared Workflow executor.
+Use the same dataset, deployment and model variables as above:
+
+```bash
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/workflow
+export ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT=/absolute/path/to/run/workflow-artifacts
+
+python -m alphaapollo.workflows.main \
+  --config examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml \
+  --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
+  --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/workflow'
+```
+
+Stages share one reset/settling operation, current observations and the
+controller's cumulative action budget. `finish` ends only the current stage;
+the backend oracle remains the sole success authority. The driver's explicit
+`max_turns` caps generations across all stages, including verifier calls, while
+each runtime's `max_turns` caps one invocation. This shared-episode route requires
+native `alphaapollo` runtimes and rejects ensembles and `memory`. Workflow
+episode memory needs the controller's final outcome before it can represent
+normal completion and shared-budget stops. Existing `workflow: null`
+Direct and single-Agent recipes are unchanged.
+
+See [Workflow configuration](../../examples/robotics/README.md#workflow-configuration)
+for role/tool boundaries, topology editing, retry semantics and evidence. Use
+the canonical CLI directly; `run_libero.sh` currently selects only the existing
+Direct and single-Agent leaves.
+
 ## Acceptance evidence
 
 For each valid, completed one-Episode diagnostic, the fresh run directory

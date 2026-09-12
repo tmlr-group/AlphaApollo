@@ -41,7 +41,8 @@ reasoning/
 │   │       ├── vla_provider.py     # episode-scoped inference, timeout, fatal quarantine
 │   │       ├── finish_environment.py  # the typed STOP boundary
 │   │       ├── outcome.py          # the run outcome contract and its validation
-│   │       └── runner.py           # the episode runner, its memory seam, tool wiring
+│   │       ├── runner.py           # the episode runner, its memory seam, tool wiring
+│   │       └── workflow_runner.py  # sequential stages borrowing one episode and total turn budget
 │   ├── manifests.py                # run manifests and Episode resume validation
 │   └── metrics.py                  # task/Suite/formal score aggregation
 └── verification/

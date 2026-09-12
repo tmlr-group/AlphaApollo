@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -83,6 +83,11 @@ class WorkflowExecutor:
     target.  Each group is sent through exactly one ``run_batch`` or
     ``verify_batch`` call, and the returned positions are matched back without
     sorting.  Workflow input order is restored when results are assembled.
+
+    ``stop_condition`` allows an external lifecycle owner to stop a single
+    input without an ensemble after a node has been recorded. The result retains
+    the last real output and its step id; its status is ``incomplete`` unless the
+    configured output node was reached. Callback exceptions propagate.
     """
 
     def __init__(
@@ -91,13 +96,21 @@ class WorkflowExecutor:
         runtimes: Mapping[str, AgentRuntime],
         verifiers: Mapping[str, Verifier],
         memory: WorkflowMemorySession | None = None,
+        *,
+        stop_condition: Callable[[], bool] | None = None,
     ) -> None:
         if not isinstance(workflow, Workflow):
             raise TypeError("workflow must be a Workflow")
+        if stop_condition is not None:
+            if not callable(stop_condition):
+                raise TypeError("stop_condition must be callable")
+            if workflow.config.ensemble is not None:
+                raise ValueError("stop_condition does not support Workflow ensembles")
         self.workflow = workflow
         self._runtimes = _validate_registry(runtimes, "runtimes", "run_batch")
         self._verifiers = _validate_registry(verifiers, "verifiers", "verify_batch")
         self._memory = memory
+        self._stop_condition = stop_condition
         self._validate_targets()
 
     def run(self, workflow_input: WorkflowInput) -> WorkflowResult:
@@ -113,6 +126,8 @@ class WorkflowExecutor:
         materialized = _coerce_inputs(inputs)
         if not materialized:
             return []
+        if self._stop_condition is not None and len(materialized) != 1:
+            raise ValueError("stop_condition requires a single Workflow input")
         _validate_unique_input_ids(materialized)
         active = [
             _ExecutionSlot(
@@ -340,7 +355,8 @@ class WorkflowExecutor:
                 output=output,
             )
 
-        if step.output:
+        stopped = self._stop_condition is not None and self._stop_condition()
+        if step.output or stopped:
             slot.output = output
             slot.completed = True
             return
@@ -387,6 +403,7 @@ class WorkflowExecutor:
             outputs = [slot.output for slot in slots if slot.output is not None]
             selected: WorkflowStepOutput | None = None
             selected_branch: int | None = None
+            selected_step: str | None = None
             if outputs:
                 strategy = (
                     self.workflow.config.ensemble.strategy
@@ -409,20 +426,20 @@ class WorkflowExecutor:
                         f"workflow {self.workflow.name!r} could not select a result for "
                         f"input {workflow_input.input_id!r}: {exc}"
                     ) from exc
-                selected_branch = next(
-                    slot.branch_index for slot in slots if slot.output is selected
-                )
+                selected_slot = next(slot for slot in slots if slot.output is selected)
+                selected_branch = selected_slot.branch_index
+                selected_step = selected_slot.current_step
             steps = tuple(step for slot in slots for step in slot.history)
-            completed = len(outputs) == len(slots)
+            completed = len(outputs) == len(slots) and all(
+                slot.current_step == self.workflow.output_step_id for slot in slots
+            )
             assembled.append(
                 WorkflowResult(
                     input_id=workflow_input.input_id,
                     workflow_name=self.workflow.name,
                     steps=steps,
                     output=selected,
-                    selected_step_id=(
-                        self.workflow.output_step_id if selected is not None else None
-                    ),
+                    selected_step_id=selected_step,
                     selected_branch_index=selected_branch,
                     status="completed" if completed else "incomplete",
                 )

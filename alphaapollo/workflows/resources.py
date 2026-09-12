@@ -484,10 +484,12 @@ def _validate_composition_config(
         raise TypeError("config must be a RunConfig")
     if config.execution.mode == "robotics_evaluation":
         _validate_robotics_evaluation_config(config)
-        return {}
+        if config.workflow is None:
+            return {}
     for name, resource in config.runtimes.items():
         _validate_runtime_resource(name, resource)
-    _validate_environment_resource(config.environment)
+    if config.execution.mode == "workflow":
+        _validate_environment_resource(config.environment)
     for name, resource in config.verifiers.items():
         _validate_verifier_resource(name, resource, config)
 
@@ -541,6 +543,8 @@ def _validate_composition_config(
     _fake_verifier_formats(resolved)
     _validate_environment_requirement(config, resolved)
     _validate_tool_composition(config, resolved)
+    if config.execution.mode == "robotics_evaluation":
+        _validate_robotics_workflow_options(config, resolved)
     return resolved
 
 
@@ -1796,6 +1800,8 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
 
     if driver_type != "agent":  # RunConfig normally rejects this first.
         raise ConfigError("robotics evaluation driver.type must be fake, direct, or agent")
+    if config.workflow is not None:
+        return
     driver_options = _closed_options(
         config.driver.options,
         allowed={"runtime", "system_prompt", "max_vla_actions", "tool_timeout_s", "perception"},
@@ -2242,14 +2248,14 @@ def compose_robotics_evaluation_resources(
     journal stays with the run whose Episodes it describes.
     """
 
-    _validate_robotics_evaluation_config(config)
+    verifier_specs = _validate_composition_config(config)
     backend_resource = _nested_resource(
         config.environment.options["backend"], where="environment.options.backend"
     )
     assert config.driver is not None
     pi_configured_default = False
     pi_runner_version: str | None = None
-    if config.driver.type == "agent":
+    if config.driver.type == "agent" and config.workflow is None:
         driver_options = _thaw_json(config.driver.options)
         runtime_resource = config.runtimes[driver_options["runtime"]]
         if runtime_resource.type == "external" and _uses_pi_configured_default(
@@ -2390,6 +2396,14 @@ def compose_robotics_evaluation_resources(
 
             evaluation_method = DirectEvaluationMethod(fatal_adapter)
             method: Mapping[str, Any] = {"driver": "direct"}
+        elif config.workflow is not None:
+            evaluation_method, method = _build_robotics_workflow_method(
+                config,
+                verifier_specs=verifier_specs,
+                adapter=fatal_adapter,
+                load_artifact=store.get,
+                owned=owned,
+            )
         else:
             from alphaapollo.common.execution.tools import ToolCatalog
             from alphaapollo.reasoning.robotics import (
@@ -2604,6 +2618,175 @@ def compose_robotics_evaluation_resources(
     except BaseException:
         _shutdown_resources(owned)
         raise
+
+
+def _validate_robotics_workflow_options(
+    config: RunConfig, verifier_specs: Mapping[str, _AgentVerifierSpec | None]
+) -> None:
+    """Validate the capabilities the shared graph can use in one live episode."""
+
+    assert config.workflow is not None and config.driver is not None
+    options = _closed_options(
+        config.driver.options,
+        allowed={"max_turns", "max_vla_actions", "tool_timeout_s", "perception"},
+        required={"max_turns"},
+        where="driver.options",
+    )
+    _positive_int(options["max_turns"], "driver.options.max_turns")
+    maximum = options.get("max_vla_actions", 25)
+    _positive_int(maximum, "driver.options.max_vla_actions")
+    if maximum > 100:
+        raise ConfigError("driver.options.max_vla_actions must be <= 100")
+    if options.get("tool_timeout_s") is not None:
+        _positive_finite_number(options["tool_timeout_s"], "driver.options.tool_timeout_s")
+    for name, runtime in config.runtimes.items():
+        if runtime.type != "alphaapollo":
+            raise ConfigError(
+                f"Robotics Workflow runtime {name!r} must use type='alphaapollo': "
+                "external stages cannot enforce the shared Agent generation-turn budget; "
+                "use the existing single-Agent driver for external runtimes"
+            )
+        _validate_runtime_resource(name, runtime)
+        sampling = _thaw_json(runtime.options).get("sampling", {})
+        if sampling.get("provider_options"):
+            raise ConfigError(
+                f"Robotics Workflow runtime {name!r} sampling.provider_options must be empty"
+            )
+    effective = Workflow.from_config(_effective_workflow_config(config, verifier_specs))
+    tools = {
+        tool for step in effective.config.steps for tool in effective.get_role(step.role).tools
+    }
+    try:
+        granted = validate_evaluation_tool_ids(sorted(tools))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"Robotics Workflow tool grants are invalid: {exc}") from exc
+    perception = options.get("perception")
+    uses_perception = bool(set(granted).intersection(PERCEPTION_TOOL_IDS))
+    if uses_perception != (perception is not None):
+        raise ConfigError(
+            "Robotics Workflow perception grants and driver.options.perception "
+            "must be configured together"
+        )
+    if perception is not None:
+        _validate_robotics_provider(
+            perception, kind="perception", where="driver.options.perception", require_model=True
+        )
+
+
+def _build_robotics_workflow_method(
+    config: RunConfig,
+    *,
+    verifier_specs: Mapping[str, _AgentVerifierSpec | None],
+    adapter: Any,
+    load_artifact: Callable[..., bytes],
+    owned: list[object],
+) -> tuple[object, Mapping[str, Any]]:
+    """Compose configured roles around one shared, controller-owned episode."""
+
+    from alphaapollo.reasoning.robotics.methods.agentic import (
+        AgenticEvaluationMethod,
+        WorkflowAgentEpisodeRunner,
+    )
+    from alphaapollo.workflows.robotics_workflow import RoboticsWorkflowRuntime
+
+    assert config.workflow is not None and config.driver is not None
+    profile = config.evaluation_profile
+    assert profile is not None
+    options = _thaw_json(config.driver.options)
+    workflow = Workflow.from_config(_effective_workflow_config(config, verifier_specs))
+    tool_ids = validate_evaluation_tool_ids(
+        sorted(
+            {tool for step in workflow.config.steps for tool in workflow.get_role(step.role).tools}
+        )
+    )
+    perception_provider = None
+    if options.get("perception") is not None:
+        perception_provider = _robotics_perception_provider(
+            options["perception"], where="driver.options.perception"
+        )
+        owned.append(perception_provider)
+    bridge = WorkflowAgentEpisodeRunner(
+        adapter=adapter,
+        load_artifact=load_artifact,
+        # Stage prompts are authored only by Workflow roles. This root prompt
+        # is never sent to a model; the adapter invokes those roles instead.
+        system_prompt="Robotics Workflow episode",
+        prediction_horizon=profile.prediction_horizon,
+        replan_steps=profile.replan_steps,
+        max_vla_actions=options.get("max_vla_actions", 25),
+        tool_timeout_s=options.get("tool_timeout_s"),
+        runtime_max_turns=options["max_turns"],
+        quarantine=adapter.quarantine,
+        tool_ids=tool_ids,
+        perception_provider=perception_provider,
+    )
+    specs = {spec.tool_id: spec for spec in bridge.tool_specs()}
+    runtimes: dict[str, Any] = {}
+    formats = _fake_verifier_formats(verifier_specs)
+    runtime_identities: dict[str, Any] = {}
+    for name in sorted(_needed_runtime_keys(config, verifier_specs)):
+        selected = _runtime_tool_ids(config, verifier_specs, name)
+        runtime, backend = _build_runtime(
+            name,
+            config.runtimes[name],
+            environment_factory=bridge.environment_factory,
+            verifier_formats=formats.get(name, {}),
+            tools=tuple(specs[tool].to_openai_tool() for tool in selected),
+            tool_ids=selected,
+        )
+        owned.extend((backend, runtime))
+        runtimes[name] = runtime
+        runtime_config = _thaw_json(config.runtimes[name].options)
+        generation = runtime_config["backend"]
+        public_options = dict(generation.get("options", {}))
+        for location in ("api_key", "base_url"):
+            public_options.pop(location, None)
+        runtime_config["backend"]["options"] = public_options
+        runtime_identities[name] = {
+            "type": config.runtimes[name].type,
+            "model": runtime_config["model"],
+            "identity_verified": generation["type"] == "fake",
+            "config_sha256": _robotics_workflow_digest(runtime_config),
+            "tools": list(selected),
+            "max_turns": runtime_config.get("max_turns", 6),
+        }
+    graph_runtime = RoboticsWorkflowRuntime(workflow, bridge, runtimes)
+    verifiers: dict[str, object] = {}
+    for name, spec in verifier_specs.items():
+        if spec is not None:
+            effective_role = workflow.get_role(spec.role.id)
+            spec = replace(spec, config=replace(spec.config, tools=effective_role.tools))
+        verifier, dependencies = _build_verifier(
+            config.verifiers[name], spec, graph_runtime.runtimes
+        )
+        owned.extend((*dependencies, verifier))
+        verifiers[name] = verifier
+    graph_runtime.bind_verifiers(verifiers)
+    bridge.bind_runtime(graph_runtime)
+    method: dict[str, Any] = {
+        "driver": "agent",
+        "orchestration": "workflow",
+        "workflow": {
+            "name": workflow.name,
+            "config_sha256": _robotics_workflow_digest(_jsonable(workflow.config)),
+        },
+        "runtimes": runtime_identities,
+        "verifiers_sha256": _robotics_workflow_digest(_jsonable(config.verifiers)),
+        "max_turns": options["max_turns"],
+        "max_vla_actions": options.get("max_vla_actions", 25),
+        "tool_timeout_s": options.get("tool_timeout_s"),
+        "tools": list(tool_ids),
+    }
+    perception_identity = _robotics_perception_identity(options.get("perception"))
+    if perception_identity is not None:
+        method["perception"] = perception_identity
+    return AgenticEvaluationMethod(bridge), method
+
+
+def _robotics_workflow_digest(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
 
 
 def _deployment_api_key(deployment: _OpenPIDeploymentSpec) -> str | None:

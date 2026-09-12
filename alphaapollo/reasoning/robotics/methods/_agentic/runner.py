@@ -303,6 +303,11 @@ class RuntimeAgentEpisodeRunner:
         return tuple(_without_point_prompt(spec) for spec in published)
 
     def environment_factory(self, _task: object) -> object:
+        return _EvaluationFinishEnvironment(self._build_environment())
+
+    def _build_environment(self) -> RobotEnvironment:
+        """Construct the sole public attachment and its episode-scoped tools."""
+
         from alphaapollo.common.environment.default import ExecutorToolBridge
         from alphaapollo.common.execution.robotics import BackendRobotEpisode
         from alphaapollo.common.execution.tools import ToolCatalog, ToolExecutor
@@ -371,20 +376,18 @@ class RuntimeAgentEpisodeRunner:
             RoboticsToolExecutor(executors),
             allowed_tool_ids=tuple(executors),
         )
-        return _EvaluationFinishEnvironment(
-            RobotEnvironment(
-                episode=episode,
-                instruction=interaction.task.instruction,
-                task_id=interaction.task.task_id,
-                benchmark=interaction.task.benchmark,
-                tool_bridge=bridge,
-                catalog=ToolCatalog(self.tool_specs()),
-                finish_tool_id="finish" if "finish" in self._tool_ids else None,
-                max_turns=self._runtime_max_turns,
-                max_episode_steps=interaction.policy_horizon,
-                tool_timeout_s=self._tool_timeout_s,
-                load_artifact=self._load_artifact,
-            )
+        return RobotEnvironment(
+            episode=episode,
+            instruction=interaction.task.instruction,
+            task_id=interaction.task.task_id,
+            benchmark=interaction.task.benchmark,
+            tool_bridge=bridge,
+            catalog=ToolCatalog(self.tool_specs()),
+            finish_tool_id="finish" if "finish" in self._tool_ids else None,
+            max_turns=self._runtime_max_turns,
+            max_episode_steps=interaction.policy_horizon,
+            tool_timeout_s=self._tool_timeout_s,
+            load_artifact=self._load_artifact,
         )
 
     def __call__(self, interaction: EpisodeInteraction) -> AgenticRunOutcome:
@@ -419,6 +422,11 @@ class RuntimeAgentEpisodeRunner:
                 )
             }
             if result is not None:
+                workflow = result.metadata.get("workflow")
+                if workflow is not None:
+                    from alphaapollo.common.execution.tools.robotics._shared import thaw_json
+
+                    evidence["workflow"] = thaw_json(workflow)
                 try:
                     evidence["trajectory"] = agent_trajectory_record(result)
                 except Exception as exc:
