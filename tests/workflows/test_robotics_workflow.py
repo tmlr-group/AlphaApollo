@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
+import pytest
+
 from alphaapollo.common.execution.robotics import RobotObservation, RobotTransition
 from alphaapollo.common.generation import ToolCall
 from alphaapollo.reasoning.robotics import EpisodeOutcome, EpisodeValidity, run_robot_episode
@@ -19,7 +21,9 @@ from tests.reasoning.robotics.test_controller import _spec
 from tests.workflows.test_robotics_workflow_config import _workflow_raw_config
 
 
-def _compose(tmp_path, monkeypatch, *, budget=20, success_after=None, fail_review=False):
+def _compose(
+    tmp_path, monkeypatch, *, budget=20, success_after=None, fail_review=False, finish_content=""
+):
     raw = _workflow_raw_config(tmp_path)
     raw["driver"]["options"].update(max_turns=budget, max_vla_actions=1)
     for resource in raw["runtimes"].values():
@@ -48,7 +52,12 @@ def _compose(tmp_path, monkeypatch, *, budget=20, success_after=None, fail_revie
                     name="finish",
                     arguments=json.dumps({"status": "failure", "summary": "moved one step"}),
                 )
-            return replace(response, content="", finish_reason="tool_calls", tool_calls=(call,))
+            return replace(
+                response,
+                content=finish_content if call.name == "finish" else "",
+                finish_reason="tool_calls",
+                tool_calls=(call,),
+            )
         if system.startswith("Review"):
             counts["review"] += 1
             verdict = "fail" if fail_review and counts["review"] == 1 else "pass"
@@ -105,8 +114,13 @@ def _evidence(result):
     return result.driver_attempts[0].decision.evidence["agent"]
 
 
-def test_configured_workflow_preserves_episode_and_passes_stage_output(tmp_path, monkeypatch):
-    method, identity, backend, requests, owned = _compose(tmp_path, monkeypatch)
+@pytest.mark.parametrize("finish_content", ["", "I will end this phase now."])
+def test_configured_workflow_preserves_episode_and_passes_stage_output(
+    tmp_path, monkeypatch, finish_content
+):
+    method, identity, backend, requests, owned = _compose(
+        tmp_path, monkeypatch, finish_content=finish_content
+    )
     try:
         result = _run(method, backend)
     finally:
@@ -119,6 +133,10 @@ def test_configured_workflow_preserves_episode_and_passes_stage_output(tmp_path,
     stages = evidence["workflow"]["stages"]
     assert [stage["step_id"] for stage in stages] == ["plan", "execute", "review", "final"]
     assert stages[1]["final_text"] == "moved one step"
+    finish_turn = evidence["trajectory"]["turns"][2]
+    assert finish_turn["generation_response"]["content"] == finish_content
+    assert finish_turn["generation_response"]["tool_calls"][0]["function"]["name"] == "finish"
+    assert evidence["workflow"]["verifications"][0]["output"]["candidate"] == "moved one step"
     assert sum(stage["turn_count"] for stage in stages) == 5
     assert evidence["workflow"]["status"] == "completed"
     assert identity["orchestration"] == "workflow"

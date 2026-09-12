@@ -249,8 +249,8 @@ class _WorkflowStageEnvironment(BaseEnvironment[str, Any]):
         }
         if _is_advisory_finish(transition):
             # Only Common's validated, permitted finish can author a stage
-            # result. The Workflow consumes this when the model emitted the
-            # summary as a tool argument and left response.content empty.
+            # result. The Workflow uses this explicit summary ahead of any
+            # accompanying response text and retains both in the evidence.
             request = transition.metadata.get("tool_request", {})
             arguments = request.get("arguments", {})
             summary = arguments.get("summary")

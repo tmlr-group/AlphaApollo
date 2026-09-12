@@ -255,8 +255,9 @@ and tools. The runtime's shared `tools` list is empty: runtime grants are added
 to each role's grant, so a shared actuator grant would also reach the planner
 and reviewer. Planner, reviewer, reviser and summarizer have an empty tool grant and
 finish on a text response. The executor receives `vla_act` and `finish`.
-An accepted `finish` ends only its stage, and its validated `summary` can become
-the next stage's input. It neither resets the simulator nor turns an Agent's
+An accepted `finish` ends only its stage. Its validated `summary` becomes the
+stage output even when the response includes other text; the original response
+remains in the trajectory. It neither resets the simulator nor turns an Agent's
 status claim into the oracle's answer. VLA calls retain the original benchmark
 instruction verbatim; planning text is separate context.
 

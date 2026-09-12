@@ -33,6 +33,7 @@ def _compose(
     budget=12,
     parallel=False,
     success_after=None,
+    finish_content="",
 ):
     raw = _workflow_raw_config(tmp_path)
     raw["driver"]["options"].update(max_turns=budget, max_vla_actions=1)
@@ -73,6 +74,8 @@ def _compose(
                 if failure is None:
                     actions.append(("finish", {"status": "success", "summary": "one motion"}))
                 for index, (name, arguments) in enumerate(actions):
+                    if name == "finish" and finish_content:
+                        events.append(ExternalEvent(kind="message", content=finish_content))
                     call = ToolCall(id=f"call-{index}", name=name, arguments=json.dumps(arguments))
                     result = bridge.dispatch(
                         {"id": call.id, "function": {"name": name, "arguments": arguments}}, None
@@ -91,7 +94,7 @@ def _compose(
                 if parallel:
                     events = events[::2] + events[1::2]
                 return ExternalRunOutcome(
-                    final_text="",
+                    final_text=finish_content,
                     events=tuple(events),
                     termination_reason="final" if failure in {None, "identity_error"} else failure,
                     provider_metadata={"identity_error": "wrong model"}
@@ -151,11 +154,12 @@ def _compose(
 
 
 @pytest.mark.parametrize("all_external", [False, True])
+@pytest.mark.parametrize("finish_content", ["", "I will end this phase now."])
 def test_production_composer_runs_external_roles_and_agent_verifier(
-    tmp_path, monkeypatch, all_external
+    tmp_path, monkeypatch, all_external, finish_content
 ):
     method, identity, backend, calls, sessions, options_seen, owned = _compose(
-        tmp_path, monkeypatch, all_external=all_external
+        tmp_path, monkeypatch, all_external=all_external, finish_content=finish_content
     )
     try:
         result = _run(method, backend)
@@ -163,7 +167,13 @@ def test_production_composer_runs_external_roles_and_agent_verifier(
         resources_module._shutdown_resources(owned)
     assert result.validity is EpisodeValidity.VALID
     assert result.terminal_reason == "driver_stop:completed"
-    assert len(_evidence(result)["workflow"]["stages"]) == 4
+    evidence = _evidence(result)
+    assert len(evidence["workflow"]["stages"]) == 4
+    assert evidence["workflow"]["stages"][1]["final_text"] == "one motion"
+    assert evidence["workflow"]["verifications"][0]["output"]["candidate"] == "one motion"
+    finish_turn = evidence["trajectory"]["turns"][2]
+    assert finish_turn["generation_response"]["content"] == finish_content
+    assert finish_turn["generation_response"]["tool_calls"][0]["function"]["name"] == "finish"
     assert len(calls) == (4 if all_external else 1)
     assert backend.reset_calls == 1 and backend.close_calls == 0
     assert all(session.closed for session in sessions)

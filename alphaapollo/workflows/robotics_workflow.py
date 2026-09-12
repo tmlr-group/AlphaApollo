@@ -111,15 +111,15 @@ class _RecordedStageRuntime(AgentRuntime):
                     f"Workflow stage {tasks[0].task_id!r} failed: "
                     f"{identity_error or invocation.result.termination_reason}"
                 )
-            if not invocation.result.final_text and invocation.result.turns:
+            if invocation.result.turns:
                 stage = invocation.result.turns[-1].environment_transition.metadata.get(
                     "workflow_stage", {}
                 )
                 output_text = stage.get("output_text") if isinstance(stage, Mapping) else None
                 if isinstance(output_text, str):
-                    # The stage Environment validated this finish summary. Keep
-                    # it available to {previous_output} without altering the
-                    # original model response retained in the trajectory.
+                    # The validated finish summary is the explicit stage output,
+                    # including when the response also contains ordinary text.
+                    # Preserve the original response in the trajectory.
                     invocation.result = replace(invocation.result, final_text=output_text)
         except BaseException as exc:
             invocation.error_type = type(exc).__name__
