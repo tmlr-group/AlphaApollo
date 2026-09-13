@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 
 import pytest
 
@@ -278,6 +279,41 @@ def test_episode_rejection_preserves_successful_projection_and_argument_error_or
         project_episode_evidence(payload, expected_fingerprint="invalid", evaluator_identity="")
     with pytest.raises(ValueError, match="evaluator_identity"):
         project_episode_evidence(payload, expected_fingerprint=fingerprint, evaluator_identity="")
+
+
+@pytest.mark.parametrize("level", [logging.DEBUG, logging.INFO])
+def test_episode_rejection_diagnostics_are_debug_only_and_never_log_payload(
+    caplog: pytest.LogCaptureFixture, level: int
+) -> None:
+    payload = build_episode_evidence_payload(_reset_failure(), evaluator_identity="evaluator-v1")
+    fingerprint = robot_episode_fingerprint(payload["episode"])
+    assert fingerprint is not None
+    payload["result"]["error"] = "private-payload-sentinel"
+    payload["result"]["policy_steps"] = 1
+    with caplog.at_level(level, logger=manifests_module.__name__):
+        assert project_episode_evidence(payload, expected_fingerprint=fingerprint) is None
+    assert "private-payload-sentinel" not in caplog.text
+    if level == logging.INFO:
+        assert caplog.records == []
+    else:
+        [record] = caplog.records
+        assert record.evidence_rejection_code == "projection_mismatch"
+        assert record.evidence_rejection_path == "$.result.policy_steps"
+        assert record.getMessage() == (
+            "robotics episode evidence rejected: projection_mismatch at $.result.policy_steps"
+        )
+        assert "private-payload-sentinel" not in repr(record.__dict__)
+
+
+def test_valid_episode_evidence_does_not_emit_rejection_diagnostics(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    payload = build_episode_evidence_payload(_reset_failure(), evaluator_identity="evaluator-v1")
+    fingerprint = robot_episode_fingerprint(payload["episode"])
+    assert fingerprint is not None
+    with caplog.at_level(logging.DEBUG, logger=manifests_module.__name__):
+        assert project_episode_evidence(payload, expected_fingerprint=fingerprint) is not None
+    assert caplog.records == []
 
 
 @pytest.mark.parametrize("field", ["validity", "failure_stage"])

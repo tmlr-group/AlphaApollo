@@ -64,6 +64,26 @@ and its stream parser; `bridge/` serves AlphaApollo's own tools to an agent
 that would otherwise use its own, and only `bridge/mcp_server.py` needs the
 optional `mcp` extra.
 
+### Robotics evidence rejection diagnostics
+
+`robotics.manifests.project_episode_evidence` keeps its projection-or-`None`
+cache contract. Enable DEBUG on the
+`alphaapollo.reasoning.robotics.manifests` logger to inspect the first rejected
+boundary. Log records carry `evidence_rejection_code` and
+`evidence_rejection_path`; messages contain only those safe identifiers, never
+payload values. A valid payload emits no rejection message.
+
+For example, `projection_mismatch` at `$.result.policy_steps` means the saved
+count disagrees with the action ledger. Nested validators report
+`invalid_action_ledger`, `invalid_driver_ledger`, `inconsistent_observations`,
+or `inconsistent_stop` at the owning boundary rather than guessing a leaf.
+The other categories cover malformed shape/fields, unsupported schema,
+identity mismatch, missing result fields, and inconsistent scope/outcome.
+These diagnostics do not change the controller's outcome or the evaluator's
+retry, persistence, or memory-acceptance policies. File-loading and digest
+failures rejected by Workflows before this validator remain outside this
+logger's scope; these messages are not a complete storage-status protocol.
+
 ## Multimodal request history
 
 Native runtimes may set

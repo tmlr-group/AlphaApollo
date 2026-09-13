@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -44,6 +45,8 @@ __all__ = [
     "validate_episode_projection",
     "validate_location_free_identity",
 ]
+
+logger = logging.getLogger(__name__)
 
 
 # v5 binds scope and RunManifest identity, preserves complete Driver evidence,
@@ -519,6 +522,8 @@ def project_episode_evidence(
 
     ``None`` deliberately represents a cache miss: resume callers can rerun the
     Episode without turning malformed or tampered persisted data into a score.
+    DEBUG logging names the first rejected boundary without exposing payload
+    values. Nested ledger checks report their boundary, not a guessed leaf.
     """
 
     projection = _project_episode_evidence(
@@ -526,7 +531,18 @@ def project_episode_evidence(
         expected_fingerprint=expected_fingerprint,
         evaluator_identity=evaluator_identity,
     )
-    return None if isinstance(projection, _EpisodeEvidenceRejection) else projection
+    if isinstance(projection, _EpisodeEvidenceRejection):
+        logger.debug(
+            "robotics episode evidence rejected: %s at %s",
+            projection.code,
+            projection.path,
+            extra={
+                "evidence_rejection_code": projection.code,
+                "evidence_rejection_path": projection.path,
+            },
+        )
+        return None
+    return projection
 
 
 @dataclass(frozen=True, slots=True)
