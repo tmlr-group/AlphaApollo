@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -44,6 +45,8 @@ __all__ = [
     "validate_episode_projection",
     "validate_location_free_identity",
 ]
+
+logger = logging.getLogger(__name__)
 
 
 # v5 binds scope and RunManifest identity, preserves complete Driver evidence,
@@ -519,21 +522,58 @@ def project_episode_evidence(
 
     ``None`` deliberately represents a cache miss: resume callers can rerun the
     Episode without turning malformed or tampered persisted data into a score.
+    DEBUG logging names the first rejected boundary without exposing payload
+    values. Nested ledger checks report their boundary, not a guessed leaf.
     """
 
-    if not isinstance(evidence, Mapping):
+    projection = _project_episode_evidence(
+        evidence,
+        expected_fingerprint=expected_fingerprint,
+        evaluator_identity=evaluator_identity,
+    )
+    if isinstance(projection, _EpisodeEvidenceRejection):
+        logger.debug(
+            "robotics episode evidence rejected: %s at %s",
+            projection.code,
+            projection.path,
+            extra={
+                "evidence_rejection_code": projection.code,
+                "evidence_rejection_path": projection.path,
+            },
+        )
         return None
+    return projection
+
+
+@dataclass(frozen=True, slots=True)
+class _EpisodeEvidenceRejection:
+    """First failed validation boundary; never retain untrusted payload values."""
+
+    code: str
+    path: str
+
+
+def _project_episode_evidence(
+    evidence: Mapping[str, Any],
+    *,
+    expected_fingerprint: str,
+    evaluator_identity: str | None = None,
+) -> EpisodeProjection | _EpisodeEvidenceRejection:
+    """Validate once, preserving the first rejection for resume diagnostics."""
+
+    if not isinstance(evidence, Mapping):
+        return _EpisodeEvidenceRejection("invalid_shape", "$")
     if not _is_sha256(expected_fingerprint):
         raise ValueError("expected_fingerprint must be a lowercase SHA-256 digest")
     if evaluator_identity is not None and not _is_non_empty_string(evaluator_identity):
         raise ValueError("evaluator_identity must be a non-empty string or None")
     stored_evaluator = evidence.get("evaluator_identity")
-    if (
-        evidence.get("episode_evidence_schema_version") != ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION
-        or not _is_non_empty_string(stored_evaluator)
-        or (evaluator_identity is not None and stored_evaluator != evaluator_identity)
-    ):
-        return None
+    if evidence.get("episode_evidence_schema_version") != ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION:
+        return _EpisodeEvidenceRejection("unsupported_schema", "$.episode_evidence_schema_version")
+    if not _is_non_empty_string(stored_evaluator):
+        return _EpisodeEvidenceRejection("invalid_field", "$.evaluator_identity")
+    if evaluator_identity is not None and stored_evaluator != evaluator_identity:
+        return _EpisodeEvidenceRejection("identity_mismatch", "$.evaluator_identity")
 
     episode = evidence.get("episode")
     reset = evidence.get("reset")
@@ -541,15 +581,17 @@ def project_episode_evidence(
     actions = evidence.get("actions")
     action_attempts = evidence.get("action_attempts")
     driver_attempts = evidence.get("driver_attempts")
-    if (
-        not isinstance(episode, Mapping)
-        or not isinstance(result, Mapping)
-        or not isinstance(actions, list)
-        or not isinstance(action_attempts, list)
-        or not isinstance(driver_attempts, list)
-        or robot_episode_fingerprint(episode) != expected_fingerprint
+    for field, value, expected_type in (
+        ("episode", episode, Mapping),
+        ("result", result, Mapping),
+        ("actions", actions, list),
+        ("action_attempts", action_attempts, list),
+        ("driver_attempts", driver_attempts, list),
     ):
-        return None
+        if not isinstance(value, expected_type):
+            return _EpisodeEvidenceRejection("invalid_shape", f"$.{field}")
+    if robot_episode_fingerprint(episode) != expected_fingerprint:
+        return _EpisodeEvidenceRejection("identity_mismatch", "$.episode")
 
     episode_strings = (
         "episode_id",
@@ -567,18 +609,20 @@ def project_episode_evidence(
         "initial_state_index",
         "reset_seed",
     )
-    if any(not _is_non_empty_string(episode.get(key)) for key in episode_strings):
-        return None
-    if any(not _is_non_negative_int(episode.get(key)) for key in episode_indexes):
-        return None
+    for key in episode_strings:
+        if not _is_non_empty_string(episode.get(key)):
+            return _EpisodeEvidenceRejection("invalid_field", f"$.episode.{key}")
+    for key in episode_indexes:
+        if not _is_non_negative_int(episode.get(key)):
+            return _EpisodeEvidenceRejection("invalid_field", f"$.episode.{key}")
     if episode.get("requested_scope") not in {"diagnostic", "formal"}:
-        return None
+        return _EpisodeEvidenceRejection("invalid_field", "$.episode.requested_scope")
     if not _is_sha256(episode.get("run_manifest_digest")):
-        return None
+        return _EpisodeEvidenceRejection("invalid_field", "$.episode.run_manifest_digest")
     if type(episode.get("formal_scope")) is not bool or (
         episode.get("formal_scope") is True and episode.get("requested_scope") != "formal"
     ):
-        return None
+        return _EpisodeEvidenceRejection("inconsistent_scope", "$.episode.formal_scope")
 
     required_result_fields = {
         "validity",
@@ -590,65 +634,63 @@ def project_episode_evidence(
         "error",
     }
     if not required_result_fields.issubset(result):
-        return None
+        return _EpisodeEvidenceRejection("missing_result_fields", "$.result")
     validity = result["validity"]
     outcome = result["outcome"]
     failure_stage = result["failure_stage"]
     terminal_reason = result["terminal_reason"]
     error = result["error"]
-    if (
-        not isinstance(validity, str)
-        or validity not in _VALIDITIES
-        or not _is_non_empty_string(terminal_reason)
-    ):
-        return None
+    if not isinstance(validity, str) or validity not in _VALIDITIES:
+        return _EpisodeEvidenceRejection("invalid_field", "$.result.validity")
+    if not _is_non_empty_string(terminal_reason):
+        return _EpisodeEvidenceRejection("invalid_field", "$.result.terminal_reason")
     if failure_stage is not None and (
         not isinstance(failure_stage, str) or failure_stage not in _FAILURE_STAGES
     ):
-        return None
+        return _EpisodeEvidenceRejection("invalid_field", "$.result.failure_stage")
     if error is not None and not _is_non_empty_string(error):
-        return None
+        return _EpisodeEvidenceRejection("invalid_field", "$.result.error")
     if validity == "VALID":
         if (
             not isinstance(outcome, str)
             or outcome not in {"SUCCESS", "FAILURE"}
             or error is not None
         ):
-            return None
+            return _EpisodeEvidenceRejection("inconsistent_outcome", "$.result")
         correct: bool | None = outcome == "SUCCESS"
         invalid_reason = None
     else:
         if outcome is not None or result["correct"] is not None:
-            return None
+            return _EpisodeEvidenceRejection("inconsistent_outcome", "$.result")
         correct = None
         invalid_reason = error or terminal_reason
     if not _projection_value_matches(result["correct"], correct):
-        return None
+        return _EpisodeEvidenceRejection("projection_mismatch", "$.result.correct")
 
     action_metrics = _action_attempt_metrics(action_attempts)
     if action_metrics is None:
-        return None
+        return _EpisodeEvidenceRejection("invalid_action_ledger", "$.action_attempts")
     policy_steps, action_calls, action_failures = action_metrics
     if not _projection_value_matches(result["policy_steps"], policy_steps):
-        return None
+        return _EpisodeEvidenceRejection("projection_mismatch", "$.result.policy_steps")
 
     driver_metrics = _driver_attempt_metrics(driver_attempts, episode, action_attempts)
     if driver_metrics is None:
-        return None
+        return _EpisodeEvidenceRejection("invalid_driver_ledger", "$.driver_attempts")
     if not _driver_observations_match(
         driver_attempts,
         episode=episode,
         reset=reset,
         actions=actions,
     ):
-        return None
+        return _EpisodeEvidenceRejection("inconsistent_observations", "$.driver_attempts")
     if not _driver_stop_semantics_match(
         driver_attempts,
         result,
         episode=episode,
         actions=actions,
     ):
-        return None
+        return _EpisodeEvidenceRejection("inconsistent_stop", "$.result.terminal_reason")
     driver_calls, prompt_tokens, completion_tokens = driver_metrics
 
     return EpisodeProjection(
