@@ -36,6 +36,7 @@ _DETAIL_KEYS = {
     "score_direction",
     "metrics",
     "baseline",
+    "diagnostics",
     "source_revision",
     "dataset_provenance",
     "evaluation_settings",

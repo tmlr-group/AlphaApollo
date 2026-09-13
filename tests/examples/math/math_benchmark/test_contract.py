@@ -88,6 +88,7 @@ def test_benchmark_packages_do_not_vendor_upstream_suites() -> None:
         if package == "horizon_math":
             expected = expected | {
                 "main.py",
+                "diagnostics.py",  # Advisory interpretation stays separate from official scoring.
                 "qualification.py",
                 "qualification.json",
                 "VALIDATION.md",

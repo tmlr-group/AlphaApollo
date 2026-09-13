@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.reasoning.verification import VerificationRequest, VerificationResult, Verifier
+from examples.math.horizon_math.diagnostics import result_diagnostics
 from examples.math.horizon_math.problem import (
     UPSTREAM_REVISION,
     HorizonMathDataError,
@@ -519,6 +520,9 @@ def _project_result(
         "score_direction": "maximize",
         "metrics": metrics,
         "baseline": baseline,
+        "diagnostics": result_diagnostics(
+            task_id=task_id, mechanism=mechanism, metrics=metrics, baseline=baseline
+        ),
         "source_revision": source_revision,
         "dataset_provenance": {
             "catalog_sha256": catalog_sha256,
@@ -564,6 +568,12 @@ def _feedback(task_id: str, mode: str, details: Mapping[str, Any]) -> str:
         message = metrics.get("error_message") or metrics.get("validator_message")
         if isinstance(message, str) and message.strip():
             parts.append(message.strip())
+    diagnostics = details.get("diagnostics")
+    if isinstance(diagnostics, Mapping):
+        parts.extend(f"INTERPRETATION: {warning}" for warning in diagnostics["warnings"])
+        scope = diagnostics.get("reported_scope")
+        if isinstance(scope, Mapping):
+            parts.append(f"diagnostic_scope={scope['value']} (minimize; not an official score)")
     return "; ".join(parts)
 
 
