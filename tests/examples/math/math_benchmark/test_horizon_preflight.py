@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shlex
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -43,6 +44,8 @@ def upstream_root(tmp_path: Path) -> Path:
     root = tmp_path / "HorizonMath"
     data = root / "data"
     data.mkdir(parents=True)
+    scripts = root / "scripts"
+    scripts.mkdir()
     records = [
         _record("numeric_constant", mode="ground_truth_computable", output_type="constant"),
         _record("numeric_function", mode="ground_truth_computable", output_type="function"),
@@ -66,6 +69,7 @@ def upstream_root(tmp_path: Path) -> Path:
     ]
     (data / "problems_full.json").write_text(json.dumps(records), encoding="utf-8")
     (data / "baselines.json").write_text("{}", encoding="utf-8")
+    (scripts / "evaluate.py").write_text("import json\n", encoding="utf-8")
     return root
 
 
@@ -80,6 +84,23 @@ def _fake_python_executable(tmp_path: Path, body: str) -> str:
     executable.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
     executable.chmod(0o755)
     return str(executable)
+
+
+def _official_verifier(
+    upstream_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    python_executable: str,
+) -> HorizonMathVerifier:
+    monkeypatch.setattr(
+        "examples.math.horizon_math.verifier.audit_git_checkout",
+        lambda *_args, **_kwargs: True,
+    )
+    return HorizonMathVerifier(
+        upstream_root,
+        python_executable=python_executable,
+        allow_unsafe_host_execution=True,
+    )
 
 
 def _request(task_id: str) -> VerificationRequest:
@@ -101,6 +122,143 @@ def test_preflight_accepts_exact_non_sage_task_and_rejects_unknown(
         verifier.preflight("missing")
     with pytest.raises(ValueError, match="task_id must be a non-empty string"):
         verifier.preflight("  ")
+
+
+def test_official_preflight_uses_configured_python_wrapper_without_candidate(
+    upstream_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entrypoint = upstream_root / "scripts" / "evaluate.py"
+    entrypoint.write_text(
+        "import sys\nassert '--llm-output' not in sys.argv\n",
+        encoding="utf-8",
+    )
+    wrapper = _fake_python_executable(
+        tmp_path,
+        """\
+import subprocess
+import sys
+
+completed = subprocess.run([sys.executable, *sys.argv[1:]], check=False)
+raise SystemExit(completed.returncode)
+""",
+    )
+    verifier = _official_verifier(
+        upstream_root,
+        monkeypatch,
+        python_executable=wrapper,
+    )
+
+    assert verifier.preflight("numeric_constant") is None
+
+
+def test_official_preflight_rejects_missing_python_before_candidate(
+    upstream_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    missing = tmp_path / "missing-python"
+    verifier = _official_verifier(
+        upstream_root,
+        monkeypatch,
+        python_executable=str(missing),
+    )
+
+    with pytest.raises(HorizonMathSetupError) as captured:
+        verifier.preflight("numeric_constant")
+
+    message = str(captured.value)
+    assert "task 0 ('numeric_constant')" in message
+    assert UPSTREAM_REVISION in message
+    assert "python_executable" in message
+    assert "no candidate was evaluated" in message
+
+
+def test_official_preflight_rejects_missing_startup_dependency(
+    upstream_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (upstream_root / "scripts" / "evaluate.py").write_text(
+        "import alphaapollo_missing_horizon_dependency\n",
+        encoding="utf-8",
+    )
+    verifier = _official_verifier(
+        upstream_root,
+        monkeypatch,
+        python_executable=sys.executable,
+    )
+
+    with pytest.raises(HorizonMathSetupError) as captured:
+        verifier.preflight("numeric_constant")
+
+    message = str(captured.value)
+    assert "task 0 ('numeric_constant')" in message
+    assert "official evaluator startup probe exited" in message
+    assert "alphaapollo_missing_horizon_dependency" in message
+    assert UPSTREAM_REVISION in message
+    assert "python_executable" in message
+    assert "no candidate was evaluated" in message
+
+
+def test_official_preflight_rejects_wrapper_that_skips_probe(
+    upstream_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wrapper = _fake_python_executable(tmp_path, "raise SystemExit(0)\n")
+    verifier = _official_verifier(
+        upstream_root,
+        monkeypatch,
+        python_executable=wrapper,
+    )
+
+    with pytest.raises(HorizonMathSetupError, match="did not execute the startup probe"):
+        verifier.preflight("numeric_constant")
+
+
+def test_official_preflight_times_out_and_reaps_startup_probe(
+    upstream_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scratch = tmp_path / "preflight-tmp"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    (upstream_root / "scripts" / "evaluate.py").write_text(
+        "import time\ntime.sleep(10)\n",
+        encoding="utf-8",
+    )
+    verifier = _official_verifier(
+        upstream_root,
+        monkeypatch,
+        python_executable=sys.executable,
+    )
+    monkeypatch.setattr(
+        "examples.math.horizon_math.verifier._EVALUATOR_PREFLIGHT_TIMEOUT_S",
+        0.05,
+    )
+
+    started = time.monotonic()
+    with pytest.raises(HorizonMathSetupError, match="within 0.1s") as captured:
+        verifier.preflight("numeric_constant")
+    assert time.monotonic() - started < 2
+    assert UPSTREAM_REVISION in str(captured.value)
+    assert "no candidate was evaluated" in str(captured.value)
+    assert list(scratch.iterdir()) == []
+
+
+def test_injected_evaluator_does_not_require_configured_python(
+    upstream_root: Path,
+    tmp_path: Path,
+) -> None:
+    verifier = HorizonMathVerifier(
+        upstream_root,
+        evaluator=lambda **_: {},
+        python_executable=str(tmp_path / "missing-python"),
+    )
+
+    assert verifier.preflight("numeric_constant") is None
 
 
 @pytest.mark.parametrize(

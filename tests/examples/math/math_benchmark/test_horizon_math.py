@@ -221,8 +221,12 @@ def test_official_cli_bridge_projects_all_three_evaluation_modes(
 @pytest.mark.parametrize(
     ("evaluator_source", "timeout_s", "message"),
     (
-        ("raise SystemExit(7)\n", 5.0, "returned no JSON"),
-        ("import time\ntime.sleep(10)\n", 0.05, "exceeded the 0.1s timeout"),
+        ("if __name__ == '__main__':\n    raise SystemExit(7)\n", 5.0, "returned no JSON"),
+        (
+            "import time\nif __name__ == '__main__':\n    time.sleep(10)\n",
+            0.05,
+            "exceeded the 0.1s timeout",
+        ),
     ),
 )
 def test_official_cli_cleans_temporary_files_after_failure_or_timeout(

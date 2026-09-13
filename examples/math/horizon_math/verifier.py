@@ -46,6 +46,8 @@ _SAGE_TASK_INDICES = {
 }
 _SAGE_PREFLIGHT_TIMEOUT_S = 5.0
 _SAGE_PREFLIGHT_MARKER = "alphaapollo-horizon-math-sage-ready"
+_EVALUATOR_PREFLIGHT_TIMEOUT_S = 5.0
+_EVALUATOR_PREFLIGHT_MARKER = "alphaapollo-horizon-math-evaluator-ready"
 _PYTHON_MODULE_TASKS = {
     "lattice_packing_dim12": (65, ("cysignals", "fpylll")),
 }
@@ -160,6 +162,16 @@ class _OfficialEvaluator:
         for path in (self._entrypoint, self._catalog, self._baselines):
             if not path.is_file():
                 raise HorizonMathDataError(f"required HorizonMath upstream file is missing: {path}")
+
+    def preflight(self, *, task_id: str, task_index: int) -> None:
+        """Prove that the configured Python can import the pinned evaluator."""
+
+        _probe_official_evaluator(
+            self._python_executable,
+            self._entrypoint,
+            task_id=task_id,
+            task_index=task_index,
+        )
 
     def __call__(
         self,
@@ -283,6 +295,7 @@ class HorizonMathVerifier(Verifier):
             )
         records, catalog_sha256 = _load_problem_records(resolved_root)
         self._problems = {record["id"]: record for record in records}
+        self._task_indices = {record["id"]: index for index, record in enumerate(records)}
         self._catalog_sha256 = catalog_sha256
         self._baselines_sha256 = _required_file_sha256(resolved_root / "data" / "baselines.json")
         self._upstream_root = resolved_root
@@ -297,14 +310,17 @@ class HorizonMathVerifier(Verifier):
         )
         self._allow_unsafe_host_execution = allow_unsafe_host_execution
         if evaluator is None:
-            self._evaluator = _OfficialEvaluator(
+            official_evaluator = _OfficialEvaluator(
                 resolved_root,
                 required_digits=required_digits,
                 timeout_s=timeout_s,
                 python_executable=python_executable.strip(),
                 sage_command=resolved_sage_command,
             )
+            self._official_evaluator: _OfficialEvaluator | None = official_evaluator
+            self._evaluator = official_evaluator
         else:
+            self._official_evaluator = None
             self._evaluator = evaluator
 
     def preflight(self, task_id: str) -> None:
@@ -320,6 +336,11 @@ class HorizonMathVerifier(Verifier):
             raise ValueError(f"unknown HorizonMath task_id {resolved_task_id!r}")
         _verification_mechanism(self._problems[resolved_task_id])
         self._assert_upstream_unchanged()
+        if self._official_evaluator is not None:
+            self._official_evaluator.preflight(
+                task_id=resolved_task_id,
+                task_index=self._task_indices[resolved_task_id],
+            )
         sage_task_index = _SAGE_TASK_INDICES.get(resolved_task_id)
         if sage_task_index is not None:
             if self._sage_command is None:
@@ -682,6 +703,73 @@ def _validated_sage_command(value: object) -> str | None:
     return shlex.join((str(Path(executable).absolute()), *arguments[1:]))
 
 
+def _probe_official_evaluator(
+    python_executable: str,
+    entrypoint: Path,
+    *,
+    task_id: str,
+    task_index: int,
+) -> None:
+    probe = "\n".join(
+        (
+            "import importlib",
+            "import sys",
+            "from pathlib import Path",
+            "scripts = Path(sys.argv[1]).resolve()",
+            "expected = Path(sys.argv[2]).resolve()",
+            "sys.path.insert(0, str(scripts))",
+            "module = importlib.import_module('evaluate')",
+            "if Path(module.__file__).resolve() != expected:",
+            "    raise RuntimeError('imported an unexpected evaluator module')",
+            f"print({_EVALUATOR_PREFLIGHT_MARKER!r})",
+        )
+    )
+    with tempfile.TemporaryDirectory(
+        prefix="alphaapollo-horizon-math-evaluator-preflight-"
+    ) as directory:
+        workspace = Path(directory)
+        try:
+            completed = run_candidate_process(
+                [
+                    python_executable,
+                    "-c",
+                    probe,
+                    str(entrypoint.parent),
+                    str(entrypoint),
+                ],
+                cwd=workspace,
+                timeout_s=_EVALUATOR_PREFLIGHT_TIMEOUT_S,
+                env=candidate_process_environment(workspace),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise _evaluator_python_setup_error(
+                task_id,
+                task_index,
+                "the configured evaluator Python did not finish the startup probe within "
+                f"{_EVALUATOR_PREFLIGHT_TIMEOUT_S:.1f}s",
+            ) from exc
+        except OSError as exc:
+            raise _evaluator_python_setup_error(
+                task_id,
+                task_index,
+                f"the configured evaluator Python could not be started: {exc}",
+            ) from exc
+    if completed.returncode != 0:
+        stderr = completed.stderr.strip()[-500:]
+        raise _evaluator_python_setup_error(
+            task_id,
+            task_index,
+            f"the official evaluator startup probe exited {completed.returncode}: "
+            f"{stderr or 'no stderr'}",
+        )
+    if _EVALUATOR_PREFLIGHT_MARKER not in completed.stdout.splitlines():
+        raise _evaluator_python_setup_error(
+            task_id,
+            task_index,
+            "the configured evaluator Python did not execute the startup probe",
+        )
+
+
 def _probe_sage_command(command: str, *, task_id: str, task_index: int) -> None:
     arguments = shlex.split(command)
     probe = (
@@ -784,6 +872,19 @@ def _sage_setup_error(task_id: str, task_index: int, reason: str) -> HorizonMath
         f"HorizonMath task {task_index} ({task_id!r}) setup failure at pinned revision "
         f"{UPSTREAM_REVISION}: SageMath is required but {reason}; configure verifier option "
         "sage_command with an explicit Sage executable (for example, /path/to/sage); "
+        "no candidate was evaluated"
+    )
+
+
+def _evaluator_python_setup_error(
+    task_id: str,
+    task_index: int,
+    reason: str,
+) -> HorizonMathSetupError:
+    return HorizonMathSetupError(
+        f"HorizonMath task {task_index} ({task_id!r}) setup failure at pinned revision "
+        f"{UPSTREAM_REVISION}: {reason}; install the pinned HorizonMath dependencies and "
+        "configure python_executable to that environment or its external sandbox wrapper; "
         "no candidate was evaluated"
     )
 
