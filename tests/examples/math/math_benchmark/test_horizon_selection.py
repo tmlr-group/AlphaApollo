@@ -312,3 +312,65 @@ def test_official_startup_failure_prevents_solver(
     assert entry.main(["--task-index", "0", "--output-directory", str(output)]) == 2
     assert calls == []
     assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("mode", "output_type", "missing_module"),
+    (
+        ("ground_truth_computable", "constant", "mpmath"),
+        ("new_construction", "construction", "networkx"),
+    ),
+)
+def test_official_runtime_dependency_failure_prevents_solver(
+    calls: list,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    mode: str,
+    output_type: str,
+    missing_module: str,
+) -> None:
+    root = tmp_path / "upstream"
+    (root / "data").mkdir(parents=True)
+    (root / "scripts").mkdir()
+    (root / "data" / "problems_full.json").write_text(
+        json.dumps(
+            [
+                {
+                    "id": "task_0",
+                    "prompt": "Public prompt 0",
+                    "domain": "analysis",
+                    "output_type": output_type,
+                    "evaluation_mode": mode,
+                    "solvability": 2,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (root / "data" / "baselines.json").write_text("{}", encoding="utf-8")
+    (root / "scripts" / "evaluate.py").write_text("import json\n", encoding="utf-8")
+    python_executable = tmp_path / "fake-python"
+    python_executable.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "code = sys.argv[sys.argv.index('-c') + 1]\n"
+        f"assert {missing_module!r} in code\n"
+        f'sys.stderr.write("ModuleNotFoundError: No module named {missing_module!r}\\\\n")\n'
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    python_executable.chmod(0o755)
+    monkeypatch.setattr(
+        "examples.math.horizon_math.verifier.audit_git_checkout", lambda *_a, **_kw: True
+    )
+    verifier = HorizonMathVerifier(
+        root,
+        allow_unsafe_host_execution=True,
+        python_executable=str(python_executable),
+    )
+    monkeypatch.setattr(entry, "create_verifier", lambda _: verifier)
+    output = tmp_path / "results"
+
+    assert entry.main(["--task-index", "0", "--output-directory", str(output)]) == 2
+    assert calls == []
+    assert not output.exists()

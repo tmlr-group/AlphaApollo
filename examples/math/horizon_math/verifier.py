@@ -49,11 +49,50 @@ _SAGE_PREFLIGHT_TIMEOUT_S = 5.0
 _SAGE_PREFLIGHT_MARKER = "alphaapollo-horizon-math-sage-ready"
 _EVALUATOR_PREFLIGHT_TIMEOUT_S = 5.0
 _EVALUATOR_PREFLIGHT_MARKER = "alphaapollo-horizon-math-evaluator-ready"
+_EVALUATOR_MINIMUM_PYTHON = (3, 12)
+_NUMPY_VALIDATOR_TASKS = frozenset(
+    {
+        "autocorr_upper",
+        "autocorr_signed_upper",
+        "lattice_packing_dim10",
+        "periodic_packing_dim10",
+        "lattice_packing_dim12",
+        "kissing_number_dim5",
+        "kissing_number_dim9",
+        "kissing_number_dim11",
+        "spherical_9_design_s2",
+        "spherical_7_design_minimal",
+        "tammes_n15",
+        "heilbronn_n12",
+        "kissing_number_dim6",
+        "ramsey_coloring_k5",
+        "parametric_spherical_codes",
+        "three_mols_order_10",
+        "hadamard_668",
+        "hadamard_716",
+    }
+)
+_SCIPY_VALIDATOR_TASKS = frozenset(
+    {
+        "autocorr_upper",
+        "autocorr_signed_upper",
+        "spherical_9_design_s2",
+        "spherical_7_design_minimal",
+        "hadamard_668",
+        "hadamard_716",
+    }
+)
 _PYTHON_MODULE_TASKS = {
     "lattice_packing_dim12": (65, ("cysignals", "fpylll")),
 }
 _PYTHON_MODULE_PREFLIGHT_TIMEOUT_S = 5.0
 _PYTHON_MODULE_PREFLIGHT_MARKER = "alphaapollo-horizon-math-python-modules-ready"
+_SAGE_INFRASTRUCTURE_MESSAGE_PREFIXES = (
+    "computation timed out",
+    "execution error:",
+    "sagemath error:",
+    "unexpected output:",
+)
 _CANDIDATE_ERROR_TYPES = frozenset({"comparison", "execution", "extraction"})
 _INFRASTRUCTURE_ERROR_TYPES = frozenset({"no_ground_truth", "no_validator", "validation"})
 
@@ -164,14 +203,15 @@ class _OfficialEvaluator:
             if not path.is_file():
                 raise HorizonMathDataError(f"required HorizonMath upstream file is missing: {path}")
 
-    def preflight(self, *, task_id: str, task_index: int) -> None:
-        """Prove that the configured Python can import the pinned evaluator."""
+    def preflight(self, *, task_id: str, task_index: int, mechanism: str) -> None:
+        """Prove that the configured Python can start this evaluator path."""
 
         _probe_official_evaluator(
             self._python_executable,
             self._entrypoint,
             task_id=task_id,
             task_index=task_index,
+            modules=_mandatory_evaluator_modules(task_id, mechanism),
         )
 
     def __call__(
@@ -335,12 +375,13 @@ class HorizonMathVerifier(Verifier):
         resolved_task_id = _validated_task_id(task_id)
         if resolved_task_id not in self._problems:
             raise ValueError(f"unknown HorizonMath task_id {resolved_task_id!r}")
-        _verification_mechanism(self._problems[resolved_task_id])
+        mechanism = _verification_mechanism(self._problems[resolved_task_id])
         self._assert_upstream_unchanged()
         if self._official_evaluator is not None:
             self._official_evaluator.preflight(
                 task_id=resolved_task_id,
                 task_index=self._task_indices[resolved_task_id],
+                mechanism=mechanism,
             )
         sage_task_index = _SAGE_TASK_INDICES.get(resolved_task_id)
         if sage_task_index is not None:
@@ -356,7 +397,7 @@ class HorizonMathVerifier(Verifier):
                 task_index=sage_task_index,
             )
         python_requirement = _PYTHON_MODULE_TASKS.get(resolved_task_id)
-        if python_requirement is not None:
+        if self._official_evaluator is None and python_requirement is not None:
             task_index, modules = python_requirement
             _probe_python_modules(
                 self._python_executable,
@@ -631,6 +672,24 @@ def _verification_mechanism(problem: Mapping[str, Any]) -> str:
     raise HorizonMathEvaluationError(f"unsupported HorizonMath mode {mode!r}")
 
 
+def _mandatory_evaluator_modules(task_id: str, mechanism: str) -> tuple[str, ...]:
+    """Return only imports that the pinned evaluator itself always performs."""
+
+    modules = ["mpmath"]
+    if mechanism in {"objective", "binary"}:
+        # The official JSON construction transport imports these before it calls
+        # proposed_solution(), independently of the candidate's own imports.
+        modules.extend(("networkx", "sympy"))
+    if task_id in _NUMPY_VALIDATOR_TASKS:
+        modules.append("numpy")
+    if task_id in _SCIPY_VALIDATOR_TASKS:
+        modules.append("scipy")
+    task_requirement = _PYTHON_MODULE_TASKS.get(task_id)
+    if task_requirement is not None:
+        modules.extend(task_requirement[1])
+    return tuple(modules)
+
+
 def _raise_evaluator_infrastructure_failure(
     task_id: str,
     result: Mapping[str, Any],
@@ -673,6 +732,13 @@ def _raise_evaluator_infrastructure_failure(
             f"{UPSTREAM_REVISION}: the official validator could not start SageMath; "
             "configure verifier option sage_command with an explicit Sage executable; "
             "no candidate was evaluated"
+        )
+    if task_id in _SAGE_TASK_INDICES and normalized_message.startswith(
+        _SAGE_INFRASTRUCTURE_MESSAGE_PREFIXES
+    ):
+        raise HorizonMathEvaluationError(
+            f"HorizonMath Sage validator infrastructure failure for task {task_id!r}: "
+            f"{validator_message.strip()}; no candidate validity judgment or score was produced"
         )
     if normalized_message.startswith(("validator timed out", "validator subprocess error")):
         raise HorizonMathEvaluationError(
@@ -719,6 +785,7 @@ def _probe_official_evaluator(
     *,
     task_id: str,
     task_index: int,
+    modules: Sequence[str],
 ) -> None:
     probe = "\n".join(
         (
@@ -731,6 +798,14 @@ def _probe_official_evaluator(
             "module = importlib.import_module('evaluate')",
             "if Path(module.__file__).resolve() != expected:",
             "    raise RuntimeError('imported an unexpected evaluator module')",
+            f"mandatory_modules = {tuple(modules)!r}",
+            "for module_name in mandatory_modules:",
+            "    importlib.import_module(module_name)",
+            f"minimum_python = {_EVALUATOR_MINIMUM_PYTHON!r}",
+            "if sys.version_info[:2] < minimum_python:",
+            "    required = '.'.join(str(part) for part in minimum_python)",
+            "    actual = '.'.join(str(part) for part in sys.version_info[:2])",
+            "    raise RuntimeError(f'HorizonMath requires Python >= {required}; got {actual}')",
             f"print({_EVALUATOR_PREFLIGHT_MARKER!r})",
         )
     )
@@ -840,7 +915,7 @@ def _probe_python_modules(
         workspace = Path(directory)
         try:
             completed = run_candidate_process(
-                [python_executable, "-I", "-c", probe],
+                [python_executable, "-c", probe],
                 cwd=workspace,
                 timeout_s=_PYTHON_MODULE_PREFLIGHT_TIMEOUT_S,
                 env=candidate_process_environment(workspace),

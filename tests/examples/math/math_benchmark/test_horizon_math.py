@@ -53,6 +53,27 @@ def _request(task: WorkflowInput, number: int) -> VerificationRequest:
     )
 
 
+def _synthetic_official_python(tmp_path: Path) -> str:
+    """Delegate fixture evaluations while simulating the upstream runtime probe."""
+
+    executable = tmp_path / "synthetic-official-python"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import os\n"
+        "import sys\n"
+        "code = sys.argv[sys.argv.index('-c') + 1] if '-c' in sys.argv else ''\n"
+        "if 'alphaapollo-horizon-math-evaluator-ready' in code:\n"
+        '    assert "minimum_python = (3, 12)" in code\n'
+        "    assert \"'mpmath'\" in code\n"
+        "    print('alphaapollo-horizon-math-evaluator-ready')\n"
+        "    raise SystemExit(0)\n"
+        "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n",
+        encoding="utf-8",
+    )
+    executable.chmod(0o755)
+    return str(executable)
+
+
 @pytest.fixture
 def upstream_root(tmp_path: Path) -> Path:
     """Materialize the constructed three-mode fixture in HorizonMath's layout."""
@@ -172,6 +193,7 @@ def test_official_cli_bridge_projects_all_three_evaluation_modes(
             "upstream_root": str(upstream_root),
             "timeout_s": 5,
             "required_digits": 20,
+            "python_executable": _synthetic_official_python(tmp_path),
             "sage_command": configured_sage_command,
             "allow_unsafe_host_execution": True,
         }
@@ -256,6 +278,7 @@ def test_official_cli_cleans_temporary_files_after_failure_or_timeout(
             {
                 "upstream_root": str(upstream_root),
                 "timeout_s": timeout_s,
+                "python_executable": _synthetic_official_python(tmp_path),
                 "allow_unsafe_host_execution": True,
             }
         ).verify(_request(task, 0))
@@ -512,6 +535,7 @@ def test_factory_rejects_missing_sage_executable(upstream_root: Path) -> None:
 
 def test_ambient_sage_command_is_not_forwarded_without_explicit_config(
     upstream_root: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("SAGE_CMD", "ambient-sage-command-must-not-be-forwarded")
@@ -524,6 +548,7 @@ def test_ambient_sage_command_is_not_forwarded_without_explicit_config(
     result = create_verifier(
         {
             "upstream_root": str(upstream_root),
+            "python_executable": _synthetic_official_python(tmp_path),
             "allow_unsafe_host_execution": True,
         }
     ).verify(_request(task, 0))

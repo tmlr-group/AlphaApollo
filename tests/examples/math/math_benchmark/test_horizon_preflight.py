@@ -17,6 +17,7 @@ from examples.math.horizon_math.verifier import (
     HorizonMathEvaluationError,
     HorizonMathSetupError,
     HorizonMathVerifier,
+    _raise_evaluator_infrastructure_failure,
 )
 
 _SAGE_TASKS = (
@@ -140,6 +141,12 @@ def test_official_preflight_uses_configured_python_wrapper_without_candidate(
 import subprocess
 import sys
 
+code = sys.argv[sys.argv.index("-c") + 1]
+if "alphaapollo-horizon-math-evaluator-ready" in code:
+    if "'mpmath'" not in code or "--llm-output" in sys.argv:
+        raise SystemExit(8)
+    print("alphaapollo-horizon-math-evaluator-ready")
+    raise SystemExit(0)
 completed = subprocess.run([sys.executable, *sys.argv[1:]], check=False)
 raise SystemExit(completed.returncode)
 """,
@@ -151,6 +158,110 @@ raise SystemExit(completed.returncode)
     )
 
     assert verifier.preflight("numeric_constant") is None
+
+
+@pytest.mark.parametrize(
+    ("task_id", "missing_module"),
+    (("numeric_constant", "mpmath"), ("objective", "networkx")),
+)
+def test_official_preflight_rejects_missing_generated_wrapper_dependency(
+    upstream_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    task_id: str,
+    missing_module: str,
+) -> None:
+    python_executable = _fake_python_executable(
+        tmp_path,
+        f"""\
+import sys
+
+code = sys.argv[sys.argv.index("-c") + 1]
+if {missing_module!r} not in code:
+    raise SystemExit(8)
+sys.stderr.write("ModuleNotFoundError: No module named {missing_module!r}\\n")
+raise SystemExit(1)
+""",
+    )
+    verifier = _official_verifier(
+        upstream_root,
+        monkeypatch,
+        python_executable=python_executable,
+    )
+
+    with pytest.raises(HorizonMathSetupError) as captured:
+        verifier.preflight(task_id)
+
+    message = str(captured.value)
+    assert missing_module in message
+    assert "python_executable" in message
+    assert "no candidate was evaluated" in message
+
+
+def test_official_preflight_executes_mandatory_import(
+    upstream_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import_hook = tmp_path / "import-hook"
+    import_hook.mkdir()
+    (import_hook / "sitecustomize.py").write_text(
+        """\
+import sys
+
+
+class BlockMpmath:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "mpmath":
+            raise ModuleNotFoundError("controlled missing evaluator dependency: mpmath")
+        return None
+
+
+sys.meta_path.insert(0, BlockMpmath())
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(import_hook))
+    verifier = _official_verifier(
+        upstream_root,
+        monkeypatch,
+        python_executable=sys.executable,
+    )
+
+    with pytest.raises(HorizonMathSetupError) as captured:
+        verifier.preflight("numeric_constant")
+
+    message = str(captured.value)
+    assert "controlled missing evaluator dependency: mpmath" in message
+    assert "no candidate was evaluated" in message
+
+
+def test_official_preflight_rejects_unsupported_evaluator_python(
+    upstream_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    available_modules = tmp_path / "available-modules"
+    available_modules.mkdir()
+    (available_modules / "mpmath.py").write_text("", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(available_modules))
+    monkeypatch.setattr(
+        "examples.math.horizon_math.verifier._EVALUATOR_MINIMUM_PYTHON",
+        (sys.version_info.major + 1, 0),
+    )
+    verifier = _official_verifier(
+        upstream_root,
+        monkeypatch,
+        python_executable=sys.executable,
+    )
+
+    with pytest.raises(HorizonMathSetupError) as captured:
+        verifier.preflight("numeric_constant")
+
+    message = str(captured.value)
+    assert "HorizonMath requires Python" in message
+    assert "python_executable" in message
+    assert "no candidate was evaluated" in message
 
 
 def test_official_preflight_rejects_missing_python_before_candidate(
@@ -599,3 +710,34 @@ print("alphaapollo-horizon-math-sage-ready")
 
     with pytest.raises(HorizonMathSetupError, match="official validator could not start SageMath"):
         verifier.verify(_request("inverse_galois_m23"))
+
+
+@pytest.mark.parametrize(
+    ("task_id", "validator_message"),
+    (
+        ("elliptic_curve_rank_30", "Computation timed out (1 hour)"),
+        ("elliptic_curve_rank_torsion_z7z", "Execution error: child process failed"),
+        ("inverse_galois_m23", "SageMath error: GAP backend unavailable"),
+        ("inverse_galois_suzuki", "Unexpected output: process ended early"),
+    ),
+)
+def test_known_sage_runtime_failures_are_not_mathematical_rejections(
+    task_id: str,
+    validator_message: str,
+) -> None:
+    result = {"error_type": None, "validator_message": validator_message}
+
+    with pytest.raises(
+        HorizonMathEvaluationError,
+        match="no candidate validity judgment or score was produced",
+    ):
+        _raise_evaluator_infrastructure_failure(task_id, result)
+
+
+def test_non_sage_validator_timeout_is_not_reclassified_by_sage_prefixes() -> None:
+    result = {
+        "error_type": None,
+        "validator_message": "Petersen-subgraph check timed out after 20.0s; unable to certify",
+    }
+
+    assert _raise_evaluator_infrastructure_failure("turan_petersen", result) is None
