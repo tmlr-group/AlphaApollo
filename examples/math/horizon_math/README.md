@@ -130,11 +130,14 @@ implicit configuration source. Preflight failures stop the task before model
 execution, with no attempted candidate or benchmark score. Every official task
 first checks evaluator Python >= 3.12 and imports the pinned evaluator using the
 configured Python or external sandbox wrapper, in a disposable workspace with a
-five-second timeout. The same probe checks `mpmath`, the construction transport's
-`networkx`/`sympy`, and selected validators' required NumPy/SciPy imports. Task 65
-also requires `cysignals`/`fpylll`. Missing Python, mandatory dependencies, or a
-wrapper that did not execute the probe fails as setup. The probe never calls a
-candidate or tries arbitrary candidate-selected imports. Apollo's own Python
+five-second timeout. The same probe checks `mpmath` and the construction
+transport's `networkx`/`sympy`. For a construction, it also imports the exact
+selected `validators.<task_id>` module and checks its source path and callable
+`validate`. This includes required SciPy/fpylll submodules and transitive SymPy
+imports without maintaining a separate per-task library map. Missing Python,
+mandatory dependencies, or a wrapper that did not execute the probe fails as
+setup. The probe never calls `validate`, executes a candidate, or tries arbitrary
+candidate-selected imports. Apollo's own Python
 minimum is unchanged; the official evaluator runs in its separately configured
 environment.
 
