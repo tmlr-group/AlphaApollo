@@ -37,7 +37,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--sage-command", help="explicit SageMath command; never read from SAGE_CMD"
     )
     parser.add_argument("--model", help="external solver model override")
-    parser.add_argument("--output-directory", type=Path)
+    parser.add_argument(
+        "--output-directory", type=Path, help="output root; each run creates a unique child"
+    )
     parser.add_argument(
         "--preflight", action="store_true", help="check setup without calling a solver"
     )
@@ -84,12 +86,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             runtime_options["model"] = args.model
             runtime_options.setdefault("session", {})["model"] = args.model
         if args.output_directory:
-            raw["output"]["directory"] = str(args.output_directory.resolve())
+            output_root = args.output_directory.resolve()
         else:
-            # Keep native results, without overwriting earlier task evidence.
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            output = (source.parent / raw["output"]["directory"]).resolve()
-            raw["output"]["directory"] = str(output / f"{stamp}-{uuid4().hex[:8]}")
+            output_root = (source.parent / raw["output"]["directory"]).resolve()
+        # Both caller-supplied and configured roots contain independent native runs.
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        raw["output"]["directory"] = str(output_root / f"{stamp}-{uuid4().hex}")
         config = parse_run_config(raw, base_dir=source.parent)
         if config.execution.samples != 1 or config.execution.limit is not None or config.scoring:
             raise ConfigError(
@@ -104,7 +106,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.preflight:
             return 0
         register_math_verifiers()
-        results = run(config, inputs=(task,))
+        # Reserve only the new leaf; never claim or clean another run's directory.
+        config.output.directory.mkdir(parents=True, exist_ok=False)
+        try:
+            results = run(config, inputs=(task,))
+        finally:
+            if not any(config.output.directory.iterdir()):
+                config.output.directory.rmdir()
         print(f"Native Workflow results: {config.output.directory}")
         return 0 if results and all(result.status == "completed" for result in results) else 1
     except (ConfigError, HorizonMathEvaluationError, OSError, ValueError, KeyError) as exc:
