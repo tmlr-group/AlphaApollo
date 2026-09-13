@@ -128,7 +128,38 @@ def test_explicit_runtime_overrides(
     assert options["allow_unsafe_host_execution"] is True
     config = calls[-1][2]
     assert config.runtimes["solver"].options["model"] == "test-model"
+    assert config.runtimes["solver"].options["session"]["model"] == "test-model"
     assert config.output.directory == tmp_path / "results"
+
+
+@pytest.mark.parametrize("configured_model", [None, "previous-model"])
+def test_model_override_reaches_the_actual_codex_command(
+    calls: list, monkeypatch: pytest.MonkeyPatch, configured_model: str | None
+) -> None:
+    from alphaapollo.reasoning.runtime.external import session_factory
+    from alphaapollo.workflows.resources import _external_session_options
+
+    compose = entry.compose_config_mapping
+
+    def configured(path):
+        raw = compose(path)
+        if configured_model is not None:
+            runtime = raw["runtimes"]["solver"]["options"]
+            runtime["model"] = configured_model
+            runtime["session"]["model"] = configured_model
+        return raw
+
+    monkeypatch.setattr(entry, "compose_config_mapping", configured)
+    assert entry.main(["--task-index", "0", "--model", "requested-model"]) == 0
+    resource = calls[-1][2].runtimes["solver"]
+    options = _external_session_options(resource, (), where="runtimes.solver")
+    session = session_factory("codex", options)()
+    try:
+        command = session.argv()
+        assert command.count("-m") == 1
+        assert command[command.index("-m") + 1] == resource.options["model"] == "requested-model"
+    finally:
+        session.close()
 
 
 def test_new_runs_keep_distinct_native_output_directories(calls: list) -> None:

@@ -80,7 +80,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.allow_unsafe_host_execution:
             options["allow_unsafe_host_execution"] = True
         if args.model:
-            raw["runtimes"]["solver"]["options"]["model"] = args.model
+            runtime_options = raw["runtimes"]["solver"]["options"]
+            runtime_options["model"] = args.model
+            runtime_options.setdefault("session", {})["model"] = args.model
         if args.output_directory:
             raw["output"]["directory"] = str(args.output_directory.resolve())
         else:
