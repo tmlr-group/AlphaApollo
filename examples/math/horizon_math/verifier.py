@@ -50,40 +50,8 @@ _SAGE_PREFLIGHT_MARKER = "alphaapollo-horizon-math-sage-ready"
 _EVALUATOR_PREFLIGHT_TIMEOUT_S = 5.0
 _EVALUATOR_PREFLIGHT_MARKER = "alphaapollo-horizon-math-evaluator-ready"
 _EVALUATOR_MINIMUM_PYTHON = (3, 12)
-_NUMPY_VALIDATOR_TASKS = frozenset(
-    {
-        "autocorr_upper",
-        "autocorr_signed_upper",
-        "lattice_packing_dim10",
-        "periodic_packing_dim10",
-        "lattice_packing_dim12",
-        "kissing_number_dim5",
-        "kissing_number_dim9",
-        "kissing_number_dim11",
-        "spherical_9_design_s2",
-        "spherical_7_design_minimal",
-        "tammes_n15",
-        "heilbronn_n12",
-        "kissing_number_dim6",
-        "ramsey_coloring_k5",
-        "parametric_spherical_codes",
-        "three_mols_order_10",
-        "hadamard_668",
-        "hadamard_716",
-    }
-)
-_SCIPY_VALIDATOR_TASKS = frozenset(
-    {
-        "autocorr_upper",
-        "autocorr_signed_upper",
-        "spherical_9_design_s2",
-        "spherical_7_design_minimal",
-        "hadamard_668",
-        "hadamard_716",
-    }
-)
 _PYTHON_MODULE_TASKS = {
-    "lattice_packing_dim12": (65, ("cysignals", "fpylll")),
+    "lattice_packing_dim12": (65, ("cysignals", "fpylll", "fpylll.fplll.gso")),
 }
 _PYTHON_MODULE_PREFLIGHT_TIMEOUT_S = 5.0
 _PYTHON_MODULE_PREFLIGHT_MARKER = "alphaapollo-horizon-math-python-modules-ready"
@@ -206,12 +174,19 @@ class _OfficialEvaluator:
     def preflight(self, *, task_id: str, task_index: int, mechanism: str) -> None:
         """Prove that the configured Python can start this evaluator path."""
 
+        validator_path = (
+            self._upstream_root / "validators" / f"{task_id}.py"
+            if mechanism in {"objective", "binary"}
+            else None
+        )
         _probe_official_evaluator(
             self._python_executable,
             self._entrypoint,
+            upstream_root=self._upstream_root,
+            validator_path=validator_path,
             task_id=task_id,
             task_index=task_index,
-            modules=_mandatory_evaluator_modules(task_id, mechanism),
+            modules=_mandatory_evaluator_modules(mechanism),
         )
 
     def __call__(
@@ -672,21 +647,14 @@ def _verification_mechanism(problem: Mapping[str, Any]) -> str:
     raise HorizonMathEvaluationError(f"unsupported HorizonMath mode {mode!r}")
 
 
-def _mandatory_evaluator_modules(task_id: str, mechanism: str) -> tuple[str, ...]:
-    """Return only imports that the pinned evaluator itself always performs."""
+def _mandatory_evaluator_modules(mechanism: str) -> tuple[str, ...]:
+    """Return imports performed independently of the selected validator."""
 
     modules = ["mpmath"]
     if mechanism in {"objective", "binary"}:
         # The official JSON construction transport imports these before it calls
         # proposed_solution(), independently of the candidate's own imports.
         modules.extend(("networkx", "sympy"))
-    if task_id in _NUMPY_VALIDATOR_TASKS:
-        modules.append("numpy")
-    if task_id in _SCIPY_VALIDATOR_TASKS:
-        modules.append("scipy")
-    task_requirement = _PYTHON_MODULE_TASKS.get(task_id)
-    if task_requirement is not None:
-        modules.extend(task_requirement[1])
     return tuple(modules)
 
 
@@ -783,6 +751,8 @@ def _probe_official_evaluator(
     python_executable: str,
     entrypoint: Path,
     *,
+    upstream_root: Path,
+    validator_path: Path | None,
     task_id: str,
     task_index: int,
     modules: Sequence[str],
@@ -794,6 +764,9 @@ def _probe_official_evaluator(
             "from pathlib import Path",
             "scripts = Path(sys.argv[1]).resolve()",
             "expected = Path(sys.argv[2]).resolve()",
+            "upstream_root = Path(sys.argv[3]).resolve()",
+            "validator_path = sys.argv[4]",
+            "sys.path.insert(0, str(upstream_root))",
             "sys.path.insert(0, str(scripts))",
             "module = importlib.import_module('evaluate')",
             "if Path(module.__file__).resolve() != expected:",
@@ -801,6 +774,14 @@ def _probe_official_evaluator(
             f"mandatory_modules = {tuple(modules)!r}",
             "for module_name in mandatory_modules:",
             "    importlib.import_module(module_name)",
+            "if validator_path:",
+            "    expected_validator = Path(validator_path).resolve()",
+            "    validator = importlib.import_module(f'validators.{expected_validator.stem}')",
+            "    imported_path = getattr(validator, '__file__', None)",
+            "    if imported_path is None or Path(imported_path).resolve() != expected_validator:",
+            "        raise RuntimeError('imported an unexpected validator module')",
+            "    if not callable(getattr(validator, 'validate', None)):",
+            "        raise RuntimeError('selected validator does not expose callable validate')",
             f"minimum_python = {_EVALUATOR_MINIMUM_PYTHON!r}",
             "if sys.version_info[:2] < minimum_python:",
             "    required = '.'.join(str(part) for part in minimum_python)",
@@ -821,6 +802,8 @@ def _probe_official_evaluator(
                     probe,
                     str(entrypoint.parent),
                     str(entrypoint),
+                    str(upstream_root),
+                    "" if validator_path is None else str(validator_path),
                 ],
                 cwd=workspace,
                 timeout_s=_EVALUATOR_PREFLIGHT_TIMEOUT_S,

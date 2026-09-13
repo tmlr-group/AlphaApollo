@@ -67,6 +67,7 @@ def upstream_root(tmp_path: Path) -> Path:
             )
             for task_id in _SAGE_TASKS
         ),
+        _record("autocorr_upper", mode="benchmark_best_known", output_type="construction"),
     ]
     (data / "problems_full.json").write_text(json.dumps(records), encoding="utf-8")
     (data / "baselines.json").write_text("{}", encoding="utf-8")
@@ -233,6 +234,71 @@ sys.meta_path.insert(0, BlockMpmath())
 
     message = str(captured.value)
     assert "controlled missing evaluator dependency: mpmath" in message
+    assert "no candidate was evaluated" in message
+
+
+def test_official_preflight_imports_selected_validator_before_candidate(
+    upstream_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    validators = upstream_root / "validators"
+    validators.mkdir()
+    (validators / "__init__.py").write_text("", encoding="utf-8")
+    (validators / "autocorr_upper.py").write_text(
+        "from scipy.signal import fftconvolve\n\n"
+        "def validate(solution):\n"
+        "    return fftconvolve(solution, solution)\n",
+        encoding="utf-8",
+    )
+    import_root = tmp_path / "import-root"
+    scipy = import_root / "scipy"
+    scipy.mkdir(parents=True)
+    (scipy / "__init__.py").write_text("", encoding="utf-8")
+    (scipy / "signal.py").write_text("", encoding="utf-8")
+    for module in ("mpmath", "networkx", "sympy"):
+        (import_root / f"{module}.py").write_text("", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(import_root))
+    verifier = _official_verifier(
+        upstream_root,
+        monkeypatch,
+        python_executable=sys.executable,
+    )
+
+    with pytest.raises(HorizonMathSetupError) as captured:
+        verifier.preflight("autocorr_upper")
+
+    message = str(captured.value)
+    assert "fftconvolve" in message
+    assert "autocorr_upper" in message
+    assert "no candidate was evaluated" in message
+
+
+def test_official_preflight_rejects_validator_without_callable_validate(
+    upstream_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    validators = upstream_root / "validators"
+    validators.mkdir()
+    (validators / "__init__.py").write_text("", encoding="utf-8")
+    (validators / "autocorr_upper.py").write_text("BROKEN = True\n", encoding="utf-8")
+    import_root = tmp_path / "import-root"
+    import_root.mkdir()
+    for module in ("mpmath", "networkx", "sympy"):
+        (import_root / f"{module}.py").write_text("", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(import_root))
+    verifier = _official_verifier(
+        upstream_root,
+        monkeypatch,
+        python_executable=sys.executable,
+    )
+
+    with pytest.raises(HorizonMathSetupError) as captured:
+        verifier.preflight("autocorr_upper")
+
+    message = str(captured.value)
+    assert "does not expose callable validate" in message
     assert "no candidate was evaluated" in message
 
 
