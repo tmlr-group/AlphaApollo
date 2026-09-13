@@ -217,6 +217,69 @@ def test_episode_projection_fails_closed_on_tamper_or_evaluator_change() -> None
     )
 
 
+@pytest.mark.parametrize(
+    ("field_path", "value", "code", "path"),
+    [
+        (
+            ("episode_evidence_schema_version",),
+            -1,
+            "unsupported_schema",
+            "$.episode_evidence_schema_version",
+        ),
+        (("evaluator_identity",), "different", "identity_mismatch", "$.evaluator_identity"),
+        (("episode", "reset_seed"), 8, "identity_mismatch", "$.episode"),
+        (("action_attempts",), {}, "invalid_shape", "$.action_attempts"),
+        (("result", "validity"), [], "invalid_field", "$.result.validity"),
+        (("result", "failure_stage"), {}, "invalid_field", "$.result.failure_stage"),
+        (("result", "correct"), True, "inconsistent_outcome", "$.result"),
+        (("result", "policy_steps"), 1, "projection_mismatch", "$.result.policy_steps"),
+        (("action_attempts",), [{}], "invalid_action_ledger", "$.action_attempts"),
+        (("driver_attempts",), [{}], "invalid_driver_ledger", "$.driver_attempts"),
+    ],
+)
+def test_episode_rejection_identifies_the_failed_boundary_without_changing_cache_miss(
+    field_path: tuple[str, ...], value: object, code: str, path: str
+) -> None:
+    payload = build_episode_evidence_payload(_reset_failure(), evaluator_identity="evaluator-v1")
+    fingerprint = robot_episode_fingerprint(payload["episode"])
+    assert fingerprint is not None
+    target = payload
+    for key in field_path[:-1]:
+        target = target[key]
+    target[field_path[-1]] = value
+    original = copy.deepcopy(payload)
+
+    rejected = manifests_module._project_episode_evidence(
+        payload, expected_fingerprint=fingerprint, evaluator_identity="evaluator-v1"
+    )
+
+    assert isinstance(rejected, manifests_module._EpisodeEvidenceRejection)
+    assert (rejected.code, rejected.path) == (code, path)
+    assert (
+        project_episode_evidence(
+            payload, expected_fingerprint=fingerprint, evaluator_identity="evaluator-v1"
+        )
+        is None
+    )
+    assert payload == original
+
+
+def test_episode_rejection_preserves_successful_projection_and_argument_error_order() -> None:
+    result = _reset_failure()
+    payload = build_episode_evidence_payload(result, evaluator_identity="evaluator-v1")
+    fingerprint = robot_episode_fingerprint(payload["episode"])
+    assert fingerprint is not None
+    assert manifests_module._project_episode_evidence(
+        payload, expected_fingerprint=fingerprint
+    ) == project_episode_result(result)
+    # A malformed root was already a cache miss before caller argument checks.
+    assert project_episode_evidence(None, expected_fingerprint="invalid") is None
+    with pytest.raises(ValueError, match="expected_fingerprint"):
+        project_episode_evidence(payload, expected_fingerprint="invalid", evaluator_identity="")
+    with pytest.raises(ValueError, match="evaluator_identity"):
+        project_episode_evidence(payload, expected_fingerprint=fingerprint, evaluator_identity="")
+
+
 @pytest.mark.parametrize("field", ["validity", "failure_stage"])
 def test_episode_projection_treats_unhashable_result_enums_as_a_cache_miss(
     field: str,
