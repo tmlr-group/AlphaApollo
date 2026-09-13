@@ -141,3 +141,55 @@ def test_candidate_execution_error(official):
     assert result.details["metrics"]["error_type"] == "execution"
     assert "ZeroDivisionError" in result.details["metrics"]["error_message"]
     assert result.details["score"] is None
+
+
+def test_nested_scope_is_diagnostic_only(official):
+    result = _verify(
+        official,
+        75,
+        """def proposed_solution():
+    return {'n': 7, 'k': 5,
+            'rows': [[v * 32**i for v in [0, 1, 3, 7, 15, 31]] for i in range(7)]}
+""",
+    )
+    assert result.details["valid"] is True
+    assert result.details["benchmark_success"] is False
+    assert result.details["raw_score"] is None
+    assert result.details["score"] is None
+    assert result.details["diagnostics"]["reported_scope"]["value"] == 33_285_996_544
+    assert "not an official score" in result.feedback
+
+
+def test_thin_triangle_baseline_sources_are_distinct(official):
+    result = _verify(
+        official, 72, "def proposed_solution():\n    return {'intercepts': [0.0] * 128}\n"
+    )
+    assert result.details["valid"] is True
+    assert result.details["score"] == -result.details["raw_score"]
+    assert result.details["diagnostics"]["baseline_identity"] == {
+        "official_comparator": 0.1148103258186177,
+        "validator_diagnostic": 191403 / 1605632,
+    }
+
+
+def test_radial_rescaling_retains_official_score_and_warning(official):
+    results = []
+    for scale in (1.0, 1.0000000009):
+        results.append(
+            _verify(
+                official,
+                73,
+                f"""def proposed_solution():
+    import math
+    return {{'points': [[{scale!r} * math.cos(2*math.pi*k/15),
+                        {scale!r} * math.sin(2*math.pi*k/15), 0.0] for k in range(15)]}}
+""",
+            )
+        )
+    assert all(result.details["valid"] for result in results)
+    assert results[1].details["raw_score"] > results[0].details["raw_score"]
+    assert all(result.details["benchmark_success"] is False for result in results)
+    assert all(
+        result.details["diagnostics"]["interpretation"] == "independent_geometry_check_required"
+        for result in results
+    )
