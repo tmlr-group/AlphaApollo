@@ -46,47 +46,31 @@ python -m examples.math.horizon_math.main --task-id schur_6 \
 Optional flags: `--config`, `--upstream-root`, `--python-executable`,
 `--sage-command`, `--model`, and `--output-directory`. Relative upstream paths
 are interpreted from the current working directory, matching the existing
-custom-Verifier recipe. The default output is a unique subdirectory under
-`runs/math/horizon_math/apollo/`; only native Workflow results are persisted.
-`--preflight` and `--list` do not create result directories.
+custom-Verifier recipe. `--model` binds both the recorded runtime identity and
+the actual provider session model.
+
+Both the configured output directory and `--output-directory` are **output
+roots**, not files or reusable run directories. Each execution reserves a new
+timestamp/UUID child before the solver starts, including when the root already
+contains older results. The CLI prints the actual run directory. A collision
+fails before the solver; an empty failed-run leaf is removed, while any written
+evidence is retained. `--preflight` and `--list` create no result directories.
+
+```text
+runs/math/horizon_math/apollo/   # or --output-directory <root>
+├── <timestamp>-<uuid>/
+│   ├── workflow_results.jsonl   # task result and official verifier fields
+│   └── trajectories.jsonl      # native agent trajectory
+└── <another-timestamp>-<uuid>/  # another independent run
+```
 
 `config.yaml` owns runtime/model, evaluator settings and output; `workflow.yaml`
 owns the solver-to-Verifier topology. This selector supports a single native
-run, not repeated/scored-run recipes. For programmatic callers, run preflight
-**before** invoking the existing runner:
-
-```python
-from pathlib import Path
-
-from alphaapollo.workflows.config import compose_config_mapping, parse_run_config
-from alphaapollo.workflows.run import run
-from examples.math.horizon_math import create_verifier, load_tasks
-from examples.math.registry import register_math_verifiers
-
-root = Path.cwd()
-upstream = root / "examples/math/horizon_math/upstream"
-register_math_verifiers()
-config_path = root / "examples/math/horizon_math/config.yaml"
-raw = compose_config_mapping(config_path)
-raw["verifiers"]["horizon_math_verifier"]["options"]["config"][
-    "allow_unsafe_host_execution"
-] = True
-config = parse_run_config(raw, base_dir=config_path.parent)
-task = load_tasks(upstream)[16]
-create_verifier(raw["verifiers"]["horizon_math_verifier"]["options"]["config"]).preflight(
-    task.input_id
-)
-result = run(config, inputs=(task,))
-```
-
-Run this snippet from the repository root because the custom-Verifier path in
-the portable recipe is repository-relative. The loader also accepts any
-absolute `Path` to a checkout at the same revision.
-
-The CLI performs selected-task preflight before constructing the solver. Direct
-users of generic `alphaapollo.workflows.main` must perform that preflight
-themselves; the generic workflow still starts with the solver. No core Workflow
-hook or public result schema has been changed.
+run, not repeated/scored-run recipes. Programmatic callers must call
+`create_verifier(options).preflight(task.input_id)` **before** the native
+`run(config, inputs=(task,))`, and supply a fresh output directory themselves.
+The generic Workflow entry point does not run HorizonMath-specific preflight.
+No core Workflow hook or serialized schema is changed by this package.
 
 ## Task index and files
 
@@ -97,6 +81,7 @@ examples/math/horizon_math/
 ├── qualification.py         # validate rows against the pinned public catalog
 ├── problem.py               # prompt-safe WorkflowInput projection
 ├── verifier.py              # one registered official-evaluator adapter
+├── diagnostics.py           # advisory interpretation; never replaces official scores
 ├── config.yaml              # runtime, evaluator and output configuration
 ├── workflow.yaml            # one solver call followed by verification
 └── upstream/                # ignored external checkout; never vendored
@@ -142,10 +127,16 @@ invented zero. Valid-but-non-improving constructions can pass validation while
 Runtime/dependency errors are not mathematical counterexamples. Sage-dependent
 tasks require an explicit, usable `sage_command`; ambient `SAGE_CMD` is not an
 implicit configuration source. Preflight failures stop the task before model
-execution, with no attempted candidate or benchmark score.
-Task 65 also preflights `cysignals` and `fpylll` in the configured evaluator
-Python. These checks cover the audited dependency-sensitive paths, not every
-possible library a candidate program might choose to import.
+execution, with no attempted candidate or benchmark score. Every official task
+first checks evaluator Python >= 3.12 and imports the pinned evaluator using the
+configured Python or external sandbox wrapper, in a disposable workspace with a
+five-second timeout. The same probe checks `mpmath`, the construction transport's
+`networkx`/`sympy`, and selected validators' required NumPy/SciPy imports. Task 65
+also requires `cysignals`/`fpylll`. Missing Python, mandatory dependencies, or a
+wrapper that did not execute the probe fails as setup. The probe never calls a
+candidate or tries arbitrary candidate-selected imports. Apollo's own Python
+minimum is unchanged; the official evaluator runs in its separately configured
+environment.
 
 `verdict` reports validity; `benchmark_success` separately reports the official
 numeric threshold, strict baseline improvement, or construction success.
@@ -163,6 +154,28 @@ session. `allow_unsafe_host_execution` is only an explicit acknowledgement; it
 does not add isolation. Run the complete evaluator inside an external sandbox.
 Results therefore use `trust_level=0` and `false_positive_risk=1.0`.
 
+## Official results and additional interpretation
+
+`details.metrics`, `details.baseline`, `raw_score`, `score`, `valid`, and
+`benchmark_success` retain official semantics. Additive `details.diagnostics`
+and the corresponding feedback describe known limitations, not a second grader
+or an automatic admission filter. An official `PASS` must not be presented as a
+mathematical discovery merely because the benchmark accepted it.
+
+| Tasks | Preserved official result | Additional interpretation |
+| --- | --- | --- |
+| Numeric tasks, including 49/50 | Matching digits and official threshold success | `numeric_only`: no closed-form admissibility or symbolic proof was checked |
+| 63/65 | Official lattice density and baseline comparison | Equivalent-basis/scaling artifacts require an independent invariant check; no candidate-specific check is claimed |
+| 64 | Official periodic-packing density | Independent covolume/distance verification is required; the captured public counterexample has baseline geometry |
+| 73 | Official chord-derived angle | Radial scaling can inflate it without better spherical directions; compare normalized directions independently |
+| 75 | Official objective remains `null`; no replacement benchmark success | A valid witness's nested scope is separately reported as `diagnostic_scope` (minimize) |
+| 72 | Official comparator and validator diagnostic baseline both retained | Source-labelled baseline identities prevent substituting one for the other |
+
+The [pinned handoff](https://github.com/tmlr-group/AlphaApollo/blob/a09d9fd039c0ece89014268bda9a144c68df710a/docs/research/math-hebe-handoff-20260911/REGRESSIONS.md)
+and [regression fixtures](../../../tests/examples/math/math_benchmark/fixtures/horizon_math/regressions/README.md)
+separate captured public sources, constructed transport fixtures, and new
+official-evaluator probes. Reference numeric answers never enter these fixtures.
+
 ## Validation and evolving
 
 Contract tests live in `tests/examples/math/math_benchmark/`. See
@@ -171,5 +184,9 @@ The [evolving-method comparison](../../../docs/research/math-evolving-methods.md
 distinguishes research recommendations from implemented capabilities. Existing
 CirclePacking MathMemory policies do not yet compose with this environment-free
 solver-plus-Verifier workflow. [PR #477](https://github.com/tmlr-group/AlphaApollo/pull/477)
-contains separate experimental multi-round evidence; this entry point does not
-duplicate that loop or claim a matched benchmark comparison.
+was closed without merging its independent loop; its pinned experimental
+evidence remains available. Shared sessions, history, incremental checkpoints,
+and rollback policy belong to [PR #479](https://github.com/tmlr-group/AlphaApollo/pull/479).
+This selector calls the native runner and can consume that shared implementation
+without importing ALE-Bench or copying its loop. See the validation record for
+the separately tested compatibility snapshot and remaining integration limits.

@@ -78,8 +78,9 @@ remain separate from the official verifier result.
   or best program. The SkyDiscover revision is pinned in
   [pyproject.toml](../../pyproject.toml).
 
-[PR #477](https://github.com/tmlr-group/AlphaApollo/pull/477) adds an
-experimental native workflow loop for the HorizonMath 40–79 range. It is useful
+[PR #477](https://github.com/tmlr-group/AlphaApollo/pull/477) contains an
+experimental native workflow loop and was closed without merge after handoff.
+Its pinned 40–79 execution records are useful
 implementation evidence for that bounded subset, but it does not establish a
 general HorizonMath/MathMemory integration.
 
@@ -87,7 +88,10 @@ general HorizonMath/MathMemory integration.
 
 For the current HorizonMath work, reuse the existing task-owned
 `proposed_solution()` contract and official verifier on every attempt. Add only
-task-owned selection and configuration needed for a bounded multi-round run:
+task-owned selection and configuration needed for a bounded multi-round run.
+Shared session/history/checkpoint support remains owned by
+[PR #479](https://github.com/tmlr-group/AlphaApollo/pull/479), rather than
+a second HorizonMath-specific runtime loop:
 
 1. Select a task and evaluation budget through HorizonMath configuration.
 2. Generate a complete candidate, verify it through the existing verifier, and
