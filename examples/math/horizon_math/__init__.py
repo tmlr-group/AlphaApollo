@@ -8,6 +8,7 @@ from examples.math.horizon_math.problem import (
 )
 from examples.math.horizon_math.verifier import (
     HorizonMathEvaluationError,
+    HorizonMathSetupError,
     HorizonMathVerifier,
     create_verifier,
 )
@@ -15,6 +16,7 @@ from examples.math.horizon_math.verifier import (
 __all__ = [
     "HorizonMathDataError",
     "HorizonMathEvaluationError",
+    "HorizonMathSetupError",
     "HorizonMathVerifier",
     "UPSTREAM_REPOSITORY",
     "UPSTREAM_REVISION",
