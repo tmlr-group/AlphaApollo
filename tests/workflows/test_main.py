@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from alphaapollo.common.environment.base import EnvironmentTransition
+from alphaapollo.common.environment.base import EnvironmentContext, EnvironmentTransition
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
 from alphaapollo.workflows import data as workflow_data
@@ -69,6 +69,42 @@ def test_circle_packing_environment_is_validated_and_composed() -> None:
     response = SimpleNamespace(content="<program>def run_packing(): return [], [], 0</program>")
     assert owned.project_response(response) == response.content
     owned.close()
+
+
+def test_math_diff_environment_scopes_program_format_to_the_evaluator() -> None:
+    from alphaapollo.common.environment.circle_packing import CirclePackingEnvironment
+
+    context = EnvironmentContext(
+        session_id="math-format",
+        actor="solver",
+        user_prompt="Improve the selected parent using SEARCH/REPLACE blocks.",
+    )
+    standalone = CirclePackingEnvironment()
+    wrapped = workflow_resources._MathDiffEnvironment(
+        CirclePackingEnvironment(),
+        {
+            "parent_solution": "def run_packing(): return [], [], 0",
+            "parent_program_id": "parent-1",
+            "max_solution_length": 60_000,
+        },
+    )
+    try:
+        original = standalone.init(context)
+        mutation = wrapped.init(context)
+        # Preserve the benchmark requirements while making the agent/evaluator
+        # output boundary explicit. A full program is not a valid Math response.
+        assert original.observation in mutation.observation
+        assert mutation.metadata == original.metadata
+        assert mutation.raw_observation == original.raw_observation
+        assert "<canonical_evaluator_contract>" in mutation.observation
+        response_rule = mutation.observation.split("</canonical_evaluator_contract>", 1)[1]
+        assert "Return only SEARCH/REPLACE blocks" in response_rule
+        assert "AlphaApollo applies your blocks" in response_rule
+        assert "Do not return a complete program" in response_rule
+        assert "Return exactly one non-empty Python program" in original.observation
+    finally:
+        standalone.close()
+        wrapped.close()
 
 
 def test_math_diff_environment_rejects_a_partially_matching_response(

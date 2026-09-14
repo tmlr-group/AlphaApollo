@@ -133,6 +133,7 @@ math-demo = ["scipy>=1.11,<2"]
 # The commit is part of the runtime contract: changing it requires parity tests
 # for all five shipped Math workflows.
 math-evolve = [
+    "jsonschema>=4.20,<5",
     "skydiscover @ git+https://github.com/skydiscover-ai/skydiscover.git@dc10ece02c55f49fd2f20cc1b5355fab4d8ba9e9",
 ]
 # Optional low-dimensional-topology engine.  The base package never imports
