@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 import time
 import urllib.parse
 import urllib.request
@@ -31,6 +32,12 @@ SNAPSHOT_REVISION = "apollo-bio-pubmed-v1"
 
 # NCBI asks unauthenticated callers to stay at or below three requests per second.
 _MIN_REQUEST_INTERVAL_S = 0.4
+
+
+class EmptyCaptureUnsupported(ValueError):
+    """Acquisition succeeded, but the v1 reader cannot consume an empty capture."""
+
+    code = "empty_capture_unsupported"
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,7 +192,10 @@ def to_jsonl(records: Iterable[Mapping[str, Any]]) -> bytes:
 def build_snapshot(
     request: SnapshotRequest, *, timeout: float = 30.0
 ) -> tuple[bytes, dict[str, str]]:
-    payload = to_jsonl(fetch_records(request, timeout=timeout))
+    records = fetch_records(request, timeout=timeout)
+    if not records:
+        raise EmptyCaptureUnsupported(EmptyCaptureUnsupported.code)
+    payload = to_jsonl(records)
     return payload, {
         "provider": SNAPSHOT_PROVIDER,
         "snapshot_revision": SNAPSHOT_REVISION,
@@ -202,13 +212,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=30.0)
     args = parser.parse_args(argv)
 
-    payload, provenance = build_snapshot(
-        SnapshotRequest(
-            candidate_ids=tuple(args.candidates),
-            records_per_candidate=args.records_per_candidate,
-        ),
-        timeout=args.timeout,
-    )
+    try:
+        payload, provenance = build_snapshot(
+            SnapshotRequest(
+                candidate_ids=tuple(args.candidates),
+                records_per_candidate=args.records_per_candidate,
+            ),
+            timeout=args.timeout,
+        )
+    except EmptyCaptureUnsupported as exc:
+        print(json.dumps({"status": "unsupported", "error": {"code": exc.code}}), file=sys.stderr)
+        return 2
     args.out.write_bytes(payload)
     args.out.with_suffix(".provenance.json").write_text(
         json.dumps(provenance, indent=2, sort_keys=True) + "\n", encoding="utf-8"

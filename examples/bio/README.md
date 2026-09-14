@@ -130,6 +130,13 @@ to change it. Pass the printed `name@sha256:<digest>` reference to
 with `python -m alphaapollo.data_preprocess.bio.build_evidence_snapshot`; that step
 reaches the network once during preparation and never at Agent time.
 
+The snapshot format requires at least one record. If acquisition returns zero records,
+the preparation CLI exits 2 with `empty_capture_unsupported` on stderr and leaves the
+output files unchanged. An absent candidate/kind in a nonempty snapshot remains
+`no_match`; provider failures do not use either outcome.
+The [Phase-A implementation plan](../../docs/apollo-bio/phase-a-implementation.md)
+tracks retrieval integration and the six tools' separate acceptance gates under #507.
+
 Both the Apollo loop and VC-only baseline run STATE through the Bio VC runtime. Inputs
 are copied into a network-disabled rootless-Podman sandbox, verified by SHA-256,
 and the complete baked model identity is reverified inside the container before

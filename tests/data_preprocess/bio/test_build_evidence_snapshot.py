@@ -1,0 +1,124 @@
+"""Preparation must not publish an empty capture that the v1 reader rejects."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+
+from alphaapollo.common.execution.tools.bio.retrieval import (
+    EvidenceRetriever,
+    EvidenceSnapshot,
+    SnapshotUnavailableError,
+)
+from alphaapollo.data_preprocess.bio import build_evidence_snapshot as builder
+
+
+@pytest.fixture
+def source(monkeypatch):
+    def configure(replies):
+        responses = iter(replies)
+        monkeypatch.setattr(builder, "_get_json", lambda *_args, **_kwargs: next(responses))
+        monkeypatch.setattr(builder.time, "sleep", lambda _: None)
+
+    return configure
+
+
+def test_successful_zero_result_acquisition_is_unsupported(source):
+    source([{"esearchresult": {"idlist": []}}])
+    with pytest.raises(builder.EmptyCaptureUnsupported, match="empty_capture_unsupported"):
+        builder.build_snapshot(builder.SnapshotRequest(candidate_ids=("STAT1",)))
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_empty_capture_cli_preserves_output_files(source, tmp_path, capsys, existing):
+    source([{"esearchresult": {"idlist": []}}])
+    output = tmp_path / "snapshot.jsonl"
+    provenance = output.with_suffix(".provenance.json")
+    if existing:
+        output.write_bytes(b"previous snapshot")
+        provenance.write_bytes(b"previous provenance")
+
+    assert builder.main(["--candidate", "STAT1", "--out", str(output)]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err) == {
+        "status": "unsupported",
+        "error": {"code": "empty_capture_unsupported"},
+    }
+    if existing:
+        assert output.read_bytes() == b"previous snapshot"
+        assert provenance.read_bytes() == b"previous provenance"
+    else:
+        assert not output.exists()
+        assert not provenance.exists()
+
+
+@pytest.mark.parametrize(
+    "response",
+    [{"esearchresult": {"ERROR": "source unavailable"}}, {"esearchresult": {}}],
+)
+def test_source_failure_is_not_classified_as_empty_capture(source, tmp_path, response):
+    source([response])
+    output = tmp_path / "snapshot.jsonl"
+    with pytest.raises(RuntimeError, match="public source"):
+        builder.main(["--candidate", "STAT1", "--out", str(output)])
+    assert not output.exists()
+    assert not output.with_suffix(".provenance.json").exists()
+
+
+def test_partial_matches_round_trip_to_offline_no_match(source, tmp_path, capsys):
+    source(
+        [
+            {"esearchresult": {"idlist": []}},
+            {"esearchresult": {"idlist": ["123"]}},
+            {"result": {"123": {"title": "Example", "pubdate": "2026"}}},
+        ]
+    )
+    output = tmp_path / "snapshot.jsonl"
+    assert (
+        builder.main(["--candidate", "ABSENT", "--candidate", "STAT1", "--out", str(output)]) == 0
+    )
+    provenance = json.loads(output.with_suffix(".provenance.json").read_text())
+    payload = output.read_bytes()
+    assert provenance["snapshot_digest"] == f"sha256:{hashlib.sha256(payload).hexdigest()}"
+    snapshot = EvidenceSnapshot.from_jsonl(
+        payload,
+        provider=provenance["provider"],
+        revision=provenance["snapshot_revision"],
+        digest=provenance["snapshot_digest"],
+        query_digest=provenance["query_digest"],
+    )
+    result = EvidenceRetriever(snapshot).retrieve(
+        candidate_ids=["ABSENT", "STAT1"],
+        evidence_kinds=["literature"],
+        max_records_per_candidate=5,
+    )
+    assert [(row["candidate_id"], row["status"]) for row in result["candidate_dispositions"]] == [
+        ("ABSENT", "no_match"),
+        ("STAT1", "matched"),
+    ]
+    assert capsys.readouterr().err == ""
+
+
+def test_legacy_empty_payload_is_still_rejected():
+    payload = b"\n"
+    with pytest.raises(SnapshotUnavailableError, match="contains no records"):
+        EvidenceSnapshot.from_jsonl(
+            payload,
+            provider="pubmed-eutils",
+            revision=builder.SNAPSHOT_REVISION,
+            digest=f"sha256:{hashlib.sha256(payload).hexdigest()}",
+            query_digest="query",
+        )
+
+
+def test_preparation_exports_retain_both_snapshot_and_perturbhd_contracts():
+    from alphaapollo.data_preprocess import bio
+    from alphaapollo.data_preprocess.bio import perturbhd
+
+    assert bio.build_snapshot is builder.build_snapshot
+    assert bio.PerturbHDTaskContract is perturbhd.PerturbHDTaskContract
+    assert bio.TASK_PACKAGE_SCHEMA_VERSION == 2
