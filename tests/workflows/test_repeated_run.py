@@ -23,6 +23,7 @@ from alphaapollo.data_preprocess import read_records
 from alphaapollo.data_preprocess.prepare_aime import prepare as prepare_aime
 from alphaapollo.reasoning.runtime import AgentResult, AgentTurn
 from alphaapollo.reasoning.verification import VerificationResult
+from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows.config import (
     ConfigError,
     RunConfig,
@@ -242,12 +243,12 @@ def test_fresh_batch_returns_partial_usage_evidence_in_memory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original = workflow_resources._FakeBackend._generate_one
+    original = runtime_resources._FakeBackend._generate_one
 
     def without_usage(self, request):  # noqa: ANN001, ANN202 - private test seam
         return replace(original(self, request), usage={})
 
-    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", without_usage)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", without_usage)
     config = parse_run_config(_mapping(tmp_path))
 
     record = run_batch(config, workdir=tmp_path / "run", problems=[_problem()])[0]
@@ -626,7 +627,7 @@ def test_an_unreadable_verifier_reply_is_recorded_apart_from_an_unsure_one(
     raw = _shipped_preset_mapping(tmp_path, "vanilla_reasoning", verdict="pass")
     unreadable = "The verifier's considered opinion is that $\\sqrt{2} \\le 2$."
     # Answer the verifier prompt with prose instead of the format it demanded.
-    original_generate_one = workflow_resources._FakeBackend._generate_one
+    original_generate_one = runtime_resources._FakeBackend._generate_one
 
     def unparseable_verifier_reply(backend: object, request: object):  # noqa: ANN001, ANN202
         response = original_generate_one(backend, request)
@@ -634,9 +635,7 @@ def test_an_unreadable_verifier_reply_is_recorded_apart_from_an_unsure_one(
             return response
         return replace(response, content=unreadable)
 
-    monkeypatch.setattr(
-        workflow_resources._FakeBackend, "_generate_one", unparseable_verifier_reply
-    )
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", unparseable_verifier_reply)
     record = run_batch(
         parse_run_config(raw),
         workdir=tmp_path / "run",
@@ -748,12 +747,12 @@ def _clip_every_reply(monkeypatch: pytest.MonkeyPatch) -> None:
     rest of the run -- content, usage, identity checks -- exactly as it is.
     """
 
-    generate_one = workflow_resources._FakeBackend._generate_one
+    generate_one = runtime_resources._FakeBackend._generate_one
 
     def clipped(self: object, request: object) -> object:
         return replace(generate_one(self, request), finish_reason="length")
 
-    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", clipped)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", clipped)
 
 
 def test_a_cut_off_reply_is_recorded_as_cut_off_without_changing_its_score(

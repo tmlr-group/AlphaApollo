@@ -12,7 +12,12 @@ alphaapollo/workflows/
 ├── main.py           # Canonical CLI shim; delegates parsing and execution to run.py.
 ├── run.py            # Application runner: one run or repeated/resumable scored cells.
 ├── config.py         # Immutable config models, Hydra composition, and static graph checks.
-├── resources.py      # Cross-resource validation plus Runtime/Verifier/Environment lifecycle.
+├── resources.py      # Public resource API, cross-resource checks, and composition.
+├── _resources/       # Shared implementation; each family validates what it constructs.
+│   ├── runtime.py    # Runtime options, external sessions, tool grants, and model backends.
+│   ├── verifier.py   # Verifier options, role binding, and construction.
+│   ├── environment.py # Generic Environment validation, construction, and response adaptation.
+│   └── lifecycle.py  # ExecutionResources, ownership, and ordered shutdown/rollback.
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
 ├── records.py        # Workflow input/result records and repeated-run scoring records.
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
@@ -34,17 +39,44 @@ alphaapollo/workflows/
 Reusable topology presets live in `alphaapollo/configs/preset/` beside the
 other Hydra config groups, rather than inside the execution package.
 
-`config.py`, `resources.py`, and `data.py` are the three large modules and stay
-that way deliberately. Each is one reason to change wearing several sections,
-not several reasons to change sharing a file: `config.py` is one recipe with one
-authority (two schemas once both claimed `evaluation:` and the two entry points
-scored against different gold); `resources.py` keeps validation beside the
-construction and shutdown it governs, so an accepted option cannot end up with
-nothing building it; `data.py` holds both ends of the public/private boundary,
-because the metadata allowlist is only legible next to the loader that produced
-the row it narrows. Each carries a numbered section map in its module docstring
-and matching `# ---- n. ----` markers; navigate by those rather than expecting a
-sibling module.
+`config.py` owns the recipe schemas and primitive configuration guards.
+`data.py` holds both ends of the public/private boundary: the metadata allowlist
+stays beside the loader that produces the row it narrows. Their module docstrings
+and numbered section markers provide a navigation map.
+
+### Resource composition and downstream synchronization
+
+Import `ExecutionResources`, `validate_composition_config`, and
+`compose_resources` from `alphaapollo.workflows.resources`. The public entry
+point validates the complete configuration before acquiring resources, resolves
+Verifier roles and Runtime tool grants, then constructs the Workflow, Runtimes,
+and Verifiers. An Environment factory creates an owned Environment per task;
+`ExecutionResources.environment_factory` also remains available to MathMemory.
+Partial construction rolls back owned resources in reverse order. Closing the
+returned context is idempotent and preserves the original exception on failure.
+
+The four internal modules depend on configuration, records, and lower-level
+implementations, never on the public resource entry point. Runtime and Verifier
+builders use the shared lifecycle helpers. Composition passes existing configs,
+resolved role specifications, and tool catalogs across these boundaries.
+
+For Math, Bio, and Robotics branch synchronization, port changes to the owner
+shown below and patch that module directly in tests:
+
+| Previous implementation in `resources.py` | Owner |
+| --- | --- |
+| Runtime validation/builders, external session options, fake/OpenAI backends, tool grants | `_resources/runtime.py` |
+| Verifier validation/builders and role resolution | `_resources/verifier.py` |
+| Generic Environment validation/builders, response adaptation, tool schema projection | `_resources/environment.py` |
+| `ExecutionResources`, shutdown, termination, ownership cleanup | `_resources/lifecycle.py` |
+| Cross-resource checks, domain dispatch, tool catalog selection, MathDiff and Robotics adapters | `resources.py` |
+
+This split preserves main's external Agent and MathMemory integration from
+#495, including `final_response` and host Math bridge options. Follow-up external
+Runtime changes such as #499 should use the Runtime module while leaving catalog
+selection in composition. Domain-specific behavior remains in its existing
+adapters; Robotics package consolidation is tracked separately in #521. Branches
+can adopt the shared split without replacing their own domain extensions.
 
 ### Reserved fields
 

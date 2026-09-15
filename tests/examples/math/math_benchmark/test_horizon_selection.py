@@ -147,7 +147,7 @@ def test_model_override_reaches_the_actual_codex_command(
     calls: list, monkeypatch: pytest.MonkeyPatch, configured_model: str | None
 ) -> None:
     from alphaapollo.reasoning.runtime.external import session_factory
-    from alphaapollo.workflows.resources import _external_session_options
+    from alphaapollo.workflows._resources.runtime import _external_session_options
 
     compose = entry.compose_config_mapping
 

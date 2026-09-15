@@ -8,13 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig, load_run_config
-from alphaapollo.workflows.resources import (
+from alphaapollo.workflows._resources.runtime import (
     _external_session_options,
     _validate_runtime_resource,
-    compose_resources,
-    validate_composition_config,
 )
+from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig, load_run_config
+from alphaapollo.workflows.resources import compose_resources, validate_composition_config
 
 _ROOT = Path(__file__).parents[3]
 _METHODS = ("topk", "best_of_n", "beam_search", "openevolve_native", "adaevolve")
@@ -118,7 +117,7 @@ def test_final_response_rejects_non_math_composition_before_resources(
     def must_not_build(*args: object, **kwargs: object) -> None:
         raise AssertionError("invalid composition must not construct a Runtime")
 
-    monkeypatch.setattr("alphaapollo.workflows.resources._build_runtime", must_not_build)
+    monkeypatch.setattr("alphaapollo.workflows._resources.runtime._build_runtime", must_not_build)
     with pytest.raises(ConfigError, match="final_response.*MathMemory"):
         compose_resources(config)
 

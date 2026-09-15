@@ -51,7 +51,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from string import Formatter
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 from alphaapollo.common.grader.bio import BioGradingConfig
 from alphaapollo.common.prompts import PromptConfigError, resolve_prompt
@@ -1532,6 +1532,35 @@ def _sequence(value: Any, where: str) -> tuple[Any, ...]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
         raise ConfigError(f"{where} must be a list")
     return tuple(value)
+
+
+def _closed_options(
+    value: object,
+    *,
+    allowed: set[str],
+    required: set[str],
+    where: str,
+) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ConfigError(f"{where} must be a mapping")
+    raw = dict(value)
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise ConfigError(f"{where} contains unknown keys: {unknown}")
+    missing = sorted(required - set(raw))
+    if missing:
+        raise ConfigError(f"{where} is missing required keys: {missing}")
+    return raw
+
+
+def _non_empty_string(value: object, where: str) -> str:
+    _require_non_empty_string(value, where)
+    return cast(str, value)
+
+
+def _positive_int(value: object, where: str) -> int:
+    _require_positive_int(value, where)
+    return cast(int, value)
 
 
 def _reject_unknown(raw: Mapping[str, Any], allowed: set[str], where: str) -> None:
