@@ -10,7 +10,9 @@ import pytest
 import yaml
 
 import alphaapollo.common.generation.vla as vla_module
-import alphaapollo.workflows.resources as resources_module
+import alphaapollo.workflows._resources.runtime as runtime_resources
+import alphaapollo.workflows._robotics.backends as robot_backends
+import alphaapollo.workflows._robotics.deployment as robot_deployment
 from alphaapollo.common.execution.robotics import (
     RobotAction,
     RobotObservation,
@@ -228,15 +230,15 @@ def _install_offline_robotics_resources(
         return backend
 
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "_start_managed_openpi",
         lambda _spec: managed_process,
     )
     monkeypatch.setattr(vla_module, "OpenPIClientPolicy", _OfflinePolicy)
     monkeypatch.setattr(vla_module, "LiberoOpenPIAdapter", _OfflineAdapter)
-    monkeypatch.setattr(resources_module, "_libero_robot_backend", build_backend)
+    monkeypatch.setattr(robot_backends, "_libero_robot_backend", build_backend)
     monkeypatch.setattr(
-        resources_module,
+        runtime_resources,
         "_build_backend",
         lambda *_args, **_kwargs: _ToolCallingBackend(),
     )
@@ -432,7 +434,7 @@ def test_real_run_refuses_existing_artifacts_before_acquiring_resources(
     artifact.write_text("stale evidence", encoding="utf-8")
     acquisitions: list[str] = []
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "_start_managed_openpi",
         lambda _spec: acquisitions.append("managed process"),
     )

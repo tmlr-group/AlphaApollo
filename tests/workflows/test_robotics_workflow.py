@@ -10,6 +10,10 @@ from dataclasses import replace
 
 import pytest
 
+import alphaapollo.workflows._resources.lifecycle as lifecycle_resources
+import alphaapollo.workflows._resources.runtime as runtime_resources
+import alphaapollo.workflows._robotics.backends as robot_backends
+import alphaapollo.workflows._robotics.methods as robot_methods
 from alphaapollo.common.execution.robotics import RobotObservation, RobotTransition
 from alphaapollo.common.generation import ToolCall
 from alphaapollo.reasoning.robotics import EpisodeOutcome, EpisodeValidity, run_robot_episode
@@ -32,7 +36,7 @@ def _compose(
     verifier_specs = resources_module._validate_composition_config(config)
     requests = []
     counts = {"execute": 0, "review": 0}
-    original = resources_module._FakeBackend._generate_one
+    original = runtime_resources._FakeBackend._generate_one
 
     def generate(backend, request):
         requests.append(request)
@@ -66,7 +70,7 @@ def _compose(
             )
         return replace(response, content="move toward cup")
 
-    monkeypatch.setattr(resources_module._FakeBackend, "_generate_one", generate)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", generate)
     adapter = _Adapter()
     infer = adapter.infer
 
@@ -77,7 +81,7 @@ def _compose(
     adapter.infer = infer_native_chunk
     adapter.quarantine = lambda _error: None
     owned = []
-    method, identity = resources_module._build_robotics_workflow_method(
+    method, identity = robot_methods._build_robotics_workflow_method(
         config,
         verifier_specs=verifier_specs,
         adapter=adapter,
@@ -124,7 +128,7 @@ def test_configured_workflow_preserves_episode_and_passes_stage_output(
     try:
         result = _run(method, backend)
     finally:
-        resources_module._shutdown_resources(owned)
+        lifecycle_resources._shutdown_resources(owned)
     assert result.validity is EpisodeValidity.VALID, result.error
     assert result.outcome is EpisodeOutcome.FAILURE  # Verifier pass is not simulator success.
     assert backend.reset_calls == 1
@@ -153,7 +157,7 @@ def test_oracle_success_stops_before_review_and_final(tmp_path, monkeypatch):
     try:
         result = _run(method, backend)
     finally:
-        resources_module._shutdown_resources(owned)
+        lifecycle_resources._shutdown_resources(owned)
     assert result.validity is EpisodeValidity.VALID, result.error
     assert result.outcome is EpisodeOutcome.SUCCESS
     assert len(requests) == 2
@@ -167,7 +171,7 @@ def test_total_agent_budget_includes_planning_and_verification(tmp_path, monkeyp
     try:
         result = _run(method, backend)
     finally:
-        resources_module._shutdown_resources(owned)
+        lifecycle_resources._shutdown_resources(owned)
     assert result.validity is EpisodeValidity.VALID, result.error
     assert result.terminal_reason == "driver_stop:method_budget_exhausted"
     assert len(requests) == 4
@@ -186,7 +190,7 @@ def test_verifier_feedback_loop_keeps_same_episode(tmp_path, monkeypatch):
     try:
         result = _run(method, backend)
     finally:
-        resources_module._shutdown_resources(owned)
+        lifecycle_resources._shutdown_resources(owned)
     assert result.validity is EpisodeValidity.VALID, result.error
     assert backend.reset_calls == 1
     assert result.policy_steps == 2
@@ -204,18 +208,18 @@ def test_verifier_feedback_loop_keeps_same_episode(tmp_path, monkeypatch):
 
 def test_workflow_failure_retains_completed_stage_evidence(tmp_path, monkeypatch):
     method, _, backend, requests, owned = _compose(tmp_path, monkeypatch)
-    original = resources_module._FakeBackend._generate_one
+    original = runtime_resources._FakeBackend._generate_one
 
     def fail(backend, request):
         if request.messages[0]["content"].startswith("Execute"):
             raise RuntimeError("model unavailable")
         return original(backend, request)
 
-    monkeypatch.setattr(resources_module._FakeBackend, "_generate_one", fail)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", fail)
     try:
         result = _run(method, backend)
     finally:
-        resources_module._shutdown_resources(owned)
+        lifecycle_resources._shutdown_resources(owned)
     assert result.validity is not EpisodeValidity.VALID
     assert result.policy_steps == 0
     evidence = _evidence(result)
@@ -329,8 +333,8 @@ def test_workflow_composition_persists_manifest_and_episode_before_cleanup(tmp_p
 
     monkeypatch.setattr(backend, "close", backend_cleanup)
     monkeypatch.setattr(vla_module.OpenPIClientPolicy, "close", policy_cleanup)
-    monkeypatch.setattr(resources_module, "_libero_robot_backend", lambda *a, **kw: backend)
-    original = resources_module._FakeBackend._generate_one
+    monkeypatch.setattr(robot_backends, "_libero_robot_backend", lambda *a, **kw: backend)
+    original = runtime_resources._FakeBackend._generate_one
 
     def generate(model, request):
         response = original(model, request)
@@ -355,7 +359,7 @@ def test_workflow_composition_persists_manifest_and_episode_before_cleanup(tmp_p
         )
         return replace(response, content=content, tool_calls=(), finish_reason="stop")
 
-    monkeypatch.setattr(resources_module._FakeBackend, "_generate_one", generate)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", generate)
     config = parse_run_config(raw)
     prepared_inputs = load_prepared_inputs(config)
     assert len(prepared_inputs) == 1
@@ -402,7 +406,7 @@ def test_shipped_workflow_leaf_keeps_actuators_on_executor_role(tmp_path, monkey
 
     config = load_run_config("examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml")
     verifier_specs = resources_module._validate_composition_config(config)
-    workflow = resources_module._effective_workflow_config(config, verifier_specs)
+    workflow = runtime_resources._effective_workflow_config(config, verifier_specs)
 
     assert config.driver.options["max_turns"] == 60
     assert config.runtimes["robot_agent"].options["max_turns"] == 7

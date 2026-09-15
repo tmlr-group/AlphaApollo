@@ -25,9 +25,9 @@ from alphaapollo.reasoning.robotics.manifests import (
     project_episode_evidence,
     robot_episode_fingerprint,
 )
+from alphaapollo.workflows._robotics.environment import _bind_robot_episode, _resolve_robot_horizon
 from alphaapollo.workflows.config import parse_run_config
 from alphaapollo.workflows.data import InputDataError, load_prepared_inputs
-from alphaapollo.workflows.resources import _bind_robot_episode, _resolve_robot_horizon
 from alphaapollo.workflows.robotics import build_robotics_episode_plan, run_robotics_evaluation
 from tests.data_preprocess.robotics.test_prepare_robocasa import _ROBOCASA_SHA, _prepare
 from tests.workflows.test_robotics_evaluation import _raw_config

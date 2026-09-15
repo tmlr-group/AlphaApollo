@@ -1159,8 +1159,8 @@ def test_live_external_agent_calls_apollo_tools() -> None:
 
     from alphaapollo.reasoning.runtime.external import session_factory
     from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+    from alphaapollo.workflows._resources.runtime import _external_session_options
     from alphaapollo.workflows.config import ResourceConfig
-    from alphaapollo.workflows.resources import _external_session_options
 
     config_path = os.environ.get("ALPHAAPOLLO_ROBOTICS_LIVE_CONFIG")
     if not config_path:

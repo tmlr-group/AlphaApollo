@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import pytest
 
+import alphaapollo.workflows._resources.lifecycle as lifecycle_resources
 from alphaapollo.evolving.memory import MemoryBackendRegistry, WorkingMemory
 from alphaapollo.reasoning.robotics import EpisodeOutcome, EpisodeValidity
 from alphaapollo.reasoning.robotics import evaluator as evaluator_module
@@ -15,7 +16,6 @@ from alphaapollo.reasoning.robotics.evaluator import (
     RoboticsEvaluator,
 )
 from alphaapollo.reasoning.runtime import AgentResult
-from alphaapollo.workflows import resources as resources_module
 from alphaapollo.workflows.config import MemoryConfig
 from alphaapollo.workflows.memory import WORKFLOW_MEMORY_HEADER, WorkflowMemorySession
 from alphaapollo.workflows.memory.episode import RoboticsEpisodeMemory
@@ -97,7 +97,7 @@ def test_workflow_stores_one_controller_outcome_only_after_persistence(
             assert staged[0].turns[-1].environment_transition.done is False
             assert staged[0].turns[-1].environment_transition.success is None
     finally:
-        resources_module._shutdown_resources(owned)
+        lifecycle_resources._shutdown_resources(owned)
 
 
 @pytest.mark.parametrize("failure", ["persistence", "fatal"])
@@ -129,7 +129,7 @@ def test_workflow_drops_staged_memory_when_persistence_or_run_fails(tmp_path, mo
         assert _committed(tmp_path) == []
         assert memory._staged == {}
     finally:
-        resources_module._shutdown_resources(owned)
+        lifecycle_resources._shutdown_resources(owned)
 
 
 def test_next_workflow_episode_receives_recalled_controller_evidence(tmp_path, monkeypatch):
@@ -157,7 +157,7 @@ def test_next_workflow_episode_receives_recalled_controller_evidence(tmp_path, m
         assert "robotics-controller" in second_prompt
         assert results[0].terminal_reason in second_prompt
     finally:
-        resources_module._shutdown_resources(owned)
+        lifecycle_resources._shutdown_resources(owned)
 
 
 def _memory(tmp_path, *, controller_outcomes=True, adapter="robotics"):

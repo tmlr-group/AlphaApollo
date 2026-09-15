@@ -5,9 +5,10 @@ from dataclasses import replace
 
 import pytest
 
+import alphaapollo.workflows._resources.runtime as runtime_resources
+import alphaapollo.workflows._robotics.backends as robot_backends
 from alphaapollo.common.execution.robotics import RobotObservation, RobotTransition
 from alphaapollo.common.generation import ToolCall
-from alphaapollo.workflows import resources as resources_module
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.report import format_report_markdown
 from alphaapollo.workflows.robotics import run_robotics_evaluation
@@ -40,8 +41,8 @@ def _setup(tmp_path, monkeypatch, *, strategy="majority_vote", fail_replica=None
         backends.append(backend)
         return backend
 
-    monkeypatch.setattr(resources_module, "_libero_robot_backend", backend_factory)
-    original = resources_module._FakeBackend._generate_one
+    monkeypatch.setattr(robot_backends, "_libero_robot_backend", backend_factory)
+    original = runtime_resources._FakeBackend._generate_one
 
     def generate(model, request):
         index = len(backends) - 1
@@ -73,7 +74,7 @@ def _setup(tmp_path, monkeypatch, *, strategy="majority_vote", fail_replica=None
         )
         return replace(response, content=content, tool_calls=(), finish_reason="stop")
 
-    monkeypatch.setattr(resources_module._FakeBackend, "_generate_one", generate)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", generate)
     return parse_run_config(raw), policies, backends
 
 

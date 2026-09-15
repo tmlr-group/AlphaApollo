@@ -7,6 +7,8 @@ from dataclasses import replace
 
 import pytest
 
+import alphaapollo.workflows._resources.lifecycle as lifecycle_resources
+import alphaapollo.workflows._robotics.methods as robot_methods
 from alphaapollo.common.execution.robotics import RobotObservation, RobotTransition
 from alphaapollo.common.generation import ToolCall
 from alphaapollo.reasoning.robotics import EpisodeValidity, run_robot_episode
@@ -131,7 +133,7 @@ def _compose(
     policy.infer = infer_chunk
     policy.quarantine = lambda _error: None
     owned = []
-    method, identity = resources_module._build_robotics_workflow_method(
+    method, identity = robot_methods._build_robotics_workflow_method(
         config, verifier_specs=specs, adapter=policy, load_artifact=lambda _ref: b"", owned=owned
     )
     backend = _Backend(
@@ -164,7 +166,7 @@ def test_production_composer_runs_external_roles_and_agent_verifier(
     try:
         result = _run(method, backend)
     finally:
-        resources_module._shutdown_resources(owned)
+        lifecycle_resources._shutdown_resources(owned)
     assert result.validity is EpisodeValidity.VALID
     assert result.terminal_reason == "driver_stop:completed"
     evidence = _evidence(result)
@@ -193,7 +195,7 @@ def test_controller_accepts_external_interaction_budget_independent_of_generatio
     try:
         result = _run(method, backend)
     finally:
-        resources_module._shutdown_resources(owned)
+        lifecycle_resources._shutdown_resources(owned)
     assert result.validity is EpisodeValidity.VALID
     assert result.terminal_reason == "driver_stop:method_budget_exhausted"
     assert len(calls) == 2  # planner then executor; reviewer cannot start.
@@ -218,7 +220,7 @@ def test_external_stage_failure_prevents_later_stages_and_retains_evidence(
     try:
         result = _run(method, backend)
     finally:
-        resources_module._shutdown_resources(owned)
+        lifecycle_resources._shutdown_resources(owned)
     assert result.validity is EpisodeValidity.SYSTEM_INVALID
     assert len(calls) == 2
     assert all(session.closed for session in sessions)
@@ -251,7 +253,7 @@ def test_controller_terminal_priority_preserves_external_return_semantics(
             backend,
         )
     finally:
-        resources_module._shutdown_resources(owned)
+        lifecycle_resources._shutdown_resources(owned)
     assert len(calls) == 2 and all(session.closed for session in sessions)
     if terminal == "method_budget" or failure == "identity_error":
         assert result.validity is EpisodeValidity.SYSTEM_INVALID
