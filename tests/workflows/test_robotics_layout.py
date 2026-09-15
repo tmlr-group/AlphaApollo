@@ -9,20 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.workflows import robotics, robotics_ensemble, robotics_workflow
-from alphaapollo.workflows._robotics import ensemble, run, workflow
+from alphaapollo.workflows import robotics
+from alphaapollo.workflows._robotics import ensemble, run
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from tests.workflows.test_robotics_workflow_config import _workflow_raw_config
 
 
-def test_public_robotics_imports_keep_one_implementation_identity() -> None:
+def test_public_robotics_planning_api_uses_the_internal_implementation() -> None:
     assert robotics.build_robotics_episode_plan is run.build_robotics_episode_plan
-    assert robotics_workflow.RoboticsWorkflowRuntime is workflow.RoboticsWorkflowRuntime
-    assert robotics_ensemble.run_robotics_ensemble is ensemble.run_robotics_ensemble
-    assert (
-        robotics_ensemble.format_robotics_ensemble_report
-        is ensemble.format_robotics_ensemble_report
-    )
 
 
 @pytest.mark.parametrize("use_ensemble", [False, True])

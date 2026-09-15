@@ -12,8 +12,6 @@ alphaapollo/workflows/
 ├── main.py           # Canonical CLI shim; delegates parsing and execution to run.py.
 ├── run.py            # Application runner: one run or repeated/resumable scored cells.
 ├── robotics.py       # Public Robotics planning API and single-run/ensemble routing.
-├── robotics_workflow.py # Compatibility exports from _robotics/workflow.py.
-├── robotics_ensemble.py # Compatibility exports from _robotics/ensemble.py.
 ├── config.py         # Immutable config models, Hydra composition, and static graph checks.
 ├── resources.py      # Public validation, domain dispatch, and resource composition.
 ├── _resources/       # Shared resource mechanisms consumed by both execution routes.
@@ -121,10 +119,19 @@ does not alter its oracle verdict. Reporting imports the ensemble formatter only
 when rendering an ensemble report, so the run/report/ensemble path has no import
 cycle.
 
-The public `robotics.py` imports remain supported. `robotics_workflow.py` and
-`robotics_ensemble.py` retain compatibility re-exports; repository consumers and
-test patches target `_robotics.workflow`, `_robotics.ensemble`, or `_robotics.run`
-where the implementation lives. Their retirement date is a separate decision.
+The public `resources.py` and `robotics.py` APIs remain supported. This refactor
+removes `robotics_workflow.py` and `robotics_ensemble.py` without compatibility
+re-exports or a deprecation window. Callers using those module paths must migrate:
+
+| Removed module | Implementation owner |
+| --- | --- |
+| `alphaapollo.workflows.robotics_workflow` | `alphaapollo.workflows._robotics.workflow` |
+| `alphaapollo.workflows.robotics_ensemble` | `alphaapollo.workflows._robotics.ensemble` |
+
+Use `robotics.run_robotics_evaluation()` for public single-run and ensemble
+execution. Repository consumers and test patches target the implementation
+owners; run orchestration lives in `_robotics.run`.
+
 Evaluator identity still hashes the entire installed `alphaapollo` package,
 including shared resources, Robotics implementations, and non-Python assets;
 moving a module changes the digest without narrowing its source coverage.
