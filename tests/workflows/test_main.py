@@ -600,6 +600,45 @@ def test_default_environment_enables_explicit_python_code_compatibility() -> Non
     environment.close()
 
 
+def test_native_runtime_composes_public_python_with_builtin_tools(tmp_path: Path) -> None:
+    from alphaapollo.reasoning.runtime import AgentTask
+
+    raw = _run_mapping(tmp_path)
+    raw["workflow"]["roles"][0]["tools"] = ["python_execute", "bash"]  # type: ignore[index]
+    raw["environment"] = {"type": "default", "options": {"max_tool_calls": 3}}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    verifier_specs = workflow_resources._validate_composition_config(config)
+    schemas = workflow_resources._runtime_tool_schemas(config, verifier_specs, "solver")
+    owned = workflow_resources._environment_factory(config.environment)(
+        AgentTask(
+            "one",
+            "use Python",
+            "compute",
+            tools=("python_execute", "bash"),
+        )
+    )
+
+    bridge = owned._environment._tool_bridge
+    assert [schema["function"]["name"] for schema in schemas] == [
+        "python_execute",
+        "bash",
+    ]
+    assert bridge._allowed_tool_ids == frozenset({"python_execute", "bash"})
+    assert "python_execute" in bridge._gateway.runtime._tools_by_id
+    owned.close()
+
+
+def test_native_runtime_rejects_host_math_tools_before_model_execution(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["workflow"]["roles"][0]["tools"] = ["sage_execute"]  # type: ignore[index]
+    raw["environment"] = {"type": "default", "options": {}}
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    with pytest.raises(ConfigError, match="cannot safely execute host Math tools"):
+        workflow_resources._validate_composition_config(config)
+
+
 def test_regina_executor_is_composed_from_explicit_closed_option(tmp_path: Path) -> None:
     from alphaapollo.reasoning.runtime import AgentTask
 
@@ -623,6 +662,31 @@ def test_regina_executor_is_composed_from_explicit_closed_option(tmp_path: Path)
     assert type(bridge._executor).__name__ == "ReginaToolExecutor"
     assert bridge._allowed_tool_ids == frozenset({"regina_inspect"})
     assert bridge._max_tool_calls == 3
+    owned.close()
+
+
+def test_regina_executor_accepts_the_topology_preset(tmp_path: Path) -> None:
+    from alphaapollo.reasoning.runtime import AgentTask
+
+    raw = _run_mapping(tmp_path)
+    raw["workflow"]["roles"][0]["tools"] = ["preset-math-topology"]  # type: ignore[index]
+    raw["environment"] = {
+        "type": "default",
+        "options": {"tool_executor": "regina", "max_tool_calls": 3},
+    }
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    verifier_specs = workflow_resources._validate_composition_config(config)
+    tool_ids = runtime_resources._runtime_tool_ids(config, verifier_specs, "solver")
+    schemas = workflow_resources._runtime_tool_schemas(config, verifier_specs, "solver")
+    owned = workflow_resources._environment_factory(config.environment)(
+        AgentTask("one", "inspect a knot", "inspect", tools=tool_ids)
+    )
+
+    bridge = owned._environment._tool_bridge
+    assert tool_ids == ("regina_inspect", "regina_propose_or_apply")
+    assert [schema["function"]["name"] for schema in schemas] == list(tool_ids)
+    assert bridge._allowed_tool_ids == frozenset(tool_ids)
     owned.close()
 
 

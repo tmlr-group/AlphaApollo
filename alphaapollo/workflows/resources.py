@@ -339,15 +339,11 @@ def _runtime_tool_schemas(
     """Resolve Workflow tool grants through Common's canonical catalog."""
 
     from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
-    from alphaapollo.common.execution.tools.cgal import CGAL_SURFACE_REMESH_SPEC
-    from alphaapollo.common.execution.tools.matlab import MATLAB_EXECUTE_SPEC
-    from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_SPEC
+    from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
 
     common_specs = (
         *list_tool_specs(include_internal=True),
-        CGAL_SURFACE_REMESH_SPEC,
-        MATLAB_EXECUTE_SPEC,
-        SAGE_EXECUTE_SPEC,
+        *MATH_TOOL_SPECS,
     )
     tool_executor = _thaw_json(config.environment.options).get("tool_executor")
     if tool_executor == "regina":
@@ -404,6 +400,34 @@ def _validate_tool_composition(
                 raise ConfigError(
                     f"runtime {name!r} grants tools unsupported by the Regina executor: "
                     f"{unsupported}"
+                )
+    else:
+        from alphaapollo.common.execution.tools.math import MATH_TOOL_DESCRIPTORS
+
+        host_math_ids = {
+            tool_id
+            for tool_id, descriptor in MATH_TOOL_DESCRIPTORS.items()
+            if descriptor.execution_kind != "sandbox"
+        }
+        sandbox_bound_names = runtime_names if config.environment.type != "none" else native_names
+        for name in sandbox_bound_names:
+            unsupported = sorted(
+                set(runtime_resources._runtime_tool_ids(config, verifier_specs, name)).intersection(
+                    host_math_ids
+                )
+            )
+            if unsupported:
+                if config.runtimes[name].type == "external":
+                    raise ConfigError(
+                        f"external runtime {name!r} cannot route host Math tools "
+                        f"{unsupported} through environment.type={config.environment.type!r}; "
+                        "use environment.type='none' for the direct external-Agent MCP "
+                        "bridge or the explicit Regina Environment"
+                    )
+                raise ConfigError(
+                    f"native runtime {name!r} cannot safely execute host Math tools "
+                    f"{unsupported}; use an external Agent MCP bridge or the explicit "
+                    "legacy Regina Environment"
                 )
     for name in native_names:
         sampling = dict(_thaw_json(config.runtimes[name].options).get("sampling", {}))

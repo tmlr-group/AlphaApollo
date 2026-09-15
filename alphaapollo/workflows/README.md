@@ -72,11 +72,27 @@ shown below and patch that module directly in tests:
 | Cross-resource checks, domain dispatch, tool catalog selection, MathDiff and Robotics adapters | `resources.py` |
 
 This split preserves main's external Agent and MathMemory integration from
-#495, including `final_response` and host Math bridge options. Follow-up external
-Runtime changes such as #499 should use the Runtime module while leaving catalog
-selection in composition. Domain-specific behavior remains in its existing
-adapters; Robotics package consolidation is tracked separately in #521. Branches
-can adopt the shared split without replacing their own domain extensions.
+#495, including `final_response`. The unified Math tools merged in #499
+(`5525fb69`) keep one catalog in `common/execution/tools/math/catalog.py`.
+Catalog selection and host-versus-sandbox checks stay in `resources.py`;
+preset expansion, mixed-tool bridge limits, and deployment-environment merging
+live in `_resources/runtime.py`; native `python_execute` construction lives in
+`_resources/environment.py`. Common tools and MCP behavior retain their owners.
+
+Pending #479 / #478 should integrate after this split: port external-runtime
+validation, provider model propagation, `reuse_session`, and continuation setup
+to `_resources/runtime.py`, preserving `final_response` and the unified Math
+bridge behavior. Executor checkpoints, session adapters, and benchmark logic
+retain their existing owners. #479 already overlaps current main, so its
+existing conflicts must also be resolved when integrating the shared split.
+
+#536 harness/evolving acceptance should record the synchronized implementation
+and #479 revisions, then verify tool discovery and invocation, feedback reuse,
+independent evaluation, and cleanup. Earlier acceptance results do not validate
+a later combination of those changes.
+
+Robotics package consolidation is tracked separately in #521. Branches can adopt
+the shared split without replacing their own domain extensions.
 
 ### Reserved fields
 

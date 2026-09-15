@@ -3,6 +3,10 @@
 This directory owns both iterative mathematical optimization examples and
 single-submission adapters for external Math benchmarks.
 
+The unified Python, CGAL, MATLAB, SageMath, and Regina Agent tool surface,
+including multi-tool configuration and result handling, is documented in
+[`TOOLS.md`](TOOLS.md).
+
 ## Iterative Workflows
 
 These eight examples use AlphaApollo to improve an algorithm or control policy

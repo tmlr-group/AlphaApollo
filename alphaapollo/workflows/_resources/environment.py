@@ -350,9 +350,25 @@ def _build_environment(environment_type: str, options: Mapping[str, Any], task: 
         elif allowed_tools:
             from alphaapollo.common.environment.default import GatewayToolBridge
             from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
+            from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
+            from alphaapollo.common.execution.tools.math import (
+                PYTHON_EXECUTE_SPEC,
+                PYTHON_EXECUTE_TOOL_ID,
+                PythonExecuteTool,
+            )
+
+            if PYTHON_EXECUTE_TOOL_ID in allowed_tools:
+                runtime = ExecutionRuntime(
+                    catalog=ToolCatalog(
+                        (*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC)
+                    ),
+                    additional_tools=(PythonExecuteTool(),),
+                )
+            else:
+                runtime = ExecutionRuntime()
 
             tool_bridge = GatewayToolBridge(
-                ToolGateway(runtime=ExecutionRuntime()),
+                ToolGateway(runtime=runtime),
                 max_tool_calls=options.get("max_tool_calls"),
                 allowed_tool_ids=allowed_tools,
             )

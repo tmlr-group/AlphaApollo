@@ -276,6 +276,11 @@ def validate_move(value: object) -> dict[str, Any]:
 
 _STATE_SCHEMA: dict[str, Any] = {
     "type": "object",
+    "description": (
+        "Complete reconstructable knot state. Regina calls are stateless: pass the complete "
+        "returned state and digest into every later call rather than relying on hidden worker "
+        "state or workspace files."
+    ),
     "additionalProperties": False,
     "properties": {
         "pd": {
@@ -389,9 +394,11 @@ _MOVE_SCHEMA: dict[str, Any] = {
 REGINA_INSPECT_SPEC = ToolSpec(
     tool_id=REGINA_INSPECT_TOOL_ID,
     description=(
-        "Inspect a complete serialized Regina knot diagram (at most 16 crossings). Returns "
-        "bounded, structured "
-        "diagnostics; it does not simplify, score, accept, or retain a candidate."
+        "Inspect one complete serialized Regina knot diagram of at most 16 crossings in a "
+        "fresh bounded worker process. Calls keep no hidden interpreter or file state: copy "
+        "the returned complete state/digest into subsequent Regina calls. Read stdout as "
+        "structured diagnostics; successful inspection does not simplify, score, accept, or "
+        "retain a candidate. Start with the complete state supplied by the task or Verifier."
     ),
     parameters={
         "type": "object",
@@ -405,10 +412,13 @@ REGINA_INSPECT_SPEC = ToolSpec(
 REGINA_PROPOSE_OR_APPLY_SPEC = ToolSpec(
     tool_id=REGINA_PROPOSE_OR_APPLY_TOOL_ID,
     description=(
-        "Enumerate bounded legal Reidemeister moves for a complete state, or apply one "
-        "explicit state-local move. The Agent chooses moves; authoritative replay and "
-        "acceptance belong to the task Verifier. The executor's addition bound applies "
-        "to one move; a task Verifier must enforce any cumulative exploration-height bound."
+        "Enumerate bounded legal Reidemeister moves for a complete state, or apply one exact "
+        "returned state-local locator in a fresh worker process. Use enumerate first, then "
+        "apply a locator without inventing indices, and pass each complete returned state and "
+        "digest into the next call. Read stdout as the structured move/state result. Exit 0 "
+        "proves execution only: authoritative replay, cumulative exploration bounds, scoring, "
+        "acceptance, and retention belong to the task Verifier. Example sequence: enumerate "
+        "with a small limit, apply one returned locator, then submit that exact receipt/state."
     ),
     parameters={
         "type": "object",
