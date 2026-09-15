@@ -11,7 +11,9 @@ alphaapollo/workflows/
 ├── __init__.py       # Small public API: config, records, executor, and run_workflow.
 ├── main.py           # Canonical CLI shim; delegates parsing and execution to run.py.
 ├── run.py            # Application runner: one run or repeated/resumable scored cells.
-├── robotics.py       # Robotics config/data/resource composition and persistence adapters.
+├── robotics.py       # Public Robotics planning API and single-run/ensemble routing.
+├── robotics_workflow.py # Compatibility exports from _robotics/workflow.py.
+├── robotics_ensemble.py # Compatibility exports from _robotics/ensemble.py.
 ├── config.py         # Immutable config models, Hydra composition, and static graph checks.
 ├── resources.py      # Public validation, domain dispatch, and resource composition.
 ├── _resources/       # Shared resource mechanisms consumed by both execution routes.
@@ -25,7 +27,10 @@ alphaapollo/workflows/
 │   ├── environment.py # Ordinary Workflow task-to-Episode/RobotEnvironment integration.
 │   ├── backends.py   # Simulator backend validation and construction.
 │   ├── providers.py  # VLA/perception validation and construction.
-│   └── deployment.py # OpenPI declarations, identity, service startup and shutdown.
+│   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
+│   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
+│   ├── workflow.py   # Shared WorkflowExecutor adapter within a borrowed Episode.
+│   └── ensemble.py   # Independent replicas, output selection, and aggregation.
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
 ├── records.py        # Workflow input/result records and repeated-run scoring records.
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
@@ -79,8 +84,8 @@ package, and managed OpenPI service paths still resolve from the repository root
 
 Tests that patch implementation details must target their owning `_resources`
 or `_robotics` module. Shared resource interface changes should be coordinated
-with #532; Robotics-specific changes belong in this package. The run, Workflow,
-and ensemble module consolidation is the next separate step of #521.
+with #532; Robotics-specific changes belong in this package. Public Robotics
+entry points delegate run, Workflow, and ensemble implementation to this package.
 
 ### Reserved fields
 
@@ -100,11 +105,29 @@ The main dependency paths are:
   → `persist_results()`.
 - Repeated or scored execution: `run()` → `run_batch()` → `scoring.run_cell()`
   → `run_workflow()` → post-execution grading → `report.build_report()`.
-- Robotics evaluation: `robotics.run_robotics_evaluation()` reads the Profile
-  and prepared rows, composes the run-scoped Backend/policy/runtime, and owns
-  manifest/cache/report I/O. It calls `reasoning.robotics.RoboticsEvaluator`,
-  which owns ordered Episode execution, retries, fatal quarantine, evidence
-  semantics, and metric aggregation.
+- Robotics evaluation: `robotics.run_robotics_evaluation()` validates and routes
+  to `_robotics.run` for a single run or `_robotics.ensemble` for independent
+  replicas. Each replica calls the same package-internal single-run implementation.
+  `_robotics.run` adapts the Profile and prepared rows, composes the run-scoped
+  Backend/policy/runtime, and owns manifest/cache/report I/O. It calls
+  `reasoning.robotics.RoboticsEvaluator`, which owns ordered Episode execution,
+  retries, fatal quarantine, evidence semantics, and metric aggregation.
+
+The configured Robotics Workflow uses `_robotics.workflow` to borrow the
+Controller-owned Episode across graph stages. A stage does not reset the simulator
+or close the Episode or policy. An ensemble acquires and releases resources for
+each replica separately; selection refers to one actual Episode's output and
+does not alter its oracle verdict. Reporting imports the ensemble formatter only
+when rendering an ensemble report, so the run/report/ensemble path has no import
+cycle.
+
+The public `robotics.py` imports remain supported. `robotics_workflow.py` and
+`robotics_ensemble.py` retain compatibility re-exports; repository consumers and
+test patches target `_robotics.workflow`, `_robotics.ensemble`, or `_robotics.run`
+where the implementation lives. Their retirement date is a separate decision.
+Evaluator identity still hashes the entire installed `alphaapollo` package,
+including shared resources, Robotics implementations, and non-Python assets;
+moving a module changes the digest without narrowing its source coverage.
 
 Robotics uses the same `python -m alphaapollo.workflows.main --config ...`
 entry point. Its configuration is intentionally split across the packaged

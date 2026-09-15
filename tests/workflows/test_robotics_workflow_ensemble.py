@@ -9,10 +9,10 @@ import alphaapollo.workflows._resources.runtime as runtime_resources
 import alphaapollo.workflows._robotics.backends as robot_backends
 from alphaapollo.common.execution.robotics import RobotObservation, RobotTransition
 from alphaapollo.common.generation import ToolCall
+from alphaapollo.workflows._robotics.ensemble import _vote_key
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.report import format_report_markdown
 from alphaapollo.workflows.robotics import run_robotics_evaluation
-from alphaapollo.workflows.robotics_ensemble import _vote_key
 from tests.reasoning.robotics.methods.test_workflow_runner import _Backend
 from tests.workflows.test_robotics_resources import _install_healthy_policy
 from tests.workflows.test_robotics_workflow import _prepared_workflow_config
@@ -132,7 +132,7 @@ def test_failed_replica_is_retained_and_cannot_be_voted_away(tmp_path, monkeypat
 
 
 def test_replica_is_registered_even_when_resource_construction_fails(tmp_path, monkeypatch):
-    from alphaapollo.workflows import robotics
+    from alphaapollo.workflows._robotics import run as run_module
 
     config, policies, backends = _setup(tmp_path, monkeypatch)
     root = tmp_path / "output"
@@ -142,7 +142,7 @@ def test_replica_is_registered_even_when_resource_construction_fails(tmp_path, m
         assert report["replicas"] == [{"index": 0, "directory": "replicas/0", "status": "RUNNING"}]
         raise OSError("resource unavailable")
 
-    monkeypatch.setattr(robotics, "_run_robotics_evaluation_replica", fail_before_run)
+    monkeypatch.setattr(run_module, "_run_robotics_evaluation_replica", fail_before_run)
     with pytest.raises(OSError, match="resource unavailable"):
         run_robotics_evaluation(config)
 
