@@ -1739,12 +1739,18 @@ def run_config_for_cell(
 def execution_label(run: RunConfig) -> str:
     """Return a report label derived from the actually configured tool surface."""
 
+    from alphaapollo.common.execution.tools.math import expand_math_tool_ids
+
     python_enabled = bool(run.environment.options.get("enable_python_code", False))
-    tool_ids = {str(tool_id) for role in run.workflow.roles for tool_id in role.tools}
+    declared = [str(tool_id) for role in run.workflow.roles for tool_id in role.tools]
     for resource in run.runtimes.values():
         configured = resource.options.get("tools", ())
         if isinstance(configured, (tuple, list)):
-            tool_ids.update(str(tool_id) for tool_id in configured)
+            declared.extend(str(tool_id) for tool_id in configured)
+    try:
+        tool_ids = set(expand_math_tool_ids(declared))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ConfigError(f"configured tools are invalid: {exc}") from exc
     if python_enabled and tool_ids:
         return "python_code_and_" + "_".join(sorted(tool_ids))
     if python_enabled:

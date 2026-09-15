@@ -1018,16 +1018,6 @@ def _external_session_options(
             )
     if not tool_ids:
         return session
-    direct_math_tools = {
-        "cgal_surface_remesh",
-        "matlab_execute",
-        "sage_execute",
-    }.intersection(tool_ids)
-    if direct_math_tools and len(tool_ids) != 1:
-        raise ConfigError(
-            f"{where}.options cannot mix host math tool {sorted(direct_math_tools)!r} "
-            "with another AlphaApollo tool in one external-agent bridge"
-        )
     declared = dict(session.get("mcp_servers") or {})
     if BRIDGE_SERVER_NAME in declared:
         raise ConfigError(
@@ -1044,17 +1034,18 @@ def _external_session_options(
             environment_socket=ENVIRONMENT_SOCKET_NAME,
         )
     else:
-        if "cgal_surface_remesh" in tool_ids:
-            bridge = alphaapollo_bridge(
-                tool_ids=tool_ids,
-                timeout_s=600,
-                max_tool_calls=4,
-            )
-        else:
-            bridge = alphaapollo_bridge(tool_ids=tool_ids)
-        bridge_environment = _math_bridge_environment(tool_ids)
-        if bridge_environment:
-            bridge["env"] = bridge_environment
+        from alphaapollo.common.execution.tools.math import math_bridge_limits
+
+        timeout_s, max_tool_calls = math_bridge_limits(tool_ids)
+        bridge = alphaapollo_bridge(
+            tool_ids=tool_ids,
+            timeout_s=timeout_s,
+            max_tool_calls=max_tool_calls,
+        )
+        bridge["env"] = _merge_bridge_environment(
+            bridge["env"],
+            _math_bridge_environment(tool_ids),
+        )
         declared[BRIDGE_SERVER_NAME] = bridge
     if options["agent"] == "codex":
         approvals = dict(session.get("mcp_auto_approve_tools") or {})
@@ -1067,20 +1058,26 @@ def _external_session_options(
 def _math_bridge_environment(tool_ids: Sequence[str]) -> dict[str, str]:
     """Forward only deployment settings needed by optional host math tools."""
 
-    names: set[str] = set()
-    if "sage_execute" in tool_ids:
-        names.add("ALPHAAPOLLO_SAGE_COMMAND")
-    if "matlab_execute" in tool_ids:
-        names.update(
-            {
-                "LD_LIBRARY_PATH",
-                "LM_LICENSE_FILE",
-                "MATLABROOT",
-                "MLM_LICENSE_FILE",
-                "PYTHONPATH",
-            }
-        )
-    return {name: os.environ[name] for name in sorted(names) if os.environ.get(name)}
+    from alphaapollo.common.execution.tools.math import math_bridge_environment_names
+
+    names = math_bridge_environment_names(tool_ids)
+    return {name: os.environ[name] for name in names if os.environ.get(name)}
+
+
+def _merge_bridge_environment(
+    required: Mapping[str, str],
+    forwarded: Mapping[str, str],
+) -> dict[str, str]:
+    """Retain bridge boot settings while adding allowlisted tool settings."""
+
+    merged = dict(required)
+    for name, value in forwarded.items():
+        if name == "PYTHONPATH" and name in merged:
+            entries = (*value.split(os.pathsep), *merged[name].split(os.pathsep))
+            merged[name] = os.pathsep.join(dict.fromkeys(entry for entry in entries if entry))
+        else:
+            merged[name] = value
+    return merged
 
 
 def _validate_backend_options(value: object, *, where: str) -> None:
@@ -1395,7 +1392,11 @@ def _runtime_tool_ids(
             effective_runtime = None if spec is None else spec.runtime_key
         if effective_runtime != runtime_name:
             continue
-        for tool_id in role.tools:
+        role_tools = _expand_tool_ids(
+            role.tools,
+            where=f"role {role.id!r}.tools",
+        )
+        for tool_id in role_tools:
             if tool_id not in selected:
                 selected.append(tool_id)
     return tuple(selected)
@@ -1415,7 +1416,21 @@ def _configured_runtime_tools(
         normalized.append(tool_id)
     if len(set(normalized)) != len(normalized):
         raise ConfigError(f"{where}.options.tools contains duplicate entries")
-    return tuple(normalized)
+    return _expand_tool_ids(
+        normalized,
+        where=f"{where}.options.tools",
+    )
+
+
+def _expand_tool_ids(tool_ids: Sequence[str], *, where: str) -> tuple[str, ...]:
+    """Resolve Math preset names before any schema, routing, or prompt consumer."""
+
+    from alphaapollo.common.execution.tools.math import expand_math_tool_ids
+
+    try:
+        return expand_math_tool_ids(tool_ids)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ConfigError(f"{where} is invalid: {exc}") from exc
 
 
 def _effective_workflow_config(
@@ -1435,7 +1450,11 @@ def _effective_workflow_config(
         configured = (
             () if runtime_name is None else _configured_runtime_tools(config.runtimes[runtime_name])
         )
-        roles.append(replace(role, tools=tuple(dict.fromkeys((*role.tools, *configured)))))
+        declared = _expand_tool_ids(
+            role.tools,
+            where=f"role {role.id!r}.tools",
+        )
+        roles.append(replace(role, tools=tuple(dict.fromkeys((*declared, *configured)))))
     return replace(config.workflow, roles=tuple(roles))
 
 
@@ -1447,15 +1466,11 @@ def _runtime_tool_schemas(
     """Resolve Workflow tool grants through Common's canonical catalog."""
 
     from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
-    from alphaapollo.common.execution.tools.cgal import CGAL_SURFACE_REMESH_SPEC
-    from alphaapollo.common.execution.tools.matlab import MATLAB_EXECUTE_SPEC
-    from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_SPEC
+    from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
 
     common_specs = (
         *list_tool_specs(include_internal=True),
-        CGAL_SURFACE_REMESH_SPEC,
-        MATLAB_EXECUTE_SPEC,
-        SAGE_EXECUTE_SPEC,
+        *MATH_TOOL_SPECS,
     )
     tool_executor = _thaw_json(config.environment.options).get("tool_executor")
     if tool_executor == "regina":
@@ -1517,6 +1532,32 @@ def _validate_tool_composition(
                 raise ConfigError(
                     f"runtime {name!r} grants tools unsupported by the Regina executor: "
                     f"{unsupported}"
+                )
+    else:
+        from alphaapollo.common.execution.tools.math import MATH_TOOL_DESCRIPTORS
+
+        host_math_ids = {
+            tool_id
+            for tool_id, descriptor in MATH_TOOL_DESCRIPTORS.items()
+            if descriptor.execution_kind != "sandbox"
+        }
+        sandbox_bound_names = runtime_names if config.environment.type != "none" else native_names
+        for name in sandbox_bound_names:
+            unsupported = sorted(
+                set(_runtime_tool_ids(config, verifier_specs, name)).intersection(host_math_ids)
+            )
+            if unsupported:
+                if config.runtimes[name].type == "external":
+                    raise ConfigError(
+                        f"external runtime {name!r} cannot route host Math tools "
+                        f"{unsupported} through environment.type={config.environment.type!r}; "
+                        "use environment.type='none' for the direct external-Agent MCP "
+                        "bridge or the explicit Regina Environment"
+                    )
+                raise ConfigError(
+                    f"native runtime {name!r} cannot safely execute host Math tools "
+                    f"{unsupported}; use an external Agent MCP bridge or the explicit "
+                    "legacy Regina Environment"
                 )
     for name in native_names:
         sampling = dict(_thaw_json(config.runtimes[name].options).get("sampling", {}))
@@ -1703,9 +1744,25 @@ def _environment_factory(resource: ResourceConfig) -> Any:
             elif allowed_tools:
                 from alphaapollo.common.environment.default import GatewayToolBridge
                 from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
+                from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
+                from alphaapollo.common.execution.tools.math import (
+                    PYTHON_EXECUTE_SPEC,
+                    PYTHON_EXECUTE_TOOL_ID,
+                    PythonExecuteTool,
+                )
+
+                if PYTHON_EXECUTE_TOOL_ID in allowed_tools:
+                    runtime = ExecutionRuntime(
+                        catalog=ToolCatalog(
+                            (*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC)
+                        ),
+                        additional_tools=(PythonExecuteTool(),),
+                    )
+                else:
+                    runtime = ExecutionRuntime()
 
                 tool_bridge = GatewayToolBridge(
-                    ToolGateway(runtime=ExecutionRuntime()),
+                    ToolGateway(runtime=runtime),
                     max_tool_calls=options.get("max_tool_calls"),
                     allowed_tool_ids=allowed_tools,
                 )

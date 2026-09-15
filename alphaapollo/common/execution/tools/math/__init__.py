@@ -1,8 +1,30 @@
 """Optional mathematical-engine tool adapters."""
 
+from alphaapollo.common.execution.tools.math.catalog import (
+    MATH_TOOL_DESCRIPTORS,
+    MATH_TOOL_IDS,
+    MATH_TOOL_PRESET_IDS,
+    MATH_TOOL_PRESETS,
+    MATH_TOOL_SPECS,
+    MathToolDescriptor,
+    expand_math_tool_ids,
+    get_math_tool_descriptor,
+    get_math_tool_spec,
+    list_math_tool_specs,
+    math_bridge_environment_names,
+    math_bridge_limits,
+    math_tool_failure_guidance,
+)
+from alphaapollo.common.execution.tools.math.python import (
+    PYTHON_EXECUTE_SPEC,
+    PYTHON_EXECUTE_TOOL_ID,
+    PythonExecuteTool,
+)
 from alphaapollo.common.execution.tools.math.regina import (
     REGINA_INSPECT_SPEC,
+    REGINA_INSPECT_TOOL_ID,
     REGINA_PROPOSE_OR_APPLY_SPEC,
+    REGINA_PROPOSE_OR_APPLY_TOOL_ID,
     REGINA_TOOL_SPECS,
     KnotState,
     ReginaProcessClient,
@@ -12,8 +34,26 @@ from alphaapollo.common.execution.tools.math.regina import (
 )
 
 __all__ = [
+    "MATH_TOOL_IDS",
+    "MATH_TOOL_DESCRIPTORS",
+    "MATH_TOOL_SPECS",
+    "MATH_TOOL_PRESET_IDS",
+    "MATH_TOOL_PRESETS",
+    "MathToolDescriptor",
+    "PYTHON_EXECUTE_SPEC",
+    "PYTHON_EXECUTE_TOOL_ID",
+    "PythonExecuteTool",
+    "expand_math_tool_ids",
+    "get_math_tool_descriptor",
+    "get_math_tool_spec",
+    "list_math_tool_specs",
+    "math_bridge_environment_names",
+    "math_bridge_limits",
+    "math_tool_failure_guidance",
     "REGINA_INSPECT_SPEC",
+    "REGINA_INSPECT_TOOL_ID",
     "REGINA_PROPOSE_OR_APPLY_SPEC",
+    "REGINA_PROPOSE_OR_APPLY_TOOL_ID",
     "REGINA_TOOL_SPECS",
     "KnotState",
     "ReginaProcessClient",
