@@ -1383,6 +1383,38 @@ def test_perception_rejects_wrong_camera_acknowledgment_before_grounding() -> No
     assert "acknowledge the selected camera" in response.stdout + response.stderr
 
 
+def test_perception_declares_a_readable_overlay_artifact(tmp_path):
+    from alphaapollo.common.execution.workspace import ArtifactStore
+
+    store = ArtifactStore(tmp_path / "artifacts")
+    artifact = store.put(b"overlay-bytes", type_="image/png", created_by="test")
+
+    class OverlayProvider:
+        def inspect(self, request):
+            view = request.observation.rgb_views[0]
+            return PerceptionResult(
+                provider="test",
+                items=(),
+                metadata={
+                    "camera": view.name,
+                    "source_artifact_id": view.artifact_ref.id,
+                    "pixel_frame": "planner_visible",
+                    "overlay_artifact_id": artifact.id,
+                },
+            )
+
+    episode = _episode(_Backend())
+    camera = episode.observe().rgb_views[0].name
+    response = PerceptionTools(provider=OverlayProvider(), episode=episode).execute(
+        ToolRequest(
+            call_id="overlay", tool_id="segment", arguments={"query": "cup", "camera": camera}
+        ),
+        ExecutionContext(session_id="test"),
+    )
+    assert response.exit_code == 0
+    assert store.get(response.artifacts[0]) == b"overlay-bytes"
+
+
 @pytest.mark.parametrize("pixels", [None, [], [[0, 0], [0, 0], [0, 0]], [[1.5, 2]]])
 def test_bad_mask_samples_do_not_fall_back_to_a_valid_centroid(pixels) -> None:
     tools = PerceptionTools(provider=_PerceptionProvider(), episode=_episode(_ServoBackend()))

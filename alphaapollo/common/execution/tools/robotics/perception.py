@@ -390,7 +390,7 @@ class PerceptionTools:
             if overlay_id is not None:
                 if not isinstance(overlay_id, str) or not re.fullmatch(r"[0-9a-f]{64}", overlay_id):
                     raise ValueError("overlay artifact must be a sha256 digest")
-                artifacts = (ArtifactRef(id=overlay_id, type="image/png"),)
+                artifacts = (ArtifactRef(id=overlay_id, hash=overlay_id, type="image/png"),)
         except Exception as exc:  # noqa: BLE001 - provider faults are episode data
             return runtime_failure(request, exc)
         items = (

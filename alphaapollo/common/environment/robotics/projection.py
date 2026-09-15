@@ -636,7 +636,9 @@ def load_observation_image_blocks(
         role = view.name
         orientation = view.orientation
         if overlay is not None and role == overlay["camera"]:
-            ref = ArtifactRef(id=overlay["artifact_id"], type="image/png")
+            ref = ArtifactRef(
+                id=overlay["artifact_id"], hash=overlay["artifact_id"], type="image/png"
+            )
             orientation = None  # SAM3 already drew on the planner-visible raster.
             role += " (SEGMENTATION OVERLAY; NUMBERS ARE INSTANCE_ID)"
         media_type = ref.type or ""

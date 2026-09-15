@@ -47,6 +47,35 @@ def _vla_tool_call() -> dict[str, Any]:
     }
 
 
+def test_overlay_loads_from_real_content_addressed_store(tmp_path):
+    import base64
+
+    from alphaapollo.common.environment.robotics.projection import load_observation_image_blocks
+    from alphaapollo.common.execution.robotics import PublicRobotObservation, PublicRobotRGBView
+    from alphaapollo.common.execution.workspace import ArtifactStore
+
+    store = ArtifactStore(tmp_path / "artifacts")
+    source = store.ref(store.put(_png_bytes(), type_="image/png", created_by="camera"))
+    overlay_bytes = _png_bytes((0, 255, 0))
+    overlay = store.ref(store.put(overlay_bytes, type_="image/png", created_by="segment"))
+    observation = PublicRobotObservation(
+        rgb_views=(
+            PublicRobotRGBView(name="fixed_camera", role="fixed_camera", artifact_ref=source),
+        )
+    )
+    descriptor = {
+        "camera": "fixed_camera",
+        "source_artifact_id": source.id,
+        "artifact_id": overlay.id,
+    }
+    blocks = load_observation_image_blocks(observation, store.get, overlay=descriptor)
+    assert base64.b64decode(blocks[1]["image_url"]["url"].split(",")[1]) == overlay_bytes
+    assert observation.rgb_views[0].artifact_ref == source
+    (store.root / overlay.id[:2] / overlay.id).write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="content hash mismatch"):
+        load_observation_image_blocks(observation, store.get, overlay=descriptor)
+
+
 def test_overlay_replaces_only_selected_image_without_second_orientation_transform() -> None:
     import base64
 
