@@ -329,6 +329,29 @@ The parent `ensemble.json` indexes every attempted replica and the parent report
 records the selected real Episodes and total attempts/actions. Apply the checks
 below to each replica directory; the parent report has type `robotics_ensemble`.
 
+The parent report uses `ensemble_schema_version: 2`. A valid Episode can finish
+through tool calls without producing text eligible for `majority_vote`. If all
+replicas abstain for a scheduled Episode, the report records that Episode in
+`abstentions` with `problem_index`, `task_uid`, `rollout_index`,
+`initial_state_index`, and `reason: "no_eligible_candidates"`. `selections` contains
+only actual selected Episodes; replica outcomes, oracle verdicts, evidence, and
+total attempts/actions remain available.
+
+| Parent status | Meaning | CLI exit code |
+| --- | --- | --- |
+| `COMPLETE` | Every scheduled Episode has a selection. | `0`, including measured oracle failures |
+| `PARTIAL_SELECTION` | Some scheduled Episodes have selections and others have only abstentions. | `1` |
+| `NO_SELECTION` | All scheduled Episodes have only abstentions. | `1` |
+
+`selected_successes` counts successful selected Episodes and is `null` when none
+were selected. `selected_success_rate` is `null` whenever any scheduled Episode
+has no selection, so a partial result cannot appear to be a complete measurement.
+Expected abstentions still write `ensemble.json`, `report.json`, and `report.md`;
+the programmatic API returns the report without raising. Execution or evidence
+errors retain the existing `FAILED` behavior. The `first` strategy continues to
+select the first replica's actual Episode, including an empty-text output. No
+strategy synthesizes a textual vote or selects a fallback using the oracle.
+
 When recording is enabled, its initially empty directory contains:
 
 ```text

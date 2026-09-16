@@ -5,9 +5,11 @@ from dataclasses import replace
 
 import pytest
 
+import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows._resources.runtime as runtime_resources
 import alphaapollo.workflows._robotics.backends as robot_backends
-from alphaapollo.common.execution.robotics import RobotObservation, RobotTransition
+from alphaapollo.common.execution.robotics import RobotAction, RobotObservation, RobotTransition
+from alphaapollo.common.execution.tools.robotics import VLAResult
 from alphaapollo.common.generation import ToolCall
 from alphaapollo.workflows._robotics.ensemble import _vote_key
 from alphaapollo.workflows.config import ConfigError, parse_run_config
@@ -18,9 +20,18 @@ from tests.workflows.test_robotics_resources import _install_healthy_policy
 from tests.workflows.test_robotics_workflow import _prepared_workflow_config
 
 
-def _setup(tmp_path, monkeypatch, *, strategy="majority_vote", fail_replica=None):
+def _setup(
+    tmp_path,
+    monkeypatch,
+    *,
+    strategy="majority_vote",
+    fail_replica=None,
+    final_texts=("minority", "majority", "majority"),
+    rollouts=1,
+):
     raw, _ = _prepared_workflow_config(tmp_path)
     raw["workflow"]["ensemble"] = {"replicas": 3, "strategy": strategy}
+    raw["evaluation_profile"]["rollouts_per_task"] = rollouts
     policies = _install_healthy_policy(monkeypatch)
     backends = []
 
@@ -70,7 +81,7 @@ def _setup(tmp_path, monkeypatch, *, strategy="majority_vote", fail_replica=None
         content = (
             '{"verdict":"pass","feedback":"stop"}'
             if system.startswith("Review")
-            else ["minority", "majority", "majority"][index]
+            else final_texts[index]
         )
         return replace(response, content=content, tool_calls=(), finish_reason="stop")
 
@@ -86,7 +97,11 @@ def test_ensemble_runs_fresh_replicas_and_selects_actual_output(
     report = run_robotics_evaluation(config)
 
     assert report["type"] == "robotics_ensemble"
+    assert report["ensemble_schema_version"] == 2
     assert report["status"] == "COMPLETE"
+    assert report["abstentions"] == []
+    assert report["selected_successes"] == 0
+    assert report["selected_success_rate"] == 0.0
     assert report["total_attempts"] == 3
     assert report["total_policy_steps"] == 0
     assert report["selections"][0]["replica"] == selected
@@ -160,7 +175,7 @@ def test_replica_is_registered_even_when_resource_construction_fails(tmp_path, m
     assert not (root / "report.json").exists()
 
 
-def test_selection_failure_does_not_mark_a_completed_replica_failed(tmp_path, monkeypatch):
+def test_all_undeclared_answers_are_persisted_as_no_selection(tmp_path, monkeypatch):
     config, _, _ = _setup(tmp_path, monkeypatch)
     config = replace(
         config,
@@ -169,15 +184,225 @@ def test_selection_failure_does_not_mark_a_completed_replica_failed(tmp_path, mo
             ensemble=replace(config.workflow.ensemble, selection_key="declared_answer"),
         ),
     )
-    with pytest.raises(ValueError, match="non-abstaining"):
-        run_robotics_evaluation(config)
+    report = run_robotics_evaluation(config)
 
-    report = json.loads((tmp_path / "output" / "ensemble.json").read_text())
-    assert report["status"] == "FAILED"
+    assert report["ensemble_schema_version"] == 2
+    assert report["status"] == "NO_SELECTION"
     assert len(report["replicas"]) == 3
     assert all(replica["status"] == "COMPLETE" for replica in report["replicas"])
     assert all("error" not in replica for replica in report["replicas"])
+    assert "error" not in report
     assert report["selections"] == []
+    assert report["abstentions"] == [
+        {
+            "problem_index": 0,
+            "task_uid": report["replicas"][0]["episodes"][0]["task_uid"],
+            "rollout_index": 0,
+            "initial_state_index": 0,
+            "reason": "no_eligible_candidates",
+        }
+    ]
+    assert report["selected_successes"] is None
+    assert report["selected_success_rate"] is None
+    assert report["total_attempts"] == 3
+    assert report["total_policy_steps"] == 0
+    root = tmp_path / "output"
+    assert json.loads((root / "ensemble.json").read_text()) == report
+    assert json.loads((root / "report.json").read_text()) == report
+    markdown = (root / "report.md").read_text()
+    assert markdown == format_report_markdown(report)
+    assert "NO_SELECTION" in markdown
+    assert "success rate is unavailable" in markdown
+    assert "no_eligible_candidates" in markdown
+
+
+@pytest.mark.parametrize("strategy", ["majority_vote", "first"])
+def test_oracle_success_with_empty_workflow_output_keeps_complete_episode_evidence(
+    tmp_path, monkeypatch, strategy
+):
+    # Constructed model and simulator fixtures exercise the actual composition,
+    # controller, evidence validation, persistence, and cleanup paths.
+    raw, _ = _prepared_workflow_config(tmp_path)
+    raw["workflow"]["ensemble"] = {"replicas": 2, "strategy": strategy}
+    raw["workflow"]["roles"][1]["tools"] = ["vla_act", "finish"]
+    raw["driver"]["options"]["max_vla_actions"] = 1
+    policies = _install_healthy_policy(monkeypatch)
+    backends = []
+    requests = []
+    inferences = []
+
+    def backend_factory(*_args, **_kwargs):
+        assert not backends or backends[-1].close_calls == 1
+        backend = _Backend(
+            initial_observation=RobotObservation(state={}),
+            transitions=(
+                RobotTransition(
+                    observation=RobotObservation(state={}),
+                    steps_used=1,
+                    terminated=False,
+                    truncated=False,
+                    success=None,
+                ),
+                RobotTransition(
+                    observation=RobotObservation(state={}),
+                    steps_used=2,
+                    terminated=True,
+                    truncated=False,
+                    success=True,
+                    termination_reason="task_success",
+                ),
+            ),
+        )
+        backends.append(backend)
+        return backend
+
+    def infer(adapter, *, observation, prompt):
+        inferences.append((adapter, observation, prompt))
+        return VLAResult(
+            actions=(RobotAction(kind="continuous", arguments={"values": [0.0] * 7}),)
+            * vla_module.LIBERO_OPENPI_ADAPTER_IDENTITY.native_action_chunk_size,
+            provider="constructed-openpi",
+        )
+
+    original = runtime_resources._FakeBackend._generate_one
+
+    def generate(model, request):
+        requests.append(request)
+        response = original(model, request)
+        if request.messages[0]["content"].startswith("Execute"):
+            return replace(
+                response,
+                content="",
+                finish_reason="tool_calls",
+                tool_calls=(
+                    ToolCall(
+                        id="act",
+                        name="vla_act",
+                        arguments=json.dumps({"instruction": "move toward cup", "max_actions": 1}),
+                    ),
+                ),
+            )
+        assert request.messages[0]["content"].startswith("Plan")
+        return replace(
+            response, content="Move toward the cup.", tool_calls=(), finish_reason="stop"
+        )
+
+    monkeypatch.setattr(robot_backends, "_libero_robot_backend", backend_factory)
+    monkeypatch.setattr(vla_module.LiberoOpenPIAdapter, "infer", infer)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", generate)
+    report = run_robotics_evaluation(parse_run_config(raw))
+
+    assert report["ensemble_schema_version"] == 2
+    assert report["total_attempts"] == report["total_policy_steps"] == 2
+    assert len(requests) == 4  # Each attempt stops before review or final summarization.
+    assert len(inferences) == len(policies) == len(backends) == 2
+    assert all(backend.reset_calls == backend.close_calls == 1 for backend in backends)
+    assert all(len(backend.actions) == 2 for backend in backends)  # Settling + policy.
+    assert all(policy.close_calls == 1 for policy in policies)
+    root = tmp_path / "output"
+    for replica in report["replicas"]:
+        assert replica["status"] == "COMPLETE"
+        episode = replica["episodes"][0]
+        assert episode["correct"] is True
+        assert episode["policy_steps"] == 1
+        assert episode["output"]["kind"] == "agent"
+        assert episode["output"]["final_text"] == ""
+        trace = json.loads((root / episode["evidence"]).read_text())
+        assert trace["result"]["validity"] == "VALID"
+        assert trace["result"]["outcome"] == "SUCCESS"
+        assert trace["result"]["policy_steps"] == 1
+        assert [(action["phase"], action["consumed"]) for action in trace["action_attempts"]] == [
+            ("settling", True),
+            ("policy", True),
+        ]
+        evidence = trace["driver_attempts"][0]["decision"]["evidence"]["agent"]
+        assert [stage["step_id"] for stage in evidence["workflow"]["stages"]] == [
+            "plan",
+            "execute",
+        ]
+        assert evidence["workflow"]["output"] == episode["output"]
+        assert evidence["trajectory"]["turns"][-1]["generation_response"]["content"] == ""
+        replica_report = json.loads((root / replica["directory"] / "report.json").read_text())
+        assert replica_report["status"] == "DIAGNOSTIC_COMPLETE"
+    if strategy == "majority_vote":
+        assert report["status"] == "NO_SELECTION"
+        assert report["selections"] == []
+        assert len(report["abstentions"]) == 1
+        assert report["abstentions"][0]["reason"] == "no_eligible_candidates"
+        assert report["selected_successes"] is report["selected_success_rate"] is None
+    else:
+        assert report["status"] == "COMPLETE"
+        assert report["abstentions"] == []
+        assert report["selections"][0]["replica"] == 0
+        assert report["selections"][0]["output"]["final_text"] == ""
+        assert report["selected_successes"] == report["selected_success_rate"] == 1
+    assert json.loads((root / "ensemble.json").read_text()) == report
+    assert json.loads((root / "report.json").read_text()) == report
+    assert (root / "report.md").read_text() == format_report_markdown(report)
+
+
+def test_empty_replica_abstains_without_changing_eligible_majority_vote(tmp_path, monkeypatch):
+    config, _, _ = _setup(tmp_path, monkeypatch, final_texts=("", "majority", "majority"))
+
+    report = run_robotics_evaluation(config)
+
+    assert report["status"] == "COMPLETE"
+    assert report["abstentions"] == []
+    assert report["replicas"][0]["episodes"][0]["output"]["final_text"] == ""
+    assert report["selections"][0]["replica"] == 1
+    assert report["selections"][0]["output"]["final_text"] == "majority"
+    assert report["selected_successes"] == report["selected_success_rate"] == 0
+    assert report["total_attempts"] == 3
+
+
+def test_partially_selected_schedule_preserves_abstention_and_has_no_success_rate(
+    tmp_path, monkeypatch
+):
+    config, _, backends = _setup(
+        tmp_path, monkeypatch, final_texts=("\\boxed{42}",) * 3, rollouts=2
+    )
+    config = replace(
+        config,
+        workflow=replace(
+            config.workflow,
+            ensemble=replace(config.workflow.ensemble, selection_key="declared_answer"),
+        ),
+    )
+    original = runtime_resources._FakeBackend._generate_one
+
+    def generate(model, request):
+        response = original(model, request)
+        if backends[-1].reset_calls == 2 and request.messages[0]["content"].startswith("Plan"):
+            return replace(response, content="No declared answer for this rollout.")
+        return response
+
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", generate)
+    report = run_robotics_evaluation(config)
+
+    assert report["status"] == "PARTIAL_SELECTION"
+    assert len(report["selections"]) == len(report["abstentions"]) == 1
+    assert report["selections"][0]["problem_index"] == 0
+    assert report["selections"][0]["rollout_index"] == 0
+    assert report["selections"][0]["replica"] == 0
+    assert report["abstentions"] == [
+        {
+            "problem_index": 1,
+            "task_uid": report["selections"][0]["task_uid"],
+            "rollout_index": 1,
+            "initial_state_index": 0,
+            "reason": "no_eligible_candidates",
+        }
+    ]
+    assert report["selected_successes"] == 0
+    assert report["selected_success_rate"] is None
+    assert report["total_attempts"] == 6
+    assert report["total_policy_steps"] == 0
+    assert all(len(replica["episodes"]) == 2 for replica in report["replicas"])
+    assert all(backend.reset_calls == 2 and backend.close_calls == 1 for backend in backends)
+    root = tmp_path / "output"
+    assert json.loads((root / "ensemble.json").read_text()) == report
+    assert json.loads((root / "report.json").read_text()) == report
+    assert (root / "report.md").read_text() == format_report_markdown(report)
 
 
 def test_durable_vote_key_matches_main_selection():
