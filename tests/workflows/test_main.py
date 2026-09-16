@@ -19,6 +19,9 @@ from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows import executor as workflow_executor
 from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows import run as workflow_run
+from alphaapollo.workflows._resources import environment as environment_resources
+from alphaapollo.workflows._resources import lifecycle as lifecycle_resources
+from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows.config import ConfigError, ResourceConfig, RunConfig, parse_run_config
 from alphaapollo.workflows.records import WorkflowInput
 
@@ -424,7 +427,7 @@ def test_main_returns_two_for_argument_and_config_errors(
         created = True
         raise AssertionError("resources must not be created for invalid config")
 
-    monkeypatch.setattr(workflow_resources, "_build_runtime", must_not_build)
+    monkeypatch.setattr(runtime_resources, "_build_runtime", must_not_build)
     assert workflow_main.main(["--config", str(config_path)]) == 2
     config_error = capsys.readouterr().err
     assert "configuration error" in config_error
@@ -480,7 +483,7 @@ def test_sampling_config_errors_before_backend_creation(
         created = True
         raise AssertionError("backend must not be created for invalid sampling config")
 
-    monkeypatch.setattr(workflow_resources, "_build_backend", must_not_build)
+    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_build)
 
     with pytest.raises(ConfigError, match=message):
         workflow_main.run_workflow(
@@ -519,7 +522,7 @@ def test_internal_python_cannot_be_declared_as_a_native_role_tool(
         raise AssertionError("resources must not be created for unresolved role tools")
 
     monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
-    monkeypatch.setattr(workflow_resources, "_build_backend", must_not_create)
+    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_create)
 
     with pytest.raises(ConfigError, match="tool 'python' is not a native model tool"):
         workflow_main.run_workflow(
@@ -551,7 +554,7 @@ def test_runtime_tool_grant_applies_only_to_roles_using_that_runtime(tmp_path: P
     config = parse_run_config(raw, base_dir=tmp_path)
 
     verifier_specs = workflow_resources._validate_composition_config(config)
-    workflow = workflow_resources._effective_workflow_config(config, verifier_specs)
+    workflow = runtime_resources._effective_workflow_config(config, verifier_specs)
     schemas = workflow_resources._runtime_tool_schemas(config, verifier_specs, "solver")
 
     assert config.workflow.roles[0].tools == ()
@@ -674,7 +677,7 @@ def test_regina_executor_accepts_the_topology_preset(tmp_path: Path) -> None:
     config = parse_run_config(raw, base_dir=tmp_path)
 
     verifier_specs = workflow_resources._validate_composition_config(config)
-    tool_ids = workflow_resources._runtime_tool_ids(config, verifier_specs, "solver")
+    tool_ids = runtime_resources._runtime_tool_ids(config, verifier_specs, "solver")
     schemas = workflow_resources._runtime_tool_schemas(config, verifier_specs, "solver")
     owned = workflow_resources._environment_factory(config.environment)(
         AgentTask("one", "inspect a knot", "inspect", tools=tool_ids)
@@ -746,7 +749,7 @@ def test_lean4_rejects_agent_verifier_role_fields_before_resource_creation(
         raise AssertionError("resources must not be created for an invalid verifier role")
 
     monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
-    monkeypatch.setattr(workflow_resources, "_build_backend", must_not_create)
+    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_create)
 
     with pytest.raises(ConfigError, match=rf"AgentVerifier-only fields.*{field}"):
         workflow_main.run_workflow(config, inputs=())
@@ -801,7 +804,7 @@ def test_agent_verifier_requires_consumable_role_fields_before_resource_creation
         raise AssertionError("resources must not be created for an invalid verifier role")
 
     monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
-    monkeypatch.setattr(workflow_resources, "_build_backend", must_not_create)
+    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_create)
 
     with pytest.raises(ConfigError, match=message):
         workflow_main.run_workflow(config, inputs=())
@@ -829,7 +832,7 @@ def test_return_token_ids_must_be_bool_before_resource_creation(
         raise AssertionError("resources must not be created for invalid backend options")
 
     monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
-    monkeypatch.setattr(workflow_resources, "_build_backend", must_not_create)
+    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_create)
 
     with pytest.raises(ConfigError, match="return_token_ids must be a bool"):
         workflow_main.run_workflow(
@@ -860,7 +863,7 @@ def test_backend_max_concurrency_must_be_positive_int_before_creation(
         raise AssertionError("resources must not be created for invalid backend options")
 
     monkeypatch.setattr(workflow_resources, "_environment_factory", must_not_create)
-    monkeypatch.setattr(workflow_resources, "_build_backend", must_not_create)
+    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_create)
 
     with pytest.raises(ConfigError, match="max_concurrency must be a positive int"):
         workflow_main.run_workflow(
@@ -901,9 +904,9 @@ def test_injected_fake_run_preserves_order_persists_and_cleans_up(
     backend_closes: list[object] = []
     environment_closes: list[object] = []
     wrapper_closes: list[object] = []
-    original_backend_close = workflow_resources._FakeBackend.close
-    original_environment_close = workflow_resources._TextOnlyEnvironment.close
-    original_wrapper_close = workflow_resources._OwnedEnvironment.close
+    original_backend_close = runtime_resources._FakeBackend.close
+    original_environment_close = environment_resources._TextOnlyEnvironment.close
+    original_wrapper_close = environment_resources._OwnedEnvironment.close
 
     def backend_close(resource: object) -> None:
         backend_closes.append(resource)
@@ -917,9 +920,9 @@ def test_injected_fake_run_preserves_order_persists_and_cleans_up(
         wrapper_closes.append(resource)
         original_wrapper_close(resource)
 
-    monkeypatch.setattr(workflow_resources._FakeBackend, "close", backend_close)
-    monkeypatch.setattr(workflow_resources._TextOnlyEnvironment, "close", environment_close)
-    monkeypatch.setattr(workflow_resources._OwnedEnvironment, "close", wrapper_close)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "close", backend_close)
+    monkeypatch.setattr(environment_resources._TextOnlyEnvironment, "close", environment_close)
+    monkeypatch.setattr(environment_resources._OwnedEnvironment, "close", wrapper_close)
 
     results = workflow_main.run_workflow(
         _config(tmp_path),
@@ -1069,7 +1072,7 @@ def test_runtime_releases_environments_before_persistence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     references: list[weakref.ReferenceType[object]] = []
-    original_init = workflow_resources._OwnedEnvironment.__init__
+    original_init = environment_resources._OwnedEnvironment.__init__
 
     def track_environment(resource: object, environment: object) -> None:
         original_init(resource, environment)
@@ -1080,7 +1083,7 @@ def test_runtime_releases_environments_before_persistence(
         assert references
         assert all(reference() is None for reference in references)
 
-    monkeypatch.setattr(workflow_resources._OwnedEnvironment, "__init__", track_environment)
+    monkeypatch.setattr(environment_resources._OwnedEnvironment, "__init__", track_environment)
     monkeypatch.setattr(workflow_run, "persist_results", assert_released)
 
     workflow_main.run_workflow(
@@ -1097,8 +1100,8 @@ def test_partial_environment_construction_failure_closes_created_slots(
 ) -> None:
     created = 0
     closed: list[object] = []
-    original_init = workflow_resources._TextOnlyEnvironment.__init__
-    original_close = workflow_resources._TextOnlyEnvironment.close
+    original_init = environment_resources._TextOnlyEnvironment.__init__
+    original_close = environment_resources._TextOnlyEnvironment.close
 
     def fail_second_init(resource: object) -> None:
         nonlocal created
@@ -1111,8 +1114,8 @@ def test_partial_environment_construction_failure_closes_created_slots(
         closed.append(resource)
         original_close(resource)
 
-    monkeypatch.setattr(workflow_resources._TextOnlyEnvironment, "__init__", fail_second_init)
-    monkeypatch.setattr(workflow_resources._TextOnlyEnvironment, "close", track_close)
+    monkeypatch.setattr(environment_resources._TextOnlyEnvironment, "__init__", fail_second_init)
+    monkeypatch.setattr(environment_resources._TextOnlyEnvironment, "close", track_close)
 
     with pytest.raises(RuntimeError, match="environment construction failed"):
         workflow_main.run_workflow(
@@ -1154,16 +1157,16 @@ def test_shipped_presets_inherit_run_config_runtime_models(
     raw["verifiers"] = {"verifier": {"type": "agent", "options": {"runtime": "verifier_runtime"}}}
     config = parse_run_config(raw, base_dir=tmp_path)
     captured: list[tuple[str, str]] = []
-    original_generate_batch = workflow_resources._FakeBackend.generate_batch
+    original_generate_batch = runtime_resources._FakeBackend.generate_batch
 
-    def capture_models(backend: object, requests: object) -> list[workflow_resources._FakeResponse]:
+    def capture_models(backend: object, requests: object) -> list[runtime_resources._FakeResponse]:
         batch = tuple(requests)  # type: ignore[arg-type]
         for request in batch:
             system = request.messages[0]["content"]
             captured.append((system, request.model))
         return original_generate_batch(backend, batch)
 
-    monkeypatch.setattr(workflow_resources._FakeBackend, "generate_batch", capture_models)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "generate_batch", capture_models)
 
     results = workflow_main.run_workflow(
         config,
@@ -1307,7 +1310,7 @@ def test_execution_failure_still_closes_owned_backend(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     closed: list[object] = []
-    original_close = workflow_resources._FakeBackend.close
+    original_close = runtime_resources._FakeBackend.close
 
     def close(resource: object) -> None:
         closed.append(resource)
@@ -1316,7 +1319,7 @@ def test_execution_failure_still_closes_owned_backend(
     def fail(_self: object, _inputs: object) -> object:
         raise RuntimeError("executor failed")
 
-    monkeypatch.setattr(workflow_resources._FakeBackend, "close", close)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "close", close)
     monkeypatch.setattr(workflow_executor.WorkflowExecutor, "run_batch", fail)
 
     with pytest.raises(RuntimeError, match="executor failed"):
@@ -1333,8 +1336,8 @@ def test_persistence_failure_and_cancellation_close_all_owned_resources(
 ) -> None:
     backend_closes: list[object] = []
     environment_closes: list[object] = []
-    original_backend_close = workflow_resources._FakeBackend.close
-    original_environment_close = workflow_resources._TextOnlyEnvironment.close
+    original_backend_close = runtime_resources._FakeBackend.close
+    original_environment_close = environment_resources._TextOnlyEnvironment.close
 
     def backend_close(resource: object) -> None:
         backend_closes.append(resource)
@@ -1347,10 +1350,10 @@ def test_persistence_failure_and_cancellation_close_all_owned_resources(
     def fail(*_args: object, **_kwargs: object) -> None:
         raise failure
 
-    monkeypatch.setattr(workflow_resources._FakeBackend, "close", backend_close)
-    monkeypatch.setattr(workflow_resources._TextOnlyEnvironment, "close", environment_close)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "close", backend_close)
+    monkeypatch.setattr(environment_resources._TextOnlyEnvironment, "close", environment_close)
     if isinstance(failure, asyncio.CancelledError):
-        monkeypatch.setattr(workflow_resources._FakeBackend, "generate_batch", fail)
+        monkeypatch.setattr(runtime_resources._FakeBackend, "generate_batch", fail)
     else:
         monkeypatch.setattr(workflow_run, "persist_results", fail)
 
@@ -1388,7 +1391,7 @@ def test_prepared_split_errors_before_resource_creation(
         created = True
         raise AssertionError("resources must not be created before input validation")
 
-    monkeypatch.setattr(workflow_resources, "_build_runtime", must_not_build)
+    monkeypatch.setattr(runtime_resources, "_build_runtime", must_not_build)
 
     with pytest.raises(ValueError, match="split field"):
         workflow_main.run_workflow(config)
@@ -1483,7 +1486,7 @@ def test_fake_backend_enforces_batch_identity() -> None:
             "messages": ({"role": "user", "content": "public"},),
         },
     )
-    backend = workflow_resources._FakeBackend(
+    backend = runtime_resources._FakeBackend(
         verifier_formats={}, text="result", verdict="pass", feedback="accepted"
     )
 
@@ -1515,12 +1518,12 @@ def test_build_backend_prefers_canonical_common_backend_and_closes_client(
             return requests
 
     monkeypatch.setattr(
-        workflow_resources,
+        runtime_resources,
         "_canonical_openai_backend_type",
         lambda: CanonicalBackend,
     )
 
-    backend = workflow_resources._build_backend(
+    backend = runtime_resources._build_backend(
         {
             "type": "openai_compatible",
             "options": {
@@ -1535,7 +1538,7 @@ def test_build_backend_prefers_canonical_common_backend_and_closes_client(
         verifier_formats={},
     )
 
-    assert isinstance(backend, workflow_resources._OwnedGenerationBackend)
+    assert isinstance(backend, runtime_resources._OwnedGenerationBackend)
     assert backend._backend is constructed[0]
     assert constructed[0].options == {  # type: ignore[attr-defined]
         "base_url": "http://localhost:8000/v1",
@@ -1547,9 +1550,9 @@ def test_build_backend_prefers_canonical_common_backend_and_closes_client(
     }
     assert backend.generate_batch(("request",)) == ("request",)
 
-    assert workflow_resources._shutdown_resources((backend,)) is None
+    assert lifecycle_resources._shutdown_resources((backend,)) is None
     assert constructed[0]._client.close_calls == 1  # type: ignore[attr-defined]
-    assert workflow_resources._shutdown_resources((backend,)) is None
+    assert lifecycle_resources._shutdown_resources((backend,)) is None
     assert constructed[0]._client.close_calls == 1  # type: ignore[attr-defined]
 
 
@@ -1570,7 +1573,7 @@ def test_default_environment_projection_preserves_structured_tool_call_identity(
         backend_metadata={"backend": "fake"},
     )
 
-    action = workflow_resources._provider_response_action(response)
+    action = environment_resources._provider_response_action(response)
     call = action["choices"][0]["message"]["tool_calls"][0]
     assert call["id"] == "call-123"
     assert call["function"]["arguments"] == '{"code":"print(1)"}'
@@ -1580,7 +1583,7 @@ def test_default_environment_projection_preserves_structured_tool_call_identity(
         observation='{"ok":true}',
         metadata={"tool_request": {"call_id": "call-123"}},
     )
-    continuation = workflow_resources._default_continuation_messages(response, transition)
+    continuation = environment_resources._default_continuation_messages(response, transition)
     assert continuation[0]["tool_calls"][0]["id"] == "call-123"
     assert continuation[1] == {
         "role": "tool",
@@ -1648,13 +1651,13 @@ def test_conflicting_roles_cannot_share_agent_verifier_target(tmp_path: Path) ->
 def test_runtime_validation_accepts_and_bounds_image_history_messages(tmp_path: Path) -> None:
     options = _run_mapping(tmp_path)["runtimes"]["solver"]["options"]
     options["image_history_messages"] = 4
-    workflow_resources._validate_runtime_resource(
+    runtime_resources._validate_runtime_resource(
         "solver", ResourceConfig(type="alphaapollo", options=options)
     )
 
     options["image_history_messages"] = 0
     with pytest.raises(ConfigError, match="image_history_messages"):
-        workflow_resources._validate_runtime_resource(
+        runtime_resources._validate_runtime_resource(
             "solver", ResourceConfig(type="alphaapollo", options=options)
         )
 

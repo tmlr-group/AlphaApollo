@@ -15,6 +15,7 @@ from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.workflows import data as workflow_data
 from alphaapollo.workflows import resources as workflow_resources
+from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.records import WorkflowInput
 
@@ -123,7 +124,7 @@ def test_robotics_resources_run_closed_loop_through_generic_workflow(
     raw["workflow"]["roles"][0]["tools"] = ["vla_act", "finish"]
     raw["environment"] = {"type": "robotics", "options": _robotics_options()}
     config = parse_run_config(raw, base_dir=tmp_path)
-    original = workflow_resources._FakeBackend._generate_one
+    original = runtime_resources._FakeBackend._generate_one
 
     def vla_call(backend: object, request: object) -> object:
         response = original(backend, request)  # type: ignore[arg-type]
@@ -140,7 +141,7 @@ def test_robotics_resources_run_closed_loop_through_generic_workflow(
             ),
         )
 
-    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", vla_call)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", vla_call)
 
     results = workflow_main.run_workflow(
         config,
@@ -393,7 +394,7 @@ def test_robotics_episode_recovers_from_a_provider_failure(
     raw["environment"] = {"type": "robotics", "options": _robotics_options()}
     config = parse_run_config(raw, base_dir=tmp_path)
 
-    original_generate = workflow_resources._FakeBackend._generate_one
+    original_generate = runtime_resources._FakeBackend._generate_one
     counter = {"calls": 0}
 
     def vla_call(backend: object, request: object) -> object:
@@ -412,7 +413,7 @@ def test_robotics_episode_recovers_from_a_provider_failure(
             ),
         )
 
-    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", vla_call)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", vla_call)
 
     class _FlakyVLAProvider:
         def __init__(self, inner: object) -> None:
@@ -571,7 +572,7 @@ def test_a_prepared_robot_task_dataset_drives_the_environment_end_to_end(
     )
     config = parse_run_config(raw, base_dir=tmp_path)
     inputs = workflow_data.load_prepared_inputs(config)
-    original = workflow_resources._FakeBackend._generate_one
+    original = runtime_resources._FakeBackend._generate_one
 
     def vla_call(backend: object, request: object) -> object:
         response = original(backend, request)  # type: ignore[arg-type]
@@ -588,7 +589,7 @@ def test_a_prepared_robot_task_dataset_drives_the_environment_end_to_end(
             ),
         )
 
-    monkeypatch.setattr(workflow_resources._FakeBackend, "_generate_one", vla_call)
+    monkeypatch.setattr(runtime_resources._FakeBackend, "_generate_one", vla_call)
 
     results = workflow_main.run_workflow(config, inputs=inputs)
 
