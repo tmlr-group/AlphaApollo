@@ -732,6 +732,73 @@ class TestRunBatchContract:
         results = runtime.run_batch(tasks)
         assert [result.task_id for result in results] == [task.task_id for task in tasks]
 
+    def test_reuses_one_verified_session_for_the_same_workflow_branch(self, tmp_path: Path) -> None:
+        class ContinuingSession:
+            supports_continuation = True
+
+            def __init__(self) -> None:
+                self.tasks: list[str] = []
+                self.workspaces: list[Path] = []
+                self.closed = False
+                created.append(self)
+
+            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
+                self.tasks.append(task.task_id)
+                self.workspaces.append(workspace)
+                return ExternalRunOutcome(
+                    final_text=task.prompt,
+                    events=(ExternalEvent(kind="message", content=task.prompt),),
+                )
+
+            def close(self) -> None:
+                self.closed = True
+
+        created: list[ContinuingSession] = []
+        metadata = {
+            "workflow_name": "iterative",
+            "workflow_input_id": "problem",
+            "branch_index": 0,
+        }
+        runtime = ExternalAgentRuntime(
+            ContinuingSession,
+            agent="codex",
+            model="m",
+            workspace_root=tmp_path,
+            keep_workspaces=True,
+            reuse_workspace=True,
+            reuse_session=True,
+        )
+
+        runtime.run_batch([_task("first", metadata=metadata)])
+        runtime.run_batch([_task("second", metadata=metadata)])
+
+        assert len(created) == 1
+        assert created[0].tasks == ["first", "second"]
+        assert created[0].workspaces[0] == created[0].workspaces[1]
+        assert created[0].closed is False
+        runtime.close()
+        assert created[0].closed is True
+
+    def test_reuse_session_rejects_an_unverified_provider(self, tmp_path: Path) -> None:
+        runtime = ExternalAgentRuntime(
+            session_factory("fake"),
+            agent="fake",
+            model="m",
+            workspace_root=tmp_path,
+            reuse_workspace=True,
+            reuse_session=True,
+        )
+        task = _task(
+            metadata={
+                "workflow_name": "iterative",
+                "workflow_input_id": "problem",
+                "branch_index": 0,
+            }
+        )
+
+        with pytest.raises(TypeError, match="verified conversation continuation"):
+            runtime.run_batch([task])
+
     def test_empty_batch_returns_empty_list(self) -> None:
         runtime = ExternalAgentRuntime(session_factory("fake"), agent="fake", model="m")
         assert runtime.run_batch(()) == []

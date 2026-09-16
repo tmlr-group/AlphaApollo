@@ -17,8 +17,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
@@ -92,6 +92,7 @@ class WorkflowExecutor:
         runtimes: Mapping[str, AgentRuntime],
         verifiers: Mapping[str, Verifier],
         memory: WorkflowMemorySession | None = None,
+        step_observer: Callable[[StepResult], None] | None = None,
     ) -> None:
         if not isinstance(workflow, Workflow):
             raise TypeError("workflow must be a Workflow")
@@ -99,6 +100,9 @@ class WorkflowExecutor:
         self._runtimes = _validate_registry(runtimes, "runtimes", "run_batch")
         self._verifiers = _validate_registry(verifiers, "verifiers", "verify_batch")
         self._memory = memory
+        if step_observer is not None and not callable(step_observer):
+            raise TypeError("step_observer must be callable when provided")
+        self._step_observer = step_observer
         self._validate_targets()
 
     def run(self, workflow_input: WorkflowInput) -> WorkflowResult:
@@ -137,18 +141,22 @@ class WorkflowExecutor:
                 role = self.workflow.get_role(step.role)
                 grouped.setdefault((step.kind, step.id, role.target), []).append(slot)
 
-            produced: dict[tuple[int, int], WorkflowStepOutput] = {}
+            produced: dict[tuple[int, int], tuple[WorkflowStepOutput, StepResult]] = {}
             for (kind, _step_id, target), slots in grouped.items():
                 if kind == "agent":
                     outputs = self._run_agent_group(target, slots)
                 else:
                     outputs = self._run_verifier_group(target, slots)
                 for slot, output in zip(slots, outputs, strict=True):
-                    produced[slot.key] = output
+                    record = self._next_step_result(slot, output)
+                    if self._step_observer is not None:
+                        self._step_observer(record)
+                    produced[slot.key] = (output, record)
 
             next_active: list[_ExecutionSlot] = []
             for slot in active:
-                self._record_and_advance(slot, produced[slot.key])
+                output, record = produced[slot.key]
+                self._record_and_advance(slot, output, record=record)
                 if not slot.completed:
                     next_active.append(slot)
             active = next_active
@@ -196,7 +204,14 @@ class WorkflowExecutor:
         slots: Sequence[_ExecutionSlot],
     ) -> list[VerificationResult]:
         verifier = self._verifiers[target]
-        requests = [self._verification_request(slot) for slot in slots]
+        requests = [
+            _select_verification_candidate(
+                slot,
+                self._verification_request(slot),
+                verifier=verifier,
+            )
+            for slot in slots
+        ]
         outputs = verifier.verify_batch(requests)
         try:
             return _validate_result_batch(
@@ -442,10 +457,28 @@ class WorkflowExecutor:
             ),
         )
 
+    def _next_step_result(
+        self,
+        slot: _ExecutionSlot,
+        output: WorkflowStepOutput,
+    ) -> StepResult:
+        step = self.workflow.get_step(slot.current_step)
+        iteration = slot.step_counts.get(step.id, 0) + 1
+        return StepResult(
+            input_id=slot.workflow_input.input_id,
+            step_id=step.id,
+            role=step.role,
+            iteration=iteration,
+            branch_index=slot.branch_index,
+            output=output,
+        )
+
     def _record_and_advance(
         self,
         slot: _ExecutionSlot,
         output: WorkflowStepOutput,
+        *,
+        record: StepResult,
     ) -> None:
         step = self.workflow.get_step(slot.current_step)
         iteration = slot.step_counts.get(step.id, 0) + 1
@@ -456,16 +489,7 @@ class WorkflowExecutor:
                 f"workflow execution exceeded its static bound for input "
                 f"{slot.workflow_input.input_id!r}, branch {slot.branch_index}"
             )
-        slot.history.append(
-            StepResult(
-                input_id=slot.workflow_input.input_id,
-                step_id=step.id,
-                role=step.role,
-                iteration=iteration,
-                branch_index=slot.branch_index,
-                output=output,
-            )
-        )
+        slot.history.append(record)
         if self._memory is not None:
             self._memory.observe_output(
                 slot.workflow_input,
@@ -805,6 +829,36 @@ def _candidate_result(
         if isinstance(result.output, AgentResult):
             return result.output
     return None
+
+
+def _select_verification_candidate(
+    slot: _ExecutionSlot,
+    request: VerificationRequest,
+    *,
+    verifier: Verifier,
+) -> VerificationRequest:
+    """Resolve a stateful Verifier's candidate choice from this branch history."""
+
+    selected_ref = verifier.select_candidate_ref(request)
+    if selected_ref == request.candidate_ref:
+        return request
+    if not isinstance(selected_ref, str) or not selected_ref.strip():
+        raise WorkflowExecutionError(
+            "verifier select_candidate_ref() must preserve the current reference "
+            "or return a non-empty prior AgentResult task_id"
+        )
+    for item in reversed(slot.history):
+        output = item.output
+        if isinstance(output, AgentResult) and output.task_id == selected_ref:
+            return replace(
+                request,
+                candidate=output.final_text,
+                candidate_ref=output.task_id,
+            )
+    raise WorkflowExecutionError(
+        "verifier select_candidate_ref() returned a reference outside the current "
+        f"Workflow branch history: {selected_ref!r}"
+    )
 
 
 def _latest_feedback(slot: _ExecutionSlot) -> str:

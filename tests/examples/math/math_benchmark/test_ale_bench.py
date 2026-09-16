@@ -66,6 +66,26 @@ class FakeAleSession:
         self.calls.append(("public", code, options))
         return self.result
 
+    def case_gen(self, seeds: list[int]) -> list[str]:
+        self.calls.append(("case_gen", json.dumps(seeds), {}))
+        return [f"generated-case-{seed}" for seed in seeds]
+
+    def case_eval(
+        self,
+        inputs: list[str],
+        code: str,
+        code_language: str,
+        **options: Any,
+    ) -> dict[str, Any]:
+        self.calls.append(
+            (
+                "case_eval",
+                code,
+                {"inputs": inputs, "code_language": code_language, **options},
+            )
+        )
+        return self.result
+
     def private_eval(self, code: str, **options: Any) -> tuple[dict[str, Any], int, int]:
         self.calls.append(("private", code, options))
         return self.result, self.rank, self.performance
@@ -407,6 +427,7 @@ def test_public_verifier_preserves_official_score_and_candidate_binding() -> Non
     assert result.details["raw_score"] == 8451
     assert result.details["score"] == -8451
     assert result.details["score_direction"] == "maximize"
+    assert result.details["outcome_kind"] == "valid_score"
     assert result.details["source_revision"] == ALE_BENCH_SOURCE_REVISION
     assert result.details["dataset_provenance"] == {
         "catalog_sha256": "a" * 64,
@@ -675,12 +696,59 @@ def test_audited_trust_requires_source_and_archive_reattestation() -> None:
         )
 
 
+def test_public_verifier_can_use_a_bounded_case_subset() -> None:
+    task = _task_input()
+    session = FakeAleSession(_fixture("accepted_public.json"))
+    verifier = _verifier(
+        {"ahc017": session},
+        (task,),
+        n_public_cases=2,
+    )
+
+    result = verifier.verify(_request(task))
+
+    assert result.verdict == "pass"
+    assert result.details["evaluation_settings"]["n_public_cases"] == 2
+    assert session.calls == [
+        ("case_gen", "[0, 1]", {}),
+        (
+            "case_eval",
+            "int main() { return 0; }",
+            {
+                "inputs": ["generated-case-0", "generated-case-1"],
+                "code_language": "cpp20",
+                "judge_version": "202301",
+                "skip_local_visualization": True,
+                "reuse_containers": False,
+            },
+        ),
+    ]
+    assert session.closed is True
+
+
+def test_public_case_subset_validates_full_and_lite_limits() -> None:
+    task = _task_input()
+    session = FakeAleSession(_fixture("accepted_public.json"))
+
+    with pytest.raises(ValueError, match="cannot exceed 50"):
+        _verifier({"ahc017": session}, (task,), n_public_cases=51)
+    with pytest.raises(ValueError, match="cannot exceed 5"):
+        _verifier(
+            {"ahc017": session},
+            (task,),
+            lite_version=True,
+            n_public_cases=6,
+        )
+
+
 def test_rejected_submission_has_no_common_score() -> None:
     rejected = deepcopy(_fixture("accepted_public.json"))
     rejected["overall_judge_result"] = "WRONG_ANSWER"
     rejected["overall_absolute_score"] = 0
     rejected["case_results"][0]["judge_result"] = "WRONG_ANSWER"
     rejected["case_results"][0]["absolute_score"] = 0
+    rejected["case_results"][0]["error_str"] = "output has the wrong number of lines"
+    rejected["case_results"][0]["message"] = "format check failed"
     task = _task_input()
     session = FakeAleSession(rejected)
     verifier = _verifier({"ahc017": session}, (task,))
@@ -692,7 +760,97 @@ def test_rejected_submission_has_no_common_score() -> None:
     assert result.details["benchmark_success"] is False
     assert result.details["raw_score"] is None
     assert result.details["score"] is None
+    assert result.details["outcome_kind"] == "invalid_output"
     assert result.details["metrics"]["absolute_score"] == 0
+    assert result.details["metrics"]["cases"][0]["error"] == (
+        "output has the wrong number of lines"
+    )
+    assert result.details["metrics"]["cases"][0]["message"] == "format check failed"
+
+
+@pytest.mark.parametrize(
+    ("judge_result", "verdict", "outcome_kind"),
+    [
+        ("COMPILE_ERROR", "fail", "compilation_error"),
+        ("RUNTIME_ERROR", "fail", "runtime_error"),
+        ("TIME_LIMIT_EXCEEDED", "fail", "runtime_error"),
+        ("INTERNAL_ERROR", "inconclusive", "infrastructure_failure"),
+    ],
+)
+def test_official_failures_have_stable_diagnostic_categories(
+    judge_result: str,
+    verdict: str,
+    outcome_kind: str,
+) -> None:
+    rejected = deepcopy(_fixture("accepted_public.json"))
+    rejected["overall_judge_result"] = judge_result
+    rejected["overall_absolute_score"] = 0
+    rejected["case_results"][0]["judge_result"] = judge_result
+    rejected["case_results"][0]["absolute_score"] = 0
+    task = _task_input()
+    verifier = _verifier({"ahc017": FakeAleSession(rejected)}, (task,))
+
+    result = verifier.verify(_request(task))
+
+    assert result.verdict == verdict
+    assert result.details["valid"] is False
+    assert result.details["score"] is None
+    assert result.details["outcome_kind"] == outcome_kind
+
+
+def test_case_level_runtime_failure_is_not_hidden_by_aggregate_wrong_answer() -> None:
+    rejected = deepcopy(_fixture("accepted_public.json"))
+    rejected["overall_judge_result"] = "WRONG_ANSWER"
+    rejected["overall_absolute_score"] = 0
+    rejected["case_results"][0]["judge_result"] = "TIME_LIMIT_EXCEEDED"
+    rejected["case_results"][0]["absolute_score"] = 0
+    task = _task_input()
+    verifier = _verifier({"ahc017": FakeAleSession(rejected)}, (task,))
+
+    result = verifier.verify(_request(task))
+
+    assert result.verdict == "fail"
+    assert result.details["outcome_kind"] == "runtime_error"
+
+
+def test_preflight_binds_official_session_without_scoring() -> None:
+    task = _task_input("ahc039", score_direction="maximize")
+    session = FakeAleSession(
+        _fixture("accepted_public.json"),
+        task_id="ahc039",
+        score_direction="maximize",
+    )
+    verifier = _verifier({"ahc039": session}, (task,))
+
+    result = verifier.preflight("ahc039")
+
+    assert result == {
+        "benchmark": "ale_bench",
+        "task_id": "ahc039",
+        "problem_type": "batch",
+        "score_direction": "maximize",
+        "evaluation_split": "public",
+        "source_revision": ALE_BENCH_SOURCE_REVISION,
+        "toolkit_version": "1.6.1",
+        "status": "ready",
+    }
+    assert session.calls == []
+    assert session.closed is True
+
+
+def test_preflight_rejects_unknown_task_without_starting_a_session() -> None:
+    task = _task_input()
+    starts: list[str] = []
+    verifier = AleBenchVerifier(
+        task_inputs=(task,),
+        source_revision=ALE_BENCH_SOURCE_REVISION,
+        session_factory=lambda task_id: starts.append(task_id),
+    )
+
+    with pytest.raises(ValueError, match="unknown ALE-Bench task_id"):
+        verifier.preflight("unknown")
+
+    assert starts == []
 
 
 def test_batch_dispatches_each_task_to_an_ephemeral_session_in_order() -> None:

@@ -36,6 +36,7 @@ never carried the text.
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
@@ -130,6 +131,7 @@ def run_cell(
         if cached is not None:
             return cached
 
+    _archive_previous_attempt(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "artifacts").mkdir(exist_ok=True)
     if traj_path.exists():
@@ -291,6 +293,53 @@ def run_cell(
         error=None,
     )
     return record
+
+
+def _archive_previous_attempt(run_dir: Path) -> Path | None:
+    """Rotate one invalidated or failed cell attempt without losing evidence.
+
+    ``run_workflow`` refuses to write into a non-empty canonical directory.
+    Repeated scoring intentionally revisits a cell after cache invalidation or
+    an execution failure, so move that attempt aside before creating the next
+    one.  The stable cell paths continue to name the latest attempt while every
+    earlier result, trajectory, artifact, and incremental checkpoint remains
+    available under ``attempts/``.
+    """
+
+    if not run_dir.exists():
+        return None
+    owned_names = ("result.json", "traj.jsonl", "artifacts", "canonical")
+    existing = tuple(run_dir / name for name in owned_names if (run_dir / name).exists())
+    if not existing:
+        return None
+
+    attempts = run_dir / "attempts"
+    attempts.mkdir(exist_ok=True)
+    index = 0
+    while (attempts / f"attempt-{index:03d}").exists():
+        index += 1
+    archived = attempts / f"attempt-{index:03d}"
+    archived.mkdir()
+    for source in existing:
+        source.replace(archived / source.name)
+
+    archived_result = archived / "result.json"
+    archived_trajectory = archived / "traj.jsonl"
+    if archived_result.is_file() and archived_trajectory.is_file():
+        try:
+            payload = json.loads(archived_result.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            pass
+        else:
+            if isinstance(payload, dict):
+                payload["trajectory_location"] = str(archived_trajectory.resolve())
+                temporary = archived / ".result.json.tmp"
+                temporary.write_text(
+                    json.dumps(payload, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+                temporary.replace(archived_result)
+    return archived
 
 
 @dataclass(frozen=True, slots=True)

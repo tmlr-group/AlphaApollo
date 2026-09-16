@@ -79,17 +79,20 @@ preset expansion, mixed-tool bridge limits, and deployment-environment merging
 live in `_resources/runtime.py`; native `python_execute` construction lives in
 `_resources/environment.py`. Common tools and MCP behavior retain their owners.
 
-Pending #479 / #478 should integrate after this split: port external-runtime
-validation, provider model propagation, `reuse_session`, and continuation setup
-to `_resources/runtime.py`, preserving `final_response` and the unified Math
-bridge behavior. Executor checkpoints, session adapters, and benchmark logic
-retain their existing owners. #479 already overlaps current main, so its
-existing conflicts must also be resolved when integrating the shared split.
+The ALE-Bench and shared execution changes from #479 / #478 merged into main
+at `738a66e6`. Their external-runtime validation, provider model propagation,
+`reuse_session`, and Codex continuation setup now live in `_resources/runtime.py`,
+with `final_response` and the unified Math bridge behavior preserved. The
+branch-scoped session and provider adapters retain their Reasoning owners;
+Workflow checkpoints, output-directory protection, and archived retry evidence
+remain in `executor.py`, `data.py`, `run.py`, and `scoring.py`. ALE-Bench feedback
+and final evaluation retain their benchmark owners. Downstream branches should
+adopt these merged implementations and patch the extracted Runtime owner in tests.
 
 #536 harness/evolving acceptance should record the synchronized implementation
-and #479 revisions, then verify tool discovery and invocation, feedback reuse,
-independent evaluation, and cleanup. Earlier acceptance results do not validate
-a later combination of those changes.
+revision, including merged #479, then verify tool discovery and invocation,
+feedback reuse, independent evaluation, and cleanup. Earlier acceptance results
+do not validate a later combination of those changes.
 
 Robotics package consolidation is tracked separately in #521. Branches can adopt
 the shared split without replacing their own domain extensions.

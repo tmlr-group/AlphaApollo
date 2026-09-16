@@ -32,6 +32,19 @@ from examples.math.verifier_support import audit_git_checkout
 
 _ACCEPTED = "ACCEPTED"
 _INTERNAL_ERROR = "INTERNAL_ERROR"
+_COMPILATION_FAILURES = frozenset(("CE", "COMPILE_ERROR", "COMPILATION_ERROR"))
+_RUNTIME_FAILURES = frozenset(
+    (
+        "MLE",
+        "OLE",
+        "RE",
+        "RUNTIME_ERROR",
+        "TLE",
+        "TIME_LIMIT_EXCEEDED",
+        "MEMORY_LIMIT_EXCEEDED",
+        "OUTPUT_LIMIT_EXCEEDED",
+    )
+)
 _EVALUATION_SPLITS = frozenset(("public", "private"))
 _SCORE_DIRECTIONS = frozenset(("minimize", "maximize"))
 _FENCED_CODE = re.compile(r"```[^\n]*\n(.*?)```", flags=re.DOTALL)
@@ -119,6 +132,7 @@ class AleBenchVerifier(Verifier):
         judge_version: str = "202301",
         num_workers: int = 1,
         reuse_containers: bool = False,
+        n_public_cases: int | None = None,
     ) -> None:
         self._source_revision = _source_revision(source_revision)
         if (
@@ -188,6 +202,20 @@ class AleBenchVerifier(Verifier):
         if not isinstance(reuse_containers, bool):
             raise TypeError("reuse_containers must be a bool")
         self._reuse_containers = reuse_containers
+        if n_public_cases is not None:
+            if (
+                isinstance(n_public_cases, bool)
+                or not isinstance(n_public_cases, int)
+                or n_public_cases < 1
+            ):
+                raise ValueError("n_public_cases must be a positive integer when provided")
+            maximum_public_cases = 5 if lite_version else 50
+            if n_public_cases > maximum_public_cases:
+                raise ValueError(
+                    f"n_public_cases cannot exceed {maximum_public_cases} "
+                    f"when lite_version={lite_version}"
+                )
+        self._n_public_cases = n_public_cases
         public_asset_directories = tuple(
             task.metadata.get("public_asset_directory")
             for task in task_inputs
@@ -242,6 +270,50 @@ class AleBenchVerifier(Verifier):
     def close(self) -> None:
         if self._asset_finalizer is not None:
             self._asset_finalizer()
+
+    def preflight(self, task_id: str) -> Mapping[str, Any]:
+        """Validate one selected task and its official runtime without scoring it."""
+
+        selected = _non_empty_text(task_id, where="task_id")
+        try:
+            task = self._task_inputs[selected]
+        except KeyError as exc:
+            raise ValueError(f"unknown ALE-Bench task_id {selected!r}") from exc
+        self._assert_source_unchanged()
+        self._assert_archive_unchanged(task)
+        session: object | None = None
+        try:
+            started = self._session_factory(selected)
+            if not isinstance(started, tuple) or len(started) != 2:
+                raise RuntimeError(
+                    "ALE-Bench session_factory must return (session, toolkit_version)"
+                )
+            session, actual_toolkit_version = started
+            if session is None:
+                raise RuntimeError("ALE-Bench session_factory returned None")
+            toolkit_version = _toolkit_version(actual_toolkit_version)
+            score_direction = self._validate_session_identity(session, task=task)
+            return {
+                "benchmark": BENCHMARK_NAME,
+                "task_id": selected,
+                "problem_type": task.metadata["problem_type"],
+                "score_direction": score_direction,
+                "evaluation_split": self._evaluation_split,
+                "source_revision": self._source_revision,
+                "toolkit_version": toolkit_version,
+                "status": "ready",
+            }
+        finally:
+            try:
+                if session is not None:
+                    close = getattr(session, "close", None)
+                    if callable(close):
+                        close()
+            finally:
+                try:
+                    self._assert_archive_unchanged(task)
+                finally:
+                    self._assert_source_unchanged()
 
     def _prepare_request(
         self,
@@ -327,30 +399,7 @@ class AleBenchVerifier(Verifier):
         toolkit_version: str,
     ) -> VerificationResult:
         task_id = task.input_id
-        problem = _field(session, "problem", where="ALE-Bench session")
-        metadata = _field(problem, "metadata", where="ALE-Bench problem")
-        problem_id = _enum_text(
-            _field(metadata, "problem_id", where="ALE-Bench problem metadata"),
-            where="ALE-Bench problem id",
-        )
-        if problem_id != task_id:
-            raise RuntimeError(
-                f"ALE-Bench session problem mismatch: expected {task_id!r}, got {problem_id!r}"
-            )
-        official_statement = _field(problem, "statement", where="ALE-Bench problem")
-        if not isinstance(official_statement, str):
-            raise RuntimeError("ALE-Bench problem statement must be text")
-        statement_sha256 = _text_sha256(official_statement)
-        if statement_sha256 != task.metadata.get("statement_sha256"):
-            raise RuntimeError("ALE-Bench judge data does not match the loaded task statement")
-        score_direction = _enum_text(
-            _field(metadata, "score_type", where="ALE-Bench problem metadata"),
-            where="ALE-Bench score type",
-        )
-        if score_direction not in _SCORE_DIRECTIONS:
-            raise RuntimeError(f"unsupported ALE-Bench score direction {score_direction!r}")
-        if task.metadata.get("score_direction") != score_direction:
-            raise RuntimeError("ALE-Bench judge data changed the task score direction")
+        score_direction = self._validate_session_identity(session, task=task)
 
         judged, rank, performance = self._evaluate(session, submitted_code)
         judge_result = _enum_text(
@@ -373,6 +422,7 @@ class AleBenchVerifier(Verifier):
             verdict = "inconclusive"
         else:
             verdict = "fail"
+        outcome_kind = _outcome_kind(judge_result, cases)
         raw_score: int | float | None = None
         score: int | float | None = None
         if valid and performance is not None:
@@ -397,6 +447,7 @@ class AleBenchVerifier(Verifier):
             "task_id": task_id,
             "valid": valid,
             "benchmark_success": valid,
+            "outcome_kind": outcome_kind,
             # Invalid submissions have no common score; their official zero or
             # partial score remains available in ``metrics`` for diagnosis.
             "raw_score": raw_score,
@@ -417,6 +468,7 @@ class AleBenchVerifier(Verifier):
                 "judge_version": self._judge_version,
                 "num_workers": self._num_workers,
                 "reuse_containers": self._reuse_containers,
+                "n_public_cases": self._n_public_cases,
                 "skip_local_visualization": self._evaluation_split == "public",
             },
         }
@@ -437,8 +489,56 @@ class AleBenchVerifier(Verifier):
             false_positive_risk=self._false_positive_risk,
         )
 
+    def _validate_session_identity(self, session: object, *, task: WorkflowInput) -> str:
+        """Bind an official session to the selected immutable task metadata."""
+
+        task_id = task.input_id
+        problem = _field(session, "problem", where="ALE-Bench session")
+        metadata = _field(problem, "metadata", where="ALE-Bench problem")
+        problem_id = _enum_text(
+            _field(metadata, "problem_id", where="ALE-Bench problem metadata"),
+            where="ALE-Bench problem id",
+        )
+        if problem_id != task_id:
+            raise RuntimeError(
+                f"ALE-Bench session problem mismatch: expected {task_id!r}, got {problem_id!r}"
+            )
+        official_statement = _field(problem, "statement", where="ALE-Bench problem")
+        if not isinstance(official_statement, str):
+            raise RuntimeError("ALE-Bench problem statement must be text")
+        statement_sha256 = _text_sha256(official_statement)
+        if statement_sha256 != task.metadata.get("statement_sha256"):
+            raise RuntimeError("ALE-Bench judge data does not match the loaded task statement")
+        score_direction = _enum_text(
+            _field(metadata, "score_type", where="ALE-Bench problem metadata"),
+            where="ALE-Bench score type",
+        )
+        if score_direction not in _SCORE_DIRECTIONS:
+            raise RuntimeError(f"unsupported ALE-Bench score direction {score_direction!r}")
+        if task.metadata.get("score_direction") != score_direction:
+            raise RuntimeError("ALE-Bench judge data changed the task score direction")
+        return score_direction
+
     def _evaluate(self, session: object, code: str) -> tuple[object, int | None, int | None]:
         if self._evaluation_split == "public":
+            if self._n_public_cases is not None:
+                generate = getattr(session, "case_gen", None)
+                evaluate_cases = getattr(session, "case_eval", None)
+                if not callable(generate) or not callable(evaluate_cases):
+                    raise RuntimeError(
+                        "ALE-Bench session needs callable case_gen and case_eval "
+                        "when n_public_cases is configured"
+                    )
+                public_inputs = generate(list(range(self._n_public_cases)))
+                judged = evaluate_cases(
+                    public_inputs,
+                    code,
+                    ALE_BENCH_CODE_LANGUAGE,
+                    judge_version=self._judge_version,
+                    skip_local_visualization=True,
+                    reuse_containers=self._reuse_containers,
+                )
+                return judged, None, None
             evaluate = getattr(session, "public_eval", None)
             if not callable(evaluate):
                 raise RuntimeError("ALE-Bench session has no callable public_eval")
@@ -481,6 +581,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
         "judge_version",
         "num_workers",
         "reuse_containers",
+        "n_public_cases",
     }
     missing = required - set(config)
     if missing:
@@ -498,6 +599,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
     judge_version = config.get("judge_version", "202301")
     num_workers = config.get("num_workers", 1)
     reuse_containers = config.get("reuse_containers", False)
+    n_public_cases = config.get("n_public_cases")
 
     if not isinstance(evaluation_split, str):
         raise TypeError("evaluation_split must be a string")
@@ -509,6 +611,10 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
         raise TypeError("num_workers must be an integer")
     if not isinstance(reuse_containers, bool):
         raise TypeError("reuse_containers must be a bool")
+    if n_public_cases is not None and (
+        isinstance(n_public_cases, bool) or not isinstance(n_public_cases, int)
+    ):
+        raise TypeError("n_public_cases must be an integer when provided")
 
     source_audit = _source_auditor(upstream_root)
 
@@ -541,6 +647,7 @@ def create_verifier(config: Mapping[str, Any]) -> Verifier:
             judge_version=judge_version,
             num_workers=num_workers,
             reuse_containers=reuse_containers,
+            n_public_cases=n_public_cases,
         )
     except BaseException:
         for task in task_inputs:
@@ -718,28 +825,38 @@ def _case_metrics(value: object) -> list[dict[str, Any]]:
             _field(case, "judge_result", where=where),
             where=f"{where}.judge_result",
         ).upper()
-        metrics.append(
-            {
-                "judge_result": judge_result,
-                "raw_score": _score(
-                    _field(case, "absolute_score", where=where),
-                    where=f"{where}.absolute_score",
-                ),
-                "relative_score": _optional_score(
-                    _field(case, "relative_score", where=where),
-                    where=f"{where}.relative_score",
-                ),
-                "execution_time_seconds": _non_negative_number(
-                    _field(case, "execution_time", where=where),
-                    where=f"{where}.execution_time",
-                ),
-                "memory_usage_bytes": _non_negative_int(
-                    _field(case, "memory_usage", where=where),
-                    where=f"{where}.memory_usage",
-                ),
-            }
-        )
+        metric = {
+            "judge_result": judge_result,
+            "raw_score": _score(
+                _field(case, "absolute_score", where=where),
+                where=f"{where}.absolute_score",
+            ),
+            "relative_score": _optional_score(
+                _field(case, "relative_score", where=where),
+                where=f"{where}.relative_score",
+            ),
+            "execution_time_seconds": _non_negative_number(
+                _field(case, "execution_time", where=where),
+                where=f"{where}.execution_time",
+            ),
+            "memory_usage_bytes": _non_negative_int(
+                _field(case, "memory_usage", where=where),
+                where=f"{where}.memory_usage",
+            ),
+        }
+        for source_name, target_name in (("error_str", "error"), ("message", "message")):
+            text = _optional_text_field(case, source_name)
+            if text:
+                metric[target_name] = text[:4000]
+        metrics.append(metric)
     return metrics
+
+
+def _optional_text_field(value: object, name: str) -> str:
+    raw = value.get(name) if isinstance(value, Mapping) else getattr(value, name, None)
+    if raw is None:
+        return ""
+    return raw if isinstance(raw, str) else str(raw)
 
 
 def _field(value: object, name: str, *, where: str) -> object:
@@ -774,6 +891,29 @@ def _source_revision(value: object) -> str:
             f"{ALE_BENCH_SOURCE_REVISION}"
         )
     return revision
+
+
+def _outcome_kind(judge_result: str, cases: Sequence[Mapping[str, Any]]) -> str:
+    """Map official judge labels onto stable diagnostic categories."""
+
+    normalized = judge_result.upper()
+    if normalized == _ACCEPTED:
+        return "valid_score"
+    labels = {
+        normalized,
+        *(str(case.get("judge_result", "")).upper() for case in cases),
+    }
+    if any(label == _INTERNAL_ERROR or "INTERNAL" in label for label in labels):
+        return "infrastructure_failure"
+    if any(label in _COMPILATION_FAILURES or "COMPIL" in label for label in labels):
+        return "compilation_error"
+    if any(
+        label in _RUNTIME_FAILURES
+        or any(marker in label for marker in ("RUNTIME", "TIME_LIMIT", "MEMORY_LIMIT"))
+        for label in labels
+    ):
+        return "runtime_error"
+    return "invalid_output"
 
 
 def _score(value: object, *, where: str) -> int | float:

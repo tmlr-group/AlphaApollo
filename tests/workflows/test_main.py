@@ -1001,9 +1001,9 @@ def test_environment_task_payload_is_absent_from_persisted_results(tmp_path: Pat
     assert isinstance(results[0].output, AgentResult)
     assert canary not in repr(results[0])
     output = tmp_path / "output"
-    durable = (output / "workflow_results.jsonl").read_text(encoding="utf-8") + (
-        output / "trajectories.jsonl"
-    ).read_text(encoding="utf-8")
+    durable = "".join(
+        path.read_text(encoding="utf-8") for path in output.iterdir() if path.is_file()
+    )
     assert canary not in durable
     assert "task_payload" not in durable
 
