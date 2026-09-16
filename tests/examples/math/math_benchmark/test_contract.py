@@ -15,6 +15,7 @@ from alphaapollo.reasoning.verification import Verifier, get_custom_verifier_fac
 from alphaapollo.reasoning.verification import registry as custom_verifier_registry
 from alphaapollo.workflows.config import parse_run_config
 from alphaapollo.workflows.resources import compose_resources
+from examples.math.ale_bench.feedback_verifier import AleBenchFeedbackVerifier
 from examples.math.ale_bench.problem import ALE_BENCH_SOURCE_REVISION
 from examples.math.ale_bench.verifier import AleBenchVerifier
 from examples.math.algotune.verifier import AlgoTuneVerifier
@@ -42,6 +43,15 @@ THIN_PACKAGE_FILES = {
     "problem.py",
     "verifier.py",
     "workflow.yaml",
+}
+ALE_BENCH_ITERATIVE_FILES = {
+    "VALIDATION.md",
+    "config_iterative.yaml",
+    "feedback_verifier.py",
+    "main.py",
+    "run_iterative.py",
+    "unified_verifier.py",
+    "workflow_iterative.yaml",
 }
 FIXTURE_ROOT = Path(__file__).parent / "fixtures"
 
@@ -93,10 +103,12 @@ def test_benchmark_packages_do_not_vendor_upstream_suites() -> None:
                 "qualification.json",
                 "VALIDATION.md",
             }
+        elif package == "ale_bench":
+            expected = expected | ALE_BENCH_ITERATIVE_FILES
         assert tracked_names == expected
 
 
-def test_fresh_registry_composes_all_three_benchmark_verifiers(
+def test_fresh_registry_composes_benchmark_verifiers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -126,6 +138,15 @@ def test_fresh_registry_composes_all_three_benchmark_verifiers(
             "upstream_root": str(roots["ale_bench_upstream"]),
             "data_dir": str(roots["ale_bench"]),
         },
+        "math.ale_bench_feedback": {
+            "source_revision": ALE_BENCH_SOURCE_REVISION,
+            "upstream_root": str(roots["ale_bench_upstream"]),
+            "data_dir": str(roots["ale_bench"]),
+            "workspace": str(tmp_path / "ale-feedback-workspace"),
+            "algorithm_versions": str(tmp_path / "ale-feedback-versions"),
+            "round_budget": 1,
+            "private_final": False,
+        },
         "math.algotune": {
             "upstream_root": str(roots["algotune"]),
             "data_dir": str(roots["algotune_data"]),
@@ -136,6 +157,7 @@ def test_fresh_registry_composes_all_three_benchmark_verifiers(
     expected_types = {
         "math.horizon_math": HorizonMathVerifier,
         "math.ale_bench": AleBenchVerifier,
+        "math.ale_bench_feedback": AleBenchFeedbackVerifier,
         "math.algotune": AlgoTuneVerifier,
     }
 

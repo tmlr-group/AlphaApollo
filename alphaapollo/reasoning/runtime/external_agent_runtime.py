@@ -660,7 +660,7 @@ def _workflow_workspace_identity(task: AgentTask) -> tuple[str, str, int]:
 
 
 class ExternalAgentRuntime(AgentRuntime):
-    """Run each task through its own external agent session and workspace.
+    """Run tasks through isolated or explicitly continued external sessions.
 
     Unlike :class:`AlphaApolloAgentRuntime`, ``run_batch`` is bounded concurrency
     rather than a shared forward pass: each task is an independent subprocess or
@@ -678,6 +678,7 @@ class ExternalAgentRuntime(AgentRuntime):
         workspace_root: Path | str | None = None,
         keep_workspaces: bool = False,
         reuse_workspace: bool = False,
+        reuse_session: bool = False,
         concurrency: int = 1,
         environment_factory: Callable[[AgentTask], Any] | None = None,
         environment_mode: str = "tool_loop",
@@ -703,6 +704,10 @@ class ExternalAgentRuntime(AgentRuntime):
             raise TypeError("keep_workspaces must be a bool")
         if not isinstance(reuse_workspace, bool):
             raise TypeError("reuse_workspace must be a bool")
+        if not isinstance(reuse_session, bool):
+            raise TypeError("reuse_session must be a bool")
+        if reuse_session and not reuse_workspace:
+            raise ValueError("reuse_session requires reuse_workspace")
         for name, hook in (
             ("workspace_prepare", workspace_prepare),
             ("workspace_observe", workspace_observe),
@@ -715,6 +720,7 @@ class ExternalAgentRuntime(AgentRuntime):
         self._workspace_root = Path(workspace_root) if workspace_root is not None else None
         self._keep_workspaces = keep_workspaces
         self._reuse_workspace = reuse_workspace
+        self._reuse_session = reuse_session
         self._concurrency = concurrency
         self._environment_factory = environment_factory
         self._environment_mode = environment_mode
@@ -727,10 +733,12 @@ class ExternalAgentRuntime(AgentRuntime):
         )
         self._closed = False
         self._workspace_lock = threading.Lock()
+        self._session_lock = threading.Lock()
         self._reused_root: Path | None = None
         self._cleanup_reused_root: Callable[[], None] | None = None
         self._reused_workspaces: set[Path] = set()
         self._active_reused_workspaces: set[Path] = set()
+        self._reused_sessions: dict[tuple[str, str, int], ExternalAgentSession] = {}
 
     def configure_workspace_hooks(
         self,
@@ -794,11 +802,13 @@ class ExternalAgentRuntime(AgentRuntime):
                 workspace.mkdir(parents=True, exist_ok=True)
 
             def execute(index: int) -> AgentResult:
-                session = self._session_factory()
+                task = materialized[index]
+                session, retained_session = self._session_for_task(task)
                 if not isinstance(session, ExternalAgentSession):
                     raise TypeError("session_factory must return an ExternalAgentSession")
-                sessions.append(session)
-                task = materialized[index]
+                if not retained_session:
+                    with self._session_lock:
+                        sessions.append(session)
                 session_task = replace(task, task_payload={})
                 environment = None
                 environment_socket = None
@@ -1097,10 +1107,43 @@ class ExternalAgentRuntime(AgentRuntime):
             self._active_reused_workspaces.clear()
             self._reused_root = None
             self._cleanup_reused_root = None
+        with self._session_lock:
+            sessions = tuple(self._reused_sessions.values())
+            self._reused_sessions.clear()
+        errors = _close_all(sessions)
+        if errors:
+            raise errors[0]
 
     def terminate(self, reason: str = "workflow_shutdown") -> None:
         del reason
         self.close()
+
+    def _session_for_task(
+        self,
+        task: AgentTask,
+    ) -> tuple[ExternalAgentSession, bool]:
+        """Return one fresh session or the conversation owned by this branch."""
+
+        if not self._reuse_session:
+            return self._session_factory(), False
+        identity = _workflow_workspace_identity(task)
+        with self._session_lock:
+            existing = self._reused_sessions.get(identity)
+            if existing is not None:
+                return existing, True
+            session = self._session_factory()
+            if not isinstance(session, ExternalAgentSession):
+                raise TypeError("session_factory must return an ExternalAgentSession")
+            if getattr(session, "supports_continuation", False) is not True:
+                try:
+                    session.close()
+                finally:
+                    raise TypeError(
+                        "reuse_session requires an external session with verified "
+                        "conversation continuation support"
+                    )
+            self._reused_sessions[identity] = session
+            return session, True
 
     def _workspace_base(self) -> tuple[Path, Callable[[], None]]:
         if self._workspace_root is not None:

@@ -167,6 +167,41 @@ class TestRuntimeResourceValidation:
                 parse_run_config(mapping, base_dir=tmp_path)
             )
 
+    def test_reuse_session_is_composed_for_codex_with_a_shared_workspace(
+        self, tmp_path: Path
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex",
+            model="gpt-5.6-sol",
+            reuse_workspace=True,
+            reuse_session=True,
+            session={},
+        )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        with workflow_resources.compose_resources(config) as resources:
+            runtime = resources.runtimes["solver"]
+            assert runtime._reuse_session is True  # type: ignore[attr-defined]
+
+    def test_reuse_session_requires_workspace_and_a_verified_provider(self, tmp_path: Path) -> None:
+        missing_workspace = _run_mapping(tmp_path)
+        missing_workspace["runtimes"]["solver"]["options"]["reuse_session"] = True
+        with pytest.raises(ConfigError, match="requires reuse_workspace"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(missing_workspace, base_dir=tmp_path)
+            )
+
+        unverified = _run_mapping(tmp_path)
+        unverified["runtimes"]["solver"]["options"].update(
+            reuse_workspace=True,
+            reuse_session=True,
+        )
+        with pytest.raises(ConfigError, match="verified only for agent 'codex'"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(unverified, base_dir=tmp_path)
+            )
+
 
 class TestEnvironmentRequirement:
     def test_none_is_rejected_when_a_runtime_needs_an_environment(self, tmp_path: Path) -> None:
@@ -227,6 +262,27 @@ class TestEnvironmentRequirement:
         assert session_options["model"] == "gpt-5.4-mini"
         assert session_options["tool_mode"] == "no_builtin"
         assert "alphaapollo" in session_options["mcp_servers"]
+
+    def test_codex_runtime_model_reaches_the_provider_command(self, tmp_path: Path) -> None:
+        from alphaapollo.reasoning.runtime.external import session_factory
+
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex",
+            model="gpt-5.6-sol",
+            session={"sandbox": "workspace-write"},
+        )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+        options = workflow_resources._external_session_options(
+            config.runtimes["solver"],
+            (),
+            where="runtimes.solver",
+        )
+        session = session_factory("codex", options)()
+
+        argv = session.argv()  # type: ignore[attr-defined]
+
+        assert argv[argv.index("-m") + 1] == "gpt-5.6-sol"
 
     def test_codex_via_pi_rejects_conflicting_model_authorities(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)

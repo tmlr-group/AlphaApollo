@@ -1,0 +1,51 @@
+version: 1
+workflow: workflow_iterative.yaml
+# The run_iterative.py entry point injects one official WorkflowInput.
+dataset:
+  path: injected-inputs.jsonl
+  format: jsonl
+  input_key: problem
+  id_key: id
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex
+      model: Codex CLI default
+      concurrency: 1
+      reuse_workspace: true
+      reuse_session: true
+      keep_workspaces: true
+      workspace_root: runs/math/ale_bench_iterative/workspaces
+      session:
+        timeout_s: 1800
+        sandbox: workspace-write
+verifiers:
+  ale_bench_feedback_verifier:
+    type: custom
+    options:
+      # Both one-shot and iterative recipes use the canonical benchmark entry.
+      # math.ale_bench_feedback remains registered as a compatibility alias.
+      name: math.ale_bench
+      config:
+        mode: iterative
+        source_revision: f7d927906dc1dcd860ee086e4560d576438b1354
+        upstream_root: examples/math/ale_bench/upstream
+        data_dir: examples/math/ale_bench/data
+        workspace: runs/math/ale_bench_iterative/workspace
+        algorithm_versions: runs/math/ale_bench_iterative/algorithm-versions
+        evidence_path: runs/math/ale_bench_iterative/verification.json
+        round_budget: 4
+        # Five public cases keep development iterations affordable while allowing
+        # any of the 40 full-catalog tasks, unlike the ten-task Lite catalog.
+        n_public_cases: 5
+        lite_version: false
+        judge_version: "202301"
+        num_workers: 1
+        reuse_containers: false
+        private_final: true
+environment:
+  type: none
+output:
+  directory: runs/math/ale_bench_iterative/apollo
+  format: jsonl

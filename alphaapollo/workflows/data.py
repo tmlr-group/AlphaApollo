@@ -59,6 +59,7 @@ from alphaapollo.workflows.records import (
 __all__ = [
     "Cell",
     "InputDataError",
+    "IncrementalWorkflowRecorder",
     "align_public_inputs_with_private_gold",
     "expand_cells",
     "load_prepared_inputs",
@@ -69,10 +70,106 @@ __all__ = [
 
 _WORKFLOW_RESULT_SCHEMA_VERSION = 1
 _AGENT_TRAJECTORY_SCHEMA_VERSION = 1
+_INCREMENTAL_STEP_SCHEMA_VERSION = 1
 
 
 class InputDataError(ValueError):
     """A prepared dataset does not satisfy its explicit public-field mapping."""
+
+
+class IncrementalWorkflowRecorder:
+    """Atomically retain every completed step before a later step can fail.
+
+    Each checkpoint is self-contained: it carries the full candidate/result and
+    the producing Agent trajectory when one exists. The canonical aggregate
+    files are still written by :func:`persist_results` after successful
+    completion; these checkpoints are the failure-recovery evidence path.
+    """
+
+    _PREFIX = "workflow-step-"
+    _MARKER = ".alphaapollo-workflow-run"
+
+    def __init__(self, directory: Path, *, resume: bool = False) -> None:
+        if not isinstance(directory, Path):
+            raise TypeError("directory must be a Path")
+        if not isinstance(resume, bool):
+            raise TypeError("resume must be a bool")
+        if directory.exists():
+            if not directory.is_dir():
+                raise ConfigError(f"workflow output path is not a directory: {directory}")
+            entries = tuple(directory.iterdir())
+            if entries and not resume:
+                raise ConfigError(
+                    "workflow output directory already contains evidence; choose a new "
+                    f"directory instead of overwriting {directory}"
+                )
+        else:
+            directory.mkdir(parents=True)
+            entries = ()
+        marker = directory / self._MARKER
+        if not resume:
+            try:
+                with marker.open("x", encoding="utf-8") as handle:
+                    handle.write("1\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except FileExistsError as exc:
+                raise ConfigError(
+                    f"workflow output directory was claimed concurrently: {directory}"
+                ) from exc
+        elif not marker.exists():
+            with marker.open("x", encoding="utf-8") as handle:
+                handle.write("1\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+        self.directory = directory
+        self._sequence = max(
+            (
+                number
+                for path in entries
+                if (number := self._checkpoint_number(path.name)) is not None
+            ),
+            default=0,
+        )
+
+    def record(self, step: StepResult) -> None:
+        if not isinstance(step, StepResult):
+            raise TypeError("step must be a StepResult")
+        agent = step.output if isinstance(step.output, AgentResult) else step.output.agent_result
+        payload = {
+            "incremental_step_schema_version": _INCREMENTAL_STEP_SCHEMA_VERSION,
+            "sequence": self._sequence + 1,
+            "step": {
+                "input_id": step.input_id,
+                "step_id": step.step_id,
+                "role": step.role,
+                "iteration": step.iteration,
+                "branch_index": step.branch_index,
+                "output": _workflow_output_record(step.output, include_payload=True),
+            },
+            "agent_trajectory": None if agent is None else _agent_trajectory_record(agent),
+        }
+        encoded = _encode_json(payload)
+        sequence = self._sequence + 1
+        path = self.directory / f"{self._PREFIX}{sequence:06d}.json"
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+        try:
+            with temporary.open("x", encoding="utf-8") as handle:
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+        self._sequence = sequence
+
+    @classmethod
+    def _checkpoint_number(cls, name: str) -> int | None:
+        if not name.startswith(cls._PREFIX) or not name.endswith(".json"):
+            return None
+        raw = name[len(cls._PREFIX) : -len(".json")]
+        return int(raw) if raw.isdigit() else None
 
 
 # ---- 1. Public input loading ----------------------------------------------

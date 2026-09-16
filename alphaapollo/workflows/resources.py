@@ -859,6 +859,7 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
             "workspace_root",
             "keep_workspaces",
             "reuse_workspace",
+            "reuse_session",
             "session",
             "tools",
             "environment_mode",
@@ -884,6 +885,14 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
         raise ConfigError(f"{where}.options.keep_workspaces must be a bool")
     if not isinstance(options.get("reuse_workspace", False), bool):
         raise ConfigError(f"{where}.options.reuse_workspace must be a bool")
+    if not isinstance(options.get("reuse_session", False), bool):
+        raise ConfigError(f"{where}.options.reuse_session must be a bool")
+    if options.get("reuse_session", False) and not options.get("reuse_workspace", False):
+        raise ConfigError(f"{where}.options.reuse_session requires reuse_workspace")
+    if options.get("reuse_session", False) and agent != "codex":
+        raise ConfigError(
+            f"{where}.options.reuse_session is currently verified only for agent 'codex'"
+        )
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
     _configured_runtime_tools(resource, where=where)
@@ -973,15 +982,22 @@ def _external_session_options(
             )
         session["model"] = options["model"]
         return session
-    if options["agent"] == "codex_via_pi":
-        runtime_model = options["model"]
-        session_model = session.get("model")
-        if session_model is not None and session_model != runtime_model:
-            raise ConfigError(
-                f"{where}.options.model and {where}.options.session.model must match for "
-                "agent 'codex_via_pi'"
-            )
+    agent = options["agent"]
+    runtime_model = options["model"]
+    session_model = session.get("model")
+    if session_model is not None and session_model != runtime_model:
+        raise ConfigError(
+            f"{where}.options.model and {where}.options.session.model must match for "
+            f"agent {agent!r}"
+        )
+    if agent != "fake" and runtime_model not in {"default", "Codex CLI default"}:
         session["model"] = runtime_model
+    if options.get("reuse_session", False):
+        if agent != "codex":  # protected by semantic validation; defensive for direct calls
+            raise ConfigError(
+                f"{where}.options.reuse_session is currently verified only for agent 'codex'"
+            )
+        session["continuation"] = True
     if environment_backed:
         agent = options["agent"]
         if agent == "codex":
@@ -1658,6 +1674,7 @@ def _build_external_runtime(
         workspace_root=options.get("workspace_root"),
         keep_workspaces=options.get("keep_workspaces", False),
         reuse_workspace=options.get("reuse_workspace", False),
+        reuse_session=options.get("reuse_session", False),
         concurrency=options.get("concurrency", 1),
         environment_factory=environment_factory,
         environment_mode=options.get("environment_mode", "tool_loop"),

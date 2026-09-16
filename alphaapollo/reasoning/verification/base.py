@@ -173,6 +173,20 @@ class VerificationResult:
 class Verifier(ABC):
     """Batch-first semantic interface consumed by ``WorkflowExecutor``."""
 
+    def select_candidate_ref(self, request: VerificationRequest) -> str | None:
+        """Select a previously produced candidate before a Workflow judgment.
+
+        The default preserves the candidate already chosen by the Workflow.
+        Stateful Verifiers may return another prior ``AgentResult.task_id``;
+        ``WorkflowExecutor`` resolves that reference from the current branch
+        history and remains the sole owner of the corresponding candidate text.
+        Direct calls to :meth:`verify` do not perform history selection.
+        """
+
+        if not isinstance(request, VerificationRequest):
+            raise TypeError("request must be a VerificationRequest")
+        return request.candidate_ref
+
     @abstractmethod
     def verify_batch(
         self,

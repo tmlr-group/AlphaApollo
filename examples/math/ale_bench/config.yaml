@@ -23,6 +23,8 @@ verifiers:
     options:
       name: math.ale_bench
       config:
+        # The canonical registry entry defaults to this one-shot official mode.
+        mode: official
         source_revision: f7d927906dc1dcd860ee086e4560d576438b1354
         upstream_root: examples/math/ale_bench/upstream
         # Official archives are provisioned here and ignored by Git.

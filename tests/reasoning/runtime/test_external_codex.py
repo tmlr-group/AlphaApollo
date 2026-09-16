@@ -61,9 +61,12 @@ class _SequenceRecorder:
     def __init__(self, runs: list[CliRun]) -> None:
         self.runs = list(runs)
         self.calls = 0
+        self.argvs: list[list[str]] = []
+        self.kwargs: list[dict[str, Any]] = []
 
     def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
-        del argv, kwargs
+        self.argvs.append(list(argv))
+        self.kwargs.append(dict(kwargs))
         run = self.runs[self.calls]
         self.calls += 1
         return run
@@ -103,6 +106,7 @@ class TestArgv:
             ({"mcp_auto_approve_tools": ["bash"]}, "must be a mapping"),
             ({"timeout_s": -1}, "timeout_s must be"),
             ({"model": ""}, "model must be"),
+            ({"continuation": "yes"}, "continuation must be"),
             ({"eventless_error_retries": 4}, "between 0 and 3"),
         ],
     )
@@ -129,6 +133,47 @@ class TestPromptHandling:
         recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
         CodexSession(runner=recorder).run(_task(), workspace=tmp_path)
         assert recorder.kwargs["workspace"] == tmp_path
+
+    def test_continuation_resumes_the_exact_thread_without_repeating_system(
+        self, tmp_path: Path
+    ) -> None:
+        thread_id = "019fffa2-a62c-72f2-9a1a-20d51bd18ece"
+        stream = (
+            json.dumps({"type": "thread.started", "thread_id": thread_id})
+            + "\n"
+            + json.dumps({"type": "turn.completed", "usage": {}})
+        )
+        recorder = _SequenceRecorder(
+            [
+                CliRun(stream, "", 0, timed_out=False),
+                CliRun(stream, "", 0, timed_out=False),
+            ]
+        )
+        session = CodexSession(
+            continuation=True,
+            model="gpt-5.6-sol",
+            sandbox="workspace-write",
+            runner=recorder,
+        )
+
+        first = session.run(_task(), workspace=tmp_path)
+        second = session.run(
+            AgentTask(
+                task_id="task-2",
+                system="be terse",
+                prompt="revise using the feedback",
+            ),
+            workspace=tmp_path,
+        )
+
+        assert "--ephemeral" not in recorder.argvs[0]
+        assert recorder.argvs[0][:3] == ["codex", "exec", "-"]
+        assert recorder.argvs[1][recorder.argvs[1].index("resume") + 1] == thread_id
+        assert "-s" not in recorder.argvs[1]
+        assert recorder.kwargs[0]["prompt"].startswith("be terse\n\n")
+        assert recorder.kwargs[1]["prompt"] == "revise using the feedback"
+        assert first.provider_metadata["conversation_continued"] is False
+        assert second.provider_metadata["conversation_continued"] is True
 
 
 class TestParseRecordedStream:

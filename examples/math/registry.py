@@ -52,7 +52,7 @@ def _cgal_remeshing(config: Mapping[str, Any]) -> Verifier:
 
 
 def _ale_bench(config: Mapping[str, Any]) -> Verifier:
-    from examples.math.ale_bench.verifier import create_verifier
+    from examples.math.ale_bench.unified_verifier import create_verifier
 
     return create_verifier(dict(config))
 
@@ -61,6 +61,16 @@ def _matlab_topology(config: Mapping[str, Any]) -> Verifier:
     from examples.math.matlab_topology.verifier import create_verifier
 
     return create_verifier(dict(config))
+
+
+def _ale_bench_feedback(config: Mapping[str, Any]) -> Verifier:
+    from examples.math.ale_bench.unified_verifier import create_verifier
+
+    raw = dict(config)
+    configured = raw.setdefault("mode", "iterative")
+    if configured != "iterative":
+        raise ValueError("legacy math.ale_bench_feedback requires mode 'iterative'")
+    return create_verifier(raw)
 
 
 def _algotune(config: Mapping[str, Any]) -> Verifier:
@@ -88,6 +98,7 @@ MATH_VERIFIERS: dict[str, MathVerifierFactory] = {
     "math.jobshop": _jobshop,
     "math.horizon_math": _horizon_math,
     "math.ale_bench": _ale_bench,
+    "math.ale_bench_feedback": _ale_bench_feedback,
     "math.algotune": _algotune,
     "math.cgal_remeshing": _cgal_remeshing,
     "math.matlab_topology": _matlab_topology,
