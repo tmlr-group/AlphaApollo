@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 
 import pytest
 
 from alphaapollo.common.environment import EnvironmentContext
+from alphaapollo.common.environment.robotics import RobotEnvironment
 from alphaapollo.common.execution.robotics import (
     EpisodeResetContext,
     PublicRobotObservation,
@@ -525,9 +528,26 @@ def test_external_identity_failure_is_system_invalid_before_terminal_precedence(
     )
 
 
-def test_runtime_agent_finish_stops_the_canonical_runtime_before_further_work() -> None:
+@pytest.mark.parametrize("omit_display_tool", [False, True])
+def test_runtime_agent_finish_stops_the_canonical_runtime_before_further_work(
+    omit_display_tool: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     interaction = _interaction()
     adapter = _Adapter()
+    if omit_display_tool:
+        original_step = RobotEnvironment.step
+
+        def step(environment, action, **kwargs):
+            transition = original_step(environment, action, **kwargs)
+            payload = dict(transition.metadata["observation"])
+            payload.pop("tool", None)
+            return replace(
+                transition,
+                observation=json.dumps(payload, sort_keys=True),
+                metadata={**transition.metadata, "observation": payload},
+            )
+
+        monkeypatch.setattr(RobotEnvironment, "step", step)
 
     class FinishGenerationBackend:
         def __init__(self) -> None:
@@ -591,6 +611,86 @@ def test_runtime_agent_finish_stops_the_canonical_runtime_before_further_work() 
     assert transition["done"] is True
     assert transition["success"] is False
     assert transition["termination_reason"] == "finish"
+
+
+@pytest.mark.parametrize("first_tool", ["view_env_state", "invalid_finish"])
+def test_display_advisory_cannot_stop_a_tool_result_or_rejected_finish(
+    first_tool: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_step = RobotEnvironment.step
+
+    def step(environment, action, **kwargs):
+        transition = original_step(environment, action, **kwargs)
+        payload = {
+            **transition.metadata["observation"],
+            "tool": {"tool_id": "finish", "advisory": True},
+        }
+        return replace(
+            transition,
+            observation=json.dumps(payload, sort_keys=True),
+            metadata={**transition.metadata, "observation": payload},
+        )
+
+    monkeypatch.setattr(RobotEnvironment, "step", step)
+
+    class Generation:
+        calls = 0
+
+        def generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
+            self.calls += 1
+            assert self.calls <= 2
+            if self.calls == 1 and first_tool == "view_env_state":
+                name, arguments = "view_env_state", {}
+            else:
+                name = "finish"
+                arguments = {
+                    "status": "invented" if self.calls == 1 else "success",
+                    "summary": "claim",
+                }
+            request = requests[0]
+            return [
+                GenerationResponse(
+                    request_id=request.request_id,
+                    group_id=request.group_id,
+                    sample_id=request.sample_id,
+                    content="",
+                    finish_reason="tool_calls",
+                    tool_calls=(
+                        ToolCall(
+                            id=f"call-{self.calls}", name=name, arguments=json.dumps(arguments)
+                        ),
+                    ),
+                )
+            ]
+
+    generation = Generation()
+    runner = _tool_runner(("view_env_state", "finish"))
+    runner.bind_runtime(
+        AlphaApolloAgentRuntime(
+            generation,
+            model="fake",
+            environment_factory=runner.environment_factory,
+            max_turns=3,
+            tools=tuple(spec.to_openai_tool() for spec in runner.tool_specs()),
+        )
+    )
+    interaction = _interaction()
+
+    outcome = runner(interaction)
+
+    assert generation.calls == 2
+    assert interaction.policy_steps == 0
+    assert outcome.termination_reason == "finish"
+    turns = outcome.evidence["trajectory"]["turns"]
+    first = turns[0]["environment_transition"]
+    assert not first["done"]
+    if first_tool == "invalid_finish":
+        assert not first["env_action_valid"]
+        assert first["metadata"]["tool_error"]["code"] == "invalid_arguments"
+    else:
+        assert first["env_action_valid"]
+        assert "tool_response" in first["metadata"]
+    assert turns[1]["environment_transition"]["done"]
 
 
 @pytest.mark.parametrize("backend_success", [True, None], ids=["success", "policy-budget"])
