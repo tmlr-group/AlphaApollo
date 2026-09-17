@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 import subprocess
 import threading
@@ -140,6 +141,23 @@ class _CloseSpy:
 
     def close(self) -> None:
         self.close_calls += 1
+
+
+@pytest.mark.parametrize(
+    ("lifecycle", "source", "message"),
+    [
+        ("external", "/operator/openpi", "managed-only"),
+        ("managed", "", "source_checkout"),
+        ("managed", None, "source_checkout"),
+    ],
+)
+def test_source_checkout_is_a_nonempty_managed_deployment_input(
+    tmp_path: Path, lifecycle: str, source: object, message: str
+) -> None:
+    raw = _raw_config(tmp_path, lifecycle=lifecycle)
+    raw["deployment"]["options"]["source_checkout"] = source
+    with pytest.raises(ConfigError, match=message):
+        resources_module.validate_composition_config(parse_run_config(raw))
 
 
 class _ProcessHandle:
@@ -451,6 +469,7 @@ def test_managed_launcher_uses_fixed_argv_and_owns_a_new_process_group(
     assert calls == [
         (
             [
+                "bash",
                 str(robot_deployment._MANAGED_OPENPI_LAUNCHER),
                 "--checkpoint",
                 str(checkpoint),
@@ -461,7 +480,13 @@ def test_managed_launcher_uses_fixed_argv_and_owns_a_new_process_group(
                 "--port",
                 "8123",
             ],
-            {"start_new_session": True},
+            {
+                "start_new_session": True,
+                "env": {
+                    **os.environ,
+                    "ALPHAAPOLLO_OPENPI_SOURCE": str(Path("third_party/openpi").resolve()),
+                },
+            },
         )
     ]
 

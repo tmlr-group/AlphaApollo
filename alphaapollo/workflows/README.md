@@ -26,6 +26,7 @@ alphaapollo/workflows/
 │   ├── backends.py   # Simulator backend validation and construction.
 │   ├── providers.py  # VLA/perception validation and construction.
 │   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
+│   ├── openpi_service/ # Installed LIBERO OpenPI launcher, preflight, and model-server wrapper.
 │   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
 │   ├── workflow.py   # Shared WorkflowExecutor adapter within a borrowed Episode.
 │   └── ensemble.py   # Independent replicas, output selection, and aggregation.
@@ -78,7 +79,10 @@ external Runtime and Pi configured-default behavior. The optional
 the original positional fields. It does not import main-only MathMemory features
 or change configuration defaults. `memory/robotics.py` and `memory/episode.py`
 retain memory ownership. Source identity continues to cover the entire installed
-package, and managed OpenPI service paths still resolve from the repository root.
+package. Managed OpenPI service files ship in `_robotics/openpi_service`; the
+operator's separate model checkout is selected by `deployment.options.source_checkout`.
+See its [deployment/support matrix](./_robotics/openpi_service/README.md) for wheel
+and source-checkout entry points and the scope of the LIBERO dependency pins.
 
 Tests that patch implementation details must target their owning `_resources`
 or `_robotics` module. Shared resource interface changes should be coordinated

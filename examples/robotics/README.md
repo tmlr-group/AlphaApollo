@@ -1,5 +1,10 @@
 # Robotics demo
 
+The installed LIBERO model-service command is `alphaapollo-openpi-libero`.
+See the [service support and deployment matrix](../../alphaapollo/workflows/_robotics/openpi_service/README.md)
+for source-checkout versus wheel usage, separate simulator/model environments,
+pin ownership, and the external-only RoboCasa boundary.
+
 For RoboCasa365 with the v24 four-tool Agent and metric-depth segmentation,
 see [RoboCasa v24](ROBOCASA_V24.md) and
 `configs/runs/robocasa365_openpi_pi05_v24.yaml`.

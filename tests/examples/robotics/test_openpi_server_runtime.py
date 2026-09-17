@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from examples.robotics.services import openpi_policy_server as server_entrypoint
+from alphaapollo.workflows._robotics.openpi_service import openpi_policy_server as server_entrypoint
 from examples.robotics.services import smoke_openpi_server as smoke
 
 
