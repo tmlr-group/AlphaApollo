@@ -989,6 +989,87 @@ def test_max_turns_budget_exhausted() -> None:
     assert second.termination_reason == "max_turns_exhausted"
     assert len(bridge.dispatched) == 1  # the second call was never executed
     assert _payload(second)["turns_used"] == 1
+    assert second.metadata["tool_request"]["call_id"] == "c2"
+    assert second.metadata["tool_request"]["tool_id"] == "vla_act"
+    assert "tool_response" not in second.metadata
+    assert second.metadata["episode_steps_used"] == first.metadata["episode_steps_used"]
+
+    # Bind actual Environment refusals through the unchanged Runtime matcher.
+    from alphaapollo.common.generation.base import SamplingOptions
+    from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+    from alphaapollo.reasoning.runtime.external_agent_runtime import (
+        ExternalEvent,
+        ExternalRunOutcome,
+        project_outcome,
+    )
+
+    events = tuple(
+        event
+        for call_id in ("c1", "c2")
+        for event in (
+            ExternalEvent(
+                kind="tool_call",
+                tool_call=ToolCall(id=call_id, name="vla_act", arguments="{}"),
+            ),
+            ExternalEvent(kind="tool_result", call_id=call_id, tool_id="vla_act"),
+        )
+    )
+    result = project_outcome(
+        AgentTask(task_id="budget", prompt="move", system=""),
+        ExternalRunOutcome(final_text="", events=events),
+        agent="pi",
+        model="test",
+        sampling=SamplingOptions(temperature=0.0, max_tokens=128),
+        environment_transitions=(first, second),
+    )
+    assert result.termination_reason == "max_turns_exhausted"
+    assert len(result.turns) == 2
+
+    # A refusal must not make unrelated reported tool activity acceptable.
+    wrong_events = (
+        *events[:2],
+        ExternalEvent(
+            kind="tool_call",
+            tool_call=ToolCall(id="c2", name="segment", arguments="{}"),
+        ),
+        ExternalEvent(kind="tool_result", call_id="c2", tool_id="segment"),
+    )
+    with pytest.raises(RuntimeError, match="did not match"):
+        project_outcome(
+            AgentTask(task_id="budget", prompt="move", system=""),
+            ExternalRunOutcome(final_text="", events=wrong_events),
+            agent="pi",
+            model="test",
+            sampling=SamplingOptions(temperature=0.0, max_tokens=128),
+            environment_transitions=(first, second),
+        )
+    env.close()
+
+
+@pytest.mark.parametrize("action", [_tool_call("vla_act", call_id="blocked"), "stop"])
+def test_exhausted_step_budget_preserves_only_received_tool_identity(action: Any) -> None:
+    backend = FakeRobotBackend()
+    backend.steps_used = 5
+    bridge = ScriptedBridge([])
+    env = _environment(backend=backend, tool_bridge=bridge, max_episode_steps=5)
+    env.init(_context())
+    try:
+        transition = env.step(action)
+
+        assert transition.done is True
+        assert transition.success is False
+        assert transition.termination_reason == "max_episode_steps_exhausted"
+        assert not bridge.dispatched
+        assert transition.metadata["turns_used"] == 0
+        assert transition.metadata["episode_steps_used"] == 5
+        assert "tool_response" not in transition.metadata
+        if isinstance(action, dict):
+            assert transition.metadata["tool_request"]["call_id"] == "blocked"
+            assert transition.metadata["tool_request"]["tool_id"] == "vla_act"
+        else:
+            assert "tool_request" not in transition.metadata
+    finally:
+        env.close()
 
 
 def test_max_episode_steps_budget_exhausted() -> None:

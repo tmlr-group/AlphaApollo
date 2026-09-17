@@ -60,6 +60,12 @@ artifact store. Missing/expired artifacts produce visible tool errors.
 
 ## Runtime behavior and limits
 
+When an already exhausted episode budget blocks an incoming tool call, the
+terminal transition retains its `tool_request` identity for Runtime binding.
+The refusal does not dispatch the tool, consume another tool turn or simulator
+action, or fabricate a `tool_response`. Planner text does not acquire a tool
+identity. The existing budget termination reason remains authoritative.
+
 Both tools consume one tool turn and zero simulator actions. Successful image
 requests replace the automatic current-camera images **for that response** with
 the requested, labeled images; current status and budgets still appear in the
