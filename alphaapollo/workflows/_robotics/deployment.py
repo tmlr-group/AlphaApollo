@@ -327,6 +327,10 @@ def _require_port_available(host: str, port: int) -> None:
     for family, socket_type, protocol, _canonical, address in addresses:
         probe = socket.socket(family, socket_type, protocol)
         try:
+            if os.name == "posix":
+                # Match asyncio's server sockets: a stopped replica may leave
+                # TIME_WAIT connections, which do not prevent a new listener.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(address)
             return
         except OSError as exc:
