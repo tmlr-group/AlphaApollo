@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import alphaapollo.workflows._resources.runtime as runtime_resources
 from alphaapollo.common.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
     METRICS_EVIDENCE_PARTIAL,
@@ -18,7 +19,6 @@ from alphaapollo.common.trajectory.metrics import (
     trajectory_digest,
 )
 from alphaapollo.common.trajectory.schemas import TRAJECTORY_SCHEMA_VERSION
-from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows import scoring as scoring_module
 from alphaapollo.workflows.config import ConfigError
 from alphaapollo.workflows.main import main as run_cli
@@ -537,7 +537,7 @@ def test_verifier_only_run_is_refused_before_any_backend_call(
         built.append(args)
         raise AssertionError("backend must not be built for a refused topology")
 
-    monkeypatch.setattr(workflow_resources, "_build_backend", must_not_build)
+    monkeypatch.setattr(runtime_resources, "_build_backend", must_not_build)
     config_path = _write_run(tmp_path, _verifier_only(_config(k=2, limit=1)))
 
     exit_code = run_cli(["--config", str(config_path), "--quiet"])

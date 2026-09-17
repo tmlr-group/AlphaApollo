@@ -11,6 +11,9 @@ import pytest
 import yaml
 
 import alphaapollo.common.generation.vla as vla_module
+import alphaapollo.workflows._robotics.backends as robot_backends
+import alphaapollo.workflows._robotics.deployment as robot_deployment
+import alphaapollo.workflows._robotics.methods as robot_methods
 import alphaapollo.workflows.resources as resources_module
 import alphaapollo.workflows.robotics as run_module
 from alphaapollo.common.generation.vla import (
@@ -624,7 +627,7 @@ def test_every_prepared_libero_row_fails_before_runtime_resources_are_constructe
         return construct
 
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "_start_managed_openpi",
         forbidden_constructor("managed OpenPI process"),
     )
@@ -634,7 +637,7 @@ def test_every_prepared_libero_row_fails_before_runtime_resources_are_constructe
         forbidden_constructor("OpenPI policy"),
     )
     monkeypatch.setattr(
-        resources_module,
+        robot_backends,
         "_libero_robot_backend",
         forbidden_constructor("LIBERO backend"),
     )
@@ -776,7 +779,7 @@ def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
     def fail_decision(_driver: object, _request: object) -> object:
         raise ValueError("provider decode failed")
 
-    monkeypatch.setattr(resources_module._FakeEvaluationMethod, "decide", fail_decision)
+    monkeypatch.setattr(robot_methods._FakeEvaluationMethod, "decide", fail_decision)
     config = parse_run_config(_raw_config(tmp_path))
 
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
@@ -785,7 +788,7 @@ def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
         raise RuntimeError("resume unexpectedly executed the Driver")
 
     monkeypatch.setattr(
-        resources_module._FakeEvaluationMethod,
+        robot_methods._FakeEvaluationMethod,
         "decide",
         fail_if_not_resumed,
     )
@@ -823,7 +826,7 @@ def test_unrecoverable_driver_stop_remains_eligible_for_invalid_episode_retry(
         return DriverDecision(stop_reason=reason)
 
     monkeypatch.setattr(
-        resources_module._FakeEvaluationMethod,
+        robot_methods._FakeEvaluationMethod,
         "decide",
         alternate_unrecoverable_and_completed,
     )
@@ -1031,7 +1034,7 @@ def test_resume_rejects_a_driver_stop_that_contradicts_its_result(
         calls += 1
         return DriverDecision(stop_reason=stop_reason)
 
-    monkeypatch.setattr(resources_module._FakeEvaluationMethod, "decide", stop_driver)
+    monkeypatch.setattr(robot_methods._FakeEvaluationMethod, "decide", stop_driver)
     config = parse_run_config(_raw_config(tmp_path))
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
     evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
@@ -1058,7 +1061,7 @@ def test_resume_rejects_a_stop_inserted_into_driver_exception_evidence(
         calls += 1
         raise ValueError("provider decode failed")
 
-    monkeypatch.setattr(resources_module._FakeEvaluationMethod, "decide", fail_driver)
+    monkeypatch.setattr(robot_methods._FakeEvaluationMethod, "decide", fail_driver)
     config = parse_run_config(_raw_config(tmp_path))
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
     evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
@@ -1313,17 +1316,16 @@ def test_openpi_adapter_selection_is_benchmark_keyed() -> None:
         LiberoOpenPIAdapter,
         RoboCasaOpenPIAdapter,
     )
-    from alphaapollo.workflows import resources as workflow_resources
 
-    identity, cls = workflow_resources._openpi_adapter_for_benchmark("robocasa")
+    identity, cls = robot_deployment._openpi_adapter_for_benchmark("robocasa")
     assert identity is ROBOCASA_OPENPI_ADAPTER_IDENTITY
     assert cls is RoboCasaOpenPIAdapter
     for benchmark in ("libero", "liberopro"):
-        libero_identity, libero_cls = workflow_resources._openpi_adapter_for_benchmark(benchmark)
+        libero_identity, libero_cls = robot_deployment._openpi_adapter_for_benchmark(benchmark)
         assert libero_identity is LIBERO_OPENPI_ADAPTER_IDENTITY
         assert libero_cls is LiberoOpenPIAdapter
     with pytest.raises(ConfigError, match="no pinned OpenPI adapter for benchmark 'aloha'"):
-        workflow_resources._openpi_adapter_for_benchmark("aloha")
+        robot_deployment._openpi_adapter_for_benchmark("aloha")
 
 
 def test_robocasa_real_driver_chunk_gate_accepts_50_and_refuses_49(
@@ -1373,7 +1375,7 @@ def test_robocasa_managed_deployment_is_rejected_before_resource_startup(
     def unexpected_start(*args, **kwargs):
         pytest.fail("unsupported managed deployment must fail before starting resources")
 
-    monkeypatch.setattr(resources_module, "_start_managed_openpi", unexpected_start)
+    monkeypatch.setattr(robot_deployment, "_start_managed_openpi", unexpected_start)
     monkeypatch.setattr(vla_module, "OpenPIClientPolicy", unexpected_start)
     for build in (
         validate_composition_config,

@@ -13,7 +13,19 @@ alphaapollo/workflows/
 ├── run.py            # Application runner: one run or repeated/resumable scored cells.
 ├── robotics.py       # Robotics config/data/resource composition and persistence adapters.
 ├── config.py         # Immutable config models, Hydra composition, and static graph checks.
-├── resources.py      # Cross-resource validation plus Runtime/Verifier/Environment lifecycle.
+├── resources.py      # Public validation, domain dispatch, and resource composition.
+├── _resources/       # Shared resource mechanisms consumed by both execution routes.
+│   ├── runtime.py    # Runtime validation, construction, tool grants, model backends.
+│   ├── verifier.py   # Verifier validation, role bindings, construction.
+│   ├── environment.py # Generic Environment factories and response adaptation.
+│   └── lifecycle.py  # ExecutionResources and ordered, idempotent cleanup.
+├── _robotics/        # Robotics resource wiring; implementations remain in Common/Reasoning.
+│   ├── resources.py  # Evaluation validation, resource ownership, delayed Backend activation.
+│   ├── methods.py    # Direct, single-Agent, configured-Workflow binding and method identity.
+│   ├── environment.py # Ordinary Workflow task-to-Episode/RobotEnvironment integration.
+│   ├── backends.py   # Simulator backend validation and construction.
+│   ├── providers.py  # VLA/perception validation and construction.
+│   └── deployment.py # OpenPI declarations, identity, service startup and shutdown.
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
 ├── records.py        # Workflow input/result records and repeated-run scoring records.
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
@@ -35,17 +47,40 @@ alphaapollo/workflows/
 Reusable topology presets live in `alphaapollo/configs/preset/` beside the
 other Hydra config groups, rather than inside the execution package.
 
-`config.py`, `resources.py`, and `data.py` are the three large modules and stay
-that way deliberately. Each is one reason to change wearing several sections,
-not several reasons to change sharing a file: `config.py` is one recipe with one
-authority (two schemas once both claimed `evaluation:` and the two entry points
-scored against different gold); `resources.py` keeps validation beside the
-construction and shutdown it governs, so an accepted option cannot end up with
-nothing building it; `data.py` holds both ends of the public/private boundary,
-because the metadata allowlist is only legible next to the loader that produced
-the row it narrows. Each carries a numbered section map in its module docstring
-and matching `# ---- n. ----` markers; navigate by those rather than expecting a
-sibling module.
+`config.py` owns configuration models and pure option guards. `data.py` keeps the
+public/private projection beside its input loader. Each resource family keeps
+its validation beside construction, so an accepted option has one owner.
+
+### Resource ownership
+
+Import `ExecutionResources`, `RobotEvaluationResources`, `compose_resources`,
+`compose_robotics_evaluation_resources`, and `validate_composition_config` from
+`resources.py`. Public constructors validate the complete composition and pass
+resolved Verifier bindings to internal builders before starting resources.
+Internal resource modules never call back into this public composition layer;
+the shared `_resources` package has no Robotics dependency.
+
+Ordinary Workflows create a task-owned RobotEnvironment through
+`_robotics/environment.py`. Evaluation composition acquires the policy and method
+through `_robotics/resources.py`, and delays Backend activation until the run is
+ready. The Controller owns the Episode borrowed by configured Workflow stages;
+stage changes do not reset or close that Episode or the shared policy. Both
+routes use the same Runtime, Verifier, tool-grant and shutdown implementations.
+Partial construction unwinds acquired resources in reverse order; repeated
+close remains idempotent. Each ensemble replica receives its own resource owner.
+
+This adapts the shared interfaces from #523/#532 while preserving Robotics's
+external Runtime and Pi configured-default behavior. The optional
+`ExecutionResources.environment_factory` field follows the main interface after
+the original positional fields. It does not import main-only MathMemory features
+or change configuration defaults. `memory/robotics.py` and `memory/episode.py`
+retain memory ownership. Source identity continues to cover the entire installed
+package, and managed OpenPI service paths still resolve from the repository root.
+
+Tests that patch implementation details must target their owning `_resources`
+or `_robotics` module. Shared resource interface changes should be coordinated
+with #532; Robotics-specific changes belong in this package. The run, Workflow,
+and ensemble module consolidation is the next separate step of #521.
 
 ### Reserved fields
 

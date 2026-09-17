@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+import alphaapollo.workflows._resources.runtime as runtime_resources
 from alphaapollo.workflows import resources as workflow_resources
 from alphaapollo.workflows.config import ConfigError, RunConfig, load_run_config, parse_run_config
 
@@ -261,7 +262,7 @@ class TestEnvironmentRequirement:
         config = parse_run_config(mapping, base_dir=tmp_path)
 
         workflow_resources._validate_composition_config(config)
-        session_options = workflow_resources._external_session_options(
+        session_options = runtime_resources._external_session_options(
             config.runtimes["solver"],
             ("bash",),
             where="runtimes.solver",
@@ -439,7 +440,7 @@ class TestBridgedToolGrants:
         config = parse_run_config(self._bridged(tmp_path, tools=["bash"]), base_dir=tmp_path)
         workflow_resources._validate_composition_config(config)
 
-        session = workflow_resources._external_session_options(
+        session = runtime_resources._external_session_options(
             config.runtimes["solver"], ("bash",), where="runtimes.solver"
         )
 
@@ -458,7 +459,7 @@ class TestBridgedToolGrants:
         mapping["environment"] = {"type": "default", "options": {"max_tool_calls": 2}}
         config = parse_run_config(mapping, base_dir=tmp_path)
 
-        session = workflow_resources._external_session_options(
+        session = runtime_resources._external_session_options(
             config.runtimes["solver"],
             ("bash",),
             where="runtimes.solver",
@@ -479,7 +480,7 @@ class TestBridgedToolGrants:
         )
 
         with pytest.raises(ConfigError, match="no verified exclusive Environment tool mode"):
-            workflow_resources._external_session_options(
+            runtime_resources._external_session_options(
                 resource,
                 ("bash",),
                 where="runtimes.solver",
@@ -490,7 +491,7 @@ class TestBridgedToolGrants:
         config = parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
 
         with pytest.raises(ConfigError, match="scripted fake agent"):
-            workflow_resources._external_session_options(
+            runtime_resources._external_session_options(
                 config.runtimes["solver"],
                 ("bash",),
                 where="runtimes.solver",
@@ -503,7 +504,7 @@ class TestBridgedToolGrants:
         config = parse_run_config(mapping, base_dir=tmp_path)
         workflow_resources._validate_composition_config(config)
 
-        assert workflow_resources._runtime_tool_ids(config, {}, "solver") == ("bash",)
+        assert runtime_resources._runtime_tool_ids(config, {}, "solver") == ("bash",)
 
     def test_an_agent_with_no_tool_surface_cannot_be_granted_one(self, tmp_path: Path) -> None:
         # The scripted `fake` agent runs no CLI, so it can serve no bridge.
@@ -518,7 +519,7 @@ class TestBridgedToolGrants:
     def test_no_grant_leaves_the_session_untouched(self, tmp_path: Path) -> None:
         config = parse_run_config(_run_mapping(tmp_path), base_dir=tmp_path)
 
-        session = workflow_resources._external_session_options(
+        session = runtime_resources._external_session_options(
             config.runtimes["solver"], (), where="runtimes.solver"
         )
 

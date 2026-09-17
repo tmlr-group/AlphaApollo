@@ -11,6 +11,11 @@ from typing import Any
 import pytest
 
 import alphaapollo.common.generation.vla as vla_module
+import alphaapollo.workflows._resources.runtime as runtime_resources
+import alphaapollo.workflows._robotics.backends as robot_backends
+import alphaapollo.workflows._robotics.deployment as robot_deployment
+import alphaapollo.workflows._robotics.methods as robot_methods
+import alphaapollo.workflows._robotics.providers as robot_providers
 import alphaapollo.workflows.resources as resources_module
 from alphaapollo.common.execution.robotics import PublicRobotObservation
 from alphaapollo.common.execution.tools.robotics import VLARequest, VLAResult
@@ -233,12 +238,12 @@ def test_static_preflight_fails_before_any_resource_constructor(
     constructions: list[str] = []
 
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "_start_managed_openpi",
         lambda _deployment: constructions.append("process"),
     )
     monkeypatch.setattr(
-        resources_module,
+        robot_backends,
         "_libero_robot_backend",
         lambda *args, **kwargs: constructions.append("backend"),
     )
@@ -269,7 +274,7 @@ def test_checkpoint_identity_location_fails_before_resource_construction(
     raw["deployment"]["options"]["expected"]["checkpoint_identity"] = checkpoint_identity
     constructions: list[str] = []
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "_start_managed_openpi",
         lambda _deployment: constructions.append("process"),
     )
@@ -312,7 +317,7 @@ def test_real_libero_invalid_retry_fails_before_resource_construction(
     raw["evaluation_profile"]["invalid_episode_retries"] = 1
     constructions: list[str] = []
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "_start_managed_openpi",
         lambda _deployment: constructions.append("process"),
     )
@@ -334,7 +339,7 @@ def test_formal_profile_without_a_formal_suite_fails_before_resource_constructio
     constructions: list[str] = []
 
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "_start_managed_openpi",
         lambda _deployment: constructions.append("process"),
     )
@@ -344,7 +349,7 @@ def test_formal_profile_without_a_formal_suite_fails_before_resource_constructio
         lambda **_kwargs: constructions.append("policy"),
     )
     monkeypatch.setattr(
-        resources_module,
+        robot_backends,
         "_libero_robot_backend",
         lambda *args, **kwargs: constructions.append("backend"),
     )
@@ -382,12 +387,12 @@ def test_external_deployment_never_starts_or_signals_a_service(
     policies = _install_healthy_policy(monkeypatch)
     process_effects: list[str] = []
     monkeypatch.setattr(
-        resources_module.subprocess,
+        robot_deployment.subprocess,
         "Popen",
         lambda *args, **kwargs: process_effects.append("spawn"),
     )
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "signal_process_group",
         lambda *args, **kwargs: process_effects.append("signal"),
     )
@@ -415,7 +420,7 @@ def test_managed_launcher_uses_fixed_argv_and_owns_a_new_process_group(
 
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
-    deployment = resources_module._OpenPIDeploymentSpec(
+    deployment = robot_deployment._OpenPIDeploymentSpec(
         lifecycle="managed",
         host="127.0.0.1",
         port=8123,
@@ -430,15 +435,15 @@ def test_managed_launcher_uses_fixed_argv_and_owns_a_new_process_group(
         "runtime_content_sha256": "b" * 64,
         "server_content_sha256": "c" * 64,
     }
-    monkeypatch.setattr(resources_module, "_require_port_available", lambda *_args: None)
+    monkeypatch.setattr(robot_deployment, "_require_port_available", lambda *_args: None)
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "_managed_openpi_code_identity",
         lambda: code_identity,
     )
-    monkeypatch.setattr(resources_module.subprocess, "Popen", popen)
+    monkeypatch.setattr(robot_deployment.subprocess, "Popen", popen)
 
-    owned = resources_module._start_managed_openpi(deployment)
+    owned = robot_deployment._start_managed_openpi(deployment)
 
     assert owned is not None
     assert owned.process is process
@@ -446,7 +451,7 @@ def test_managed_launcher_uses_fixed_argv_and_owns_a_new_process_group(
     assert calls == [
         (
             [
-                str(resources_module._MANAGED_OPENPI_LAUNCHER),
+                str(robot_deployment._MANAGED_OPENPI_LAUNCHER),
                 "--checkpoint",
                 str(checkpoint),
                 "--checkpoint-identity",
@@ -467,11 +472,11 @@ def test_managed_process_close_is_graceful_idempotent_and_group_scoped(
     process = _ProcessHandle(wait_results=[0])
     signals: list[tuple[object, signal.Signals]] = []
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "signal_process_group",
         lambda handle, sent: signals.append((handle, sent)),
     )
-    owned = resources_module._ManagedOpenPIProcess(
+    owned = robot_deployment._ManagedOpenPIProcess(
         process=process,  # type: ignore[arg-type]
         shutdown_timeout_s=3,
         code_identity={},
@@ -490,11 +495,11 @@ def test_managed_process_close_does_not_signal_an_already_exited_process(
     process = _ProcessHandle(returncode=7)
     signals: list[tuple[object, signal.Signals]] = []
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "signal_process_group",
         lambda handle, sent: signals.append((handle, sent)),
     )
-    owned = resources_module._ManagedOpenPIProcess(
+    owned = robot_deployment._ManagedOpenPIProcess(
         process=process,  # type: ignore[arg-type]
         shutdown_timeout_s=3,
         code_identity={},
@@ -512,11 +517,11 @@ def test_managed_process_close_escalates_to_sigkill(
     process = _ProcessHandle(wait_results=[subprocess.TimeoutExpired("openpi", 3), -signal.SIGKILL])
     signals: list[tuple[object, signal.Signals]] = []
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "signal_process_group",
         lambda handle, sent: signals.append((handle, sent)),
     )
-    owned = resources_module._ManagedOpenPIProcess(
+    owned = robot_deployment._ManagedOpenPIProcess(
         process=process,  # type: ignore[arg-type]
         shutdown_timeout_s=3,
         code_identity={},
@@ -542,11 +547,11 @@ def test_managed_process_close_reports_a_second_shutdown_timeout(
     )
     signals: list[tuple[object, signal.Signals]] = []
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "signal_process_group",
         lambda handle, sent: signals.append((handle, sent)),
     )
-    owned = resources_module._ManagedOpenPIProcess(
+    owned = robot_deployment._ManagedOpenPIProcess(
         process=process,  # type: ignore[arg-type]
         shutdown_timeout_s=3,
         code_identity={},
@@ -564,7 +569,7 @@ def test_managed_process_close_reports_a_second_shutdown_timeout(
 
 
 def test_managed_code_identity_covers_every_fixed_service_file() -> None:
-    identity = resources_module._managed_openpi_code_identity()
+    identity = robot_deployment._managed_openpi_code_identity()
 
     assert set(identity) == {
         "launcher_content_sha256",
@@ -580,7 +585,7 @@ def test_managed_startup_failure_rolls_back_the_owned_process(
 ) -> None:
     process = _CloseSpy()
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "_start_managed_openpi",
         lambda _deployment: process,
     )
@@ -611,7 +616,7 @@ def test_managed_process_exit_aborts_readiness_and_rolls_back(
 
     process.raise_if_exited = exited  # type: ignore[method-assign]
     policies: list[Any] = []
-    monkeypatch.setattr(resources_module, "_start_managed_openpi", lambda _deployment: process)
+    monkeypatch.setattr(robot_deployment, "_start_managed_openpi", lambda _deployment: process)
     monkeypatch.setattr(vla_module, "OpenPIClientPolicy", _healthy_policy_type(policies))
 
     with pytest.raises(RuntimeError, match="exit code 17"):
@@ -642,7 +647,7 @@ def test_managed_handshake_failure_rolls_back_policy_and_owned_process(
             }
 
     monkeypatch.setattr(
-        resources_module,
+        robot_deployment,
         "_start_managed_openpi",
         lambda _deployment: process,
     )
@@ -664,7 +669,7 @@ def test_managed_deployment_identity_binds_launcher_and_server_content(
 ) -> None:
     process = _CloseSpy()
     policies: list[Any] = []
-    monkeypatch.setattr(resources_module, "_start_managed_openpi", lambda _deployment: process)
+    monkeypatch.setattr(robot_deployment, "_start_managed_openpi", lambda _deployment: process)
     monkeypatch.setattr(vla_module, "OpenPIClientPolicy", _healthy_policy_type(policies))
 
     with compose_robotics_evaluation_resources(
@@ -759,7 +764,7 @@ def test_backend_is_constructed_only_after_manifest_identity_is_resolved(
         constructed.append(backend)
         return backend
 
-    monkeypatch.setattr(resources_module, "_libero_robot_backend", build_backend)
+    monkeypatch.setattr(robot_backends, "_libero_robot_backend", build_backend)
     resources = compose_robotics_evaluation_resources(
         parse_run_config(_raw_config(tmp_path, lifecycle="external"))
     )
@@ -916,7 +921,7 @@ def test_external_pi_driver_composes_the_issue_374_configured_default(
     resources_module.validate_composition_config(config)
 
     runtime = config.runtimes["robot_agent"]
-    options = resources_module._external_session_options(
+    options = runtime_resources._external_session_options(
         runtime,
         ("vla_act", "finish"),
         where="runtimes.robot_agent",
@@ -1114,7 +1119,7 @@ def test_configured_default_preflight_fails_before_openpi_start(
 
     monkeypatch.setattr(pi_module, "probe_pi_cli_version", lambda: "pi 0.80.10")
     monkeypatch.setattr(pi_module, "probe_pi_configured_default", probe_default)
-    monkeypatch.setattr(resources_module, "_start_managed_openpi", start_openpi)
+    monkeypatch.setattr(robot_deployment, "_start_managed_openpi", start_openpi)
 
     raw = _configured_default_pi_raw_config(tmp_path)
     checkpoint = tmp_path / "configured-default-checkpoint"
@@ -1156,7 +1161,7 @@ def test_pi_version_preflight_fails_before_openpi_start(
 
     monkeypatch.setattr(pi_module, "probe_pi_cli_version", probe_version)
     monkeypatch.setattr(pi_module, "probe_pi_configured_default", probe_default)
-    monkeypatch.setattr(resources_module, "_start_managed_openpi", start_openpi)
+    monkeypatch.setattr(robot_deployment, "_start_managed_openpi", start_openpi)
 
     raw = _configured_default_pi_raw_config(tmp_path)
     checkpoint = tmp_path / "version-checkpoint"
@@ -1264,7 +1269,7 @@ def test_agent_mcp_perception_requires_a_declared_model(
 def test_common_mcp_perception_keeps_the_model_optional() -> None:
     """Only evaluation identity requires a model; RobotEnvironment stays compatible."""
 
-    resources_module._validate_robotics_provider(
+    robot_providers._validate_robotics_provider(
         {
             "type": "mcp",
             "options": {
@@ -1298,7 +1303,7 @@ def test_perception_identity_distinguishes_two_services() -> None:
     compared or audited.
     """
 
-    identity = resources_module._robotics_perception_identity(
+    identity = robot_methods._robotics_perception_identity(
         {
             "type": "mcp",
             "options": {
@@ -1310,7 +1315,7 @@ def test_perception_identity_distinguishes_two_services() -> None:
             },
         }
     )
-    other = resources_module._robotics_perception_identity(
+    other = robot_methods._robotics_perception_identity(
         {
             "type": "mcp",
             "options": {
@@ -1333,7 +1338,7 @@ def test_perception_identity_distinguishes_two_services() -> None:
 
 def test_perception_identity_rejects_an_mcp_provider_without_a_model() -> None:
     with pytest.raises(ConfigError, match=r"missing required keys: \['model'\]"):
-        resources_module._robotics_perception_identity(
+        robot_methods._robotics_perception_identity(
             {
                 "type": "mcp",
                 "options": {
@@ -1347,7 +1352,7 @@ def test_perception_identity_rejects_an_mcp_provider_without_a_model() -> None:
 def test_perception_identity_is_location_and_credential_free() -> None:
     """The manifest is published evidence; the endpoint says where, not what."""
 
-    identity = resources_module._robotics_perception_identity(
+    identity = robot_methods._robotics_perception_identity(
         {
             "type": "mcp",
             "options": {
@@ -1365,7 +1370,7 @@ def test_perception_identity_is_location_and_credential_free() -> None:
 def test_absent_perception_carries_no_identity_key() -> None:
     """A perception-off method identity keeps the representation it always had."""
 
-    assert resources_module._robotics_perception_identity(None) is None
+    assert robot_methods._robotics_perception_identity(None) is None
 
 
 def test_a_driver_perception_error_names_the_key_the_operator_wrote(tmp_path: Path) -> None:
@@ -1397,7 +1402,7 @@ def test_explicit_external_robotics_uses_shared_tool_bridge(tmp_path: Path, agen
         options["session"]["provider"] = "openai-codex"
     config = parse_run_config(raw)
     resources_module.validate_composition_config(config)
-    session = resources_module._external_session_options(
+    session = runtime_resources._external_session_options(
         config.runtimes["robot_agent"],
         ("vla_act", "finish"),
         where="runtime",
@@ -1427,7 +1432,7 @@ def test_codex_bridge_rejects_conflicting_explicit_approvals(tmp_path: Path) -> 
     )
     config = parse_run_config(raw)
     with pytest.raises(ConfigError, match="must match the granted tool ids"):
-        resources_module._external_session_options(
+        runtime_resources._external_session_options(
             config.runtimes["robot_agent"],
             ("vla_act", "finish"),
             where="runtime",

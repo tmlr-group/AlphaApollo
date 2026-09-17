@@ -10,6 +10,8 @@ import pytest
 import yaml
 
 import alphaapollo.common.generation.vla as vla_module
+import alphaapollo.workflows._resources.runtime as runtime_resources
+import alphaapollo.workflows._robotics.deployment as robot_deployment
 import alphaapollo.workflows.resources as resources_module
 from alphaapollo.workflows.config import ConfigError, parse_run_config, parse_workflow_config
 from alphaapollo.workflows.resources import validate_composition_config
@@ -200,8 +202,8 @@ def test_workflow_accepts_external_runtime_without_resource_acquisition(
     def unexpected_acquisition(*_args: object, **_kwargs: object) -> None:
         pytest.fail("invalid Workflow must fail before acquiring runtime or deployment resources")
 
-    monkeypatch.setattr(resources_module, "_start_managed_openpi", unexpected_acquisition)
-    monkeypatch.setattr(resources_module, "_build_runtime", unexpected_acquisition)
+    monkeypatch.setattr(robot_deployment, "_start_managed_openpi", unexpected_acquisition)
+    monkeypatch.setattr(runtime_resources, "_build_runtime", unexpected_acquisition)
     validate_composition_config(parse_run_config(raw))
 
 
@@ -297,7 +299,7 @@ def test_workflow_rejects_invalid_driver_options_before_resource_acquisition(
     def unexpected_acquisition(*_args: object, **_kwargs: object) -> None:
         pytest.fail("invalid driver options must fail before deployment acquisition")
 
-    monkeypatch.setattr(resources_module, "_start_managed_openpi", unexpected_acquisition)
+    monkeypatch.setattr(robot_deployment, "_start_managed_openpi", unexpected_acquisition)
     with pytest.raises(ConfigError, match=field):
         resources_module.compose_robotics_evaluation_resources(parse_run_config(raw))
 
@@ -316,7 +318,7 @@ def test_unused_runtime_tools_cannot_hide_empty_active_tool_grants(
     def unexpected_acquisition(*_args: object, **_kwargs: object) -> None:
         pytest.fail("empty active tool grants must fail before acquiring the policy")
 
-    monkeypatch.setattr(resources_module, "_start_managed_openpi", unexpected_acquisition)
+    monkeypatch.setattr(robot_deployment, "_start_managed_openpi", unexpected_acquisition)
     monkeypatch.setattr(vla_module, "OpenPIClientPolicy", unexpected_acquisition)
     with pytest.raises(ConfigError, match="at least one tool"):
         resources_module.compose_robotics_evaluation_resources(parse_run_config(raw))

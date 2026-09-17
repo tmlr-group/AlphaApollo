@@ -1930,6 +1930,68 @@ def _sequence(value: Any, where: str) -> tuple[Any, ...]:
     return tuple(value)
 
 
+def _closed_options(
+    value: object,
+    *,
+    allowed: set[str],
+    required: set[str],
+    where: str,
+) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ConfigError(f"{where} must be a mapping")
+    raw = dict(value)
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise ConfigError(f"{where} contains unknown keys: {unknown}")
+    missing = sorted(required - set(raw))
+    if missing:
+        raise ConfigError(f"{where} is missing required keys: {missing}")
+    return raw
+
+
+def _non_empty_string(value: object, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{where} must be a non-empty string")
+    return value
+
+
+def _positive_int(value: object, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(f"{where} must be a positive int")
+    return value
+
+
+def _positive_finite_number(value: object, where: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ConfigError(f"{where} must be finite and positive")
+    return float(value)
+
+
+def _non_empty_string_value(value: object, where: str) -> str:
+    _non_empty_string(value, where)
+    assert isinstance(value, str)
+    return value
+
+
+def _nested_resource(value: object, *, where: str) -> ResourceConfig:
+    raw = _closed_options(
+        value,
+        allowed={"type", "options"},
+        required={"type"},
+        where=where,
+    )
+    resource_type = _non_empty_string(raw["type"], f"{where}.type")
+    options = raw.get("options", {})
+    if not isinstance(options, Mapping):
+        raise ConfigError(f"{where}.options must be a mapping")
+    return ResourceConfig(type=resource_type, options=options)
+
+
 def _reject_unknown(raw: Mapping[str, Any], allowed: set[str], where: str) -> None:
     unknown = sorted(set(raw) - allowed)
     if unknown:
