@@ -410,6 +410,14 @@ reused run directory fails immediately instead of after the OpenPI handshake.
 It adds no evaluation semantics: the Profile still owns benchmark rules and the
 controller still owns the Episode.
 
+The shell only locates this checkout and passes arguments to
+`alphaapollo/workflows/_robotics/libero_cli.py`. That standard-library-only
+entry selects the existing recipes and constructs overrides for
+`python -m alphaapollo.workflows.main`; it does not build resources or add a
+configuration system. Activate the evaluator's Python environment before using
+this launcher, including `--help` and `--dry-run`. Dry-run loads no optional
+Workflow/model dependencies and writes no temporary configuration.
+
 ```bash
 ./examples/robotics/run_libero.sh --help
 ./examples/robotics/run_libero.sh --dry-run     # print the command, run nothing
@@ -425,9 +433,10 @@ controller still owns the Episode.
 ./examples/robotics/run_libero.sh --driver agent --agent-runtime pi
 ```
 
-`--openpi remote` generates the external-deployment leaf described below and
-removes it when the run ends. `--dataset-format jsonl` adds the three dataset
-overrides shown above. The API key is read from `ALPHAAPOLLO_AGENT_API_KEY`
+`--openpi remote` generates an exclusively owned temporary external-deployment
+leaf beside the selected run recipe and removes it when the run ends, including
+a failed or interrupted Workflow. Concurrent launches never share this file.
+`--dataset-format jsonl` adds the three dataset overrides shown above. The API key is read from `ALPHAAPOLLO_AGENT_API_KEY`
 rather than an option, so its value never reaches `argv` on a shared host.
 
 `--tools` selects what the Agent may reach. `vla_act` and `finish` are
