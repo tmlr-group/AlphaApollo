@@ -175,6 +175,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"workflow failed: {exc}", file=sys.stderr)
         return 1
 
+    if (
+        report is not None
+        and report.get("type") == "robotics_ensemble"
+        and report.get("status") in {"NO_SELECTION", "PARTIAL_SELECTION"}
+    ):
+        print(
+            "robotics ensemble selection incomplete: "
+            f"{len(report['abstentions'])} scheduled Episode(s) have no eligible "
+            "candidates; valid replica results are preserved; see abstentions "
+            "in the ensemble report",
+            file=sys.stderr,
+        )
+        return 1
+
     # A run in which nothing ran is not a run that scored zero. Every cell ending
     # in a typed error is how an unreachable server or an unserved model name
     # arrives here, and exiting 0 beside a report of 0.000 hands that back as a

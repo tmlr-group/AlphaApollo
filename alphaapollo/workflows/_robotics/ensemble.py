@@ -2,7 +2,8 @@
 
 Each replica is a complete, independently persisted evaluation run. Selection
 references an actual episode; it never combines actions from separate simulators
-or replaces an episode's oracle verdict with a vote.
+or replaces an episode's oracle verdict with a vote. Episodes without eligible
+text remain recorded even when the ensemble cannot select a candidate.
 """
 
 from __future__ import annotations
@@ -126,7 +127,7 @@ def run_robotics_ensemble(
     root.mkdir(parents=True, exist_ok=True)
     report: dict[str, Any] = {
         "type": "robotics_ensemble",
-        "ensemble_schema_version": 1,
+        "ensemble_schema_version": 2,
         "status": "RUNNING",
         "requested_scope": "diagnostic",
         "config_digest": config_digest(config),
@@ -134,6 +135,7 @@ def run_robotics_ensemble(
         "selection_key": ensemble.selection_key,
         "replicas": [],
         "selections": [],
+        "abstentions": [],
     }
 
     def persist_index() -> None:
@@ -166,6 +168,10 @@ def run_robotics_ensemble(
             replica_record.update(status="COMPLETE", episodes=episodes)
             persist_index()
 
+        report["total_attempts"] = sum(len(replica) for replica in attempts)
+        report["total_policy_steps"] = sum(
+            item["policy_steps"] for replica in attempts for item in replica
+        )
         for ordinal, spec in enumerate(schedule):
             candidates = [replica[ordinal] for replica in attempts]
             expected = (spec.task_uid, spec.rollout_index, spec.initial_state_index)
@@ -179,25 +185,45 @@ def run_robotics_ensemble(
                 for candidate in candidates
             ):
                 raise RuntimeError("Robotics ensemble replica schedules do not match")
-            selected = (
-                candidates[0]
-                if ensemble.strategy == "first"
-                else majority_vote(
-                    candidates, key=lambda item: _vote_key(item["output"], ensemble.selection_key)
+            if ensemble.strategy == "first":
+                selected = candidates[0]
+            else:
+                eligible = [
+                    item
+                    for item in candidates
+                    if _vote_key(item["output"], ensemble.selection_key) is not None
+                ]
+                if not eligible:
+                    report["abstentions"].append(
+                        {
+                            "problem_index": candidates[0]["problem_index"],
+                            "task_uid": spec.task_uid,
+                            "rollout_index": spec.rollout_index,
+                            "initial_state_index": spec.initial_state_index,
+                            "reason": "no_eligible_candidates",
+                        }
+                    )
+                    continue
+                selected = majority_vote(
+                    eligible, key=lambda item: _vote_key(item["output"], ensemble.selection_key)
                 )
-            )
             report["selections"].append(
                 {
                     **selected,
                     "replica": next(i for i, item in enumerate(candidates) if item is selected),
                 }
             )
-        report["status"] = "COMPLETE"
-        report["selected_successes"] = sum(item["correct"] for item in report["selections"])
-        report["selected_success_rate"] = report["selected_successes"] / len(schedule)
-        report["total_attempts"] = sum(len(replica) for replica in attempts)
-        report["total_policy_steps"] = sum(
-            item["policy_steps"] for replica in attempts for item in replica
+        if report["abstentions"]:
+            report["status"] = "PARTIAL_SELECTION" if report["selections"] else "NO_SELECTION"
+        else:
+            report["status"] = "COMPLETE"
+        report["selected_successes"] = (
+            sum(item["correct"] for item in report["selections"]) if report["selections"] else None
+        )
+        # An unselected episode is unmeasured, not an oracle failure. Neither
+        # count it as zero nor inflate the rate by excluding it from the schedule.
+        report["selected_success_rate"] = (
+            None if report["abstentions"] else report["selected_successes"] / len(schedule)
         )
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
@@ -223,6 +249,16 @@ def format_robotics_ensemble_report(report: Mapping[str, Any]) -> str:
     ]
     if report.get("error"):
         lines.extend(["", f"Error: {report['error']}"])
+    abstentions = report.get("abstentions", ())
+    if abstentions:
+        lines.extend(
+            [
+                "",
+                f"Selection incomplete: {len(abstentions)} scheduled episode(s) have no "
+                "eligible candidate. Replica results and evidence are retained; the "
+                "ensemble success rate is unavailable.",
+            ]
+        )
     lines.extend(
         [
             "",
@@ -246,4 +282,17 @@ def format_robotics_ensemble_report(report: Mapping[str, Any]) -> str:
         f"{item['correct']} | [episode]({item['evidence']}) |"
         for item in report["selections"]
     )
+    if abstentions:
+        lines.extend(
+            [
+                "",
+                "| Task | Rollout | Initial state | Selection outcome |",
+                "| --- | --- | --- | --- |",
+            ]
+        )
+        lines.extend(
+            f"| {item['task_uid']} | {item['rollout_index']} | "
+            f"{item['initial_state_index']} | {item['reason']} |"
+            for item in abstentions
+        )
     return "\n".join(lines) + "\n"
