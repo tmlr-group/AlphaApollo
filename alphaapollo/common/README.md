@@ -17,6 +17,11 @@ Learning, and Evolving.
 
 ## Module map
 
+`execution/robotics/containers.py` owns harness-derived simulator image builds,
+validated container launches, and cleanup. It is also a standard-library-only
+installation CLI, callable by file path before AlphaApollo is installed. Robotics
+Workflow composition remains in `alphaapollo/workflows/_robotics/`.
+
 Some established modules intentionally expose more than one closely related
 primitive. Their filenames are kept stable for import compatibility:
 
@@ -102,6 +107,41 @@ primitive. Their filenames are kept stable for import compatibility:
 - `trajectory/recorder.py` is the stable recording facade. Episode assembly,
   capture contracts, sinks, bounded sanitization, and typed replay live in
   focused `trajectory/_recorder/` modules.
+
+### Robotics benchmark adapters
+
+Each public benchmark entry maps RobotBackend tasks, observations and actions to
+the corresponding pinned `vla_eval.benchmarks` class:
+
+```text
+execution/robotics/backends/
+├── harness.py              # pinned-source loading, owner-thread lifecycle, legacy LIBERO alias
+├── libero/
+│   ├── __init__.py         # public LiberoBackend entry and compatibility exports
+│   ├── episode.py          # upstream episode adaptation and recording
+│   ├── observation.py      # observations, images, calibration and depth
+│   ├── runtime.py          # source checks and upstream simulator construction
+│   └── tasks.py            # task identity and validation
+├── liberopro.py            # separate LIBERO-Pro entry reusing the libero package
+├── robocasa/
+│   ├── __init__.py         # public RoboCasaBackend and validation exports
+│   ├── backend.py          # AlphaApollo contract mapping
+│   ├── benchmark.py        # official OpenPI lifecycle over the upstream benchmark
+│   └── scene.py            # source checks, observations and geometry
+├── robomme.py              # RoboMME adapter and history contract
+└── calvin.py               # CALVIN adapter and chain contract
+```
+
+The public imports `backends.libero.LiberoBackend`,
+`backends.robocasa.RoboCasaBackend` and `backends.harness.HarnessBackend` remain
+available. The package entry files preserve the public import surface; their
+implementation modules own the behavior.
+
+Domain modules retain task/source checks, recording and geometry without a
+second simulator episode loop. Container and local workers use the public
+harness adapters; the retired `--adapter native` option is rejected.
+RoboCasa Direct and Agent recipes share the official OpenPI profile and model
+adapter. CALVIN still requires a matching chain-aware model adapter.
 
 Within these modules, section comments make contract and lifecycle boundaries
 explicit, while private helpers stay close to the code they support. Canonical

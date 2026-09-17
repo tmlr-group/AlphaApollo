@@ -16,6 +16,7 @@ from types import MappingProxyType
 from typing import Any, Literal
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
+from alphaapollo.common.execution.robotics.history import History, Prefix
 
 
 def _non_empty(value: object, *, path: str) -> str:
@@ -49,6 +50,8 @@ def _freeze_json_value(value: Any, *, path: str) -> Any:
 
 
 def _thaw_json(value: Any) -> Any:
+    if type(value) is History:
+        return value.to_dict()
     if isinstance(value, Mapping):
         return {key: _thaw_json(item) for key, item in value.items()}
     if isinstance(value, tuple):
@@ -146,7 +149,17 @@ class RobotObservation:
     backend_metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "state", _freeze_json_value(self.state, path="$.state"))
+        state = self.state
+        channel = state.get("public_history") if isinstance(state, Mapping) else None
+        if type(channel) is History:
+            ordinary = dict(state)
+            ordinary.pop("public_history")
+            frozen = _freeze_mapping(ordinary, path="$.state")
+            object.__setattr__(
+                self, "state", MappingProxyType({**frozen, "public_history": channel})
+            )
+        else:
+            object.__setattr__(self, "state", _freeze_json_value(state, path="$.state"))
         if not isinstance(self.timestamp, str):
             raise TypeError("$.timestamp must be a string")
         object.__setattr__(self, "artifact_refs", _freeze_refs(self.artifact_refs))
@@ -157,9 +170,11 @@ class RobotObservation:
         )
 
     def to_dict(self) -> dict[str, Any]:
+        channel = self.state.get("public_history") if isinstance(self.state, Mapping) else None
+        refs = channel.refs if type(channel) is History else self.artifact_refs
         return {
             "state": _thaw_json(self.state),
-            "artifact_refs": [ref.model_dump(mode="json") for ref in self.artifact_refs],
+            "artifact_refs": [ref.model_dump(mode="json") for ref in refs],
             "timestamp": self.timestamp,
             "backend_metadata": _thaw_json(self.backend_metadata),
         }
@@ -307,6 +322,10 @@ class PublicRobotObservation:
 
     rgb_views: tuple[PublicRobotRGBView, ...] | Sequence[PublicRobotRGBView] = ()
     proprioception: PublicRobotProprioception | None = None
+    history: Sequence[PublicRobotObservation] = ()
+    episode_id: str | None = None
+    exec_start_idx: int | None = None
+    history_digest: str | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.rgb_views, (str, bytes, bytearray)) or not isinstance(
@@ -324,13 +343,41 @@ class PublicRobotObservation:
         ):
             raise TypeError("$.proprioception must be PublicRobotProprioception or None")
         object.__setattr__(self, "rgb_views", views)
+        if isinstance(self.history, (str, bytes)) or not isinstance(self.history, Sequence):
+            raise TypeError("$.history must be an ordered observation sequence")
+        shared = type(self.history) is Prefix and self.history.public
+        history = self.history if shared else tuple(self.history)
+        if not shared and any(
+            not isinstance(frame, PublicRobotObservation) or frame.history for frame in history
+        ):
+            raise ValueError("$.history requires public frames without nested history")
+        if self.history_digest is not None:
+            if (
+                not isinstance(self.history_digest, str)
+                or len(self.history_digest) != 64
+                or any(character not in "0123456789abcdef" for character in self.history_digest)
+            ):
+                raise ValueError("$.history_digest must be a sha256 digest")
+            if shared and self.history_digest != history.digest:
+                raise ValueError("$.history_digest differs from the shared prefix")
+        if history:
+            _non_empty(self.episode_id, path="$.episode_id")
+            if type(self.exec_start_idx) is not int or not 0 <= self.exec_start_idx < len(history):
+                raise ValueError("$.exec_start_idx must identify a history frame")
+            if history[-1].rgb_views != views or history[-1].proprioception != self.proprioception:
+                raise ValueError("$.history must end at the current observation")
+        elif self.episode_id is not None or self.exec_start_idx is not None:
+            raise ValueError("history identity requires non-empty history")
+        object.__setattr__(self, "history", history)
 
 
 @dataclass(frozen=True, slots=True)
 class RobotEpisodeStatus:
     """Atomic public snapshot of one robot episode's lifecycle state.
 
-    ``episode_steps_used`` counts native simulator steps since reset.  Reset
+    ``episode_steps_used`` counts benchmark execution steps since reset. LIBERO
+    uses native simulator steps; RoboMME declares external_action units and
+    audits native conditioning/terminal steps separately in backend evidence. Reset
     settling is environment initialization, not policy work: backends that
     settle (LIBERO's official dummy-action stabilization) report the audit
     count in ``reset_settle_steps`` without folding it into the action
@@ -598,9 +645,61 @@ def to_public_robot_observation(
         if any(value is not None for value in selected.values())
         else None
     )
+    history: list[PublicRobotObservation] = []
+    # Only this explicit public channel is projected. Generic state/info and
+    # simulator provenance never become model-visible history.
+    channel = state.get("public_history") if isinstance(state, Mapping) else None
+    if type(channel) is History:
+        return PublicRobotObservation(
+            rgb_views=tuple(views),
+            proprioception=public_proprioception,
+            history=Prefix(channel, public=True),
+            episode_id=channel.episode_id,
+            exec_start_idx=channel.exec_start_idx,
+            history_digest=channel.digest,
+        )
+    if channel is not None:
+        if not isinstance(channel, Mapping) or set(channel) != {
+            "episode_id",
+            "exec_start_idx",
+            "frames",
+        }:
+            raise ValueError("public_history requires episode_id, exec_start_idx and frames")
+        frames = channel["frames"]
+        if not isinstance(frames, (tuple, list)) or not frames:
+            raise ValueError("public_history frames must be non-empty")
+        for frame in frames:
+            if not isinstance(frame, Mapping) or set(frame) != {"front", "wrist", "state"}:
+                raise ValueError("history frame requires front, wrist and state")
+            values = _finite_vector(frame["state"], path="$.history.state", length=8)
+            frame_views = []
+            for key, role in (("front", RobotCameraRole.FIXED), ("wrist", RobotCameraRole.WRIST)):
+                ref = refs_by_id.get(frame[key])
+                if ref is None:
+                    raise ValueError("history image is absent from observation artifacts")
+                frame_views.append(
+                    PublicRobotRGBView(
+                        name=role.value,
+                        role=role,
+                        artifact_ref=ref,
+                        orientation=RobotImageOrientation.RAW,
+                    )
+                )
+            history.append(
+                PublicRobotObservation(
+                    rgb_views=tuple(frame_views),
+                    proprioception=PublicRobotProprioception(
+                        joint_positions_rad=values[:7],
+                        gripper_joint_positions_m=values[7:],
+                    ),
+                )
+            )
     return PublicRobotObservation(
         rgb_views=tuple(views),
         proprioception=public_proprioception,
+        history=tuple(history),
+        episode_id=None if channel is None else channel["episode_id"],
+        exec_start_idx=None if channel is None else channel["exec_start_idx"],
     )
 
 

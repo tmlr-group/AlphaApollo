@@ -35,8 +35,10 @@ REVIEW_HISTORY_SPEC = ToolSpec(
         "Review existing action-boundary observations from this episode without acting. "
         "Omit observation_ids to list the retained IDs, then request 1..4 IDs and one "
         "camera to compare labeled images, executed step counts and preceding tool names. "
-        "Only the latest 32 distinct step-boundary observations are retained; no video "
-        "between tool calls and no automatic progress or success inference is provided. "
+        "Single-frame environments retain the latest 32 step-boundary observations. "
+        "History-enabled benchmarks retain all conditioning and execution frames; "
+        "exec_start_idx marks where execution begins. No automatic progress or "
+        "success inference is provided. "
         "Costs a turn, zero simulator steps."
     ),
     parameters=object_schema(

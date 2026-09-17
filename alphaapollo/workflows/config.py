@@ -126,6 +126,7 @@ _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES = MappingProxyType(
         "liberopro_native_v1": ("evaluation_profile/robotics/liberopro_native_v1.yaml"),
         "libero_lifelong_v1": ("evaluation_profile/robotics/libero/libero_lifelong_v1.yaml"),
         "robocasa365_v1": ("evaluation_profile/robotics/robocasa/robocasa365_v1.yaml"),
+        "robomme-official-mme-vla-test-v1": "evaluation_profile/robotics/robomme_official_v1.yaml",
     }
 )
 _TEMPLATE_FIELDS = frozenset(

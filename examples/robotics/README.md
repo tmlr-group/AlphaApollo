@@ -1,8 +1,24 @@
 # Robotics demo
 
+> Simulator installation now uses harness-managed Podman/Docker images.
+> Set `ROBOTICS_TMPDIR` to a data-disk directory and follow
+> [the environment guide](../../docs/environments/robotics-harness.md) to build
+> and start a worker. Host evaluation connects through remote protocol v2 and
+> stays diagnostic. Native backend commands in this document require execution
+> inside the matching simulator environment; building an image does not install
+> its Python dependencies on the host. Model services remain separate.
+
 For RoboCasa365 with the v24 four-tool Agent and metric-depth segmentation,
 see [RoboCasa v24](ROBOCASA_V24.md) and
 `configs/runs/robocasa365_openpi_pi05_v24.yaml`.
+
+## Diagnostic tools
+
+Run `python -m examples.robotics.acceptance --help` from the repository root
+for run comparisons, performance measurements, planner comparisons, and RoboMME
+acceptance reports. This example reads original evidence; it does not replace
+canonical scoring. The [harness guide](../../docs/environments/robotics-harness.md#tool-locations)
+lists the container, launch, parallel, and merge commands.
 
 ## Canonical OpenPI evaluation runs
 
@@ -102,60 +118,66 @@ checkpoint identity in that deployment selection. The external recipe contains
 no launcher, checkpoint locator, or shutdown option, so AlphaApollo never owns
 or signals that service.
 
-From the repository root, select the rendering backend before installation;
-the installer finishes with a real LIBERO simulator smoke. For OSMesa:
+Build the simulator image first; the installer does not create or activate a
+host evaluator environment and does not automatically run a real simulator smoke:
 
 ```bash
-export MUJOCO_GL=osmesa
-export PYOPENGL_PLATFORM=osmesa
-export MPLBACKEND=Agg
+export ROBOTICS_TMPDIR=/your/data/tmp/robotics
+bash requirements/install.sh robotics --env libero --root "$ROBOTICS_TMPDIR"
 ```
 
-For EGL on a headless NVIDIA host instead:
+Use the manager's explicit `exec` readiness check and `run` worker command from
+[the container guide](../../docs/environments/robotics.md). Host rendering
+environment variables are not implicitly forwarded into the image. The selected
+container runtime owns the simulator's renderer and source configuration.
+
+Prepare one integrity-checked suite **inside** the simulator image. No GPU is
+required for this metadata preparation:
 
 ```bash
-export MUJOCO_GL=egl
-export PYOPENGL_PLATFORM=egl
-export MUJOCO_EGL_DEVICE_ID=0
-export MPLBACKEND=Agg
+python -m alphaapollo.common.execution.robotics.containers exec \
+  --env libero --root "$ROBOTICS_TMPDIR" -- \
+  python -m alphaapollo.data_preprocess.robotics.prepare_libero \
+    --suite libero_spatial --environment-version libero-runtime-v1 \
+    --output-root "$ROBOTICS_TMPDIR/data"
 ```
 
-Then install and activate the locked evaluator environment:
+The image includes `pyarrow`; add `--format jsonl` if JSONL is preferred. Choose
+one preparation format. Both produce the same public/private build-directory
+layout. The resulting host-visible build is
+`$ROBOTICS_TMPDIR/data/libero_spatial/v1`.
 
-```bash
-bash requirements/install.sh robotics --env libero
-source .venv-robotics/bin/activate
-export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
+Run the evaluator and planner in their own AlphaApollo environment, with the
+lightweight OpenPI protocol client installed as described by that environment's
+dependencies. Simulator image builds do not install the evaluator, model client
+or JAX service on the host.
+
+For a host run, copy a complete existing recipe and replace its entire
+`environment.options.backend` mapping with the existing remote component:
+
+```yaml
+environment:
+  type: robotics
+  options:
+    backend:
+      type: remote
+      options:
+        endpoint: http://127.0.0.1:8766
+        version: 2
+execution:
+  scope: diagnostic
 ```
 
-The installer initializes the pinned LIBERO and OpenPI client sources, writes
-the venv-local LIBERO configuration, and installs the AlphaApollo data stack,
-CPU-only Torch 2.5.1, and the lightweight OpenPI client. It does not download
-demonstrations or checkpoints. No `PYTHONPATH`, home-directory LIBERO config,
-or separate OpenPI client install is needed.
+This is a fragment, not a complete recipe. Keep the copied recipe's profile,
+model, grants, dataset and coverage settings unchanged; do not merge native
+options such as `record_dir` into the remote backend. The endpoint names a fresh
+simulator worker, and its base URL does not include `/call`. Remote host runs
+remain diagnostic.
 
-Prepare one integrity-checked suite build first. The default Parquet build is:
-
-```bash
-python -m alphaapollo.data_preprocess.robotics.prepare_libero \
-  --suite libero_spatial \
-  --environment-version libero-runtime-v1 \
-  --output-root /absolute/path/to/prepared-data
-```
-
-The locked Robotics evaluator includes `pyarrow`. For a custom evaluator
-environment without it, choose a JSONL build instead:
-
-```bash
-python -m alphaapollo.data_preprocess.robotics.prepare_libero \
-  --suite libero_spatial \
-  --environment-version libero-runtime-v1 \
-  --format jsonl \
-  --output-root /absolute/path/to/prepared-data
-```
-
-Choose one preparation command, not both. They produce the same build-directory
-shape; only the public/private file suffix and manifest format differ.
+The commands below document the existing native profile and deployment APIs.
+Their native-backend options require an appropriately provisioned in-container
+evaluator; they are not ready-to-run host remote commands. For host execution,
+use the complete remote recipe described above and the host evaluator Python.
 
 Then provide operator-owned locations and the public checkpoint label. The
 dataset variable names the concrete build directory containing
@@ -365,11 +387,11 @@ Codex and Pi use the shared external-agent CLI adapters and Apollo MCP bridge.
 The diagnostic recipes grant `vla_act` and `finish` and schedule one episode:
 
 ```bash
-export ALPHAAPOLLO_AGENT_MODEL=<model-supported-by-your-CLI>
+export ALPHAAPOLLO_AGENT_MODEL="<model-supported-by-your-CLI>"
 export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/codex
 ./examples/robotics/run_libero.sh --driver agent --agent-runtime codex
 
-export ALPHAAPOLLO_PI_PROVIDER=<pi-provider>
+export ALPHAAPOLLO_PI_PROVIDER="<pi-provider>"
 export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/pi
 ./examples/robotics/run_libero.sh --driver agent --agent-runtime pi
 ```
@@ -410,6 +432,22 @@ reused run directory fails immediately instead of after the OpenPI handshake.
 It adds no evaluation semantics: the Profile still owns benchmark rules and the
 controller still owns the Episode.
 
+The script defaults to `--simulator remote --adapter harness`, using the container worker at
+`http://127.0.0.1:8080` with protocol v2. Start a LIBERO worker through
+`python -m alphaapollo.common.execution.robotics.containers run --env libero --root "$CONTAINER_ROOT" --gpu "$SIMULATOR_GPU" --port 8080 --artifacts "$CONTAINER_ROOT/artifacts"`
+in another terminal after building its image. If `run --port` publishes another
+host port, pass that port with `--simulator-endpoint` below. The simulator and
+OpenPI are separate services: `--openpi local|remote` controls only the model.
+The LIBERO worker defaults to the domain `LiberoBackend` thin adapter in
+`backends/libero/__init__.py`, which calls upstream `LIBEROBenchmark`. The shell selects diagnostic profile `harness_pi05_libero_v1`
+with episode-scoped simulator seeds, and verifies the remote worker advertises
+the harness adapter. All benchmarks use their own harness adapters. LIBERO
+geometry uses worker `--depth`; recording uses `--record-dir` under the container
+root's `outputs`. `--seed-scope task_environment --gripper-rule continuous`
+retains older seed/action choices when required by the evaluation profile.
+RoboCasa Direct and Agent recipes share the official OpenPI task-stream
+protocol with optional depth/geometry. CALVIN still needs compatible composition; see [protocol boundaries](../../docs/environments/robotics-harness.md#robocasa-and-calvin-protocol-boundaries).
+
 ```bash
 ./examples/robotics/run_libero.sh --help
 ./examples/robotics/run_libero.sh --dry-run     # print the command, run nothing
@@ -418,15 +456,27 @@ controller still owns the Episode.
 ./examples/robotics/run_libero.sh \
   --task libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate
 
-# Direct, against a server already listening on 127.0.0.1:8000
-./examples/robotics/run_libero.sh --driver direct --openpi remote
+# Direct, with external OpenPI and the container simulator
+./examples/robotics/run_libero.sh --driver direct --openpi remote \
+  --simulator-endpoint http://127.0.0.1:8080
+
+# In-process harness adapter in an interpreter with simulator dependencies
+./examples/robotics/run_libero.sh --simulator local --record-dir /data/run/video
 
 # Pi with an explicit provider/model
 ./examples/robotics/run_libero.sh --driver agent --agent-runtime pi
 ```
 
-`--openpi remote` generates the external-deployment leaf described below and
-removes it when the run ends. `--dataset-format jsonl` adds the three dataset
+The launcher's `--record-dir` requires `--simulator local`. Configure remote
+recording when starting the worker with `containers run --record-dir`. `--simulator-endpoint` requires the remote simulator.
+
+`--openpi remote` generates a unique external-deployment leaf under `TMPDIR`,
+or under `ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT/launcher` when `TMPDIR` is unset,
+and removes it when the run ends. Choose storage outside `/tmp`. Concurrent
+launches have separate configuration files and still require separate simulator
+and model endpoints and fresh output directories. The Python evaluator must be
+installed, while simulator dependencies stay in the container.
+`--dataset-format jsonl` adds the three dataset
 overrides shown above. The API key is read from `ALPHAAPOLLO_AGENT_API_KEY`
 rather than an option, so its value never reaches `argv` on a shared host.
 
@@ -532,13 +582,11 @@ JAX or loading a checkpoint. A custom virtual environment must therefore be
 created by this checkout's setup command; an environment containing another
 OpenPI installation is rejected.
 
-The Robotics installer above already pins the lightweight protocol client and
-NumPy `<2` in the Python 3.11 evaluator environment. Activate that environment
-for the smoke client and evaluator; do not install the JAX/CUDA server into it:
-
-```bash
-source .venv-robotics/bin/activate
-```
+Use your separately provisioned AlphaApollo evaluator/client environment for
+the smoke client and workflow. It needs the compatible lightweight
+`openpi-client` and NumPy dependencies. The simulator container installer does
+not install this host environment. Keep the JAX/CUDA server in the independent
+OpenPI environment created by the setup script above.
 
 Start the model server in a separate terminal. The foreground process refuses
 to load the checkpoint unless JAX reports a GPU, owns the loaded model, and
@@ -599,6 +647,42 @@ The launcher binds `127.0.0.1` by default because upstream OpenPI provides no
 authentication or TLS. A client on another host requires an explicit bind such
 as `--host 0.0.0.0`; expose that port only behind a firewall or on a trusted
 private network.
+
+### One persistent server for parallel workers
+
+For the pinned JAX `pi05_libero` policy, enable dynamic batching when starting
+one model process:
+
+```bash
+./examples/robotics/services/serve_openpi_server.sh \
+  --checkpoint gs://openpi-assets/checkpoints/pi05_libero \
+  --checkpoint-identity openpi-assets/pi05_libero \
+  --port 8000 --batch-size 2 --max-wait-ms 5 --queue-size 64
+```
+
+Use the same model host and port in each worker configuration and set
+`deployment.options.shared: true`. Keep each worker's simulator endpoint and
+artifact directory separate. The parallel launcher verifies the server's
+batching capability before starting workers; a legacy server cannot opt in
+through configuration alone. See [shared-server configuration](../../docs/environments/robotics-harness.md).
+
+Each connection has its own random-number state and one outstanding request.
+The server combines ready requests into one model call, then returns the
+original `(10, 7)` action chunk to each caller. Independent random streams do
+not guarantee identical floating-point results across batch sizes; simulator
+trajectories can differ. This remains diagnostic evaluation. A full batch runs immediately;
+a partial batch waits at most `--max-wait-ms` after enqueueing when the model
+is available. Requests also wait while a previous model call is running. The
+bounded queue rejects overload rather than retrying actions. `/stats` reports
+actual batch sizes, counters, and the latest 256 result records; `/healthz`
+stays responsive during inference.
+
+The process remains alive after evaluations finish and can serve subsequent
+Direct or Agent jobs without reloading weights. Stop it with `SIGTERM` when it
+is no longer needed; an active model call drains before shutdown. This mode
+currently supports `pi05_libero` only. RoboMME history-based sessions still
+require separate endpoints. The simulator containers remain managed by the
+pinned VLA evaluation harness integration.
 
 ## MCP perception tier: SAM3
 
@@ -702,35 +786,48 @@ Requested artifact ids are accepted only in the store's own form, a lowercase
 64-character sha256 digest, so a request body cannot address a file outside the
 root.
 
-## LIBERO backend
+## Benchmark backends
 
-The LIBERO backend opens the pinned official simulator directly from the
-prepared task payload (`benchmark`, `environment_version`, `source_revision`,
-and the suite/BDDL task spec produced by
-`alphaapollo.data_preprocess.robotics.prepare_libero`); no environment service
-or RPC transport is involved. The Robotics installer initializes and validates
-this checkout before preparing data or running the Backend.
+Public `backends/libero/` and `robocasa/` packages, plus `liberopro.py`,
+`robomme.py` and `calvin.py`, translate the RobotBackend contract to each
+benchmark's actual pinned upstream adapter. `harness.py` handles shared source
+loading and session lifecycle and preserves the legacy `HarnessBackend` alias.
+Public imports from `backends.libero` and `backends.robocasa` stay unchanged.
 
-Formal runs do not fall back to a separately pip-installed LIBERO. If a prepared
-row predates the `source_revision` field, rebuild it from the pinned checkout:
+Within `libero/`, `episode.py` owns episode adaptation, `observation.py` owns
+observations and geometry, `runtime.py` owns source checks and simulator
+construction, and `tasks.py` owns task validation. `liberopro.py` reuses these
+modules. Within `robocasa/`, `backend.py` owns the adapter, `benchmark.py`
+specializes the upstream OpenPI lifecycle, and `scene.py` owns source checks and geometry.
+The worker's `--backend` selects the domain and `--adapter` defaults to
+`harness`. The container manager maps `--env` to the domain automatically.
+
+LIBERO's default harness bridge uses episode-scoped seeds, preserves raw
+frames for model preprocessing, and records upstream gripper sign mapping.
+AlphaApollo owns settling and episode evidence. This diagnostic bridge
+explicitly leaves simulator/assets certification unverified.
+
+Prepared-task/source checks remain in the per-benchmark adapters and domain
+helpers; image construction alone does not replace reset-time provenance checks.
+For example, rebuild a legacy LIBERO prepared dataset in the matching image:
 
 ```bash
-python -m alphaapollo.data_preprocess.robotics.prepare_libero \
-  --suite libero_spatial \
-  --environment-version libero-runtime-v1 \
-  --output-root ./data
+python -m alphaapollo.common.execution.robotics.containers exec \
+  --env libero --root "$ROBOTICS_TMPDIR" -- \
+  python -m alphaapollo.data_preprocess.robotics.prepare_libero \
+    --suite libero_spatial --environment-version libero-runtime-v1 \
+    --output-root "$ROBOTICS_TMPDIR/data"
 ```
 
-The Backend verifies that the prepared `source_revision` equals the actual
-`third_party/libero` Git revision. `environment_version` remains a separate
-runtime-compatibility label and is not a Git revision. The evaluator-owned
-`environment.options.simulator_seed` selects the LIBERO Simulator RNG and is
-independent of `runtimes.<role>.options.sampling.seed`, which controls model
-generation only. A prepared row may instead carry `simulator_seed`; conflicting
-prepared and configured values are rejected. Camera dimensions size the raw
-offscreen render; policy-specific orientation, resize, normalization, and other
-model transforms belong to the VLA adapter.
-
+RoboCasa offers `robocasa365_openpi_pi05_direct.yaml` and
+`robocasa365_openpi_pi05_agentic.yaml`. Both select
+`robotics/robocasa/robocasa365_v1`: 50 consecutive resets per task, seed 7,
+zero settling, five actions per inference, and first-success termination.
+Regenerate legacy frozen-scene data with `prepare_robocasa`; the new catalog
+contains one row per task and requires no GPU to prepare. Use
+`parallel` to distribute whole tasks while preserving their reset order.
+See [the protocol and migration guide](../../docs/environments/robotics-harness.md#robocasa-and-calvin-protocol-boundaries).
+CALVIN has no matching AlphaApollo VLA adapter or complete profile yet.
 
 ### External-agent tool smoke test
 

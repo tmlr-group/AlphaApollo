@@ -530,3 +530,22 @@ def test_call_site_contract_matches_the_pinned_real_client() -> None:
         inspect.signature(real.WebsocketClientPolicy.get_server_metadata).parameters
     )
     assert metadata_params == ["self"]
+
+
+def test_verified_checkpoint_requires_explicit_matching_expectation(fake_client, reachable_port):
+    expected = dict(EXPECTED_IDENTITY, checkpoint_identity_verified=True)
+    with pytest.raises(ValueError, match="checkpoint_identity_verified"):
+        _policy(reachable_port, expected=expected)
+    fake_client.server_metadata = _server_metadata(checkpoint_identity_verified=True)
+    policy = _policy(reachable_port, expected=expected)
+    assert policy.provenance["expected"]["checkpoint_identity_verified"] is True
+    policy.close()
+
+
+@pytest.mark.parametrize("value", [1, "true", None])
+def test_checkpoint_verification_expectation_requires_bool(fake_client, reachable_port, value):
+    with pytest.raises(ValueError, match="checkpoint_identity_verified"):
+        _policy(
+            reachable_port, expected=dict(EXPECTED_IDENTITY, checkpoint_identity_verified=value)
+        )
+    assert fake_client.constructed == []

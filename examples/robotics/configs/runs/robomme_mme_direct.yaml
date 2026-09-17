@@ -1,0 +1,37 @@
+defaults:
+  - robotics_evaluation
+  - deployment/openpi@deployment: robomme_mme_external
+  - override environment: robotics/robomme_remote
+  - override evaluation_profile@evaluation_profile: robotics/robomme_official_v1
+  - _self_
+
+# Full 16-task x 50-episode public-test coverage, explicitly diagnostic.
+# The backend resolves the public instruction from official task_goal at reset.
+dataset:
+  path: ${oc.env:ALPHAAPOLLO_ROBOMME_DATASET}/public/test.parquet
+  format: parquet
+  split: test
+  input_key: statement
+  id_key: task_uid
+  metadata_keys: [constraints, domain, prompt]
+  task_payload_path: ${oc.env:ALPHAAPOLLO_ROBOMME_DATASET}/private/test.parquet
+  task_payload_key: env_payload
+  task_payload_envelope: robot_task
+
+driver:
+  type: direct
+  options: {}
+
+execution:
+  scope: diagnostic
+  run_id: robomme-mme-direct
+  concurrency: 1
+  resume: false
+  coverage:
+    suites: [counting, permanence, reference, imitation]
+    tasks: all
+    rollouts: all
+
+output:
+  directory: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}
+  format: jsonl

@@ -1,0 +1,45 @@
+defaults:
+  - robomme_mme_direct
+  - runtime@runtimes.robot_agent: external
+  - _self_
+
+runtimes:
+  robot_agent:
+    options:
+      agent: pi
+      model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL}
+      concurrency: 1
+      post_termination_grace_s: 30
+      tools: [vla_act, finish, view_env_state, review_history, inspect_image]
+      session:
+        model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL}
+        provider: ${oc.env:ALPHAAPOLLO_PI_PROVIDER}
+        image_history_messages: 4
+        timeout_s: 1800
+
+driver:
+  type: agent
+  options:
+    runtime: robot_agent
+    system_prompt: |-
+      Operate the robot using the public task instruction supplied after reset.
+      The conditioning history can contain counting events, hidden-object
+      movements, reference views, or demonstrations needed to interpret the task.
+      Use review_history to list every retained observation ID. Inspect relevant
+      frames chronologically with review_history or inspect_image; frames marked
+      conditioning occurred before your control began. All conditioning frames
+      remain available, including frames older than 32 observations.
+
+      Use view_env_state for the public current robot state. Use vla_act to execute
+      the learned MME policy, passing the reset instruction exactly as supplied.
+      Each call executes at most 16 actions from its native 20-action prediction.
+      Review history again when useful, then continue acting from the new state.
+      Reading images or history consumes no robot actions. No tool provides an
+      oracle subgoal or hidden object state. The environment alone decides success.
+      Stop when it terminates. Use finish only to end an attempt you cannot continue;
+      finish cannot declare task success. Issue one tool call per turn.
+    max_vla_actions: 16
+    tool_timeout_s: 300
+
+execution:
+  run_id: robomme-mme-pi

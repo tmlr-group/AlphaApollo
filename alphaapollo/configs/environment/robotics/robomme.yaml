@@ -1,0 +1,8 @@
+# Use only in a runtime with the verified official RoboMME simulator and assets.
+# The evaluator owns seeds/horizons; the backend owns native reset/demo replay.
+type: robotics
+options:
+  artifact_root: ${oc.env:ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT}
+  backend:
+    type: robomme
+    options: {}

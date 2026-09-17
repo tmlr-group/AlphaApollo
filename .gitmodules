@@ -1,18 +1,12 @@
 [submodule "third_party/verl"]
 	path = third_party/verl
 	url = https://github.com/verl-project/verl.git
-[submodule "third_party/libero"]
-	path = third_party/libero
-	url = https://github.com/Lifelong-Robot-Learning/LIBERO.git
 [submodule "third_party/openpi"]
 	path = third_party/openpi
 	url = https://github.com/Physical-Intelligence/openpi.git
-[submodule "third_party/calvin"]
-	path = third_party/calvin
-	url = https://github.com/mees/calvin.git
-[submodule "third_party/calvin_env"]
-	path = third_party/calvin_env
-	url = https://github.com/mees/calvin_env.git
-[submodule "third_party/liberopro"]
-	path = third_party/liberopro
-	url = https://github.com/Zxy-MLlab/LIBERO-PRO.git
+[submodule "third_party/vla-evaluation-harness"]
+	path = third_party/vla-evaluation-harness
+	url = https://github.com/allenai/vla-evaluation-harness.git
+[submodule "third_party/robomme_policy_learning"]
+	path = third_party/robomme_policy_learning
+	url = https://github.com/RoboMME/robomme_policy_learning.git

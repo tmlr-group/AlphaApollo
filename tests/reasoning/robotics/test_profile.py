@@ -158,3 +158,18 @@ def test_profile_owned_fields_cover_planning_and_execution_policy() -> None:
         "success_metric",
         "task_order_index",
     } <= PROFILE_OWNED_OPTION_KEYS
+
+
+def test_robocasa_requires_official_task_stream_and_no_settling():
+    profile = _profile(
+        benchmark="robocasa", settling_steps=0, initial_state_selection="task_stream"
+    )
+    assert profile.settling_steps == 0
+    for changes in (
+        {"settling_steps": 1},
+        {"simulator_seed_scope": "episode"},
+        {"invalid_episode_retries": 1},
+        {"initial_state_selection": "rollout_index"},
+    ):
+        with pytest.raises(ProfileError):
+            replace(profile, **changes)

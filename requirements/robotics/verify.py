@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the locked AlphaApollo Robotics evaluator and one LIBERO step."""
+"""Check pinned container sources and execute one real LIBERO reset/step."""
 
 from __future__ import annotations
 
@@ -9,33 +9,11 @@ import json
 import os
 import subprocess
 import sys
-import sysconfig
 import tempfile
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 LIBERO_REVISION = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
-LIBEROPRO_REVISION = "13613f0cc90e3869b157d34f7a88e7d6041cd423"
-OPENPI_REVISION = "15a9616a00943ada6c20a0f158e3adb39df2ccac"
-
-EXACT_DISTRIBUTIONS = {
-    "alphaapollo": "3.1.0.dev0",
-    "bddl": "1.0.1",
-    "cloudpickle": "2.1.0",
-    "easydict": "1.9",
-    "future": "1.0.0",
-    "gym": "0.25.2",
-    "h5py": "3.16.0",
-    "libero": "0.1.0",
-    "mujoco": "2.3.7",
-    "numpy": "1.26.4",
-    "openpi-client": "0.1.0",
-    "opencv-python": "4.6.0.66",
-    "robosuite": "1.4.0",
-    "torch": "2.5.1+cpu",
-}
 
 
 class VerificationError(RuntimeError):
@@ -48,28 +26,6 @@ def _inside(path: Path, root: Path) -> bool:
     except ValueError:
         return False
     return True
-
-
-def _distribution_version(name: str) -> str:
-    try:
-        return importlib.metadata.version(name)
-    except importlib.metadata.PackageNotFoundError as exc:
-        raise VerificationError(f"required distribution {name!r} is not installed") from exc
-
-
-def verify_distribution_versions(
-    expected: dict[str, str] = EXACT_DISTRIBUTIONS,
-    version_reader: Callable[[str], str] = _distribution_version,
-) -> dict[str, str]:
-    """Require the compatibility-defining versions from the locked environment."""
-
-    resolved: dict[str, str] = {}
-    for name, required in expected.items():
-        actual = version_reader(name)
-        if actual != required:
-            raise VerificationError(f"distribution {name!r} must be {required}, found {actual}")
-        resolved[name] = actual
-    return resolved
 
 
 def require_module_origin(name: str, root: Path) -> Path:
@@ -114,113 +70,6 @@ def verify_source_checkout(path: Path, expected_revision: str) -> None:
     changes = _git_output(path, "status", "--porcelain", "--untracked-files=normal")
     if changes:
         raise VerificationError(f"source checkout has local changes: {path}")
-
-
-def expected_libero_config(repository: Path, venv: Path) -> dict[str, str]:
-    package_root = repository / "third_party" / "libero" / "libero" / "libero"
-    return {
-        "benchmark_root": str(package_root.resolve()),
-        "bddl_files": str((package_root / "bddl_files").resolve()),
-        "init_states": str((package_root / "init_files").resolve()),
-        "datasets": str((venv / "libero" / "datasets").resolve()),
-        "assets": str((package_root / "assets").resolve()),
-    }
-
-
-def verify_libero_config(repository: Path, venv: Path) -> Path:
-    config_root = (venv / "libero").resolve()
-    configured_root = Path(os.environ.get("LIBERO_CONFIG_PATH", config_root)).resolve()
-    if configured_root != config_root:
-        raise VerificationError(
-            f"LIBERO_CONFIG_PATH must be {config_root}, found {configured_root}"
-        )
-    os.environ["LIBERO_CONFIG_PATH"] = str(config_root)
-    config_file = config_root / "config.yaml"
-    try:
-        config = json.loads(config_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise VerificationError(f"cannot read LIBERO config {config_file}: {exc}") from exc
-    expected = expected_libero_config(repository, venv)
-    if config != expected:
-        raise VerificationError(
-            f"LIBERO config {config_file} does not match the pinned checkout and environment"
-        )
-    for key in ("benchmark_root", "bddl_files", "init_states", "datasets", "assets"):
-        if not Path(config[key]).is_dir():
-            raise VerificationError(f"LIBERO config path {key!r} does not exist: {config[key]}")
-    return config_file
-
-
-def verify_libero_source_registration(
-    repository: Path,
-    venv: Path,
-    purelib: Path | None = None,
-) -> Path:
-    """Require the venv-local path registration for LIBERO's nested sources."""
-
-    site_packages = Path(sysconfig.get_path("purelib") if purelib is None else purelib).resolve()
-    if not _inside(site_packages, venv):
-        raise VerificationError(
-            f"Robotics site-packages must be inside {venv.resolve()}, found {site_packages}"
-        )
-    registration = site_packages / "alphaapollo_libero_source.pth"
-    expected = str((repository / "third_party" / "libero").resolve())
-    try:
-        registered = registration.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
-        raise VerificationError(
-            f"cannot read LIBERO source registration {registration}: {exc}"
-        ) from exc
-    if registered != [expected]:
-        raise VerificationError(
-            f"LIBERO source registration must contain only {expected!r}, found {registered!r}"
-        )
-    return registration
-
-
-def verify_robosuite_private_macros(venv: Path, purelib: Path | None = None) -> Path:
-    """Require the venv-local Robosuite macros that avoid its global /tmp logger."""
-
-    site_packages = Path(sysconfig.get_path("purelib") if purelib is None else purelib).resolve()
-    if not _inside(site_packages, venv):
-        raise VerificationError(
-            f"Robotics site-packages must be inside {venv.resolve()}, found {site_packages}"
-        )
-    robosuite_root = site_packages / "robosuite"
-    public_macros = robosuite_root / "macros.py"
-    private_macros = robosuite_root / "macros_private.py"
-    if robosuite_root.is_symlink() or not robosuite_root.is_dir():
-        raise VerificationError(
-            f"installed Robosuite package must be a regular directory: {robosuite_root}"
-        )
-    for macros in (public_macros, private_macros):
-        if macros.is_symlink() or not macros.is_file():
-            raise VerificationError(f"Robosuite macros must be a regular file: {macros}")
-    try:
-        public_contents = public_macros.read_bytes()
-        private_contents = private_macros.read_bytes()
-    except OSError as exc:
-        raise VerificationError(f"cannot read venv-local Robosuite macros: {exc}") from exc
-    if private_contents != public_contents:
-        raise VerificationError(
-            f"private Robosuite macros must match the locked installation: {private_macros}"
-        )
-    return private_macros
-
-
-def verify_cpu_torch_runtime(torch_module: Any) -> None:
-    """Reject accelerator runtimes even if distribution metadata was forged or drifted."""
-
-    cuda_version = getattr(torch_module.version, "cuda", None)
-    hip_version = getattr(torch_module.version, "hip", None)
-    if cuda_version is not None:
-        raise VerificationError(
-            f"the evaluator must use CPU-only Torch, found CUDA build {cuda_version}"
-        )
-    if hip_version is not None:
-        raise VerificationError(
-            f"the evaluator must use CPU-only Torch, found ROCm build {hip_version}"
-        )
 
 
 def _smoke_task() -> tuple[Any, Any, Any]:
@@ -291,76 +140,66 @@ def run_libero_smoke() -> None:
         exercise_backend(backend, task, context, action)
 
 
+def configure(checkout: Path) -> Path:
+    """Read existing upstream configuration without prompting or fabricating paths."""
+    import yaml
+
+    folder = Path(os.environ.get("LIBERO_CONFIG_PATH", "~/.libero")).expanduser().resolve()
+    config = folder / "config.yaml"
+    if not config.is_file():
+        raise VerificationError(f"LIBERO config is missing: {config}")
+    value = yaml.safe_load(config.read_text())
+    if not isinstance(value, dict):
+        raise VerificationError("LIBERO config must be a mapping")
+    package = checkout / "libero" / "libero"
+    for key, name in (
+        ("bddl_files", "bddl_files"),
+        ("init_states", "init_files"),
+        ("assets", "assets"),
+    ):
+        expected = (package / name).resolve()
+        actual = value.get(key)
+        if (
+            not isinstance(actual, str)
+            or Path(actual).expanduser().resolve() != expected
+            or not expected.is_dir()
+        ):
+            raise VerificationError(f"LIBERO {key} must identify existing pinned source {expected}")
+    return config
+
+
+def verify_camera_utils() -> Path:
+    """Import the depth/calibration path so missing h5py fails before readiness."""
+    robosuite = importlib.import_module("robosuite")
+    return require_module_origin(
+        "robosuite.utils.camera_utils", Path(robosuite.__file__).resolve().parent
+    )
+
+
 def verify_environment() -> dict[str, Any]:
-    if sys.version_info[:2] != (3, 11):
-        raise VerificationError(
-            f"Python 3.11 is required, found {sys.version_info.major}.{sys.version_info.minor}"
-        )
-    venv = Path(sys.prefix).resolve()
-    marker = venv / ".alphaapollo-robotics-environment.json"
-    if not marker.is_file():
-        raise VerificationError(f"Robotics environment marker is missing: {marker}")
+    from alphaapollo.common.execution.robotics.sources import source
 
-    os.environ.setdefault("MUJOCO_GL", "osmesa")
-    os.environ.setdefault("PYOPENGL_PLATFORM", os.environ["MUJOCO_GL"])
-    os.environ.setdefault("MPLBACKEND", "Agg")
-
-    versions = verify_distribution_versions()
-    verify_source_checkout(REPOSITORY_ROOT / "third_party" / "libero", LIBERO_REVISION)
-    verify_source_checkout(REPOSITORY_ROOT / "third_party" / "liberopro", LIBEROPRO_REVISION)
-    verify_source_checkout(REPOSITORY_ROOT / "third_party" / "openpi", OPENPI_REVISION)
-    config_file = verify_libero_config(REPOSITORY_ROOT, venv)
-    source_registration = verify_libero_source_registration(REPOSITORY_ROOT, venv)
-    robosuite_macros = verify_robosuite_private_macros(venv)
-
-    origins = {
-        "alphaapollo": require_module_origin("alphaapollo", REPOSITORY_ROOT / "alphaapollo"),
-        "alphaapollo_mcp_bridge": require_module_origin(
-            "alphaapollo.reasoning.runtime.external.bridge.mcp_server",
-            REPOSITORY_ROOT / "alphaapollo",
-        ),
-        "libero.libero": require_module_origin(
-            "libero.libero",
-            REPOSITORY_ROOT / "third_party" / "libero" / "libero" / "libero",
-        ),
-        "openpi_client": require_module_origin(
-            "openpi_client",
-            REPOSITORY_ROOT
-            / "third_party"
-            / "openpi"
-            / "packages"
-            / "openpi-client"
-            / "src"
-            / "openpi_client",
-        ),
-        "robosuite": require_module_origin("robosuite", robosuite_macros.parent),
-        "robosuite_camera_utils": require_module_origin(
-            "robosuite.utils.camera_utils", robosuite_macros.parent
-        ),
+    checkout = source("libero")
+    verify_source_checkout(checkout, LIBERO_REVISION)
+    temporary = os.environ.get("TMPDIR")
+    if not temporary or not Path(temporary).is_absolute() or not Path(temporary).is_dir():
+        raise VerificationError("TMPDIR must name an existing operator-owned absolute directory")
+    configure(checkout)
+    origin = require_module_origin("libero.libero", checkout / "libero" / "libero")
+    camera_utils = verify_camera_utils()
+    versions = {
+        name: importlib.metadata.version(name)
+        for name in ("h5py", "mujoco", "numpy", "robosuite", "torch")
     }
-    if "robosuite.utils.log_utils" in sys.modules:
-        raise VerificationError(
-            "Robosuite imported its global /tmp logger instead of the venv-local private macros"
-        )
-
-    import imageio_ffmpeg
-    import pyarrow
-    import torch
-
-    verify_cpu_torch_runtime(torch)
-    ffmpeg = Path(imageio_ffmpeg.get_ffmpeg_exe())
-    if not ffmpeg.is_file():
-        raise VerificationError(f"imageio-ffmpeg executable is missing: {ffmpeg}")
-
     run_libero_smoke()
     return {
-        "config": str(config_file),
-        "ffmpeg": str(ffmpeg),
-        "graphics": os.environ["MUJOCO_GL"],
-        "origins": {name: str(path) for name, path in origins.items()},
-        "pyarrow": pyarrow.__version__,
-        "robosuite_macros": str(robosuite_macros),
-        "source_registration": str(source_registration),
+        "kind": "real_simulator",
+        "policy_evaluated": False,
+        "formal_certification": False,
+        "source_revision": LIBERO_REVISION,
+        "source": str(checkout),
+        "origin": str(origin),
+        "camera_utils": str(camera_utils),
         "versions": versions,
     }
 

@@ -120,9 +120,8 @@ class EvaluationCoverage:
 class PreparedRobotRow:
     """One prepared Initial State or benchmark scenario consumed by planning.
 
-    LIBERO's ``initial_state_index`` is removed before constructing its shared
-    semantic :class:`RobotTask`. RoboCasa's ``scenario_index`` remains scene
-    identity; planning resolves its seed and policy budget into EpisodeSpec.
+    LIBERO rows identify fixed initial states. RoboCasa rows identify tasks;
+    consecutive resets of one task environment sample their episode scenes.
     """
 
     input_id: str
@@ -275,7 +274,7 @@ class _PreparedRobotTask:
 
 def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobotTask, ...]:
     profile = request.profile
-    scenarios = profile.initial_state_selection == "prepared_scenario"
+    task_stream = profile.initial_state_selection == "task_stream"
     groups: dict[tuple[str, int, str], dict[int, _PreparedEpisode]] = defaultdict(dict)
     task_signatures: dict[tuple[str, int, str], str] = {}
     task_names_by_index: dict[tuple[str, int], str] = {}
@@ -314,8 +313,8 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
         suite = metadata.get("suite")
         task_index = metadata.get("task_index")
         task_name = metadata.get("task_name")
-        sample_index_key = "scenario_index" if scenarios else "initial_state_index"
-        initial_state_index = metadata.get(sample_index_key)
+        sample_index_key = "initial_state_index"
+        initial_state_index = 0 if task_stream else metadata.get(sample_index_key)
         if not isinstance(suite, str) or not suite:
             raise PreparedRobotRowError(f"prepared robotics row {row_index} has invalid suite")
         # A prepared dataset can cover more suites than this evaluation.
@@ -350,22 +349,24 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
         semantic_metadata = _thaw_json(metadata)
         reset_seed = profile.simulator_seed
         policy_horizon = profile.suite(suite).policy_horizon
-        if scenarios:
-            if "initial_state_index" in metadata:
+        if task_stream:
+            legacy_fields = {
+                "scenario_index",
+                "scenario_generator_seed",
+                "simulator_seed",
+                "initial_state_index",
+                "layout_id",
+                "style_id",
+                "obj_instance_split",
+            }.intersection(metadata)
+            if legacy_fields:
                 raise PreparedRobotRowError(
-                    "RoboCasa scenarios use scenario_index, not initial_state_index"
+                    f"RoboCasa OpenPI task rows cannot contain {sorted(legacy_fields)}; "
+                    "regenerate legacy prepared scenarios"
                 )
-            generator_seed = metadata.get("scenario_generator_seed")
-            if type(generator_seed) is not int or generator_seed != profile.simulator_seed:
-                raise PreparedRobotRowError(
-                    "RoboCasa scenario_generator_seed must match Profile simulator_seed"
-                )
-            reset_seed = semantic_metadata.pop("simulator_seed", None)
-            policy_horizon = semantic_metadata.pop("max_episode_steps", None)
-            if type(reset_seed) is not int or reset_seed < 0:
-                raise PreparedRobotRowError(
-                    "RoboCasa scenario requires a non-negative simulator_seed"
-                )
+            if metadata.get("protocol") != "openpi":
+                raise PreparedRobotRowError("RoboCasa task rows require protocol=openpi")
+            policy_horizon = metadata.get("max_episode_steps")
             if (
                 type(policy_horizon) is not int
                 or not 0 < policy_horizon <= profile.suite(suite).policy_horizon
@@ -374,19 +375,27 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
                     "RoboCasa max_episode_steps must be positive and within "
                     "the Profile suite ceiling"
                 )
-            if (
-                request.requested_scope == "formal"
-                and metadata.get("obj_instance_split") != "pretrain"
-            ):
-                raise PreparedRobotRowError("formal RoboCasa scenarios require the pretrain split")
+            if request.requested_scope == "formal" and metadata.get("split") != "pretrain":
+                raise PreparedRobotRowError(
+                    "formal RoboCasa evaluation requires the pretrain split"
+                )
         else:
             semantic_metadata.pop("initial_state_index", None)
+        if profile.benchmark == "robomme":
+            reset_seed = metadata.get("episode_seed")
+            if type(reset_seed) is not int or reset_seed < 0:
+                raise PreparedRobotRowError("RoboMME requires the official episode_seed")
+            if (
+                metadata.get("episode_idx") != initial_state_index
+                or metadata.get("split") != "test"
+            ):
+                raise PreparedRobotRowError("RoboMME requires matching fixed test episode identity")
         # Formal planning validates task_order_index against the Profile, while
         # the LIBERO Backend still needs the prepared copy to resolve its Task.
         profile_owned = sorted(
-            PROFILE_OWNED_OPTION_KEYS.difference({"task_order_index"}).intersection(
-                semantic_metadata
-            )
+            PROFILE_OWNED_OPTION_KEYS.difference(
+                {"task_order_index", "max_episode_steps"} if task_stream else {"task_order_index"}
+            ).intersection(semantic_metadata)
         )
         if profile_owned:
             raise PreparedRobotRowError(
@@ -410,14 +419,12 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
             ) from exc
 
         signature_metadata = dict(semantic_metadata)
-        if scenarios:
-            # Scene identity may vary within a statistical Task; every other
-            # declaration (including runtime, split and horizon) must agree.
-            for name in ("scenario_index", "layout_id", "style_id"):
+        if profile.benchmark == "robomme":
+            for name in ("episode_idx", "episode_seed", "difficulty"):
                 signature_metadata.pop(name, None)
         signature = json.dumps(
             {
-                "instruction": None if scenarios else row.instruction,
+                "instruction": row.instruction,
                 "benchmark": row.benchmark,
                 "environment_version": row.environment_version,
                 "backend_metadata": signature_metadata,
@@ -437,7 +444,7 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
             )
         groups[key][initial_state_index] = _PreparedEpisode(
             task=task,
-            initial_state_index=0 if scenarios else initial_state_index,
+            initial_state_index=initial_state_index,
             reset_seed=reset_seed,
             policy_horizon=policy_horizon,
         )
@@ -538,6 +545,15 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                 f"{invalid_rollouts}"
             )
 
+    if (
+        profile.initial_state_selection == "task_stream"
+        and selected_rollouts is not None
+        and sorted(selected_rollouts) != list(range(len(selected_rollouts)))
+    ):
+        raise PlanConfigurationError(
+            "RoboCasa task_stream rollouts must be a contiguous prefix starting at zero"
+        )
+
     profile_digest = evaluation_profile_digest(profile)
     settling_action = RobotAction(
         kind="continuous",
@@ -556,7 +572,7 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                     f"Task index {task.task_index} exceeds Profile task_count for {suite_name}"
                 )
             if (
-                profile.initial_state_selection in {"rollout_index", "prepared_scenario"}
+                profile.initial_state_selection in {"rollout_index"}
                 and len(task.samples) < profile.rollouts_per_task
             ):
                 raise PreparedRobotRowError(
@@ -568,7 +584,7 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                     continue
                 state_index = (
                     rollout_index
-                    if profile.initial_state_selection in {"rollout_index", "prepared_scenario"}
+                    if profile.initial_state_selection in {"rollout_index"}
                     else rollout_index % len(task.samples)
                 )
                 sample = task.samples[state_index]
@@ -584,7 +600,11 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
                         task_uid=task.task_uid,
                         task_index=task.task_index,
                         rollout_index=rollout_index,
-                        initial_state_index=sample.initial_state_index,
+                        initial_state_index=(
+                            rollout_index
+                            if profile.initial_state_selection == "task_stream"
+                            else sample.initial_state_index
+                        ),
                         reset_seed=sample.reset_seed,
                         simulator_seed_scope=profile.simulator_seed_scope,
                         settling_action=settling_action,

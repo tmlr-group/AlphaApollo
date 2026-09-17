@@ -234,7 +234,7 @@ def test_official_task_names_reject_unverified_source_before_import(
     registry = official_checkout / "libero/libero/benchmark/__init__.py"
     if change == "missing_git":
         shutil.rmtree(official_checkout / ".git")
-        message = "not initialized"
+        message = "containers exec"
     elif change == "wrong_revision":
         monkeypatch.setattr(pro, "LIBEROPRO_SOURCE_REVISION", "0" * 40)
         message = "expected"

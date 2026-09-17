@@ -393,3 +393,42 @@ def test_plan_request_rejects_non_semantic_or_mutable_shape_errors() -> None:
         replace(_request((_row(0),)), rows=(object(),))
     with pytest.raises(PlanConfigurationError, match="task_validator"):
         _request((_row(0),), task_validator=object())
+
+
+def _robocasa_stream_request(**metadata_changes):
+    profile = _profile(
+        benchmark="robocasa",
+        initial_state_selection="task_stream",
+        settling_steps=0,
+        simulator_seed=7,
+        rollouts_per_task=3,
+    )
+    metadata = dict(_row(0).backend_metadata)
+    metadata.pop("initial_state_index")
+    metadata.update(protocol="openpi", split="pretrain", max_episode_steps=12)
+    metadata.update(metadata_changes)
+    row = replace(_row(0), benchmark="robocasa", backend_metadata=metadata)
+    return _request((row,), profile=profile)
+
+
+def test_robocasa_stream_expands_one_task_into_ordered_unseeded_resets():
+    plan = build_episode_plan(_robocasa_stream_request())
+    assert [spec.initial_state_index for spec in plan] == [0, 1, 2]
+    assert [spec.reset_seed for spec in plan] == [7, 7, 7]
+    assert [spec.policy_horizon for spec in plan] == [12, 12, 12]
+    assert all(spec.settling_steps == 0 for spec in plan)
+    assert all(spec.task.backend_metadata["max_episode_steps"] == 12 for spec in plan)
+
+
+@pytest.mark.parametrize("rollouts", [(1,), (0, 2)])
+def test_robocasa_stream_rejects_skipped_resets(rollouts):
+    request = _robocasa_stream_request()
+    request = replace(request, coverage=EvaluationCoverage(suites=("suite_a",), rollouts=rollouts))
+    with pytest.raises(PlanConfigurationError, match="contiguous prefix"):
+        build_episode_plan(request)
+
+
+@pytest.mark.parametrize("field", ["scenario_index", "simulator_seed", "layout_id"])
+def test_robocasa_stream_rejects_legacy_scene_rows(field):
+    with pytest.raises(PreparedRobotRowError, match="regenerate legacy"):
+        build_episode_plan(_robocasa_stream_request(**{field: 0}))

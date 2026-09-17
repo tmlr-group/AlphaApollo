@@ -342,7 +342,9 @@ def test_libero_resource_composition_wires_artifact_store_loader(
 
     captured: dict[str, object] = {}
 
-    def build_backend(value: object, *, artifact_store: object | None = None) -> object:
+    def build_backend(
+        value: object, *, artifact_store: object | None = None, benchmark: str = "libero"
+    ) -> object:
         captured["artifact_store"] = artifact_store
         return robot_backend_resources._fake_robot_backend(_robotics_options()["backend"])
 
@@ -454,7 +456,7 @@ def test_enable_depth_reaches_the_backend_that_owns_the_geometry_tools(
         def __init__(self, **kwargs: object) -> None:
             captured.update(kwargs)
 
-    module = "alphaapollo.common.execution.robotics.backends"
+    module = "alphaapollo.common.execution.robotics.backends.libero"
     monkeypatch.setattr(f"{module}.LiberoBackend", _Recorder)
     robot_backend_resources._libero_robot_backend(
         options["backend"], artifact_store=ArtifactStore(tmp_path / "artifacts")
@@ -683,7 +685,7 @@ def test_the_robocasa_backend_composes_through_the_environment_factory(
         "type": "robocasa",
         "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
     }
-    import alphaapollo.common.execution.robotics.backends as robotics_backends
+    import alphaapollo.common.execution.robotics.backends.robocasa as robotics_backends
 
     created: list[object] = []
 
@@ -692,7 +694,9 @@ def test_the_robocasa_backend_composes_through_the_environment_factory(
             super().__init__(**kwargs)
             created.append(self)
 
-    monkeypatch.setattr("alphaapollo.common.execution.robotics.backends.RoboCasaBackend", _Recorder)
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.robotics.backends.robocasa.RoboCasaBackend", _Recorder
+    )
     robot_environment._validate_robotics_environment_options(options)
     environment = robot_environment._robotics_environment(_robot_task(), options)
     try:
@@ -714,7 +718,7 @@ def test_the_robocasa_backend_defaults_to_the_official_resolution(
         "type": "robocasa",
         "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
     }
-    import alphaapollo.common.execution.robotics.backends as robotics_backends
+    import alphaapollo.common.execution.robotics.backends.robocasa as robotics_backends
 
     captured: dict[str, object] = {}
 
@@ -723,7 +727,9 @@ def test_the_robocasa_backend_defaults_to_the_official_resolution(
             captured.update(kwargs)
             super().__init__(**kwargs)
 
-    monkeypatch.setattr("alphaapollo.common.execution.robotics.backends.RoboCasaBackend", _Recorder)
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.robotics.backends.robocasa.RoboCasaBackend", _Recorder
+    )
     robot_environment._validate_robotics_environment_options(options)
     environment = robot_environment._robotics_environment(_robot_task(), options)
     try:
@@ -750,7 +756,7 @@ def test_the_robocasa_backend_accepts_a_camera_override(
             "camera_width": 192,
         },
     }
-    import alphaapollo.common.execution.robotics.backends as robotics_backends
+    import alphaapollo.common.execution.robotics.backends.robocasa as robotics_backends
 
     captured: dict[str, object] = {}
 
@@ -759,7 +765,9 @@ def test_the_robocasa_backend_accepts_a_camera_override(
             captured.update(kwargs)
             super().__init__(**kwargs)
 
-    monkeypatch.setattr("alphaapollo.common.execution.robotics.backends.RoboCasaBackend", _Recorder)
+    monkeypatch.setattr(
+        "alphaapollo.common.execution.robotics.backends.robocasa.RoboCasaBackend", _Recorder
+    )
     robot_environment._validate_robotics_environment_options(options)
     environment = robot_environment._robotics_environment(_robot_task(), options)
     try:

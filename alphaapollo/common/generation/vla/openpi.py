@@ -124,6 +124,11 @@ def _validate_expected_identity(
             "expected checkpoint_identity must be a non-secret 1-256 character identifier "
             "using letters, digits, '.', '_', ':', '/', '@', '+', or '-'"
         )
+    if (
+        "checkpoint_identity_verified" in identity
+        and type(identity["checkpoint_identity_verified"]) is not bool
+    ):
+        raise ValueError("expected checkpoint_identity_verified must be bool")
     return identity
 
 
@@ -133,7 +138,7 @@ def _same_typed_value(actual: Any, expected: Any) -> bool:
 
 
 def _validate_server_metadata(
-    metadata: Any, expected_identity: Mapping[str, Any]
+    metadata: Any, expected_identity: Mapping[str, Any], *, shared: bool = False
 ) -> dict[str, Any]:
     """Validate and copy the metadata frame emitted by the #321 server."""
     if not isinstance(metadata, Mapping):
@@ -145,7 +150,9 @@ def _validate_server_metadata(
 
     required_runtime = {
         "schema_version": _PROVENANCE_SCHEMA_VERSION,
-        "checkpoint_identity_verified": False,
+        "checkpoint_identity_verified": expected_identity.get(
+            "checkpoint_identity_verified", False
+        ),
         "inference_framework": "jax",
         "jax_backend": "gpu",
         "gpu_required": True,
@@ -191,7 +198,25 @@ def _validate_server_metadata(
 
     if mismatches:
         raise ValueError(f"OpenPI server provenance mismatch: {'; '.join(mismatches)}")
+    if shared:
+        _serving(provenance.get("serving"))
     return reported
+
+
+def _serving(value: object) -> None:
+    """Require the versioned connection-isolated dynamic batching contract."""
+    fixed = {"version": 1, "mode": "batch", "sessions": "connection", "rng": "isolated"}
+    if not isinstance(value, Mapping) or set(value) != {*fixed, "max_batch_size", "max_wait_ms"}:
+        raise ValueError("shared OpenPI requires versioned session-isolated batch serving metadata")
+    if any(not _same_typed_value(value[key], expected) for key, expected in fixed.items()):
+        raise ValueError(
+            "shared OpenPI requires connection sessions and isolated RNG in batch mode"
+        )
+    maximum, wait = value["max_batch_size"], value["max_wait_ms"]
+    if type(maximum) is not int or maximum < 2:
+        raise ValueError("shared OpenPI max_batch_size must be an integer >= 2")
+    if type(wait) not in (int, float) or not math.isfinite(wait) or wait < 0:
+        raise ValueError("shared OpenPI max_wait_ms must be a finite nonnegative number")
 
 
 def _call_with_deadline(
@@ -272,6 +297,7 @@ class OpenPIClientPolicy:
         infer_timeout_s: float,
         startup_probe: Callable[[], None] | None = None,
         accepted_source_revisions: Collection[str] | None = None,
+        shared: bool = False,
     ) -> None:
         """Connect only when the server proves the experiment's identity.
 
@@ -285,6 +311,8 @@ class OpenPIClientPolicy:
         ``accepted_source_revisions`` defaults to this module's LIBERO pin;
         call sites serving another benchmark's fork pass their adapter's pin.
         """
+        if type(shared) is not bool:
+            raise ValueError("shared must be a bool")
         startup_timeout_s = _positive_finite_timeout(startup_timeout_s, name="startup_timeout_s")
         infer_timeout_s = _positive_finite_timeout(infer_timeout_s, name="infer_timeout_s")
         if startup_probe is not None and not callable(startup_probe):
@@ -365,7 +393,7 @@ class OpenPIClientPolicy:
 
         try:
             self._server_metadata = _validate_server_metadata(
-                self._client.get_server_metadata(), self._expected
+                self._client.get_server_metadata(), self._expected, shared=shared
             )
             if startup_probe is not None:
                 startup_probe()

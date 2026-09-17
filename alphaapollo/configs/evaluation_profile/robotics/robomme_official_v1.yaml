@@ -1,0 +1,24 @@
+# Public-test recipe. Scope and certification remain separate checks.
+profile_id: robomme-official-mme-vla-test-v1
+authority_revision: robomme_policy_learning@ecf086c3be7c2223167d9bb2f6ef1f0a6e24353b
+benchmark: robomme
+benchmark_revision: 856bc3a189d4172f3f47dbee4424d585f8d78db3
+rollouts_per_task: 50
+numpy_seed: 7
+simulator_seed: 0
+simulator_seed_scope: episode
+camera_height: 256
+camera_width: 256
+settling_action: [0, 0, 0, 0, 0, 0, 0, 0]
+settling_steps: 0
+prediction_horizon: 20
+replan_steps: 16
+invalid_episode_retries: 0
+initial_state_selection: rollout_index
+task_order_index: 0
+success_metric: backend_task_success
+suites:
+  - {name: counting, task_count: 4, policy_horizon: 1301, formal_score: true}
+  - {name: permanence, task_count: 4, policy_horizon: 1301, formal_score: true}
+  - {name: reference, task_count: 4, policy_horizon: 1301, formal_score: true}
+  - {name: imitation, task_count: 4, policy_horizon: 1301, formal_score: true}

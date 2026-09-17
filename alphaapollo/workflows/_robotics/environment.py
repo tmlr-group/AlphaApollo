@@ -80,6 +80,8 @@ def _validate_robotics_environment_options(value: object) -> None:
     artifact_root = options.get("artifact_root")
     if artifact_root is not None:
         _non_empty_string(artifact_root, "environment.options.artifact_root")
+    if _nested_resource(options["backend"], where="environment.options.backend").type == "harness":
+        raise ConfigError("harness backend requires execution.mode='robotics_evaluation'")
     robot_backends._validate_robotics_backend(options["backend"], artifact_root=artifact_root)
     providers = _closed_options(
         options["providers"],
@@ -280,8 +282,10 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     elif backend_resource.type == "libero":
         if artifact_store is None:
             raise ConfigError("environment.options.artifact_root is required for a LIBERO backend")
+        payload = getattr(task, "task_payload", {})
+        benchmark = payload.get("benchmark", "libero") if isinstance(payload, Mapping) else "libero"
         backend = robot_backends._libero_robot_backend(
-            options["backend"], artifact_store=artifact_store
+            options["backend"], artifact_store=artifact_store, benchmark=benchmark
         )
     elif backend_resource.type == "robocasa":
         if artifact_store is None:
@@ -294,7 +298,9 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     elif backend_resource.type == "remote":
         if artifact_store is None:
             raise ConfigError("environment.options.artifact_root is required for a remote backend")
-        backend = robot_backends._remote_robot_backend(options["backend"])
+        backend = robot_backends._remote_robot_backend(
+            options["backend"], artifact_store=artifact_store
+        )
     else:  # validation normally catches this; keep the factory defensive for direct callers.
         raise ConfigError(
             "environment.options.backend.type must be 'fake', 'libero', 'remote', or "

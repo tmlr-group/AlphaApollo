@@ -19,6 +19,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.request import urlopen
 
+from alphaapollo.common.execution.robotics.sources import source as _source
 from alphaapollo.data_preprocess.core import (
     BuildRequest,
     ExistingPolicy,
@@ -60,7 +61,7 @@ LIBEROPRO_SUITES = tuple(
 LIBEROPRO_UNAVAILABLE_SUITES = tuple(
     f"{suite}_{kind}" for suite in _BASE_SUITES for kind in _UNPUBLISHED_PERTURBATIONS
 )
-LIBEROPRO_CHECKOUT = Path(__file__).resolve().parents[3] / "third_party" / "liberopro"
+LIBEROPRO_CHECKOUT = _source("liberopro")
 
 
 def _sha256(path: Path) -> str:

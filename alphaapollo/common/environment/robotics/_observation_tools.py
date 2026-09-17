@@ -3,12 +3,14 @@
 import json
 from collections import deque
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any
 
 from alphaapollo.common.environment.model_content import MAX_MODEL_PROJECTED_CONTENT_CHARS
 from alphaapollo.common.environment.robotics.projection import load_observation_image_blocks
 from alphaapollo.common.execution.robotics import PublicRobotObservation
+from alphaapollo.common.execution.robotics.history import Prefix
 from alphaapollo.common.execution.tools.base import ToolRequest, ToolResponse
 from alphaapollo.common.execution.tools.robotics._shared import ToolArgumentError, runtime_failure
 
@@ -28,10 +30,47 @@ class ObservationTools:
         self._load_artifact = load_artifact
         self._snapshots: deque[_Snapshot] = deque(maxlen=32)
         self._next_id = 0
+        self._history: list[_Snapshot] = []
+        self._prefix: Prefix | None = None
+        self._start: int | None = None
+        self._episode_id: str | None = None
 
     def record(
         self, observation: PublicRobotObservation, steps: int, request: ToolRequest | None = None
     ) -> int:
+        if observation.history:
+            if self._episode_id is not None and self._episode_id != observation.episode_id:
+                raise ValueError("public history cannot cross an Agent episode")
+            history = observation.history
+            trusted = type(history) is Prefix and history.public
+            retained = len(self._history)
+            if self._start is not None and self._start != observation.exec_start_idx:
+                raise ValueError("public history changed its execution start")
+            if trusted and self._prefix is not None:
+                if (
+                    len(history) < retained
+                    or history.prefix(retained).digest != self._prefix.digest
+                ):
+                    raise ValueError("public history changed an already observed frame")
+            else:
+                # Ordinary tuples can contain mutable ArtifactRefs. Never trust
+                # a caller-supplied digest to bypass comparing their old frames.
+                old = tuple(item.observation for item in self._history)
+                if tuple(history[:retained]) != old:
+                    raise ValueError("public history changed an already observed frame")
+            self._history.extend(
+                _Snapshot(
+                    index,
+                    max(0, index - observation.exec_start_idx),
+                    history[index] if trusted else deepcopy(history[index]),
+                    "conditioning" if index < observation.exec_start_idx else None,
+                )
+                for index in range(retained, len(history))
+            )
+            self._episode_id = observation.episode_id
+            self._start = observation.exec_start_idx
+            self._prefix = history if trusted else None
+            return len(self._history) - 1
         # Read-only tools, rejected calls and planner prose cannot evict action history.
         if not self._snapshots or self._snapshots[-1].steps != steps:
             self._snapshots.append(
@@ -47,10 +86,14 @@ class ObservationTools:
 
     def close(self) -> None:
         self._snapshots.clear()
+        self._history.clear()
+        self._prefix = None
+        self._start = None
+        self._episode_id = None
 
     def execute(self, request: ToolRequest) -> tuple[ToolResponse, tuple[Mapping[str, Any], ...]]:
         try:
-            available = {item.id: item for item in self._snapshots}
+            available = {item.id: item for item in (self._history or self._snapshots)}
             args = request.arguments
             inspecting = request.tool_id == "inspect_image"
             ids = [args["observation_id"]] if inspecting else args.get("observation_ids", [])

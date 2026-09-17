@@ -35,6 +35,7 @@ from alphaapollo.workflows._resources.lifecycle import ExecutionResources as Exe
 from alphaapollo.workflows._robotics import environment as robot_environment
 from alphaapollo.workflows._robotics import methods as robot_methods
 from alphaapollo.workflows._robotics import resources as robot_resources
+from alphaapollo.workflows._robotics.deployment import probe as probe
 from alphaapollo.workflows._robotics.resources import (
     RobotEvaluationResources as RobotEvaluationResources,
 )
@@ -53,6 +54,7 @@ __all__ = [
     "compose_resources",
     "compose_robotics_evaluation_resources",
     "validate_composition_config",
+    "probe",
 ]
 
 

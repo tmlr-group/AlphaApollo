@@ -235,7 +235,11 @@ def _real_robocasa_config(tmp_path: Path, prediction_horizon: int) -> dict[str, 
     profile.update(
         profile_id="test_robocasa_v1",
         benchmark="robocasa",
-        benchmark_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        benchmark_revision="b4684e6ee37d377cc392e98302a6b916d588b415",
+        settling_steps=0,
+        initial_state_selection="task_stream",
+        simulator_seed=7,
+        simulator_seed_scope="task_environment",
         prediction_horizon=prediction_horizon,
     )
     environment = raw["environment"]
@@ -1359,6 +1363,10 @@ def test_canonical_robocasa_profile_pins_the_official_chunk_and_replan() -> None
     assert profile.benchmark == "robocasa"
     assert profile.prediction_horizon == 50
     assert profile.replan_steps == 5
+    assert profile.simulator_seed == 7
+    assert profile.simulator_seed_scope == "task_environment"
+    assert profile.initial_state_selection == "task_stream"
+    assert profile.settling_steps == 0
 
 
 def test_robocasa_managed_deployment_is_rejected_before_resource_startup(
@@ -1425,3 +1433,228 @@ def test_compose_wires_the_robocasa_client_revision_gate(
         robocasa_expected,
         accepted_source_revisions=(ROBOCASA_OPENPI_ADAPTER_IDENTITY.openpi_source_revision,),
     )
+
+
+def _harness(tmp_path: Path) -> dict[str, object]:
+    raw = _real_libero_config(tmp_path)
+    raw["environment"]["options"]["backend"] = {"type": "harness", "options": {}}
+    raw["evaluation_profile"]["simulator_seed_scope"] = "episode"
+    return raw
+
+
+def test_harness_diagnostic_configuration(tmp_path: Path) -> None:
+    validate_composition_config(parse_run_config(_harness(tmp_path)))
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("scope", "formal", "diagnostic scope"),
+    ],
+)
+def test_harness_rejects_unimplemented_conditions(tmp_path, field, value, message):
+    raw = _harness(tmp_path)
+    owner = raw["execution"] if field == "scope" else raw["evaluation_profile"]
+    owner[field] = value
+    with pytest.raises(ConfigError, match=message):
+        validate_composition_config(parse_run_config(raw))
+
+
+def test_harness_retains_depth_and_task_environment_seed_options(tmp_path):
+    raw = _harness(tmp_path)
+    raw["environment"]["options"]["backend"]["options"]["enable_depth"] = True
+    raw["evaluation_profile"]["simulator_seed_scope"] = "task_environment"
+    validate_composition_config(parse_run_config(raw))
+
+
+def test_harness_factory_and_identity(tmp_path, monkeypatch):
+    from alphaapollo.common.execution.robotics.backends import libero as harness
+    from tests.workflows.test_robotics_resources import _install_healthy_policy
+
+    raw = _harness(tmp_path)
+    raw["deployment"]["options"]["lifecycle"] = "external"
+    raw["deployment"]["options"].pop("checkpoint")
+    raw["deployment"]["options"].pop("shutdown_timeout_s")
+    _install_healthy_policy(monkeypatch)
+    instances = []
+
+    class Backend:
+        def __init__(self, *, artifact_store, **options):
+            assert options["seed_scope"] == "episode"
+            assert options["gripper_rule"] == "sign"
+            self.closed = False
+            instances.append(self)
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(harness, "LiberoBackend", Backend)
+    with resources_module.compose_robotics_evaluation_resources(parse_run_config(raw)) as resources:
+        from alphaapollo.common.execution.robotics.backends.harness import REVISION
+
+        assert resources.backend_identity["harness_revision"] == REVISION
+        assert resources.backend_identity["gripper_rule"] == "negative_open_nonnegative_close"
+        assert resources.backend_identity["simulator_seed_scope"] == "episode"
+        assert resources.backend_identity["diagnostic_only"] is True
+        assert resources.activate_backend() is instances[0]
+    assert instances[0].closed
+
+
+def test_robotics_run_writes_canonical_plan_for_merge(tmp_path):
+    from alphaapollo.workflows._robotics.merge import run
+
+    config = parse_run_config(_raw_config(tmp_path))
+    output = tmp_path / "output"
+    run_robotics_evaluation(config, inputs=[_input(0), _input(1)], workdir=output)
+    plan = json.loads((output / "plan.json").read_text())
+    assert len(plan["episodes"]) == 2
+    assert plan["evaluator_identity"]
+    run(
+        plan=output / "plan.json",
+        evidence=list(output.glob("episodes/*/episode.json")),
+        output=tmp_path / "index.json",
+    )
+    index = json.loads((tmp_path / "index.json").read_text())
+    assert index["complete"] is True
+    assert len(index["episodes"]) == 2
+
+
+def test_diagnostic_selection_preserves_parent_plan_and_global_indices(tmp_path):
+    raw = _raw_config(tmp_path)
+    raw["execution"]["resume"] = False
+    config = parse_run_config(raw)
+    inputs = [_input(0), _input(1)]
+    provisional = build_robotics_episode_plan(
+        config, inputs, driver_identity="pending-run-manifest"
+    )
+    run_module._run_robotics_evaluation_replica(
+        config, inputs=inputs, workdir=tmp_path / "worker", selection=[provisional[1].episode_id]
+    )
+    plan = json.loads((tmp_path / "worker" / "plan.json").read_text())
+    assert len(plan["episodes"]) == 2
+    records = list((tmp_path / "worker").glob("episodes/*/result.json"))
+    assert len(records) == 1
+    stored = json.loads(records[0].read_text())
+    assert stored["problem_index"] == 1
+    assert stored["problem_id"] == provisional[1].episode_id
+
+
+@pytest.mark.parametrize("selection", [["unknown"], [], "all", ["x", "x"]])
+def test_invalid_selection_fails_before_resource_construction(tmp_path, monkeypatch, selection):
+    raw = _raw_config(tmp_path)
+    raw["execution"]["resume"] = False
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("invalid assignment must fail before opening resources")
+
+    monkeypatch.setattr(run_module, "compose_robotics_evaluation_resources", unexpected)
+    with pytest.raises(ConfigError, match="episode selection"):
+        run_module._run_robotics_evaluation_replica(
+            parse_run_config(raw), inputs=[_input(0), _input(1)], selection=selection
+        )
+
+
+def test_harness_requires_prepared_dataset_before_model_start(tmp_path, monkeypatch):
+    raw = _harness(tmp_path)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("missing prepared dataset must fail before model startup")
+
+    monkeypatch.setattr(run_module, "compose_robotics_evaluation_resources", unexpected)
+    with pytest.raises(InputDataError, match="dataset.task_payload_path"):
+        run_robotics_evaluation(
+            parse_run_config(raw), inputs=[_real_libero_input(0), _real_libero_input(1)]
+        )
+
+
+@pytest.mark.parametrize("benchmark", ["libero", "liberopro", "robocasa"])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_remote_plans_validate_benchmark_tasks(tmp_path, benchmark, invalid):
+    """Transport must preserve native task validation before any service starts."""
+    raw = (
+        _real_robocasa_config(tmp_path, prediction_horizon=50)
+        if benchmark == "robocasa"
+        else _real_libero_config(tmp_path)
+    )
+    raw["environment"]["options"]["backend"] = {
+        "type": "remote",
+        "options": {"endpoint": "http://127.0.0.1:8080", "version": 2},
+    }
+    profile = raw["evaluation_profile"]
+    profile["benchmark"] = benchmark
+    item = _real_libero_input(0)
+    payload = dict(item.task_payload)
+    payload["benchmark"] = benchmark
+    metadata = payload["backend_metadata"] = dict(payload["backend_metadata"])
+    if benchmark == "robocasa":
+        suite = "atomic_seen"
+        metadata.clear()
+        robosuite = "5ce6643f3092639d08f7b0f90ed1c6a84f50552c"
+        metadata.update(
+            suite=suite,
+            task_index=0,
+            task_name="CoffeeSetupMug",
+            task_order_index=0,
+            source_revision=profile["benchmark_revision"],
+            robosuite_revision=robosuite,
+            protocol="openpi",
+            action_format="robocasa365_12d",
+            split="pretrain",
+            max_episode_steps=200,
+        )
+        payload["environment_version"] = (
+            f"robocasa-{profile['benchmark_revision']}+robosuite-{robosuite}"
+        )
+        if invalid:
+            metadata.pop("action_format")
+        error = "RoboCasa requires action_format"
+    else:
+        suite = "libero_spatial" if benchmark == "libero" else "libero_spatial_object"
+        metadata["suite"] = metadata["problem_folder"] = suite
+        if benchmark == "liberopro":
+            revision = "13613f0cc90e3869b157d34f7a88e7d6041cd423"
+            profile["benchmark_revision"] = metadata["source_revision"] = revision
+            metadata.update(
+                asset_manifest_id="constructed-test-manifest",
+                asset_bddl_path="bddl/task_0.bddl",
+                asset_init_states_path="init_states/task_0.pruned_init",
+                asset_bddl_sha256="a" * 64,
+                asset_init_states_sha256="b" * 64,
+            )
+        if invalid:
+            metadata.pop("bddl_file")
+        error = "LIBERO task metadata is missing.*bddl_file"
+    profile["suites"][0]["name"] = suite
+    raw["execution"]["coverage"]["suites"] = [suite]
+    config = parse_run_config(raw)
+    validate_composition_config(config)
+    inputs = [WorkflowInput(input_id=item.input_id, problem=item.problem, task_payload=payload)]
+    if invalid:
+        with pytest.raises(InputDataError, match=error):
+            build_robotics_episode_plan(config, inputs, driver_identity="direct")
+    else:
+        plan = build_robotics_episode_plan(config, inputs, driver_identity="direct")
+        assert len(plan) == 1
+        assert plan[0].task.benchmark == benchmark
+
+
+@pytest.mark.parametrize("benchmark", ["liberopro", "robocasa"])
+@pytest.mark.parametrize("unsupported", ["formal", "version"])
+def test_remote_migration_keeps_protocol_and_scope_guards(tmp_path, benchmark, unsupported):
+    raw = (
+        _real_robocasa_config(tmp_path, prediction_horizon=50)
+        if benchmark == "robocasa"
+        else _real_libero_config(tmp_path)
+    )
+    raw["evaluation_profile"]["benchmark"] = benchmark
+    raw["environment"]["options"]["backend"] = {
+        "type": "remote",
+        "options": {
+            "endpoint": "http://127.0.0.1:8080",
+            "version": 1 if unsupported == "version" else 2,
+        },
+    }
+    if unsupported == "formal":
+        raw["execution"]["scope"] = "formal"
+    with pytest.raises(ConfigError, match="version=2|diagnostic scope"):
+        validate_composition_config(parse_run_config(raw))

@@ -161,11 +161,16 @@ class RobotEvaluationProfile:
         for name in (
             "camera_height",
             "camera_width",
-            "settling_steps",
             "prediction_horizon",
             "replan_steps",
         ):
             _require_positive_int(getattr(self, name), f"evaluation_profile.{name}")
+
+        if self.benchmark in {"robomme", "robocasa"}:
+            if type(self.settling_steps) is not int or self.settling_steps != 0:
+                raise ProfileError(f"{self.benchmark} requires settling_steps=0")
+        else:
+            _require_positive_int(self.settling_steps, "evaluation_profile.settling_steps")
 
         try:
             action = tuple(self.settling_action)
@@ -196,13 +201,20 @@ class RobotEvaluationProfile:
         if self.initial_state_selection not in {
             "rollout_index",
             "rollout_index_mod_available",
-            "prepared_scenario",
+            "task_stream",
         }:
             raise ProfileError("evaluation_profile.initial_state_selection is unsupported")
-        if self.initial_state_selection == "prepared_scenario" and (
-            self.benchmark != "robocasa" or self.simulator_seed_scope != "episode"
+        if self.initial_state_selection == "task_stream" and self.benchmark != "robocasa":
+            raise ProfileError("task_stream is the RoboCasa OpenPI reset protocol")
+        if self.benchmark == "robocasa" and (
+            self.initial_state_selection != "task_stream"
+            or self.simulator_seed_scope != "task_environment"
+            or self.invalid_episode_retries != 0
         ):
-            raise ProfileError("prepared_scenario requires RoboCasa with episode-scoped seeds")
+            raise ProfileError(
+                "RoboCasa requires task_stream, task_environment seeds and no episode retries; "
+                "regenerate legacy prepared scenarios as task rows"
+            )
         if self.success_metric != "backend_task_success":
             raise ProfileError("evaluation_profile.success_metric must be 'backend_task_success'")
 

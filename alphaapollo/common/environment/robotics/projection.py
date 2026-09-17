@@ -220,7 +220,14 @@ def agent_observation_payload(observation: PublicRobotObservation) -> dict[str, 
 
     if not isinstance(observation, PublicRobotObservation):
         raise TypeError("observation must be a PublicRobotObservation")
-    return {"visible_views": [view.name for view in observation.rgb_views]}
+    payload = {"visible_views": [view.name for view in observation.rgb_views]}
+    if observation.history:
+        payload.update(
+            history_frames=len(observation.history),
+            exec_start_idx=observation.exec_start_idx,
+            history_access="review_history / inspect_image by observation ID",
+        )
+    return payload
 
 
 def observation_to_payload(observation: PublicRobotObservation) -> dict[str, Any]:

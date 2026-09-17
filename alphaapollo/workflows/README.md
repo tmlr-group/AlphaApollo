@@ -26,6 +26,9 @@ alphaapollo/workflows/
 │   ├── backends.py   # Simulator backend validation and construction.
 │   ├── providers.py  # VLA/perception validation and construction.
 │   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
+│   ├── harness.py    # Upstream Direct launch, sharding and result checks.
+│   ├── parallel.py   # Independent diagnostic AlphaApollo worker processes.
+│   ├── merge.py      # Frozen-plan evidence validation and private index output.
 │   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
 │   ├── workflow.py   # Shared WorkflowExecutor adapter within a borrowed Episode.
 │   └── ensemble.py   # Independent replicas, output selection, and aggregation.
@@ -53,6 +56,11 @@ other Hydra config groups, rather than inside the execution package.
 `config.py` owns configuration models and pure option guards. `data.py` keeps the
 public/private projection beside its input loader. Each resource family keeps
 its validation beside construction, so an accepted option has one owner.
+
+Container build/run/exec belongs to
+`alphaapollo.common.execution.robotics.containers`; it owns images and container
+cleanup without importing Workflow orchestration. Experiment comparisons and
+acceptance reports live in `examples/robotics/acceptance.py`.
 
 ### Resource ownership
 

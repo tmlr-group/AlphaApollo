@@ -44,6 +44,9 @@ tmp/
 # Local workflow run artifacts (trajectories, per-run result.json, reports).
 # Runs are reproducible from the config + seed; the outputs are not source.
 runs/
+# Checked-in workflow recipes are source configuration, not run outputs.
+!examples/robotics/configs/runs/
+!examples/robotics/configs/runs/*.yaml
 
 # Apollo-Bio: downloaded weights, raw archives and generated mini subsets stay local.
 examples/bio/data/
@@ -52,3 +55,12 @@ examples/bio/models/
 .apollo-bio-legacy/
 # Prepared datasets are reproducible from their pinned source revision + manifest.
 data/
+
+# Retired simulator checkouts may remain as operator-owned local backups.
+/third_party/libero/
+/third_party/liberopro/
+/third_party/calvin/
+/third_party/calvin_env/
+/third_party/robocasa/
+/third_party/robosuite/
+/third_party/robomme_benchmark/

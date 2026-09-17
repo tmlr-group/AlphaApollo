@@ -37,7 +37,7 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
     if resource.type == "fake":
         _fake_robot_backend_spec(value)
         return
-    if resource.type not in {"libero", "remote", "robocasa"}:
+    if resource.type not in {"libero", "remote", "robocasa", "harness", "robomme"}:
         raise ConfigError(
             "environment.options.backend.type must be 'fake', 'libero', 'remote', or "
             f"'robocasa', got {resource.type!r}"
@@ -46,6 +46,17 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
         raise ConfigError(
             f"environment.options.artifact_root is required for a {resource.type} backend"
         )
+    if resource.type == "harness":
+        _validate_libero_backend_options(resource.options)
+        return
+    if resource.type == "robomme":
+        _closed_options(
+            resource.options,
+            allowed=set(),
+            required=set(),
+            where="environment.options.backend.options",
+        )
+        return
     if resource.type == "robocasa":
         _validate_robocasa_backend_options(resource.options)
         return
@@ -54,11 +65,19 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
         return
     options = _closed_options(
         resource.options,
-        allowed={"endpoint", "timeout_s"},
+        allowed={"endpoint", "timeout_s", "version", "adapter"},
         required={"endpoint"},
         where="environment.options.backend.options",
     )
     _non_empty_string(options["endpoint"], "environment.options.backend.options.endpoint")
+    version = options.get("version", 1)
+    if type(version) is not int or version not in {1, 2}:
+        raise ConfigError("environment.options.backend.options.version must be 1 or 2")
+    if "adapter" in options:
+        if options["adapter"] != "harness":
+            raise ConfigError("native was removed; remote adapter must be 'harness'")
+        if version != 2:
+            raise ConfigError("remote adapter selection requires protocol version=2")
     timeout = options.get("timeout_s")
     if timeout is not None and (
         isinstance(timeout, bool)
@@ -259,10 +278,14 @@ def _libero_robot_backend(
     artifact_store: object,
     camera_height: int | None = None,
     camera_width: int | None = None,
+    benchmark: str = "libero",
+    seed_scope: str = "task_environment",
+    gripper_rule: str = "continuous",
 ) -> object:
     """Build the in-process LIBERO simulator backend at the composition boundary."""
 
-    from alphaapollo.common.execution.robotics.backends import LiberoBackend
+    from alphaapollo.common.execution.robotics.backends.libero import LiberoBackend
+    from alphaapollo.common.execution.robotics.backends.liberopro import LiberoProBackend
     from alphaapollo.common.execution.workspace import ArtifactStore
 
     if not isinstance(artifact_store, ArtifactStore):
@@ -272,7 +295,10 @@ def _libero_robot_backend(
         raise ConfigError("environment.options.backend.type must be 'libero'")
     _validate_libero_backend_options(resource.options)
     options = dict(resource.options)
-    return LiberoBackend(
+    kind = LiberoProBackend if benchmark == "liberopro" else LiberoBackend
+    return kind(
+        seed_scope=seed_scope,
+        gripper_rule=gripper_rule,
         artifact_store=artifact_store,
         camera_height=(
             options.get("camera_height", 256) if camera_height is None else camera_height
@@ -295,7 +321,7 @@ def _robocasa_robot_backend(
 ) -> object:
     """Build the in-process RoboCasa simulator backend at the composition boundary."""
 
-    from alphaapollo.common.execution.robotics.backends import RoboCasaBackend
+    from alphaapollo.common.execution.robotics.backends.robocasa import RoboCasaBackend
     from alphaapollo.common.execution.workspace import ArtifactStore
 
     if not isinstance(artifact_store, ArtifactStore):
@@ -321,6 +347,8 @@ def _robocasa_robot_backend(
 
 def _remote_robot_backend(
     value: object,
+    *,
+    artifact_store: object = None,
 ) -> object:
     """Build the generic remote backend over the canonical HTTP RPC transport."""
 
@@ -334,22 +362,48 @@ def _remote_robot_backend(
         raise ConfigError("environment.options.backend.type must be 'remote'")
     options = _closed_options(
         resource.options,
-        allowed={"endpoint", "timeout_s"},
+        allowed={"endpoint", "timeout_s", "version", "adapter"},
         required={"endpoint"},
         where="environment.options.backend.options",
     )
     endpoint = options["endpoint"]
     _non_empty_string(endpoint, "environment.options.backend.options.endpoint")
+    adapter = options.get("adapter")
+    if "adapter" in options:
+        if adapter != "harness":
+            raise ConfigError("native was removed; remote adapter must be 'harness'")
+        if options.get("version", 1) != 2:
+            raise ConfigError("remote adapter selection requires protocol version=2")
     timeout = options.get("timeout_s")
     transport = HttpRobotRpcTransport(
         endpoint,
         default_timeout_s=30.0 if timeout is None else float(timeout),
     )
+    backend = None
     try:
-        return RemoteBackend(
+        backend = RemoteBackend(
             transport,
             timeout_s=None if timeout is None else float(timeout),
+            version=options.get("version", 1),
+            artifact_store=artifact_store,
         )
+        if adapter is not None:
+            capabilities = backend.probe()
+            benchmark = capabilities.get("benchmark")
+            expected = "harness"
+            if (
+                benchmark not in {"libero", "liberopro", "robocasa", "robomme", "calvin"}
+                or capabilities.get("backend") != expected
+            ):
+                raise ConfigError(
+                    f"remote adapter {adapter!r} requires a benchmark worker with backend "
+                    f"{expected!r}; observed {capabilities.get('backend')!r}, "
+                    f"benchmark={capabilities.get('benchmark')!r}"
+                )
+        return backend
     except BaseException:
-        transport.close()
+        if backend is not None:
+            backend.close()
+        else:
+            transport.close()
         raise

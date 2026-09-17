@@ -1,292 +1,329 @@
-# Robotics environment installation
+# Robotics simulator containers
 
-AlphaApollo installs each domain through `requirements/install.sh`, while the
-domain directory owns its manifest, lockfile, and verification. Robotics is the
-first implementation of that contract.
+All five robotics simulators use one environment manager backed by the pinned
+[VLA evaluation harness](../../third_party/vla-evaluation-harness). AlphaApollo
+continues to own planners, public tools, episode lifecycle and evidence.
+Model services such as OpenPI and MME remain separate environments.
 
-This document covers the complete diagnostic path: install the evaluator,
-prepare LIBERO data, validate the isolated OpenPI server, run one Direct and one
-Agentic Episode, and inspect their evidence.
+## Prerequisites and sources
 
-## Supported target
+Use Linux with a working OCI engine. Rootless Podman is the default; its user
+namespace, image storage and networking prerequisites must be available to the
+operator. Docker can be selected explicitly if the operator has daemon access.
+GPU runs also need the host NVIDIA driver and working engine GPU/CDI support.
+The CLI validates configuration and records engine failures; it does not install
+system packages or grant daemon permissions.
 
-```text
-Operating system: Ubuntu 22.04, Linux x86_64
-Python:           3.11
-Domain:           robotics
-Environment:      libero
-Virtual env:      .venv-robotics
-```
-
-The supported command is:
+Initialize the required pinned submodules:
 
 ```bash
-bash requirements/install.sh robotics --env libero
+git submodule update --init third_party/vla-evaluation-harness
 ```
 
-`--env` selects a simulator/runtime compatibility target. It does not select or
-download a dataset. Any other value, `all` included, fails explicitly until its Python,
-robosuite, MuJoCo, and rendering stacks have independent compatibility
-evidence.
+The harness revision is `5cf77e86884d3efa2a398c55343338dd6701c748`.
+The manager derives simulator images from its Dockerfiles and applies a thin
+compatibility layer to retain AlphaApollo's existing source pins and Python
+compatibility. These are **adapted harness images**, not pristine upstream images.
+Source and import checks still fail when the runtime differs from the selected
+benchmark contract.
+The image prefers its conda environment's shared libraries while preserving
+the base image library paths. This keeps SQLite/ICU and the C++ runtime
+compatible when the simulator is started directly with Python.
 
-## System prerequisites
+| Manager environment | Simulator |
+| --- | --- |
+| `libero` | Official LIBERO |
+| `liberopro` | LIBERO-Pro |
+| `calvin` | CALVIN and its environment |
+| `robocasa` | RoboCasa365; uses upstream `Dockerfile.robocasa365` |
+| `robomme` | Official RoboMME public-test simulator |
 
-Install Git, Python 3.11, [uv](https://docs.astral.sh/uv/), a compiler toolchain,
-FFmpeg, and the native libraries required by the selected MuJoCo rendering
-backend before running the repository installer. These packages are
-administrator-owned; the installer never invokes `sudo`.
+Every environment has a benchmark-specific harness bridge. CALVIN has no
+matching AlphaApollo VLA adapter or complete evaluation profile. RoboCasa uses
+one official OpenPI protocol for Direct and Agent evaluation. See
+[protocol boundaries](robotics-harness.md#robocasa-and-calvin-protocol-boundaries).
 
-For an Ubuntu OSMesa host, the CI profile uses:
+The installer also accepts `robocasa365` as a compatibility alias.
+This does not select the older, incompatible RoboCasa API.
+
+## Build
+
+Choose an operator-owned absolute data-disk directory before invoking the
+manager. `--root` is required for every operation; keep caches, image build
+material and run artifacts there.
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y \
-  build-essential \
-  ffmpeg \
-  libgl1-mesa-dev \
-  libglew-dev \
-  libglfw3-dev \
-  libosmesa6-dev \
-  patchelf
-```
-
-The installation itself does not require an NVIDIA GPU. A host using NVIDIA
-EGL can set `MUJOCO_GL=egl` and `PYOPENGL_PLATFORM=egl` for verification.
-
-## Clean installation
-
-Set the rendering backend before installation because verification opens a real
-simulator. From the AlphaApollo repository root, an OSMesa host can run:
-
-```bash
-bash requirements/install.sh robotics --env libero
-```
-
-On an NVIDIA EGL host, run the same installer with the GPU selection exported:
-
-```bash
-export MUJOCO_GL=egl
-export PYOPENGL_PLATFORM=egl
-export MUJOCO_EGL_DEVICE_ID=0
-export MPLBACKEND=Agg
-bash requirements/install.sh robotics --env libero
-```
-
-The installer performs the following bounded operations:
-
-```text
-validate domain and --env before side effects
-        │
-initialize pinned third_party/libero and third_party/openpi sources
-        │
-verify source revisions, sentinel files, and clean worktrees
-        │
-sync requirements/robotics/uv.lock into .venv-robotics
-        │
-write .venv-robotics/libero/config.yaml
-        │
-register the pinned LIBERO source in the venv's site-packages
-        │
-create Robosuite's venv-local private macros before its first import
-        │
-run uv dependency checks
-        │
-verify package origins and one LIBERO reset/observe/step
-```
-
-The private macros match Robosuite's own setup mechanism and prevent its first
-import from contending for the shared `/tmp/robosuite.log` on multi-user hosts.
-
-The two Python environments stay separate:
-
-```text
-.venv-robotics
-└── AlphaApollo + LIBERO evaluator + CPU Torch 2.5.1 + OpenPI client
-
-third_party/openpi/.venv
-└── pinned OpenPI model server + JAX + CUDA
-```
-
-The OpenPI submodule is initialized only because its lightweight client is a
-local pinned dependency. The installer does not initialize OpenPI's nested
-training/evaluator submodules and does not create `third_party/openpi/.venv`.
-The pinned LIBERO release has a nested source tree that its package metadata
-does not expose, so the installer writes one environment-local `.pth` file. The
-verifier requires that file to contain only this checkout's pinned LIBERO path.
-
-Use a different environment path or Python executable when needed:
-
-```bash
+export ROBOTICS_ROOT=/your/data/tmp/robotics
 bash requirements/install.sh robotics --env libero \
-  --venv /absolute/path/to/robotics-venv \
-  --python /absolute/path/to/python3.11
+  --engine podman --root "$ROBOTICS_ROOT"
 ```
 
-An existing directory without AlphaApollo's environment marker is never
-overwritten. Re-running against an environment created for the same repository
-and target is idempotent. `--skip-verify` skips dependency and simulator checks;
-it is intended only for diagnosing a host that cannot render yet.
-
-## Activate and re-verify
-
-The LIBERO configuration is stored inside the selected virtual environment, not
-under `~/.libero`. Set its location before importing LIBERO:
+The wrapper needs only a bootstrap Python and invokes the manager's script
+directly, avoiding an AlphaApollo dependency bootstrap just to build an image.
+Use `--python PATH` if needed. With AlphaApollo already installed, the equivalent
+command is:
 
 ```bash
-source .venv-robotics/bin/activate
-export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
-export MUJOCO_GL=osmesa
-export PYOPENGL_PLATFORM=osmesa
-export MPLBACKEND=Agg
-
-python -I requirements/robotics/verify.py
+python -m alphaapollo.common.execution.robotics.containers build \
+  --env libero --engine podman --root "$ROBOTICS_ROOT"
 ```
 
-On an NVIDIA EGL host, replace the two `osmesa` values with `egl`.
+Use `--engine docker` for Docker. Each environment has its own image; image
+identity and command evidence are retained in the manager's receipts.
+A failed build is a failed build, not proof that a simulator is ready. Five
+implemented recipes do not mean five environments have passed real validation.
+A successful base-image GPU preflight establishes engine/device visibility
+only; each simulator still needs its own source, rendering and reset/step checks.
 
-The verification refuses:
+The former simulator `--venv`, `--source` and `--skip-verify` options are
+rejected. Host simulator virtual environments and duplicated uv dependency locks
+are no longer part of the supported setup. The migration leaves any existing
+operator environments intact.
 
-- Python or compatibility-defining package version drift;
-- a GPU-enabled Torch build in the evaluator environment;
-- LIBERO, AlphaApollo, or OpenPI client imports from foreign sources;
-- changed or incorrectly pinned submodule checkouts;
-- a home-directory or foreign LIBERO configuration;
-- a simulator that cannot reset, publish an observation, execute one action,
-  and close cleanly.
+### Optional Git cache for slow networks
 
-## Prepare LIBERO data
+Podman builds can reuse verified local Git objects with `--mirror`. This
+optional flag is accepted by `containers build` only; normal builds are
+unchanged. The directory must be an absolute path at or below
+`$ROBOTICS_ROOT/builds/mirrors`.
 
-Environment installation does not download or prepare any of the following:
-
-```text
-LIBERO demonstration datasets
-OpenPI checkpoints
-model or dataset caches
-```
-
-Create the integrity-checked evaluator inputs in the Robotics environment:
+For LIBERO, start from an existing, independently verified official checkout
+containing the pinned commit. The destination below must be new:
 
 ```bash
-source .venv-robotics/bin/activate
-export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
-export MUJOCO_GL=egl
-export PYOPENGL_PLATFORM=egl
-export MUJOCO_EGL_DEVICE_ID=0
-export MPLBACKEND=Agg
-
-python -m alphaapollo.data_preprocess.robotics.prepare_libero \
-  --suite libero_spatial \
-  --environment-version libero-runtime-v1 \
-  --output-root /absolute/path/to/prepared-data
+export LIBERO_CHECKOUT=/path/to/verified/libero-checkout
+export ROBOTICS_MIRRORS="$ROBOTICS_ROOT/builds/mirrors"
+mkdir -p "$ROBOTICS_MIRRORS"
+git clone --bare --no-hardlinks "$LIBERO_CHECKOUT" "$ROBOTICS_MIRRORS/libero"
+git --git-dir="$ROBOTICS_MIRRORS/libero" remote set-url origin \
+  https://github.com/Lifelong-Robot-Learning/LIBERO.git
+python -m alphaapollo.common.execution.robotics.containers build \
+  --env libero --engine podman --root "$ROBOTICS_ROOT" --mirror "$ROBOTICS_MIRRORS"
 ```
 
-Use OSMesa instead of EGL on a CPU host. The resulting dataset root for the
-commands below is `/absolute/path/to/prepared-data/libero_spatial/v1`.
+Each required source has a bare repository named for that source: `libero`;
+`liberopro`; `calvin` and `calvin_env`; `robocasa` and `robosuite`; or
+`robomme_benchmark` and `maniskill`, depending on the selected environment.
+The manager checks the exact official origin, target commit and complete
+reachable objects, and rejects borrowed objects or partial/promisor repositories.
 
-## Validate the OpenPI server on NVIDIA
+Git mirrors and transport configuration are mounted read-only during the build
+only; runtime containers do not mount them. The build receipt records the
+selected mirror origins and commits. This is a Git download cache, not a fully
+offline build: base images, Python dependencies, assets and uncatalogued nested
+repositories such as CALVIN's `tacto` can still need network access. A cached
+build still requires the usual real simulator checks afterward.
 
-The real OpenPI server continues to use its independent upstream environment:
+## NVIDIA runtime selection
+
+With a recent Podman installation and a working NVIDIA CDI specification, omit
+`--runtime`. The manager requests the single device
+`nvidia.com/gpu=$SIMULATOR_GPU`. Having Podman installed does not by itself
+establish CDI availability.
+
+Older installations, including Podman 3.4.4 without usable CDI, need the explicit
+legacy NVIDIA runtime. Both `run` and GPU `exec` accept
+`--runtime "$NVIDIA_RUNTIME"`. Select the installed executable and make a
+task-local copy of its system configuration:
 
 ```bash
-./examples/robotics/services/setup_openpi_server.sh
+export NVIDIA_RUNTIME="$(command -v nvidia-container-runtime)"
+export NVIDIA_RUNTIME_CONFIG=/path/to/system/nvidia-container-runtime/config.toml
+export NVIDIA_TASK_CONFIG="$ROBOTICS_ROOT/config/nvidia-container-runtime/config.toml"
+mkdir -p "$(dirname "$NVIDIA_TASK_CONFIG")"
+cp -n "$NVIDIA_RUNTIME_CONFIG" "$NVIDIA_TASK_CONFIG"
 ```
 
-That command resolves `third_party/openpi/uv.lock` into
-`third_party/openpi/.venv`. JAX, CUDA, checkpoint loading, and real policy
-inference do not enter `.venv-robotics` or `requirements/robotics/uv.lock`.
+Use the actual system config path for `NVIDIA_RUNTIME_CONFIG`. Edit only the
+copied task config, preserving its other settings. Set these keys in their
+existing tables; this is a fragment, not a replacement for the whole file:
 
-For the manual GPU smoke, start the server in one terminal:
+```toml
+[nvidia-container-cli]
+no-cgroups = true
+
+[nvidia-container-runtime]
+mode = "legacy"
+```
+
+The rootless legacy runtime needs `no-cgroups = true` because it cannot manage
+the host's device cgroups. The launcher passes
+`XDG_CONFIG_HOME=$ROBOTICS_ROOT/config` to the engine/runtime, so NVIDIA reads
+this task-local configuration. No system configuration under `/etc` is edited,
+and the launcher does not create or modify the NVIDIA config automatically.
+An existing task config is not overwritten by the copy command.
+
+After building the selected image, explicitly select the same runtime for
+both the worker and any GPU readiness check:
 
 ```bash
-export OPENPI_DATA_HOME=/absolute/writable/openpi-cache
-./examples/robotics/services/serve_openpi_server.sh \
-  --checkpoint gs://openpi-assets/checkpoints/pi05_libero \
-  --checkpoint-identity openpi-assets/pi05_libero \
-  --host 127.0.0.1 \
-  --port 8000
+python -m alphaapollo.common.execution.robotics.containers run \
+  --env libero --engine podman --root "$ROBOTICS_ROOT" \
+  --runtime "$NVIDIA_RUNTIME" --gpu "$SIMULATOR_GPU" --port 8766 \
+  --artifacts "$ROBOTICS_ROOT/runs/libero-001/artifacts"
 ```
-
-After `/healthz` is ready, run one real inference from another terminal:
 
 ```bash
-source .venv-robotics/bin/activate
-python examples/robotics/services/smoke_openpi_server.py \
-  --host 127.0.0.1 \
-  --port 8000 \
-  --expected-checkpoint-identity openpi-assets/pi05_libero \
-  --ready-timeout-s 1800 \
-  --infer-timeout-s 600
+python -m alphaapollo.common.execution.robotics.containers exec \
+  --env libero --engine podman --root "$ROBOTICS_ROOT" \
+  --runtime "$NVIDIA_RUNTIME" --gpu "$SIMULATOR_GPU" -- \
+  python /opt/alphaapollo/requirements/robotics/verify.py
 ```
 
-Stop this manual server with Ctrl-C before starting a canonical run. The
-shipped run leaves select the managed `local` deployment and therefore launch
-and stop OpenPI themselves. See
-[`examples/robotics/README.md`](../../examples/robotics/README.md#official-openpi-policy-server)
-for server security, provenance, and remote-deployment details.
+The manager restricts the exposed physical GPU and uses logical device 0 inside
+the container. Confirm actual device visibility with the selected runtime; the
+legacy configuration and a successful base-image GPU preflight do not establish
+simulator rendering or reset/step success. CPU `exec` omits both `--gpu` and
+`--runtime`.
 
-## Run one Direct Episode
+## Start a worker
 
-Set the common inputs once. The dataset path is the concrete build containing
-`manifest.json`, not its parent output directory:
+The commands below use the default CDI path. On legacy Podman, add the explicit
+`--runtime "$NVIDIA_RUNTIME"` argument described above to every GPU run/exec.
+Select one authorized physical GPU explicitly. The manager exposes that device
+to the container and starts AlphaApollo's remote simulator worker:
 
 ```bash
-source .venv-robotics/bin/activate
-export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
-export MUJOCO_GL=egl
-export PYOPENGL_PLATFORM=egl
-export MUJOCO_EGL_DEVICE_ID=0
-export MPLBACKEND=Agg
-
-export ALPHAAPOLLO_LIBERO_DATASET=/absolute/path/to/prepared-data/libero_spatial/v1
-export ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT=/absolute/path/to/run/artifacts
-export ALPHAAPOLLO_OPENPI_CHECKPOINT=gs://openpi-assets/checkpoints/pi05_libero
-export ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY=openpi-assets/pi05_libero
-export OPENPI_DATA_HOME=/absolute/writable/openpi-cache
-
-export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/direct
-python -m alphaapollo.workflows.main \
-  --config examples/robotics/configs/runs/libero_openpi_pi05_direct.yaml \
-  --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
-  --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/direct'
+python -m alphaapollo.common.execution.robotics.containers run \
+  --env libero --engine podman --root "$ROBOTICS_ROOT" \
+  --gpu "$SIMULATOR_GPU" --port 8766 \
+  --artifacts "$ROBOTICS_ROOT/runs/libero-001/artifacts"
 ```
 
-Coverage uses `<suite>:<task_index>:<task_name>` from the private task metadata,
-not the hashed `task_uid` in the public dataset. The command above selects the
-same official task used by the installation smoke. Omit the `record_dir`
-override only when dense step traces and video are not required.
+Every `run` defaults to `--adapter harness`. The manager passes the
+benchmark domain to the worker as `--backend`
+(`libero`, `liberopro`, `robocasa`, `robomme` or `calvin`).
+Each domain's module or package calls its actual upstream benchmark.
+`backends/harness.py` owns shared source checks and lifecycle and retains the
+legacy LIBERO alias. For example, the default LIBERO path is `backends/libero/` →
+`vla_eval.LIBEROBenchmark` → LIBERO. The existing image and build receipt
+remain usable. This runtime selection does not change the separate
+upstream Direct-runner entrypoint.
 
-## Run one Agentic Episode
+`examples/robotics/run_libero.sh` matches the default with remote
+`adapter: harness`, diagnostic profile `harness_pi05_libero_v1` and
+`simulator_seed_scope: episode`. It checks the worker's actual adapter.
 
-Agentic evaluation additionally requires an OpenAI-compatible reasoning
-endpoint. Use new run and record directories:
+All benchmark workers use harness adapters. The retired `--adapter native`
+option is rejected. `--depth` enables LIBERO/LIBERO-Pro and RoboCasa geometry.
+LIBERO recording uses `--record-dir` under the container root's `outputs`
+directory. `--seed-scope task_environment --gripper-rule continuous` preserves
+older LIBERO protocol choices; the profile must match the worker's seed scope.
+RoboCasa uses its shared official OpenPI benchmark: task-scoped seed 7,
+consecutive resets, no settling, and first-success termination. Old fixed-scene
+rows require regeneration. The `backends.robocasa` and `backends.libero` class
+imports remain unchanged. CALVIN still requires compatible model/profile composition.
+
+CALVIN workers require the simulator validation dataset at
+`$ROBOTICS_ROOT/data/calvin/dataset/validation`. The manager passes this mounted
+directory as the CALVIN-only worker option `--dataset`; keep prepared chain
+JSONL files separate. Building the image does not download or validate this
+dataset, and this backend route still has no complete AlphaApollo CALVIN model
+adapter/profile.
+
+Prepared datasets, artifacts and any explicit output paths must be under the
+chosen root: use its `data/` subtree for prepared data. The `data/`, `outputs/`,
+`verify/`, `tmp/` and `cache/` subdirectories and the explicitly selected artifact
+directory are mounted at the **same absolute paths** inside the container.
+Engine storage and build receipts are not exposed to arbitrary container commands.
+AlphaApollo code and verification scripts are mounted read-only;
+host simulator source trees are not injected over the image's sources.
+`ALPHAAPOLLO_ROBOTICS_SOURCES=/opt/alphaapollo/sources` selects canonical
+container sources; an explicit source root never falls back to host checkouts.
+
+Configure the evaluator's existing remote backend with protocol `version: 2`
+and base URL `http://127.0.0.1:8766`. Host evaluation through this remote backend
+remains diagnostic; a built image does not expand its formal scope.
+The transport appends `/call`; do not put
+`/call` in the base URL. Planners and model services retain their existing APIs.
+A worker belongs to one evaluation run: run shutdown closes its backend
+permanently. Start a fresh worker for the next run, even if an old HTTP listener
+remains reachable. Parallel runs require independent simulator services. Shared model services
+require the explicit session-isolated batch contract described in the
+[harness guide](robotics-harness.md).
+
+## Explicit readiness checks
+
+`exec` runs a command in the selected simulator image. It does not install
+planner or model packages. For example, exercise a real LIBERO reset, observe
+and one action:
 
 ```bash
-export ALPHAAPOLLO_AGENT_BASE_URL=http://127.0.0.1:8001/v1
-export ALPHAAPOLLO_AGENT_API_KEY=EMPTY
-export ALPHAAPOLLO_AGENT_MODEL=served-model
-
-export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/agentic
-python -m alphaapollo.workflows.main \
-  --config examples/robotics/configs/runs/libero_openpi_pi05_agentic.yaml \
-  --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
-  --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/agentic'
+python -m alphaapollo.common.execution.robotics.containers exec \
+  --env libero --engine podman --root "$ROBOTICS_ROOT" --gpu "$SIMULATOR_GPU" -- \
+  python /opt/alphaapollo/requirements/robotics/verify.py
 ```
 
-## Run a configured Workflow in one Episode
+This checks the pinned Git source and import location and always closes the
+backend. Installed package versions are reported from the image; no second
+AlphaApollo simulator lock is maintained.
 
-The opt-in `libero_openpi_pi05_workflow.yaml` leaf runs planning, execution,
-AgentVerifier review and bounded retries through the shared Workflow executor.
-Use the same dataset, deployment and model variables as above:
+RoboCasa's `requirements/robotics-robocasa/verify.py` checks pinned sources
+and imports only. Scene construction needs the official runtime assets and a
+working renderer, and remains a separate test. RoboMME provides a real
+reset/step check in [its setup guide](../../requirements/robotics-robomme/README.md).
+Readiness checks do not load a policy, establish task success, prove throughput,
+or authorize formal publication. Existing diagnostic/formal gates are unchanged.
+
+### RoboCasa365 assets
+
+The pinned upstream asset downloader can exhaust three download attempts, print
+an error and return with exit status zero. Therefore a successful Docker build
+or download command does **not** establish that the kitchen assets are present
+and usable. The image receipt remains `runtime_verified: false`.
+
+To reuse an already downloaded RoboCasa asset tree, pass `--assets` to a
+Podman build:
 
 ```bash
-export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/workflow
-export ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT=/absolute/path/to/run/workflow-artifacts
-
-python -m alphaapollo.workflows.main \
-  --config examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml \
-  --set 'execution.coverage.tasks=["libero_spatial:3:pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate"]' \
-  --set 'environment.options.backend.options.record_dir=/absolute/path/to/record/workflow'
+python alphaapollo/common/execution/robotics/containers.py build \
+  --env robocasa --engine podman --root "$ROBOTICS_ROOT" \
+  --assets /absolute/path/to/robocasa/models/assets
 ```
+
+This build-only option requires nonempty `textures/`, `fixtures/`, `objects/`
+and `generative_textures/` directories. Symlinks, special files and embedded
+Git metadata are rejected. The cache is mounted read-only; Git-tracked files
+in the pinned simulator checkout are preserved. Every cache file's name and
+content contributes to the build-cache digest, and copied payload bytes are
+checked against that digest during the build. The receipt records the supplied
+path, digest, file count and byte count under `assets`. Keep the cache unchanged
+until the build finishes. Without `--assets`, the upstream downloader runs as
+usual. This option is independent of `--mirror`, which supplies Git objects.
+
+A content digest identifies the supplied cache; it does not certify its origin
+or completeness. The image still needs the real reset/step check below, and
+its receipt remains `runtime_verified: false`.
+
+After building RoboCasa365, run the source/import verifier and then exercise a
+real scene reset and at least one action through the RoboCasa harness worker
+using a task from the new OpenPI catalog and rollout zero. Inspect the resulting canonical evidence and rendered
+artifacts. `requirements/robotics-robocasa/verify.py` alone does not perform
+that scene check. Until the real reset/step succeeds, report asset/rendering
+readiness as unverified; do not infer readiness from downloader logs or exit
+status.
+
+## Model services and evaluation
+
+OpenPI uses its pinned model runtime and checkpoint setup from
+[the example guide](../../examples/robotics/README.md). MME uses the policy branch
+of the [RoboMME installer](../../requirements/robotics-robomme/README.md).
+Neither service is folded into simulator containers.
+
+Continue using the existing prepared datasets, complete evaluation configs,
+Agent/Pi integrations and canonical evidence readers. See
+[the harness integration guide](robotics-harness.md) for Direct reuse, explicit
+parallel workers and strict result collection, and
+[RoboMME evaluation](robotics-robomme.md) for its history and action protocol.
+
+## Workflow and ensemble evaluation
+
+The canonical evaluation entry supports staged workflows and ensembles after
+the container migration. Configure the dataset, model service and matching
+simulator worker as described in the
+[example guide](../../examples/robotics/README.md#workflow-configuration).
+The `libero_openpi_pi05_workflow.yaml` leaf supplies planning, execution,
+AgentVerifier review and bounded retries.
 
 Stages share one reset/settling operation, current observations and the
 controller's cumulative action budget. `finish` ends only the current stage;
@@ -351,80 +388,3 @@ the programmatic API returns the report without raising. Execution or evidence
 errors retain the existing `FAILED` behavior. The `first` strategy continues to
 select the first replica's actual Episode, including an empty-text output. No
 strategy synthesizes a textual vote or selects a fallback using the oracle.
-
-When recording is enabled, its initially empty directory contains:
-
-```text
-<record-dir>/episode-*/episode.json
-<record-dir>/episode-*/trace.jsonl
-<record-dir>/episode-*/episode.mp4
-```
-
-Validate each pair of directories rather than relying only on a zero process
-exit code. Recorder flush errors are recorded in metadata and do not replace an
-otherwise authoritative simulator transition:
-
-```bash
-export ALPHAAPOLLO_ACCEPTANCE_RUN_DIR=/absolute/path/to/run/direct
-export ALPHAAPOLLO_ACCEPTANCE_RECORD_DIR=/absolute/path/to/record/direct
-
-python - <<'PY'
-import hashlib
-import json
-import os
-from pathlib import Path
-
-run_dir = Path(os.environ["ALPHAAPOLLO_ACCEPTANCE_RUN_DIR"]).resolve()
-record_dir = Path(os.environ["ALPHAAPOLLO_ACCEPTANCE_RECORD_DIR"]).resolve()
-
-def load(path: Path):
-    return json.loads(path.read_text(encoding="utf-8"))
-
-def exactly_one(root: Path, pattern: str) -> Path:
-    paths = sorted(root.glob(pattern))
-    if len(paths) != 1:
-        raise SystemExit(f"expected one {pattern} under {root}, found {len(paths)}")
-    return paths[0]
-
-load(run_dir / "run_manifest.json")
-report = load(run_dir / "report.json")
-if report.get("status") != "DIAGNOSTIC_COMPLETE":
-    raise SystemExit(f"run is not complete: {report.get('status')!r}")
-
-result_path = exactly_one(run_dir, "episodes/*/result.json")
-evidence_path = exactly_one(run_dir, "episodes/*/episode.json")
-result = load(result_path)
-load(evidence_path)
-evaluation = result.get("evaluation", {})
-if evaluation.get("validity") != "VALID":
-    raise SystemExit(f"Episode is not valid: {evaluation.get('validity')!r}")
-if Path(result["trajectory_location"]).resolve() != evidence_path.resolve():
-    raise SystemExit("result trajectory_location does not identify Episode evidence")
-digest = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
-if evaluation.get("evidence_digest") != digest:
-    raise SystemExit("Episode evidence digest does not match result.json")
-
-record_episode = exactly_one(record_dir, "episode-*")
-metadata = load(record_episode / "episode.json")
-summary = metadata.get("summary", {})
-if summary.get("video_error"):
-    raise SystemExit(f"video flush failed: {summary['video_error']}")
-if int(summary.get("frames_recorded", 0)) < 1:
-    raise SystemExit("recorder wrote no frames")
-for name in ("trace.jsonl", "episode.mp4"):
-    path = record_episode / name
-    if not path.is_file() or path.stat().st_size < 1:
-        raise SystemExit(f"recording output is missing or empty: {path}")
-print("diagnostic Episode evidence is complete")
-PY
-```
-
-Repeat the validator with the Agentic directories. Direct and Agentic must not
-share run or record directories. The Workflow rejects stale evidence in its
-run directory before acquiring simulator or model resources; the recorder does
-not reject stale files, so the operator must provide an absent or empty record
-directory. These recipes are diagnostic only: the OpenPI handshake reports the
-public checkpoint label with `checkpoint_identity_verified: false`, so a
-`formal` scope is rejected rather than silently treated as verified. A valid
-diagnostic Episode may still have `task_success: false`; installation acceptance
-checks execution integrity, not model quality.
