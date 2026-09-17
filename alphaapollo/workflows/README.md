@@ -20,13 +20,13 @@ alphaapollo/workflows/
 │   ├── environment.py # Generic Environment factories and response adaptation.
 │   └── lifecycle.py  # ExecutionResources and ordered, idempotent cleanup.
 ├── _robotics/        # Robotics resource wiring; implementations remain in Common/Reasoning.
+│   ├── openpi_service/ # Installed LIBERO OpenPI launcher, preflight, and model-server wrapper.
 │   ├── resources.py  # Evaluation validation, resource ownership, delayed Backend activation.
 │   ├── methods.py    # Direct, single-Agent, configured-Workflow binding and method identity.
 │   ├── environment.py # Ordinary Workflow task-to-Episode/RobotEnvironment integration.
 │   ├── backends.py   # Simulator backend validation and construction.
 │   ├── providers.py  # VLA/perception validation and construction.
 │   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
-│   ├── openpi_service/ # Installed LIBERO OpenPI launcher, preflight, and model-server wrapper.
 │   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
 │   ├── workflow.py   # Shared WorkflowExecutor adapter within a borrowed Episode.
 │   └── ensemble.py   # Independent replicas, output selection, and aggregation.
