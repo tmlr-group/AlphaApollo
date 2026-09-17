@@ -107,12 +107,7 @@ def run_robotics_ensemble(
     workdir: str | Path | None,
     resume: bool | None,
 ) -> dict[str, Any]:
-    from alphaapollo.workflows.robotics import (
-        _reject_existing_real_robotics_artifacts,
-        _run_robotics_evaluation_replica,
-        build_robotics_episode_plan,
-        load_prepared_inputs,
-    )
+    from alphaapollo.workflows._robotics import run as run_module
 
     assert config.workflow is not None and config.workflow.ensemble is not None
     ensemble = config.workflow.ensemble
@@ -120,12 +115,14 @@ def run_robotics_ensemble(
         raise ConfigError("real robotics evaluation does not support resume")
     root = Path(workdir or config.output.directory)
     report_name = config.scoring.report_name if config.scoring else "report.json"
-    _reject_existing_real_robotics_artifacts(root, report_name=report_name)
+    run_module._reject_existing_real_robotics_artifacts(root, report_name=report_name)
     if (root / "replicas").exists() or (root / "ensemble.json").exists():
         raise ConfigError("Robotics ensemble requires fresh output directories")
-    materialized = list(inputs) if inputs is not None else load_prepared_inputs(config)
+    materialized = list(inputs) if inputs is not None else run_module.load_prepared_inputs(config)
     # Reject a malformed/empty schedule before any replica acquires resources.
-    schedule = build_robotics_episode_plan(config, materialized, driver_identity="ensemble")
+    schedule = run_module.build_robotics_episode_plan(
+        config, materialized, driver_identity="ensemble"
+    )
     root.mkdir(parents=True, exist_ok=True)
     report: dict[str, Any] = {
         "type": "robotics_ensemble",
@@ -157,7 +154,7 @@ def run_robotics_ensemble(
             report["replicas"].append(replica_record)
             persist_index()
             replica = _replica_config(config, index, replica_root)
-            _run_robotics_evaluation_replica(
+            run_module._run_robotics_evaluation_replica(
                 replica, inputs=materialized, resume=False, replica_index=index
             )
             manifest = json.loads((replica_root / "run_manifest.json").read_text())

@@ -1,1 +1,4 @@
-"""Private robotics implementations; import the public Workflow entry points."""
+"""Robotics resource composition and orchestration implementations.
+
+Import concrete modules explicitly; package initialization acquires no resources.
+"""

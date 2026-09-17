@@ -11,9 +11,9 @@ from alphaapollo.reasoning.robotics import AgenticRunFailure
 from alphaapollo.reasoning.runtime import AgentTask
 from alphaapollo.reasoning.runtime.evidence import json_value
 from alphaapollo.reasoning.verification import AgentVerifier, AgentVerifierConfig
+from alphaapollo.workflows._robotics.workflow import RoboticsWorkflowRuntime
 from alphaapollo.workflows.config import parse_workflow_config
 from alphaapollo.workflows.records import Workflow
-from alphaapollo.workflows.robotics_workflow import RoboticsWorkflowRuntime
 from tests.workflows.core.test_executor import FakeRuntime, FakeVerifier
 
 

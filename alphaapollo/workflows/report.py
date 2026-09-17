@@ -673,7 +673,7 @@ def decoding_summary(
 
 def format_report_markdown(report: dict[str, Any]) -> str:
     if report.get("type") == "robotics_ensemble":
-        from alphaapollo.workflows.robotics_ensemble import format_robotics_ensemble_report
+        from alphaapollo.workflows._robotics.ensemble import format_robotics_ensemble_report
 
         return format_robotics_ensemble_report(report)
     if report.get("type") == "robotics_evaluation":

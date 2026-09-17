@@ -641,7 +641,7 @@ def _build_robotics_workflow_method(
         AgenticEvaluationMethod,
         WorkflowAgentEpisodeRunner,
     )
-    from alphaapollo.workflows.robotics_workflow import RoboticsWorkflowRuntime
+    from alphaapollo.workflows._robotics.workflow import RoboticsWorkflowRuntime
 
     assert config.workflow is not None and config.driver is not None
     profile = config.evaluation_profile

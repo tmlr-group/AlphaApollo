@@ -14,8 +14,8 @@ import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows._robotics.backends as robot_backends
 import alphaapollo.workflows._robotics.deployment as robot_deployment
 import alphaapollo.workflows._robotics.methods as robot_methods
+import alphaapollo.workflows._robotics.run as run_module
 import alphaapollo.workflows.resources as resources_module
-import alphaapollo.workflows.robotics as run_module
 from alphaapollo.common.generation.vla import (
     LIBERO_OPENPI_ADAPTER_IDENTITY,
     ROBOCASA_OPENPI_ADAPTER_IDENTITY,

@@ -27,9 +27,9 @@ from alphaapollo.reasoning.robotics.methods.agentic import (
     WorkflowAgentEpisodeRunner,
 )
 from alphaapollo.reasoning.runtime import AlphaApolloAgentRuntime
+from alphaapollo.workflows._robotics.workflow import RoboticsWorkflowRuntime
 from alphaapollo.workflows.config import parse_workflow_config
 from alphaapollo.workflows.records import Workflow
-from alphaapollo.workflows.robotics_workflow import RoboticsWorkflowRuntime
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("ALPHAAPOLLO_RUN_LIBERO_WORKFLOW_SMOKE") != "1",
