@@ -416,6 +416,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         elif self._remaining_steps() == 0:
             budget_stop = _TERMINATION_STEPS
         if budget_stop is not None:
+            # Retain the received call so Runtime can bind this refusal without
+            # implying dispatch or inventing a tool response.
+            if isinstance(projected, ToolRequest):
+                self._last_request = projected
+                self._last_call_id = projected.call_id
             return self._end_episode(
                 budget_stop,
                 success=False,
