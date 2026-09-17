@@ -721,6 +721,46 @@ def test_planner_text_does_not_terminate() -> None:
     assert payload["episode_steps_used"] == 0
 
 
+@pytest.mark.parametrize("tool_id", ["vla_act", "unknown_tool"])
+def test_text_feedback_does_not_reuse_the_previous_tool_outcome(tool_id: str) -> None:
+    bridge = ScriptedBridge([_ok_result()] if tool_id == "vla_act" else [])
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=bridge)
+    env.init(_context())
+    first = env.step(_tool_call(tool_id))
+    assert "tool_request" in first.metadata
+
+    transition = env.step("inspect the current scene")
+    messages = env.continuation_messages(
+        SimpleNamespace(content="inspect the current scene", tool_calls=()), transition
+    )
+
+    assert transition.action_valid is True
+    assert transition.metadata["turns_used"] == 1
+    assert not {"tool_request", "tool_response", "tool_error"}.intersection(transition.metadata)
+    assert "tool" not in _payload(transition)
+    assert messages[1]["role"] == "user"
+    assert messages[1]["content"] == transition.observation
+    assert "tool_call_id" not in messages[1]
+
+
+def test_current_stage_input_retains_only_the_latest_tool_feedback() -> None:
+    backend = FakeRobotBackend()
+    bridge = ScriptedBridge([_ok_result()])
+    env = _environment(backend=backend, tool_bridge=bridge)
+    env.init(_context())
+    env.step(_tool_call("unknown_tool"))
+    transition = env.step(_tool_call("vla_act"))
+
+    current = env.current_input()
+    payload = _initial_payload(current)
+
+    assert len(backend.reset_calls) == 1
+    assert len(bridge.dispatched) == 1
+    assert payload["tool"] == _payload(transition)["tool"]
+    assert payload["turns_used"] == 2
+    assert "unknown_tool" not in json.dumps(payload)
+
+
 def test_init_fails_closed_when_image_artifacts_have_no_loader() -> None:
     backend = FakeRobotBackend()
     backend._observation = RobotObservation(

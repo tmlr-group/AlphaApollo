@@ -1,10 +1,36 @@
-# Robotics observation tools
+# Robotics Environment
 
 `RobotEnvironment` owns episode lifecycle and budgets. `projection.py` owns
 planner-visible text and upright image loading. `_observation_tools.py` keeps
 bounded public observation references and resolves inspection/history requests;
 it has no backend access. Tool schemas live in
 `common/execution/tools/robotics/observations.py`.
+
+## Module responsibilities
+
+| Module | Owns |
+| --- | --- |
+| `environment.py` | Episode lifecycle, request authorization, budgets, dispatch order, and terminal decisions. |
+| `projection.py` | Public feedback text, action projection, and model-visible images. |
+| `_recording.py` | Event payloads and isolation of recording failures. |
+| `_observation_tools.py` | Bounded public observation history and read-only image requests. |
+
+`step()` follows one pipeline: normalize the action, check existing budgets,
+validate and dispatch a structured request, snapshot the Episode, select feedback,
+then return a running or terminal transition. Dispatch returns a tool outcome;
+it cannot observe, terminate, or construct the Environment transition. Planner
+text follows the same observation path without consuming a structured tool turn.
+
+The turn's request and outcome are local values passed to transition and metadata
+construction. A completed feedback snapshot retains the matching call ID and
+preloaded images for Runtime continuation and the last public tool result for
+stage handoff. It is not an execution-state authority. In particular,
+`current_input()` projects the live Episode for a new stage without replacing
+feedback awaiting continuation. The Episode status owns the consumed step count
+and task verdict; over-budget execution still invalidates an otherwise successful
+backend result, while success exactly at the limit remains valid.
+
+## Observation tool grants
 
 Opt in through an evaluation Agent runtime's existing grants:
 
