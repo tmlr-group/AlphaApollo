@@ -278,6 +278,13 @@ A rejected schema, allowlist, policy, or sandbox-acquisition request has
 distinction in trajectories and must not convert missing dependencies into
 mathematically invalid candidates.
 
+For new runs, direct external-Agent calls are also projected into the durable
+evaluation ledger as one `ToolCalled` or `ToolFailed` event per normalized call.
+Reports therefore count namespaced AlphaApollo MCP calls, public
+`python_execute` failures/repairs, and external-provider token aliases. Earlier
+trajectory ledgers that omitted these events cannot be repaired retroactively;
+rerun an experiment before comparing its tool-cost fields with this contract.
+
 In the default `guided` mode, failed MCP results for the Math tools also include
 a deterministic `guidance` field. Budget, timeout, and cancellation codes first
 select a shared retry rule; other failures use tool-specific guidance explaining
