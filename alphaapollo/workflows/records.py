@@ -598,12 +598,11 @@ def _write_result(
 def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    try:
-        with temporary.open("w", encoding="utf-8") as stream:
-            json.dump(payload, stream, indent=2, ensure_ascii=False, allow_nan=False)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    temporary.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False),
+        encoding="utf-8",
+    )
+    os.replace(temporary, path)
 
 
 def write_robotics_run_manifest(
@@ -713,11 +712,7 @@ def write_robot_episode_evidence(
 
 def _file_sha256(path: Path) -> str:
     try:
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            while block := stream.read(1024 * 1024):
-                digest.update(block)
-        return digest.hexdigest()
+        return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError as exc:
         raise OSError(f"could not read persisted evidence {path}: {exc}") from exc
 
