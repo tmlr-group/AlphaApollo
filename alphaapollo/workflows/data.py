@@ -71,6 +71,10 @@ __all__ = [
 _WORKFLOW_RESULT_SCHEMA_VERSION = 1
 _AGENT_TRAJECTORY_SCHEMA_VERSION = 1
 _INCREMENTAL_STEP_SCHEMA_VERSION = 1
+_TOKEN_COUNT_KEYS = {
+    "prompt_tokens": ("prompt_tokens", "input_tokens", "input"),
+    "completion_tokens": ("completion_tokens", "output_tokens", "output"),
+}
 
 
 class InputDataError(ValueError):
@@ -1080,12 +1084,22 @@ def _trajectory_event(
 
 
 def _token_count(usage: Mapping[str, Any], key: str) -> tuple[int, str | None]:
-    if key not in usage:
+    candidates = _TOKEN_COUNT_KEYS.get(key, (key,))
+    present = [(name, usage[name]) for name in candidates if name in usage]
+    if not present:
         return 0, f"model_usage.{key}: provider did not report this count"
-    value = usage[key]
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value, None
-    return 0, f"model_usage.{key}: provider returned an invalid count"
+    invalid = [name for name, value in present if not _is_token_count(value)]
+    if invalid:
+        return 0, f"model_usage.{key}: provider returned invalid fields {invalid}"
+    values = {int(value) for _, value in present}
+    if len(values) != 1:
+        names = [name for name, _ in present]
+        return 0, f"model_usage.{key}: provider returned conflicting fields {names}"
+    return values.pop(), None
+
+
+def _is_token_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _tool_event_payloads(

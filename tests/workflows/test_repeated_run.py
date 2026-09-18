@@ -280,6 +280,24 @@ def test_fresh_batch_returns_partial_usage_evidence_in_memory(
             0,
             True,
         ),
+        (
+            {"input_tokens": 11, "output_tokens": 3},
+            "complete",
+            11,
+            False,
+        ),
+        (
+            {"input": 13, "output": 5},
+            "complete",
+            13,
+            False,
+        ),
+        (
+            {"prompt_tokens": 7, "input_tokens": 8, "completion_tokens": 2},
+            "partial",
+            0,
+            True,
+        ),
     ],
 )
 def test_canonical_usage_projection_distinguishes_zero_from_missing_or_invalid(
