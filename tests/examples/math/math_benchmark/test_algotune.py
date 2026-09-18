@@ -105,6 +105,54 @@ def test_load_tasks_rejects_an_incomplete_official_task(tmp_path: Path) -> None:
         load_tasks(tmp_path)
 
 
+def test_preflight_binds_selected_dataset_without_scoring_or_importing_task() -> None:
+    task = load_tasks(FIXTURE_ROOT)[0]
+    evaluator = _FakeEvaluator((True, 2.0, ""))
+    provenance_calls: list[str] = []
+
+    def provenance(task_id: str) -> dict[str, object]:
+        provenance_calls.append(task_id)
+        return {"task_data_sha256": "a" * 64, "dataset_files": []}
+
+    verifier = AlgoTuneVerifier(
+        evaluator,
+        task_inputs={task.input_id: task},
+        dataset_provenance=provenance,
+    )
+    with patch("builtins.__import__", side_effect=AssertionError("unexpected task import")):
+        result = verifier.preflight("toy_speed")
+
+    assert result == {
+        "benchmark": "algotune",
+        "task_id": "toy_speed",
+        "score_direction": "maximize",
+        "source_revision": SOURCE_REVISION,
+        "dataset_provenance": {
+            "task_data_sha256": "a" * 64,
+            "dataset_files": [],
+        },
+        "task_interpreter_dependencies_checked": False,
+        "status": "ready",
+    }
+    assert provenance_calls == ["toy_speed"]
+    assert evaluator.calls == []
+
+
+def test_preflight_rejects_unknown_task_before_resolving_dataset() -> None:
+    task = load_tasks(FIXTURE_ROOT)[0]
+    provenance_calls: list[str] = []
+    verifier = AlgoTuneVerifier(
+        _FakeEvaluator((True, 2.0, "")),
+        task_inputs={task.input_id: task},
+        dataset_provenance=lambda task_id: provenance_calls.append(task_id) or {},
+    )
+
+    with pytest.raises(ValueError, match="unknown AlgoTune task_id 'unknown'"):
+        verifier.preflight("unknown")
+
+    assert provenance_calls == []
+
+
 def test_config_pins_source_and_requires_injected_inputs() -> None:
     repository_root = Path(__file__).resolve().parents[4]
     package_root = repository_root / "examples" / "math" / "algotune"
