@@ -142,9 +142,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         tool_ids=tool_ids,
         specs=specs,
         failure_guidance=(
-            math_tool_failure_guidance(tool_ids)
-            if args.tool_result_feedback == "guided"
-            else None
+            math_tool_failure_guidance(tool_ids) if args.tool_result_feedback == "guided" else None
         ),
         tool_result_feedback=args.tool_result_feedback,
     )
