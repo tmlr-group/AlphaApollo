@@ -35,6 +35,12 @@ reused workspace. Held-out instances never enter the model prompt or workspace.
 Three base adapters project external benchmark catalogs and official scores
 onto AlphaApollo's native `WorkflowInput` and `Verifier` contracts:
 
+Use [`python -m examples.math.evaluate`](EVALUATION.md) for YAML/CLI selection of
+one task, a subset or an entire benchmark, using numeric or official IDs and
+independent repeats. [`evaluation.example.yaml`](evaluation.example.yaml)
+provides the configuration template; `--list-tasks` shows the ID mapping and
+`--validate-only` checks readiness without calling the Solver.
+
 | Package | Tasks | Verification | Higher-is-better score |
 | --- | ---: | --- | --- |
 | [`horizon_math/`](horizon_math/) | 136 | Official numeric/baseline/construction evaluator | Matching digits or direction-normalized objective |
