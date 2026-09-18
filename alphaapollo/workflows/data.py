@@ -1210,6 +1210,8 @@ def _external_tool_event_payloads(
         results_by_call[call_id] = result
 
     call_ids = {call.id for call in calls}
+    if len(call_ids) != len(calls):
+        raise TrajectoryEvidenceError("external generation contains duplicate tool call ids")
     orphaned = sorted(set(results_by_call) - call_ids)
     if orphaned:
         raise TrajectoryEvidenceError(
@@ -1229,7 +1231,12 @@ def _external_tool_event_payloads(
             code = "missing_tool_result"
             attempted = True
         else:
-            failed = result.get("failed") is True
+            failed_value = result.get("failed")
+            if not isinstance(failed_value, bool):
+                raise TrajectoryEvidenceError(
+                    f"external tool result {call.id!r} failed must be a bool"
+                )
+            failed = failed_value
             content = result.get("content")
             if not isinstance(content, str):
                 raise TrajectoryEvidenceError(
@@ -1283,4 +1290,8 @@ def _external_tool_event_payloads(
 def _external_tool_id(name: str) -> str:
     """Remove Codex/Claude MCP server prefixes while retaining the canonical id."""
 
-    return name.rsplit("__", 1)[-1].rsplit(".", 1)[-1]
+    if name.startswith("mcp__alphaapollo__"):
+        return name.removeprefix("mcp__alphaapollo__")
+    if name.startswith("alphaapollo."):
+        return name.removeprefix("alphaapollo.")
+    return name

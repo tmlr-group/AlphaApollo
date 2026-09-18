@@ -455,6 +455,21 @@ def test_direct_external_tool_calls_enter_the_durable_metrics_projection(tmp_pat
 
 
 @pytest.mark.parametrize(
+    ("reported", "canonical"),
+    (
+        ("alphaapollo.python_execute", "python_execute"),
+        ("mcp__alphaapollo__python_execute", "python_execute"),
+        ("python_execute", "python_execute"),
+        ("reference.lookup", "reference.lookup"),
+    ),
+)
+def test_external_tool_id_strips_only_the_alphaapollo_server_prefix(
+    reported: str, canonical: str
+) -> None:
+    assert projection_module._external_tool_id(reported) == canonical
+
+
+@pytest.mark.parametrize(
     "agent_result",
     [
         None,
