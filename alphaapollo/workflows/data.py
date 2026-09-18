@@ -1003,11 +1003,19 @@ def write_trajectory_projection(
             continue
         branch_id = f"branch-{step.branch_index}"
         round_index = step.iteration - 1
-        for turn in agent.turns:
+        external_usage_once = agent.metadata.get("policy_source") == "external_agent"
+        for turn_position, turn in enumerate(agent.turns):
             raw_usage = getattr(turn.generation_response, "usage", None)
             usage = raw_usage if isinstance(raw_usage, Mapping) else {}
-            prompt_tokens, prompt_error = _token_count(usage, "prompt_tokens")
-            completion_tokens, completion_error = _token_count(usage, "completion_tokens")
+            usage_expected = not (
+                external_usage_once and turn_position < len(agent.turns) - 1 and not usage
+            )
+            if usage_expected:
+                prompt_tokens, prompt_error = _token_count(usage, "prompt_tokens")
+                completion_tokens, completion_error = _token_count(usage, "completion_tokens")
+            else:
+                prompt_tokens = completion_tokens = 0
+                prompt_error = completion_error = None
             usage_errors = [
                 error for error in (prompt_error, completion_error) if error is not None
             ]

@@ -373,13 +373,15 @@ def test_direct_external_tool_calls_enter_the_durable_metrics_projection(tmp_pat
         "artifacts": [],
     }
 
-    def external_turn(index: int, *, payload: dict, failed: bool) -> AgentTurn:
+    def external_turn(
+        index: int, *, payload: dict, failed: bool, usage: dict[str, int]
+    ) -> AgentTurn:
         call_id = f"item-{index}"
         return AgentTurn(
             index=index,
             generation_request=object(),
             generation_response=SimpleNamespace(
-                usage={"prompt_tokens": 1, "completion_tokens": 1},
+                usage=usage,
                 tool_calls=(
                     ToolCall(
                         id=call_id,
@@ -415,9 +417,15 @@ def test_direct_external_tool_calls_enter_the_durable_metrics_projection(tmp_pat
         task_id="external-tools",
         final_text="Final answer: 42925",
         turns=(
-            external_turn(0, payload=failed_payload, failed=True),
-            external_turn(1, payload=success_payload, failed=False),
+            external_turn(0, payload=failed_payload, failed=True, usage={}),
+            external_turn(
+                1,
+                payload=success_payload,
+                failed=False,
+                usage={"input_tokens": 17, "output_tokens": 3},
+            ),
         ),
+        metadata={"policy_source": "external_agent"},
     )
     outcome = WorkflowResult(
         input_id="external-tools",
@@ -437,6 +445,9 @@ def test_direct_external_tool_calls_enter_the_durable_metrics_projection(tmp_pat
     assert materialized["solver_tool_failures"] == 1
     assert materialized["solver_python_tool_failures"] == 1
     assert materialized["solver_python_tool_repairs"] == 1
+    assert materialized["prompt_tokens"] == 17
+    assert materialized["completion_tokens"] == 3
+    assert materialized["metrics_evidence_status"] == "complete"
     events = [json.loads(line) for line in trajectory.read_text().splitlines()]
     tool_events = [event for event in events if event["type"].startswith("Tool")]
     assert [event["type"] for event in tool_events] == ["ToolFailed", "ToolCalled"]
