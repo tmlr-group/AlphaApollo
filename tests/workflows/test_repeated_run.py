@@ -12,6 +12,7 @@ import pytest
 import alphaapollo.workflows.data as projection_module
 import alphaapollo.workflows.resources as workflow_resources
 import alphaapollo.workflows.scoring as cell_module
+from alphaapollo.common.generation import ToolCall
 from alphaapollo.common.grader import get_grader
 from alphaapollo.common.trajectory.metrics import (
     METRICS_EVIDENCE_COMPLETE,
@@ -332,6 +333,96 @@ def test_canonical_usage_projection_distinguishes_zero_from_missing_or_invalid(
     assert materialized["prompt_tokens"] == expected_prompt
     assert materialized["metrics_evidence_status"] == expected_status
     assert ("metrics_evidence_gaps" in materialized) is has_gap
+
+
+def test_direct_external_tool_calls_enter_the_durable_metrics_projection(tmp_path: Path) -> None:
+    failed_payload = {
+        "ok": False,
+        "status": "rejected",
+        "tool_id": "python_execute",
+        "error": {
+            "stage": "catalog",
+            "code": "invalid_arguments",
+            "attempted": False,
+        },
+    }
+    success_payload = {
+        "ok": True,
+        "tool_id": "python_execute",
+        "stdout": "42925\n",
+        "stderr": "",
+        "exit_code": 0,
+        "artifacts": [],
+    }
+
+    def external_turn(index: int, *, payload: dict, failed: bool) -> AgentTurn:
+        call_id = f"item-{index}"
+        return AgentTurn(
+            index=index,
+            generation_request=object(),
+            generation_response=SimpleNamespace(
+                usage={"prompt_tokens": 1, "completion_tokens": 1},
+                tool_calls=(
+                    ToolCall(
+                        id=call_id,
+                        name="alphaapollo.python_execute",
+                        arguments='{"code":""}',
+                    ),
+                ),
+            ),
+            environment_transition=SimpleNamespace(
+                observation="",
+                reward=0.0,
+                done=False,
+                termination_reason=None,
+                metadata={
+                    "external": {
+                        "synthesized": True,
+                        "tool_results": 1,
+                        "tool_result_events": [
+                            {
+                                "kind": "tool_result",
+                                "content": json.dumps(payload),
+                                "call_id": call_id,
+                                "tool_id": "alphaapollo.python_execute",
+                                "failed": failed,
+                            }
+                        ],
+                    }
+                },
+            ),
+        )
+
+    agent = AgentResult(
+        task_id="external-tools",
+        final_text="Final answer: 42925",
+        turns=(
+            external_turn(0, payload=failed_payload, failed=True),
+            external_turn(1, payload=success_payload, failed=False),
+        ),
+    )
+    outcome = WorkflowResult(
+        input_id="external-tools",
+        workflow_name="external-tool-evidence",
+        steps=(StepResult("external-tools", "solve", "solver", 1, 0, agent),),
+        output=agent,
+        selected_step_id="solve",
+        selected_branch_index=0,
+        status="completed",
+    )
+    trajectory = tmp_path / "external-tools.jsonl"
+
+    projection_module.write_trajectory_projection(outcome, trajectory, session_id="external-tools")
+    materialized = materialize_trajectory_metrics({}, trajectory)
+
+    assert materialized["solver_tool_calls"] == 2
+    assert materialized["solver_tool_failures"] == 1
+    assert materialized["solver_python_tool_failures"] == 1
+    assert materialized["solver_python_tool_repairs"] == 1
+    events = [json.loads(line) for line in trajectory.read_text().splitlines()]
+    tool_events = [event for event in events if event["type"].startswith("Tool")]
+    assert [event["type"] for event in tool_events] == ["ToolFailed", "ToolCalled"]
+    assert all(event["payload"]["tool_id"] == "python_execute" for event in tool_events)
 
 
 @pytest.mark.parametrize(

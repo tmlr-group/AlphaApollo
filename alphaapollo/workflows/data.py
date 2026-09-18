@@ -1032,14 +1032,13 @@ def write_trajectory_projection(
                     payload=payload,
                 )
             )
-            tool_event = _tool_event_payload(
-                turn.environment_transition,
+            tool_events = _tool_event_payloads(
+                turn,
                 role=role,
                 round_index=round_index,
                 turn_index=turn.index,
             )
-            if tool_event is not None:
-                event_type, payload = tool_event
+            for event_type, payload in tool_events:
                 events.append(
                     _trajectory_event(
                         session_id=session_id,
@@ -1089,7 +1088,32 @@ def _token_count(usage: Mapping[str, Any], key: str) -> tuple[int, str | None]:
     return 0, f"model_usage.{key}: provider returned an invalid count"
 
 
-def _tool_event_payload(
+def _tool_event_payloads(
+    turn: AgentTurn,
+    *,
+    role: str,
+    round_index: int,
+    turn_index: int,
+) -> tuple[tuple[TrajectoryEventType, dict[str, Any]], ...]:
+    """Project Environment-owned or external-Agent tool evidence without mixing them."""
+
+    environment_event = _environment_tool_event_payload(
+        turn.environment_transition,
+        role=role,
+        round_index=round_index,
+        turn_index=turn_index,
+    )
+    if environment_event is not None:
+        return (environment_event,)
+    return _external_tool_event_payloads(
+        turn,
+        role=role,
+        round_index=round_index,
+        turn_index=turn_index,
+    )
+
+
+def _environment_tool_event_payload(
     transition: object,
     *,
     role: str,
@@ -1132,3 +1156,109 @@ def _tool_event_payload(
         TrajectoryEventType.TOOL_FAILED if failed else TrajectoryEventType.TOOL_CALLED,
         payload,
     )
+
+
+def _external_tool_event_payloads(
+    turn: AgentTurn,
+    *,
+    role: str,
+    round_index: int,
+    turn_index: int,
+) -> tuple[tuple[TrajectoryEventType, dict[str, Any]], ...]:
+    """Bind normalized direct external-Agent results to their emitted calls."""
+
+    calls = tuple(getattr(turn.generation_response, "tool_calls", ()))
+    metadata = getattr(turn.environment_transition, "metadata", {})
+    external = metadata.get("external") if isinstance(metadata, Mapping) else None
+    raw_results = external.get("tool_result_events", ()) if isinstance(external, Mapping) else ()
+    if not calls and not raw_results:
+        return ()
+    if isinstance(raw_results, (str, bytes)) or not isinstance(raw_results, Sequence):
+        raise TrajectoryEvidenceError("external tool_result_events must be a sequence")
+
+    results_by_call: dict[str, Mapping[str, Any]] = {}
+    for result in raw_results:
+        if not isinstance(result, Mapping):
+            raise TrajectoryEvidenceError("external tool_result_events must contain objects")
+        call_id = result.get("call_id")
+        if not isinstance(call_id, str) or not call_id:
+            raise TrajectoryEvidenceError("external tool result has no call_id")
+        if call_id in results_by_call:
+            raise TrajectoryEvidenceError(f"duplicate external tool result for {call_id!r}")
+        results_by_call[call_id] = result
+
+    call_ids = {call.id for call in calls}
+    orphaned = sorted(set(results_by_call) - call_ids)
+    if orphaned:
+        raise TrajectoryEvidenceError(
+            f"external tool results have no matching generation call: {orphaned}"
+        )
+
+    projected: list[tuple[TrajectoryEventType, dict[str, Any]]] = []
+    for call in calls:
+        result = results_by_call.get(call.id)
+        tool_id = _external_tool_id(call.name)
+        response: dict[str, Any] | None = None
+        failed = result is None
+        stage = code = None
+        attempted: bool | None = None
+        if result is None:
+            stage = "external_tool"
+            code = "missing_tool_result"
+            attempted = True
+        else:
+            failed = result.get("failed") is True
+            content = result.get("content")
+            if not isinstance(content, str):
+                raise TrajectoryEvidenceError(
+                    f"external tool result {call.id!r} content must be a string"
+                )
+            try:
+                decoded = json.loads(content)
+            except json.JSONDecodeError:
+                response = {"content": content}
+            else:
+                response = decoded if isinstance(decoded, dict) else {"content": decoded}
+            response_tool_id = response.get("tool_id") if response is not None else None
+            if isinstance(response_tool_id, str) and _external_tool_id(response_tool_id) != tool_id:
+                raise TrajectoryEvidenceError(
+                    f"external tool result {call.id!r} names {response_tool_id!r}, "
+                    f"expected {tool_id!r}"
+                )
+            if response is not None and response.get("ok") is False:
+                failed = True
+            error = response.get("error") if response is not None else None
+            if isinstance(error, Mapping):
+                stage = error.get("stage")
+                code = error.get("code")
+                attempted_value = error.get("attempted")
+                attempted = attempted_value if isinstance(attempted_value, bool) else None
+
+        payload: dict[str, Any] = {
+            "role": role,
+            "round": round_index,
+            "turn": turn_index,
+            "request": {
+                "call_id": call.id,
+                "tool_id": tool_id,
+                "arguments": call.arguments,
+                "source": "external_agent",
+            },
+            "tool_id": tool_id,
+            "response": response,
+        }
+        if failed:
+            payload.update(stage=stage, code=code, attempted=attempted)
+        projected.append(
+            (
+                TrajectoryEventType.TOOL_FAILED if failed else TrajectoryEventType.TOOL_CALLED,
+                payload,
+            )
+        )
+    return tuple(projected)
+
+
+def _external_tool_id(name: str) -> str:
+    """Remove Codex/Claude MCP server prefixes while retaining the canonical id."""
+
+    return name.rsplit("__", 1)[-1].rsplit(".", 1)[-1]

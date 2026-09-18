@@ -212,6 +212,15 @@ class TestTurnProjection:
             "1",
             "bash",
         )
+        assert first.environment_transition.metadata["external"]["tool_result_events"] == [
+            {
+                "kind": "tool_result",
+                "content": "1",
+                "call_id": "call-0",
+                "tool_id": "bash",
+                "failed": False,
+            }
+        ]
         assert second.generation_response.content == "answer"
         assert second.environment_transition.done is True
 
@@ -233,6 +242,7 @@ class TestTurnProjection:
         # Two results cannot be attributed to one call id without inventing one.
         assert observation.call_id is None
         assert observation.tool_id is None
+        assert len(first.environment_transition.metadata["external"]["tool_result_events"]) == 2
 
     def test_failed_tool_result_is_typed_on_the_observation(self) -> None:
         events = (
