@@ -514,6 +514,37 @@ def test_preflight_cleanup_failure_blocks_all_tasks_without_solver_calls(
     assert {row["status"] for row in _read_jsonl(run_dir / "results.jsonl")} == {"blocked"}
 
 
+def test_outer_orchestration_failure_accounts_for_every_unstarted_cell(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, str]] = []
+    request = _request(tmp_path)
+    catalog = _catalog()
+    config = _patch_orchestrator(monkeypatch, request, catalog, events)
+    monkeypatch.setattr(
+        evaluate,
+        "_preflight",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError("preflight orchestration failed")
+        ),
+    )
+    monkeypatch.setattr(
+        evaluate,
+        "native_run",
+        lambda *_args, **_kwargs: pytest.fail("unstarted cells must not call the Solver"),
+    )
+
+    assert evaluate.execute(request, config, catalog, (0, 1)) == 1
+
+    run_dir = _run_dir(request.output_root)
+    rows = _read_jsonl(run_dir / "results.jsonl")
+    assert {row["status"] for row in rows} == {"not_run"}
+    assert all("preflight orchestration failed" in row["error"] for row in rows)
+    summary = _read_json(run_dir / "summary.json")
+    assert "preflight orchestration failed" in summary["orchestration_error"]
+
+
 def test_validate_only_preflights_without_calling_solver(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

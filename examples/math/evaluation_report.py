@@ -65,6 +65,12 @@ def project_result(result: WorkflowResult) -> dict[str, Any]:
     details = plain_json(final.details) if final is not None else None
     detail_mapping = details if isinstance(details, dict) else {}
     agents = _agent_results(result)
+    decisive_agents = _decisive_agents(final, agents)
+    runtime_failure = _runtime_failure(decisive_agents)
+    if runtime_failure is not None:
+        status, runtime_error = runtime_failure
+    else:
+        runtime_error = None
     activity = tool_call_activity(agents)
     return {
         "status": status,
@@ -76,7 +82,7 @@ def project_result(result: WorkflowResult) -> dict[str, Any]:
         "metrics": detail_mapping.get("metrics"),
         "details": details,
         "feedback": None if final is None else final.feedback,
-        "error": _inconclusive_error(final, detail_mapping),
+        "error": runtime_error or _inconclusive_error(final, detail_mapping),
         "verification_history": [
             {
                 "iteration": step.iteration,
@@ -88,6 +94,7 @@ def project_result(result: WorkflowResult) -> dict[str, Any]:
             for step in result.steps
             if isinstance(step.output, VerificationResult)
         ],
+        "agent_failures": _agent_failures(agents, decisive_agents),
         "models": _reported_models(agents),
         "tool_calls": {
             "attempted": tool_call_count(agents),
@@ -123,8 +130,11 @@ def summarize(
     for row in rows:
         task_rows.setdefault(_task_key(row), []).append(row)
     per_task = [_task_summary(task, task_rows.get(_task_key(task), [])) for task in manifest]
+    completed_rows = [row for row in rows if row.get("status") == "completed"]
     known_successes = [
-        row["benchmark_success"] for row in rows if isinstance(row.get("benchmark_success"), bool)
+        row["benchmark_success"]
+        for row in completed_rows
+        if isinstance(row.get("benchmark_success"), bool)
     ]
     completed = status_counts["completed"]
     return {
@@ -196,6 +206,56 @@ def _reported_tokens(agents: tuple[AgentResult, ...]) -> dict[str, int | None]:
     return totals
 
 
+def _decisive_agents(
+    final: VerificationResult | None,
+    agents: tuple[AgentResult, ...],
+) -> tuple[AgentResult, ...]:
+    decisive: list[AgentResult] = []
+    if final is not None and final.agent_result is not None:
+        decisive.append(final.agent_result)
+    if final is not None and final.candidate_ref is not None:
+        candidate = next(
+            (agent for agent in reversed(agents) if agent.task_id == final.candidate_ref),
+            None,
+        )
+        if candidate is not None and all(candidate is not item for item in decisive):
+            decisive.append(candidate)
+    if not decisive and agents:
+        decisive.append(agents[-1])
+    return tuple(decisive)
+
+
+def _runtime_failure(agents: tuple[AgentResult, ...]) -> tuple[str, str] | None:
+    for reported_reason, status in (
+        ("timeout", "timeout"),
+        ("external_error", "error"),
+        ("error", "error"),
+    ):
+        for agent in agents:
+            if agent.termination_reason == reported_reason:
+                return (
+                    status,
+                    f"agent {agent.task_id!r} terminated with {reported_reason!r}",
+                )
+    return None
+
+
+def _agent_failures(
+    agents: tuple[AgentResult, ...],
+    decisive_agents: tuple[AgentResult, ...],
+) -> list[dict[str, Any]]:
+    decisive_ids = {id(agent) for agent in decisive_agents}
+    return [
+        {
+            "task_id": agent.task_id,
+            "termination_reason": agent.termination_reason,
+            "affects_status": id(agent) in decisive_ids,
+        }
+        for agent in agents
+        if agent.termination_reason in {"timeout", "external_error", "error"}
+    ]
+
+
 def _inconclusive_error(
     result: VerificationResult | None,
     details: Mapping[str, Any],
@@ -221,9 +281,12 @@ def _task_key(row: Mapping[str, Any]) -> tuple[Any, Any]:
 
 
 def _task_summary(task: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    scores = [float(row["score"]) for row in rows if _finite_number(row.get("score"))]
+    completed = [row for row in rows if row.get("status") == "completed"]
+    scores = [float(row["score"]) for row in completed if _finite_number(row.get("score"))]
     successes = [
-        row["benchmark_success"] for row in rows if isinstance(row.get("benchmark_success"), bool)
+        row["benchmark_success"]
+        for row in completed
+        if isinstance(row.get("benchmark_success"), bool)
     ]
     return {
         "task_id": plain_json(task.get("task_id")),

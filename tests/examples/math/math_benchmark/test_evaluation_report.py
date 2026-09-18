@@ -189,6 +189,115 @@ def test_project_result_reports_inconclusive_reason() -> None:
     assert projected["error"] == "official evaluator timed out"
 
 
+@pytest.mark.parametrize(
+    ("termination_reason", "expected_status"),
+    (("timeout", "timeout"), ("external_error", "error"), ("error", "error")),
+)
+def test_project_result_promotes_recorded_runtime_failures_without_losing_verifier_evidence(
+    termination_reason: str,
+    expected_status: str,
+) -> None:
+    agent = AgentResult(
+        task_id="solver-result",
+        final_text="partial candidate",
+        termination_reason=termination_reason,
+    )
+    final = VerificationResult(
+        request_id="verify",
+        verdict="fail",
+        candidate="partial candidate",
+        candidate_ref=agent.task_id,
+        feedback="official evaluator rejected the partial candidate",
+        details={
+            "valid": False,
+            "benchmark_success": False,
+            "raw_score": None,
+            "score": None,
+            "metrics": {"judge": "rejected"},
+        },
+    )
+    workflow = WorkflowResult(
+        input_id="task",
+        workflow_name="benchmark",
+        steps=(
+            StepResult("task", "solve", "solver", 1, 0, agent),
+            StepResult("task", "verify", "verifier", 1, 0, final),
+        ),
+        output=final,
+        selected_step_id="verify",
+        selected_branch_index=0,
+        status="completed",
+    )
+
+    projected = project_result(workflow)
+
+    assert projected["status"] == expected_status
+    assert projected["error"] == (f"agent 'solver-result' terminated with {termination_reason!r}")
+    assert projected["verdict"] == "fail"
+    assert projected["feedback"] == "official evaluator rejected the partial candidate"
+    assert projected["details"] == final.details
+    assert projected["verification_history"][0]["details"] == final.details
+    assert projected["agent_failures"] == [
+        {
+            "task_id": "solver-result",
+            "termination_reason": termination_reason,
+            "affects_status": True,
+        }
+    ]
+
+
+def test_project_result_does_not_fail_a_recovered_final_candidate() -> None:
+    timed_out = AgentResult(
+        task_id="solver-timeout",
+        final_text="partial candidate",
+        termination_reason="timeout",
+    )
+    recovered = AgentResult(
+        task_id="solver-recovered",
+        final_text="complete candidate",
+        termination_reason="final",
+    )
+    final = VerificationResult(
+        request_id="verify",
+        verdict="pass",
+        candidate="complete candidate",
+        candidate_ref=recovered.task_id,
+        feedback="accepted after recovery",
+        details={
+            "valid": True,
+            "benchmark_success": True,
+            "raw_score": 4.0,
+            "score": 4.0,
+        },
+    )
+    workflow = WorkflowResult(
+        input_id="task",
+        workflow_name="benchmark",
+        steps=(
+            StepResult("task", "solve", "solver", 1, 0, timed_out),
+            StepResult("task", "solve", "solver", 2, 0, recovered),
+            StepResult("task", "verify", "verifier", 1, 0, final),
+        ),
+        output=final,
+        selected_step_id="verify",
+        selected_branch_index=0,
+        status="completed",
+    )
+
+    projected = project_result(workflow)
+
+    assert projected["status"] == "completed"
+    assert projected["error"] is None
+    assert projected["benchmark_success"] is True
+    assert projected["agent_failures"] == [
+        {
+            "task_id": "solver-timeout",
+            "termination_reason": "timeout",
+            "affects_status": False,
+        }
+    ]
+
+
 def test_summarize_reports_coverage_and_only_within_task_score_statistics() -> None:
     manifest = [
         {"task_id": 0, "official_task_id": "alpha"},
@@ -244,6 +353,30 @@ def test_summarize_reports_coverage_and_only_within_task_score_statistics() -> N
 def test_summarize_rejects_invalid_repeat_count() -> None:
     with pytest.raises(ValueError, match="positive integer"):
         summarize([], [], repeats=0)
+
+
+def test_summarize_excludes_noncompleted_scores_and_successes() -> None:
+    manifest = [{"task_id": 0, "official_task_id": "alpha"}]
+    rows = [
+        _row(0, "alpha", "completed", score=2.0, success=True),
+        _row(0, "alpha", "inconclusive", score=100.0, success=False),
+        _row(0, "alpha", "error", score=1000.0, success=True),
+    ]
+
+    summary = summarize(rows, manifest, repeats=3)
+
+    assert summary["benchmark_success"] == {
+        "successes": 1,
+        "denominator": 1,
+        "rate": 1.0,
+    }
+    assert summary["tasks"][0]["score"] == {
+        "count": 1,
+        "best": 2.0,
+        "mean": 2.0,
+        "population_stdev": 0.0,
+    }
+    assert summary["tasks"][0]["benchmark_success"] == summary["benchmark_success"]
 
 
 def _workflow(
