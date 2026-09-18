@@ -276,6 +276,31 @@ def test_failed_call_includes_only_explicitly_configured_recovery_guidance() -> 
     assert "guidance" not in succeeded.structuredContent
 
 
+def test_raw_tool_result_feedback_changes_only_the_supplementary_field() -> None:
+    guidance = {"bash": "Check the command and retry after correcting stderr."}
+    raw = _call(
+        FakeToolBridge([_ok_result(exit_code=2)]),
+        "bash",
+        {"command": "false"},
+        tool_ids=("bash",),
+        tool_result_feedback="raw",
+    )
+    guided = _call(
+        FakeToolBridge([_ok_result(exit_code=2)]),
+        "bash",
+        {"command": "false"},
+        tool_ids=("bash",),
+        failure_guidance=guidance,
+        tool_result_feedback="guided",
+    )
+
+    raw_payload = dict(raw.structuredContent)
+    guided_payload = dict(guided.structuredContent)
+    assert "guidance" not in raw_payload
+    assert guided_payload.pop("guidance") == guidance["bash"]
+    assert guided_payload == raw_payload
+
+
 def test_the_catalog_decides_what_is_a_valid_call_not_the_protocol() -> None:
     # MCP-side schema validation is off on purpose, so a wrongly typed argument
     # and an unknown name both have to arrive and be rejected by our gateway.
@@ -509,6 +534,21 @@ def test_build_server_rejects_a_selection_it_cannot_serve() -> None:
             tool_ids=("bash",),
             failure_guidance={1: "invalid key", "read": "also unselected"},
         )
+    with pytest.raises(ValueError, match="tool_result_feedback must be one of"):
+        tool_bridge.build_server(
+            FakeToolBridge(()),
+            CONTEXT,
+            tool_ids=("bash",),
+            tool_result_feedback="verbose",
+        )
+    with pytest.raises(ValueError, match="raw tool_result_feedback"):
+        tool_bridge.build_server(
+            FakeToolBridge(()),
+            CONTEXT,
+            tool_ids=("bash",),
+            failure_guidance={"bash": "unused"},
+            tool_result_feedback="raw",
+        )
 
 
 def test_the_entrypoint_serves_the_selected_tools_over_real_stdio() -> None:
@@ -584,6 +624,34 @@ def test_math_entrypoint_expands_a_preset_and_guides_an_invalid_call() -> None:
     assert result.isError is True
     assert result.structuredContent["error"]["code"] == "invalid_arguments"
     assert "Enumerate first" in result.structuredContent["guidance"]
+
+
+def test_math_entrypoint_raw_feedback_omits_guidance_from_the_same_failure() -> None:
+    stdio = pytest.importorskip("mcp.client.stdio")
+    session = pytest.importorskip("mcp.client.session")
+    params = stdio.StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            BRIDGE_MODULE,
+            "--tools",
+            "preset-math-topology",
+            "--tool-result-feedback",
+            "raw",
+        ],
+    )
+
+    async def _run() -> Any:
+        async with stdio.stdio_client(params) as (read_stream, write_stream):
+            async with session.ClientSession(read_stream, write_stream) as client:
+                await client.initialize()
+                return await client.call_tool("regina_propose_or_apply", {})
+
+    result = anyio.run(_run)
+
+    assert result.isError is True
+    assert result.structuredContent["error"]["code"] == "invalid_arguments"
+    assert "guidance" not in result.structuredContent
 
 
 @pytest.mark.skipif(
@@ -664,6 +732,8 @@ def test_the_bridge_declaration_names_this_interpreter_and_its_limits() -> None:
             BRIDGE_MODULE,
             "--tools",
             "read,bash",
+            "--tool-result-feedback",
+            "guided",
             "--timeout-s",
             "30.0",
             "--max-tool-calls",
@@ -674,6 +744,8 @@ def test_the_bridge_declaration_names_this_interpreter_and_its_limits() -> None:
 
 
 def test_a_malformed_declaration_fails_before_any_agent_starts() -> None:
+    with pytest.raises(ValueError, match="tool_result_feedback must be one of"):
+        alphaapollo_bridge(tool_ids=("bash",), tool_result_feedback="verbose")
     with pytest.raises(ValueError, match="unknown keys"):
         normalize_mcp_servers({"s": {"command": "python", "transport": "stdio"}})
     for spec in ({}, {"command": "python", "url": "https://x.invalid"}):

@@ -30,7 +30,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.tools.base import PUBLIC_TOOL_IDS
+from alphaapollo.common.execution.tools.base import (
+    PUBLIC_TOOL_IDS,
+    TOOL_RESULT_FEEDBACK_MODES,
+)
 
 __all__ = [
     "BRIDGE_MODULE",
@@ -65,6 +68,7 @@ def alphaapollo_bridge(
     timeout_s: float | None = None,
     max_tool_calls: int | None = None,
     environment_socket: str | None = None,
+    tool_result_feedback: str = "guided",
 ) -> dict[str, Any]:
     """Return the stdio server declaration for AlphaApollo's own tool bridge.
 
@@ -75,7 +79,19 @@ def alphaapollo_bridge(
 
     if isinstance(tool_ids, (str, bytes)) or not tool_ids:
         raise ValueError("tool_ids must be a non-empty sequence of tool ids")
-    args = ["-m", BRIDGE_MODULE, "--tools", ",".join(str(name) for name in tool_ids)]
+    if tool_result_feedback not in TOOL_RESULT_FEEDBACK_MODES:
+        raise ValueError(
+            "tool_result_feedback must be one of "
+            f"{list(TOOL_RESULT_FEEDBACK_MODES)!r}, got {tool_result_feedback!r}"
+        )
+    args = [
+        "-m",
+        BRIDGE_MODULE,
+        "--tools",
+        ",".join(str(name) for name in tool_ids),
+        "--tool-result-feedback",
+        tool_result_feedback,
+    ]
     if timeout_s is not None:
         args.extend(("--timeout-s", str(float(timeout_s))))
     if max_tool_calls is not None:

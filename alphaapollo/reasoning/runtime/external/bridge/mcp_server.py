@@ -53,6 +53,7 @@ from mcp.server.stdio import stdio_server
 from alphaapollo.common.environment.default import RoutedToolBridge, ToolBridge
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
+    TOOL_RESULT_FEEDBACK_MODES,
     ExecutionContext,
     ToolSpec,
     list_tool_specs,
@@ -79,6 +80,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         help=(
             "comma-separated tool ids or preset-math-* names to advertise and permit "
             "(default: every public built-in tool)"
+        ),
+    )
+    parser.add_argument(
+        "--tool-result-feedback",
+        choices=TOOL_RESULT_FEEDBACK_MODES,
+        default="guided",
+        help=(
+            "raw returns only canonical execution fields; guided adds bounded deterministic "
+            "recovery guidance on failures (default: guided)"
         ),
     )
     parser.add_argument("--session-id", default=None, help="execution session id")
@@ -131,7 +141,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         context,
         tool_ids=tool_ids,
         specs=specs,
-        failure_guidance=math_tool_failure_guidance(tool_ids),
+        failure_guidance=(
+            math_tool_failure_guidance(tool_ids)
+            if args.tool_result_feedback == "guided"
+            else None
+        ),
+        tool_result_feedback=args.tool_result_feedback,
     )
 
     async def serve() -> None:

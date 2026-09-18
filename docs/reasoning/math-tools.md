@@ -130,6 +130,14 @@ Only the expanded selected schemas enter `tools/list`. One Agent invocation
 starts one stdio MCP server, not one network port per tool, and heavyweight
 vendor resources remain lazy until their first actual call.
 
+External runtimes also own one presentation-only switch:
+`tool_result_feedback: guided` (the default) adds deterministic bounded guidance
+to failed MCP results, while `raw` returns only the canonical observation. Both
+modes execute the same tool and retain identical raw fields. The composition
+root rejects an explicit feedback mode when the runtime has no AlphaApollo tool,
+so a no-tool experiment cannot silently claim a feedback treatment that did
+nothing.
+
 The same MCP server accepts multiple sequential calls. Interpreter/Engine state
 follows the tool-specific rules below; a later Workflow round may reuse the
 Agent workspace while starting a fresh Agent/MCP invocation.
@@ -201,6 +209,9 @@ tools.
 - External Agents use `runtime.options.tools`; the composition root creates one
   MCP declaration and grants only those IDs. Mixed host-engine tools require
   `environment.type: none`, which uses the direct external-Agent MCP bridge.
+- External Agents may use `runtime.options.tool_result_feedback: raw|guided`.
+  It controls only supplementary MCP failure guidance and has no effect on
+  execution, result fields, Environment feedback, or Verifier feedback.
 - An Environment-backed external Agent routes every call through that
   Environment. The default Environment supports sandbox tools such as
   `python_execute`, but cannot safely bind CGAL, MATLAB, SageMath, or generic

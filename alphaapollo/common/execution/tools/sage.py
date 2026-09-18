@@ -26,12 +26,11 @@ SAGE_EXECUTE_TOOL_ID = "sage_execute"
 SAGE_EXECUTE_SPEC = ToolSpec(
     tool_id=SAGE_EXECUTE_TOOL_ID,
     description=(
-        "Run one bounded SageMath program in the external Agent workspace. Each call starts "
-        "a fresh Sage process, so interpreter variables reset while files in the Agent "
-        "workspace persist; those files are not visible to python_execute's separate sandbox. "
-        "Read stdout, stderr, and exit_code for execution evidence or explicit unavailable, "
-        "evaluation, and timeout failures. Exit 0 means Sage ran the source, not that the "
-        "Verifier accepted its mathematical result. Example: "
+        "Use for exact algebra, combinatorics, and number-theory calculations that need "
+        "SageMath. Requires the sage executable or ALPHAAPOLLO_SAGE_COMMAND. Each call starts "
+        "a fresh Sage process in the external Agent workspace; variables reset while files "
+        "persist, and those files are not visible to python_execute. Read stdout, stderr, and "
+        "exit_code as execution evidence; exit 0 is not acceptance by the Verifier. Example: "
         'code="R.<x> = PolynomialRing(QQ); print((x^4-1).factor())".'
     ),
     parameters={

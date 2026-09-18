@@ -303,6 +303,7 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
             "reuse_session",
             "session",
             "tools",
+            "tool_result_feedback",
             "environment_mode",
         },
         required={"agent", "model"},
@@ -336,6 +337,14 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
         )
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
+    from alphaapollo.common.execution.tools.base import TOOL_RESULT_FEEDBACK_MODES
+
+    tool_result_feedback = options.get("tool_result_feedback", "guided")
+    if tool_result_feedback not in TOOL_RESULT_FEEDBACK_MODES:
+        raise ConfigError(
+            f"{where}.options.tool_result_feedback must be one of "
+            f"{list(TOOL_RESULT_FEEDBACK_MODES)!r}"
+        )
     _configured_runtime_tools(resource, where=where)
 
 
@@ -377,6 +386,11 @@ def _external_session_options(
 
     options = _thaw_json(resource.options)
     session = dict(options.get("session", {}))
+    if "tool_result_feedback" in options and not tool_ids:
+        raise ConfigError(
+            f"{where}.options.tool_result_feedback requires at least one AlphaApollo tool"
+        )
+    tool_result_feedback = options.get("tool_result_feedback", "guided")
     if options.get("environment_mode") == "final_response":
         agent = options["agent"]
         if not environment_backed:
@@ -487,6 +501,7 @@ def _external_session_options(
         declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(
             tool_ids=tool_ids,
             environment_socket=ENVIRONMENT_SOCKET_NAME,
+            tool_result_feedback=tool_result_feedback,
         )
     else:
         from alphaapollo.common.execution.tools.math import math_bridge_limits
@@ -496,6 +511,7 @@ def _external_session_options(
             tool_ids=tool_ids,
             timeout_s=timeout_s,
             max_tool_calls=max_tool_calls,
+            tool_result_feedback=tool_result_feedback,
         )
         bridge["env"] = _merge_bridge_environment(
             bridge["env"],

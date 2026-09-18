@@ -146,6 +146,7 @@ PI_SOURCE_COMMIT = "edbf941dad7f94edcf028f254db311b0efe44b6f"
 PI_SOURCE = f"earendil-works/pi@{PI_SOURCE_COMMIT}"
 PUBLIC_TOOL_IDS = ("read", "bash", "edit", "write", "grep", "find", "ls")
 INTERNAL_PYTHON_TOOL_ID = "python"
+TOOL_RESULT_FEEDBACK_MODES = ("raw", "guided")
 
 
 def _freeze_json(value: Any) -> Any:
