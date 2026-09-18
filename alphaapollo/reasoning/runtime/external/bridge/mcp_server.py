@@ -43,8 +43,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 import anyio
@@ -151,10 +153,35 @@ def main(argv: Sequence[str] | None = None) -> None:
         async with stdio_server() as (read_stream, write_stream):
             await server.run(read_stream, write_stream, server.create_initialization_options())
 
+    termination_signals: list[int] = []
     try:
-        anyio.run(serve)
+        with _interrupt_on_sigterm() as termination_signals:
+            anyio.run(serve)
+    except KeyboardInterrupt:
+        if not termination_signals:
+            raise
     finally:
         bridge.close()
+    if termination_signals:
+        raise SystemExit(128 + termination_signals[-1])
+
+
+@contextmanager
+def _interrupt_on_sigterm() -> Iterator[list[int]]:
+    """Turn client SIGTERM into stack unwinding so owned tools are released."""
+
+    received: list[int] = []
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def interrupt(signum: int, _frame: object) -> None:
+        received.append(signum)
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield received
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _local_tool_bridge(

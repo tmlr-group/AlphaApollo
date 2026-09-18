@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -78,6 +80,16 @@ def test_optional_math_tools_use_their_generic_mcp_specs() -> None:
         "bash",
     ]
     assert all(spec.model_visible for spec in specs)
+
+
+def test_sigterm_interrupt_restores_the_previous_handler() -> None:
+    previous = signal.getsignal(signal.SIGTERM)
+
+    with tool_bridge._interrupt_on_sigterm() as received:
+        assert signal.getsignal(signal.SIGTERM) is not previous
+        assert received == []
+
+    assert signal.getsignal(signal.SIGTERM) is previous
 
 
 def test_local_math_bridge_composes_multiple_tools_without_starting_engines() -> None:
@@ -684,6 +696,93 @@ def test_live_entrypoint_executes_public_python_in_the_shared_sandbox() -> None:
     assert result.isError is False
     assert result.structuredContent["tool_id"] == "python_execute"
     assert result.structuredContent["stdout"] == "42\n"
+
+
+@pytest.mark.skipif(
+    os.environ.get("ALPHAAPOLLO_LIVE_MATH_TOOLS") != "1"
+    or shutil.which("podman") is None
+    or not Path("/proc").is_dir(),
+    reason="needs ALPHAAPOLLO_LIVE_MATH_TOOLS=1, rootless Podman, and procfs",
+)
+def test_sigterm_releases_the_real_python_sandbox() -> None:
+    stdio = pytest.importorskip("mcp.client.stdio")
+    session = pytest.importorskip("mcp.client.session")
+    marker = f"sigterm-cleanup-{time.time_ns()}"
+    before = _apollo_container_names()
+    params = stdio.StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            BRIDGE_MODULE,
+            "--tools",
+            "python_execute",
+            "--session-id",
+            marker,
+            "--timeout-s",
+            "30",
+        ],
+    )
+
+    async def _run() -> set[str]:
+        async with stdio.stdio_client(params) as (read_stream, write_stream):
+            async with session.ClientSession(read_stream, write_stream) as client:
+                await client.initialize()
+                result = await client.call_tool("python_execute", {"code": "print(42)"})
+                assert result.structuredContent["stdout"] == "42\n"
+            created = _apollo_container_names() - before
+            assert created
+            os.kill(_process_with_marker(marker), signal.SIGTERM)
+            return created
+
+    created = anyio.run(_run)
+    try:
+        for _ in range(50):
+            if not (created & _all_apollo_container_names()):
+                break
+            time.sleep(0.1)
+        assert not (created & _all_apollo_container_names())
+    finally:
+        for name in created & _all_apollo_container_names():
+            subprocess.run(
+                ["podman", "rm", "--force", name],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+
+def _apollo_container_names() -> set[str]:
+    return _podman_names(("ps",))
+
+
+def _all_apollo_container_names() -> set[str]:
+    return _podman_names(("ps", "--all"))
+
+
+def _podman_names(arguments: tuple[str, ...]) -> set[str]:
+    completed = subprocess.run(
+        ["podman", *arguments, "--format", "{{.Names}}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return {name for name in completed.stdout.splitlines() if name.startswith("apollo_pod_")}
+
+
+def _process_with_marker(marker: str) -> int:
+    matches: list[int] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            command = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if marker in command and BRIDGE_MODULE in command:
+            matches.append(int(entry.name))
+    if len(matches) != 1:
+        raise AssertionError(f"expected one MCP process for {marker!r}, found {matches}")
+    return matches[0]
 
 
 def test_the_environment_entrypoint_serves_tools_over_real_stdio(tmp_path: Path) -> None:

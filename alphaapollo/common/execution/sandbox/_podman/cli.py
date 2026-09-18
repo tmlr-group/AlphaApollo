@@ -45,7 +45,7 @@ def _build_run_argv(
 ) -> list[str]:
     """Build the ``podman run`` argv for a long-lived container.
 
-    Emits ``-d`` (detached), a fixed ``--name``, ``--network none`` when
+    Emits ``-d`` (detached), ``--rm``, a fixed ``--name``, ``--network none`` when
     ``network`` is False, and resource caps when provided. It NEVER emits a
     ``-v``/``--volume`` (no host mounts — the security boundary). The container's
     command is ``sleep infinity`` so it stays alive for subsequent ``podman exec``.
@@ -54,7 +54,9 @@ def _build_run_argv(
         raise PodmanCliError("run_container requires a non-empty image")
     if not name or not name.strip():
         raise PodmanCliError("run_container requires a non-empty container name")
-    argv: list[str] = [PODMAN, "run", "-d", "--name", name]
+    # Auto-removal makes a completed stop authoritative even when the process
+    # owning this backend is itself being terminated before a follow-up rm can run.
+    argv: list[str] = [PODMAN, "run", "-d", "--rm", "--name", name]
     if read_only_root:
         argv.append("--read-only")
     if drop_all_capabilities:
