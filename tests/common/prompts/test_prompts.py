@@ -12,6 +12,7 @@ from alphaapollo.common.prompts import (
 )
 
 _CONSUMER_VARIABLES = (
+    ("roles.robotics_c2", "user_template", "render_user", {"problem"}),
     ("roles.model_default", "user_template", "render_user", {"problem"}),
     ("roles.problem_analyst", "user_template", "render_user", {"problem"}),
     ("roles.bash_problem_analyst", "user_template", "render_user", {"problem"}),

@@ -1,5 +1,8 @@
 # Robotics demo
 
+For the opt-in C2 VLA-first prompt candidate and its evaluation limitations,
+see [C2 VLA-first policy](C2_VLA_FIRST.md). Existing run defaults are unchanged.
+
 For RoboCasa365 with the v24 four-tool Agent and metric-depth segmentation,
 see [RoboCasa v24](ROBOCASA_V24.md) and
 `configs/runs/robocasa365_openpi_pi05_v24.yaml`.
