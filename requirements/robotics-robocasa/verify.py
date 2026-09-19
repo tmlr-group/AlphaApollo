@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Check pinned RoboCasa sources inside the harness simulator image.
 
-Checks the pinned third_party checkouts (revisions, import sources) and the
-installed distributions without building a scene: scene construction needs the
-~10 GB runtime-downloaded asset pool and a GL device, both deliberately
-outside this installer (see data_preprocess/robotics/UPSTREAM.md).
+Checks the source aliases in the image (revisions, import sources) and installed
+distributions without building a scene. Scene reset/step requires the kitchen
+asset pool and a GL device and is a separate runtime check.
 """
 
 from __future__ import annotations
@@ -15,10 +14,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-ROBOCASA_REVISION = "b4684e6ee37d377cc392e98302a6b916d588b415"
-ROBOSUITE_REVISION = "5ce6643f3092639d08f7b0f90ed1c6a84f50552c"
-DISTRIBUTIONS = ("gymnasium", "h5py", "mujoco", "numba", "numpy", "scipy")
+from alphaapollo.common.execution.robotics.sources import VERSIONS
+
+HARNESS_REVISION = VERSIONS["vla-evaluation-harness"]
+ROBOCASA_REVISION = VERSIONS["robocasa"]
+ROBOSUITE_REVISION = VERSIONS["robosuite"]
+DISTRIBUTIONS = ("gymnasium", "h5py", "mujoco", "numba", "numpy", "scipy", "openpi-client")
 
 
 class VerificationError(RuntimeError):
@@ -81,6 +82,12 @@ def _verify_checkout(
 def main() -> int:
     try:
         _verify_checkout(
+            "vla-evaluation-harness",
+            HARNESS_REVISION,
+            ("pyproject.toml", "src/vla_eval/__init__.py"),
+            import_name="vla_eval",
+        )
+        _verify_checkout(
             "robocasa",
             ROBOCASA_REVISION,
             (
@@ -94,8 +101,9 @@ def main() -> int:
             ROBOSUITE_REVISION,
             ("setup.py", "robosuite/__init__.py"),
         )
+        importlib.import_module("openpi_client.websocket_client_policy")
         versions = {name: importlib.metadata.version(name) for name in DISTRIBUTIONS}
-    except (VerificationError, OSError, subprocess.SubprocessError, ImportError) as exc:
+    except (VerificationError, OSError, subprocess.SubprocessError, ImportError, ValueError) as exc:
         print(f"RoboCasa environment verification failed: {exc}", file=sys.stderr)
         return 1
     print(f"RoboCasa source/import verification passed: {versions}")

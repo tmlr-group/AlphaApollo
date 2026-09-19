@@ -13,11 +13,11 @@ from dataclasses import replace
 from typing import Any
 
 from alphaapollo.common.execution.robotics.backends import harness
-from alphaapollo.common.execution.robotics.backends.robocasa import scene
-from alphaapollo.common.execution.robotics.backends.robocasa.scene import (
+from alphaapollo.common.execution.robotics.backends.robocasa import observation as observations
+from alphaapollo.common.execution.robotics.backends.robocasa import runtime
+from alphaapollo.common.execution.robotics.backends.robocasa.runtime import (
     ROBOCASA_REVISION,
     ROBOSUITE_REVISION,
-    _json_value,
 )
 from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError, RobotProtocolError
 from alphaapollo.common.execution.robotics.schemas import (
@@ -96,12 +96,12 @@ def validate_robocasa_task(task: RobotTask) -> None:
 
 def load(**options: Any) -> Any:
     # Benchmark verifies its upstream class when this optional module loads.
-    from alphaapollo.common.execution.robotics.backends.robocasa.benchmark import Benchmark
+    from alphaapollo.common.execution.robotics.backends.robocasa.protocol import Benchmark
 
     return Benchmark(**options)
 
 
-class RoboCasaBackend(scene.Scene, harness.Session):
+class RoboCasaBackend(observations.Observation, harness.Session):
     """Diagnostic RobotBackend driven by the actual upstream benchmark."""
 
     def __init__(
@@ -113,9 +113,9 @@ class RoboCasaBackend(scene.Scene, harness.Session):
         camera_height: int | None = None,
         camera_width: int | None = None,
         enable_depth: bool = False,
-        image_encoder: scene.ImageEncoder = scene._encode_png,
-        depth_converter: scene.DepthConverter = scene._default_depth_converter,
-        clock: scene.Clock = scene._utc_now,
+        image_encoder: observations.ImageEncoder = observations._encode_png,
+        depth_converter: observations.DepthConverter = observations._default_depth_converter,
+        clock: observations.Clock = observations._utc_now,
     ) -> None:
         if not isinstance(enable_depth, bool):
             raise TypeError("enable_depth must be a bool")
@@ -187,7 +187,7 @@ class RoboCasaBackend(scene.Scene, harness.Session):
                         "after a failed episode replay the task from rollout zero"
                     )
                 if self._verified:
-                    scene._preflight_official_robocasa_runtime(task)
+                    runtime.verify(task)
                 self._benchmark = self._factory(
                     tasks=None,
                     camera_size=self._size,
@@ -339,7 +339,7 @@ class RoboCasaBackend(scene.Scene, harness.Session):
                 succeeded,
                 reason,
                 info={
-                    "reward": _json_value(result.reward, path="$.reward"),
+                    "reward": observations._json_value(result.reward, path="$.reward"),
                     "requested_action": list(values),
                     "action_format": ACTION_FORMAT,
                 },
@@ -373,7 +373,7 @@ class RoboCasaBackend(scene.Scene, harness.Session):
             if source not in raw:
                 raise RobotEvidenceError(f"RoboCasa wrapper observation is missing {source}")
             projected[target] = raw[source]
-        self._cameras = scene._camera_metadata(self._native, projected)
+        self._cameras = observations._camera_metadata(self._native, projected)
         observation = (
             self._convert_observation_after_step(projected, task=self._task)
             if after_step

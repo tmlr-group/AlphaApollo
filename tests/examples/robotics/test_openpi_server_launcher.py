@@ -193,12 +193,8 @@ chmod +x "${UV_PROJECT_ENVIRONMENT}/bin/python"
         (["--host", "0.0.0.0"], "0.0.0.0"),
     ],
 )
-@pytest.mark.parametrize(
-    "batch_arguments",
-    [[], ["--batch-size", "2", "--max-wait-ms=10", "--queue-size", "8"]],
-)
 def test_serve_execs_python_with_exact_arguments_and_never_runs_uv(
-    tmp_path: Path, host_arguments: list[str], expected_host: str, batch_arguments: list[str]
+    tmp_path: Path, host_arguments: list[str], expected_host: str
 ) -> None:
     _require_openpi_source()
     fake_venv = tmp_path / "openpi venv"
@@ -247,7 +243,6 @@ exit 91
             "--checkpoint-identity",
             checkpoint_identity,
             *host_arguments,
-            *batch_arguments,
             "--port",
             "9123",
         ],
@@ -273,7 +268,6 @@ exit 91
         str(checkpoint).encode(),
         b"--checkpoint-identity",
         checkpoint_identity.encode(),
-        *(argument.encode() for argument in batch_arguments),
         b"",
     ]
     assert ("no authentication or TLS" in stdout) == (expected_host == "0.0.0.0")

@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 
 from alphaapollo.common.execution.robotics.backends import robocasa
-from alphaapollo.common.execution.robotics.backends.robocasa import backend as implementation
-from alphaapollo.common.execution.robotics.backends.robocasa import scene as native
+from alphaapollo.common.execution.robotics.backends.robocasa import adapter as implementation
+from alphaapollo.common.execution.robotics.backends.robocasa import runtime
 from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError, RobotProtocolError
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
@@ -31,11 +31,11 @@ def task(**changes):
         "split": "pretrain",
         "max_episode_steps": 4,
         "success_check_interval": 1,
-        "source_revision": native.ROBOCASA_REVISION,
-        "robosuite_revision": native.ROBOSUITE_REVISION,
+        "source_revision": runtime.ROBOCASA_REVISION,
+        "robosuite_revision": runtime.ROBOSUITE_REVISION,
     }
     metadata.update(changes)
-    version = f"robocasa-{native.ROBOCASA_REVISION}+robosuite-{native.ROBOSUITE_REVISION}"
+    version = f"robocasa-{runtime.ROBOCASA_REVISION}+robosuite-{runtime.ROBOSUITE_REVISION}"
     return RobotTask("coffee", "robocasa", "instruction supplied by reset", version, metadata)
 
 
@@ -116,7 +116,7 @@ def backend(tmp_path, monkeypatch):
         wrappers.append(wrapper)
         return wrapper
 
-    from alphaapollo.common.execution.robotics.backends.robocasa.benchmark import Benchmark
+    from alphaapollo.common.execution.robotics.backends.robocasa.protocol import Benchmark
 
     monkeypatch.setattr(Benchmark, "_make_env", make)
 
@@ -176,7 +176,7 @@ def test_actual_upstream_decodes_all_twelve_actions_without_native_shortcut(back
     assert transition.info["action_format"] == robocasa.ACTION_FORMAT
     assert (
         type(value._benchmark).__module__
-        == "alphaapollo.common.execution.robotics.backends.robocasa.benchmark"
+        == "alphaapollo.common.execution.robotics.backends.robocasa.protocol"
     )
 
 
@@ -254,7 +254,7 @@ def test_production_reset_verifies_simulator_sources_before_loading_adapter(tmp_
         assert prepared == task()
         raise RobotEvidenceError("constructed source mismatch")
 
-    monkeypatch.setattr(native, "_preflight_official_robocasa_runtime", reject)
+    monkeypatch.setattr(runtime, "verify", reject)
     monkeypatch.setattr(implementation, "load", lambda **options: loaded.append(options))
     value = robocasa.RoboCasaBackend(artifact_store=ArtifactStore(tmp_path))
     try:
@@ -289,11 +289,11 @@ def test_new_protocol_passes_actual_production_source_preflight(tmp_path, monkey
 
     _stub_official_robocasa_runtime(monkeypatch, tmp_path)
     robocasa.validate(task())
-    measured = native._preflight_official_robocasa_runtime(task())
+    measured = runtime.verify(task())
     assert measured == {
         "benchmark": "robocasa",
-        "revision": native.ROBOCASA_REVISION,
-        "robosuite_revision": native.ROBOSUITE_REVISION,
+        "revision": runtime.ROBOCASA_REVISION,
+        "robosuite_revision": runtime.ROBOSUITE_REVISION,
     }
 
 
@@ -380,10 +380,10 @@ def test_square_camera_contract_fails_at_construction(tmp_path, options):
 
 
 def test_loader_uses_shared_openpi_benchmark(monkeypatch):
-    from alphaapollo.common.execution.robotics.backends.robocasa import benchmark
+    from alphaapollo.common.execution.robotics.backends.robocasa import protocol
 
     captured = []
-    monkeypatch.setattr(benchmark, "Benchmark", lambda **kw: captured.append(kw) or "loaded")
+    monkeypatch.setattr(protocol, "Benchmark", lambda **kw: captured.append(kw) or "loaded")
     assert robocasa.load(split="pretrain") == "loaded"
     assert captured == [{"split": "pretrain"}]
 

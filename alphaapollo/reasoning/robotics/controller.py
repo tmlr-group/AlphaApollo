@@ -153,9 +153,9 @@ class EpisodeSpec:
             _non_negative_int(getattr(self, name), path=f"$.{name}")
         for name in ("prediction_horizon", "replan_steps", "policy_horizon"):
             _positive_int(getattr(self, name), path=f"$.{name}")
-        if isinstance(self.task, RobotTask) and self.task.benchmark in {"robomme", "robocasa"}:
+        if isinstance(self.task, RobotTask) and self.task.benchmark == "robocasa":
             if type(self.settling_steps) is not int or self.settling_steps != 0:
-                raise ValueError(f"{self.task.benchmark} requires settling_steps=0")
+                raise ValueError("robocasa requires settling_steps=0")
         else:
             _positive_int(self.settling_steps, path="$.settling_steps")
         if self.replan_steps > self.prediction_horizon:
@@ -383,16 +383,8 @@ class _EpisodeEvidenceError(RuntimeError):
         super().__init__(message)
 
 
-def _failure(spec: EpisodeSpec, success: bool | None, reason: str | None) -> bool:
-    return (
-        spec.task.benchmark == "robomme"
-        and success is False
-        and reason in {"fail", "timeout", "external_horizon"}
-    )
-
-
 def _instruction(task: RobotTask, observation: RobotObservation) -> str:
-    if task.benchmark not in {"robomme", "robocasa"}:
+    if task.benchmark != "robocasa":
         return task.instruction
     state = observation.state
     instruction = state.get("instruction") if isinstance(state, Mapping) else None
@@ -533,16 +525,18 @@ def run_robot_episode(
                 if backend.success is True:
                     outcome = EpisodeOutcome.SUCCESS
                     terminal_reason = backend.termination_reason or "task_success"
-                elif backend.terminated or backend.truncated:
-                    if _failure(spec, backend.success, backend.termination_reason):
-                        failure_stage = EpisodeFailureStage.POLICY
-                        terminal_reason = backend.termination_reason
-                    else:
-                        raise _EpisodeProtocolError(
-                            "backend terminated without benchmark success before the "
-                            "evaluator-owned policy horizon",
-                            stage=EpisodeFailureStage.POLICY,
-                        )
+                elif (backend.terminated or backend.truncated) and not (
+                    spec.task.benchmark == "robocasa"
+                    and interaction.horizon_exhausted
+                    and backend.truncated
+                    and backend.success is False
+                    and backend.termination_reason == "native_horizon"
+                ):
+                    raise _EpisodeProtocolError(
+                        "backend terminated without benchmark success before the "
+                        "evaluator-owned policy horizon",
+                        stage=EpisodeFailureStage.POLICY,
+                    )
                 elif not interaction.horizon_exhausted:
                     if stop_reason is DriverStopReason.METHOD_BUDGET_EXHAUSTED:
                         _validate_auditable_method_budget(agent_evidence)
@@ -648,11 +642,13 @@ def run_robot_episode(
                             outcome = EpisodeOutcome.SUCCESS
                             terminal_reason = transition.termination_reason or "task_success"
                             break
-                        if transition.done:
-                            if _failure(spec, transition.success, transition.termination_reason):
-                                failure_stage = EpisodeFailureStage.POLICY
-                                terminal_reason = transition.termination_reason
-                                break
+                        if transition.done and not (
+                            spec.task.benchmark == "robocasa"
+                            and interaction.horizon_exhausted
+                            and transition.truncated
+                            and transition.success is False
+                            and transition.termination_reason == "native_horizon"
+                        ):
                             raise _EpisodeProtocolError(
                                 "backend terminated without benchmark success before the "
                                 "evaluator-owned policy horizon",
@@ -673,7 +669,7 @@ def run_robot_episode(
                             error=attempt_error,
                         )
                     )
-                if terminal_reason is not None:
+                if outcome is EpisodeOutcome.SUCCESS:
                     break
 
         if terminal_reason is None:

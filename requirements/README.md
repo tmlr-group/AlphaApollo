@@ -1,51 +1,45 @@
 # AlphaApollo environment installation
 
-The domain dispatcher delegates all robotics **simulator** setup to the pinned
-VLA evaluation harness container manager. There are no separate AlphaApollo
-simulator dependency manifests or uv locks.
+`requirements/` is the repository-level namespace for domain-owned runtime
+environments. The root installer only selects a domain; each domain owns its
+dependency manifest, lockfile, installation order, and verification.
 
-```bash
-export ROBOTICS_ROOT=/your/data/tmp/robotics
-bash requirements/install.sh robotics --env libero --engine podman --root "$ROBOTICS_ROOT"
+```text
+requirements/
+├── install.sh                 # domain dispatcher
+└── robotics/                  # first domain-owned implementation
+    ├── install.sh
+    ├── pyproject.toml
+    ├── uv.lock
+    └── verify.py
 ```
 
-Supported targets are `libero`, `liberopro`, `calvin`, `robocasa` (RoboCasa365)
-and `robomme`. CALVIN supports build and exec/preparation only; it has no
-AlphaApollo remote worker. The historical `robocasa365` installer alias maps to `robocasa`.
-The root is required; simulator `--venv`, `--source` and `--skip-verify` options
-are retired. Existing virtual environments are not modified or removed.
-The Python bootstrap defaults to `python3`; use `--python PATH` to select it.
-
-The wrapper executes the dependency-light
-`alphaapollo/common/execution/robotics/containers.py build` CLI directly. Once AlphaApollo is
-installed, the same manager is available as
-`python -m alphaapollo.common.execution.robotics.containers`, with `build`, `run` and `exec`
-subcommands. Rootless Podman is the default; Docker is an explicit alternative.
-See [the installation guide](../docs/environments/robotics.md) for prerequisites,
-source identity, storage, worker lifecycle and real simulator checks.
-
-The images reuse upstream Dockerfiles with a thin compatibility layer preserving
-AlphaApollo's existing simulator pins and Python compatibility. They are not
-unchanged upstream images. Building an image does not certify benchmark scores
-or establish rendering readiness.
-
-| Path | Responsibility |
-| --- | --- |
-| `install.sh` | Domain dispatcher |
-| `robotics/install.sh` | Container build forwarding and legacy alias validation |
-| `robotics/verify.py` | Explicit real LIBERO reset/step inside its image |
-| `robotics-robocasa/install.sh` | Compatibility entry for the shared manager |
-| `robotics-robocasa/verify.py` | Container source/import check; no scene execution |
-| `robotics-robomme/install.sh` | Shared simulator manager or separate MME policy install |
-| `robotics-robomme/verify.py` | Explicit real simulator check or policy dependency check |
-
-MME policy and OpenPI model services keep independent Python environments.
-They are not installed into simulator images. The MME policy installer remains:
+Install the currently supported Robotics environment with:
 
 ```bash
-bash requirements/install.sh robotics --env robomme --component policy \
-  --venv "$POLICY_ENV" --python python3.11
+bash requirements/install.sh robotics --env libero
 ```
 
-See [MME policy setup](robotics-robomme/README.md). Other domains are not
-implemented by this dispatcher.
+The explicit `--env` value selects a simulator/runtime compatibility target,
+not a dataset. Any other value, `all` included, is unsupported until its dependency and
+rendering stacks pass independent clean-install and reset/observe/step
+checks.
+
+Future domains use the same repository-level interface and add their own
+directory only when they have an implemented, tested environment:
+
+```text
+bash requirements/install.sh math ...
+bash requirements/install.sh bio ...
+bash requirements/install.sh learning ...
+```
+
+Those commands are extension examples, not implemented targets. See
+[`docs/environments/robotics.md`](../docs/environments/robotics.md) for the
+Robotics prerequisites and clean-install procedure.
+
+## RoboCasa
+
+Use `bash requirements/robotics-robocasa/install.sh --root "$ROBOTICS_ROOT"`
+for the isolated RoboCasa harness image. Existing `robotics` installation
+targets remain unchanged. See [the RoboCasa guide](../docs/environments/robotics-harness.md).

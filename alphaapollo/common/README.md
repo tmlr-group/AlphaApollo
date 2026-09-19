@@ -17,11 +17,6 @@ Learning, and Evolving.
 
 ## Module map
 
-`execution/robotics/containers.py` owns harness-derived simulator image builds,
-validated container launches, and cleanup. It is also a standard-library-only
-installation CLI, callable by file path before AlphaApollo is installed. Robotics
-Workflow composition remains in `alphaapollo/workflows/_robotics/`.
-
 Some established modules intentionally expose more than one closely related
 primitive. Their filenames are kept stable for import compatibility:
 
@@ -72,7 +67,7 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/robotics/` owns only policy-free robot contracts and Backend
   capabilities. `episode.py` adapts a private `RobotBackend` to the public
   `RobotEpisode` interface; `orientation.py` owns stored-to-planner-visible
-  raster and pixel transforms; `protocol.py`, `schemas.py`, `geometry.py`, and
+  raster and pixel transforms; ``protocol.py``, `schemas.py`, `geometry.py`, and
   `backends/` define the remaining shared primitives. Evaluation controllers,
   interactions, evaluation methods, Profiles, manifests, and metrics live under
   `alphaapollo.reasoning.robotics` and are not re-exported from Common.
@@ -108,41 +103,6 @@ primitive. Their filenames are kept stable for import compatibility:
   capture contracts, sinks, bounded sanitization, and typed replay live in
   focused `trajectory/_recorder/` modules.
 
-### Robotics benchmark adapters
-
-Each public benchmark entry maps RobotBackend tasks, observations and actions to
-the corresponding pinned `vla_eval.benchmarks` class:
-
-```text
-execution/robotics/backends/
-├── harness.py              # pinned-source loading, owner-thread lifecycle, legacy LIBERO alias
-├── libero/
-│   ├── __init__.py         # public LiberoBackend entry and compatibility exports
-│   ├── episode.py          # upstream episode adaptation and recording
-│   ├── observation.py      # observations, images, calibration and depth
-│   ├── runtime.py          # source checks and upstream simulator construction
-│   └── tasks.py            # task identity and validation
-├── liberopro.py            # separate LIBERO-Pro entry reusing the libero package
-├── robocasa/
-│   ├── __init__.py         # public RoboCasaBackend and validation exports
-│   ├── backend.py          # AlphaApollo contract mapping
-│   ├── benchmark.py        # official OpenPI lifecycle over the upstream benchmark
-│   └── scene.py            # source checks, observations and geometry
-├── robomme.py              # RoboMME adapter and history contract
-└── calvin.py               # CALVIN adapter and chain contract
-```
-
-The public imports `backends.libero.LiberoBackend`,
-`backends.robocasa.RoboCasaBackend` and `backends.harness.HarnessBackend` remain
-available. The package entry files preserve the public import surface; their
-implementation modules own the behavior.
-
-Domain modules retain task/source checks, recording and geometry without a
-second simulator episode loop. Container and local workers use the public
-harness adapters; the retired `--adapter native` option is rejected.
-RoboCasa Direct and Agent recipes share the official OpenPI profile and model
-adapter. CALVIN still requires a matching chain-aware model adapter.
-
 Within these modules, section comments make contract and lifecycle boundaries
 explicit, while private helpers stay close to the code they support. Canonical
 ownership follows the package named above (`common.execution`,
@@ -165,3 +125,28 @@ global schema package.
 
 See the canonical [architecture design](../../docs/design/refactor/ARCHITECTURE.md)
 and [group merge guide](../../docs/design/refactor/MERGE-GUIDE.md).
+
+## Benchmark backend layout
+
+A benchmark package keeps its public Backend export in `__init__.py`. Use these
+single-word module names when the corresponding responsibility needs a file:
+
+| Module | Responsibility |
+| --- | --- |
+| `adapter.py` | Implement RobotBackend: task validation, reset, actions and lifecycle. |
+| `protocol.py` | Align the upstream harness with the benchmark's official evaluation rules. |
+| `observation.py` | Convert images and robot state; retain depth and camera geometry. |
+| `runtime.py` | Verify simulator versions and imported source locations. |
+| `tasks.py` | Resolve task registries and initial states, when this outgrows `adapter.py`. |
+
+RoboCasa implements the first four modules under `execution/robotics/backends/robocasa/`.
+Its public import remains `alphaapollo.common.execution.robotics.backends.robocasa.RoboCasaBackend`.
+The existing LIBERO backend already contains these responsibilities in one file;
+its implementation stays unchanged until its separate harness migration. Do not
+create empty modules just to match the layout.
+
+Shared `backends/harness.py` loads the pinned harness and owns simulator-thread
+lifetime. `robotics/sources.py` reads the shared `robotics/versions.json` manifest
+and locates sources when requested; benchmark-specific validation
+belongs in each `runtime.py`. `robotics/containers.py` owns the isolated image.
+See [RoboCasa installation and scope](../../docs/environments/robotics-harness.md).

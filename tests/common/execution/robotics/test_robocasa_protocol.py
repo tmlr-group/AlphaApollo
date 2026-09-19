@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip("vla_eval")
-from alphaapollo.common.execution.robotics.backends.robocasa import benchmark as module
+from alphaapollo.common.execution.robotics.backends.robocasa import protocol as module
 
 
 class Gym:

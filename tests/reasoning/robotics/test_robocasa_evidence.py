@@ -1,11 +1,16 @@
 """Official task streams retain sampled instructions in persisted evidence."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from alphaapollo.common.execution.tools.robotics.vla import VLAResult
-from alphaapollo.reasoning.robotics.controller import run_robot_episode
+from alphaapollo.reasoning.robotics.controller import (
+    DriverDecision,
+    EpisodeValidity,
+    run_robot_episode,
+)
 from alphaapollo.reasoning.robotics.manifests import (
     build_episode_evidence_payload,
     project_episode_evidence,
@@ -49,3 +54,43 @@ def test_official_zero_settling_evidence_binds_reset_instruction(backend, tamper
         payload, expected_fingerprint=robot_episode_fingerprint(spec.to_dict())
     )
     assert projected == (None if tamper else project_episode_result(result))
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize("early", [False, True])
+def test_native_horizon_is_scored_only_at_the_declared_budget(backend, interactive, early):
+    value, wrappers, _ = backend
+    spec = replace(
+        _spec(),
+        task=task(),
+        settling_steps=0,
+        settling_action=action(),
+        policy_horizon=5 if early else 4,
+        prediction_horizon=1,
+    )
+
+    class Direct:
+        def decide(self, request):
+            wrappers[0].successes = set()
+            return DriverDecision(actions=(action(),))
+
+    class Interactive:
+        def run_episode(self, interaction):
+            wrappers[0].successes = set()
+            while not value.truncated:
+                interaction.execute_policy(action())
+            return SimpleNamespace(termination_reason="completed", usage={}, evidence={})
+
+    result = run_robot_episode(spec, Interactive() if interactive else Direct(), value)
+    assert result.policy_steps == 4
+    if early:
+        assert result.validity is EpisodeValidity.PROTOCOL_INVALID
+    else:
+        assert result.validity is EpisodeValidity.VALID, result.error
+        assert result.correct is False
+        assert result.terminal_reason == "policy_horizon_exhausted"
+        payload = build_episode_evidence_payload(result, evaluator_identity="constructed")
+        projected = project_episode_evidence(
+            payload, expected_fingerprint=robot_episode_fingerprint(spec.to_dict())
+        )
+        assert projected == project_episode_result(result)

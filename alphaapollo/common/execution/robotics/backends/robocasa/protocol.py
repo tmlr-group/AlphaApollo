@@ -14,13 +14,15 @@ import numpy as np
 
 from alphaapollo.common.execution.robotics.backends import harness
 
-Upstream = harness.resolve("vla_eval.benchmarks.robocasa365.benchmark", "RoboCasa365Benchmark")
+RoboCasa365Benchmark = harness.resolve(
+    "vla_eval.benchmarks.robocasa365.benchmark", "RoboCasa365Benchmark"
+)
 
 from vla_eval.benchmarks.base import StepResult  # noqa: E402
 from vla_eval.benchmarks.robocasa365 import benchmark as upstream  # noqa: E402
 
 
-class Benchmark(Upstream):
+class Benchmark(RoboCasa365Benchmark):
     """RoboCasa365 using the official OpenPI task-scoped random stream."""
 
     def __init__(

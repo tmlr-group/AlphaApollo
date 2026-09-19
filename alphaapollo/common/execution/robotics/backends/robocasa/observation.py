@@ -3,52 +3,30 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Official RoboCasa source verification, upright observations, and metric geometry."""
+"""Convert RoboCasa images, robot state and metric depth for Apollo."""
 
 from __future__ import annotations
 
-import importlib
 import logging
 import math
-import re
-import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
 from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
-from alphaapollo.common.execution.robotics.protocol import (
-    RobotEvidenceError,
-    RobotProtocolError,
-)
 from alphaapollo.common.execution.robotics.schemas import (
     RobotGroundedPoint,
     RobotObservation,
     RobotTask,
 )
-from alphaapollo.common.execution.robotics.sources import source as _source
 
 logger = logging.getLogger(__name__)
-
-
-class _RoboCasaProtocolValueError(RobotProtocolError, ValueError):
-    """Protocol error that preserves direct-backend ``ValueError`` catches."""
-
-
-class _RoboCasaEvidenceValueError(RobotEvidenceError, ValueError):
-    """Evidence error that preserves direct-backend ``ValueError`` catches."""
 
 
 ImageEncoder = Callable[[Any], bytes]
 DepthConverter = Callable[[Any, Any], Any]
 Clock = Callable[[], str]
-
-ROBOCASA_REVISION = "b4684e6ee37d377cc392e98302a6b916d588b415"
-_OFFICIAL_ROBOCASA_CHECKOUT = _source("robocasa")
-ROBOSUITE_REVISION = "5ce6643f3092639d08f7b0f90ed1c6a84f50552c"
-_OFFICIAL_ROBOSUITE_CHECKOUT = _source("robosuite")
 
 
 def _utc_now() -> str:
@@ -128,117 +106,6 @@ def _json_value(value: Any, *, path: str) -> Any:
     return value
 
 
-def _git_output(checkout: Path, *args: str) -> str:
-    try:
-        completed = subprocess.run(
-            ("git", "-C", str(checkout), *args),
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        detail = getattr(exc, "stderr", "") or str(exc)
-        raise RuntimeError(
-            f"cannot verify the pinned official RoboCasa checkout at {checkout}: {detail.strip()}"
-        ) from exc
-    return completed.stdout.strip()
-
-
-def _preflight_official_robocasa_runtime(task: RobotTask) -> dict[str, Any]:
-    """Fail closed unless the official third_party checkouts serve this reset.
-
-    The RoboCasa365 runtime is the pinned submodule pair under
-    ``third_party/`` — the same contract LIBERO uses. A prepared task's
-    ``environment_version`` names the exact pair, so this preflight refuses
-    an uninitialized submodule, a moved pin, tracked modifications, a
-    prepared task minted on another pair, or an imported runtime resolving
-    outside the official checkouts (for example a PYTHONPATH entry left
-    from a pre-submodule deployment). Untracked files are tolerated: the
-    runtime-downloaded asset pool legitimately lands inside the checkout
-    and is never committed.
-    """
-
-    expected = re.fullmatch(
-        r"robocasa-([0-9a-f]{40})\+robosuite-([0-9a-f]{40})", task.environment_version
-    )
-    if expected is None:
-        raise _RoboCasaProtocolValueError(
-            "RoboCasa environment_version must be 'robocasa-<40-hex>+robosuite-<40-hex>' "
-            f"to run against the official checkouts; got {task.environment_version!r}"
-        )
-    checkouts = (
-        (
-            "robocasa",
-            _OFFICIAL_ROBOCASA_CHECKOUT,
-            ROBOCASA_REVISION,
-            expected.group(1),
-        ),
-        (
-            "robosuite",
-            _OFFICIAL_ROBOSUITE_CHECKOUT,
-            ROBOSUITE_REVISION,
-            expected.group(2),
-        ),
-    )
-    revisions: dict[str, str] = {}
-    for name, checkout, official_revision, declared_revision in checkouts:
-        if not (checkout / ".git").exists():
-            raise RuntimeError(
-                f"official {name} source is missing; run "
-                "python -m alphaapollo.common.execution.robotics.containers exec; "
-                "the launcher sets ALPHAAPOLLO_ROBOTICS_SOURCES"
-            )
-        measured = _git_output(checkout, "rev-parse", "HEAD")
-        if measured != official_revision:
-            raise RobotProtocolError(
-                f"official {name} checkout revision mismatch: expected "
-                f"{official_revision}, got {measured}"
-            )
-        if measured != declared_revision:
-            raise _RoboCasaProtocolValueError(
-                f"the prepared task requires the {name}-{declared_revision} runtime; "
-                f"this repository pins {official_revision}. Rebuild the prepared "
-                "dataset from the pinned official checkout."
-            )
-        if _git_output(checkout, "status", "--porcelain", "--untracked-files=no"):
-            raise RobotProtocolError(
-                f"official {name} checkout has tracked modifications; refusing "
-                "non-reproducible runtime"
-            )
-        revisions[name] = measured
-        try:
-            module = importlib.import_module(name)
-        except ImportError as exc:
-            raise RuntimeError(
-                f"the official {name} checkout is pinned but does not import; create "
-                "the robotics environment with 'bash requirements/install.sh robotics "
-                "--env robocasa'"
-            ) from exc
-        source = getattr(module, "__file__", None)
-        if not isinstance(source, str) or not source:
-            raise _RoboCasaEvidenceValueError(
-                f"imported {name} exposes no source file; refusing foreign RoboCasa runtime"
-            )
-        resolved = Path(source).resolve()
-        try:
-            resolved.relative_to(checkout)
-        except ValueError:
-            raise RobotProtocolError(
-                f"imported {name} from {resolved}, outside the official checkout "
-                f"{checkout}; remove other robocasa/robosuite entries from PYTHONPATH"
-            ) from None
-    if revisions["robocasa"] != task.backend_metadata.get("source_revision"):
-        raise _RoboCasaProtocolValueError(
-            "RoboCasa runtime disagrees with prepared source_revision"
-        )
-    return {
-        "benchmark": "robocasa",
-        "revision": revisions["robocasa"],
-        "robosuite_revision": revisions["robosuite"],
-    }
-
-
 def _default_depth_converter(environment: Any, depth: Any) -> Any:
     try:
         from robosuite.utils import camera_utils
@@ -253,7 +120,7 @@ def _default_depth_converter(environment: Any, depth: Any) -> Any:
     return camera_utils.get_real_depth_map(sim, depth)
 
 
-class Scene:
+class Observation:
     """Observation and geometry support; no simulator lifecycle or episode loop."""
 
     def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:

@@ -80,8 +80,6 @@ def _validate_robotics_environment_options(value: object) -> None:
     artifact_root = options.get("artifact_root")
     if artifact_root is not None:
         _non_empty_string(artifact_root, "environment.options.artifact_root")
-    if _nested_resource(options["backend"], where="environment.options.backend").type == "harness":
-        raise ConfigError("harness backend requires execution.mode='robotics_evaluation'")
     robot_backends._validate_robotics_backend(options["backend"], artifact_root=artifact_root)
     providers = _closed_options(
         options["providers"],
@@ -160,11 +158,10 @@ def _bind_robot_episode(task: object, options: Mapping[str, Any], backend: objec
         task_payload.get("benchmark"), "robotics task_payload.benchmark"
     ).strip()
     benchmark_key = benchmark.lower()
-    # No Backend owns a horizon on the merged contract (LIBERO rejects the
-    # field outright). The prepared value is not discarded:
-    # _resolve_robot_horizon honors it as the RobotEnvironment horizon, the
-    # sole enforcement owner.
-    backend_metadata.pop("max_episode_steps", None)
+    # RoboCasa checks its official registry horizon in the harness backend.
+    # Other backends leave the prepared budget to RobotEnvironment alone.
+    if benchmark_key != "robocasa":
+        backend_metadata.pop("max_episode_steps", None)
 
     # Simulator identity is evaluator-owned: it comes only from the prepared
     # payload or explicit environment configuration, never from the runtime's
@@ -228,11 +225,9 @@ def _resolve_robot_horizon(
 ) -> int | None:
     """Resolve the episode horizon from the run options and prepared payload.
 
-    A prepared payload may pin ``max_episode_steps``. Since the merged #329
-    contract removed every Backend-owned horizon, ``RobotEnvironment`` is the
-    sole enforcement owner for every benchmark:
-    the prepared value must reach it rather than being silently dropped, and
-    a conflicting explicit run configuration fails closed, mirroring
+    A prepared payload may pin ``max_episode_steps``. The prepared budget
+    reaches RobotEnvironment, while RoboCasa also verifies the native harness
+    horizon. Conflicting explicit run configuration fails closed, mirroring
     ``simulator_seed``.
     """
 
@@ -272,6 +267,17 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     )
     from alphaapollo.common.execution.workspace import ArtifactStore
 
+    task_payload = getattr(task, "task_payload", {})
+    if isinstance(task_payload, Mapping) and task_payload.get("benchmark") == "robocasa":
+        metadata = task_payload.get("backend_metadata")
+        if task_payload.get("protocol") == "openpi" or (
+            isinstance(metadata, Mapping) and metadata.get("protocol") == "openpi"
+        ):
+            raise ConfigError(
+                "RoboCasa OpenPI task streams require execution.mode='robotics_evaluation' "
+                "to use the sampled reset instruction"
+            )
+
     artifact_root = options.get("artifact_root")
     artifact_store = None
     if artifact_root is not None:
@@ -282,10 +288,8 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     elif backend_resource.type == "libero":
         if artifact_store is None:
             raise ConfigError("environment.options.artifact_root is required for a LIBERO backend")
-        payload = getattr(task, "task_payload", {})
-        benchmark = payload.get("benchmark", "libero") if isinstance(payload, Mapping) else "libero"
         backend = robot_backends._libero_robot_backend(
-            options["backend"], artifact_store=artifact_store, benchmark=benchmark
+            options["backend"], artifact_store=artifact_store
         )
     elif backend_resource.type == "robocasa":
         if artifact_store is None:
@@ -298,9 +302,7 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     elif backend_resource.type == "remote":
         if artifact_store is None:
             raise ConfigError("environment.options.artifact_root is required for a remote backend")
-        backend = robot_backends._remote_robot_backend(
-            options["backend"], artifact_store=artifact_store
-        )
+        backend = robot_backends._remote_robot_backend(options["backend"])
     else:  # validation normally catches this; keep the factory defensive for direct callers.
         raise ConfigError(
             "environment.options.backend.type must be 'fake', 'libero', 'remote', or "

@@ -381,15 +381,6 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
                 )
         else:
             semantic_metadata.pop("initial_state_index", None)
-        if profile.benchmark == "robomme":
-            reset_seed = metadata.get("episode_seed")
-            if type(reset_seed) is not int or reset_seed < 0:
-                raise PreparedRobotRowError("RoboMME requires the official episode_seed")
-            if (
-                metadata.get("episode_idx") != initial_state_index
-                or metadata.get("split") != "test"
-            ):
-                raise PreparedRobotRowError("RoboMME requires matching fixed test episode identity")
         # Formal planning validates task_order_index against the Profile, while
         # the LIBERO Backend still needs the prepared copy to resolve its Task.
         profile_owned = sorted(
@@ -419,9 +410,6 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
             ) from exc
 
         signature_metadata = dict(semantic_metadata)
-        if profile.benchmark == "robomme":
-            for name in ("episode_idx", "episode_seed", "difficulty"):
-                signature_metadata.pop(name, None)
         signature = json.dumps(
             {
                 "instruction": row.instruction,

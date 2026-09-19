@@ -24,12 +24,10 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
-from alphaapollo.reasoning.robotics.methods.agentic import PERCEPTION_TOOL_IDS
 from alphaapollo.reasoning.robotics.profile import (
     PROFILE_OWNED_OPTION_KEYS as _PROFILE_OWNED_OPTION_KEYS,
 )
 from alphaapollo.workflows._resources import lifecycle as lifecycle_resources
-from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows._resources import verifier as verifier_resources
 from alphaapollo.workflows._robotics import backends, methods
 from alphaapollo.workflows._robotics import deployment as deployment_resources
@@ -81,90 +79,6 @@ def _validate_evaluation_profile_ownership(config: RunConfig) -> None:
         )
 
 
-def grants(config: RunConfig) -> set[str]:
-    """Resolve the method's actual tools, including shared Workflow role grants."""
-    if config.workflow is not None:
-        resolved = verifier_resources._resolve_verifier_specs(config)
-        workflow = runtime_resources._effective_workflow_config(config, resolved)
-        return {tool for role in workflow.roles for tool in role.tools}
-    assert config.driver is not None
-    name = config.driver.options.get("runtime")
-    if name not in config.runtimes:
-        raise ConfigError(f"robotics Agent references unknown runtime {name!r}")
-    return set(
-        runtime_resources._configured_runtime_tools(
-            config.runtimes[name], where=f"runtime {name!r}"
-        )
-    )
-
-
-def harness(config: RunConfig) -> None:
-    """Validate the protocol of the selected per-benchmark harness adapter."""
-    profile = config.evaluation_profile
-    assert profile is not None and config.driver is not None
-    if config.execution.scope != "diagnostic":
-        raise ConfigError("harness backend currently supports diagnostic scope only")
-    if profile.benchmark == "robomme":
-        backend = _nested_resource(
-            config.environment.options["backend"], where="environment.options.backend"
-        )
-        if backend.type == "harness":
-            _closed_options(
-                backend.options, allowed=set(), where="environment.options.backend.options"
-            )
-        robomme(config)
-        return
-    if profile.benchmark not in {"libero", "liberopro", "robocasa"}:
-        raise ConfigError("CALVIN requires a chain-aware VLA adapter and evaluation profile")
-    backend = _nested_resource(
-        config.environment.options["backend"], where="environment.options.backend"
-    )
-    if backend.type == "harness":
-        if profile.benchmark == "robocasa":
-            backends._validate_robocasa_backend_options(backend.options)
-        else:
-            backends._validate_libero_backend_options(backend.options)
-    if config.driver.type == "agent" and backend.type != "remote":
-        tools = grants(config)
-        geometry = set(tools) & {*PERCEPTION_TOOL_IDS, "view_camera_meta", "back_project"}
-        if geometry and not backend.options.get("enable_depth", False):
-            raise ConfigError("Agent geometry tools require backend.options.enable_depth=true")
-
-
-def robomme(config: RunConfig) -> None:
-    profile = config.evaluation_profile
-    assert profile is not None and config.driver is not None
-    if config.execution.scope != "diagnostic":
-        raise ConfigError("RoboMME runtime/assets require verification; use diagnostic scope")
-    if config.memory is not None:
-        raise ConfigError("RoboMME forbids cross-episode memory recall")
-    if (
-        profile.settling_steps != 0
-        or profile.replan_steps != 16
-        or profile.prediction_horizon != 20
-    ):
-        raise ConfigError("RoboMME requires zero settling, 20 predictions and 16-action prefixes")
-    if (
-        profile.simulator_seed_scope != "episode"
-        or profile.initial_state_selection != "rollout_index"
-    ):
-        raise ConfigError("RoboMME requires fixed episode identities and episode seeds")
-    if any(suite.policy_horizon != 1301 for suite in profile.suites):
-        raise ConfigError("RoboMME external action 1301 is the native recipe timeout boundary")
-    if config.driver.type == "agent":
-        tools = grants(config)
-        allowed = {"vla_act", "finish", "view_env_state", "review_history", "inspect_image"}
-        if tools - allowed:
-            raise ConfigError(
-                f"RoboMME public protocol does not support tools {sorted(tools - allowed)}"
-            )
-        if not {"review_history", "inspect_image"} <= tools:
-            raise ConfigError(
-                "RoboMME Agent requires review_history and inspect_image "
-                "for complete conditioning access"
-            )
-
-
 def _validate_robotics_evaluation_config(config: RunConfig) -> None:
     _validate_evaluation_profile_ownership(config)
     profile = config.evaluation_profile
@@ -180,7 +94,6 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
         # eval builds envs through the GR00T-convention gym wrapper, which
         # hardcodes 256x256 (UPSTREAM.md records the adjudication).
         "robocasa": (256, 256),
-        "robomme": (256, 256),
     }.get(profile.benchmark)
     if official_resolution is None:
         raise ConfigError(
@@ -215,25 +128,14 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             raise ConfigError("fake robotics evaluation can only request diagnostic scope")
         return
 
-    if backend.type == "harness" or (
-        backend.type == "remote" and backend.options.get("adapter") == "harness"
-    ):
-        harness(config)
-    if backend.type == "remote":
-        if profile.benchmark not in {"libero", "liberopro", "robocasa", "robomme", "calvin"}:
-            raise ConfigError("remote evaluation supports LIBERO, LIBERO-Pro, RoboCasa and RoboMME")
-        if backend.options.get("version", 1) != 2:
-            raise ConfigError("robotics evaluation requires explicit remote protocol version=2")
-        if config.execution.scope != "diagnostic":
-            raise ConfigError(
-                "remote evaluation requires diagnostic scope until runtime pins are verified"
-            )
-    if profile.benchmark == "robomme":
-        robomme(config)
-    if backend.type not in {"libero", "robocasa", "harness", "remote", "robomme"}:
+    if backend.type not in {"libero", "robocasa"}:
         raise ConfigError(
             f"robotics evaluation {driver_type} driver requires a LIBERO or RoboCasa "
             f"Backend, got {backend.type!r}"
+        )
+    if backend.type == "robocasa" and config.execution.scope != "diagnostic":
+        raise ConfigError(
+            "RoboCasa harness runtime/assets require verification; use diagnostic scope"
         )
     if profile.invalid_episode_retries != 0:
         raise ConfigError(
@@ -393,45 +295,6 @@ def compose_robotics_evaluation_resources(
         )
 
     assert config.deployment is not None and config.evaluation_profile is not None
-    from alphaapollo.common.execution.workspace import ArtifactStore
-
-    store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
-    remote_capabilities = None
-    if backend_resource.type == "remote":
-        probe = backends._remote_robot_backend(
-            config.environment.options["backend"], artifact_store=store
-        )
-        try:
-            remote_capabilities = probe.probe()
-            if remote_capabilities.get("backend") != "harness":
-                raise ConfigError("remote evaluation requires a harness worker; native was removed")
-            harness(config)
-            if config.evaluation_profile.benchmark in {"libero", "liberopro"}:
-                if (
-                    remote_capabilities.get("seed_scope")
-                    != config.evaluation_profile.simulator_seed_scope
-                ):
-                    raise ConfigError(
-                        "remote worker seed_scope does not match the evaluation profile"
-                    )
-                if remote_capabilities.get("gripper_rule") not in {"sign", "continuous"}:
-                    raise ConfigError("remote worker must advertise its LIBERO gripper_rule")
-            if remote_capabilities.get("benchmark") not in {
-                config.evaluation_profile.benchmark,
-            }:
-                raise ConfigError("remote worker benchmark does not match the evaluation profile")
-            if config.driver.type == "agent":
-                tools = grants(config)
-                if tools & {
-                    *PERCEPTION_TOOL_IDS,
-                    "view_camera_meta",
-                    "back_project",
-                } and not remote_capabilities.get("geometry"):
-                    raise ConfigError(
-                        "remote worker lacks geometry required by the Agent tool grants"
-                    )
-        finally:
-            probe.close()
     adapter_identity, adapter_class = deployment_resources._openpi_adapter_for_benchmark(
         config.evaluation_profile.benchmark
     )
@@ -444,10 +307,29 @@ def compose_robotics_evaluation_resources(
         managed = deployment_resources._start_managed_openpi(deployment)
         if managed is not None:
             owned.append(managed)
-        policy = deployment_resources.connect(
-            deployment, adapter_identity, api_key=api_key, managed=managed
+        from alphaapollo.common.execution.workspace import ArtifactStore
+        from alphaapollo.common.generation.vla import OpenPIClientPolicy
+
+        policy_options: dict[str, Any] = {
+            "host": deployment.host,
+            "port": deployment.port,
+            "api_key": api_key,
+            "expected": deployment.expected,
+            # The client's own default accepts only the LIBERO fork pin; a
+            # RoboCasa deployment speaks the robocasa-benchmark fork, so the
+            # accepted set is the selected adapter's pin (which
+            # _openpi_deployment_spec already forced expected to match).
+            "accepted_source_revisions": (adapter_identity.openpi_source_revision,),
+            "startup_timeout_s": deployment.startup_timeout_s,
+            "infer_timeout_s": deployment.infer_timeout_s,
+        }
+        if managed is not None:
+            policy_options["startup_probe"] = managed.raise_if_exited
+        policy = OpenPIClientPolicy(
+            **policy_options,
         )
         owned.append(policy)
+        store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
         adapter = adapter_class(policy=policy, load_artifact=store.get)
         fatal_adapter = RunScopedVLAAdapter(adapter, close_policy=policy.close)
         profile = config.evaluation_profile
@@ -467,91 +349,19 @@ def compose_robotics_evaluation_resources(
             "environment_version": backend_resource.options.get("environment_version"),
             "enable_depth": backend_resource.options.get("enable_depth", False),
         }
-        if backend_resource.type == "remote":
-            backend_identity.update(capabilities=remote_capabilities)
-
-            def backend_factory():
-                backend = backends._remote_robot_backend(
-                    config.environment.options["backend"], artifact_store=store
-                )
-                try:
-                    if backend.probe() != remote_capabilities:
-                        raise ConfigError("remote worker capabilities changed after preflight")
-                    return backend
-                except BaseException:
-                    backend.close()
-                    raise
-        elif backend_resource.type == "robomme":
-            from alphaapollo.common.execution.robotics.backends.harness import REVISION
-            from alphaapollo.common.execution.robotics.backends.robomme import (
-                RoboMMEBackend,
-            )
-
-            backend_identity.update(
-                adapter="harness",
-                harness_revision=REVISION,
-                step_unit="external_action",
-                conditioning="native_reset",
-                geometry=False,
-                assets_verified=False,
-            )
-            backend_factory = lambda: RoboMMEBackend(artifact_store=store)  # noqa: E731
-        elif backend_resource.type == "harness":
-            from alphaapollo.common.execution.robotics.backends.harness import REVISION
-            from alphaapollo.common.execution.robotics.backends.robomme import RoboMMEBackend
-
-            domain = "libero" if profile.benchmark in {"libero", "liberopro"} else profile.benchmark
-            selected = {"type": domain, "options": dict(backend_resource.options)}
-            backend_identity.update(
-                harness_revision=REVISION,
-                diagnostic_only=True,
-                simulator_seed_scope=profile.simulator_seed_scope,
-                settling_owner="controller",
-                geometry=bool(backend_resource.options.get("enable_depth", False)),
-                simulator_revision_verified=False,
-            )
-            if domain == "libero":
-                backend_identity["gripper_rule"] = "negative_open_nonnegative_close"
-                backend_factory = lambda: backends._libero_robot_backend(  # noqa: E731
-                    selected,
-                    artifact_store=store,
-                    benchmark=profile.benchmark,
-                    camera_height=profile.camera_height,
-                    camera_width=profile.camera_width,
-                    seed_scope=profile.simulator_seed_scope,
-                    gripper_rule="sign",
-                )
-            elif domain == "robocasa":
-                backend_factory = lambda: backends._robocasa_robot_backend(  # noqa: E731
-                    selected,
-                    artifact_store=store,
-                    camera_height=profile.camera_height,
-                    camera_width=profile.camera_width,
-                )
-            else:
-                backend_identity.update(step_unit="external_action", conditioning="native_reset")
-                backend_factory = lambda: RoboMMEBackend(artifact_store=store)  # noqa: E731
-        elif backend_resource.type == "libero":
-            from alphaapollo.common.execution.robotics.backends.harness import REVISION
-
-            backend_identity.update(
-                adapter="harness",
-                harness_revision=REVISION,
-                gripper_rule="continuous",
-                simulator_seed_scope=profile.simulator_seed_scope,
-            )
+        if backend_resource.type == "libero":
             backend_factory = lambda: backends._libero_robot_backend(  # noqa: E731
                 config.environment.options["backend"],
                 artifact_store=store,
-                benchmark=profile.benchmark,
-                seed_scope=profile.simulator_seed_scope,
                 camera_height=profile.camera_height,
                 camera_width=profile.camera_width,
             )
         elif backend_resource.type == "robocasa":
             from alphaapollo.common.execution.robotics.backends.harness import REVISION
 
-            backend_identity.update(adapter="harness", harness_revision=REVISION)
+            backend_identity.update(
+                adapter="harness", harness_revision=REVISION, diagnostic_only=True
+            )
             backend_factory = lambda: backends._robocasa_robot_backend(  # noqa: E731
                 config.environment.options["backend"],
                 artifact_store=store,

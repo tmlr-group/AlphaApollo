@@ -342,9 +342,7 @@ def test_libero_resource_composition_wires_artifact_store_loader(
 
     captured: dict[str, object] = {}
 
-    def build_backend(
-        value: object, *, artifact_store: object | None = None, benchmark: str = "libero"
-    ) -> object:
+    def build_backend(value: object, *, artifact_store: object | None = None) -> object:
         captured["artifact_store"] = artifact_store
         return robot_backend_resources._fake_robot_backend(_robotics_options()["backend"])
 
@@ -456,7 +454,7 @@ def test_enable_depth_reaches_the_backend_that_owns_the_geometry_tools(
         def __init__(self, **kwargs: object) -> None:
             captured.update(kwargs)
 
-    module = "alphaapollo.common.execution.robotics.backends.libero"
+    module = "alphaapollo.common.execution.robotics.backends"
     monkeypatch.setattr(f"{module}.LiberoBackend", _Recorder)
     robot_backend_resources._libero_robot_backend(
         options["backend"], artifact_store=ArtifactStore(tmp_path / "artifacts")
@@ -685,7 +683,7 @@ def test_the_robocasa_backend_composes_through_the_environment_factory(
         "type": "robocasa",
         "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
     }
-    import alphaapollo.common.execution.robotics.backends.robocasa as robotics_backends
+    import alphaapollo.common.execution.robotics.backends as robotics_backends
 
     created: list[object] = []
 
@@ -694,9 +692,7 @@ def test_the_robocasa_backend_composes_through_the_environment_factory(
             super().__init__(**kwargs)
             created.append(self)
 
-    monkeypatch.setattr(
-        "alphaapollo.common.execution.robotics.backends.robocasa.RoboCasaBackend", _Recorder
-    )
+    monkeypatch.setattr("alphaapollo.common.execution.robotics.backends.RoboCasaBackend", _Recorder)
     robot_environment._validate_robotics_environment_options(options)
     environment = robot_environment._robotics_environment(_robot_task(), options)
     try:
@@ -718,7 +714,7 @@ def test_the_robocasa_backend_defaults_to_the_official_resolution(
         "type": "robocasa",
         "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
     }
-    import alphaapollo.common.execution.robotics.backends.robocasa as robotics_backends
+    import alphaapollo.common.execution.robotics.backends as robotics_backends
 
     captured: dict[str, object] = {}
 
@@ -727,9 +723,7 @@ def test_the_robocasa_backend_defaults_to_the_official_resolution(
             captured.update(kwargs)
             super().__init__(**kwargs)
 
-    monkeypatch.setattr(
-        "alphaapollo.common.execution.robotics.backends.robocasa.RoboCasaBackend", _Recorder
-    )
+    monkeypatch.setattr("alphaapollo.common.execution.robotics.backends.RoboCasaBackend", _Recorder)
     robot_environment._validate_robotics_environment_options(options)
     environment = robot_environment._robotics_environment(_robot_task(), options)
     try:
@@ -756,7 +750,7 @@ def test_the_robocasa_backend_accepts_a_camera_override(
             "camera_width": 192,
         },
     }
-    import alphaapollo.common.execution.robotics.backends.robocasa as robotics_backends
+    import alphaapollo.common.execution.robotics.backends as robotics_backends
 
     captured: dict[str, object] = {}
 
@@ -765,9 +759,7 @@ def test_the_robocasa_backend_accepts_a_camera_override(
             captured.update(kwargs)
             super().__init__(**kwargs)
 
-    monkeypatch.setattr(
-        "alphaapollo.common.execution.robotics.backends.robocasa.RoboCasaBackend", _Recorder
-    )
+    monkeypatch.setattr("alphaapollo.common.execution.robotics.backends.RoboCasaBackend", _Recorder)
     robot_environment._validate_robotics_environment_options(options)
     environment = robot_environment._robotics_environment(_robot_task(), options)
     try:
@@ -1146,3 +1138,46 @@ def test_a_prepared_nested_horizon_reaches_the_environment() -> None:
         assert environment._max_episode_steps == 350
     finally:
         environment.close()
+
+
+def test_prepared_robocasa_horizon_reaches_backend_and_environment() -> None:
+    from alphaapollo.common.execution.robotics.backends import FakeBackend
+    from alphaapollo.common.execution.robotics.schemas import RobotObservation
+
+    task = _robot_task()
+    task.task_payload.update(benchmark="robocasa", backend_metadata={"max_episode_steps": 350})
+    options = _robotics_options()
+    del options["max_episode_steps"]
+    received = []
+
+    class RecordingBackend(FakeBackend):
+        def reset(self, task, context):
+            received.append(task)
+            return super().reset(task, context)
+
+    backend = RecordingBackend(initial_observation=RobotObservation(state={}))
+    episode = robot_environment._bind_robot_episode(task, options, backend)
+    try:
+        episode.reset()
+        assert received[0].backend_metadata["max_episode_steps"] == 350
+        assert robot_environment._resolve_robot_horizon(task.task_payload, options) == 350
+    finally:
+        episode.close()
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_robocasa_task_stream_requires_evaluation_before_backend_start(monkeypatch, nested):
+    task = _robot_task()
+    task.task_payload["benchmark"] = "robocasa"
+    if nested:
+        task.task_payload["backend_metadata"] = {"protocol": "openpi"}
+    else:
+        task.task_payload["protocol"] = "openpi"
+    options = _robotics_options()
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("task-stream protocol must be rejected before resource acquisition")
+
+    monkeypatch.setattr(robot_backend_resources, "_fake_robot_backend", unexpected)
+    with pytest.raises(ConfigError, match="robotics_evaluation.*sampled reset instruction"):
+        robot_environment._robotics_environment(task, options)

@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from alphaapollo.common.execution.robotics.backends.robocasa import scene as robocasa_backend
+from alphaapollo.common.execution.robotics.backends.robocasa import observation as observations
+from alphaapollo.common.execution.robotics.backends.robocasa import runtime
 from alphaapollo.common.execution.robotics.protocol import RobotProtocolError
 from tests.common.execution.robotics import test_robocasa_harness as harness_tests
 from tests.common.execution.robotics.test_robocasa_harness import (
@@ -35,7 +36,7 @@ def _stub_official_robocasa_runtime(
 
     modules = {}
     for name in ("robocasa", "robosuite"):
-        checkout = tmp_path / f"{name}-checkout"
+        checkout = tmp_path / name
         checkout.mkdir(parents=True, exist_ok=True)
         if uninitialized != name:
             (checkout / ".git").mkdir()
@@ -51,9 +52,9 @@ def _stub_official_robocasa_runtime(
     def git_output(checkout: Path, *args: str) -> str:
         if args == ("rev-parse", "HEAD"):
             return robocasa_revision or (
-                robocasa_backend.ROBOCASA_REVISION
-                if checkout.name == "robocasa-checkout"
-                else robocasa_backend.ROBOSUITE_REVISION
+                runtime.ROBOCASA_REVISION
+                if checkout.name == "robocasa"
+                else runtime.ROBOSUITE_REVISION
             )
         if args == ("status", "--porcelain", "--untracked-files=no"):
             # The tolerant half of the contract: only tracked modifications
@@ -61,17 +62,12 @@ def _stub_official_robocasa_runtime(
             return dirty
         raise AssertionError(args)
 
-    monkeypatch.setattr(
-        robocasa_backend, "_OFFICIAL_ROBOCASA_CHECKOUT", tmp_path / "robocasa-checkout"
-    )
-    monkeypatch.setattr(
-        robocasa_backend, "_OFFICIAL_ROBOSUITE_CHECKOUT", tmp_path / "robosuite-checkout"
-    )
+    monkeypatch.setenv("ALPHAAPOLLO_ROBOTICS_SOURCES", str(tmp_path))
     if not broken_git:
         # With broken_git the real _git_output runs against the fake .git
         # directory and its conversion to RuntimeError is under test.
-        monkeypatch.setattr(robocasa_backend, "_git_output", git_output)
-    monkeypatch.setattr(robocasa_backend.importlib, "import_module", modules.__getitem__)
+        monkeypatch.setattr(runtime, "_git_output", git_output)
+    monkeypatch.setattr(runtime.importlib, "import_module", modules.__getitem__)
 
 
 @pytest.mark.parametrize("enable_depth", [True, False])
@@ -96,7 +92,7 @@ def test_segment_routes_visible_pixels_through_robocasa_depth(
 
     monkeypatch.setattr(Wrapper, "observation", observation)
     monkeypatch.setattr(
-        robocasa_backend,
+        observations,
         "_camera_metadata",
         lambda env, raw: {
             "robot0_agentview_left_image": {
@@ -185,7 +181,7 @@ def test_source_verification_rejects_foreign_or_modified_runtime(
 ):
     _stub_official_robocasa_runtime(monkeypatch, tmp_path, **kwargs)
     with pytest.raises((RobotProtocolError, RuntimeError), match=match):
-        robocasa_backend._preflight_official_robocasa_runtime(task())
+        runtime.verify(task())
 
 
 def test_official_upright_depth_uses_same_image_row(backend, monkeypatch):
@@ -201,7 +197,7 @@ def test_official_upright_depth_uses_same_image_row(backend, monkeypatch):
 
     monkeypatch.setattr(Wrapper, "observation", observation)
     monkeypatch.setattr(
-        robocasa_backend,
+        observations,
         "_camera_metadata",
         lambda env, raw: {
             "robot0_agentview_left_image": {
@@ -242,7 +238,7 @@ def test_depth_conversion_failure_preserves_successful_transition(backend, monke
 
     monkeypatch.setattr(Wrapper, "observation", observation)
     monkeypatch.setattr(
-        robocasa_backend,
+        observations,
         "_camera_metadata",
         lambda env, raw: {
             "robot0_agentview_left_image": {"width": 1, "height": 2},
@@ -260,3 +256,15 @@ def test_depth_conversion_failure_preserves_successful_transition(backend, monke
     assert "depth failure" in transition.observation.backend_metadata["depth_warnings"][0]
     with pytest.raises(RuntimeError, match="no depth"):
         value.back_project(camera="robot0_agentview_left_image", pixel_x=0, pixel_y=0)
+
+
+def test_runtime_resolves_sources_again_for_each_verification(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    _stub_official_robocasa_runtime(monkeypatch, first)
+    assert runtime.verify(task())["revision"] == runtime.ROBOCASA_REVISION
+    _stub_official_robocasa_runtime(monkeypatch, second)
+    assert runtime.verify(task())["revision"] == runtime.ROBOCASA_REVISION
+    # An old successful root must not hide a missing source in the new root.
+    (second / "robocasa/.git").rmdir()
+    with pytest.raises(RuntimeError, match="official robocasa source is missing"):
+        runtime.verify(task())

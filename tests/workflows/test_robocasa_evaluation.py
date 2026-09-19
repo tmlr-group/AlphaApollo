@@ -6,7 +6,6 @@ These CPU-only fixtures do not verify simulator assets or a live policy server.
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -17,19 +16,19 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotObservation,
     RobotTransition,
 )
+from alphaapollo.common.execution.robotics.sources import VERSIONS
 from alphaapollo.reasoning.robotics.controller import (
     DriverDecision,
     EpisodeValidity,
     run_robot_episode,
 )
-from alphaapollo.workflows._robotics import run as run_module
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.data import InputDataError, WorkflowInput
 from alphaapollo.workflows.robotics import build_robotics_episode_plan, run_robotics_evaluation
 from tests.workflows.test_robotics_evaluation import _raw_config
 
-_ROBOCASA_SHA = "b4684e6ee37d377cc392e98302a6b916d588b415"
-_ROBOSUITE_SHA = "5ce6643f3092639d08f7b0f90ed1c6a84f50552c"
+_ROBOCASA_SHA = VERSIONS["robocasa"]
+_ROBOSUITE_SHA = VERSIONS["robosuite"]
 
 
 def _config(tmp_path):
@@ -171,43 +170,3 @@ def test_missing_sampled_instruction_is_protocol_invalid(tmp_path):
 def test_stream_disallows_resume(tmp_path):
     with pytest.raises(ConfigError, match="task_stream cannot resume"):
         run_robotics_evaluation(_config(tmp_path), inputs=(_input(),), resume=True)
-
-
-def test_task_shard_rejects_partial_stream_before_resource_acquisition(tmp_path, monkeypatch):
-    config = _config(tmp_path)
-    inputs = (_input(),)
-    plan = build_robotics_episode_plan(config, inputs, driver_identity="pending")
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("a partial task stream must fail before resource acquisition")
-
-    monkeypatch.setattr(run_module, "compose_robotics_evaluation_resources", unexpected)
-    with pytest.raises(ConfigError, match="complete task groups"):
-        run_module._run_robotics_evaluation_replica(
-            config,
-            inputs=inputs,
-            selection=(plan[1].episode_id,),
-        )
-
-
-def test_task_shard_keeps_parent_plan_and_global_episode_positions(tmp_path):
-    config = _config(tmp_path)
-    profile = config.evaluation_profile
-    profile = replace(profile, suites=(replace(profile.suites[0], task_count=2),))
-    config = replace(config, evaluation_profile=profile)
-    second = replace(_input(task_index=1, task_name="CoffeeServeMug"), input_id="second")
-    inputs = (_input(), second)
-    plan = build_robotics_episode_plan(config, inputs, driver_identity="pending")
-    run_module._run_robotics_evaluation_replica(
-        config,
-        inputs=inputs,
-        selection=tuple(spec.episode_id for spec in plan[2:]),
-    )
-    sidecar = json.loads((config.output.directory / "plan.json").read_text())
-    assert len(sidecar["episodes"]) == 4
-    records = [
-        json.loads(path.read_text())
-        for path in config.output.directory.glob("episodes/*/result.json")
-    ]
-    assert {record["problem_index"] for record in records} == {2, 3}
-    assert {record["problem_id"] for record in records} == {spec.episode_id for spec in plan[2:]}

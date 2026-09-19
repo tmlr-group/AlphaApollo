@@ -14,10 +14,8 @@ the leaf does not define is rejected.
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -55,7 +53,6 @@ def _environment(prepared_build: Path, tmp_path: Path) -> dict[str, str]:
         "ALPHAAPOLLO_AGENT_BASE_URL": "http://127.0.0.1:8001/v1",
         "ALPHAAPOLLO_AGENT_MODEL": "served-model",
         "ALPHAAPOLLO_PI_PROVIDER": "openai-codex",
-        "TMPDIR": str(tmp_path / "temporary"),
     }
 
 
@@ -150,9 +147,8 @@ def test_external_dry_run_selects_the_shared_adapter_without_native_agent_endpoi
     [("agent", "alphaapollo"), ("direct", "alphaapollo"), ("agent", "pi"), ("agent", "codex")],
 )
 @pytest.mark.parametrize("deployment", ["local", "remote"])
-@pytest.mark.parametrize("simulator", ["remote", "local"])
 def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
-    prepared_build: Path, tmp_path: Path, driver: str, agent: str, deployment: str, simulator: str
+    prepared_build: Path, tmp_path: Path, driver: str, agent: str, deployment: str
 ) -> None:
     # Execute the real shell path in a disposable checkout. The final Python
     # command composes its generated config, without starting any model or robot.
@@ -169,11 +165,8 @@ def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
         "import json, sys\n"
         "from pathlib import Path\n"
         "from alphaapollo.workflows.config import compose_config_mapping, parse_run_config\n"
-        "from alphaapollo.workflows.run import _apply_override\n"
         "path = Path(sys.argv[sys.argv.index('--config') + 1])\n"
         "raw = compose_config_mapping(path)\n"
-        "for i, item in enumerate(sys.argv):\n"
-        "    if item == '--set': _apply_override(raw, sys.argv[i+1])\n"
         "parse_run_config(raw, base_dir=path.parent)\n"
         "print(json.dumps({'config': raw, 'path': str(path)}))\n"
     )
@@ -201,8 +194,6 @@ def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
             agent,
             "--openpi",
             deployment,
-            "--simulator",
-            simulator,
             "--openpi-host",
             "robot.example.test",
             "--openpi-port",
@@ -217,18 +208,6 @@ def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
     assert completed.returncode == 0, completed.stderr
     emitted = json.loads(completed.stdout.splitlines()[-1])
     options = emitted["config"]["deployment"]["options"]
-    backend = emitted["config"]["environment"]["options"]["backend"]
-    if simulator == "remote":
-        assert backend == {
-            "type": "remote",
-            "options": {"endpoint": "http://127.0.0.1:8080", "version": 2, "adapter": "harness"},
-        }
-        assert emitted["config"]["evaluation_profile"]["profile_id"] == "harness_pi05_libero_v1"
-        assert emitted["config"]["evaluation_profile"]["simulator_seed_scope"] == "episode"
-    else:
-        assert backend == {"type": "harness", "options": {}}
-        assert emitted["config"]["evaluation_profile"]["profile_id"] == "harness_pi05_libero_v1"
-        assert emitted["config"]["evaluation_profile"]["simulator_seed_scope"] == "episode"
     assert (
         options["expected"]["checkpoint_identity"] == env["ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY"]
     )
@@ -239,8 +218,6 @@ def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
         assert "checkpoint" not in options
         assert "shutdown_timeout_s" not in options
         assert not Path(emitted["path"]).exists()
-        assert Path(emitted["path"]).parent == Path(env["TMPDIR"])
-        assert not list((script.parent / "configs/runs").glob(".run_libero*"))
     else:
         assert options["lifecycle"] == "managed"
         assert options["checkpoint"] == env["ALPHAAPOLLO_OPENPI_CHECKPOINT"]
@@ -355,8 +332,6 @@ def test_every_emitted_override_applies_to_its_leaf(
     argv = _emit(
         prepared_build,
         tmp_path,
-        "--simulator",
-        "local",
         "--task",
         "libero_object:0:pick_up_the_alphabet_soup_and_place_it_in_the_basket",
         "--record-dir",
@@ -430,51 +405,6 @@ _NEW_VALUE_OPTIONS = (
     "--perception-provider",
     "--perception-model",
 )
-
-
-@pytest.mark.parametrize("driver", ["direct", "agent"])
-def test_explicit_remote_simulator_endpoint_composes_independently_of_openpi(
-    prepared_build, tmp_path, monkeypatch, driver
-):
-    argv = _emit(
-        prepared_build,
-        tmp_path,
-        "--driver",
-        driver,
-        "--simulator-endpoint",
-        "http://127.0.0.1:8765",
-    )
-    raw = _composed(argv, prepared_build, tmp_path, monkeypatch)
-    for override in _overrides(argv):
-        _apply_override(raw, override)
-    from alphaapollo.workflows.config import parse_run_config
-    from alphaapollo.workflows.resources import validate_composition_config
-
-    config = parse_run_config(raw)
-    validate_composition_config(config)
-    assert config.environment.options["backend"]["type"] == "remote"
-    assert config.environment.options["backend"]["options"]["endpoint"] == "http://127.0.0.1:8765"
-    assert config.deployment.options["lifecycle"] == "managed"
-
-
-@pytest.mark.parametrize(
-    "arguments,message",
-    [
-        (("--record-dir", "/data/video"), "requires --simulator local"),
-        (
-            ("--simulator", "local", "--simulator-endpoint", "http://127.0.0.1:8080"),
-            "requires --simulator remote",
-        ),
-        (("--simulator", "unknown"), "--simulator must be"),
-        (("--simulator-endpoint", "ws://localhost:8080"), "HTTP(S) URL"),
-        (("--simulator-endpoint", 'http://localhost:8080/"bad'), "quotes or backslashes"),
-    ],
-)
-def test_simulator_options_fail_before_launch(prepared_build, tmp_path, arguments, message):
-    completed = _run(prepared_build, tmp_path, *arguments, "--dry-run")
-    assert completed.returncode == 2
-    assert message in completed.stderr
-    assert completed.stdout == ""
 
 
 @pytest.mark.parametrize("option", _NEW_VALUE_OPTIONS)
@@ -594,150 +524,3 @@ def test_perception_options_are_never_silently_ignored(
 
     assert completed.returncode == 2
     assert message in completed.stderr
-
-
-def test_concurrent_external_launches_keep_unique_configs_and_clean_both(prepared_build, tmp_path):
-    checkout = tmp_path / "checkout"
-    script = checkout / "examples/robotics/run_libero.sh"
-    script.parent.mkdir(parents=True)
-    shutil.copy2(SCRIPT, script)
-    shutil.copytree(RUNS_DIR, script.parent / "configs/runs")
-    binaries = tmp_path / "bin"
-    binaries.mkdir()
-    implementation = binaries / "capture.py"
-    implementation.write_text(
-        "import json, os, sys, time\n"
-        "from pathlib import Path\n"
-        "from alphaapollo.workflows.config import compose_config_mapping\n"
-        "path = Path(sys.argv[sys.argv.index('--config') + 1])\n"
-        "root = Path(os.environ['CAPTURE_ROOT'])\n"
-        "(root / (os.environ['CAPTURE_ID'] + '.ready')).touch()\n"
-        "deadline = time.monotonic() + 10\n"
-        "while len(list(root.glob('*.ready'))) != 2:\n"
-        "    assert time.monotonic() < deadline, 'second launcher did not arrive'\n"
-        "    time.sleep(0.01)\n"
-        "raw = compose_config_mapping(path)\n"
-        "print(json.dumps({'path': str(path), 'host': raw['deployment']['options']['host']}))\n"
-    )
-    python = binaries / "python"
-    python.write_text(
-        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(implementation))} "$@"\n'
-    )
-    python.chmod(0o755)
-    captures = tmp_path / "captures"
-    captures.mkdir()
-    children = []
-    try:
-        for index in range(2):
-            env = _environment(prepared_build, tmp_path)
-            env.update(
-                PATH=f"{binaries}:{env['PATH']}",
-                PYTHONPATH=str(REPOSITORY_ROOT),
-                CAPTURE_ROOT=str(captures),
-                CAPTURE_ID=str(index),
-                ALPHAAPOLLO_ROBOTICS_RUN_DIR=str(tmp_path / f"run-{index}"),
-            )
-            env.pop("ALPHAAPOLLO_OPENPI_CHECKPOINT")
-            children.append(
-                subprocess.Popen(
-                    [
-                        "bash",
-                        str(script),
-                        "--driver",
-                        "direct",
-                        "--openpi",
-                        "remote",
-                        "--openpi-host",
-                        f"policy-{index}.example.test",
-                    ],
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    start_new_session=True,
-                )
-            )
-        receipts = []
-        for child in children:
-            output, error = child.communicate(timeout=20)
-            assert child.returncode == 0, error
-            receipts.append(json.loads(output.splitlines()[-1]))
-        assert receipts[0]["path"] != receipts[1]["path"]
-        assert [item["host"] for item in receipts] == [
-            "policy-0.example.test",
-            "policy-1.example.test",
-        ]
-        assert all(not Path(item["path"]).exists() for item in receipts)
-        assert not list((script.parent / "configs/runs").glob(".run_libero*"))
-    finally:
-        for child in children:
-            if child.poll() is None:
-                os.killpg(child.pid, signal.SIGKILL)
-                child.wait(timeout=5)
-
-
-@pytest.mark.parametrize("driver", ["direct", "agent"])
-@pytest.mark.parametrize("adapter", ["harness"])
-def test_remote_adapter_binds_matching_profile(
-    prepared_build, tmp_path, monkeypatch, driver, adapter
-):
-    argv = _emit(prepared_build, tmp_path, "--driver", driver, "--adapter", adapter)
-    raw = _composed(argv, prepared_build, tmp_path, monkeypatch)
-    for override in _overrides(argv):
-        _apply_override(raw, override)
-    from alphaapollo.workflows.config import parse_run_config
-    from alphaapollo.workflows.resources import validate_composition_config
-
-    config = parse_run_config(raw)
-    validate_composition_config(config)
-    assert config.environment.options["backend"]["options"]["adapter"] == adapter
-    assert config.evaluation_profile.simulator_seed_scope == (
-        "episode" if adapter == "harness" else "task_environment"
-    )
-    assert (config.evaluation_profile.profile_id == "harness_pi05_libero_v1") is (
-        adapter == "harness"
-    )
-
-
-@pytest.mark.parametrize(
-    "arguments,message",
-    [
-        (("--adapter", "unknown"), "--adapter must be"),
-        (("--adapter",), "requires a value"),
-        (("--adapter=",), "requires a value"),
-        (("--adapter", "native"), "native was removed"),
-    ],
-)
-def test_unsupported_adapter_rejected_before_run(prepared_build, tmp_path, arguments, message):
-    result = _run(prepared_build, tmp_path, *arguments)
-    assert result.returncode == 2
-    assert message in result.stderr
-
-
-@pytest.mark.parametrize("tool", ["segment", "detect_objects"])
-def test_local_perception_enables_depth_and_passes_resource_validation(
-    prepared_build, tmp_path, monkeypatch, tool
-):
-    from alphaapollo.workflows.config import parse_run_config
-    from alphaapollo.workflows.resources import validate_composition_config
-
-    argv = _emit(
-        prepared_build,
-        tmp_path,
-        "--simulator",
-        "local",
-        "--tools",
-        tool,
-        "--perception-endpoint",
-        "http://127.0.0.1:8003/mcp",
-        "--perception-model",
-        "facebook/sam3",
-    )
-    raw = _composed(argv, prepared_build, tmp_path, monkeypatch)
-    for override in _overrides(argv):
-        _apply_override(raw, override)
-    assert raw["environment"]["options"]["backend"] == {
-        "type": "harness",
-        "options": {"enable_depth": True},
-    }
-    validate_composition_config(parse_run_config(raw))

@@ -1,6 +1,6 @@
 """Official OpenPI RoboCasa execution and task validation."""
 
-from alphaapollo.common.execution.robotics.backends.robocasa.backend import (
+from alphaapollo.common.execution.robotics.backends.robocasa.adapter import (
     ACTION_FORMAT,
     PROTOCOL,
     RoboCasaBackend,

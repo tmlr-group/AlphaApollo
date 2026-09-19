@@ -6,10 +6,9 @@ import os
 import subprocess
 from pathlib import Path
 
-from alphaapollo.common.execution.robotics.sources import source as _source
-
 PINNED_LIBERO_REVISION = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
-LIBERO_ROOT = _source("libero")
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
+LIBERO_ROOT = _REPOSITORY_ROOT / "third_party" / "libero"
 _LOAD_AFFECTING_SUFFIXES = frozenset({".py", ".pyi", ".so", ".pyd", ".dylib", ".pth"})
 _NON_SOURCE_RUNTIME_ROOTS = (
     Path("libero/datasets"),
@@ -107,8 +106,7 @@ def require_pinned_source() -> tuple[Path, str]:
     if not (root / ".git").exists() or any(not path.is_dir() for path in required):
         raise RuntimeError(
             "the pinned LIBERO submodule is not initialized; run "
-            "python -m alphaapollo.common.execution.robotics.containers exec; "
-            "the launcher sets ALPHAAPOLLO_ROBOTICS_SOURCES"
+            "`git submodule update --init --depth 1 third_party/libero`"
         )
 
     return root, verify_pinned_source(root, PINNED_LIBERO_REVISION)
@@ -119,8 +117,7 @@ def verify_pinned_source(root: Path, expected_revision: str) -> str:
 
     if not (root / ".git").exists():
         raise RuntimeError(
-            f"{root.name} source is missing; use "
-            "python -m alphaapollo.common.execution.robotics.containers exec"
+            f"{root.name} submodule is not initialized; initialize the pinned checkout"
         )
     revision = os.fsdecode(_git_output(root, "rev-parse", "--verify", "HEAD^{commit}")).strip()
     if revision != expected_revision:

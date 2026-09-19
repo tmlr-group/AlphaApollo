@@ -1,7 +1,7 @@
 # Copyright 2026 TMLR Group
 # Licensed under the Apache License, Version 2.0.
 
-"""Build harness-derived simulator images and run AlphaApollo's existing worker.
+"""Build the harness-derived RoboCasa image and execute explicit commands.
 
 The pinned upstream Dockerfile owns simulator dependencies. This module records
 the small compatibility edits, keeps real Git identities, and owns containers.
@@ -17,71 +17,26 @@ import os
 import re
 import shlex
 import signal
-import socket
 import subprocess
 import sys
 import uuid
 from pathlib import Path
 
-REVISION = "5cf77e86884d3efa2a398c55343338dd6701c748"
+VERSIONS = json.loads(Path(__file__).with_name("versions.json").read_text(encoding="utf-8"))
+REVISION = VERSIONS["vla-evaluation-harness"]
 SOURCES = "/opt/alphaapollo/sources"
 CATALOG = {
-    "libero": {
-        "recipe": "libero",
-        "conda": "libero",
-        "pins": {"LIBERO_REF": "8f1084e3132a39270c3a13ebe37270a43ece2a01"},
-        "sources": {"libero": "/app/libero"},
-        "mirrors": {
-            "LIBERO_REF": ("libero", "https://github.com/Lifelong-Robot-Learning/LIBERO.git")
-        },
-    },
-    "liberopro": {
-        "recipe": "libero_pro",
-        "conda": "libero",
-        "pins": {"LIBERO_PRO_REF": "13613f0cc90e3869b157d34f7a88e7d6041cd423"},
-        "sources": {"liberopro": "/app/libero-pro"},
-        "mirrors": {"LIBERO_PRO_REF": ("liberopro", "https://github.com/Zxy-MLlab/LIBERO-PRO.git")},
-    },
-    "calvin": {
-        "recipe": "calvin",
-        "conda": "calvin",
-        "pins": {
-            "CALVIN_REF": "fa03f01f19c65920e18cf37398a9ce859274af76",
-            "CALVIN_ENV_REF": "797142c588c21e76717268b7b430958dbd13bf48",
-        },
-        "sources": {"calvin": "/app/calvin", "calvin_env": "/app/calvin_env"},
-        "mirrors": {
-            "CALVIN_REF": ("calvin", "https://github.com/mees/calvin.git"),
-            "CALVIN_ENV_REF": ("calvin_env", "https://github.com/mees/calvin_env.git"),
-        },
-    },
     "robocasa": {
         "recipe": "robocasa365",
         "conda": "robocasa365",
         "pins": {
-            "ROBOCASA365_REF": "b4684e6ee37d377cc392e98302a6b916d588b415",
-            "ROBOSUITE_REF": "5ce6643f3092639d08f7b0f90ed1c6a84f50552c",
+            "ROBOCASA365_REF": VERSIONS["robocasa"],
+            "ROBOSUITE_REF": VERSIONS["robosuite"],
         },
         "sources": {"robocasa": "/app/robocasa365", "robosuite": "/app/robosuite"},
         "mirrors": {
             "ROBOCASA365_REF": ("robocasa", "https://github.com/robocasa/robocasa.git"),
             "ROBOSUITE_REF": ("robosuite", "https://github.com/ARISE-Initiative/robosuite.git"),
-        },
-    },
-    "robomme": {
-        "recipe": "robomme",
-        "conda": "robomme",
-        "pins": {
-            "ROBOMME_BENCHMARK_REF": "856bc3a189d4172f3f47dbee4424d585f8d78db3",
-            "ROBOMME_MANISKILL_REF": "07be6fbc66350ddca200abfb0a11b692f078f7fd",
-        },
-        "sources": {"robomme_benchmark": "/app/robomme_benchmark"},
-        "mirrors": {
-            "ROBOMME_BENCHMARK_REF": (
-                "robomme_benchmark",
-                "https://github.com/RoboMME/robomme_benchmark.git",
-            ),
-            "ROBOMME_MANISKILL_REF": ("maniskill", "https://github.com/YinpeiDai/ManiSkill.git"),
         },
     },
 }
@@ -197,85 +152,26 @@ def render(checkout: Path, environment: str) -> tuple[str, list[str]]:
     spec = CATALOG[environment]
     source = (checkout / f"docker/Dockerfile.{spec['recipe']}").read_text()
     recipe, changes = source, []
-    if environment in {"libero", "liberopro", "calvin"}:
-        # CALVIN first installs its pinned torch==1.13.1 dependency, whose
-        # published wheels stop at cp310, before upstream upgrades torch.
-        python = "3.10" if environment == "calvin" else "3.11"
-        recipe = replace(recipe, "python=3.8", f"python={python}")
-        changes.append(
-            f"Python 3.8 -> {python} for AlphaApollo and upstream dependency compatibility"
-        )
-    if environment in {"libero", "liberopro"}:
-        recipe = replace(recipe, "numpy==1.22.4 mujoco==3.2.3", "numpy==1.26.4 mujoco==2.3.7")
-        changes.append("NumPy 1.26.4 and MuJoCo 2.3.7 match the native LIBERO profile runtime")
-    if environment == "calvin":
-        # pip 25.3 removed setup.py develop; upstream's setuptools 57.5 has
-        # no PEP 660 editable hook and must retain that legacy installer path.
-        recipe = replace(
-            recipe,
-            '"setuptools==57.5.0" wheel',
-            '"pip<25.3" "setuptools==57.5.0" wheel',
-        )
-        changes.append("Keep pip<25.3 for upstream setuptools 57.5 legacy editable installs")
-        recipe = replace(
-            recipe,
-            "&& git submodule update --init --recursive --depth 1",
-            "&& true",
-        )
-        patch = (
-            "RUN sed -i 's/except TypeError:/except Exception:/' "
-            + "\\\n"
-            + "    /app/calvin/calvin_env/calvin_env/envs/play_table_env.py"
-        )
-        recipe = replace(recipe, patch, "# Keep the verified CALVIN source unchanged.")
-        start = recipe.index("RUN find /app/calvin -name .git")
-        end = recipe.index("\n\n", start)
-        recipe = replace(recipe, recipe[start:end], "# Keep original Git objects and commits.")
-        installation = "RUN conda install -n calvin cmake=3.18 -y && conda clean -afy"
-        addition = (
-            "ARG CALVIN_ENV_REF\nRUN mkdir -p /app/calvin_env && cd /app/calvin_env && "
-            "git init -q && git remote add origin https://github.com/mees/calvin_env.git && "
-            'git fetch -q --depth 1 origin "${CALVIN_ENV_REF}" && git checkout -q FETCH_HEAD '
-            "&& git submodule update --init --recursive --depth 1\n"
-        )
-        recipe = replace(recipe, installation, addition + installation)
-        recipe = replace(
-            recipe, "cd /app/calvin/calvin_env   && pip", "cd /app/calvin_env   && pip"
-        )
-        changes.append(
-            "Retain clean CALVIN Git; independently pin calvin_env "
-            "instead of rewriting its parent gitlink"
-        )
-    else:
-        locations = {
-            "libero": ["/app/libero/.git"],
-            "liberopro": ["/app/libero-pro/.git"],
-            "robocasa": ["/app/robosuite/.git", "/app/robocasa365/.git"],
-            "robomme": [".git"],
-        }[environment]
-        for location in locations:
-            # RoboMME uses a standalone relative cleanup in each of its two clone RUNs.
-            count = 2 if environment == "robomme" else 1
-            recipe = replace(recipe, f"rm -rf {location}", "true", count=count)
-        changes.append("Retain the simulator repositories' original .git directories")
-    if environment == "robocasa":
-        download = (
-            "RUN cd /app/robocasa365 \\\n"
-            "    && python robocasa/scripts/setup_macros.py \\\n"
-            '    && echo "y" | python robocasa/scripts/download_kitchen_assets.py'
-        )
-        script = shlex.quote(f"exec({ASSET_SCRIPT!r})")
-        cached = (
-            "ARG ROBOCASA_ASSETS_SHA256\n"
-            "RUN cd /app/robocasa365 \\\n"
-            "    && python robocasa/scripts/setup_macros.py \\\n"
-            '    && if [ -n "$ROBOCASA_ASSETS_SHA256" ]; then \\\n'
-            f"        python -c {script} /opt/alphaapollo/asset-cache \\\n"
-            '            /app/robocasa365/robocasa/models/assets "$ROBOCASA_ASSETS_SHA256"; \\\n'
-            '       else echo "y" | python robocasa/scripts/download_kitchen_assets.py; fi'
-        )
-        recipe = replace(recipe, download, cached)
-        changes.append("Allow a read-only, content-verified RoboCasa asset cache for Podman builds")
+    for location in ("/app/robosuite/.git", "/app/robocasa365/.git"):
+        recipe = replace(recipe, f"rm -rf {location}", "true")
+    changes.append("Retain the simulator repositories' original .git directories")
+    download = (
+        "RUN cd /app/robocasa365 \\\n"
+        "    && python robocasa/scripts/setup_macros.py \\\n"
+        '    && echo "y" | python robocasa/scripts/download_kitchen_assets.py'
+    )
+    script = shlex.quote(f"exec({ASSET_SCRIPT!r})")
+    cached = (
+        "ARG ROBOCASA_ASSETS_SHA256\n"
+        "RUN cd /app/robocasa365 \\\n"
+        "    && python robocasa/scripts/setup_macros.py \\\n"
+        '    && if [ -n "$ROBOCASA_ASSETS_SHA256" ]; then \\\n'
+        f"        python -c {script} /opt/alphaapollo/asset-cache \\\n"
+        '            /app/robocasa365/robocasa/models/assets "$ROBOCASA_ASSETS_SHA256"; \\\n'
+        '       else echo "y" | python robocasa/scripts/download_kitchen_assets.py; fi'
+    )
+    recipe = replace(recipe, download, cached)
+    changes.append("Allow a read-only, content-verified RoboCasa asset cache for Podman builds")
     recipe = replace(
         recipe,
         "git fetch -q --depth 1 origin",
@@ -286,7 +182,7 @@ def render(checkout: Path, environment: str) -> tuple[str, list[str]]:
     marker = (
         f'ENTRYPOINT ["conda", "run", "--no-capture-output", "-n", "{spec["conda"]}", "vla-eval"]'
     )
-    recipe = replace(recipe, marker, "# AlphaApollo provides the explicit worker/exec entrypoint.")
+    recipe = replace(recipe, marker, "# AlphaApollo provides the explicit command entrypoint.")
     lines = recipe.splitlines()
     commands = [line for line in lines if line.startswith("CMD ")]
     if len(commands) != 1:
@@ -294,22 +190,26 @@ def render(checkout: Path, environment: str) -> tuple[str, list[str]]:
     recipe = replace(recipe, commands[0], "")
     sources = {**spec["sources"], "vla-evaluation-harness": "/workspace"}
     links = " && ".join(f"ln -s {path} {SOURCES}/{name}" for name, path in sources.items())
-    numpy = '"numpy==1.26.4" ' if environment in {"libero", "liberopro", "calvin"} else ""
     recipe += (
         "\n# Thin AlphaApollo compatibility layer; upstream owns simulator dependencies.\n"
         "COPY . /workspace/\n"
         "RUN git -C /workspace restore .dockerignore && "
         'test -z "$(git -C /workspace status --porcelain --untracked-files=normal)"\n'
-        f'RUN uv pip install --no-cache-dir {numpy}"pydantic>=2.7,<3" '
+        'RUN uv pip install --no-cache-dir "pydantic>=2.7,<3" '
         '"hydra-core>=1.3,<2" "omegaconf>=2.3,<3" "pyyaml>=6,<7" "pillow>=10,<12"\n'
         'RUN uv pip install --no-cache-dir "pyarrow>=15,<26"\n'
+        "RUN uv pip install --no-cache-dir "
+        f"'openpi-client @ git+https://github.com/robocasa-benchmark/openpi.git@{VERSIONS['robocasa-openpi']}"
+        "#subdirectory=packages/openpi-client' 'numpy==2.2.5'\n"
         f"RUN mkdir -p {SOURCES} && {links}\n"
         f"ENV ALPHAAPOLLO_ROBOTICS_SOURCES={SOURCES} PYTHONPATH=/opt/alphaapollo "
         "PYTHONDONTWRITEBYTECODE=1\n"
         f"ENV LD_LIBRARY_PATH=/opt/conda/envs/{spec['conda']}/lib:${{LD_LIBRARY_PATH}}\n"
         f'ENTRYPOINT ["/opt/conda/envs/{spec["conda"]}/bin/python"]\n'
     )
-    changes.append("Add only AlphaApollo worker dependencies, source aliases and Python entrypoint")
+    changes.append(
+        "Add only AlphaApollo runtime dependencies, source aliases and Python entrypoint"
+    )
     changes.append("Prefer the conda runtime libraries while preserving base library paths")
     return recipe, changes
 
@@ -596,21 +496,11 @@ def build(args: argparse.Namespace) -> None:
 def plan(args: argparse.Namespace) -> tuple[list[str], dict[str, str], str]:
     directory = root(args.root)
     spec = CATALOG[args.env]
-    adapter = getattr(args, "adapter", None)
-    if adapter is not None and args.command != "run":
-        raise ValueError("--adapter is supported only by run")
-    if adapter not in (None, "harness"):
-        raise ValueError("native was removed; use the benchmark harness adapter")
-    worker = args.env
-    if getattr(args, "depth", False) and (
-        args.command != "run" or args.env not in {"libero", "liberopro", "robocasa"}
-    ):
-        raise ValueError("--depth requires run with libero, liberopro or robocasa")
-    if args.command == "run" and (args.gpu is None or args.port is None or args.artifacts is None):
-        raise ValueError("run requires --gpu, --port and --artifacts")
     if args.gpu is not None and not re.fullmatch(r"[0-9]+", str(args.gpu)):
         raise ValueError("--gpu must name one nonnegative device index, never all or a list")
-    if args.command == "exec" and not args.remainder:
+    if getattr(args, "network", None) not in {None, "host"}:
+        raise ValueError("--network must be host when explicitly selected")
+    if not args.remainder:
         raise ValueError("exec requires a command after --")
     check(project() / "third_party/vla-evaluation-harness")
     receipt = json.loads((directory / f"{args.env}.json").read_text())
@@ -633,7 +523,7 @@ def plan(args: argparse.Namespace) -> tuple[list[str], dict[str, str], str]:
     ):
         raise ValueError("recorded immutable image is unavailable")
     package = project() / "alphaapollo"
-    if not (package / "common/execution/robotics/worker.py").is_file():
+    if not (package / "__init__.py").is_file():
         raise ValueError("AlphaApollo package source is incomplete")
     requirements = project() / "requirements"
     if not requirements.is_dir():
@@ -670,10 +560,10 @@ def plan(args: argparse.Namespace) -> tuple[list[str], dict[str, str], str]:
         "-e",
         f"HF_HOME={directory}/cache/huggingface",
         "-e",
-        f"MS_ASSET_DIR={directory}/cache/maniskill",
-        "-e",
         f"TORCH_HOME={directory}/cache/torch",
     ]
+    if getattr(args, "network", None) is not None:
+        command.extend(["--network", args.network])
     for folder in ("tmp", "cache", "data", "outputs", "verify"):
         path = directory / folder
         path.mkdir(parents=True, exist_ok=True)
@@ -699,85 +589,18 @@ def plan(args: argparse.Namespace) -> tuple[list[str], dict[str, str], str]:
         command.extend(["--device", f"nvidia.com/gpu={args.gpu}"])
     if args.gpu is not None:
         command.extend(["-e", "CUDA_VISIBLE_DEVICES=0"])
-    if args.env == "robomme":
-        renderer = "cuda:0" if args.gpu is not None else "cpu"
-        command.extend(["-e", f"SAPIEN_RENDER_DEVICE={renderer}"])
-    if args.command == "run":
-        if not 1 <= args.port <= 65535:
-            raise ValueError("--port must be between 1 and 65535")
-        with socket.socket() as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            probe.bind(("127.0.0.1", args.port))
-        artifacts = Path(args.artifacts).expanduser().resolve()
-        if artifacts == directory or directory not in artifacts.parents:
-            raise ValueError("--artifacts must be a dedicated directory under --root")
-        relative = artifacts.relative_to(directory)
-        if (
-            relative.parts[0] in {"storage", "run", "config", "builds"}
-            or artifacts.suffix == ".json"
-        ):
-            raise ValueError("--artifacts must not expose engine state, configuration or receipts")
-        artifacts.mkdir(parents=True, exist_ok=True)
-        if relative.parts[0] not in {"tmp", "cache", "data", "outputs", "verify"}:
-            command.extend(["--mount", f"type=bind,src={artifacts},dst={artifacts}"])
-        command.extend(
-            [
-                "-p",
-                f"127.0.0.1:{args.port}:8080",
-                identity,
-                "-m",
-                "alphaapollo.common.execution.robotics.worker",
-                "--backend",
-                worker,
-                "--artifacts",
-                str(artifacts),
-                "--host",
-                "0.0.0.0",
-                "--port",
-                "8080",
-            ]
-        )
-        if args.env == "calvin":
-            command.extend(["--dataset", str(directory / "data/calvin/dataset/validation")])
-        record = getattr(args, "record_dir", None)
-        if record is not None:
-            target = Path(record).expanduser().resolve()
-            if args.env not in {"libero", "liberopro"}:
-                raise ValueError("--record-dir requires LIBERO or LIBERO-Pro")
-            if not target.is_relative_to(directory / "outputs") or target == directory / "outputs":
-                raise ValueError("--record-dir must be a dedicated directory under ROOT/outputs")
-            target.mkdir(parents=True, exist_ok=True)
-            command.extend(["--record-dir", str(target)])
-        fps = getattr(args, "record_fps", None)
-        if fps is not None:
-            if record is None or fps < 1:
-                raise ValueError("--record-fps requires --record-dir and a positive value")
-            command.extend(["--record-fps", str(fps)])
-        seed_scope = getattr(args, "seed_scope", None)
-        if seed_scope is not None:
-            if args.env not in {"libero", "liberopro"}:
-                raise ValueError("--seed-scope applies only to LIBERO or LIBERO-Pro")
-            command.extend(["--seed-scope", seed_scope])
-        gripper = getattr(args, "gripper_rule", None)
-        if gripper is not None:
-            if args.env not in {"libero", "liberopro"}:
-                raise ValueError("--gripper-rule applies only to LIBERO or LIBERO-Pro")
-            command.extend(["--gripper-rule", gripper])
-        if getattr(args, "depth", False):
-            command.append("--depth")
-    else:
-        command.extend(
-            [
-                "--entrypoint",
-                "/opt/conda/bin/conda",
-                identity,
-                "run",
-                "--no-capture-output",
-                "-n",
-                spec["conda"],
-                *args.remainder,
-            ]
-        )
+    command.extend(
+        [
+            "--entrypoint",
+            "/opt/conda/bin/conda",
+            identity,
+            "run",
+            "--no-capture-output",
+            "-n",
+            spec["conda"],
+            *args.remainder,
+        ]
+    )
     return command, env, name
 
 
@@ -817,28 +640,13 @@ def run(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("build", "run", "exec"))
+    parser.add_argument("command", choices=("build", "exec"))
     parser.add_argument("--env", choices=tuple(CATALOG), required=True)
     parser.add_argument("--engine", choices=("podman", "docker"), default="podman")
     parser.add_argument("--root", required=True)
     parser.add_argument("--gpu")
+    parser.add_argument("--network", choices=("host",), help="Reach host-loopback model services")
     parser.add_argument("--runtime", help="Explicit OCI runtime for legacy Podman GPU integration")
-    parser.add_argument("--port", type=int)
-    parser.add_argument("--artifacts")
-    parser.add_argument(
-        "--adapter",
-        choices=("harness",),
-        help="Per-benchmark adapter (harness is the only runtime)",
-    )
-    parser.add_argument(
-        "--depth",
-        action="store_true",
-        help="Enable simulator depth and geometric tools on the worker",
-    )
-    parser.add_argument("--gripper-rule", choices=("sign", "continuous"))
-    parser.add_argument("--record-dir")
-    parser.add_argument("--record-fps", type=int)
-    parser.add_argument("--seed-scope", choices=("episode", "task_environment"))
     parser.add_argument("--base-image", help="Explicit harness base image for builds")
     parser.add_argument(
         "--mirror", help="Podman build-only bare Git mirrors under ROOT/builds/mirrors"
@@ -850,37 +658,11 @@ def main(argv: list[str] | None = None) -> int:
     separator = values.index("--") if "--" in values else len(values)
     args = parser.parse_args(values[:separator])
     args.remainder = values[separator + 1 :]
-    if args.depth and args.command != "run":
-        parser.error("--depth is accepted only by run")
     allowed = {
         "build": {"base_image", "mirror", "assets"},
-        "run": {
-            "gpu",
-            "runtime",
-            "port",
-            "artifacts",
-            "adapter",
-            "record_dir",
-            "record_fps",
-            "seed_scope",
-            "gripper_rule",
-        },
-        "exec": {"gpu", "runtime"},
+        "exec": {"gpu", "runtime", "network"},
     }[args.command]
-    for field in {
-        "gpu",
-        "runtime",
-        "port",
-        "artifacts",
-        "base_image",
-        "mirror",
-        "assets",
-        "adapter",
-        "record_dir",
-        "record_fps",
-        "seed_scope",
-        "gripper_rule",
-    } - allowed:
+    for field in {"gpu", "runtime", "network", "base_image", "mirror", "assets"} - allowed:
         if getattr(args, field) is not None:
             parser.error(f"{args.command} does not accept --{field.replace('_', '-')}")
     if args.runtime is not None and args.gpu is None:

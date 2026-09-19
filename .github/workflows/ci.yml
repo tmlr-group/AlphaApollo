@@ -18,15 +18,12 @@ jobs:
         python-version: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
-      - name: Verify the pinned harness in every Python matrix entry
-        run: |
-          git submodule update --init --depth 1 third_party/vla-evaluation-harness
-          test "$(git -C third_party/vla-evaluation-harness rev-parse HEAD)" = "5cf77e86884d3efa2a398c55343338dd6701c748"
-      - name: Verify the pinned learning runtime
+      - name: Verify pinned runtime submodules
         if: matrix.python-version == '3.10'
         run: |
-          git submodule update --init --depth 1 third_party/verl
+          git submodule update --init --depth 1 third_party/verl third_party/libero
           test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
+          test "$(git -C third_party/libero rev-parse HEAD)" = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
       - name: Verify pinned OpenPI server source
         if: matrix.python-version == '3.10'
         env:
@@ -41,12 +38,7 @@ jobs:
         with:
           node-version: "24"
       - run: python -m pip install --upgrade pip
-      - name: Install host test dependencies and the pinned harness
-        run: python -m pip install -e ".[dev]" -e third_party/vla-evaluation-harness
-      - name: Verify the harness import and constructed simulator contract
-        run: |
-          python -c "from alphaapollo.common.execution.robotics.backends.harness import resolve; print(resolve('vla_eval.benchmarks.libero.benchmark', 'LIBEROBenchmark').__name__)"
-          python -m pytest -q tests/common/execution/robotics/test_libero_backend.py::test_libero_backend_uses_simulator_success_signal_and_publishes_artifacts
+      - run: python -m pip install -e ".[dev]"
       - run: ruff check alphaapollo requirements tests
       - run: ruff format --check alphaapollo requirements tests
       - run: python -m pytest -q
@@ -61,7 +53,6 @@ jobs:
             tests/common/generation/vla/test_openpi.py \
             tests/common/generation/vla/test_libero_openpi.py \
             -k "call_site_contract_matches_the_pinned_real_client or call_site_contract_matches_the_pinned_real_image_tools"
-          python -m pytest -q tests/examples/robotics/test_openpi_serving.py
 
   torch-contract:
     runs-on: ubuntu-latest
@@ -95,62 +86,52 @@ jobs:
             tests/learning/test_rollout_tensors.py \
             tests/learning/on_policy/test_runtime_contract.py
 
-  robotics-container:
+  robotics-install:
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    env:
+      MPLBACKEND: Agg
+      MUJOCO_GL: osmesa
+      PYOPENGL_PLATFORM: osmesa
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Initialize the pinned harness recipes
+      - name: Install administrator-owned rendering prerequisites
         run: |
-          git submodule update --init --depth 1 third_party/vla-evaluation-harness
-          test "$(git -C third_party/vla-evaluation-harness rev-parse HEAD)" = "5cf77e86884d3efa2a398c55343338dd6701c748"
-      - name: Prepare the CPU container runner
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            ffmpeg \
+            libgl1-mesa-dev \
+            libglew-dev \
+            libglfw3-dev \
+            libosmesa6-dev \
+            patchelf
+      - name: Install the pinned environment tool
+        run: python -m pip install uv==0.12.7
+      - name: Confirm the source submodules start uninitialized
         run: |
-          docker info
-          ROBOTICS_ROOT="$RUNNER_TEMP/aa"
-          echo "ROBOTICS_ROOT=$ROBOTICS_ROOT" >> "$GITHUB_ENV"
-          mkdir -p "$ROBOTICS_ROOT/tmp" "$ROBOTICS_ROOT/cache" "$ROBOTICS_ROOT/verify"
-          echo "TMPDIR=$ROBOTICS_ROOT/tmp" >> "$GITHUB_ENV"
-          echo "TMP=$ROBOTICS_ROOT/tmp" >> "$GITHUB_ENV"
-          echo "TEMP=$ROBOTICS_ROOT/tmp" >> "$GITHUB_ENV"
-          echo "XDG_CACHE_HOME=$ROBOTICS_ROOT/cache" >> "$GITHUB_ENV"
-      - name: Build the LIBERO image through the supported installer
+          test ! -f third_party/libero/libero/libero/__init__.py
+          test ! -f third_party/openpi/packages/openpi-client/pyproject.toml
+      - name: Install and verify the locked LIBERO evaluator
+        run: bash requirements/install.sh robotics --env libero
+      - name: Independently confirm the Robotics lockfile is current
+        run: uv lock --project requirements/robotics --check
+      - name: Re-run verification from the installed interpreter
         run: |
-          bash requirements/install.sh robotics --env libero --engine docker --root "$ROBOTICS_ROOT"
-      - name: Exercise real CPU reset observe step and close
+          export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
+          .venv-robotics/bin/python -I requirements/robotics/verify.py
+      - name: Run the canonical Direct and Agentic fixtures from the installed environment
         run: |
-          python alphaapollo/common/execution/robotics/containers.py exec \
-            --env libero --engine docker --root "$ROBOTICS_ROOT" -- \
-            env MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa MPLBACKEND=Agg \
-            python /opt/alphaapollo/requirements/robotics/verify.py \
-            > "$ROBOTICS_ROOT/verify/libero.log"
-          cat "$ROBOTICS_ROOT/verify/libero.log"
-      - name: Prepare official metadata through the container mount
+          export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
+          .venv-robotics/bin/python -m pytest -q \
+            tests/examples/robotics/test_robotics_evaluation_runs.py
+      - name: Confirm installation boundaries
         run: |
-          python alphaapollo/common/execution/robotics/containers.py exec \
-            --env libero --engine docker --root "$ROBOTICS_ROOT" -- \
-            env MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa MPLBACKEND=Agg \
-            python -m alphaapollo.data_preprocess.robotics.prepare_libero \
-            --suite libero_spatial --environment-version libero-runtime-v1 \
-            --output-root "$ROBOTICS_ROOT/data"
-          test -s "$ROBOTICS_ROOT/data/libero_spatial/v1/manifest.json"
-          test -s "$ROBOTICS_ROOT/data/libero_spatial/v1/public/test.parquet"
-          test -s "$ROBOTICS_ROOT/data/libero_spatial/v1/private/test.parquet"
-      - name: Preserve build and smoke evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: robotics-libero-cpu
-          if-no-files-found: warn
-          path: |
-            ${{ env.ROBOTICS_ROOT }}/libero.json
-            ${{ env.ROBOTICS_ROOT }}/verify/libero.log
-            ${{ env.ROBOTICS_ROOT }}/data/libero_spatial/v1/manifest.json
-      # The other four recipes have contract coverage in both test matrix jobs.
-      # This CPU job does not claim their images, assets, renderers or policies ran.
+          test ! -d third_party/openpi/.venv
+          test -z "$(find .venv-robotics/libero/datasets -mindepth 1 -print -quit)"
+          git diff --exit-code -- requirements/robotics/uv.lock
 
   wheel:
     runs-on: ubuntu-latest
@@ -164,7 +145,7 @@ jobs:
       - name: Verify packaged schemas
         run: |
           python -m pip install dist/*.whl
-          cd "$RUNNER_TEMP"
+          cd /tmp
           python - <<'PY'
           from importlib.resources import files
 

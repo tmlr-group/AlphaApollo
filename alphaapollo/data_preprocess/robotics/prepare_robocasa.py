@@ -28,7 +28,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.robotics.backends.robocasa.scene import (
+from alphaapollo.common.execution.robotics.backends.robocasa.runtime import (
     ROBOCASA_REVISION,
     ROBOSUITE_REVISION,
 )

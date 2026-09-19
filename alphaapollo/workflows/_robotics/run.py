@@ -24,10 +24,6 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.execution.robotics.backends import (
-    libero,
-    liberopro,
-    robocasa,
-    robomme,
     validate_libero_task,
     validate_robocasa_task,
 )
@@ -95,28 +91,10 @@ def build_robotics_episode_plan(
     task_validator = None
     if isinstance(backend_config, Mapping):
         backend_type = backend_config.get("type")
-        options = backend_config.get("options", {})
-        uses_harness = backend_type == "harness" or (
-            backend_type == "remote"
-            and isinstance(options, Mapping)
-            and options.get("adapter") == "harness"
-        )
-        if uses_harness:
-            task_validator = {
-                "libero": libero.validate,
-                "liberopro": liberopro.validate,
-                "robomme": robomme.validate,
-                "robocasa": robocasa.validate,
-            }.get(profile.benchmark)
-        else:
-            if backend_type == "remote":
-                backend_type = profile.benchmark
-            task_validator = {
-                "libero": validate_libero_task,
-                "liberopro": validate_libero_task,
-                "robomme": robomme.validate,
-                "robocasa": validate_robocasa_task,
-            }.get(backend_type)
+        task_validator = {
+            "libero": validate_libero_task,
+            "robocasa": validate_robocasa_task,
+        }.get(backend_type)
     try:
         rows = tuple(
             PreparedRobotRow.from_task_payload(
@@ -427,13 +405,8 @@ def _run_robotics_evaluation_replica(
     workdir: str | Path | None = None,
     resume: bool | None = None,
     replica_index: int | None = None,
-    selection: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Run one replica or diagnostic task shard under its complete manifest.
-
-    The public router owns ensemble selection. Parallel workers may select
-    complete task groups while retaining parent schedule identities.
-    """
+    """Run one controller schedule with its own backend and persistence root."""
 
     profile = normalized.evaluation_profile
     assert profile is not None and normalized.driver is not None
@@ -454,36 +427,10 @@ def _run_robotics_evaluation_replica(
         materialized,
         driver_identity="pending-run-manifest",
     )
-    if selection is not None:
-        if normalized.execution.scope != "diagnostic" or should_resume:
-            raise ConfigError("episode selection requires diagnostic scope and resume=false")
-        if isinstance(selection, (str, bytes)) or not isinstance(selection, Sequence):
-            raise ConfigError("episode selection must be a sequence of episode IDs")
-        selected = tuple(selection)
-        if not selected or any(not isinstance(item, str) for item in selected):
-            raise ConfigError("episode selection must contain episode IDs")
-        if len(set(selected)) != len(selected):
-            raise ConfigError("episode selection contains duplicate IDs")
-        unknown = set(selected) - {spec.episode_id for spec in provisional_episodes}
-        if unknown:
-            raise ConfigError(f"episode selection contains unknown IDs: {sorted(unknown)}")
-    if profile.initial_state_selection == "task_stream":
-        if should_resume:
-            raise ConfigError(
-                "RoboCasa task_stream cannot resume without restoring simulator RNG state"
-            )
-        if selection is not None:
-            selected_ids = set(selection)
-            selected_tasks = {
-                spec.task_uid for spec in provisional_episodes if spec.episode_id in selected_ids
-            }
-            if any(
-                spec.task_uid in selected_tasks and spec.episode_id not in selected_ids
-                for spec in provisional_episodes
-            ):
-                raise ConfigError(
-                    "RoboCasa task_stream selection must contain complete task groups"
-                )
+    if profile.initial_state_selection == "task_stream" and should_resume:
+        raise ConfigError(
+            "RoboCasa task_stream cannot resume without restoring simulator RNG state"
+        )
     dataset_identity = _robotics_dataset_identity(
         normalized,
         materialized,
@@ -536,22 +483,6 @@ def _run_robotics_evaluation_replica(
         )
         formal_suites = profile.formal_suite_names if formal_execution else ()
 
-        if episodes:
-            from alphaapollo.reasoning.robotics.sharding import EpisodePlan
-
-            plan = EpisodePlan(episodes)
-            sidecar = {
-                "version": 1,
-                "digest": plan.digest,
-                "evaluator_identity": evaluator_identity,
-                "episodes": [spec.to_dict() for spec in episodes],
-            }
-            pending = root / "plan.json.tmp"
-            pending.write_text(json.dumps(sidecar, indent=2, allow_nan=False), encoding="utf-8")
-            pending.replace(root / "plan.json")
-
-        positions = {spec.episode_id: index for index, spec in enumerate(episodes)}
-
         def episode_cache_context(
             index: int,
             spec: EpisodeSpec,
@@ -568,7 +499,6 @@ def _run_robotics_evaluation_replica(
             return suite, fingerprint, episode_root / "result.json", episode_root / "episode.json"
 
         def load_cached(index: int, spec: EpisodeSpec) -> RunRecord | None:
-            index = positions[spec.episode_id]
             suite, fingerprint, result_path, evidence_path = episode_cache_context(index, spec)
             if not should_resume:
                 return None
@@ -593,7 +523,6 @@ def _run_robotics_evaluation_replica(
         ) -> RunRecord:
             from alphaapollo.workflows.scoring import robotics_episode_to_run_record
 
-            index = positions[spec.episode_id]
             suite, fingerprint, result_path, evidence_path = episode_cache_context(index, spec)
             evidence_digest = write_robot_episode_evidence(
                 evidence_path,
@@ -628,11 +557,7 @@ def _run_robotics_evaluation_replica(
             fatal_error=lambda: resources.fatal_error,
             invalid_episode_retries=profile.invalid_episode_retries,
             numpy_seed=profile.numpy_seed,
-        ).evaluate(
-            episodes
-            if selection is None
-            else tuple(spec for spec in episodes if spec.episode_id in set(selection))
-        )
+        ).evaluate(episodes)
 
     schedule = _robotics_schedule(episodes)
     report = build_report(

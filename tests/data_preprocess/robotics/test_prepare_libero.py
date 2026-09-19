@@ -279,7 +279,7 @@ def test_preflight_requires_an_initialized_submodule(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(provenance, "LIBERO_ROOT", tmp_path / "missing")
-    with pytest.raises(RuntimeError, match="containers exec"):
+    with pytest.raises(RuntimeError, match="git submodule update --init"):
         provenance.require_pinned_source()
 
 

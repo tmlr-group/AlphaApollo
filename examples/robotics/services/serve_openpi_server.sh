@@ -18,9 +18,6 @@ Options:
   --checkpoint-identity ID  Operator-supplied public label; not content-verified (required)
   --host HOST               Bind host (default: 127.0.0.1)
   --port PORT               Listen port (default: 8000)
-  --batch-size N            Set >=2 for one shared dynamically batched model
-  --max-wait-ms MS          Batch assembly delay (default: 5; batch mode only)
-  --queue-size N            Pending request bound (default: 64; batch mode only)
   -h, --help                Show this help
 
 Environment:
@@ -33,7 +30,6 @@ checkpoint=""
 checkpoint_identity=""
 host="127.0.0.1"
 port="8000"
-batch_args=()
 
 while (( $# > 0 )); do
   case "$1" in
@@ -71,15 +67,6 @@ while (( $# > 0 )); do
       ;;
     --port=*)
       port="${1#*=}"
-      shift
-      ;;
-    --batch-size|--max-wait-ms|--queue-size)
-      (( $# >= 2 )) || openpi_die "$1 requires a value"
-      batch_args+=("$1" "$2")
-      shift 2
-      ;;
-    --batch-size=*|--max-wait-ms=*|--queue-size=*)
-      batch_args+=("$1")
       shift
       ;;
     -h|--help)
@@ -141,5 +128,4 @@ exec "${OPENPI_VENV_ROOT}/bin/python" -I \
   --host "$host" \
   --port "$port" \
   --checkpoint "$checkpoint" \
-  --checkpoint-identity "$checkpoint_identity" \
-  "${batch_args[@]}"
+  --checkpoint-identity "$checkpoint_identity"

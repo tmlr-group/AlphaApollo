@@ -11,10 +11,10 @@ Usage:
   bash requirements/install.sh <domain> [domain options]
 
 Implemented domains:
-  robotics    Harness simulator images and separate model environments
+  robotics    Robotics simulator and evaluator environments
 
 Examples:
-  bash requirements/install.sh robotics --env libero --root "$ROBOTICS_ROOT"
+  bash requirements/install.sh robotics --env libero
   bash requirements/install.sh robotics --help
 EOF
 }
@@ -37,7 +37,7 @@ case "$domain" in
     usage
     ;;
   robotics)
-    exec bash "${REPOSITORY_ROOT}/requirements/robotics/install.sh" "$@"
+    exec "${REPOSITORY_ROOT}/requirements/robotics/install.sh" "$@"
     ;;
   *)
     die "unsupported domain '${domain}'; currently implemented: robotics"

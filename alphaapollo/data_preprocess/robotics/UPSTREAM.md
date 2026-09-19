@@ -6,17 +6,17 @@ documents only the upstream it reads, and neither vendors upstream source.
 
 ## LIBERO upstream and provenance boundary
 
-The harness-managed LIBERO image contains the official repository, pinned
+AlphaApollo registers the official repository as `third_party/libero`, pinned
 to `8f1084e3132a39270c3a13ebe37270a43ece2a01`. `prepare_libero.py` reads only
 that checkout through `get_benchmark_dict()` and generates one row per Task and
 Initial State. It does not accept caller-supplied Task metadata or source paths,
 download Demonstrations, convert trajectories, or start the Simulator.
 
 ```text
-Harness image source pin
+AlphaApollo gitlink
         │
         ▼
-container source/libero @ 8f1084e...
+third_party/libero @ 8f1084e...
         │
         ├── Task registry and language
         ├── BDDL, Initial States, and assets
@@ -41,7 +41,7 @@ therefore records `unverified` license and ownership values by default; callers
 may set explicit values only when the selected official artifacts provide the
 corresponding evidence.
 
-`source_revision` is derived from the actual container checkout `HEAD` and recorded in
+`source_revision` is derived from the actual submodule `HEAD` and recorded in
 the manifest and prepared rows. Preparation refuses a different revision,
 tracked source changes, hidden index flags, and untracked files that can affect
 the benchmark import or generated metadata. It permits downloaded
@@ -63,10 +63,10 @@ HDF5s are a separate optional download, so their presence does not affect
 LIBERO remains an optional robotics dependency rather than an AlphaApollo
 package extra. Its benchmark import requires the dedicated robotics runtime
 stack, while the BDDL, Initial-State, and asset directories are consumed
-from the pinned source inside its image. Build the image with:
+straight from the pinned submodule. Initialize it with:
 
 ```bash
-bash requirements/install.sh robotics --env libero --root "$ROBOTICS_TMPDIR"
+git submodule update --init --depth 1 third_party/libero
 ```
 
 The pinned checkout calls `torch.load()` without `weights_only`. PyTorch 2.6+
@@ -81,13 +81,13 @@ the official checkout.
 
 CALVIN is two repositories, and AlphaApollo pins them independently:
 
-| Container source | Revision | Owns |
+| Gitlink | Revision | Owns |
 | --- | --- | --- |
-| `$ALPHAAPOLLO_ROBOTICS_SOURCES/calvin` | `fa03f01f19c65920e18cf37398a9ce859274af76` | benchmark, LH-MTLC protocol, task oracle config, language annotations |
-| `$ALPHAAPOLLO_ROBOTICS_SOURCES/calvin_env` | `797142c588c21e76717268b7b430958dbd13bf48` | the PyBullet simulator, scenes, robot, cameras |
+| `third_party/calvin` | `fa03f01f19c65920e18cf37398a9ce859274af76` | benchmark, LH-MTLC protocol, task oracle config, language annotations |
+| `third_party/calvin_env` | `797142c588c21e76717268b7b430958dbd13bf48` | the PyBullet simulator, scenes, robot, cameras |
 
 ```bash
-bash requirements/install.sh robotics --env calvin --root "$ROBOTICS_TMPDIR"
+git submodule update --init --depth 1 third_party/calvin third_party/calvin_env
 ```
 
 ### Why the vendored gitlink is refused
@@ -112,15 +112,14 @@ for honest evidence — without it an action logged after `env.step` is the
 scaled value, not what the policy emitted.
 
 Because `calvin`'s own gitlink still points at `1431a46`, an initialized
-`$ALPHAAPOLLO_ROBOTICS_SOURCES/calvin/calvin_env` working tree would put a second, older simulator
+`third_party/calvin/calvin_env` working tree would put a second, older simulator
 on the import path and make "which simulator ran" undecidable from the pins.
 `require_pinned_source()` refuses that state rather than preferring one silently.
-The image recipe deinitializes it and installs the independently pinned
-`calvin_env` source. Do not reinitialize the nested older simulator inside the
-image. CALVIN supports preparation, container `exec`, and a thin remote
-worker through `run --env calvin`. A matching AlphaApollo VLA adapter and
-complete evaluation profile are not provided; real simulator validation
-remains separate from the adapter contract tests.
+Leave it deinitialized:
+
+```bash
+git -C third_party/calvin submodule deinit -f calvin_env
+```
 
 This is a comparability-versus-correctness call, and it is recorded rather than
 inherited. No survey has been done of which `calvin_env` revision published
@@ -232,7 +231,7 @@ between profile, prepared task, and executing backend.
 Native LIBERO-Pro follows issue #463 and profile `liberopro_native_v1`:
 
 - Official source: `Zxy-MLlab/LIBERO-PRO` at
-  `13613f0cc90e3869b157d34f7a88e7d6041cd423`, installed as `liberopro` under the container source root.
+  `13613f0cc90e3869b157d34f7a88e7d6041cd423`, installed as `third_party/liberopro`.
 - Published assets: `zhouxueyang/LIBERO-Pro` at HF revision
   `c86fc3b8293185a6f373677018ff3e37f8391602`.
 - The complete native benchmark contains 16 `object/swap/lan/task` cells;

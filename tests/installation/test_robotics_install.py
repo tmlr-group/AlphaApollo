@@ -1,154 +1,300 @@
-"""Installer forwarding, compatibility and failure contracts; no image builds."""
+"""Contract tests for the repository and Robotics installation entry points."""
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-DISPATCHER = ROOT / "requirements/install.sh"
-ROBOTICS = ROOT / "requirements/robotics/install.sh"
-ROBOCASA = ROOT / "requirements/robotics-robocasa/install.sh"
-ROBOMME = ROOT / "requirements/robotics-robomme/install.sh"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+DISPATCHER = REPOSITORY_ROOT / "requirements" / "install.sh"
+ROBOTICS_INSTALLER = REPOSITORY_ROOT / "requirements" / "robotics" / "install.sh"
 
 
-def run(*arguments, script=DISPATCHER, env=None):
-    return subprocess.run(
-        ["bash", str(script), *map(str, arguments)],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
+def test_environments_extra_declares_the_planner_image_decoder() -> None:
+    """Raw Remote/custom backends must not rely on LIBERO's transitive Pillow."""
 
+    tomllib = pytest.importorskip("tomllib")
+    metadata = tomllib.loads((REPOSITORY_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
-@pytest.fixture
-def bootstrap(tmp_path):
-    script = tmp_path / "bootstrap python"
-    script.write_text(
-        f"#!{sys.executable}\n"
-        "import json, os, pathlib, sys\n"
-        "pathlib.Path(os.environ['CAPTURE']).write_text(json.dumps(sys.argv[1:]))\n"
-        "raise SystemExit(int(os.environ.get('CAPTURE_EXIT', '0')))\n"
-    )
-    script.chmod(0o755)
-    capture = tmp_path / "arguments.json"
-    return script, capture, {**os.environ, "CAPTURE": str(capture)}
-
-
-def test_decoder():
-    try:
-        import tomllib
-    except ModuleNotFoundError:
-        import tomli as tomllib
-
-    metadata = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert "pillow>=10" in metadata["project"]["optional-dependencies"]["environments"]
 
 
-@pytest.mark.parametrize("script", [DISPATCHER, ROBOTICS, ROBOCASA, ROBOMME])
-def test_syntax(script):
-    result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
+def _run(*arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ("bash", str(DISPATCHER), *arguments),
+        cwd=REPOSITORY_ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize("script", [DISPATCHER, ROBOTICS_INSTALLER])
+def test_installers_have_valid_bash_syntax(script: Path) -> None:
+    completed = subprocess.run(("bash", "-n", str(script)), capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_dispatcher_requires_a_domain_before_any_domain_installation() -> None:
+    completed = _run()
+    assert completed.returncode == 2
+    assert "a domain is required" in completed.stderr
+
+
+def test_dispatcher_rejects_an_unknown_domain() -> None:
+    completed = _run("math")
+    assert completed.returncode == 2
+    assert "unsupported domain 'math'" in completed.stderr
+
+
+def test_dispatcher_forwards_robotics_help() -> None:
+    completed = _run("robotics", "--help")
+    assert completed.returncode == 0
+    assert "--env libero" in completed.stdout
+    assert "OpenPI JAX/CUDA server" in completed.stdout
+
+
+def test_robotics_installer_requires_an_explicit_environment() -> None:
+    completed = _run("robotics", "--skip-verify")
+    assert completed.returncode == 2
+    assert "--env is required" in completed.stderr
+
+
+@pytest.mark.parametrize("environment", ["all", "unknown"])
+def test_robotics_installer_rejects_unsupported_environments_before_host_checks(
+    environment: str,
+) -> None:
+    completed = _run("robotics", "--env", environment)
+    assert completed.returncode == 2
+    assert f"unsupported Robotics environment '{environment}'" in completed.stderr
+    assert "Linux only" not in completed.stderr
+
+
+def test_robotics_installer_rejects_unknown_options() -> None:
+    completed = _run("robotics", "--env", "libero", "--download-datasets")
+    assert completed.returncode == 2
+    assert "unknown option '--download-datasets'" in completed.stderr
 
 
 @pytest.mark.parametrize(
-    ("arguments", "message"),
+    "arguments",
     [
-        ((), "a domain is required"),
-        (("math",), "unsupported domain"),
-        (("robotics",), "--env is required"),
-        (("robotics", "--env", "all"), "unsupported environment"),
-        (("robotics", "--env", "libero"), "--root is required"),
-        (("robotics", "--env", "libero", "--root"), "--root requires a value"),
-        (("robotics", "--env", "libero", "--root", "--help"), "--root requires a value"),
-        (("robotics", "--env", "libero", "--root", "root", "--engine", "uv"), "unsupported engine"),
-        (("robotics", "--env", "libero", "--component", "policy"), "only for robomme"),
-        (
-            ("robotics", "--env", "robomme", "--component", "policy", "--root", "root"),
-            "uses --venv",
-        ),
-        (
-            ("robotics", "--env", "robomme", "--component", "policy", "--engine", "podman"),
-            "uses --venv",
-        ),
-        (("robotics", "--env", "libero", "--venv", "old"), "venv options are retired"),
-        (("robotics", "--env", "libero", "--source", "old"), "venv options are retired"),
-        (("robotics", "--env", "libero", "--skip-verify"), "venv options are retired"),
+        ("robotics", "--env", "--skip-verify"),
+        ("robotics", "--env", "libero", "--venv", "--skip-verify"),
+        ("robotics", "--env", "libero", "--python", "--skip-verify"),
     ],
 )
-def test_rejection(arguments, message):
-    result = run(*arguments)
-    assert result.returncode == 2
-    assert message in result.stderr
+def test_robotics_installer_rejects_a_following_flag_as_a_missing_value(
+    arguments: tuple[str, ...],
+) -> None:
+    completed = _run(*arguments)
+    assert completed.returncode == 2
+    assert "requires a value" in completed.stderr
+    assert "Initializing pinned Robotics sources" not in completed.stdout
 
 
-@pytest.mark.parametrize(
-    "environment", ["libero", "liberopro", "calvin", "robocasa", "robocasa365", "robomme"]
-)
-def test_forwarding(environment, bootstrap, tmp_path):
-    python, capture, env = bootstrap
-    storage = tmp_path / "container root"
-    result = run("robotics", "--env", environment, "--root", storage, "--python", python, env=env)
-    assert result.returncode == 0, result.stderr
-    assert json.loads(capture.read_text()) == [
-        str(ROOT / "alphaapollo/common/execution/robotics/containers.py"),
-        "build",
-        "--env",
-        "robocasa" if environment == "robocasa365" else environment,
-        "--engine",
-        "podman",
-        "--root",
-        str(storage),
-    ]
-    assert not storage.exists()
+@pytest.mark.parametrize("source", ["libero", "openpi"])
+def test_robotics_installer_reserves_pinned_source_paths_without_side_effects(
+    source: str,
+) -> None:
+    environment = REPOSITORY_ROOT / "third_party" / source / ".alphaapollo-review-must-not-create"
+    assert not environment.exists()
+
+    completed = _run("robotics", "--env", "libero", "--venv", str(environment))
+
+    assert completed.returncode == 2
+    assert "inside a pinned Robotics source checkout" in completed.stderr
+    assert "Initializing pinned Robotics sources" not in completed.stdout
+    assert not environment.exists()
 
 
-@pytest.mark.parametrize(
-    ("script", "environment"),
-    [(ROBOCASA, "robocasa"), (ROBOMME, "robomme")],
-)
-def test_compatibility(script, environment, bootstrap, tmp_path):
-    python, capture, env = bootstrap
-    result = run("--root", tmp_path / "containers", "--python", python, script=script, env=env)
-    assert result.returncode == 0, result.stderr
-    assert json.loads(capture.read_text())[3] == environment
+def test_robotics_installer_preserves_an_unowned_existing_directory(tmp_path: Path) -> None:
+    environment = tmp_path / "existing environment"
+    environment.mkdir()
+    sentinel = environment / "keep.txt"
+    sentinel.write_text("owned by the caller\n", encoding="utf-8")
+
+    completed = _run("robotics", "--env", "libero", "--venv", str(environment))
+
+    assert completed.returncode == 2
+    assert "refusing to overwrite it" in completed.stderr
+    assert sentinel.read_text(encoding="utf-8") == "owned by the caller\n"
 
 
-def test_failure(bootstrap, tmp_path):
-    python, capture, env = bootstrap
-    result = run(
-        "robotics",
+def _write_executable(path: Path, contents: str) -> None:
+    path.write_text(textwrap.dedent(contents).lstrip(), encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _create_replacing_sync_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    repository = tmp_path / "repository"
+    robotics = repository / "requirements" / "robotics"
+    robotics.mkdir(parents=True)
+    shutil.copy2(ROBOTICS_INSTALLER, robotics / "install.sh")
+    (robotics / "pyproject.toml").write_text("[project]\nname = 'fixture'\n", encoding="utf-8")
+    (robotics / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    (robotics / "verify.py").write_text(
+        textwrap.dedent(
+            """
+            import json
+            import os
+            import pathlib
+            import sys
+
+            venv = pathlib.Path(sys.prefix)
+            marker = venv / ".alphaapollo-robotics-environment.json"
+            config = venv / "libero" / "config.yaml"
+            assert json.loads(marker.read_text(encoding="utf-8"))["environment"] == "libero"
+            assert json.loads(config.read_text(encoding="utf-8"))["datasets"] == str(
+                venv / "libero" / "datasets"
+            )
+            pathlib.Path(os.environ["FIXTURE_VERIFY_SENTINEL"]).write_text(
+                "verified after sync\\n", encoding="utf-8"
+            )
+            """
+        ).lstrip(),
+        encoding="utf-8",
+    )
+
+    for source in ("libero", "liberopro"):
+        checkout = repository / "third_party" / source
+        for relative in (
+            "setup.py",
+            "libero/libero/__init__.py",
+            "libero/libero/benchmark/__init__.py",
+            "libero/libero/envs/__init__.py",
+        ):
+            path = checkout / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# fixture\n", encoding="utf-8")
+    openpi = repository / "third_party" / "openpi"
+    for relative in (
+        "packages/openpi-client/pyproject.toml",
+        "packages/openpi-client/src/openpi_client/__init__.py",
+    ):
+        path = openpi / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# fixture\n", encoding="utf-8")
+
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    _write_executable(
+        commands / "uname",
+        """
+        #!/usr/bin/env bash
+        case "$1" in
+          -s) echo Linux ;;
+          -m) echo x86_64 ;;
+          *) exit 1 ;;
+        esac
+        """,
+    )
+    _write_executable(
+        commands / "git",
+        """
+        #!/usr/bin/env bash
+        case " $* " in
+          *" status "*) exit 0 ;;
+          *" rev-parse "*) echo fixture-revision ;;
+          *" submodule update "*) exit 0 ;;
+          *) exit 0 ;;
+        esac
+        """,
+    )
+    _write_executable(
+        commands / "python3.11",
+        f"""
+        #!/usr/bin/env bash
+        if [[ "${{1:-}}" == "--version" ]]; then
+          echo "Python 3.11.99"
+          exit 0
+        fi
+        exec {shlex_quote(sys.executable)} "$@"
+        """,
+    )
+    _write_executable(
+        commands / "uv",
+        f"""
+        #!{sys.executable}
+        import os
+        import pathlib
+        import shutil
+        import sys
+        import venv
+
+        command = sys.argv[1]
+        if command == "lock" or (command == "pip" and sys.argv[2] == "check"):
+            raise SystemExit(0)
+        if command == "venv":
+            destination = pathlib.Path(sys.argv[-1])
+        elif command == "sync":
+            destination = pathlib.Path(os.environ["UV_PROJECT_ENVIRONMENT"])
+            shutil.rmtree(destination)
+        else:
+            raise SystemExit(f"unexpected uv command: {{sys.argv}}")
+        venv.EnvBuilder(with_pip=False).create(destination)
+        if command == "sync":
+            site_packages = next(destination.glob("lib/python*/site-packages"))
+            robosuite = site_packages / "robosuite"
+            robosuite.mkdir(parents=True)
+            (robosuite / "macros.py").write_text("FIXTURE = True\\n", encoding="utf-8")
+        """,
+    )
+    environment = os.environ.copy()
+    environment["PATH"] = f"{commands}{os.pathsep}{environment['PATH']}"
+    return repository, robotics / "install.sh", environment
+
+
+def shlex_quote(value: str) -> str:
+    """Quote one generated shell argument without importing a fixture runtime."""
+
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+@pytest.mark.parametrize("skip_verify", [False, True])
+def test_robotics_installer_restores_metadata_after_uv_replaces_the_venv(
+    tmp_path: Path,
+    skip_verify: bool,
+) -> None:
+    repository, installer, environment = _create_replacing_sync_fixture(tmp_path)
+    venv_path = repository / "robotics-venv"
+    verify_sentinel = tmp_path / "verify-ran.txt"
+    environment["FIXTURE_VERIFY_SENTINEL"] = str(verify_sentinel)
+    arguments = [
+        "bash",
+        str(installer),
         "--env",
         "libero",
-        "--root",
-        tmp_path / "root",
-        "--engine",
-        "docker",
-        "--python",
-        python,
-        env={**env, "CAPTURE_EXIT": "17"},
+        "--venv",
+        str(venv_path),
+    ]
+    if skip_verify:
+        arguments.append("--skip-verify")
+
+    completed = subprocess.run(
+        arguments,
+        cwd=repository,
+        env=environment,
+        capture_output=True,
+        text=True,
     )
-    assert result.returncode == 17
-    assert json.loads(capture.read_text())[5] == "docker"
 
-
-def test_preservation(tmp_path):
-    owned = tmp_path / "existing"
-    owned.mkdir()
-    sentinel = owned / "keep"
-    sentinel.write_text("operator data")
-    result = run("robotics", "--env", "robomme", "--venv", owned)
-    assert result.returncode == 2
-    assert sentinel.read_text() == "operator data"
-
-
-def test_help():
-    result = run("robotics", "--help")
-    assert result.returncode == 0
-    for value in ("libero", "liberopro", "calvin", "robocasa", "robomme", "--root", "policy"):
-        assert value in result.stdout
+    assert completed.returncode == 0, completed.stderr
+    assert "Robotics environment is ready." in completed.stdout
+    marker = json.loads(
+        (venv_path / ".alphaapollo-robotics-environment.json").read_text(encoding="utf-8")
+    )
+    assert marker == {
+        "schema_version": 1,
+        "repository": str(repository.resolve()),
+        "environment": "libero",
+    }
+    config = json.loads((venv_path / "libero" / "config.yaml").read_text(encoding="utf-8"))
+    assert config["datasets"] == str(venv_path / "libero" / "datasets")
+    assert verify_sentinel.exists() is (not skip_verify)

@@ -32,7 +32,6 @@ from alphaapollo.reasoning.robotics.manifests import validate_location_free_iden
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
-    RunConfig,
     _closed_options,
     _non_empty_string,
     _non_empty_string_value,
@@ -64,13 +63,6 @@ def _openpi_adapter_for_benchmark(
         RoboCasaOpenPIAdapter,
     )
 
-    if benchmark == "robomme":
-        from alphaapollo.common.generation.vla.adapters.robomme import (
-            ROBOMME_MME_ADAPTER_IDENTITY,
-            RoboMMEAdapter,
-        )
-
-        return ROBOMME_MME_ADAPTER_IDENTITY, RoboMMEAdapter
     selected = {
         "libero": (LIBERO_OPENPI_ADAPTER_IDENTITY, LiberoOpenPIAdapter),
         "liberopro": (LIBERO_OPENPI_ADAPTER_IDENTITY, LiberoOpenPIAdapter),
@@ -94,7 +86,6 @@ class _OpenPIDeploymentSpec:
     checkpoint: str | None = None
     shutdown_timeout_s: float | None = None
     api_key_env: str | None = None
-    shared: bool = False
 
 
 def _openpi_deployment_spec(
@@ -114,7 +105,6 @@ def _openpi_deployment_spec(
             "shutdown_timeout_s",
             "api_key_env",
             "expected",
-            "shared",
         },
         required={
             "lifecycle",
@@ -129,18 +119,6 @@ def _openpi_deployment_spec(
     lifecycle = raw["lifecycle"]
     if lifecycle not in {"managed", "external"}:
         raise ConfigError("deployment.options.lifecycle must be 'managed' or 'external'")
-    shared = raw.get("shared", False)
-    if type(shared) is not bool:
-        raise ConfigError("deployment.options.shared must be a bool")
-    if shared:
-        if lifecycle != "external":
-            raise ConfigError("shared OpenPI requires an external, persistent model service")
-        from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
-
-        if adapter_identity != LIBERO_OPENPI_ADAPTER_IDENTITY:
-            raise ConfigError(
-                "shared OpenPI currently supports only the pinned pi05_libero adapter"
-            )
     host = _non_empty_string_value(raw["host"], "deployment.options.host")
     if any(character.isspace() for character in host):
         raise ConfigError("deployment.options.host cannot contain whitespace")
@@ -160,18 +138,12 @@ def _openpi_deployment_spec(
             "policy_config",
             "checkpoint_identity",
             "model_type",
-            "checkpoint_identity_verified",
         },
         required={"openpi_source_revision", "policy_config", "checkpoint_identity"},
         where="deployment.options.expected",
     )
     for key in ("openpi_source_revision", "policy_config", "checkpoint_identity"):
         _non_empty_string(expected[key], f"deployment.options.expected.{key}")
-    if (
-        "checkpoint_identity_verified" in expected
-        and type(expected["checkpoint_identity_verified"]) is not bool
-    ):
-        raise ConfigError("deployment.options.expected.checkpoint_identity_verified must be a bool")
     try:
         validate_location_free_identity(expected, path="deployment.options.expected")
     except ValueError as exc:
@@ -225,7 +197,6 @@ def _openpi_deployment_spec(
         checkpoint=checkpoint,
         shutdown_timeout_s=shutdown,
         api_key_env=api_key_env,
-        shared=shared,
     )
 
 
@@ -375,52 +346,8 @@ def _resolved_openpi_identity(
         "observed": dict(observed),
         "client": provenance.get("client"),
     }
-    if deployment.shared:
-        identity["shared"] = True
     if deployment.lifecycle == "managed":
         if managed is None:
             raise RuntimeError("managed OpenPI deployment did not retain its owned process")
         identity["managed_service_code"] = dict(managed.code_identity)
     return identity, verified
-
-
-def connect(
-    deployment: _OpenPIDeploymentSpec,
-    adapter: OpenPIAdapterIdentity,
-    *,
-    api_key: str | None,
-    managed: _ManagedOpenPIProcess | None = None,
-) -> Any:
-    """One canonical client constructor for a run and shared-service preflight."""
-    from alphaapollo.common.generation.vla import OpenPIClientPolicy
-
-    options: dict[str, Any] = {
-        "host": deployment.host,
-        "port": deployment.port,
-        "api_key": api_key,
-        "expected": deployment.expected,
-        "accepted_source_revisions": (adapter.openpi_source_revision,),
-        "startup_timeout_s": deployment.startup_timeout_s,
-        "infer_timeout_s": deployment.infer_timeout_s,
-    }
-    # Omit the default to preserve existing injected clients' constructor API.
-    if deployment.shared:
-        options["shared"] = True
-    if managed is not None:
-        options["startup_probe"] = managed.raise_if_exited
-    return OpenPIClientPolicy(**options)
-
-
-def probe(config: RunConfig) -> dict[str, Any]:
-    """Verify a shared deployment handshake without creating an evaluator or simulator."""
-    if config.deployment is None or config.evaluation_profile is None:
-        raise ConfigError("shared service preflight requires a robotics deployment and profile")
-    adapter = _openpi_adapter_for_benchmark(config.evaluation_profile.benchmark)[0]
-    deployment = _openpi_deployment_spec(config.deployment, adapter_identity=adapter)
-    if deployment.lifecycle != "external" or not deployment.shared:
-        raise ConfigError("shared service preflight requires an external shared deployment")
-    policy = connect(deployment, adapter, api_key=_deployment_api_key(deployment))
-    try:
-        return _resolved_openpi_identity(policy, deployment, None)[0]
-    finally:
-        policy.close()

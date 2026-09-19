@@ -1,8 +1,7 @@
 """Serve pinned pi05_libero with GPU preflight and protocol provenance.
 
-This entry point reuses OpenPI's policy loader and selects either the upstream
-server or connection-isolated dynamic batching. The wrapper also supplies
-provenance because the pinned upstream
+This is a thin entry point around OpenPI's own policy loader and
+``WebsocketPolicyServer``.  The wrapper exists because the pinned upstream
 ``pi05_libero`` policy publishes empty metadata: a remote client otherwise
 cannot distinguish the configured source revision, public checkpoint identity,
 or JAX device from a different server listening on the same port.
@@ -15,11 +14,9 @@ import importlib
 import importlib.util
 import ipaddress
 import logging
-import math
 import pathlib
 import re
 import subprocess
-import sys
 import urllib.parse
 from collections.abc import Sequence
 from typing import Any
@@ -271,49 +268,8 @@ def _server_class():
     return WebsocketPolicyServer
 
 
-def _local(name: str):
-    """Load adjacent service code under isolated Python without changing sys.path."""
-    qualified = f"examples.robotics.services.{name}"
-    if qualified in sys.modules:
-        return sys.modules[qualified]
-    spec = importlib.util.spec_from_file_location(
-        qualified, pathlib.Path(__file__).with_name(name + ".py")
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[qualified] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        sys.modules.pop(qualified, None)
-        raise
-    return module
-
-
-def serve(
-    *,
-    checkpoint: str,
-    checkpoint_identity: str,
-    port: int,
-    host: str = "127.0.0.1",
-    batch_size: int = 1,
-    max_wait_ms: float = 5.0,
-    queue_size: int = 64,
-) -> None:
-    """Load one pinned policy; optionally batch isolated client connections."""
-    if type(batch_size) is not int or not 1 <= batch_size <= 64:
-        raise ValueError("batch_size must be an integer between 1 and 64")
-    if type(queue_size) is not int or queue_size < batch_size:
-        raise ValueError("queue_size must be an integer at least batch_size")
-    if (
-        isinstance(max_wait_ms, bool)
-        or not isinstance(max_wait_ms, (int, float))
-        or not math.isfinite(max_wait_ms)
-        or max_wait_ms < 0
-    ):
-        raise ValueError("max_wait_ms must be finite and nonnegative")
-    if batch_size == 1 and (max_wait_ms != 5.0 or queue_size != 64):
-        raise ValueError("custom batching options require batch_size >= 2")
+def serve(*, checkpoint: str, checkpoint_identity: str, port: int, host: str = "127.0.0.1") -> None:
+    """Load one pinned policy and serve it forever on the verified JAX GPU."""
     host = _validate_host(host)
     checkpoint = _validate_checkpoint_locator(checkpoint)
     checkpoint_identity = _validate_checkpoint_identity(checkpoint_identity)
@@ -351,19 +307,7 @@ def serve(
         host,
         jax_backend,
     )
-    if batch_size > 1:
-        adapter = _local("openpi_batch").Batch(policy)
-        server = _local("openpi_serving").Server(
-            policy=adapter,
-            host=host,
-            port=port,
-            metadata=metadata,
-            max_batch_size=batch_size,
-            max_wait_ms=max_wait_ms,
-            queue_size=queue_size,
-        )
-    else:
-        server = _server_class()(policy=policy, host=host, port=port, metadata=metadata)
+    server = _server_class()(policy=policy, host=host, port=port, metadata=metadata)
     server.serve_forever()
 
 
@@ -373,15 +317,6 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--checkpoint-identity", required=True, type=_checkpoint_identity)
     parser.add_argument("--host", type=_host, default="127.0.0.1")
     parser.add_argument("--port", type=_port, default=8000)
-    parser.add_argument(
-        "--batch-size", type=int, default=1, help="Set >=2 for shared dynamic batching"
-    )
-    parser.add_argument(
-        "--max-wait-ms", type=float, default=5.0, help="Maximum batch assembly delay"
-    )
-    parser.add_argument(
-        "--queue-size", type=int, default=64, help="Bound on queued inference requests"
-    )
     return parser.parse_args(argv)
 
 
@@ -393,9 +328,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         checkpoint_identity=args.checkpoint_identity,
         host=args.host,
         port=args.port,
-        batch_size=args.batch_size,
-        max_wait_ms=args.max_wait_ms,
-        queue_size=args.queue_size,
     )
 
 

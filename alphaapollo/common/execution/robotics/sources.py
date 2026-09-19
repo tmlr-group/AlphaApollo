@@ -4,8 +4,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+
+VERSIONS = json.loads(Path(__file__).with_name("versions.json").read_text(encoding="utf-8"))
 
 
 def source(name: str) -> Path:
@@ -14,16 +17,7 @@ def source(name: str) -> Path:
     An explicit container root never falls back to a host checkout. Consumers
     retain their existing existence, Git revision, cleanliness and origin checks.
     """
-    if name not in {
-        "libero",
-        "liberopro",
-        "calvin",
-        "calvin_env",
-        "robocasa",
-        "robosuite",
-        "robomme_benchmark",
-        "vla-evaluation-harness",
-    }:
+    if name not in VERSIONS:
         raise ValueError(f"unknown robotics source: {name!r}")
     configured = os.environ.get("ALPHAAPOLLO_ROBOTICS_SOURCES")
     if configured is not None:

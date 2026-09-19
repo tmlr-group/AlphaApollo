@@ -166,7 +166,7 @@ class RobotEvaluationProfile:
         ):
             _require_positive_int(getattr(self, name), f"evaluation_profile.{name}")
 
-        if self.benchmark in {"robomme", "robocasa"}:
+        if self.benchmark == "robocasa":
             if type(self.settling_steps) is not int or self.settling_steps != 0:
                 raise ProfileError(f"{self.benchmark} requires settling_steps=0")
         else:

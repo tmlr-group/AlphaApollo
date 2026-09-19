@@ -39,6 +39,7 @@ from alphaapollo.common.execution.robotics import (
     RobotImageOrientation,
     RobotProtocolError,
 )
+from alphaapollo.common.execution.robotics.sources import VERSIONS
 from alphaapollo.common.generation.vla.adapters._openpi import (
     QUATERNION_NORM_TOLERANCE,
     ArtifactLoader,
@@ -64,7 +65,7 @@ __all__ = [
     "RoboCasaOpenPIProtocolError",
 ]
 
-OPENPI_SOURCE_REVISION = "5a6beda9ff99da30b4e1b59320f6a32971d7c397"
+OPENPI_SOURCE_REVISION = VERSIONS["robocasa-openpi"]
 OPENPI_POLICY_CONFIG = "pi05_pretrain_human300"
 OPENPI_MODEL_TYPE = "pi05"
 ROBOCASA_IMAGE_SIZE = 256

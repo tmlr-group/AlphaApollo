@@ -26,7 +26,6 @@ from alphaapollo.common.execution.robotics.schemas import (
     to_public_robot_observation,
 )
 from alphaapollo.reasoning._immutable import _freeze_json_mapping, _thaw_json
-from alphaapollo.reasoning.robotics import history as conditioning
 from alphaapollo.reasoning.robotics.controller import (
     DriverRequest,
     EpisodeResult,
@@ -386,23 +385,11 @@ def build_episode_evidence_payload(
         raise TypeError("result must be an EpisodeResult")
     if not _is_non_empty_string(evaluator_identity):
         raise ValueError("evaluator_identity must be a non-empty string")
-    compact = result.spec.task.benchmark == "robomme"
     return {
-        **({"history": conditioning.table(result)} if compact else {}),
-        # v6 declares public conditioning history and externally counted RoboMME
-        # actions. Older readers reject it; all existing benchmarks retain v5.
-        "episode_evidence_schema_version": (
-            6 if result.spec.task.benchmark == "robomme" else ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION
-        ),
+        "episode_evidence_schema_version": ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION,
         "evaluator_identity": evaluator_identity,
         "episode": result.spec.to_dict(),
-        "reset": (
-            conditioning.transition(result.reset)
-            if compact
-            else None
-            if result.reset is None
-            else result.reset.to_dict()
-        ),
+        "reset": None if result.reset is None else result.reset.to_dict(),
         "result": {
             "validity": result.validity.value,
             "outcome": None if result.outcome is None else result.outcome.value,
@@ -418,11 +405,7 @@ def build_episode_evidence_payload(
                 "phase_index": action.phase_index,
                 "action": action.action.to_dict(),
                 "steps_before": action.steps_before,
-                "transition": (
-                    conditioning.transition(action.transition)
-                    if compact
-                    else action.transition.to_dict()
-                ),
+                "transition": action.transition.to_dict(),
             }
             for action in result.actions
         ],
@@ -435,11 +418,7 @@ def build_episode_evidence_payload(
                 "steps_after": attempt.steps_after,
                 "consumed": attempt.consumed,
                 "transition": (
-                    conditioning.transition(attempt.transition)
-                    if compact
-                    else None
-                    if attempt.transition is None
-                    else attempt.transition.to_dict()
+                    None if attempt.transition is None else attempt.transition.to_dict()
                 ),
                 "error": attempt.error,
             }
@@ -447,7 +426,7 @@ def build_episode_evidence_payload(
         ],
         "driver_attempts": [
             {
-                "request": _driver_request_payload(attempt.request, compact=compact),
+                "request": _driver_request_payload(attempt.request),
                 "decision": (
                     None
                     if attempt.decision is None
@@ -539,7 +518,7 @@ def project_episode_evidence(
     expected_fingerprint: str,
     evaluator_identity: str | None = None,
 ) -> EpisodeProjection | None:
-    """Validate a schema-v5/v6 payload and return its canonical typed projection.
+    """Validate a schema-v5 payload and return its canonical typed projection.
 
     ``None`` deliberately represents a cache miss: resume callers can rerun the
     Episode without turning malformed or tampered persisted data into a score.
@@ -589,8 +568,7 @@ def _project_episode_evidence(
     if evaluator_identity is not None and not _is_non_empty_string(evaluator_identity):
         raise ValueError("evaluator_identity must be a non-empty string or None")
     stored_evaluator = evidence.get("evaluator_identity")
-    version = evidence.get("episode_evidence_schema_version")
-    if type(version) is not int or version not in {5, 6}:
+    if evidence.get("episode_evidence_schema_version") != ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION:
         return _EpisodeEvidenceRejection("unsupported_schema", "$.episode_evidence_schema_version")
     if not _is_non_empty_string(stored_evaluator):
         return _EpisodeEvidenceRejection("invalid_field", "$.evaluator_identity")
@@ -696,12 +674,6 @@ def _project_episode_evidence(
     if not _projection_value_matches(result["policy_steps"], policy_steps):
         return _EpisodeEvidenceRejection("projection_mismatch", "$.result.policy_steps")
 
-    task_record = episode.get("task")
-    is_robomme = isinstance(task_record, Mapping) and task_record.get("benchmark") == "robomme"
-    if version != (6 if is_robomme else 5):
-        return _EpisodeEvidenceRejection("unsupported_schema", "$.episode_evidence_schema_version")
-    if is_robomme and not conditioning.validate(evidence):
-        return _EpisodeEvidenceRejection("invalid_conditioning", "$.history")
     driver_metrics = _driver_attempt_metrics(driver_attempts, episode, action_attempts, reset)
     if driver_metrics is None:
         return _EpisodeEvidenceRejection("invalid_driver_ledger", "$.driver_attempts")
@@ -781,7 +753,7 @@ def _driver_discarded_actions(attempt: object) -> int | None:
     return len(decision.actions) - attempt.executed_actions
 
 
-def _driver_request_payload(request: DriverRequest, *, compact: bool = False) -> dict[str, Any]:
+def _driver_request_payload(request: DriverRequest) -> dict[str, Any]:
     if not isinstance(request, DriverRequest):
         raise TypeError("Driver evidence request must be a DriverRequest")
     return {
@@ -791,16 +763,14 @@ def _driver_request_payload(request: DriverRequest, *, compact: bool = False) ->
         "task_index": request.task_index,
         "rollout_index": request.rollout_index,
         "initial_state_index": request.initial_state_index,
-        "observation": _public_observation_payload(request.observation, compact=compact),
+        "observation": _public_observation_payload(request.observation),
         "prediction_horizon": request.prediction_horizon,
         "remaining_policy_steps": request.remaining_policy_steps,
         "call_index": request.call_index,
     }
 
 
-def _public_observation_payload(
-    observation: PublicRobotObservation, *, compact: bool = False
-) -> dict[str, Any]:
+def _public_observation_payload(observation: PublicRobotObservation) -> dict[str, Any]:
     if not isinstance(observation, PublicRobotObservation):
         raise TypeError("observation must be a PublicRobotObservation")
     proprioception = observation.proprioception
@@ -817,7 +787,7 @@ def _public_observation_payload(
             if (value := getattr(proprioception, name)) is not None
         }
         proprioception_payload["end_effector_frame"] = proprioception.end_effector_frame
-    payload = {
+    return {
         "rgb_views": [
             {
                 "name": view.name,
@@ -832,22 +802,6 @@ def _public_observation_payload(
         ],
         "proprioception": proprioception_payload,
     }
-    if observation.history:
-        payload.update(
-            history=(
-                {
-                    "episode_id": observation.episode_id,
-                    "exec_start_idx": observation.exec_start_idx,
-                    "count": len(observation.history),
-                    "digest": observation.history_digest,
-                }
-                if compact
-                else [_public_observation_payload(frame) for frame in observation.history]
-            ),
-            episode_id=observation.episode_id,
-            exec_start_idx=observation.exec_start_idx,
-        )
-    return payload
 
 
 def _action_attempt_metrics(attempts: list[object]) -> tuple[int, int, int] | None:
@@ -874,7 +828,7 @@ def _action_attempt_metrics(attempts: list[object]) -> tuple[int, int, int] | No
 def _settling(episode: Mapping[str, Any]) -> bool:
     value = episode.get("settling_steps")
     task = episode.get("task")
-    if isinstance(task, Mapping) and task.get("benchmark") in {"robomme", "robocasa"}:
+    if isinstance(task, Mapping) and task.get("benchmark") == "robocasa":
         return type(value) is int and value == 0
     return _is_positive_int(value)
 
@@ -895,7 +849,7 @@ def _driver_attempt_metrics(
     ):
         return None
     instruction = task.get("instruction")
-    if task.get("benchmark") in {"robomme", "robocasa"} and isinstance(reset, Mapping):
+    if task.get("benchmark") == "robocasa" and isinstance(reset, Mapping):
         observation = reset.get("observation")
         state = observation.get("state") if isinstance(observation, Mapping) else None
         instruction = state.get("instruction") if isinstance(state, Mapping) else None
@@ -1075,12 +1029,7 @@ def _driver_observations_match(
         executed_actions = attempt.get("executed_actions")
         if not isinstance(request, Mapping) or not _is_non_negative_int(executed_actions):
             return False
-        task = episode.get("task")
-        projected = (
-            conditioning.projection(private_observation)
-            if isinstance(task, Mapping) and task.get("benchmark") == "robomme"
-            else _project_public_observation(private_observation)
-        )
+        projected = _project_public_observation(private_observation)
         if projected is None or not _projection_value_matches(
             request.get("observation"), projected
         ):
@@ -1152,14 +1101,6 @@ def _driver_stop_semantics_match(
     actions: list[object],
 ) -> bool:
     terminal_reason = result.get("terminal_reason")
-    task = episode.get("task")
-    if (
-        isinstance(task, Mapping)
-        and task.get("benchmark") == "robomme"
-        and terminal_reason in {"fail", "timeout", "external_horizon"}
-        and not _interactive_terminal_result_is_grounded(result, episode=episode, actions=actions)
-    ):
-        return False
     stop_attempts: list[tuple[int, Mapping[str, Any], str]] = []
     interactive_attempts: list[tuple[int, Mapping[str, Any]]] = []
     for attempt_index, attempt in enumerate(attempts):
@@ -1265,31 +1206,6 @@ def _interactive_terminal_result_is_grounded(
             return False
         transition = policy_actions[-1].get("transition")
         return isinstance(transition, Mapping) and transition.get("success") is True
-    task = episode.get("task")
-    if (
-        outcome == "FAILURE"
-        and isinstance(task, Mapping)
-        and task.get("benchmark") == "robomme"
-        and result.get("terminal_reason") in {"fail", "timeout", "external_horizon"}
-    ):
-        policy_actions = [
-            action
-            for action in actions
-            if isinstance(action, Mapping) and action.get("phase") == "policy"
-        ]
-        if not policy_actions:
-            return False
-        transition = policy_actions[-1].get("transition")
-        return (
-            isinstance(transition, Mapping)
-            and transition.get("success") is False
-            and (transition.get("terminated") is True or transition.get("truncated") is True)
-            and transition.get("termination_reason") == result.get("terminal_reason")
-            and (
-                result.get("terminal_reason") != "external_horizon"
-                or result.get("policy_steps") == 1301
-            )
-        )
     if outcome == "FAILURE" and result.get("terminal_reason") == "policy_horizon_exhausted":
         return _projection_value_matches(result.get("policy_steps"), episode.get("policy_horizon"))
     return False

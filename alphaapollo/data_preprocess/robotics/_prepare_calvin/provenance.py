@@ -14,8 +14,6 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from alphaapollo.common.execution.robotics.sources import source as _source
-
 # ``mees/calvin`` at branch ``main`` on 2025-09-08. Owns get_sequences, the
 # validation annotations, and new_playtable_tasks.yaml.
 PINNED_CALVIN_REVISION = "fa03f01f19c65920e18cf37398a9ce859274af76"
@@ -27,8 +25,9 @@ PINNED_CALVIN_ENV_REVISION = "797142c588c21e76717268b7b430958dbd13bf48"
 # initialized copy would put a second, older simulator on the import path.
 VENDORED_CALVIN_ENV_REVISION = "1431a46bd36bde5903fb6345e68b5ccc30def666"
 
-CALVIN_ROOT = _source("calvin")
-CALVIN_ENV_ROOT = _source("calvin_env")
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
+CALVIN_ROOT = _REPOSITORY_ROOT / "third_party" / "calvin"
+CALVIN_ENV_ROOT = _REPOSITORY_ROOT / "third_party" / "calvin_env"
 
 _LOAD_AFFECTING_SUFFIXES = frozenset({".py", ".pyi", ".so", ".pyd", ".dylib", ".pth"})
 
@@ -122,15 +121,13 @@ def _require_revision(root: Path, *, name: str, expected: str) -> str:
     if not (root / ".git").exists():
         raise RuntimeError(
             f"the pinned {name} submodule is not initialized; run "
-            "python -m alphaapollo.common.execution.robotics.containers exec; "
-            "the launcher sets ALPHAAPOLLO_ROBOTICS_SOURCES"
+            f"`git submodule update --init --depth 1 third_party/{name}`"
         )
     revision = os.fsdecode(_git_output(root, "rev-parse", "--verify", "HEAD^{commit}")).strip()
     if revision != expected:
         raise RuntimeError(
             f"third_party/{name} is at revision {revision!r}, expected {expected!r}; run "
-            "python -m alphaapollo.common.execution.robotics.containers exec; "
-            "the launcher sets ALPHAAPOLLO_ROBOTICS_SOURCES"
+            f"`git submodule update --init --checkout third_party/{name}`"
         )
     return revision
 
@@ -150,11 +147,11 @@ def _refuse_vendored_simulator(calvin_root: Path) -> None:
         return
     if any(entry.name not in {".", ".."} for entry in vendored.iterdir()):
         raise RuntimeError(
-            "the nested calvin/calvin_env is checked out, but AlphaApollo pins the "
-            f"simulator separately at {CALVIN_ENV_ROOT} ({PINNED_CALVIN_ENV_REVISION}). "
+            "third_party/calvin/calvin_env is checked out, but AlphaApollo pins the "
+            f"simulator separately at third_party/calvin_env ({PINNED_CALVIN_ENV_REVISION}). "
             f"The vendored gitlink is the stale {VENDORED_CALVIN_ENV_REVISION}; leaving it "
             "populated puts a second simulator on the import path. Run "
-            "the containers container build with the nested simulator uninitialized."
+            "`git -C third_party/calvin submodule deinit -f calvin_env`."
         )
 
 
@@ -171,15 +168,13 @@ def require_pinned_source() -> CalvinSource:
     )
     if any(not path.is_dir() for path in required):
         raise RuntimeError(
-            "the pinned CALVIN source is missing its evaluation protocol/configuration; run "
-            "python -m alphaapollo.common.execution.robotics.containers exec; "
-            "the launcher sets ALPHAAPOLLO_ROBOTICS_SOURCES"
+            "the pinned CALVIN submodule is missing the evaluation protocol or its "
+            "configuration; run `git submodule update --init --depth 1 third_party/calvin`"
         )
     if not (calvin_env_root / "calvin_env" / "envs").is_dir():
         raise RuntimeError(
             "the pinned calvin_env submodule is missing its environment package; run "
-            "python -m alphaapollo.common.execution.robotics.containers exec; "
-            "the launcher sets ALPHAAPOLLO_ROBOTICS_SOURCES"
+            "`git submodule update --init --depth 1 third_party/calvin_env`"
         )
 
     calvin_revision = _require_revision(

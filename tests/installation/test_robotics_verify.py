@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -10,36 +11,72 @@ from typing import Any
 import pytest
 
 VERIFY_PATH = Path(__file__).resolve().parents[2] / "requirements" / "robotics" / "verify.py"
-
 SPEC = importlib.util.spec_from_file_location("alphaapollo_robotics_verify", VERIFY_PATH)
-
 assert SPEC is not None and SPEC.loader is not None
-
 verify = importlib.util.module_from_spec(SPEC)
-
 SPEC.loader.exec_module(verify)
 
 
-@pytest.mark.parametrize("benchmark", ["libero", "liberopro"])
-def test_container_recipe_includes_the_camera_utils_dependency(benchmark) -> None:
-    from alphaapollo.common.execution.robotics import containers
-
-    recipe, _ = containers.render(
-        containers.project() / "third_party/vla-evaluation-harness", benchmark
+def test_distribution_versions_accept_the_cpu_torch_local_version() -> None:
+    actual = {"numpy": "1.26.4", "torch": "2.5.1+cpu"}
+    assert (
+        verify.verify_distribution_versions(
+            expected={"numpy": "1.26.4", "torch": "2.5.1+cpu"},
+            version_reader=actual.__getitem__,
+        )
+        == actual
     )
-    assert "h5py" in recipe
 
 
-def test_camera_utils_import_failure_prevents_readiness(monkeypatch) -> None:
-    def missing(name):
-        if name == "robosuite":
-            return SimpleNamespace(__file__="/constructed/robosuite/__init__.py")
-        assert name == "robosuite.utils.camera_utils"
-        raise ModuleNotFoundError("No module named 'h5py'", name="h5py")
+def test_distribution_versions_reject_a_rocm_torch_local_version() -> None:
+    with pytest.raises(
+        verify.VerificationError,
+        match=r"must be 2\.5\.1\+cpu, found 2\.5\.1\+rocm6\.2",
+    ):
+        verify.verify_distribution_versions(
+            expected={"torch": "2.5.1+cpu"},
+            version_reader=lambda name: "2.5.1+rocm6.2",
+        )
 
-    monkeypatch.setattr(verify.importlib, "import_module", missing)
-    with pytest.raises(ModuleNotFoundError, match="h5py"):
-        verify.verify_camera_utils()
+
+@pytest.mark.parametrize(
+    ("cuda", "hip", "runtime"),
+    [("12.4", None, "CUDA"), (None, "6.2", "ROCm")],
+)
+def test_cpu_torch_runtime_rejects_accelerator_builds(
+    cuda: str | None,
+    hip: str | None,
+    runtime: str,
+) -> None:
+    torch_module = SimpleNamespace(version=SimpleNamespace(cuda=cuda, hip=hip))
+    with pytest.raises(verify.VerificationError, match=runtime):
+        verify.verify_cpu_torch_runtime(torch_module)
+
+
+def test_cpu_torch_runtime_accepts_no_accelerator_runtime() -> None:
+    torch_module = SimpleNamespace(version=SimpleNamespace(cuda=None, hip=None))
+    verify.verify_cpu_torch_runtime(torch_module)
+
+
+def test_distribution_versions_reject_drift() -> None:
+    with pytest.raises(verify.VerificationError, match="must be 1.26.4, found 2.0.0"):
+        verify.verify_distribution_versions(
+            expected={"numpy": "1.26.4"},
+            version_reader=lambda name: "2.0.0",
+        )
+
+
+def test_robotics_lock_includes_the_camera_utils_dependency() -> None:
+    import tomllib
+
+    directory = VERIFY_PATH.parent
+    manifest = tomllib.loads((directory / "pyproject.toml").read_text())
+    lock = tomllib.loads((directory / "uv.lock").read_text())
+    version = verify.EXACT_DISTRIBUTIONS["h5py"]
+    assert f"h5py=={version}" in manifest["project"]["dependencies"]
+    packages = {package["name"]: package for package in lock["package"]}
+    assert packages["h5py"]["version"] == version
+    assert {"name": "h5py"} in packages["alphaapollo-robotics-environment"]["dependencies"]
 
 
 def test_module_origin_rejects_a_foreign_package(
@@ -57,6 +94,107 @@ def test_module_origin_rejects_a_foreign_package(
 
     with pytest.raises(verify.VerificationError, match="outside pinned source"):
         verify.require_module_origin("foreign", pinned)
+
+
+def test_libero_config_is_environment_local(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repository = tmp_path / "repository"
+    venv = tmp_path / "venv"
+    expected = verify.expected_libero_config(repository, venv)
+    for path in expected.values():
+        Path(path).mkdir(parents=True, exist_ok=True)
+    config_root = venv / "libero"
+    config_root.mkdir(parents=True, exist_ok=True)
+    (config_root / "config.yaml").write_text(
+        json.dumps(expected, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("LIBERO_CONFIG_PATH", raising=False)
+
+    assert verify.verify_libero_config(repository, venv) == config_root / "config.yaml"
+
+
+def test_libero_config_rejects_a_home_or_foreign_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LIBERO_CONFIG_PATH", str(tmp_path / "foreign"))
+    with pytest.raises(verify.VerificationError, match="LIBERO_CONFIG_PATH must be"):
+        verify.verify_libero_config(tmp_path / "repository", tmp_path / "venv")
+
+
+def test_libero_source_registration_is_owned_by_the_environment(tmp_path: Path) -> None:
+    repository = tmp_path / "repository"
+    venv = tmp_path / "venv"
+    purelib = venv / "lib" / "python3.11" / "site-packages"
+    purelib.mkdir(parents=True)
+    registration = purelib / "alphaapollo_libero_source.pth"
+    registration.write_text(
+        f"{(repository / 'third_party' / 'libero').resolve()}\n",
+        encoding="utf-8",
+    )
+
+    assert verify.verify_libero_source_registration(repository, venv, purelib) == registration
+
+
+def test_libero_source_registration_rejects_foreign_site_packages(tmp_path: Path) -> None:
+    foreign = tmp_path / "foreign" / "site-packages"
+    foreign.mkdir(parents=True)
+    with pytest.raises(verify.VerificationError, match="site-packages must be inside"):
+        verify.verify_libero_source_registration(
+            tmp_path / "repository",
+            tmp_path / "venv",
+            foreign,
+        )
+
+
+def test_robosuite_private_macros_match_the_locked_installation(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    purelib = venv / "lib" / "python3.11" / "site-packages"
+    robosuite = purelib / "robosuite"
+    robosuite.mkdir(parents=True)
+    contents = b'FILE_LOGGING_LEVEL = "DEBUG"\n'
+    (robosuite / "macros.py").write_bytes(contents)
+    private = robosuite / "macros_private.py"
+    private.write_bytes(contents)
+
+    assert verify.verify_robosuite_private_macros(venv, purelib) == private
+
+
+def test_robosuite_private_macros_reject_missing_or_drifted_copy(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    purelib = venv / "lib" / "python3.11" / "site-packages"
+    robosuite = purelib / "robosuite"
+    robosuite.mkdir(parents=True)
+    (robosuite / "macros.py").write_text("locked\n", encoding="utf-8")
+    private = robosuite / "macros_private.py"
+
+    with pytest.raises(verify.VerificationError, match="must be a regular file"):
+        verify.verify_robosuite_private_macros(venv, purelib)
+
+    private.write_text("drifted\n", encoding="utf-8")
+    with pytest.raises(verify.VerificationError, match="must match the locked installation"):
+        verify.verify_robosuite_private_macros(venv, purelib)
+
+
+def test_robosuite_private_macros_reject_foreign_site_packages(tmp_path: Path) -> None:
+    foreign = tmp_path / "foreign" / "site-packages"
+    foreign.mkdir(parents=True)
+    with pytest.raises(verify.VerificationError, match="site-packages must be inside"):
+        verify.verify_robosuite_private_macros(tmp_path / "venv", foreign)
+
+
+def test_robosuite_private_macros_reject_a_symlink(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    purelib = venv / "lib" / "python3.11" / "site-packages"
+    robosuite = purelib / "robosuite"
+    robosuite.mkdir(parents=True)
+    public = robosuite / "macros.py"
+    public.write_text("locked\n", encoding="utf-8")
+    (robosuite / "macros_private.py").symlink_to(public)
+
+    with pytest.raises(verify.VerificationError, match="must be a regular file"):
+        verify.verify_robosuite_private_macros(venv, purelib)
 
 
 class _Backend:
@@ -95,101 +233,3 @@ def test_backend_smoke_closes_after_a_step_failure() -> None:
     with pytest.raises(RuntimeError, match="native step failed"):
         verify.exercise_backend(backend, object(), object(), object())
     assert backend.calls == ["reset", "observe", "execute", "close"]
-
-
-def test_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Container identity is checked without a host venv marker or CPU Torch pin."""
-    from alphaapollo.common.execution.robotics import sources
-
-    calls = []
-    checkout = tmp_path / "libero"
-    monkeypatch.setattr(sources, "source", lambda name: checkout)
-    monkeypatch.setattr(
-        verify, "verify_source_checkout", lambda path, revision: calls.append((path, revision))
-    )
-    monkeypatch.setattr(verify, "require_module_origin", lambda name, root: root / "__init__.py")
-    monkeypatch.setattr(verify.importlib.metadata, "version", lambda name: "image-version")
-    monkeypatch.setattr(verify, "run_libero_smoke", lambda: calls.append("real-smoke-call"))
-    monkeypatch.setattr(verify, "configure", lambda source: None)
-    monkeypatch.setattr(verify, "verify_camera_utils", lambda: tmp_path / "camera_utils.py")
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    monkeypatch.setenv("LIBERO_CONFIG_PATH", str(tmp_path / "config"))
-    report = verify.verify_environment()
-    assert calls == [(checkout, verify.LIBERO_REVISION), "real-smoke-call"]
-    assert report["versions"]["torch"] == "image-version"
-    assert report["versions"]["h5py"] == "image-version"
-    assert report["camera_utils"] == str(tmp_path / "camera_utils.py")
-    assert report["policy_evaluated"] is False
-    assert report["formal_certification"] is False
-
-
-def test_temporary(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from alphaapollo.common.execution.robotics import sources
-
-    monkeypatch.setattr(sources, "source", lambda name: tmp_path)
-    monkeypatch.setattr(verify, "verify_source_checkout", lambda *args: None)
-    monkeypatch.setattr(verify, "require_module_origin", lambda *args: tmp_path)
-    monkeypatch.delenv("TMPDIR", raising=False)
-    with pytest.raises(verify.VerificationError, match="TMPDIR"):
-        verify.verify_environment()
-
-
-def test_empty() -> None:
-    backend = _Backend()
-    backend.observation.artifact_refs = ()
-    with pytest.raises(verify.VerificationError, match="no camera artifacts"):
-        verify.exercise_backend(backend, object(), object(), object())
-    assert backend.calls[-1] == "close"
-
-
-def test_uninitialized(tmp_path: Path) -> None:
-    with pytest.raises(verify.VerificationError, match="not initialized"):
-        verify.verify_source_checkout(tmp_path, verify.LIBERO_REVISION)
-
-
-@pytest.fixture
-def configured(tmp_path):
-    checkout = tmp_path / "source"
-    resources = {}
-    for key, name in (
-        ("bddl_files", "bddl_files"),
-        ("init_states", "init_files"),
-        ("assets", "assets"),
-    ):
-        directory = checkout / "libero" / "libero" / name
-        directory.mkdir(parents=True)
-        resources[key] = str(directory)
-    folder = tmp_path / ".libero"
-    folder.mkdir()
-    import json
-
-    (folder / "config.yaml").write_text(json.dumps(resources))
-    return checkout, folder
-
-
-def test_default(configured, tmp_path, monkeypatch):
-    checkout, folder = configured
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("LIBERO_CONFIG_PATH", raising=False)
-    assert verify.configure(checkout) == folder / "config.yaml"
-    assert "LIBERO_CONFIG_PATH" not in verify.os.environ
-
-
-def test_override(configured, monkeypatch):
-    checkout, folder = configured
-    monkeypatch.setenv("LIBERO_CONFIG_PATH", str(folder))
-    assert verify.configure(checkout) == folder / "config.yaml"
-
-
-def test_foreign(configured, tmp_path, monkeypatch):
-    checkout, folder = configured
-    monkeypatch.setenv("LIBERO_CONFIG_PATH", str(folder))
-    with pytest.raises(verify.VerificationError, match="pinned source"):
-        verify.configure(tmp_path / "foreign")
-
-
-def test_absent(tmp_path, monkeypatch):
-    monkeypatch.setenv("LIBERO_CONFIG_PATH", str(tmp_path / "missing"))
-    with pytest.raises(verify.VerificationError, match="config is missing"):
-        verify.configure(tmp_path)
-    assert not (tmp_path / "missing").exists()

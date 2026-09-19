@@ -115,17 +115,17 @@ fixed-scene datasets must be regenerated. See
 
 ## Prepare LIBERO task metadata
 
-AlphaApollo reads the pinned official LIBERO source inside the harness-managed
-container. Build the environment with `requirements/install.sh robotics --env libero
---root "$ROBOTICS_TMPDIR"`, then run preparation through the unified environment
-`exec` entrypoint. See [environment management](../../docs/environments/robotics-harness.md).
-The container supplies `ALPHAAPOLLO_ROBOTICS_SOURCES`; preparation retains the
-actual Git revision, clean-source and import-origin checks.
+AlphaApollo pins the official LIBERO repository at `third_party/libero`. Initialize
+that source once from the repository root:
+
+```bash
+git submodule update --init --depth 1 third_party/libero
+```
 
 Preparation has one formal source and one public path:
 
 ```text
-container source/libero @ pinned revision
+third_party/libero @ pinned revision
         │
         ├── official Task registry
         ├── BDDL and assets
@@ -177,7 +177,7 @@ identity.
 The two version fields have different owners:
 
 ```text
-container source/libero HEAD ──► source_revision
+third_party/libero HEAD ──► source_revision
                             actual Dataset source recorded by preparation
 
 Evaluation Profile ───────► expected runtime / Simulator identity

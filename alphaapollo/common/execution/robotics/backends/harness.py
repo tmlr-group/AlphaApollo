@@ -13,7 +13,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError
 from alphaapollo.common.execution.robotics.schemas import (
@@ -23,17 +23,11 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotResetResult,
     RobotTask,
 )
+from alphaapollo.common.execution.robotics.sources import VERSIONS
 from alphaapollo.common.execution.robotics.sources import source as _source
 from alphaapollo.common.execution.workspace import ArtifactStore
 
-REVISION = "5cf77e86884d3efa2a398c55343338dd6701c748"
-if TYPE_CHECKING:
-    from alphaapollo.common.execution.robotics.backends.libero import (
-        LiberoBackend as HarnessBackend,
-    )
-    from alphaapollo.common.execution.robotics.backends.libero import load, validate
-
-
+REVISION = VERSIONS["vla-evaluation-harness"]
 logger = logging.getLogger(__name__)
 
 
@@ -41,7 +35,7 @@ def resolve(module: str, name: str) -> Any:
     """Load the audited adapter only from a clean, pinned source checkout."""
     spec = importlib.util.find_spec("vla_eval")
     if spec is None or spec.origin is None:
-        raise RuntimeError("use containers run to load the pinned harness container")
+        raise RuntimeError("use containers exec to load the pinned RoboCasa harness container")
     package = Path(spec.origin).resolve().parent
     try:
         root = Path(
@@ -163,15 +157,4 @@ class Session:
             logger.warning("harness cleanup failed", exc_info=True)
 
 
-def __getattr__(name: str) -> Any:
-    # Resolve the former LIBERO-only exports after the shared session loads;
-    # eager imports here would cycle through libero.episode back to this module.
-    aliases = {"HarnessBackend": "LiberoBackend", "load": "load", "validate": "validate"}
-    if name not in aliases:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from alphaapollo.common.execution.robotics.backends import libero
-
-    return getattr(libero, aliases[name])
-
-
-__all__ = ["REVISION", "Session", "create", "resolve", "HarnessBackend", "load", "validate"]
+__all__ = ["REVISION", "Session", "create", "resolve"]
