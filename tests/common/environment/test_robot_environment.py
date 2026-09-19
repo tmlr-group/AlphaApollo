@@ -91,7 +91,9 @@ def test_observation_tools_reach_continuation_without_acting(tool_id, arguments)
     env = _environment(
         backend=backend,
         tool_bridge=bridge,
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=lambda _: _png_bytes(),
         event_sink=sink,
     )
@@ -189,7 +191,9 @@ def test_segment_overlay_reaches_agent_then_next_turn_returns_to_raw_rgb(instanc
     env = _environment(
         backend=backend,
         tool_bridge=ScriptedBridge([result, _ok_result()]),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=load,
     )
     env.init(_context())
@@ -247,7 +251,9 @@ def test_history_captures_action_boundaries_and_replays_old_camera():
     env = _environment(
         backend=backend,
         tool_bridge=MovingBridge(),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=load,
     )
     env.init(_context())
@@ -301,7 +307,9 @@ def test_observation_request_survives_expired_current_frame(tool_id, observation
     env = _environment(
         backend=backend,
         tool_bridge=bridge,
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=load,
     )
     try:
@@ -843,7 +851,9 @@ def test_the_shipped_robotics_catalog_is_accepted_with_the_default_finish_id() -
     env = _environment(
         backend=FakeRobotBackend(),
         tool_bridge=ScriptedBridge([]),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
     )
 
     dispatchable = {spec.tool_id for spec in env._catalog.list_specs(include_internal=True)}
@@ -856,7 +866,9 @@ def test_the_shipped_catalog_still_rejects_a_finish_id_naming_an_executable_tool
         _environment(
             backend=FakeRobotBackend(),
             tool_bridge=ScriptedBridge([]),
-            catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+            catalog=ToolCatalog(
+                tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+            ),
             finish_tool_id="vla_act",
         )
 

@@ -722,13 +722,68 @@ class RoboCasaBackend:
             observation_timestamp=observation.timestamp,
         )
 
+    def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
+        """Read arm-only nominal targets without stepping or updating the composite controller."""
+        return self._on_gl_thread(self._preview_actions_bound, actions)
+
+    def _preview_actions_bound(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
+        from alphaapollo.common.execution.robotics.pose import osc_target_preview
+        from alphaapollo.common.execution.robotics.schemas import to_public_robot_observation
+
+        self._require_active("preview_actions")
+        if self._terminated or self._truncated:
+            raise RuntimeError("cannot preview actions after the RoboCasa episode is terminal")
+        if not isinstance(actions, Sequence) or isinstance(actions, (str, bytes)):
+            raise ValueError("preview_actions requires 1..50 RobotAction values")
+        if not 1 <= len(actions) <= 50 or any(not isinstance(a, RobotAction) for a in actions):
+            raise ValueError("preview_actions requires 1..50 RobotAction values")
+        _, _, arm, gripper, parts, splits, hybrid = self._arm_control_layout()
+        arm_start, arm_end = splits[arm]
+        grip_start, _ = splits[gripper]
+        arm_actions = []
+        for action in actions:
+            values = self._action_values(action)
+            for part in set(parts) - {arm, gripper}:
+                start, end = splits[part]
+                if any(value != 0 for value in values[start:end]):
+                    raise ValueError("RoboCasa preview requires neutral base and torso commands")
+            if hybrid and values[-1] != -1:
+                raise ValueError("RoboCasa preview requires achieved-pose arm mode (-1)")
+            arm_actions.append([*values[arm_start:arm_end], values[grip_start]])
+        proprio = to_public_robot_observation(self._observation).proprioception
+        if proprio is None or proprio.end_effector_frame != "world":
+            raise ValueError("RoboCasa preview requires measured world-frame EEF pose")
+        if (
+            getattr(parts[arm], "input_ref_frame", "world") == "base"
+            and proprio.base_quaternion_xyzw is None
+        ):
+            raise ValueError(
+                "RoboCasa preview requires the current measured robot-base orientation"
+            )
+        result = osc_target_preview(
+            parts[arm],
+            arm_actions,
+            current_position=proprio.end_effector_position_m,
+            current_quaternion=proprio.end_effector_quaternion_xyzw,
+            current_base_quaternion=proprio.base_quaternion_xyzw,
+            goal_update_mode="achieved" if hybrid else None,
+        )
+        result["limitations"] += " RoboCasa preview supports neutral base/torso, arm mode only."
+        return result
+
     def execute(self, action: RobotAction) -> RobotTransition:
         self._require_active("execute")
         if not isinstance(action, RobotAction):
             raise TypeError("action must be a RobotAction")
         if self._terminated or self._truncated:
             raise RuntimeError("cannot execute an action after the RoboCasa episode is terminal")
-        values = self._action_values(action)
+        if action.kind == "eef_pose":
+            try:
+                values = self._on_gl_thread(self._pose_action_values, action)
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                raise _RoboCasaProtocolValueError(str(exc)) from exc
+        else:
+            values = self._action_values(action)
         previous_steps = self._steps_used
         native_step_completed = False
         try:
@@ -1034,6 +1089,132 @@ class RoboCasaBackend:
         if warnings:
             info["transition_warnings"] = warnings
         return info
+
+    def _arm_control_layout(self) -> tuple[Any, Any, str, str, Mapping, Mapping, bool]:
+        """Validate the named arm and neutral-body layout without changing controller state."""
+        import numpy as np
+
+        robots = getattr(self._environment, "robots", ())
+        if len(robots) != 1:
+            raise ValueError("control_arm requires exactly one RoboCasa robot")
+        robot = robots[0]
+        arms = tuple(robot.arms)
+        if len(arms) != 1 or not isinstance(arms[0], str):
+            raise ValueError("control_arm requires a single-arm RoboCasa robot")
+        arm = arms[0]
+        gripper = f"{arm}_gripper"
+        composite = robot.composite_controller
+        if composite.name not in {"BASIC", "HYBRID_MOBILE_BASE"}:
+            raise ValueError(
+                "control_arm requires a BASIC or HYBRID_MOBILE_BASE composite controller"
+            )
+        if tuple(composite.arms) != arms:
+            raise ValueError("RoboCasa robot and controller arm identities disagree")
+        parts = composite.part_controllers
+        splits = composite._action_split_indexes
+        if not isinstance(parts, Mapping) or not isinstance(splits, Mapping):
+            raise ValueError("control_arm requires a named composite action layout")
+        if not {arm, gripper} <= parts.keys() or parts.keys() != splits.keys():
+            raise ValueError("control_arm requires matching arm/gripper controller action slices")
+        if set(parts) - {arm, gripper, "base", "torso"}:
+            raise ValueError("control_arm cannot hold unknown RoboCasa body-part controllers")
+        if composite.grippers[gripper].dof != 1:
+            raise ValueError("control_arm requires a one-dimensional parallel gripper command")
+        hybrid = composite.name == "HYBRID_MOBILE_BASE"
+        if hybrid and "base" not in parts:
+            raise ValueError("HYBRID_MOBILE_BASE requires an explicit base controller")
+        cursor = 0
+        for part, bounds in sorted(splits.items(), key=lambda item: item[1][0]):
+            start, end = bounds
+            if (
+                isinstance(start, bool)
+                or isinstance(end, bool)
+                or not isinstance(start, Integral)
+                or not isinstance(end, Integral)
+                or start != cursor
+                or end <= start
+            ):
+                raise ValueError("control_arm requires contiguous, disjoint native action slices")
+            width = 1 if part == gripper else parts[part].control_dim
+            if (
+                isinstance(width, bool)
+                or not isinstance(width, Integral)
+                or end - start != width
+                or (part == arm and width != 6)
+            ):
+                raise ValueError(
+                    "control_arm controller widths do not match the native action layout"
+                )
+            cursor = end
+        if cursor + int(hybrid) != self._action_dim:
+            raise ValueError("control_arm composite layout does not cover the native action vector")
+        for part in set(parts) - {arm, gripper}:
+            controller = parts[part]
+            if (
+                (part == "base" and controller.name != "JOINT_VELOCITY")
+                or (
+                    part == "torso"
+                    and (controller.name != "JOINT_POSITION" or controller.input_type != "delta")
+                )
+                or getattr(controller, "impedance_mode", "fixed") != "fixed"
+            ):
+                raise ValueError(f"control_arm cannot safely hold {part} with zero commands")
+            for prefix in ("input", "output"):
+                lower = np.asarray(getattr(controller, f"{prefix}_min"), dtype=float)
+                upper = np.asarray(getattr(controller, f"{prefix}_max"), dtype=float)
+                if (
+                    lower.shape not in {(), (controller.control_dim,)}
+                    or upper.shape not in {(), (controller.control_dim,)}
+                    or not np.isfinite(lower).all()
+                    or not np.isfinite(upper).all()
+                    or (upper <= 0).any()
+                    or not np.allclose(lower, -upper)
+                ):
+                    raise ValueError(f"control_arm requires zero-centered {part} command scaling")
+        return robot, composite, arm, gripper, parts, splits, hybrid
+
+    def _pose_action_values(self, action: RobotAction) -> tuple[float, ...]:
+        """Map one arm target through the live composite layout, keeping the base still."""
+        import numpy as np
+
+        from alphaapollo.common.execution.robotics.pose import osc_action
+        from alphaapollo.common.execution.robotics.schemas import to_public_robot_observation
+
+        robot, composite, arm, gripper, parts, splits, hybrid = self._arm_control_layout()
+        controller = parts[arm]
+        # A previous VLA action may have selected base tracking (desired mode).
+        # Our explicit arm mode uses the newly achieved EEF pose instead.
+        if hybrid:
+            controller.set_goal_update_mode("achieved")
+        composite.update_state()
+        proprio = to_public_robot_observation(self._observation).proprioception
+        if proprio is None or proprio.end_effector_frame != "world":
+            raise ValueError("control_arm requires measured world-frame RoboCasa EEF pose")
+        arm_action = osc_action(
+            controller,
+            position=action.arguments["position"],
+            quaternion_xyzw=action.arguments["quaternion_xyzw"],
+            gripper_closed=action.arguments["gripper_closed"],
+            current_position=proprio.end_effector_position_m,
+            current_quaternion=proprio.end_effector_quaternion_xyzw,
+        )
+        commands = {arm: arm_action[:6], gripper: arm_action[6:]}
+        if hybrid:
+            commands["base_mode"] = -1
+        values = robot.create_action_vector(commands)
+        # The upstream helper silently ignores unrecognized part names. Verify
+        # its result rather than allowing an apparently successful no-op.
+        expected = np.zeros(self._action_dim)
+        for part in (arm, gripper):
+            start, end = splits[part]
+            expected[start:end] = commands[part]
+        if hybrid:
+            expected[-1] = -1
+        if np.shape(values) != expected.shape or not np.allclose(values, expected):
+            raise ValueError("control_arm named action mapping changed uncontrolled body parts")
+        return self._action_values(
+            RobotAction(kind="continuous", arguments={"values": expected.tolist()})
+        )
 
     def _action_values(self, action: RobotAction) -> tuple[float, ...]:
         if action.kind != "continuous":

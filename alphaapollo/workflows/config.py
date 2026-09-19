@@ -876,7 +876,9 @@ class RunConfig:
                 if self.deployment is not None:
                     raise ConfigError("robotics_evaluation fake driver rejects deployment")
             else:
-                if self.deployment is None:
+                if self.deployment is None and not (
+                    driver_type == "agent" and self.workflow is None
+                ):
                     raise ConfigError(
                         f"robotics_evaluation {driver_type} driver requires deployment"
                     )

@@ -316,6 +316,7 @@ def _failure_payload(response: ToolResponse) -> dict[str, Any]:
 def test_specs_are_semantic_provider_neutral_and_catalog_compatible() -> None:
     expected = [
         "finish",
+        "control_arm",
         "vla_act",
         "segment",
         "detect_objects",
@@ -677,7 +678,9 @@ def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> Non
         task_id="t1",
         benchmark="fake",
         tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=lambda _ref: _png_bytes(),
     )
     environment.init(
@@ -928,6 +931,7 @@ def test_streamable_http_client_owns_one_async_session_and_closes_it(
 
 def test_executable_specs_exclude_environment_owned_finish() -> None:
     assert [spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS] == [
+        "control_arm",
         "vla_act",
         "segment",
         "detect_objects",
@@ -2189,7 +2193,9 @@ def test_environment_step_allowance_clamps_vla_end_to_end() -> None:
         task_id="t-allow",
         benchmark="fake",
         tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         max_episode_steps=1,
         load_artifact=lambda _ref: b"camera-frame",
     )

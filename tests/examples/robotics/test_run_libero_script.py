@@ -224,7 +224,7 @@ def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
         assert Path(emitted["path"]).is_file()
     if driver == "agent" and agent in {"codex", "pi"}:
         runtime = emitted["config"]["runtimes"]["robot_agent"]["options"]
-        assert runtime["agent"] == agent
+        assert runtime["agent"] == ("codex_app_server" if agent == "codex" else agent)
         assert runtime["session"]["model"] == env["ALPHAAPOLLO_AGENT_MODEL"]
         if agent == "pi":
             assert runtime["session"]["provider"] == env["ALPHAAPOLLO_PI_PROVIDER"]

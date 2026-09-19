@@ -51,6 +51,7 @@ from alphaapollo.common.environment.robotics._recording import (
 )
 from alphaapollo.common.environment.robotics.projection import (
     continuation_from_response,
+    direct_pose_proprioception,
     format_observation,
     initial_model_content,
     load_observation_image_blocks,
@@ -178,6 +179,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         finish_tool_id: str | None = "finish",
         load_artifact: ArtifactLoader | None = None,
         catalog: ToolCatalog | None = None,
+        image_frame: str = "upright",
     ) -> None:
         if not is_robot_episode(episode):
             raise TypeError("episode must implement RobotEpisode")
@@ -222,8 +224,28 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         # is: the advisory claim would shadow it, so every call would validate
         # against the finish schema and never dispatch, silently disabling the
         # tool. Refuse that here rather than at runtime.
-        supplied = catalog or ToolCatalog(ROBOTICS_EXECUTABLE_SPECS)
+        # Absolute pose control needs measured-pose feedback and an explicit
+        # grant; keep the legacy default catalog's observation boundary intact.
+        supplied = catalog or ToolCatalog(
+            tuple(spec for spec in ROBOTICS_EXECUTABLE_SPECS if spec.tool_id != "control_arm")
+        )
         supplied_specs = supplied.list_specs(include_internal=True)
+        if image_frame not in {"upright", "libero_policy"}:
+            raise ValueError("image_frame must be 'upright' or 'libero_policy'")
+        if image_frame == "libero_policy" and benchmark not in {"libero", "liberopro"}:
+            raise ValueError("libero_policy feedback requires LIBERO or LIBERO-Pro")
+        if image_frame == "libero_policy" and {spec.tool_id for spec in supplied_specs} - {
+            "control_arm",
+            "vla_act",
+            "view_env_state",
+            "finish",
+        }:
+            raise ValueError("pixel-based tools require image_frame='upright'")
+        self._image_frame = image_frame
+        supplied_ids = {spec.tool_id for spec in supplied_specs}
+        # Absolute targets must use a fresh measured pose after *any* tool,
+        # especially when the planner switches from a VLA chunk to direct control.
+        self._direct_pose_feedback = "control_arm" in supplied_ids
         shadowed = next(
             (spec for spec in supplied_specs if spec.tool_id == finish_tool_id),
             None,
@@ -319,9 +341,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 next_action_required=True,
                 feedback_mode=self._feedback_mode,
             )
-            initial_observation["turns_used"] = 0
-            initial_observation["episode_steps_used"] = self._steps_used
-            self._remember_observation(initial_observation, public_observation)
+            self._add_observation_context(initial_observation, public_observation)
             observation_text = format_observation(initial_observation)
             model_content = initial_model_content(
                 instruction=self._instruction,
@@ -378,9 +398,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             next_action_required=True,
             feedback_mode=self._feedback_mode,
         )
-        payload["turns_used"] = self._turns_used
-        payload["episode_steps_used"] = self._steps_used
-        self._remember_observation(payload, observation)
+        self._add_observation_context(payload, observation)
         observation_text = format_observation(payload)
         image_blocks = self._load_images(observation)
         return EnvironmentInitResult(
@@ -491,7 +509,21 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             steps_exhausted = (
                 projected is not None and not status.done and self._remaining_steps() == 0
             )
-            if status.done or budget_overrun or steps_exhausted:
+            proposal_only = False
+            if (
+                isinstance(outcome, ToolResponse)
+                and outcome.tool_id == "vla_act"
+                and outcome.exit_code == 0
+            ):
+                output = json.loads(outcome.stdout)
+                proposal_only = (
+                    output.get("review_protocol") == "gpt6_vla_review_v1"
+                    and output.get("phase") == "proposed"
+                    and output.get("simulator_steps_executed") == 0
+                )
+            # A reviewed proposal is bound to the already supplied observation.
+            # Keep that image in the persistent thread; attach new RGB after motion.
+            if status.done or budget_overrun or steps_exhausted or proposal_only:
                 image_blocks = ()
             elif image_blocks is None:
                 overlay = None
@@ -524,9 +556,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             payload["planner_text"] = capture_model_action(action)
         elif self._agent_claim is not None:
             payload["agent_claim"] = self._agent_claim
-        payload["turns_used"] = self._turns_used
-        payload["episode_steps_used"] = self._steps_used
-        self._remember_observation(payload, observation, request)
+        self._add_observation_context(payload, observation, request)
 
         # An overrun invalidates even backend success; success exactly at the
         # limit is valid. Exhaustion stops only an otherwise live Episode.
@@ -713,7 +743,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     "loader is configured"
                 )
             return ()
-        return load_observation_image_blocks(observation, self._load_artifact, overlay=overlay)
+        return load_observation_image_blocks(
+            observation, self._load_artifact, overlay=overlay, image_frame=self._image_frame
+        )
 
     def _observe_episode(self) -> tuple[PublicRobotObservation, RobotEpisodeStatus]:
         """Snapshot status once and retain consumed steps even if observation fails."""
@@ -722,12 +754,20 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._steps_used = status.episode_steps_used
         return self._episode.observe(), status
 
-    def _remember_observation(
+    def _add_observation_context(
         self,
         payload: dict[str, Any],
         observation: PublicRobotObservation,
         request: ToolRequest | None = None,
     ) -> None:
+        payload["turns_used"] = self._turns_used
+        payload["episode_steps_used"] = self._steps_used
+        if self._direct_pose_feedback:
+            payload["observation"]["proprio"] = direct_pose_proprioception(observation)
+            payload["remaining_steps"] = self._remaining_steps()
+            payload["remaining_calls"] = (
+                None if self._max_turns is None else max(0, self._max_turns - self._turns_used)
+            )
         if self._observation_tools is not None:
             payload["observation_id"] = self._observation_tools.record(
                 observation,

@@ -13,6 +13,7 @@ from alphaapollo.common.execution.tools.base import (
     ToolResponse,
     ToolSpec,
 )
+from alphaapollo.common.execution.tools.robotics.direct_pose import CONTROL_ARM_SPEC, DirectPoseTool
 from alphaapollo.common.execution.tools.robotics.inspection import (
     BACK_PROJECT_SPEC,
     INSPECTION_TOOL_SOURCE,
@@ -83,6 +84,7 @@ FINISH_SPEC = ToolSpec(
 )
 
 ROBOTICS_EXECUTABLE_SPECS = (
+    CONTROL_ARM_SPEC,
     VLA_ACT_SPEC,
     SEGMENT_SPEC,
     DETECT_OBJECTS_SPEC,
@@ -164,6 +166,7 @@ def build_robotics_tool_executors(
     primitive_tools = PrimitiveTools(episode=episode)
     return MappingProxyType(
         {
+            CONTROL_ARM_SPEC.tool_id: DirectPoseTool(episode=episode),
             VLA_ACT_SPEC.tool_id: vla_tool,
             SEGMENT_SPEC.tool_id: perception_tools,
             DETECT_OBJECTS_SPEC.tool_id: perception_tools,
@@ -179,6 +182,8 @@ def build_robotics_tool_executors(
 
 
 __all__ = [
+    "CONTROL_ARM_SPEC",
+    "DirectPoseTool",
     "OBSERVATION_TOOL_SPECS",
     "BACK_PROJECT_SPEC",
     "DETECT_OBJECTS_SPEC",
