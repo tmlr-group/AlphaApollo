@@ -1308,7 +1308,9 @@ def _canary_robot_environment() -> tuple[Any, Any]:
         task_id="t1",
         benchmark="fake",
         tool_bridge=_ToolBridge(),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
     )
     return environment, backend
 
@@ -1549,3 +1551,75 @@ def test_mcp_catalog_uses_runtime_environment_schema_and_refuses_ungranted_tools
             tool_bridge.build_server(bridge, CONTEXT, tool_ids=("finish",), environment_owned=True)
     finally:
         owner.close()
+
+
+@pytest.mark.parametrize("timeout_s", [0, -1, True, float("nan"), float("inf")])
+def test_environment_proxy_rejects_invalid_timeout(tmp_path, timeout_s):
+    with pytest.raises(ValueError, match="finite and positive"):
+        EnvironmentSocketToolBridge(tmp_path / ENVIRONMENT_SOCKET_NAME, timeout_s=timeout_s)
+
+
+def test_environment_proxy_timeout_does_not_repeat_an_in_flight_action(tmp_path):
+    import threading
+
+    released = threading.Event()
+    calls = []
+
+    class Environment:
+        def step(self, action):
+            calls.append(action)
+            assert released.wait(5), "test must release the blocked environment"
+            return EnvironmentTransition(observation="finished", reward=0.0, done=True)
+
+    owner = RuntimeEnvironmentSocket(Environment(), tmp_path / ENVIRONMENT_SOCKET_NAME)
+    bridge = EnvironmentSocketToolBridge(tmp_path / ENVIRONMENT_SOCKET_NAME, timeout_s=0.05)
+    try:
+        with pytest.raises(TimeoutError):
+            bridge.dispatch({"command": "single-attempt"}, CONTEXT)
+        assert calls == [{"command": "single-attempt"}]
+    finally:
+        released.set()
+        owner.close()
+    assert not owner.is_alive
+
+
+def test_environment_proxy_close_unblocks_waiter_without_replaying_action(tmp_path):
+    import threading
+
+    entered = threading.Event()
+    released = threading.Event()
+    calls = []
+    errors = []
+
+    class Environment:
+        def step(self, action):
+            calls.append(action)
+            entered.set()
+            assert released.wait(5), "test must release the blocked environment"
+            return EnvironmentTransition(observation="finished", reward=0.0, done=True)
+
+    owner = RuntimeEnvironmentSocket(Environment(), tmp_path / ENVIRONMENT_SOCKET_NAME)
+    bridge = EnvironmentSocketToolBridge(tmp_path / ENVIRONMENT_SOCKET_NAME, timeout_s=5)
+
+    def dispatch():
+        try:
+            bridge.dispatch({"command": "single-attempt"}, CONTEXT)
+        except (OSError, EOFError) as exc:
+            errors.append(exc)
+
+    waiter = threading.Thread(target=dispatch)
+    waiter.start()
+    try:
+        assert entered.wait(1)
+        bridge.close()
+        waiter.join(timeout=1)
+        assert not waiter.is_alive()
+        assert len(errors) == 1
+        assert calls == [{"command": "single-attempt"}]
+        with pytest.raises(RuntimeError, match="closed"):
+            bridge.dispatch({"command": "must-not-execute"}, CONTEXT)
+    finally:
+        released.set()
+        bridge.close()
+        owner.close()
+        waiter.join(timeout=1)
