@@ -20,6 +20,12 @@ Learning, and Evolving.
 Some established modules intentionally expose more than one closely related
 primitive. Their filenames are kept stable for import compatibility:
 
+- `execution/tools/robotics/perception.py` owns declared perception binding
+  capabilities, their ToolSpec projection, and request enforcement. The
+  [perception capability contract](../../docs/design/robotics-perception-capabilities.md)
+  describes route defaults and the distinction between operator declarations
+  and verified service identity.
+
 - `generation/base.py` and `generation/backends/` own text generation.
   `generation/vla/` is a parallel VLA inference package: its root owns the raw
   mapping-to-mapping contract and optional clients, `result.py` owns the

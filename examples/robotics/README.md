@@ -629,6 +629,12 @@ private network.
 
 ## MCP perception tier: SAM3
 
+Provider bindings can declare text/point and camera support through
+`options.capabilities`. See the
+[perception capability contract](../../docs/design/robotics-perception-capabilities.md)
+for configuration, compatibility defaults, and enforcement. The bundled real
+SAM3 service is text-only; a point-capable service can opt in explicitly.
+
 Two services answer the same perception wire contract. They differ in what they
 need and in what they can tell you, so they are documented separately. Neither
 is started by a launcher script; launch the one you want by hand.

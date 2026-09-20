@@ -19,6 +19,7 @@ from alphaapollo.common.execution.tools.robotics.catalog import (
 from alphaapollo.common.execution.tools.robotics.control_arm import DirectPoseTool
 from alphaapollo.common.execution.tools.robotics.inspection import InspectionTools
 from alphaapollo.common.execution.tools.robotics.perception import (
+    PerceptionCapabilities,
     PerceptionProvider,
     PerceptionTools,
 )
@@ -89,6 +90,7 @@ def build_robotics_tool_executors(
     tool_ids: Sequence[str] | None = None,
     vla_provider: VLAProvider | None = None,
     perception_provider: PerceptionProvider | None = None,
+    perception_capabilities: PerceptionCapabilities | None = None,
     vla_default_max_actions: int = 25,
     vla_max_actions_limit: int = MAX_ACTIONS_LIMIT,
     overrides: Mapping[str, ToolExecutor] | None = None,
@@ -134,6 +136,10 @@ def build_robotics_tool_executors(
         raise TypeError("robotics override values must implement ToolExecutor")
     if not is_robot_episode(episode):
         raise TypeError("episode must implement RobotEpisode")
+    if perception_capabilities is None:
+        perception_capabilities = PerceptionCapabilities()
+    if not isinstance(perception_capabilities, PerceptionCapabilities):
+        raise TypeError("perception_capabilities must be PerceptionCapabilities")
 
     pending = (set(granted) & executable_ids) - set(supplied)
     perception_ids = pending & {"segment", "detect_objects"}
@@ -156,7 +162,9 @@ def build_robotics_tool_executors(
             max_actions_limit=vla_max_actions_limit,
         )
     if perception_ids:
-        perception = PerceptionTools(provider=perception_provider, episode=episode)
+        perception = PerceptionTools(
+            provider=perception_provider, episode=episode, capabilities=perception_capabilities
+        )
         supplied.update({tool_id: perception for tool_id in perception_ids})
     if inspection_ids:
         inspection = InspectionTools(episode=episode)

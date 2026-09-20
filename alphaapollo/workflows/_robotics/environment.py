@@ -292,13 +292,24 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     from alphaapollo.common.execution.tools.robotics import (
         OBSERVATION_TOOL_SPECS,
         ROBOTICS_TOOL_SPECS,
+        PerceptionCapabilities,
         RoboticsToolExecutor,
         build_robotics_tool_executors,
+        perception_tool_spec,
     )
     from alphaapollo.common.execution.workspace import ArtifactStore
 
     allowed_tools = tuple(getattr(task, "tools", ()) or ())
     provider_names = _robotics_provider_names(options, allowed_tools, where="robotics task.tools")
+    configured_perception = options.get("providers", {}).get("perception")
+    perception_spec = (
+        None
+        if configured_perception is None
+        else robot_providers._perception_spec(configured_perception)
+    )
+    perception_capabilities = (
+        PerceptionCapabilities() if perception_spec is None else perception_spec.capabilities
+    )
     artifact_root = options.get("artifact_root")
     artifact_store = None
     if artifact_root is not None:
@@ -340,15 +351,15 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
             resources.append(vla_provider)
         perception_provider = None
         if "perception" in provider_names:
-            perception_provider = robot_providers._robotics_perception_provider(
-                providers["perception"]
-            )
+            assert perception_spec is not None
+            perception_provider = perception_spec.build()
             resources.append(perception_provider)
         executor = RoboticsToolExecutor(
             build_robotics_tool_executors(
                 tool_ids=allowed_tools,
                 vla_provider=vla_provider,
                 perception_provider=perception_provider,
+                perception_capabilities=perception_capabilities,
                 episode=episode,
             )
         )
@@ -357,7 +368,7 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         # refusal. Local observation and direct-pose feedback require a grant.
         task_scoped_tool_ids = {spec.tool_id for spec in OBSERVATION_TOOL_SPECS} | {"control_arm"}
         environment_specs = tuple(
-            spec
+            perception_tool_spec(spec, perception_capabilities)
             for spec in ROBOTICS_TOOL_SPECS
             if spec.tool_id not in task_scoped_tool_ids or spec.tool_id in allowed_tools
         )
