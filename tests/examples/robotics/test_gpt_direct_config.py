@@ -4,9 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.workflows._robotics.resources import compose_robotics_evaluation_resources
 from alphaapollo.workflows.config import ConfigError, compose_config_mapping, parse_run_config
-from alphaapollo.workflows.resources import validate_composition_config
+from alphaapollo.workflows.resources import (
+    compose_robotics_evaluation_resources,
+    validate_composition_config,
+)
 from tests.examples.robotics.test_robotics_evaluation_runs import (
     robotics_run_environment as robotics_run_environment,
 )
@@ -51,7 +53,7 @@ def test_gpt_preset_has_no_vla_and_preserves_requested_budget(direct_mapping, mo
         return object()
 
     monkeypatch.setattr(backends, "_libero_robot_backend", build_backend)
-    resources = compose_robotics_evaluation_resources(config, verifier_specs={})
+    resources = compose_robotics_evaluation_resources(config)
     try:
         assert resources.adapter_identity == {"type": "none"}
         assert resources.deployment_identity == {"type": "none"}
@@ -115,21 +117,30 @@ def test_app_server_conflicting_configuration_fails_before_acquisition(
         validate_composition_config(parse_run_config(direct_mapping))
 
 
-def test_direct_identity_records_prompt_role_and_explicit_policy_mode(direct_mapping):
-    from alphaapollo.workflows._robotics.methods import _build_agent_method
+@pytest.mark.parametrize("image_frame", [None, "upright", "libero_policy"])
+def test_direct_identity_records_prompt_role_and_explicit_policy_mode(
+    direct_mapping, image_frame, monkeypatch
+):
+    import alphaapollo.workflows._robotics.deployment as deployment
 
+    def forbidden(*args, **kwargs):
+        pytest.fail("pure GPT composition must not acquire an OpenPI service")
+
+    monkeypatch.setattr(deployment, "_start_managed_openpi", forbidden)
+    if image_frame is None:
+        direct_mapping["driver"]["options"].pop("image_frame")
+    else:
+        direct_mapping["driver"]["options"]["image_frame"] = image_frame
     config = parse_run_config(direct_mapping)
-    owned = []
-    try:
-        _, identity = _build_agent_method(
-            config,
-            root=None,
-            adapter=None,
-            load_artifact=lambda ref: b"",
-            owned=owned,
-            pi_configured_default=False,
-            pi_runner_version=None,
-        )
+    # Exercise the public composer and its no-deployment builder call together.
+    with compose_robotics_evaluation_resources(config) as resources:
+        identity = resources.method
+        runner = resources.evaluation_method._runner
+        assert runner._image_frame == (image_frame or "upright")
+        assert runner._gpt6_review is False
+        assert ("image_frame" in identity) == (image_frame is not None)
+        if image_frame is not None:
+            assert identity["image_frame"] == image_frame
         assert identity["policy_mode"] == "gpt_direct"
         assert identity["tools"] == ["control_arm"]
         assert identity["max_vla_actions"] is None
@@ -138,6 +149,3 @@ def test_direct_identity_records_prompt_role_and_explicit_policy_mode(direct_map
         assert backend["agent"] == "codex_app_server"
         assert backend["config"]["prompt_role"] == "developer"
         assert backend["config"]["observation_history"] == "episode_files_v1"
-    finally:
-        for resource in reversed(owned):
-            resource.close()

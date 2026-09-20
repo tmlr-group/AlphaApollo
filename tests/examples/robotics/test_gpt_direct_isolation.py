@@ -71,6 +71,7 @@ def test_gpt_direct_does_not_change_agent_vla_composition(
         configured_default = runtime_options.get("session", {}).get("configured_default", False)
         return methods._build_agent_method(
             config,
+            spec=methods._validate_agent_method_options(config),
             root=None,
             adapter=None if config.deployment is None else _UnstartedVLA(),
             load_artifact=lambda reference: pytest.fail("composition must not load observations"),

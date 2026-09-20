@@ -272,7 +272,16 @@ def compose_robotics_evaluation_resources(
         config.environment.options["backend"], where="environment.options.backend"
     )
     assert config.driver is not None
-    pi_configured_default, pi_runner_version = methods._probe_agent_runtime(config)
+    method_spec = None
+    if config.driver.type == "agent":
+        method_spec = (
+            methods._validate_robotics_workflow_options(config, verifier_specs)
+            if config.workflow is not None
+            else methods._validate_agent_method_options(config)
+        )
+    pi_configured_default, pi_runner_version = methods._probe_agent_runtime(
+        method_spec if isinstance(method_spec, methods._AgentMethodSpec) else None
+    )
     if config.driver.type == "fake":
         evaluation_method, method = methods._build_fake_evaluation_method(config.driver)
         backend_options = _thaw_json(backend_resource.options)
@@ -319,6 +328,7 @@ def compose_robotics_evaluation_resources(
         try:
             evaluation_method, method = methods._build_evaluation_method(
                 config,
+                method_spec=method_spec,
                 root=root,
                 workflow_replica_index=workflow_replica_index,
                 verifier_specs=verifier_specs,
@@ -439,6 +449,7 @@ def compose_robotics_evaluation_resources(
 
         evaluation_method, method = methods._build_evaluation_method(
             config,
+            method_spec=method_spec,
             root=root,
             workflow_replica_index=workflow_replica_index,
             verifier_specs=verifier_specs,

@@ -20,7 +20,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +39,6 @@ from alphaapollo.workflows.config import (
     RunConfig,
     _closed_options,
     _jsonable,
-    _nested_resource,
     _non_empty_string,
     _non_empty_string_value,
     _positive_finite_number,
@@ -51,6 +50,42 @@ from alphaapollo.workflows.records import Workflow
 
 _PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
 _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
+
+
+@dataclass(frozen=True, slots=True)
+class _AgentMethodSpec:
+    runtime_name: str
+    runtime: ResourceConfig
+    system_prompt: str
+    runtime_max_turns: int | None
+    max_vla_actions: int
+    tool_timeout_s: int | float | None
+    tool_ids: tuple[str, ...]
+    perception: providers._PerceptionSpec | None
+    pi_configured_default: bool
+    gpt6_review: bool
+    # None preserves the omitted identity field; the runner uses upright.
+    image_frame: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _WorkflowMethodSpec:
+    workflow: Workflow
+    max_turns: int
+    max_vla_actions: int
+    tool_timeout_s: int | float | None
+    tool_ids: tuple[str, ...]
+    perception: providers._PerceptionSpec | None
+
+
+def _agent_limits(options: Mapping[str, Any]) -> tuple[int, int | float | None]:
+    maximum = _positive_int(options.get("max_vla_actions", 25), "driver.options.max_vla_actions")
+    if maximum > 100:
+        raise ConfigError("driver.options.max_vla_actions must be <= 100")
+    timeout = options.get("tool_timeout_s")
+    if timeout is not None:
+        _positive_finite_number(timeout, "driver.options.tool_timeout_s")
+    return maximum, timeout
 
 
 def _uses_gpt6_review(model: str, tool_ids: Sequence[str]) -> bool:
@@ -102,7 +137,7 @@ def _resolve_gpt6_policy(
     return resolved, replace(runtime, options=runtime_options), True
 
 
-def _validate_agent_method_options(config: RunConfig) -> None:
+def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
     """Validate a single-Agent method before any evaluation resource is acquired."""
 
     assert config.driver is not None
@@ -122,13 +157,7 @@ def _validate_agent_method_options(config: RunConfig) -> None:
     )
     runtime_name = _non_empty_string_value(driver_options["runtime"], "driver.options.runtime")
     _non_empty_string(driver_options["system_prompt"], "driver.options.system_prompt")
-    max_vla_actions = driver_options.get("max_vla_actions", 25)
-    _positive_int(max_vla_actions, "driver.options.max_vla_actions")
-    if max_vla_actions > 100:
-        raise ConfigError("driver.options.max_vla_actions must be <= 100")
-    tool_timeout = driver_options.get("tool_timeout_s")
-    if tool_timeout is not None:
-        _positive_finite_number(tool_timeout, "driver.options.tool_timeout_s")
+    max_vla_actions, tool_timeout = _agent_limits(driver_options)
 
     runtime = config.runtimes[runtime_name]
     if runtime.type not in {"alphaapollo", "external"}:
@@ -141,6 +170,8 @@ def _validate_agent_method_options(config: RunConfig) -> None:
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"runtime {runtime_name!r}.options.tools is invalid: {exc}") from exc
     driver_options, runtime, gpt6_review = _resolve_gpt6_policy(driver_options, runtime, granted)
+    if gpt6_review:
+        max_vla_actions = driver_options["max_vla_actions"]
     if gpt6_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
         raise ConfigError("GPT-6 review requires evaluation_profile.prediction_horizon in 1..50")
     runtime_options = _thaw_json(runtime.options)
@@ -185,14 +216,33 @@ def _validate_agent_method_options(config: RunConfig) -> None:
                 f"add one of {sorted(frozenset(PERCEPTION_TOOL_IDS))} to runtime "
                 f"{runtime_name!r}.options.tools or remove the provider"
             )
-        providers._validate_robotics_provider(
-            perception,
-            kind="perception",
-            where="driver.options.perception",
-            require_model=True,
+    perception_spec = (
+        providers._perception_spec(
+            perception, where="driver.options.perception", require_model=True
         )
+        if perception is not None
+        else None
+    )
+    configured_default = (
+        runtime.type == "external"
+        and runtime_resources._uses_pi_configured_default(runtime_options)
+    )
+    spec = _AgentMethodSpec(
+        runtime_name=runtime_name,
+        runtime=runtime,
+        system_prompt=driver_options["system_prompt"],
+        runtime_max_turns=(
+            None if runtime.type == "external" else int(runtime_options.get("max_turns", 6))
+        ),
+        max_vla_actions=max_vla_actions,
+        tool_timeout_s=tool_timeout,
+        tool_ids=granted,
+        perception=perception_spec,
+        pi_configured_default=configured_default,
+        gpt6_review=gpt6_review,
+        image_frame=driver_options.get("image_frame"),
+    )
     if runtime.type == "external":
-        configured_default = runtime_resources._uses_pi_configured_default(runtime_options)
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
             raise ConfigError(
                 "configured-default Pi robotics requires session.configured_default=true"
@@ -218,7 +268,7 @@ def _validate_agent_method_options(config: RunConfig) -> None:
                     ),
                     where=f"{where}.options.session",
                 )
-            return
+            return spec
         if config.execution.scope != "diagnostic":
             raise ConfigError("configured-default Pi robotics runs are diagnostic-only")
         if runtime_options["agent"] != "pi":
@@ -278,7 +328,7 @@ def _validate_agent_method_options(config: RunConfig) -> None:
             raise ConfigError(
                 "configured-default Pi robotics requires session.image_history_messages=2"
             )
-        return
+        return spec
     sampling = runtime_options.get("sampling", {})
     if isinstance(sampling, Mapping) and sampling.get("provider_options"):
         raise ConfigError(
@@ -286,10 +336,12 @@ def _validate_agent_method_options(config: RunConfig) -> None:
             "method identity cannot omit provider-specific result-affecting fields"
         )
 
+    return spec
+
 
 def _validate_robotics_workflow_options(
     config: RunConfig, verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None]
-) -> None:
+) -> _WorkflowMethodSpec:
     """Validate the capabilities the shared graph can use in one live episode."""
 
     assert config.workflow is not None and config.driver is not None
@@ -300,12 +352,7 @@ def _validate_robotics_workflow_options(
         where="driver.options",
     )
     _positive_int(options["max_turns"], "driver.options.max_turns")
-    maximum = options.get("max_vla_actions", 25)
-    _positive_int(maximum, "driver.options.max_vla_actions")
-    if maximum > 100:
-        raise ConfigError("driver.options.max_vla_actions must be <= 100")
-    if options.get("tool_timeout_s") is not None:
-        _positive_finite_number(options["tool_timeout_s"], "driver.options.tool_timeout_s")
+    maximum, tool_timeout = _agent_limits(options)
     for name, runtime in config.runtimes.items():
         runtime_resources._validate_runtime_resource(name, runtime)
         if runtime.type == "external" and config.execution.scope != "diagnostic":
@@ -330,10 +377,21 @@ def _validate_robotics_workflow_options(
             "Robotics Workflow perception grants and driver.options.perception "
             "must be configured together"
         )
-    if perception is not None:
-        providers._validate_robotics_provider(
-            perception, kind="perception", where="driver.options.perception", require_model=True
+    perception_spec = (
+        providers._perception_spec(
+            perception, where="driver.options.perception", require_model=True
         )
+        if perception is not None
+        else None
+    )
+    return _WorkflowMethodSpec(
+        workflow=effective,
+        max_turns=options["max_turns"],
+        max_vla_actions=maximum,
+        tool_timeout_s=tool_timeout,
+        tool_ids=granted,
+        perception=perception_spec,
+    )
 
 
 def _fake_evaluation_method_spec(resource: ResourceConfig) -> tuple[str, object]:
@@ -411,44 +469,38 @@ def _build_fake_evaluation_method(resource: ResourceConfig) -> tuple[object, Map
     }
 
 
-def _probe_agent_runtime(config: RunConfig) -> tuple[bool, str | None]:
+def _probe_agent_runtime(spec: _AgentMethodSpec | None) -> tuple[bool, str | None]:
     """Resolve configured Pi identity before policy or simulator acquisition."""
 
-    assert config.driver is not None
     pi_configured_default = False
     pi_runner_version: str | None = None
-    if config.driver.type == "agent" and config.workflow is None:
-        driver_options = _thaw_json(config.driver.options)
-        runtime_resource = config.runtimes[driver_options["runtime"]]
-        if runtime_resource.type == "external" and runtime_resources._uses_pi_configured_default(
-            runtime_resource.options
-        ):
-            from alphaapollo.reasoning.runtime.external.agents.pi import (
-                probe_pi_cli_version,
-                probe_pi_configured_default,
-            )
+    if spec is not None and spec.pi_configured_default:
+        from alphaapollo.reasoning.runtime.external.agents.pi import (
+            probe_pi_cli_version,
+            probe_pi_configured_default,
+        )
 
-            runtime_options = _thaw_json(runtime_resource.options)
-            pi_configured_default = runtime_resources._uses_pi_configured_default(runtime_options)
-            try:
-                pi_runner_version = probe_pi_cli_version()
-                validate_location_free_identity(
-                    pi_runner_version,
-                    path="$.method.generation_backend.runner_version",
-                )
-                default_identity = probe_pi_configured_default()
-                if default_identity.provider == "openai-codex":
-                    raise ValueError("Pi's configured default provider cannot be openai-codex")
-            except (RuntimeError, ValueError) as exc:
-                raise ConfigError(
-                    "external Pi robotics could not validate Pi's configured default"
-                ) from exc
+        pi_configured_default = True
+        try:
+            pi_runner_version = probe_pi_cli_version()
+            validate_location_free_identity(
+                pi_runner_version,
+                path="$.method.generation_backend.runner_version",
+            )
+            default_identity = probe_pi_configured_default()
+            if default_identity.provider == "openai-codex":
+                raise ValueError("Pi's configured default provider cannot be openai-codex")
+        except (RuntimeError, ValueError) as exc:
+            raise ConfigError(
+                "external Pi robotics could not validate Pi's configured default"
+            ) from exc
     return pi_configured_default, pi_runner_version
 
 
 def _build_evaluation_method(
     config: RunConfig,
     *,
+    method_spec: _AgentMethodSpec | _WorkflowMethodSpec | None,
     root: Path | None,
     workflow_replica_index: int | None,
     verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
@@ -466,8 +518,10 @@ def _build_evaluation_method(
 
         return DirectEvaluationMethod(adapter), {"driver": "direct"}
     if config.workflow is not None:
+        assert isinstance(method_spec, _WorkflowMethodSpec)
         return _build_robotics_workflow_method(
             config,
+            spec=method_spec,
             root=root,
             workflow_replica_index=workflow_replica_index,
             verifier_specs=verifier_specs,
@@ -475,8 +529,10 @@ def _build_evaluation_method(
             load_artifact=load_artifact,
             owned=owned,
         )
+    assert isinstance(method_spec, _AgentMethodSpec)
     return _build_agent_method(
         config,
+        spec=method_spec,
         root=root,
         adapter=adapter,
         load_artifact=load_artifact,
@@ -489,6 +545,7 @@ def _build_evaluation_method(
 def _build_agent_method(
     config: RunConfig,
     *,
+    spec: _AgentMethodSpec,
     root: Path | None,
     adapter: Any,
     load_artifact: Callable[..., bytes],
@@ -506,47 +563,28 @@ def _build_agent_method(
         RuntimeAgentEpisodeRunner,
     )
 
-    options = _thaw_json(config.driver.options)
-    runtime_name = options["runtime"]
-    runtime_resource = config.runtimes[runtime_name]
-    runtime_options = _thaw_json(runtime_resource.options)
-    runtime_max_turns = (
-        None if runtime_resource.type == "external" else int(runtime_options.get("max_turns", 6))
-    )
-    granted_tools = validate_evaluation_tool_ids(
-        runtime_resources._configured_runtime_tools(
-            runtime_resource, where=f"runtime {runtime_name!r}"
-        )
-    )
-    options, runtime_resource, gpt6_review = _resolve_gpt6_policy(
-        options, runtime_resource, granted_tools
-    )
-    runtime_options = _thaw_json(runtime_resource.options)
-    # The provider owns a transport, so it is built before the runner
-    # and registered for shutdown with the rest of the run's resources.
-    perception_provider = None
-    if options.get("perception") is not None:
-        perception_provider = providers._robotics_perception_provider(
-            options["perception"], where="driver.options.perception"
-        )
+    runtime_name = spec.runtime_name
+    runtime_resource = spec.runtime
+    runtime_max_turns = spec.runtime_max_turns
+    granted_tools = spec.tool_ids
+    perception_provider = spec.perception.build() if spec.perception is not None else None
+    if perception_provider is not None:
         owned.append(perception_provider)
     bridge = RuntimeAgentEpisodeRunner(
         adapter=adapter,
         load_artifact=load_artifact,
-        system_prompt=options["system_prompt"],
-        image_frame=options.get("image_frame", "upright"),
+        system_prompt=spec.system_prompt,
+        image_frame=spec.image_frame or "upright",
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
-        max_vla_actions=int(options.get("max_vla_actions", 25)),
-        tool_timeout_s=(
-            None if options.get("tool_timeout_s") is None else float(options["tool_timeout_s"])
-        ),
+        max_vla_actions=spec.max_vla_actions,
+        tool_timeout_s=None if spec.tool_timeout_s is None else float(spec.tool_timeout_s),
         runtime_max_turns=runtime_max_turns,
         quarantine=None if adapter is None else adapter.quarantine,
         memory=build_robotics_episode_memory(config, root=root),
         tool_ids=granted_tools,
         perception_provider=perception_provider,
-        gpt6_review=gpt6_review,
+        gpt6_review=spec.gpt6_review,
     )
     # Same tuple the Environment publishes, so the schema the model is
     # given is the schema the handler enforces.
@@ -566,14 +604,9 @@ def _build_agent_method(
     evaluation_method = AgenticEvaluationMethod(bridge)
     method = _agent_method_identity(
         config,
-        runtime_resource=runtime_resource,
-        runtime_options=runtime_options,
-        options=options,
-        runtime_max_turns=runtime_max_turns,
-        granted_tools=granted_tools,
+        spec=spec,
         pi_configured_default=pi_configured_default,
         pi_runner_version=pi_runner_version,
-        gpt6_review=gpt6_review,
     )
     return evaluation_method, method
 
@@ -581,17 +614,14 @@ def _build_agent_method(
 def _agent_method_identity(
     config: RunConfig,
     *,
-    runtime_resource: ResourceConfig,
-    runtime_options: Mapping[str, Any],
-    options: Mapping[str, Any],
-    runtime_max_turns: int | None,
-    granted_tools: tuple[str, ...],
+    spec: _AgentMethodSpec,
     pi_configured_default: bool,
     pi_runner_version: str | None,
-    gpt6_review: bool = False,
 ) -> Mapping[str, Any]:
     """Record method-affecting options without deployment locations or credentials."""
 
+    runtime_resource = spec.runtime
+    runtime_options = _thaw_json(runtime_resource.options)
     sampling = dict(runtime_options.get("sampling", {}))
     if pi_configured_default:
         if pi_runner_version is None:
@@ -701,18 +731,16 @@ def _agent_method_identity(
         "driver": "agent",
         "runtime_type": runtime_resource.type,
         "model": runtime_options["model"],
-        "system_prompt_digest": hashlib.sha256(
-            options["system_prompt"].encode("utf-8")
-        ).hexdigest(),
-        "tools": list(granted_tools),
-        "max_turns": runtime_max_turns,
-        "max_vla_actions": int(options.get("max_vla_actions", 25)),
-        "tool_timeout_s": options.get("tool_timeout_s"),
+        "system_prompt_digest": hashlib.sha256(spec.system_prompt.encode("utf-8")).hexdigest(),
+        "tools": list(spec.tool_ids),
+        "max_turns": spec.runtime_max_turns,
+        "max_vla_actions": spec.max_vla_actions,
+        "tool_timeout_s": spec.tool_timeout_s,
         "image_history_messages": image_history_messages,
         "sampling": sampling_identity,
         "generation_backend": generation_identity,
     }
-    if gpt6_review:
+    if spec.gpt6_review:
         method["control_protocol"] = {
             "name": "gpt6_vla_review_v1",
             "candidate_horizon": config.evaluation_profile.prediction_horizon,
@@ -723,10 +751,10 @@ def _agent_method_identity(
         }
     if config.deployment is None:
         method["max_vla_actions"] = None
-        if "control_arm" in granted_tools:
+        if "control_arm" in spec.tool_ids:
             method["policy_mode"] = "gpt_direct"
-    if "image_frame" in options:
-        method["image_frame"] = options["image_frame"]
+    if spec.image_frame is not None:
+        method["image_frame"] = spec.image_frame
     if pi_configured_default:
         method.update(
             agent="pi",
@@ -745,7 +773,7 @@ def _agent_method_identity(
     # only in which service answered are not the same method. Recorded
     # location- and credential-free: the endpoint says where the run
     # happened, not what it was.
-    perception_identity = _robotics_perception_identity(options.get("perception"))
+    perception_identity = spec.perception.identity() if spec.perception is not None else None
     if perception_identity is not None:
         method["perception"] = perception_identity
     memory_identity = _robotics_memory_identity(config.memory)
@@ -757,6 +785,7 @@ def _agent_method_identity(
 def _build_robotics_workflow_method(
     config: RunConfig,
     *,
+    spec: _WorkflowMethodSpec,
     root: Path | None = None,
     workflow_replica_index: int | None = None,
     verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
@@ -775,20 +804,10 @@ def _build_robotics_workflow_method(
     assert config.workflow is not None and config.driver is not None
     profile = config.evaluation_profile
     assert profile is not None
-    options = _thaw_json(config.driver.options)
-    workflow = Workflow.from_config(
-        runtime_resources._effective_workflow_config(config, verifier_specs)
-    )
-    tool_ids = validate_evaluation_tool_ids(
-        sorted(
-            {tool for step in workflow.config.steps for tool in workflow.get_role(step.role).tools}
-        )
-    )
-    perception_provider = None
-    if options.get("perception") is not None:
-        perception_provider = providers._robotics_perception_provider(
-            options["perception"], where="driver.options.perception"
-        )
+    workflow = spec.workflow
+    tool_ids = spec.tool_ids
+    perception_provider = spec.perception.build() if spec.perception is not None else None
+    if perception_provider is not None:
         owned.append(perception_provider)
     bridge = WorkflowAgentEpisodeRunner(
         adapter=adapter,
@@ -798,9 +817,9 @@ def _build_robotics_workflow_method(
         system_prompt="Robotics Workflow episode",
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
-        max_vla_actions=options.get("max_vla_actions", 25),
-        tool_timeout_s=options.get("tool_timeout_s"),
-        runtime_max_turns=options["max_turns"],
+        max_vla_actions=spec.max_vla_actions,
+        tool_timeout_s=spec.tool_timeout_s,
+        runtime_max_turns=spec.max_turns,
         quarantine=adapter.quarantine,
         memory=build_robotics_episode_memory(config, root=root),
         tool_ids=tool_ids,
@@ -850,12 +869,14 @@ def _build_robotics_workflow_method(
         workflow, bridge, runtimes, branch_index=workflow_replica_index
     )
     verifiers: dict[str, object] = {}
-    for name, spec in verifier_specs.items():
-        if spec is not None:
-            effective_role = workflow.get_role(spec.role.id)
-            spec = replace(spec, config=replace(spec.config, tools=effective_role.tools))
+    for name, verifier_spec in verifier_specs.items():
+        if verifier_spec is not None:
+            effective_role = workflow.get_role(verifier_spec.role.id)
+            verifier_spec = replace(
+                verifier_spec, config=replace(verifier_spec.config, tools=effective_role.tools)
+            )
         verifier, dependencies = verifier_resources._build_verifier(
-            config.verifiers[name], spec, graph_runtime.runtimes
+            config.verifiers[name], verifier_spec, graph_runtime.runtimes
         )
         owned.extend((*dependencies, verifier))
         verifiers[name] = verifier
@@ -870,13 +891,13 @@ def _build_robotics_workflow_method(
         },
         "runtimes": runtime_identities,
         "verifiers_sha256": _robotics_workflow_digest(_jsonable(config.verifiers)),
-        "max_turns": options["max_turns"],
+        "max_turns": spec.max_turns,
         "turn_budget_unit": "environment_turns",
-        "max_vla_actions": options.get("max_vla_actions", 25),
-        "tool_timeout_s": options.get("tool_timeout_s"),
+        "max_vla_actions": spec.max_vla_actions,
+        "tool_timeout_s": spec.tool_timeout_s,
         "tools": list(tool_ids),
     }
-    perception_identity = _robotics_perception_identity(options.get("perception"))
+    perception_identity = spec.perception.identity() if spec.perception is not None else None
     if perception_identity is not None:
         method["perception"] = perception_identity
     memory_identity = _robotics_memory_identity(config.memory)
@@ -891,52 +912,6 @@ def _robotics_workflow_digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-
-
-def _robotics_perception_identity(perception: object) -> dict[str, Any] | None:
-    """Return the behavior-relevant perception identity for the run manifest.
-
-    ``None`` when the Agent was granted no perception, so a perception-off
-    method identity carries no perception key at all -- the absent
-    representation stays what it was before this route could reach perception.
-
-    Everything recorded here changes what the model is shown: which service
-    type answered, the operator's public name for it, the model it claims to
-    serve, the remote tool names actually called, and the deadline that decides
-    whether a slow answer arrives at all. The endpoint is deliberately absent:
-    it says where the run happened, not what it was, and the manifest is
-    published evidence. ``identity_verified`` is false because nothing here is
-    a content attestation of the served weights.
-    """
-
-    if perception is None:
-        return None
-    providers._validate_robotics_provider(
-        perception,
-        kind="perception",
-        where="driver.options.perception",
-        require_model=True,
-    )
-    resource = _nested_resource(perception, where="driver.options.perception")
-    options = _thaw_json(resource.options)
-    identity: dict[str, Any] = {
-        "type": resource.type,
-        "provider": options.get("provider"),
-        "model": options.get("model"),
-        "identity_verified": False,
-        "config": {
-            "segment_tool_name": options.get("segment_tool_name", "segment"),
-            "detect_tool_name": options.get("detect_tool_name", "detect_objects"),
-            "timeout_s": options.get("timeout_s"),
-        },
-    }
-    if resource.type == "fake":
-        # A fixture has no served model, so its identity is its content.
-        identity["config"]["fixture_sha256"] = hashlib.sha256(
-            json.dumps(options, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()
-        identity["identity_verified"] = True
-    return identity
 
 
 def _robotics_memory_identity(memory: object) -> dict[str, Any] | None:

@@ -12,9 +12,11 @@ from alphaapollo.workflows._robotics.methods import (
     _uses_gpt6_review,
     _validate_agent_method_options,
 )
-from alphaapollo.workflows._robotics.resources import compose_robotics_evaluation_resources
 from alphaapollo.workflows.config import ConfigError, compose_config_mapping, parse_run_config
-from alphaapollo.workflows.resources import validate_composition_config
+from alphaapollo.workflows.resources import (
+    compose_robotics_evaluation_resources,
+    validate_composition_config,
+)
 from tests.examples.robotics.test_robotics_evaluation_runs import (
     _install_offline_robotics_resources,
 )
@@ -75,6 +77,7 @@ def test_codex_agentic_composition_exposes_both_actions_to_one_actual_session(
     try:
         method, identity = _build_agent_method(
             codex_config,
+            spec=_validate_agent_method_options(codex_config),
             root=None,
             adapter=Adapter(),
             load_artifact=lambda ref: b"",
@@ -108,6 +111,7 @@ def test_codex_agentic_composition_exposes_both_actions_to_one_actual_session(
         assert "policy_mode" not in identity
         assert identity["tools"] == list(_TOOLS)
         assert identity["max_vla_actions"] == 15
+        assert method._runner._max_vla_actions == 15
         assert identity["image_frame"] == "libero_policy"
         assert identity["sampling"]["reasoning"] == reasoning_effort
         assert (
@@ -252,6 +256,7 @@ def test_same_recipe_selects_ordinary_prompt_and_tools_for_non_gpt6(
     try:
         method, identity = _build_agent_method(
             config,
+            spec=_validate_agent_method_options(config),
             root=None,
             adapter=Adapter(),
             load_artifact=lambda ref: b"",
@@ -312,6 +317,7 @@ def test_review_rejects_oversized_horizon_before_runtime_resource_construction(
     with pytest.raises(ValueError, match=r"GPT-6 review.*prediction_horizon.*1\.\.50"):
         _build_agent_method(
             config,
+            spec=_validate_agent_method_options(config),
             root=None,
             adapter=Adapter(),
             load_artifact=lambda ref: pytest.fail("invalid horizons must not load artifacts"),
@@ -339,12 +345,14 @@ def test_existing_robocasa_agentic_recipe_accepts_both_action_tools(
     assert config.driver.options["image_frame"] == "upright"
 
 
+@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-5.6-sol"])
 def test_two_action_agent_with_vla_deployment_gets_full_native_horizon(
-    robotics_run_environment, monkeypatch
+    robotics_run_environment, monkeypatch, model
 ):
     import alphaapollo.workflows._robotics.backends as backends
 
     _install_offline_robotics_resources(monkeypatch)
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", model)
     original_builder = backends._libero_robot_backend
     acquired = []
 
@@ -359,10 +367,20 @@ def test_two_action_agent_with_vla_deployment_gets_full_native_horizon(
         suite["policy_horizon"] = 2000
     config = parse_run_config(mapping)
     validate_composition_config(config)
-    resources = compose_robotics_evaluation_resources(config, verifier_specs={})
+    resources = compose_robotics_evaluation_resources(config)
     try:
         assert config.deployment is not None
         assert resources.method["tools"] == list(_TOOLS)
+        reviewed = model == "gpt-6-astra"
+        runner = resources.evaluation_method._runner
+        assert runner._gpt6_review is reviewed
+        assert ("control_protocol" in resources.method) is reviewed
+        assert (
+            runner._max_vla_actions
+            == resources.method["max_vla_actions"]
+            == (15 if reviewed else 25)
+        )
+        assert resources.method["sampling"]["reasoning"] == ("xhigh" if reviewed else "low")
         resources.activate_backend()
         assert len(acquired) == 1
         assert acquired[0]["native_horizon"] == 2011

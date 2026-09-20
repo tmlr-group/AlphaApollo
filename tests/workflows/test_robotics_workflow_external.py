@@ -134,7 +134,12 @@ def _compose(
     policy.quarantine = lambda _error: None
     owned = []
     method, identity = robot_methods._build_robotics_workflow_method(
-        config, verifier_specs=specs, adapter=policy, load_artifact=lambda _ref: b"", owned=owned
+        config,
+        spec=robot_methods._validate_robotics_workflow_options(config, specs),
+        verifier_specs=specs,
+        adapter=policy,
+        load_artifact=lambda _ref: b"",
+        owned=owned,
     )
     backend = _Backend(
         initial_observation=RobotObservation(state={"private": "not exposed"}),
