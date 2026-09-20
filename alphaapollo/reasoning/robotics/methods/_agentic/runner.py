@@ -24,8 +24,6 @@ from alphaapollo.reasoning.robotics.methods._agentic.finish_environment import (
 from alphaapollo.reasoning.robotics.methods._agentic.grants import (
     _DEFAULT_TOOL_IDS,
     _PERCEPTION_TOOL_IDS,
-    _PRIMITIVE_TOOL_IDS,
-    _VIEW_ENV_STATE_TOOL_ID,
     validate_evaluation_tool_ids,
 )
 from alphaapollo.reasoning.robotics.methods._agentic.outcome import (
@@ -240,7 +238,6 @@ class RuntimeAgentEpisodeRunner:
                 f"grant one of {list(_PERCEPTION_TOOL_IDS)} or remove the provider"
             )
         self._perception_provider = perception_provider
-        self._perception_tool_ids = granted_perception
         if adapter is None and "vla_act" in self._tool_ids:
             raise ValueError("vla_act requires a VLA adapter")
         if adapter is not None and not isinstance(adapter, _PublicVLAAdapter):
@@ -354,12 +351,8 @@ class RuntimeAgentEpisodeRunner:
         from alphaapollo.common.execution.robotics import BackendRobotEpisode
         from alphaapollo.common.execution.tools import ToolCatalog, ToolExecutor
         from alphaapollo.common.execution.tools.robotics import (
-            DirectPoseTool,
-            InspectionTools,
-            PerceptionTools,
-            PrimitiveTools,
             RoboticsToolExecutor,
-            VLAActTool,
+            build_robotics_tool_executors,
         )
 
         interaction = self._interaction
@@ -393,17 +386,9 @@ class RuntimeAgentEpisodeRunner:
         )
         self._provider = provider
 
-        # Only the families this composition can actually supply are registered.
-        # Perception is registered only when a provider was configured, which
-        # __init__ already requires; the camera/depth inspection tools need an
-        # Episode capability the controller's attach-only Backend view does not
-        # expose, so they are never offered here and
-        # `validate_evaluation_tool_ids` rejects them at configuration time.
-        # The configured budget is the ceiling, not just the default, and the
-        # advertised schema is narrowed to match: nothing validates arguments
-        # against the catalog, so a model told "maximum 200" would otherwise
-        # ask for it and be refused.
-        executors: dict[str, ToolExecutor] = {}
+        # The review protocol owns one proposal cache shared by its two tools.
+        # The common builder owns all ordinary tool-family bindings and limits.
+        overrides: dict[str, ToolExecutor] = {}
         if self._gpt6_review:
             from alphaapollo.common.execution.tools.robotics.review import (
                 ReviewedVLAControl,
@@ -417,28 +402,20 @@ class RuntimeAgentEpisodeRunner:
                 preview_actions=episode.preview_actions,
                 poison=poison,
             )
-            executors.update(control_arm=reviewed, vla_act=reviewed)
-        elif "control_arm" in self._tool_ids:
-            executors["control_arm"] = DirectPoseTool(episode=episode)
-        if not self._gpt6_review and "vla_act" in self._tool_ids:
-            executors["vla_act"] = VLAActTool(
-                provider=provider,
-                episode=episode,
-                default_max_actions=self._max_vla_actions,
-                max_actions_limit=self._max_vla_actions,
-            )
-        primitive_ids = tuple(id_ for id_ in _PRIMITIVE_TOOL_IDS if id_ in self._tool_ids)
-        if primitive_ids:
-            primitives = PrimitiveTools(episode=episode)
-            executors.update({id_: primitives for id_ in primitive_ids})
-        if _VIEW_ENV_STATE_TOOL_ID in self._tool_ids:
-            executors[_VIEW_ENV_STATE_TOOL_ID] = InspectionTools(episode=episode)
-        if self._perception_tool_ids:
-            perception = PerceptionTools(
-                provider=_DetachedPerceptionProvider(self._perception_provider),
-                episode=episode,
-            )
-            executors.update({id_: perception for id_ in self._perception_tool_ids})
+            overrides.update(control_arm=reviewed, vla_act=reviewed)
+        executors = build_robotics_tool_executors(
+            episode=episode,
+            tool_ids=self._tool_ids,
+            vla_provider=provider,
+            perception_provider=(
+                None
+                if self._perception_provider is None
+                else _DetachedPerceptionProvider(self._perception_provider)
+            ),
+            vla_default_max_actions=self._max_vla_actions,
+            vla_max_actions_limit=self._max_vla_actions,
+            overrides=overrides,
+        )
 
         bridge = ExecutorToolBridge(
             RoboticsToolExecutor(executors),
