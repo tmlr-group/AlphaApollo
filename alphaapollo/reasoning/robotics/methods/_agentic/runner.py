@@ -198,7 +198,7 @@ class RuntimeAgentEpisodeRunner:
     def __init__(
         self,
         *,
-        adapter: _PublicVLAAdapter,
+        adapter: _PublicVLAAdapter | None,
         load_artifact: Callable[[Any], bytes],
         system_prompt: str,
         prediction_horizon: int,
@@ -206,12 +206,20 @@ class RuntimeAgentEpisodeRunner:
         max_vla_actions: int,
         tool_timeout_s: float | None,
         runtime_max_turns: int | None,
-        quarantine: Callable[[BaseException], None],
+        quarantine: Callable[[BaseException], None] | None,
         memory: EpisodeMemory | None = None,
         tool_ids: Sequence[str] = _DEFAULT_TOOL_IDS,
         perception_provider: PerceptionProvider | None = None,
+        image_frame: str = "upright",
+        gpt6_review: bool = False,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
+        if type(gpt6_review) is not bool:
+            raise TypeError("gpt6_review must be a boolean")
+        if gpt6_review and set(self._tool_ids) != {"control_arm", "vla_act"}:
+            raise ValueError("GPT-6 review requires exactly control_arm and vla_act")
+        self._gpt6_review = gpt6_review
+        self._image_frame = image_frame
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
         if perception_provider is not None:
             from alphaapollo.common.execution.tools.robotics.perception import (
@@ -233,7 +241,9 @@ class RuntimeAgentEpisodeRunner:
             )
         self._perception_provider = perception_provider
         self._perception_tool_ids = granted_perception
-        if not isinstance(adapter, _PublicVLAAdapter):
+        if adapter is None and "vla_act" in self._tool_ids:
+            raise ValueError("vla_act requires a VLA adapter")
+        if adapter is not None and not isinstance(adapter, _PublicVLAAdapter):
             raise TypeError("adapter must expose infer(observation=..., prompt=...)")
         if memory is not None and not isinstance(memory, EpisodeMemory):
             raise TypeError("memory must implement recall(), stage(), and settle()")
@@ -248,17 +258,21 @@ class RuntimeAgentEpisodeRunner:
             prediction_horizon,
             name="prediction_horizon",
         )
+        if gpt6_review and self._prediction_horizon > 50:
+            raise ValueError("GPT-6 review requires prediction_horizon in 1..50")
         self._replan_steps = _positive_int(replan_steps, name="replan_steps")
         if self._replan_steps > self._prediction_horizon:
             raise ValueError("replan_steps cannot exceed prediction_horizon")
         self._max_vla_actions = _positive_int(max_vla_actions, name="max_vla_actions")
+        if gpt6_review and self._max_vla_actions != 15:
+            raise ValueError("GPT-6 review executes at most 15 VLA actions per decision")
         self._tool_timeout_s = tool_timeout_s
         self._runtime_max_turns = (
             None
             if runtime_max_turns is None
             else _positive_int(runtime_max_turns, name="runtime_max_turns")
         )
-        if not callable(quarantine):
+        if quarantine is not None and not callable(quarantine):
             raise TypeError("quarantine must be callable")
         self._quarantine = quarantine
         self._memory = memory
@@ -307,6 +321,13 @@ class RuntimeAgentEpisodeRunner:
         -- loses a turn to an avoidable argument error.
         """
 
+        if self._gpt6_review:
+            from alphaapollo.common.execution.tools.robotics.review import (
+                reviewed_control_specs,
+            )
+
+            return reviewed_control_specs()
+
         from alphaapollo.common.execution.tools.robotics import (
             ROBOTICS_TOOL_SPECS,
             vla_act_spec,
@@ -333,6 +354,7 @@ class RuntimeAgentEpisodeRunner:
         from alphaapollo.common.execution.robotics import BackendRobotEpisode
         from alphaapollo.common.execution.tools import ToolCatalog, ToolExecutor
         from alphaapollo.common.execution.tools.robotics import (
+            DirectPoseTool,
             InspectionTools,
             PerceptionTools,
             PrimitiveTools,
@@ -351,14 +373,23 @@ class RuntimeAgentEpisodeRunner:
 
         def poison(error: BaseException) -> None:
             interaction.latch_fatal(error)
-            self._quarantine(error)
+            if self._quarantine is not None:
+                self._quarantine(error)
 
-        provider = AgenticVLAProvider(
-            adapter=self._adapter,
-            prediction_horizon=self._prediction_horizon,
-            replan_steps=self._replan_steps,
-            remaining_policy_steps=lambda: interaction.remaining_policy_steps,
-            poison=poison,
+        provider = (
+            None
+            if self._adapter is None
+            else AgenticVLAProvider(
+                adapter=self._adapter,
+                prediction_horizon=self._prediction_horizon,
+                replan_steps=(
+                    self._prediction_horizon if self._gpt6_review else self._replan_steps
+                ),
+                remaining_policy_steps=(
+                    None if self._gpt6_review else lambda: interaction.remaining_policy_steps
+                ),
+                poison=poison,
+            )
         )
         self._provider = provider
 
@@ -373,7 +404,23 @@ class RuntimeAgentEpisodeRunner:
         # against the catalog, so a model told "maximum 200" would otherwise
         # ask for it and be refused.
         executors: dict[str, ToolExecutor] = {}
-        if "vla_act" in self._tool_ids:
+        if self._gpt6_review:
+            from alphaapollo.common.execution.tools.robotics.review import (
+                ReviewedVLAControl,
+            )
+
+            reviewed = ReviewedVLAControl(
+                provider=provider,
+                episode=episode,
+                instruction=interaction.task.instruction,
+                prediction_horizon=self._prediction_horizon,
+                preview_actions=episode.preview_actions,
+                poison=poison,
+            )
+            executors.update(control_arm=reviewed, vla_act=reviewed)
+        elif "control_arm" in self._tool_ids:
+            executors["control_arm"] = DirectPoseTool(episode=episode)
+        if not self._gpt6_review and "vla_act" in self._tool_ids:
             executors["vla_act"] = VLAActTool(
                 provider=provider,
                 episode=episode,
@@ -409,6 +456,7 @@ class RuntimeAgentEpisodeRunner:
             max_episode_steps=interaction.policy_horizon,
             tool_timeout_s=self._tool_timeout_s,
             load_artifact=self._load_artifact,
+            image_frame=self._image_frame,
         )
 
     def __call__(self, interaction: EpisodeInteraction) -> AgenticRunOutcome:
@@ -493,7 +541,7 @@ class RuntimeAgentEpisodeRunner:
                     task_payload=payload,
                 )
             )
-            if self._provider is None:
+            if self._adapter is not None and self._provider is None:
                 raise RuntimeError("Agent runtime did not construct its Episode VLA provider")
             turns = getattr(result, "turns", None)
             if not isinstance(turns, tuple):

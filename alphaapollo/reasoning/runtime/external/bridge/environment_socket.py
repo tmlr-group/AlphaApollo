@@ -15,6 +15,7 @@ semantics of its own.
 from __future__ import annotations
 
 import json
+import math
 import os
 import secrets
 import socket
@@ -359,8 +360,19 @@ class RuntimeEnvironmentSocket:
 class EnvironmentSocketToolBridge:
     """Child-process ToolBridge that carries an action over the task socket."""
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, *, timeout_s: float | None = None) -> None:
+        if timeout_s is not None and (
+            isinstance(timeout_s, bool)
+            or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+        ):
+            raise ValueError("Environment socket timeout_s must be finite and positive")
         self._path = Path(path)
+        self._timeout_s = timeout_s
+        self._connection_lock = threading.Lock()
+        self._connections: set[socket.socket] = set()
+        self._closed = False
 
     def _request(self, request: Mapping[str, Any]) -> dict[str, Any]:
         endpoint = json.loads(self._path.read_text(encoding="utf-8"))
@@ -374,9 +386,19 @@ class EnvironmentSocketToolBridge:
         if not isinstance(token, str) or not token:
             raise ValueError("Environment bridge endpoint has no token")
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
-            connection.connect((host, port))
-            _send_json(connection, {**request, "token": token})
-            response = _receive_json(connection)
+            with self._connection_lock:
+                if self._closed:
+                    raise RuntimeError("Environment socket proxy is closed")
+                self._connections.add(connection)
+            try:
+                if self._timeout_s is not None:
+                    connection.settimeout(self._timeout_s)
+                connection.connect((host, port))
+                _send_json(connection, {**request, "token": token})
+                response = _receive_json(connection)
+            finally:
+                with self._connection_lock:
+                    self._connections.discard(connection)
         return response
 
     def tool_specs(self) -> tuple[Any, ...] | None:
@@ -417,7 +439,18 @@ class EnvironmentSocketToolBridge:
         return _RemoteToolResult(dict(payload), mcp_content_blocks(content_blocks))
 
     def close(self) -> None:
-        return None
+        # A caller's deadline may expire while physics is still in flight.
+        # Release the waiting client without retrying or cancelling the owned
+        # Environment action; RuntimeEnvironmentSocket owns its completion.
+        with self._connection_lock:
+            self._closed = True
+            connections = tuple(self._connections)
+        for connection in connections:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            connection.close()
 
 
 class _RemoteToolResult:

@@ -1,5 +1,10 @@
 # Robotics demo
 
+For one GPT planner choosing between direct arm control and VLA in the same
+episode, see [GPT arm control](GPT_ARM_CONTROL.md). This extends the existing
+Codex Agent preset with GPT-6-only VLA proposal review and the generic
+`control_arm` correction tool; other models keep their existing behavior.
+
 For the opt-in C2 VLA-first prompt candidate and its evaluation limitations,
 see [C2 VLA-first policy](C2_VLA_FIRST.md). Existing run defaults are unchanged.
 
@@ -353,8 +358,8 @@ memory:
 shares same-task memory across runs and ensemble replicas: later replicas may
 recall earlier outcomes. Without it, replica memory is isolated by run identity.
 Formal runs still reject memory.
-The existing Direct and single-Agent configurations retain `workflow: null`
-and their existing finish, external-runtime and memory behavior.
+The Direct and single-Agent configurations retain `workflow: null`.
+The GPT-6 Codex recipe below uses its own two-tool review and episode-history contract.
 
 `run_libero.sh` selects its existing Direct/native-Agent/Codex/Pi leaves and does
 not accept an arbitrary Workflow config; use the CLI command above for this leaf.
@@ -364,8 +369,10 @@ their boundaries alongside the Episode trajectory and action ledger.
 
 ### External single-Agent runtimes
 
-Codex and Pi use the shared external-agent CLI adapters and Apollo MCP bridge.
-The diagnostic recipes grant `vla_act` and `finish` and schedule one episode:
+The diagnostic recipes schedule one episode. Codex uses a persistent app-server
+thread with `vla_act` and `control_arm`; GPT-6 selects the reviewed-proposal
+contract described in [GPT arm control](GPT_ARM_CONTROL.md). Pi retains its
+CLI adapter, Apollo MCP bridge, and `vla_act` / `finish` grants.
 
 ```bash
 export ALPHAAPOLLO_AGENT_MODEL=<model-supported-by-your-CLI>
@@ -380,15 +387,16 @@ export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/pi
 Install the normal `codex` or `pi` executable and configure its authentication;
 the Python environment also needs the `mcp` extra. Both recipes specify the
 model explicitly. Pi additionally specifies its provider, including
-`openai-codex`. Codex defaults to `read-only` and auto-approves only the granted
-Apollo MCP tools. To use an operator's existing Codex provider configuration,
-set `runtimes.robot_agent.options.session.ignore_user_config=false` in the YAML
-or through the Workflow `--set` option. It defaults to true, matching main.
+`openai-codex`. The Codex recipe uses a fresh `workspace-write` workspace for each
+episode and verifies its effective model and reasoning effort. The model comes
+from `ALPHAAPOLLO_AGENT_MODEL` (the YAML fallback is `gpt-6-astra`). The older
+`agent: codex` CLI adapter remains available to explicitly configured callers.
 
 The Environment supplies the tool schemas, initial images, and tool-result
-images. Codex receives initial images through `--image`; Pi receives them
-through the shared extension and keeps the newest two image-bearing messages.
-Environment termination still stops the CLI after its configured grace period.
+images. Codex receives them through its persistent thread and saves supplied
+observations for same-episode recall. Pi receives them through the shared
+extension and keeps the newest two image-bearing messages. Environment
+termination ends the external session through its runtime's cleanup path.
 Codex native tools may remain available: their events are recorded separately
 from robot transitions. These recipes do not guarantee filesystem read
 isolation or an identical tool surface across agents.
