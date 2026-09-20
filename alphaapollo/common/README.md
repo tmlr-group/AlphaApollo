@@ -28,12 +28,12 @@ primitive. Their filenames are kept stable for import compatibility:
   result paths remain compatibility re-exports. This package owns no robot
   execution, Agent, or Workflow policy. Its public names load on demand so the
   standalone serving entry points do not import numerical adapters.
-- `generation/vla/serving/openpi_libero/` owns the installed LIBERO OpenPI
+- `generation/vla/serving/openpi/` owns the installed LIBERO OpenPI
   launcher, source/runtime preflight, and Python server. The client stays in
   `generation/vla/openpi.py`; model-boundary conversion stays in `adapters/`.
   Serving has no Workflow dependency. Workflow consumes its packaged resources
   and owns managed process startup, readiness, and shutdown. See the
-  [service deployment/support matrix](generation/vla/serving/openpi_libero/README.md).
+  [service deployment/support matrix](generation/vla/serving/openpi/README.md).
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.

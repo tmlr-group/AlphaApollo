@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.common.generation.vla.serving.openpi_libero import SERVICE_ROOT
-from alphaapollo.common.generation.vla.serving.openpi_libero.openpi_policy_server import (
+from alphaapollo.common.generation.vla.serving.openpi import SERVICE_ROOT
+from alphaapollo.common.generation.vla.serving.openpi.openpi_policy_server import (
     OPENPI_SOURCE_REVISION,
 )
 from alphaapollo.workflows._robotics import deployment
@@ -50,7 +50,7 @@ def offline_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Offline
         path = source / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("", encoding="utf-8")
-    resources = tmp_path / "installed site packages" / "openpi_libero"
+    resources = tmp_path / "installed site packages" / "openpi"
     shutil.copytree(SERVICE_ROOT, resources, ignore=shutil.ignore_patterns("__pycache__"))
     recording = tmp_path / "interpreter recording"
     recording.mkdir()

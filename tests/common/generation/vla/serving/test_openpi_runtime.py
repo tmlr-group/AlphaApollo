@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from alphaapollo.common.generation.vla.serving.openpi_libero import (
+from alphaapollo.common.generation.vla.serving.openpi import (
     openpi_policy_server as server_entrypoint,
 )
 

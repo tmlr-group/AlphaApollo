@@ -94,10 +94,10 @@ the original positional fields. It does not import main-only MathMemory features
 or change configuration defaults. `memory/robotics.py` and `memory/episode.py`
 retain memory ownership. Source identity continues to cover the entire installed
 package. The standalone LIBERO OpenPI service ships in
-`alphaapollo.common.generation.vla.serving.openpi_libero`; `_robotics/deployment.py` consumes its
+`alphaapollo.common.generation.vla.serving.openpi`; `_robotics/deployment.py` consumes its
 resources and owns the process lifecycle for managed evaluation. The operator's
 separate model checkout is selected by `deployment.options.source_checkout`.
-See the [service deployment/support matrix](../common/generation/vla/serving/openpi_libero/README.md)
+See the [service deployment/support matrix](../common/generation/vla/serving/openpi/README.md)
 for wheel and source-checkout entry points and the scope of the LIBERO dependency
 pins.
 
