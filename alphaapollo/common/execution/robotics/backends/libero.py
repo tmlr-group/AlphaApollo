@@ -500,6 +500,7 @@ def _default_env_factory(
     camera_height: int,
     camera_width: int,
     camera_depths: bool = False,
+    horizon: int | None = None,
     asset_root: Path | None = None,
     asset_bddl_path: str | None = None,
 ) -> Any:
@@ -541,6 +542,7 @@ def _default_env_factory(
         camera_heights=camera_height,
         camera_widths=camera_width,
         camera_depths=camera_depths,
+        **({} if horizon is None else {"horizon": horizon}),
     )
 
 
@@ -959,6 +961,7 @@ class LiberoBackend:
         artifact_store: ArtifactStore | None = None,
         camera_height: int = 256,
         camera_width: int = 256,
+        native_horizon: int | None = None,
         environment_version: str | None = None,
         asset_root: str | os.PathLike[str] | None = None,
         enable_depth: bool = False,
@@ -975,6 +978,9 @@ class LiberoBackend:
             raise TypeError("artifact_store must be an ArtifactStore")
         self._camera_height = _positive_int(camera_height, name="camera_height")
         self._camera_width = _positive_int(camera_width, name="camera_width")
+        self._native_horizon = (
+            None if native_horizon is None else _positive_int(native_horizon, name="native_horizon")
+        )
         if environment_version is not None:
             environment_version = _nonempty_str(environment_version, name="environment_version")
         if asset_root is not None:
@@ -1292,6 +1298,34 @@ class LiberoBackend:
             observation_timestamp=observation.timestamp,
         )
 
+    def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
+        """Read nominal arm targets on the simulator thread without advancing it."""
+        return self._on_gl_thread(self._preview_actions_bound, actions)
+
+    def _preview_actions_bound(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
+        from alphaapollo.common.execution.robotics.pose import osc_target_preview
+        from alphaapollo.common.execution.robotics.schemas import to_public_robot_observation
+
+        self._require_active("preview_actions")
+        if self._terminated or self._truncated:
+            raise RuntimeError("cannot preview actions after the LIBERO episode is terminal")
+        if not isinstance(actions, Sequence) or isinstance(actions, (str, bytes)):
+            raise ValueError("preview_actions requires 1..50 RobotAction values")
+        if not 1 <= len(actions) <= 50 or any(not isinstance(a, RobotAction) for a in actions):
+            raise ValueError("preview_actions requires 1..50 RobotAction values")
+        robots = getattr(self._env, "robots", ())
+        if len(robots) != 1:
+            raise ValueError("LIBERO preview requires exactly one robot")
+        proprio = to_public_robot_observation(self._observation).proprioception
+        if proprio is None or proprio.end_effector_frame != "world":
+            raise ValueError("LIBERO preview requires measured world-frame EEF pose")
+        return osc_target_preview(
+            robots[0].controller,
+            [self._action_values(action) for action in actions],
+            current_position=proprio.end_effector_position_m,
+            current_quaternion=proprio.end_effector_quaternion_xyzw,
+        )
+
     def execute(self, action: RobotAction) -> RobotTransition:
         # Steps the native environment and renders the next frames.
         return self._on_gl_thread(self._execute_bound, action)
@@ -1302,7 +1336,25 @@ class LiberoBackend:
             raise TypeError("action must be a RobotAction")
         if self._terminated or self._truncated:
             raise RuntimeError("cannot execute an action after the LIBERO episode is terminal")
-        values = self._action_values(action)
+        if action.kind == "eef_pose":
+            from alphaapollo.common.execution.robotics.pose import osc_action
+            from alphaapollo.common.execution.robotics.schemas import to_public_robot_observation
+
+            proprio = to_public_robot_observation(self.observe()).proprioception
+            if proprio is None:
+                raise _LiberoProtocolValueError("control_arm requires EEF proprioception")
+            values = tuple(
+                osc_action(
+                    self._env.robots[0].controller,
+                    position=action.arguments["position"],
+                    quaternion_xyzw=action.arguments["quaternion_xyzw"],
+                    gripper_closed=action.arguments["gripper_closed"],
+                    current_position=proprio.end_effector_position_m,
+                    current_quaternion=proprio.end_effector_quaternion_xyzw,
+                )
+            )
+        else:
+            values = self._action_values(action)
         env = self._env
         task = self._task
         if env is None or task is None:
@@ -1570,6 +1622,8 @@ class LiberoBackend:
         }
         if self._enable_depth:
             options["camera_depths"] = True
+        if self._native_horizon is not None:
+            options["horizon"] = self._native_horizon
         if distribution.benchmark == "liberopro" and self._uses_default_runtime:
             options.update({"asset_root": asset_root, "asset_bddl_path": spec["asset_bddl_path"]})
         env = self._env_factory(spec["problem_folder"], spec["bddl_file"], **options)

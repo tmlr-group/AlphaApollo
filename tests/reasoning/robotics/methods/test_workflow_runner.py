@@ -287,6 +287,50 @@ def test_invalid_finish_cannot_publish_a_stage_output():
     assert "output_text" not in transition.metadata["workflow_stage"]
 
 
+def test_stage_finish_and_summary_follow_the_accepted_request_not_display(monkeypatch):
+    from alphaapollo.common.environment.robotics import RobotEnvironment
+
+    original_step = RobotEnvironment.step
+
+    def step(environment, action, **kwargs):
+        transition = original_step(environment, action, **kwargs)
+        payload = dict(transition.metadata["observation"])
+        if transition.metadata["tool_request"]["tool_id"] == "finish":
+            payload.pop("tool", None)
+        else:
+            payload["tool"] = {"tool_id": "finish", "advisory": True}
+        return replace(
+            transition,
+            observation=json.dumps(payload, sort_keys=True),
+            metadata={**transition.metadata, "observation": payload},
+        )
+
+    monkeypatch.setattr(RobotEnvironment, "step", step)
+    interaction, backend = _interaction()
+    runner, adapter = _runner()
+    generation = _Generation(
+        [
+            _call("vla_act", instruction="grasp cup", max_actions=1),
+            _call("finish", status="success", summary="first phase complete"),
+        ]
+    )
+    stages = _Stages(runner, generation, [("grasp", ("vla_act", "finish"))])
+    runner.bind_runtime(stages)
+
+    runner(interaction)
+
+    assert len(generation.requests) == 2
+    assert len(adapter.calls) == 1
+    assert interaction.policy_steps == 1
+    assert not backend.success
+    first, finish = (turn.environment_transition for turn in stages.results[0].turns)
+    assert not first.done
+    assert finish.done and finish.termination_reason == "final"
+    assert finish.success is None
+    assert finish.metadata["workflow_stage"]["output_text"] == "first phase complete"
+    assert finish.metadata["observation"]["environment_terminated"] is False
+
+
 def test_total_turn_budget_counts_prose_across_stages_and_has_exact_evidence():
     interaction, _backend = _interaction()
     runner, _adapter = _runner(budget=2)

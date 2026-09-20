@@ -34,6 +34,7 @@ PERCEPTION_TOOL_IDS = _PERCEPTION_TOOL_IDS
 # inspection capability the controller's attach-only Backend view does not
 # expose.
 EVALUATION_TOOL_IDS = (
+    "control_arm",
     _VLA_ACT_TOOL_ID,
     *_PRIMITIVE_TOOL_IDS,
     _VIEW_ENV_STATE_TOOL_ID,

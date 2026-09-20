@@ -19,8 +19,10 @@ the reverse dependency would create a cycle at the composition boundary.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from inspect import getattr_static
+from typing import Any
 
 from alphaapollo.common.execution.robotics.protocol import (
     RobotBackend,
@@ -483,6 +485,15 @@ class ControllerBackendProxy:
         self._require_initialized()
         transition = self._interaction.execute_policy(action)
         return self._interaction._proxy_transition(transition)
+
+    def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
+        """Forward optional controller geometry without spending policy steps."""
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        preview = getattr(self._interaction._backend, "preview_actions", None)
+        if not callable(preview):
+            raise RuntimeError("this backend does not support nominal controller-target preview")
+        return preview(actions)
 
     def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
         """Forward stored-pixel geometry with the attachment's policy step clock.

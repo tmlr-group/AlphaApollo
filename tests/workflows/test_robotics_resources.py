@@ -18,7 +18,6 @@ import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows._resources.runtime as runtime_resources
 import alphaapollo.workflows._robotics.backends as robot_backends
 import alphaapollo.workflows._robotics.deployment as robot_deployment
-import alphaapollo.workflows._robotics.methods as robot_methods
 import alphaapollo.workflows._robotics.providers as robot_providers
 import alphaapollo.workflows.resources as resources_module
 from alphaapollo.common.execution.robotics import PublicRobotObservation
@@ -1375,7 +1374,7 @@ def test_perception_identity_distinguishes_two_services() -> None:
     compared or audited.
     """
 
-    identity = robot_methods._robotics_perception_identity(
+    identity = robot_providers._perception_spec(
         {
             "type": "mcp",
             "options": {
@@ -1385,9 +1384,11 @@ def test_perception_identity_distinguishes_two_services() -> None:
                 "timeout_s": 45,
                 "segment_tool_name": "sam_segment",
             },
-        }
-    )
-    other = robot_methods._robotics_perception_identity(
+        },
+        where="driver.options.perception",
+        require_model=True,
+    ).identity()
+    other = robot_providers._perception_spec(
         {
             "type": "mcp",
             "options": {
@@ -1397,8 +1398,10 @@ def test_perception_identity_distinguishes_two_services() -> None:
                 "timeout_s": 45,
                 "segment_tool_name": "sam_segment",
             },
-        }
-    )
+        },
+        where="driver.options.perception",
+        require_model=True,
+    ).identity()
 
     assert identity != other, "two models share one identity"
     assert identity["provider"] == "sam3-hf"
@@ -1410,21 +1413,23 @@ def test_perception_identity_distinguishes_two_services() -> None:
 
 def test_perception_identity_rejects_an_mcp_provider_without_a_model() -> None:
     with pytest.raises(ConfigError, match=r"missing required keys: \['model'\]"):
-        robot_methods._robotics_perception_identity(
+        robot_providers._perception_spec(
             {
                 "type": "mcp",
                 "options": {
                     "endpoint": "http://127.0.0.1:8003/mcp",
                     "provider": "sam3",
                 },
-            }
-        )
+            },
+            where="driver.options.perception",
+            require_model=True,
+        ).identity()
 
 
 def test_perception_identity_is_location_and_credential_free() -> None:
     """The manifest is published evidence; the endpoint says where, not what."""
 
-    identity = robot_methods._robotics_perception_identity(
+    identity = robot_providers._perception_spec(
         {
             "type": "mcp",
             "options": {
@@ -1432,17 +1437,13 @@ def test_perception_identity_is_location_and_credential_free() -> None:
                 "provider": "sam3",
                 "model": "facebook/sam3",
             },
-        }
-    )
+        },
+        where="driver.options.perception",
+        require_model=True,
+    ).identity()
 
     assert "10.0.0.5" not in json.dumps(identity)
     assert "endpoint" not in json.dumps(identity)
-
-
-def test_absent_perception_carries_no_identity_key() -> None:
-    """A perception-off method identity keeps the representation it always had."""
-
-    assert robot_methods._robotics_perception_identity(None) is None
 
 
 def test_a_driver_perception_error_names_the_key_the_operator_wrote(tmp_path: Path) -> None:

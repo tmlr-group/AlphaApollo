@@ -22,10 +22,10 @@ alphaapollo/workflows/
 ├── _robotics/        # Robotics resource wiring; implementations remain in Common/Reasoning.
 │   ├── openpi_service/ # Installed LIBERO OpenPI launcher, preflight, and model-server wrapper.
 │   ├── resources.py  # Evaluation validation, resource ownership, delayed Backend activation.
-│   ├── methods.py    # Direct, single-Agent, configured-Workflow binding and method identity.
+│   ├── methods.py    # Resolved evaluation method options, binding, and method identity.
 │   ├── environment.py # Ordinary Workflow task-to-Episode/RobotEnvironment integration.
 │   ├── backends.py   # Simulator backend validation and construction.
-│   ├── providers.py  # VLA/perception validation and construction.
+│   ├── providers.py  # VLA construction; resolved perception options, construction, identity.
 │   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
 │   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
 │   ├── workflow.py   # Shared WorkflowExecutor adapter within a borrowed Episode.
@@ -61,6 +61,13 @@ Import `ExecutionResources`, `RobotEvaluationResources`, `compose_resources`,
 `compose_robotics_evaluation_resources`, and `validate_composition_config` from
 `resources.py`. Public constructors validate the complete composition and pass
 resolved Verifier bindings to internal builders before starting resources.
+Robotics evaluation also resolves driver limits, runtime selection, tool grants,
+and perception options before acquiring resources. Method builders and identity
+projection consume those same records; perception transport defaults live beside
+the provider constructor. Existing sparse identity fields remain unchanged.
+Single-Agent records retain the selected GPT-6 review prompt, action limit,
+runtime settings, and image frame. Both VLA-backed and no-deployment composition
+pass the resolved record to the same method builder.
 Internal resource modules never call back into this public composition layer;
 the shared `_resources` package has no Robotics dependency.
 

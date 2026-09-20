@@ -83,6 +83,7 @@ def _compose(
     owned = []
     method, identity = robot_methods._build_robotics_workflow_method(
         config,
+        spec=robot_methods._validate_robotics_workflow_options(config, verifier_specs),
         verifier_specs=verifier_specs,
         adapter=adapter,
         load_artifact=lambda _ref: b"",

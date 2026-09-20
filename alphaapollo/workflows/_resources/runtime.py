@@ -378,6 +378,20 @@ def _external_session_options(
 
     options = _thaw_json(resource.options)
     session = dict(options.get("session", {}))
+    if options["agent"] == "codex_app_server":
+        if not environment_backed or not tool_ids:
+            raise ConfigError(f"{where} codex_app_server requires Environment-owned tools")
+        if options.get("reuse_workspace", False):
+            raise ConfigError(f"{where} codex_app_server requires a fresh workspace per episode")
+        if "tools" in session:
+            raise ConfigError(f"{where} declare tools in options.tools, not options.session.tools")
+        if session.get("model", options["model"]) != options["model"]:
+            raise ConfigError(f"{where}.options.model and options.session.model must match")
+        session["model"] = options["model"]
+        session["tools"] = tuple(tool_ids)
+        # This session dispatches dynamic calls through the Environment socket
+        # directly. It must not also expose an MCP copy of the same tools.
+        return session
     if options["agent"] == "codex_via_pi":
         runtime_model = options["model"]
         session_model = session.get("model")

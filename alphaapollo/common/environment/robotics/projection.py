@@ -229,6 +229,28 @@ def observation_to_payload(observation: PublicRobotObservation) -> dict[str, Any
     return agent_observation_payload(observation)
 
 
+def direct_pose_proprioception(observation: PublicRobotObservation) -> dict[str, Any]:
+    """Expose only the robot measurements needed to choose an absolute EEF target."""
+
+    proprio = observation.proprioception
+    if (
+        proprio is None
+        or proprio.end_effector_position_m is None
+        or proprio.end_effector_quaternion_xyzw is None
+    ):
+        raise ValueError("control_arm requires measured EEF position and orientation in feedback")
+    return {
+        "end_effector_position_m": list(proprio.end_effector_position_m),
+        "end_effector_quaternion_xyzw": list(proprio.end_effector_quaternion_xyzw),
+        "end_effector_frame": proprio.end_effector_frame,
+        "gripper_joint_positions_m": (
+            None
+            if proprio.gripper_joint_positions_m is None
+            else list(proprio.gripper_joint_positions_m)
+        ),
+    }
+
+
 def agent_tool_response_payload(
     result: ToolResponse | ToolError,
     *,
@@ -335,6 +357,7 @@ _PERCEPTION_TOOL_IDS = frozenset({"segment", "detect_objects"})
 # about 6 KiB. Keep their per-instance contract intact within a bounded 8 KiB
 # result; errors and other tools retain the shared 1 KiB stream limit.
 MAX_PERCEPTION_RESULT_BYTES = 8 * 1024
+MAX_REVIEW_RESULT_BYTES = 64 * 1024
 _PRIMITIVE_TOOL_IDS = frozenset({"set_gripper", "retreat", "move_to", "rotate_wrist"})
 
 _PUBLIC_PROPRIO_FIELDS = frozenset(
@@ -404,10 +427,12 @@ def _project_tool_result(tool_id: str, output: Mapping[str, Any] | None) -> dict
     if output is None:
         return {}
 
-    if tool_id == _VLA_TOOL_ID:
+    if tool_id in {_VLA_TOOL_ID, "control_arm"}:
+        if output.get("review_protocol") == "gpt6_vla_review_v1":
+            return _project_review_result(output)
         return _copy_fields(
             output,
-            {"actions_executed", "simulator_steps_executed"},
+            {"actions_executed", "simulator_steps_executed", "episode_steps_used"},
         )
     if tool_id in {"inspect_image", "review_history"}:
         return _copy_fields(output, {"available_ids", "frames", "camera", "bbox"})
@@ -525,6 +550,70 @@ def _bound_perception_items(result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _project_review_result(output: Mapping[str, Any]) -> dict[str, Any]:
+    """Expose candidate control and review evidence, never provider provenance."""
+    result = _copy_fields(
+        output,
+        {
+            "review_protocol",
+            "phase",
+            "proposal_id",
+            "episode_steps_used",
+            "simulator_steps_executed",
+            "mode",
+            "reason",
+            "actions_requested",
+            "actions_executed",
+            "source",
+            "discarded_proposal_steps",
+        },
+    )
+    if "candidate_actions" in output:
+        result["candidate_actions"] = [
+            _copy_fields(action, {"kind", "values"})
+            for action in output["candidate_actions"]
+            if isinstance(action, Mapping)
+        ]
+    preview = output.get("preview")
+    if isinstance(preview, Mapping):
+        result["preview"] = _copy_fields(preview, {"kind", "frame", "limitations"})
+        result["preview"]["steps"] = [
+            _copy_fields(step, {"position", "quaternion_xyzw", "gripper_closed"})
+            for step in preview.get("steps", ())
+            if isinstance(step, Mapping)
+        ]
+    assessment = output.get("assessment")
+    if isinstance(assessment, Mapping):
+        result["assessment"] = _copy_fields(
+            assessment,
+            {
+                "current_subgoal",
+                "execution_status",
+                "execution_evidence",
+                "expected_next_intent",
+                "predicted_next_intent",
+                "intent_status",
+                "intent_evidence",
+            },
+        )
+        progress = assessment.get("task_progress")
+        if isinstance(progress, Mapping):
+            result["assessment"]["task_progress"] = _copy_fields(
+                progress, {"verified_completed", "currently_attempting", "remaining"}
+            )
+    previous = output.get("previous_result")
+    if isinstance(previous, Mapping):
+        # Only one previous decision is needed; never carry recursively nested history.
+        result["previous_result"] = _project_review_result(
+            {key: value for key, value in previous.items() if key != "previous_result"}
+        )
+    elif "previous_result" in output:
+        result["previous_result"] = None
+    if len(json.dumps(result, sort_keys=True).encode("utf-8")) > MAX_REVIEW_RESULT_BYTES:
+        raise ValueError("GPT-6 review result exceeds the complete proposal feedback budget")
+    return result
+
+
 def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Limit retained feedback fields in place and return the same payload dict.
 
@@ -545,6 +634,13 @@ def _bound_agent_payload(payload: dict[str, Any]) -> dict[str, Any]:
         value = payload[key]
         text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
         limit = MAX_OBSERVATION_STREAM_BYTES
+        if (
+            key == "result"
+            and isinstance(value, Mapping)
+            and value.get("review_protocol") == "gpt6_vla_review_v1"
+            and payload.get("exit_code") == 0
+        ):
+            limit = MAX_REVIEW_RESULT_BYTES
         if (
             key == "result"
             and payload.get("tool_id") in _PERCEPTION_TOOL_IDS
@@ -604,6 +700,7 @@ def load_observation_image_blocks(
     *,
     bbox: list[float] | None = None,
     overlay: Mapping[str, Any] | None = None,
+    image_frame: str = "upright",
 ) -> tuple[Mapping[str, Any], ...]:
     """Resolve image artifacts while the environment can isolate failures.
 
@@ -618,6 +715,10 @@ def load_observation_image_blocks(
         raise TypeError("observation must be a PublicRobotObservation")
     if not callable(load_artifact):
         raise TypeError("load_artifact must be callable")
+    if image_frame not in {"upright", "libero_policy"}:
+        raise ValueError("image_frame must be 'upright' or 'libero_policy'")
+    if image_frame == "libero_policy" and (bbox is not None or overlay is not None):
+        raise ValueError("libero_policy feedback does not support pixel crops or overlays")
     if overlay is not None and not any(
         v.name == overlay.get("camera") and v.artifact_ref.id == overlay.get("source_artifact_id")
         for v in observation.rgb_views
@@ -647,7 +748,11 @@ def load_observation_image_blocks(
             raise TypeError(f"image artifact {ref.id!r} loader must return bytes")
         if not data:
             raise ValueError(f"image artifact {ref.id!r} is empty")
-        corrected = _upright_png(data, orientation)
+        corrected = (
+            _libero_policy_png(data, orientation)
+            if image_frame == "libero_policy"
+            else _upright_png(data, orientation)
+        )
         if corrected is not None:
             # The corrected copy is a PNG regardless of what was stored, so the
             # data URL has to say so rather than repeat the artifact's type.
@@ -674,6 +779,27 @@ def load_observation_image_blocks(
             }
         )
     return tuple(blocks)
+
+
+def _libero_policy_png(data: bytes, orientation: RobotImageOrientation | None) -> bytes:
+    """Match the standalone GPT Direct script: raw[::-1, ::-1] on both cameras.
+
+    This opt-in model feedback frame is distinct from the upright calibration
+    frame used by pixel-based perception tools. Never relabel stored artifacts.
+    """
+    import io
+
+    from PIL import Image
+
+    if orientation != RobotImageOrientation.RAW:
+        raise ValueError("libero_policy feedback requires explicitly raw LIBERO frames")
+    _reject_oversized_frame(data)
+    with Image.open(io.BytesIO(data)) as image:
+        _reject_oversized_frame(data, size=image.size)
+        result = image.transpose(Image.Transpose.ROTATE_180).convert("RGB")
+        buffer = io.BytesIO()
+        result.save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 def _crop_png(data: bytes, bbox: list[float]) -> bytes:
