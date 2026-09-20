@@ -308,7 +308,11 @@ controller's final valid outcome has been persisted, including normal completion
 and shared-budget stops. Existing memory store and cross-run rules apply:
 enabling persistent `cross_run` also shares same-task memory across replicas;
 formal evaluation still rejects memory. Existing `workflow: null` Direct and
-single-Agent recipes are unchanged.
+single-Agent recipe syntax is unchanged. Both single-Agent and configured
+Workflow evaluation now remember the accepted controller outcome, including a
+valid task failure. Per-Episode recall and settlement diagnostics share
+`workflow-memory.jsonl`; see the [memory handoff](../design/robotics-episode-memory-handoff.md)
+for their meaning and the distinction between a completed and unconfirmed write.
 
 See [Workflow configuration](../../examples/robotics/README.md#workflow-configuration)
 for role/tool boundaries, topology editing, retry semantics and evidence. Use

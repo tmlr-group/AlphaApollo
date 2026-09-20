@@ -928,6 +928,7 @@ def _robotics_memory_identity(memory: object) -> dict[str, Any] | None:
     if not isinstance(memory, MemoryConfig):
         raise ConfigError("run.memory must be a MemoryConfig")
     identity: dict[str, Any] = {
+        "outcome_projection": "controller_v1",
         "adapter": memory.adapter,
         "mode": memory.mode,
         "profile": memory.profile,
