@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.execution.tools.robotics.perception import PerceptionCapabilities
 from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
 from alphaapollo.reasoning.robotics.methods.agentic import (
     PERCEPTION_TOOL_IDS,
@@ -218,7 +219,10 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
             )
     perception_spec = (
         providers._perception_spec(
-            perception, where="driver.options.perception", require_model=True
+            perception,
+            where="driver.options.perception",
+            require_model=True,
+            default_capabilities=PerceptionCapabilities(point_prompts=False),
         )
         if perception is not None
         else None
@@ -379,7 +383,10 @@ def _validate_robotics_workflow_options(
         )
     perception_spec = (
         providers._perception_spec(
-            perception, where="driver.options.perception", require_model=True
+            perception,
+            where="driver.options.perception",
+            require_model=True,
+            default_capabilities=PerceptionCapabilities(point_prompts=False),
         )
         if perception is not None
         else None
@@ -584,6 +591,7 @@ def _build_agent_method(
         memory=build_robotics_episode_memory(config, root=root),
         tool_ids=granted_tools,
         perception_provider=perception_provider,
+        perception_capabilities=(None if spec.perception is None else spec.perception.capabilities),
         gpt6_review=spec.gpt6_review,
     )
     # Same tuple the Environment publishes, so the schema the model is
@@ -824,6 +832,7 @@ def _build_robotics_workflow_method(
         memory=build_robotics_episode_memory(config, root=root),
         tool_ids=tool_ids,
         perception_provider=perception_provider,
+        perception_capabilities=(None if spec.perception is None else spec.perception.capabilities),
     )
     specs = {spec.tool_id: spec for spec in bridge.tool_specs()}
     runtimes: dict[str, Any] = {}

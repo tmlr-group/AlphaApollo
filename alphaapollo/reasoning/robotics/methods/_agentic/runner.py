@@ -9,10 +9,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from alphaapollo.common.environment.robotics import RobotEnvironment
+from alphaapollo.common.execution.tools.robotics.perception import (
+    PerceptionCapabilities,
+    perception_tool_spec,
+)
 from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 
 if TYPE_CHECKING:
@@ -35,24 +38,6 @@ from alphaapollo.reasoning.robotics.methods._agentic.vla_provider import (
     AgenticVLAProvider,
     _PublicVLAAdapter,
 )
-
-
-def _without_point_prompt(spec: Any) -> Any:
-    """Drop ``segment``'s optional point prompt from a published schema."""
-
-    if spec.tool_id != "segment":
-        return spec
-    from alphaapollo.common.execution.tools.robotics._shared import thaw_json
-
-    # A ToolSpec nests frozen mappings, which neither deepcopy nor json accept.
-    parameters = thaw_json(spec.parameters)
-    properties = parameters.get("properties")
-    if not isinstance(properties, Mapping) or "point" not in properties:
-        return spec
-    parameters["properties"] = {
-        name: value for name, value in properties.items() if name != "point"
-    }
-    return replace(spec, parameters=parameters)
 
 
 class _DetachedPerceptionProvider:
@@ -208,6 +193,7 @@ class RuntimeAgentEpisodeRunner:
         memory: EpisodeMemory | None = None,
         tool_ids: Sequence[str] = _DEFAULT_TOOL_IDS,
         perception_provider: PerceptionProvider | None = None,
+        perception_capabilities: PerceptionCapabilities | None = None,
         image_frame: str = "upright",
         gpt6_review: bool = False,
     ) -> None:
@@ -238,6 +224,11 @@ class RuntimeAgentEpisodeRunner:
                 f"grant one of {list(_PERCEPTION_TOOL_IDS)} or remove the provider"
             )
         self._perception_provider = perception_provider
+        if perception_capabilities is None:
+            perception_capabilities = PerceptionCapabilities(point_prompts=False)
+        if not isinstance(perception_capabilities, PerceptionCapabilities):
+            raise TypeError("perception_capabilities must be PerceptionCapabilities")
+        self._perception_capabilities = perception_capabilities
         if adapter is None and "vla_act" in self._tool_ids:
             raise ValueError("vla_act requires a VLA adapter")
         if adapter is not None and not isinstance(adapter, _PublicVLAAdapter):
@@ -335,11 +326,9 @@ class RuntimeAgentEpisodeRunner:
         published = tuple(
             narrowed if spec.tool_id == narrowed.tool_id else spec for spec in granted
         )
-        # Same reason as the action bound above: the shipped perception service
-        # answers text queries only and rejects a point prompt outright, so
-        # advertising one costs a turn to an argument error the model could not
-        # have known about.
-        return tuple(_without_point_prompt(spec) for spec in published)
+        return tuple(
+            perception_tool_spec(spec, self._perception_capabilities) for spec in published
+        )
 
     def environment_factory(self, _task: object) -> object:
         return _EvaluationFinishEnvironment(self._build_environment())
@@ -412,6 +401,7 @@ class RuntimeAgentEpisodeRunner:
                 if self._perception_provider is None
                 else _DetachedPerceptionProvider(self._perception_provider)
             ),
+            perception_capabilities=self._perception_capabilities,
             vla_default_max_actions=self._max_vla_actions,
             vla_max_actions_limit=self._max_vla_actions,
             overrides=overrides,

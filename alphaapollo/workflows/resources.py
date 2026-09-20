@@ -254,9 +254,21 @@ def _runtime_tool_schemas(
     from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
 
     if config.environment.type == "robotics":
-        from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+        from alphaapollo.common.execution.tools.robotics import (
+            ROBOTICS_TOOL_SPECS,
+            PerceptionCapabilities,
+            perception_tool_spec,
+        )
+        from alphaapollo.workflows._robotics.providers import _perception_spec
 
-        catalog = ToolCatalog((*list_tool_specs(include_internal=True), *ROBOTICS_TOOL_SPECS))
+        configured = config.environment.options.get("providers", {}).get("perception")
+        capabilities = (
+            PerceptionCapabilities()
+            if configured is None
+            else _perception_spec(configured).capabilities
+        )
+        specs = tuple(perception_tool_spec(spec, capabilities) for spec in ROBOTICS_TOOL_SPECS)
+        catalog = ToolCatalog((*list_tool_specs(include_internal=True), *specs))
     else:
         catalog = ToolCatalog()
     return environment_resources._tool_schemas(

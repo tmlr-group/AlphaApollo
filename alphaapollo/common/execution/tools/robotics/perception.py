@@ -12,7 +12,7 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from statistics import median
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -34,6 +34,7 @@ from alphaapollo.common.execution.tools.robotics._shared import (
     object_schema,
     public_observation_payload,
     runtime_failure,
+    thaw_json,
 )
 
 PERCEPTION_TOOL_SOURCE = "AlphaApollo robotics semantic perception tools"
@@ -118,6 +119,78 @@ DETECT_OBJECTS_SPEC = ToolSpec(
 )
 
 PerceptionOperation = Literal["segment", "detect_objects"]
+
+
+@dataclass(frozen=True, slots=True)
+class PerceptionCapabilities:
+    """Declared capabilities of one provider binding, not a server attestation.
+
+    ``cameras=None`` permits any existing public camera. A finite tuple narrows
+    that selection; the default must belong to it. The general tool contract
+    accepts point prompts, while evaluation supplies its legacy text-only
+    default explicitly when no declaration was configured.
+    """
+
+    point_prompts: bool = True
+    cameras: tuple[str, ...] | None = None
+    default_camera: str = "fixed_camera"
+
+    def __post_init__(self) -> None:
+        if type(self.point_prompts) is not bool:
+            raise TypeError("point_prompts must be a bool")
+        if not isinstance(self.default_camera, str) or not self.default_camera.strip():
+            raise ValueError("default_camera must be a non-empty public camera name")
+        if self.cameras is not None:
+            if isinstance(self.cameras, (str, bytes)) or not isinstance(self.cameras, Sequence):
+                raise TypeError("cameras must be a sequence of public camera names or null")
+            cameras = tuple(self.cameras)
+            if not cameras or any(
+                not isinstance(name, str) or not name.strip() for name in cameras
+            ):
+                raise ValueError("cameras must contain non-empty public camera names")
+            if len(set(cameras)) != len(cameras):
+                raise ValueError("cameras must not contain duplicate names")
+            if self.default_camera not in cameras:
+                raise ValueError("default_camera must belong to cameras")
+            object.__setattr__(self, "cameras", cameras)
+
+    def validate_selection(self, *, point: object, camera: object) -> None:
+        """Reject an unavailable request before observation or provider work."""
+
+        if point is not None and not self.point_prompts:
+            raise ValueError("perception binding does not support point prompts")
+        if not isinstance(camera, str) or not camera.strip():
+            raise ValueError("camera must be a non-empty public camera name")
+        if self.cameras is not None and camera not in self.cameras:
+            raise ValueError(f"perception binding does not support camera {camera!r}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "point_prompts": self.point_prompts,
+            "cameras": None if self.cameras is None else list(self.cameras),
+            "default_camera": self.default_camera,
+        }
+
+
+def perception_tool_spec(spec: ToolSpec, capabilities: PerceptionCapabilities) -> ToolSpec:
+    """Publish the same declared limits enforced by the bound perception tools."""
+
+    if not isinstance(capabilities, PerceptionCapabilities):
+        raise TypeError("capabilities must be PerceptionCapabilities")
+    if spec.tool_id not in {SEGMENT_SPEC.tool_id, DETECT_OBJECTS_SPEC.tool_id}:
+        return spec
+    if capabilities == PerceptionCapabilities():
+        return spec
+    parameters = thaw_json(spec.parameters)
+    properties = parameters["properties"]
+    if not capabilities.point_prompts:
+        properties.pop("point", None)
+    properties["camera"]["description"] = (
+        f"Existing public camera name from rgb_views; defaults to {capabilities.default_camera}."
+    )
+    if capabilities.cameras is not None:
+        properties["camera"]["enum"] = list(capabilities.cameras)
+    return replace(spec, parameters=parameters)
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,8 +299,11 @@ class PerceptionTools:
     provider: PerceptionProvider
     episode: RobotEpisode
     default_min_score: float = 0.2
+    capabilities: PerceptionCapabilities = PerceptionCapabilities()
 
     def __post_init__(self) -> None:
+        if not isinstance(self.capabilities, PerceptionCapabilities):
+            raise TypeError("capabilities must be PerceptionCapabilities")
         if not isinstance(self.provider, PerceptionProvider):
             raise TypeError("provider must implement PerceptionProvider")
         if not is_robot_episode(self.episode):
@@ -348,12 +424,13 @@ class PerceptionTools:
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         if request.tool_id not in (SEGMENT_SPEC.tool_id, DETECT_OBJECTS_SPEC.tool_id):
             raise ValueError(f"PerceptionTools cannot execute {request.tool_id!r}")
-        raw_point = request.arguments.get("point")
-        point = None if raw_point is None else tuple(raw_point)
         try:
+            raw_point = request.arguments.get("point")
+            camera = request.arguments.get("camera", self.capabilities.default_camera)
+            self.capabilities.validate_selection(point=raw_point, camera=camera)
+            point = None if raw_point is None else tuple(raw_point)
             observation = self.episode.observe()
             source_steps = self.episode.status().episode_steps_used
-            camera = request.arguments.get("camera", "fixed_camera")
             view = next((v for v in observation.rgb_views if v.name == camera), None)
             if camera != "fixed_camera" and view is None:
                 raise ValueError(f"observation has no camera {camera!r}")
@@ -430,10 +507,12 @@ class PerceptionTools:
 __all__ = [
     "DETECT_OBJECTS_SPEC",
     "PERCEPTION_TOOL_SOURCE",
+    "PerceptionCapabilities",
     "PerceptionOperation",
     "PerceptionProvider",
     "PerceptionRequest",
     "PerceptionResult",
     "PerceptionTools",
+    "perception_tool_spec",
     "SEGMENT_SPEC",
 ]

@@ -32,10 +32,12 @@ from alphaapollo.common.execution.tools.robotics.observations import OBSERVATION
 from alphaapollo.common.execution.tools.robotics.perception import (
     DETECT_OBJECTS_SPEC,
     SEGMENT_SPEC,
+    PerceptionCapabilities,
     PerceptionProvider,
     PerceptionRequest,
     PerceptionResult,
     PerceptionTools,
+    perception_tool_spec,
 )
 from alphaapollo.common.execution.tools.robotics.primitives import (
     MOVE_TO_SPEC,
@@ -72,10 +74,12 @@ __all__ = [
     "MCPVLAProvider",
     "MOVE_TO_SPEC",
     "PRIMITIVE_TOOL_SOURCE",
+    "PerceptionCapabilities",
     "PerceptionProvider",
     "PerceptionRequest",
     "PerceptionResult",
     "PerceptionTools",
+    "perception_tool_spec",
     "PrimitiveFault",
     "PrimitiveTools",
     "RETREAT_SPEC",

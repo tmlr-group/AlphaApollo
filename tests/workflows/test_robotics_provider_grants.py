@@ -25,7 +25,7 @@ def test_provider_free_grants_validate_and_construct_without_providers(
     raw["environment"] = {"type": "robotics", "options": options}
     raw["workflow"]["roles"][0]["tools"] = list(tools)
     monkeypatch.setattr(providers, "_robotics_vla_provider", _unexpected)
-    monkeypatch.setattr(providers, "_robotics_perception_provider", _unexpected)
+    monkeypatch.setattr(providers._PerceptionSpec, "build", _unexpected)
     resources.validate_composition_config(parse_run_config(raw))
     owned = environment._robotics_environment(_robot_task(tools=tools), options)
     owned.close()
@@ -43,7 +43,7 @@ def test_missing_granted_provider_fails_before_resource_acquisition(
     raw["workflow"]["roles"][0]["tools"] = list(tools)
     monkeypatch.setattr(backends, "_fake_robot_backend", _unexpected)
     monkeypatch.setattr(providers, "_robotics_vla_provider", _unexpected)
-    monkeypatch.setattr(providers, "_robotics_perception_provider", _unexpected)
+    monkeypatch.setattr(providers._PerceptionSpec, "build", _unexpected)
     message = rf"requires environment.options.providers.{missing}"
     with pytest.raises(ConfigError, match=message):
         resources.compose_resources(parse_run_config(raw))
@@ -60,7 +60,9 @@ def test_unused_configured_provider_is_not_acquired_and_used_provider_closes_onc
     options = _robotics_options()
     factory_name = f"_robotics_{kind}_provider"
     unused = "perception" if kind == "vla" else "vla"
-    original = getattr(providers, factory_name)
+    factory_owner = providers if kind == "vla" else providers._PerceptionSpec
+    factory_name = factory_name if kind == "vla" else "build"
+    original = getattr(factory_owner, factory_name)
     closed = []
 
     def tracked(resource):
@@ -68,8 +70,11 @@ def test_unused_configured_provider_is_not_acquired_and_used_provider_closes_onc
         provider.close = lambda: closed.append(provider)
         return provider
 
-    monkeypatch.setattr(providers, factory_name, tracked)
-    monkeypatch.setattr(providers, f"_robotics_{unused}_provider", _unexpected)
+    monkeypatch.setattr(factory_owner, factory_name, tracked)
+    if unused == "vla":
+        monkeypatch.setattr(providers, "_robotics_vla_provider", _unexpected)
+    else:
+        monkeypatch.setattr(providers._PerceptionSpec, "build", _unexpected)
     owned = environment._robotics_environment(_robot_task(tools=tools), options)
     owned.close()
     owned.close()
@@ -90,7 +95,7 @@ def test_empty_grant_keeps_existing_permission_refusal_and_finish_boundary(monke
     options = _robotics_options()
     task = _robot_task()
     monkeypatch.setattr(providers, "_robotics_vla_provider", _unexpected)
-    monkeypatch.setattr(providers, "_robotics_perception_provider", _unexpected)
+    monkeypatch.setattr(providers._PerceptionSpec, "build", _unexpected)
     owned = environment._robotics_environment(task, options)
     try:
         owned.init(
@@ -147,7 +152,7 @@ def test_partial_provider_failure_closes_acquired_provider_and_episode(monkeypat
         raise RuntimeError("perception unavailable")
 
     monkeypatch.setattr(providers, "_robotics_vla_provider", tracked)
-    monkeypatch.setattr(providers, "_robotics_perception_provider", unavailable)
+    monkeypatch.setattr(providers._PerceptionSpec, "build", unavailable)
     monkeypatch.setattr(backends, "_fake_robot_backend", tracked_backend)
     with pytest.raises(RuntimeError, match="perception unavailable"):
         environment._robotics_environment(_robot_task(tools=("vla_act", "segment")), options)

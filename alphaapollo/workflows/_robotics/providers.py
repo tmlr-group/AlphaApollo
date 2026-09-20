@@ -24,6 +24,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from alphaapollo.common.execution.tools.robotics.perception import PerceptionCapabilities
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,
@@ -139,6 +140,7 @@ class _PerceptionSpec:
     timeout_s: int | float
     segment_tool_name: str
     detect_tool_name: str
+    capabilities: PerceptionCapabilities
 
     def build(self) -> object:
         options = self.resource.options
@@ -184,6 +186,10 @@ class _PerceptionSpec:
                 json.dumps(options, sort_keys=True, separators=(",", ":")).encode("utf-8")
             ).hexdigest()
             identity["identity_verified"] = True
+        if "capabilities" in options:
+            # This records the operator's binding declaration, independently
+            # of any fixture/model identity verification above.
+            identity["declared_capabilities"] = self.capabilities.to_dict()
         return identity
 
 
@@ -192,12 +198,17 @@ def _perception_spec(
     *,
     where: str = "environment.options.providers.perception",
     require_model: bool = False,
+    default_capabilities: PerceptionCapabilities | None = None,
 ) -> _PerceptionSpec:
+    if default_capabilities is None:
+        default_capabilities = PerceptionCapabilities()
+    if not isinstance(default_capabilities, PerceptionCapabilities):
+        raise TypeError("default_capabilities must be PerceptionCapabilities")
     resource = _nested_resource(value, where=where)
     if resource.type == "fake":
         options = _closed_options(
             resource.options,
-            allowed={"items", "provider", "model"},
+            allowed={"items", "provider", "model", "capabilities"},
             required=set(),
             where=f"{where}.options",
         )
@@ -209,7 +220,13 @@ def _perception_spec(
             model=options.get("model"),
         )
         return _PerceptionSpec(
-            resource, fixture._provider, fixture._model, 30.0, "segment", "detect_objects"
+            resource,
+            fixture._provider,
+            fixture._model,
+            30.0,
+            "segment",
+            "detect_objects",
+            _perception_capabilities(options, default_capabilities, where=where),
         )
     if resource.type != "mcp":
         raise ConfigError(f"{where}.type must be 'fake' or 'mcp', got {resource.type!r}")
@@ -222,6 +239,7 @@ def _perception_spec(
             "segment_tool_name",
             "detect_tool_name",
             "timeout_s",
+            "capabilities",
         },
         required={"endpoint", "provider", "model"} if require_model else {"endpoint", "provider"},
         where=f"{where}.options",
@@ -248,7 +266,25 @@ def _perception_spec(
         30.0 if timeout is None else timeout,
         options.get("segment_tool_name", "segment"),
         options.get("detect_tool_name", "detect_objects"),
+        _perception_capabilities(options, default_capabilities, where=where),
     )
+
+
+def _perception_capabilities(
+    options: Mapping[str, Any], default: PerceptionCapabilities, *, where: str
+) -> PerceptionCapabilities:
+    if "capabilities" not in options:
+        return default
+    declared = _closed_options(
+        options["capabilities"],
+        allowed={"point_prompts", "cameras", "default_camera"},
+        required=set(),
+        where=f"{where}.options.capabilities",
+    )
+    try:
+        return PerceptionCapabilities(**{**default.to_dict(), **declared})
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where}.options.capabilities: {exc}") from exc
 
 
 def _validate_robotics_provider(
@@ -338,11 +374,3 @@ def _robotics_vla_provider(value: object) -> object:
     if resource.type == "mcp":
         return _mcp_vla_provider(value)
     raise ConfigError(f"unsupported VLA provider type {resource.type!r}")
-
-
-def _robotics_perception_provider(
-    value: object,
-    *,
-    where: str = "environment.options.providers.perception",
-) -> object:
-    return _perception_spec(value, where=where).build()
