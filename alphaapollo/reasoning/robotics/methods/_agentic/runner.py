@@ -446,19 +446,7 @@ class RuntimeAgentEpisodeRunner:
             raise RuntimeError("Agent episode runner has no bound runtime")
         if self._interaction is not None:
             raise RuntimeError("Agent episode runner is single-consumer")
-        self._interaction = interaction
         self._provider = None
-        task = interaction.task
-        metadata = dict(task.backend_metadata)
-        metadata.pop("initial_state_index", None)
-        payload = {
-            "instruction": task.instruction,
-            "benchmark": task.benchmark,
-            "environment_version": task.environment_version,
-            "backend_metadata": metadata,
-            "initial_state_index": interaction.reset_context.initial_state_index,
-            "simulator_seed": interaction.reset_context.simulator_seed,
-        }
         result: AgentResult | None = None
 
         def completed_evidence() -> dict[str, Any]:
@@ -482,29 +470,41 @@ class RuntimeAgentEpisodeRunner:
                     }
             return evidence
 
-        episode_id = interaction.reset_context.episode_id
-        task_metadata: dict[str, Any] = {
-            "session_id": episode_id,
-            "actor": "robotics-agent",
-        }
-        # Rollouts of one benchmark task are separate prepared rows -- one per
-        # initial state -- so the row id cannot key evidence between them. The
-        # task identity the evaluator schedules by is suite plus task index.
-        task_key = _episode_task_key(task, metadata)
-        if self._memory is not None:
-            # The Environment authors the first model message from the public
-            # instruction, so recall travels beside it rather than inside the
-            # prompt: the runtime appends this block after the environment
-            # content and the Environment never sees it.
-            recalled = self._memory.recall(
-                task_key=task_key,
-                instruction=task.instruction,
-                episode_id=episode_id,
-            )
-            if recalled:
-                task_metadata["agent_memory_context"] = recalled
-
+        self._interaction = interaction
         try:
+            task = interaction.task
+            metadata = dict(task.backend_metadata)
+            metadata.pop("initial_state_index", None)
+            payload = {
+                "instruction": task.instruction,
+                "benchmark": task.benchmark,
+                "environment_version": task.environment_version,
+                "backend_metadata": metadata,
+                "initial_state_index": interaction.reset_context.initial_state_index,
+                "simulator_seed": interaction.reset_context.simulator_seed,
+            }
+            episode_id = interaction.reset_context.episode_id
+            task_metadata: dict[str, Any] = {
+                "session_id": episode_id,
+                "actor": "robotics-agent",
+            }
+            # Rollouts of one benchmark task are separate prepared rows -- one per
+            # initial state -- so the row id cannot key evidence between them. The
+            # task identity the evaluator schedules by is suite plus task index.
+            task_key = _episode_task_key(task, metadata)
+            if self._memory is not None:
+                # The Environment authors the first model message from the public
+                # instruction, so recall travels beside it rather than inside the
+                # prompt: the runtime appends this block after the environment
+                # content and the Environment never sees it.
+                recalled = self._memory.recall(
+                    task_key=task_key,
+                    instruction=task.instruction,
+                    episode_id=episode_id,
+                )
+                if recalled:
+                    task_metadata["agent_memory_context"] = recalled
+
             result = self._runtime.run(
                 AgentTask(
                     task_id=task.task_id,
