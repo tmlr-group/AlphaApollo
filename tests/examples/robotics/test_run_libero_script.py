@@ -31,7 +31,7 @@ from alphaapollo.workflows.run import _apply_override
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
 SCRIPT = REPOSITORY_ROOT / "examples/robotics/run_libero.sh"
-LAUNCHER = REPOSITORY_ROOT / "alphaapollo/workflows/_robotics/libero_cli.py"
+LAUNCHER = REPOSITORY_ROOT / "examples/robotics/run_libero.py"
 RUNS_DIR = REPOSITORY_ROOT / "examples/robotics/configs/runs"
 
 
@@ -66,7 +66,6 @@ def _copy_launcher_checkout(tmp_path: Path) -> tuple[Path, Path, Path]:
     script.parent.mkdir(parents=True)
     shutil.copy2(SCRIPT, script)
     launcher = checkout / LAUNCHER.relative_to(REPOSITORY_ROOT)
-    launcher.parent.mkdir(parents=True)
     shutil.copy2(LAUNCHER, launcher)
     shutil.copytree(RUNS_DIR, script.parent / "configs/runs")
     return checkout, script, launcher
@@ -554,12 +553,12 @@ def test_dry_run_needs_only_stdlib_and_writes_nothing(
             "-I",
             "-S",
             str(launcher),
-            str(checkout),
             "--openpi",
             deployment,
             "--dry-run",
         ],
         env=_environment(prepared_build, tmp_path),
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         check=False,

@@ -26,7 +26,6 @@ alphaapollo/workflows/
 │   ├── backends.py   # Simulator backend validation and construction.
 │   ├── providers.py  # VLA/perception validation and construction.
 │   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
-│   ├── libero_cli.py # Source-checkout LIBERO CLI recipe and override construction.
 │   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
 │   ├── workflow.py   # Shared WorkflowExecutor adapter within a borrowed Episode.
 │   └── ensemble.py   # Independent replicas, output selection, and aggregation.

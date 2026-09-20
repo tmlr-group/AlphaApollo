@@ -410,13 +410,15 @@ reused run directory fails immediately instead of after the OpenPI handshake.
 It adds no evaluation semantics: the Profile still owns benchmark rules and the
 controller still owns the Episode.
 
-The shell only locates this checkout and passes arguments to
-`alphaapollo/workflows/_robotics/libero_cli.py`. That standard-library-only
-entry selects the existing recipes and constructs overrides for
-`python -m alphaapollo.workflows.main`; it does not build resources or add a
-configuration system. Activate the evaluator's Python environment before using
-this launcher, including `--help` and `--dry-run`. Dry-run loads no optional
-Workflow/model dependencies and writes no temporary configuration.
+The shell locates the adjacent `run_libero.py` and forwards its arguments.
+That standard-library-only entry locates this checkout and the adjacent
+`configs/runs` recipes itself, then constructs overrides for
+`python -m alphaapollo.workflows.main`. The Workflow CLI owns complete
+configuration validation, resource construction, evaluation, and result semantics.
+Activate the evaluator's Python environment before using this launcher, including
+`--help` and `--dry-run`. Dry-run loads no optional Workflow/model dependencies
+and writes no temporary configuration. You can also invoke
+`python examples/robotics/run_libero.py` directly with the same options.
 
 ```bash
 ./examples/robotics/run_libero.sh --help
