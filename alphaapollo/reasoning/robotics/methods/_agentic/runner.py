@@ -267,6 +267,7 @@ class RuntimeAgentEpisodeRunner:
         self._runtime: object | None = None
         self._interaction: EpisodeInteraction | None = None
         self._provider: AgenticVLAProvider | None = None
+        self._evidence_environment: RobotEnvironment | None = None
 
     def bind_runtime(self, runtime: object) -> None:
         from alphaapollo.reasoning.runtime import AgentRuntime
@@ -411,7 +412,7 @@ class RuntimeAgentEpisodeRunner:
             RoboticsToolExecutor(executors),
             allowed_tool_ids=tuple(executors),
         )
-        return RobotEnvironment(
+        environment = RobotEnvironment(
             episode=episode,
             instruction=interaction.task.instruction,
             task_id=interaction.task.task_id,
@@ -424,7 +425,10 @@ class RuntimeAgentEpisodeRunner:
             tool_timeout_s=self._tool_timeout_s,
             load_artifact=self._load_artifact,
             image_frame=self._image_frame,
+            episode_execution_id=interaction.episode_execution_id,
         )
+        self._evidence_environment = environment
+        return environment
 
     def __call__(self, interaction: EpisodeInteraction) -> AgenticRunOutcome:
         from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask
@@ -437,6 +441,7 @@ class RuntimeAgentEpisodeRunner:
         if self._interaction is not None:
             raise RuntimeError("Agent episode runner is single-consumer")
         self._provider = None
+        self._evidence_environment = None
         result: AgentResult | None = None
 
         def completed_evidence() -> dict[str, Any]:
@@ -445,6 +450,8 @@ class RuntimeAgentEpisodeRunner:
                     list(self._provider.evidence) if self._provider is not None else []
                 )
             }
+            if self._evidence_environment is not None:
+                evidence["robotics_execution"] = self._evidence_environment.execution_evidence
             if result is not None:
                 workflow = result.metadata.get("workflow")
                 if workflow is not None:
@@ -564,8 +571,16 @@ class RuntimeAgentEpisodeRunner:
                 usage=usage,
                 evidence=evidence,
             )
-        except AgenticRunFailure:
-            raise
+        except AgenticRunFailure as exc:
+            if self._evidence_environment is None:
+                raise
+            raise AgenticRunFailure(
+                str(exc),
+                evidence={
+                    **exc.evidence,
+                    "robotics_execution": self._evidence_environment.execution_evidence,
+                },
+            ) from (exc.__cause__ or exc)
         except Exception as exc:
             raise AgenticRunFailure(
                 f"{type(exc).__name__}: {exc}",
@@ -573,3 +588,4 @@ class RuntimeAgentEpisodeRunner:
             ) from exc
         finally:
             self._interaction = None
+            self._evidence_environment = None

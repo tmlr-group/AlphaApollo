@@ -1086,3 +1086,74 @@ def test_malformed_agent_failure_payload_keeps_actions_without_inventing_a_decis
     assert len(result.actions) == len(result.action_attempts) == 2
     assert result.driver_attempts == ()
     assert "not_json" in result.error
+
+
+def test_execution_identity_exists_before_reset_and_survives_reset_failure(monkeypatch):
+    from alphaapollo.reasoning.robotics import controller
+    from alphaapollo.reasoning.robotics.manifests import build_episode_evidence_payload
+
+    events = []
+    ids = iter(("execution-first", "execution-retry"))
+
+    def identity():
+        value = next(ids)
+        events.append(value)
+        return value
+
+    class BrokenReset(FakeBackend):
+        def reset(self, task, context):
+            assert events[-1].startswith("execution-")
+            events.append("reset")
+            raise OSError("reset disconnected")
+
+    monkeypatch.setattr(controller, "uuid4", identity)
+    spec = _spec()
+    driver = _Driver(DriverDecision(stop_reason=DriverStopReason.COMPLETED))
+    first = run_robot_episode(spec, driver, BrokenReset(initial_observation=_observation()))
+    retry = run_robot_episode(
+        spec, driver, BrokenReset(initial_observation=_observation()), retry_ordinal=1
+    )
+    assert events == ["execution-first", "reset", "execution-retry", "reset"]
+    assert first.episode_execution_id != retry.episode_execution_id
+    assert (first.retry_ordinal, retry.retry_ordinal) == (0, 1)
+    assert first.spec.to_dict() == retry.spec.to_dict()
+    assert first.reset is None and not first.driver_attempts
+    assert driver.calls == 0
+    payload = build_episode_evidence_payload(retry, evaluator_identity="test")
+    assert payload["execution"]["episode_execution_id"] == "execution-retry"
+    assert payload["execution"]["retry_ordinal"] == 1
+    assert payload["result"]["error"] == "OSError: reset disconnected"
+
+
+def test_direct_driver_failure_exports_scope_without_a_decision():
+    from alphaapollo.reasoning.robotics.manifests import build_episode_evidence_payload
+
+    backend = FakeBackend(initial_observation=_observation(), transitions=(_transition(1),))
+    result = run_robot_episode(_spec(), _RaisingDriver(TimeoutError("transport")), backend)
+    payload = build_episode_evidence_payload(result, evaluator_identity="test")
+    attempt = payload["driver_attempts"][0]
+    assert attempt["decision"] is None
+    assert attempt["execution"]["episode_execution_id"] == result.episode_execution_id
+    assert attempt["execution"]["driver_call_id"] == f"{result.episode_execution_id}/driver/0"
+    assert "episode_execution_id" not in attempt["request"]
+    assert payload["action_attempts"][0]["backend_entered"] is True
+    assert payload["action_attempts"][0]["action_attempt_id"].endswith("/action/0")
+
+
+@pytest.mark.parametrize("phase", ["settling", "policy"])
+def test_backend_entry_is_preserved_when_execute_raises(phase):
+    class BrokenExecute(FakeBackend):
+        def execute(self, action):
+            if action.kind == "settle" and phase == "policy":
+                return super().execute(action)
+            raise TimeoutError("backend outcome unknown")
+
+    backend = BrokenExecute(initial_observation=_observation(), transitions=(_transition(1),))
+    result = run_robot_episode(_spec(), _Driver(DriverDecision(actions=(_action(),) * 2)), backend)
+    attempt = result.action_attempts[-1]
+    assert attempt.phase.value == phase
+    assert attempt.backend_entered is True
+    assert attempt.failure_stage == "backend_execute"
+    assert attempt.error == "TimeoutError: backend outcome unknown"
+    assert result.validity is EpisodeValidity.SYSTEM_INVALID
+    assert result.policy_steps == 0

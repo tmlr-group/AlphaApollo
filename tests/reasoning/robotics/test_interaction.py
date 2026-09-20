@@ -381,3 +381,58 @@ def test_proxy_execute_projects_nested_backend_transition_info() -> None:
 
     assert transition.info["official"] == {"success": False, "reward": 0.0}
     assert transition.info["episode_interaction"]["policy_steps_used"] == 1
+
+
+def test_pre_dispatch_refusal_does_not_claim_backend_entry():
+    interaction, backend = _started_interaction()
+    backend.execute(_action("bypass"))
+    with pytest.raises(RobotProtocolError, match="outside EpisodeInteraction"):
+        interaction.execute_policy(_action())
+    attempt = interaction.action_attempts[0]
+    assert attempt.backend_entered is False
+    assert attempt.failure_stage == "pre_dispatch"
+    assert not attempt.consumed
+
+
+def test_backend_observation_failure_keeps_confirmed_step_and_original_error():
+    class BrokenObservation(_CountingBackend):
+        def observe(self):
+            if self.steps_used == 2:
+                raise OSError("camera disconnected")
+            return super().observe()
+
+    interaction, _ = _started_interaction(backend_type=BrokenObservation)
+    with pytest.raises(OSError, match="camera disconnected") as raised:
+        interaction.execute_policy(_action())
+    attempt = interaction.action_attempts[0]
+    assert attempt.backend_entered is True
+    assert attempt.failure_stage == "backend_observe"
+    assert attempt.consumed and interaction.policy_steps == 1
+    assert interaction.fatal_error is raised.value
+
+
+def test_backend_entry_does_not_infer_progress_when_counter_is_unavailable():
+    class UnknownProgress(_CountingBackend):
+        broken = False
+
+        @property
+        def steps_used(self):
+            if self.broken:
+                raise OSError("counter unavailable")
+            return super().steps_used
+
+        def execute(self, action):
+            if action.kind == "settle":
+                return super().execute(action)
+            self.broken = True
+            raise TimeoutError("execution result unknown")
+
+    interaction, _ = _started_interaction(backend_type=UnknownProgress)
+    with pytest.raises(TimeoutError, match="execution result unknown"):
+        interaction.execute_policy(_action())
+    attempt = interaction.action_attempts[0]
+    assert attempt.backend_entered is True
+    assert attempt.failure_stage == "backend_execute"
+    assert attempt.raw_steps_after is None
+    assert not attempt.consumed and interaction.policy_steps == 0
+    assert attempt.error == "TimeoutError: execution result unknown"

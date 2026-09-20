@@ -170,7 +170,10 @@ def test_mixed_cache_primes_only_cached_task_environment_episodes(
     backend.reset = reset  # type: ignore[method-assign]
     persistence_started = False
 
-    def run(spec: EpisodeSpec, _driver: object, selected_backend: object) -> EpisodeResult:
+    def run(
+        spec: EpisodeSpec, _driver: object, selected_backend: object, *, retry_ordinal: int
+    ) -> EpisodeResult:
+        assert retry_ordinal == 0
         assert selected_backend is backend
         events.append(f"run:{spec.episode_id}")
         return _result(spec, EpisodeValidity.VALID)
@@ -240,7 +243,8 @@ def test_invalid_episode_retries_until_valid_then_persists_only_final_result(
     attempts: list[EpisodeResult] = []
     fatal_checks = 0
 
-    def run(*_args: object) -> EpisodeResult:
+    def run(*_args: object, retry_ordinal: int) -> EpisodeResult:
+        assert retry_ordinal == len(attempts)
         result = _result(spec, next(validities))
         attempts.append(result)
         return result
@@ -282,7 +286,7 @@ def test_retry_exhaustion_persists_the_last_invalid_episode(
     attempts = 0
     persisted: list[EpisodeResult] = []
 
-    def run(*_args: object) -> EpisodeResult:
+    def run(*_args: object, retry_ordinal: int) -> EpisodeResult:
         nonlocal attempts
         attempts += 1
         return _result(spec, EpisodeValidity.EVIDENCE_INVALID)
@@ -309,7 +313,7 @@ def test_fatal_latch_persists_then_stops_retries_and_later_resets(
     fatal: BaseException | None = None
     events: list[str] = []
 
-    def run(spec: EpisodeSpec, *_args: object) -> EpisodeResult:
+    def run(spec: EpisodeSpec, *_args: object, retry_ordinal: int) -> EpisodeResult:
         nonlocal fatal
         events.append(f"run:{spec.episode_id}")
         fatal = TimeoutError("policy transport timed out")
@@ -351,7 +355,7 @@ def test_each_fresh_episode_gets_its_own_wall_time(
     monkeypatch.setattr(
         evaluator_module,
         "run_robot_episode",
-        lambda spec, *_args: _result(spec, EpisodeValidity.VALID),
+        lambda spec, *_args, retry_ordinal: _result(spec, EpisodeValidity.VALID),
     )
     ticks = iter((1.0, 3.5, 10.0, 14.0))
     monkeypatch.setattr(evaluator_module, "_monotonic", lambda: next(ticks))
@@ -472,7 +476,7 @@ def test_fatal_callback_must_return_an_exception_or_none(
     monkeypatch.setattr(
         evaluator_module,
         "run_robot_episode",
-        lambda *_args: _result(spec, EpisodeValidity.SYSTEM_INVALID),
+        lambda *_args, retry_ordinal: _result(spec, EpisodeValidity.SYSTEM_INVALID),
     )
     evaluator = _evaluator(
         activate_backend=_Backend,
