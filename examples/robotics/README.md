@@ -5,6 +5,9 @@ episode, see [GPT arm control](GPT_ARM_CONTROL.md). This extends the existing
 Codex Agent preset with GPT-6-only VLA proposal review and the generic
 `control_arm` correction tool; other models keep their existing behavior.
 
+For the opt-in C2 VLA-first prompt candidate and its evaluation limitations,
+see [C2 VLA-first policy](C2_VLA_FIRST.md). Existing run defaults are unchanged.
+
 For RoboCasa365 with the v24 four-tool Agent and metric-depth segmentation,
 see [RoboCasa v24](ROBOCASA_V24.md) and
 `configs/runs/robocasa365_openpi_pi05_v24.yaml`.
