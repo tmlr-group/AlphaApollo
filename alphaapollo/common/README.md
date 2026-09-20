@@ -7,7 +7,7 @@ Learning, and Evolving.
 
 - `artifacts/`: serializable artifact references and array descriptors.
 - `generation/`: model-generation transports: the text contract/backends
-  from Issue #185 and the provider-neutral VLA subpackage from #294.
+  from Issue #185 and the provider-neutral VLA subpackage from #294, including optional inference servers.
 - `environment/`: task action projection and Environment transitions.
 - `execution/`: typed tools, isolated backends, sessions, and workspaces.
 - `grader/`: policy-free answer grading plus protected domain ranking graders.
@@ -26,7 +26,14 @@ primitive. Their filenames are kept stable for import compatibility:
   provider-neutral validated action result, and `adapters/` owns
   benchmark-specific model-boundary conversion. The former execution-tool
   result paths remain compatibility re-exports. This package owns no robot
-  execution, Agent, or Workflow policy.
+  execution, Agent, or Workflow policy. Its public names load on demand so the
+  standalone serving entry points do not import numerical adapters.
+- `generation/vla/serving/openpi/` owns the installed LIBERO OpenPI
+  launcher, source/runtime preflight, and Python server. The client stays in
+  `generation/vla/openpi.py`; model-boundary conversion stays in `adapters/`.
+  Serving has no Workflow dependency. Workflow consumes its packaged resources
+  and owns managed process startup, readiness, and shutdown. See the
+  [service deployment/support matrix](generation/vla/serving/openpi/README.md).
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.

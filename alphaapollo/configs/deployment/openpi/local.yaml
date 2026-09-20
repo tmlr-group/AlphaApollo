@@ -3,6 +3,8 @@
 type: openpi
 options:
   lifecycle: managed
+  # An explicit source location, independent of where AlphaApollo is installed.
+  source_checkout: ${oc.env:ALPHAAPOLLO_OPENPI_SOURCE,third_party/openpi}
   host: 127.0.0.1
   port: 8000
   checkpoint: ${oc.env:ALPHAAPOLLO_OPENPI_CHECKPOINT}

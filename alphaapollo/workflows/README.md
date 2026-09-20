@@ -93,7 +93,13 @@ external Runtime and Pi configured-default behavior. The optional
 the original positional fields. It does not import main-only MathMemory features
 or change configuration defaults. `memory/robotics.py` and `memory/episode.py`
 retain memory ownership. Source identity continues to cover the entire installed
-package, and managed OpenPI service paths still resolve from the repository root.
+package. The standalone LIBERO OpenPI service ships in
+`alphaapollo.common.generation.vla.serving.openpi`; `_robotics/deployment.py` consumes its
+resources and owns the process lifecycle for managed evaluation. The operator's
+separate model checkout is selected by `deployment.options.source_checkout`.
+See the [service deployment/support matrix](../common/generation/vla/serving/openpi/README.md)
+for wheel and source-checkout entry points and the scope of the LIBERO dependency
+pins.
 
 Tests that patch implementation details must target their owning `_resources`
 or `_robotics` module. Shared resource interface changes should be coordinated

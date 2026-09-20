@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import errno
 import json
+import os
 import signal
+import socket
 import subprocess
+import sys
 import threading
 from collections.abc import Mapping
 from pathlib import Path
@@ -139,6 +143,23 @@ class _CloseSpy:
 
     def close(self) -> None:
         self.close_calls += 1
+
+
+@pytest.mark.parametrize(
+    ("lifecycle", "source", "message"),
+    [
+        ("external", "/operator/openpi", "managed-only"),
+        ("managed", "", "source_checkout"),
+        ("managed", None, "source_checkout"),
+    ],
+)
+def test_source_checkout_is_a_nonempty_managed_deployment_input(
+    tmp_path: Path, lifecycle: str, source: object, message: str
+) -> None:
+    raw = _raw_config(tmp_path, lifecycle=lifecycle)
+    raw["deployment"]["options"]["source_checkout"] = source
+    with pytest.raises(ConfigError, match=message):
+        resources_module.validate_composition_config(parse_run_config(raw))
 
 
 class _ProcessHandle:
@@ -406,6 +427,50 @@ def test_external_deployment_never_starts_or_signals_a_service(
     assert policies[0].close_calls == 1
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux TIME_WAIT reuse semantics")
+def test_managed_port_probe_allows_immediate_restart_after_connection_close() -> None:
+    with socket.socket() as listener, socket.socket() as client:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.settimeout(2)
+        client.settimeout(2)
+        listener.bind(("127.0.0.1", 0))
+        address = listener.getsockname()
+        listener.listen()
+        client.connect(address)
+        connection, _ = listener.accept()
+        with connection:
+            connection.settimeout(2)
+            # The server closes first, so its endpoint enters TIME_WAIT.
+            connection.shutdown(socket.SHUT_WR)
+            assert client.recv(1) == b""
+            client.close()
+            assert connection.recv(1) == b""
+
+    with socket.socket() as plain_probe:
+        with pytest.raises(OSError) as error:
+            plain_probe.bind(address)
+        assert error.value.errno == errno.EADDRINUSE
+
+    robot_deployment._require_port_available(*address)
+
+    with socket.socket() as restarted:
+        restarted.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        restarted.bind(address)
+        restarted.listen()
+
+
+@pytest.mark.parametrize("reuse_address", [False, True])
+def test_managed_port_probe_rejects_a_live_listener(reuse_address: bool) -> None:
+    with socket.socket() as listener:
+        if reuse_address:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+
+        with pytest.raises(ConfigError, match="unavailable or already in use"):
+            robot_deployment._require_port_available(*listener.getsockname())
+
+
 def test_managed_launcher_uses_fixed_argv_and_owns_a_new_process_group(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -450,6 +515,7 @@ def test_managed_launcher_uses_fixed_argv_and_owns_a_new_process_group(
     assert calls == [
         (
             [
+                "bash",
                 str(robot_deployment._MANAGED_OPENPI_LAUNCHER),
                 "--checkpoint",
                 str(checkpoint),
@@ -460,7 +526,13 @@ def test_managed_launcher_uses_fixed_argv_and_owns_a_new_process_group(
                 "--port",
                 "8123",
             ],
-            {"start_new_session": True},
+            {
+                "start_new_session": True,
+                "env": {
+                    **os.environ,
+                    "ALPHAAPOLLO_OPENPI_SOURCE": str(Path("third_party/openpi").resolve()),
+                },
+            },
         )
     ]
 

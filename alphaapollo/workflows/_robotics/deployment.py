@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from alphaapollo.common.execution.process_group import signal_process_group
+from alphaapollo.common.generation.vla.serving.openpi import SERVICE_ROOT
 from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -45,7 +46,7 @@ if TYPE_CHECKING:
     )
 
 
-_OPENPI_SERVICE_ROOT = Path(__file__).resolve().parents[3] / "examples/robotics/services"
+_OPENPI_SERVICE_ROOT = SERVICE_ROOT
 _MANAGED_OPENPI_LAUNCHER = _OPENPI_SERVICE_ROOT / "serve_openpi_server.sh"
 _MANAGED_OPENPI_RUNTIME = _OPENPI_SERVICE_ROOT / "_openpi_runtime.sh"
 _MANAGED_OPENPI_SERVER = _OPENPI_SERVICE_ROOT / "openpi_policy_server.py"
@@ -86,6 +87,7 @@ class _OpenPIDeploymentSpec:
     checkpoint: str | None = None
     shutdown_timeout_s: float | None = None
     api_key_env: str | None = None
+    source_checkout: str = "third_party/openpi"
 
 
 def _openpi_deployment_spec(
@@ -105,6 +107,7 @@ def _openpi_deployment_spec(
             "shutdown_timeout_s",
             "api_key_env",
             "expected",
+            "source_checkout",
         },
         required={
             "lifecycle",
@@ -182,7 +185,9 @@ def _openpi_deployment_spec(
         )
         _validate_checkpoint_locator(checkpoint)
     else:
-        forbidden = [key for key in ("checkpoint", "shutdown_timeout_s") if key in raw]
+        forbidden = [
+            key for key in ("checkpoint", "shutdown_timeout_s", "source_checkout") if key in raw
+        ]
         if forbidden:
             raise ConfigError(
                 f"external OpenPI deployment rejects managed-only fields: {forbidden}"
@@ -197,6 +202,10 @@ def _openpi_deployment_spec(
         checkpoint=checkpoint,
         shutdown_timeout_s=shutdown,
         api_key_env=api_key_env,
+        source_checkout=_non_empty_string_value(
+            raw.get("source_checkout", "third_party/openpi"),
+            "deployment.options.source_checkout",
+        ),
     )
 
 
@@ -265,8 +274,13 @@ def _start_managed_openpi(
     code_identity = _managed_openpi_code_identity()
     _require_port_available(deployment.host, deployment.port)
     assert deployment.checkpoint is not None and deployment.shutdown_timeout_s is not None
-    process = subprocess.Popen(  # noqa: S603 - fixed repository launcher and argv
+    environment = os.environ.copy()
+    environment["ALPHAAPOLLO_OPENPI_SOURCE"] = str(
+        Path(deployment.source_checkout).expanduser().resolve()
+    )
+    process = subprocess.Popen(  # noqa: S603 - fixed packaged launcher and argv
         [
+            "bash",
             str(_MANAGED_OPENPI_LAUNCHER),
             "--checkpoint",
             deployment.checkpoint,
@@ -278,6 +292,7 @@ def _start_managed_openpi(
             str(deployment.port),
         ],
         start_new_session=True,
+        env=environment,
     )
     return _ManagedOpenPIProcess(
         process=process,
@@ -312,6 +327,10 @@ def _require_port_available(host: str, port: int) -> None:
     for family, socket_type, protocol, _canonical, address in addresses:
         probe = socket.socket(family, socket_type, protocol)
         try:
+            if os.name == "posix":
+                # Match asyncio's server sockets: a stopped replica may leave
+                # TIME_WAIT connections, which do not prevent a new listener.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(address)
             return
         except OSError as exc:

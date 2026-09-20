@@ -144,7 +144,7 @@ def test_public_replica_guard_precedes_validation_and_acquisition(
 
 
 def test_managed_openpi_identity_hashes_the_existing_service_files() -> None:
-    service_root = _PROJECT_ROOT / "examples" / "robotics" / "services"
+    service_root = _PROJECT_ROOT / "alphaapollo/common/generation/vla/serving/openpi"
     assert deployment._OPENPI_SERVICE_ROOT == service_root
     expected = {}
     for key, path, filename in (

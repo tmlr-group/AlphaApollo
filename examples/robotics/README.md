@@ -1,5 +1,10 @@
 # Robotics demo
 
+The installed LIBERO model-service command is `alphaapollo-openpi-libero`.
+See the [service support and deployment matrix](../../alphaapollo/common/generation/vla/serving/openpi/README.md)
+for source-checkout versus wheel usage, separate simulator/model environments,
+pin ownership, and the external-only RoboCasa boundary.
+
 For one GPT planner choosing between direct arm control and VLA in the same
 episode, see [GPT arm control](GPT_ARM_CONTROL.md). This extends the existing
 Codex Agent preset with GPT-6-only VLA proposal review and the generic

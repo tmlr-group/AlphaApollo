@@ -10,21 +10,27 @@ from __future__ import annotations
 
 import configparser
 import os
+import re
 import stat
 import subprocess
 import venv
 from pathlib import Path
 
 import pytest
+import yaml
 
-from examples.robotics.services.openpi_policy_server import OPENPI_SOURCE_REVISION
+from alphaapollo.common.generation.vla.serving.openpi.openpi_policy_server import (
+    OPENPI_SOURCE_REVISION,
+)
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 SERVICES_ROOT = REPOSITORY_ROOT / "examples" / "robotics" / "services"
 RUNTIME_HELPER = SERVICES_ROOT / "_openpi_runtime.sh"
 SETUP_LAUNCHER = SERVICES_ROOT / "setup_openpi_server.sh"
 SERVE_LAUNCHER = SERVICES_ROOT / "serve_openpi_server.sh"
-SERVER_ENTRYPOINT = SERVICES_ROOT / "openpi_policy_server.py"
+SERVER_ENTRYPOINT = (
+    REPOSITORY_ROOT / "alphaapollo/common/generation/vla/serving/openpi/openpi_policy_server.py"
+)
 SMOKE_ENTRYPOINT = SERVICES_ROOT / "smoke_openpi_server.py"
 OPENPI_ROOT = REPOSITORY_ROOT / "third_party" / "openpi"
 OPENPI_UPSTREAM_SERVER = OPENPI_ROOT / "src" / "openpi" / "serving" / "websocket_policy_server.py"
@@ -125,6 +131,49 @@ def test_openpi_submodule_uses_the_official_repository() -> None:
     section = config['submodule "third_party/openpi"']
     assert section["path"] == "third_party/openpi"
     assert section["url"] == OPENPI_URL
+
+
+def test_openpi_pin_consumers_match_the_gitlink() -> None:
+    """Keep independent identity checks synchronized with the authoritative pin."""
+
+    entry = subprocess.run(
+        ["git", "ls-files", "--stage", "--", "third_party/openpi"],
+        cwd=REPOSITORY_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    revision = entry.split()[1]
+    consumers = (
+        (
+            "alphaapollo/common/generation/vla/serving/openpi/_openpi_runtime.sh",
+            "OPENPI_EXPECTED_SHA",
+        ),
+        (
+            "alphaapollo/common/generation/vla/serving/openpi/openpi_policy_server.py",
+            "OPENPI_SOURCE_REVISION",
+        ),
+        ("alphaapollo/common/generation/vla/adapters/libero_openpi.py", "OPENPI_SOURCE_REVISION"),
+        ("requirements/robotics/verify.py", "OPENPI_REVISION"),
+        ("examples/robotics/services/smoke_openpi_server.py", "OPENPI_SOURCE_REVISION"),
+    )
+    for relative, variable in consumers:
+        content = (REPOSITORY_ROOT / relative).read_text(encoding="utf-8")
+        match = re.search(rf'^\s*(?:readonly )?{variable}\s*=\s*"([0-9a-f]+)"', content, re.M)
+        assert match is not None, relative
+        assert match.group(1) == revision, relative
+    for name in ("local", "remote"):
+        recipe = yaml.safe_load(
+            (REPOSITORY_ROOT / f"alphaapollo/configs/deployment/openpi/{name}.yaml").read_text()
+        )
+        assert recipe["options"]["expected"]["openpi_source_revision"] == revision, name
+    profile = yaml.safe_load(
+        (
+            REPOSITORY_ROOT
+            / "alphaapollo/configs/evaluation_profile/robotics/libero/openpi_pi05_v1.yaml"
+        ).read_text()
+    )
+    assert profile["authority_revision"] == revision
 
 
 def test_setup_uses_one_frozen_uv_sync_in_the_isolated_environment(tmp_path: Path) -> None:
