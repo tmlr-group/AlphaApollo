@@ -3,8 +3,9 @@
 An episode, rather than an individual Workflow stage, is the learning unit.
 The controller's persisted verdict for attempt *n* is the evidence attempt
 *n+1* can recall. This module owns the session lifetime and Workflow-side value
-types, and hands Reasoning a small ``EpisodeMemory`` implementation. The legacy
-single-Agent path keeps its terminal AgentResult projection.
+types, and hands Reasoning a small ``EpisodeMemory`` implementation. Both
+evaluation routes project the controller outcome. Explicit low-level callers
+of ``settle`` can still project a staged AgentResult.
 """
 
 from __future__ import annotations
@@ -54,19 +55,26 @@ class RoboticsEpisodeMemory:
     def recall(self, *, task_key: str, instruction: str, episode_id: str) -> str:
         """Return the agent-facing context block for one episode."""
 
-        del episode_id  # Identity for the caller's logs; scope is the task.
         try:
-            return self._session.render_context(
+            context = self._session.render_context(
                 WorkflowInput(input_id=task_key, problem=instruction),
                 branch_index=_EPISODE_BRANCH_INDEX,
                 step_id=_EPISODE_STEP_ID,
                 prompt=instruction,
             )
-        except Exception:
+        except Exception as error:
             # Recall is an enhancement; a memory fault must not fail an
             # episode that the evaluator can otherwise run and score.
             logger.exception("robotics episode memory recall failed; continuing without it")
+            self._diagnose(
+                episode_id, task_key, "recall", "failed", error_type=type(error).__name__
+            )
             return ""
+        # Nonempty context may contain only a scratchpad, not retrieved entries.
+        self._diagnose(
+            episode_id, task_key, "recall", "context_returned" if context else "empty_context"
+        )
+        return context
 
     def stage(
         self,
@@ -78,7 +86,7 @@ class RoboticsEpisodeMemory:
     ) -> None:
         """Hold one finished Agent trajectory until the evaluator rules on it.
 
-        Nothing is written here. The runner produces a trajectory before the
+        No memory entry is written here. The runner produces a trajectory before the
         controller has judged the Episode valid and before the evaluator has
         persisted it, and an invalid Episode is retried -- so writing at this
         point would store infrastructure failures as evidence about the task,
@@ -87,48 +95,95 @@ class RoboticsEpisodeMemory:
         """
 
         self._staged[episode_id] = (task_key, instruction, result)
+        self._diagnose(episode_id, task_key, "stage", "staged")
 
     def settle(self, *, episode_id: str, accepted: bool) -> None:
         """Store the trajectory staged for one Episode, or drop it."""
 
-        staged = self._staged.pop(episode_id, None)
-        if staged is None or not accepted:
-            return
-        task_key, instruction, result = staged
-        try:
-            self._session.observe_output(
-                WorkflowInput(input_id=task_key, problem=instruction),
-                branch_index=_EPISODE_BRANCH_INDEX,
-                step_id=_EPISODE_STEP_ID,
-                output=result,
-            )
-        except Exception:
-            # The episode result is already the evaluator's to persist and
-            # score; losing its memory entry must not lose the episode.
-            logger.exception("robotics episode memory write failed; episode result preserved")
+        self._settle(episode_id=episode_id, accepted=accepted)
 
     def settle_result(self, *, result: EpisodeResult, accepted: bool) -> None:
         """Store one accepted controller outcome after its evidence is durable."""
 
         if not isinstance(result, EpisodeResult):
             raise TypeError("result must be an EpisodeResult")
-        episode_id = result.spec.episode_id
         if not self._controller_outcomes:
-            self.settle(episode_id=episode_id, accepted=accepted)
+            self.settle(episode_id=result.spec.episode_id, accepted=accepted)
             return
+        self._settle(
+            episode_id=result.spec.episode_id,
+            accepted=accepted,
+            controller_result=result,
+        )
+
+    def _settle(
+        self,
+        *,
+        episode_id: str,
+        accepted: bool,
+        controller_result: EpisodeResult | None = None,
+    ) -> None:
         staged = self._staged.pop(episode_id, None)
-        if staged is None or not accepted:
+        if staged is None:
+            self._diagnose(episode_id, None, "settle", "not_staged")
             return
-        task_key, instruction, _agent_result = staged
+        task_key, instruction, agent_result = staged
+        if not accepted:
+            self._diagnose(episode_id, task_key, "settle", "rejected")
+            return
         try:
-            self._session.observe_output(
+            entry_id = self._session.observe_output(
                 WorkflowInput(input_id=task_key, problem=instruction),
                 branch_index=_EPISODE_BRANCH_INDEX,
                 step_id=_EPISODE_STEP_ID,
-                output=result,
+                output=controller_result if controller_result is not None else agent_result,
             )
-        except Exception:
+        except Exception as error:
+            # The backend may already have stored the entry, or the commit
+            # journal append may have failed. This is not a rollback claim.
             logger.exception("robotics episode memory write failed; episode result preserved")
+            self._diagnose(
+                episode_id,
+                task_key,
+                "settle",
+                "write_unconfirmed",
+                error_type=type(error).__name__,
+            )
+            return
+        self._diagnose(
+            episode_id,
+            task_key,
+            "settle",
+            "projection_skipped" if entry_id is None else "write_completed",
+            entry_id=entry_id,
+        )
+
+    def _diagnose(
+        self,
+        episode_id: str,
+        task_key: str | None,
+        operation: str,
+        status: str,
+        *,
+        entry_id: str | None = None,
+        error_type: str | None = None,
+    ) -> None:
+        # Domain diagnostics share the session's sequence and durable journal.
+        # Recovery ignores this kind; only write_intent/write_committed govern
+        # recovery. Do not make diagnostic persistence a prerequisite for memory.
+        record = {
+            "kind": "robotics_episode_memory",
+            "episode_id": episode_id,
+            "task_key": task_key,
+            "operation": operation,
+            "status": status,
+            "entry_id": entry_id,
+            "error_type": error_type,
+        }
+        try:
+            self._session._append_journal(record)
+        except Exception:
+            logger.exception("robotics episode memory diagnostic failed; episode result preserved")
 
 
 def build_robotics_episode_memory(
@@ -185,7 +240,7 @@ def build_robotics_episode_memory(
         run_id=run_id,
         journal_path=directory / "workflow-memory.jsonl",
     )
-    return RoboticsEpisodeMemory(session, controller_outcomes=config.workflow is not None)
+    return RoboticsEpisodeMemory(session, controller_outcomes=True)
 
 
 __all__ = ["RoboticsEpisodeMemory", "build_robotics_episode_memory"]
