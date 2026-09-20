@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -52,12 +53,24 @@ _PI_CONFIGURED_DEFAULT_LABEL = "pi-configured-default"
 _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
 
 
+def _uses_gpt6_review(model: str, tool_ids: Sequence[str]) -> bool:
+    """Require an exact GPT-6 family identifier and both robot action grants.
+
+    Provider aliases and substring matches do not identify the model. A model
+    label such as ``not-gpt-6-astra`` or ``gpt-60`` must keep ordinary tool
+    behavior, and a GPT-6 agent with only one action tool has no proposal/edit
+    contract to activate.
+    """
+    return re.fullmatch(r"gpt-6(?:-[a-z0-9]+)*", model) is not None and {
+        "control_arm",
+        "vla_act",
+    } <= set(tool_ids)
+
+
 def _resolve_gpt6_policy(
     options: Mapping[str, Any], runtime: ResourceConfig, tools: Sequence[str]
 ) -> tuple[dict[str, Any], ResourceConfig, bool]:
     """Select the explicit GPT-6 recipe without changing other models' settings."""
-    from alphaapollo.reasoning.robotics.methods._agentic.gpt6_policy import resolve_gpt6_review
-
     resolved = _thaw_json(options)
     runtime_options = _thaw_json(runtime.options)
     recipe = resolved.pop("gpt6_review", None)
@@ -73,7 +86,7 @@ def _resolve_gpt6_policy(
             raise ConfigError("driver.options.gpt6_review.max_vla_actions must be 15")
         if recipe["reasoning_effort"] not in ("low", "xhigh"):
             raise ConfigError("driver.options.gpt6_review.reasoning_effort must be low or xhigh")
-    selected = resolve_gpt6_review(runtime_options["model"], tools)
+    selected = _uses_gpt6_review(runtime_options["model"], tools)
     if not selected:
         return resolved, runtime, False
     if recipe is None:

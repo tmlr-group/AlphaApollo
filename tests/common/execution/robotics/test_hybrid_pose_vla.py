@@ -15,7 +15,7 @@ from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.common.generation import GenerationResponse, ToolCall
 from alphaapollo.reasoning.robotics import EpisodeInteraction, RuntimeAgentEpisodeRunner
 from alphaapollo.reasoning.runtime import AlphaApolloAgentRuntime
-from tests.common.execution.robotics.test_direct_pose import PoseEnv
+from tests.common.execution.robotics.test_control_arm import PoseEnv
 from tests.common.execution.robotics.test_libero_backend import _action, _context, _Suite, _task
 
 

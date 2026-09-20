@@ -14,7 +14,7 @@ from alphaapollo.common.execution.robotics import (
 from alphaapollo.common.execution.robotics.protocol import ROBOT_EPISODE_CAPABILITY
 from alphaapollo.common.execution.tools import ExecutionContext, ToolRequest
 from alphaapollo.common.execution.tools.registry import ToolCatalog
-from alphaapollo.common.execution.tools.robotics.reviewed_vla import (
+from alphaapollo.common.execution.tools.robotics.review import (
     ReviewedVLAControl,
     reviewed_control_specs,
 )

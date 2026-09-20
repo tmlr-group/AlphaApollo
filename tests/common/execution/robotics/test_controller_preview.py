@@ -9,7 +9,7 @@ from alphaapollo.common.execution.robotics.backends.robocasa import RoboCasaBack
 from alphaapollo.common.execution.robotics.pose import osc_action, osc_target_preview
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.reasoning.robotics import EpisodeInteraction
-from tests.common.execution.robotics.test_direct_pose import PoseEnv, _controller
+from tests.common.execution.robotics.test_control_arm import PoseEnv, _controller
 from tests.common.execution.robotics.test_libero_backend import _backend, _context, _task
 from tests.common.execution.robotics.test_robocasa_backend import (
     _context as _casa_context,

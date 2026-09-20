@@ -322,7 +322,7 @@ class RuntimeAgentEpisodeRunner:
         """
 
         if self._gpt6_review:
-            from alphaapollo.common.execution.tools.robotics.reviewed_vla import (
+            from alphaapollo.common.execution.tools.robotics.review import (
                 reviewed_control_specs,
             )
 
@@ -405,7 +405,7 @@ class RuntimeAgentEpisodeRunner:
         # ask for it and be refused.
         executors: dict[str, ToolExecutor] = {}
         if self._gpt6_review:
-            from alphaapollo.common.execution.tools.robotics.reviewed_vla import (
+            from alphaapollo.common.execution.tools.robotics.review import (
                 ReviewedVLAControl,
             )
 

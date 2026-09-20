@@ -118,7 +118,7 @@ def test_incompatible_controller_never_steps(pose_episode):
 
 
 def test_timeout_between_steps_returns_exact_partial_progress(pose_episode, monkeypatch):
-    import alphaapollo.common.execution.tools.robotics.direct_pose as module
+    import alphaapollo.common.execution.tools.robotics.control_arm as module
 
     env, _, tool = pose_episode
     ticks = iter([0.0, 0.0, 2.0])

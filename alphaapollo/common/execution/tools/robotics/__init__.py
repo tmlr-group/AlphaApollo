@@ -13,7 +13,7 @@ from alphaapollo.common.execution.tools.base import (
     ToolResponse,
     ToolSpec,
 )
-from alphaapollo.common.execution.tools.robotics.direct_pose import CONTROL_ARM_SPEC, DirectPoseTool
+from alphaapollo.common.execution.tools.robotics.control_arm import CONTROL_ARM_SPEC, DirectPoseTool
 from alphaapollo.common.execution.tools.robotics.inspection import (
     BACK_PROJECT_SPEC,
     INSPECTION_TOOL_SOURCE,

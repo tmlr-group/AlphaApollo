@@ -15,7 +15,7 @@ from alphaapollo.common.execution.tools.robotics import (
     DirectPoseTool,
     RoboticsToolExecutor,
 )
-from tests.common.execution.robotics.test_direct_pose import PoseEnv, _request
+from tests.common.execution.robotics.test_control_arm import PoseEnv, _request
 from tests.common.execution.robotics.test_libero_backend import _backend, _context, _task
 
 

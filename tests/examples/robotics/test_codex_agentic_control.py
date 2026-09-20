@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.reasoning.robotics.methods._agentic.gpt6_policy import resolve_gpt6_review
 from alphaapollo.reasoning.runtime.external.agents.codex_app_server import CodexAppServerSession
 from alphaapollo.workflows._robotics.methods import (
     _build_agent_method,
+    _uses_gpt6_review,
     _validate_agent_method_options,
 )
 from alphaapollo.workflows._robotics.resources import compose_robotics_evaluation_resources
@@ -160,15 +160,15 @@ def test_codex_agentic_defaults_to_gpt6_when_model_environment_is_absent(
     validate_composition_config(config)
     options = config.runtimes["robot_agent"].options
     assert options["model"] == options["session"]["model"] == "gpt-6-astra"
-    assert resolve_gpt6_review(options["model"], options["tools"])
+    assert _uses_gpt6_review(options["model"], options["tools"])
 
 
 @pytest.mark.parametrize("model", ["gpt-6", "gpt-6-astra", "gpt-6-astra-2026-09-19"])
 def test_review_requires_canonical_gpt6_family_and_both_action_tools(model):
-    assert resolve_gpt6_review(model, _TOOLS)
-    assert resolve_gpt6_review(model, (*_TOOLS, "view_env_state"))
-    assert not resolve_gpt6_review(model, ("vla_act",))
-    assert not resolve_gpt6_review(model, ("control_arm",))
+    assert _uses_gpt6_review(model, _TOOLS)
+    assert _uses_gpt6_review(model, (*_TOOLS, "view_env_state"))
+    assert not _uses_gpt6_review(model, ("vla_act",))
+    assert not _uses_gpt6_review(model, ("control_arm",))
 
 
 @pytest.mark.parametrize(
@@ -189,7 +189,7 @@ def test_review_requires_canonical_gpt6_family_and_both_action_tools(model):
     ],
 )
 def test_review_does_not_match_model_aliases_or_similar_names(model):
-    assert not resolve_gpt6_review(model, _TOOLS)
+    assert not _uses_gpt6_review(model, _TOOLS)
 
 
 def test_review_recipe_describes_fresh_proposals_and_two_distinct_judgments(codex_config):
