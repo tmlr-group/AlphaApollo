@@ -1,13 +1,16 @@
 # LIBERO OpenPI deployment
 
-`alphaapollo.services.openpi_libero` owns the installed
+`alphaapollo.common.generation.vla.serving.openpi_libero` owns the installed
 `alphaapollo-openpi-libero` command, its shell preflight, and the standalone
 Python server. It has no Workflow dependency; it can serve an independently
 managed LIBERO client. Workflow's `_robotics/deployment.py` consumes these same
 files for managed evaluation and hashes their contents into the run identity.
 The scripts under `examples/robotics/services` retain the source-checkout
 commands and delegate to this implementation. The model loader and protocol
-behavior are unchanged.
+behavior are unchanged. Serving belongs to the VLA generation domain alongside
+its clients and adapters; it introduces no top-level service layer. The VLA
+package resolves its existing public exports on demand, keeping this launcher
+usable without NumPy or model dependencies.
 
 ## Installation and launch
 
@@ -29,7 +32,7 @@ alphaapollo-openpi-libero \
   --checkpoint-identity public-checkpoint-label
 ```
 
-`python -m alphaapollo.services.openpi_libero` exposes the same launcher. Both
+`python -m alphaapollo.common.generation.vla.serving.openpi_libero` exposes the same launcher. Both
 entry points can show `--help` without Workflow, OpenPI, or model dependencies.
 
 For managed evaluation, `deployment.options.source_checkout` names that source

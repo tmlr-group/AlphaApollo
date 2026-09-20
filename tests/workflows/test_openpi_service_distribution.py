@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.services.openpi_libero import SERVICE_ROOT
-from alphaapollo.services.openpi_libero.openpi_policy_server import (
+from alphaapollo.common.generation.vla.serving.openpi_libero import SERVICE_ROOT
+from alphaapollo.common.generation.vla.serving.openpi_libero.openpi_policy_server import (
     OPENPI_SOURCE_REVISION,
 )
 from alphaapollo.workflows._robotics import deployment

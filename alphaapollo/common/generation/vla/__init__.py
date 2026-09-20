@@ -12,27 +12,37 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Provider-neutral VLA generation, adapters, and optional clients."""
+"""Provider-neutral VLA generation, adapters, clients, and standalone serving.
 
-from alphaapollo.common.generation.vla.adapters import (
-    LIBERO_OPENPI_ADAPTER_IDENTITY,
-    ROBOCASA_OPENPI_ADAPTER_IDENTITY,
-    LiberoOpenPIAdapter,
-    LiberoOpenPIAdapterError,
-    LiberoOpenPIAdapterIdentity,
-    LiberoOpenPICompatibilityError,
-    LiberoOpenPIEvidenceError,
-    LiberoOpenPIProtocolError,
-    RoboCasaOpenPIAdapter,
-    RoboCasaOpenPIAdapterError,
-    RoboCasaOpenPIAdapterIdentity,
-    RoboCasaOpenPICompatibilityError,
-    RoboCasaOpenPIEvidenceError,
-    RoboCasaOpenPIProtocolError,
-)
-from alphaapollo.common.generation.vla.base import VLAPolicy
-from alphaapollo.common.generation.vla.openpi import OpenPIClientPolicy
-from alphaapollo.common.generation.vla.result import VLAResult
+Public names resolve on demand so the serving entry points can run without
+loading observation adapters or their numerical dependencies.
+"""
+
+from __future__ import annotations
+
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from alphaapollo.common.generation.vla.adapters import (
+        LIBERO_OPENPI_ADAPTER_IDENTITY,
+        ROBOCASA_OPENPI_ADAPTER_IDENTITY,
+        LiberoOpenPIAdapter,
+        LiberoOpenPIAdapterError,
+        LiberoOpenPIAdapterIdentity,
+        LiberoOpenPICompatibilityError,
+        LiberoOpenPIEvidenceError,
+        LiberoOpenPIProtocolError,
+        RoboCasaOpenPIAdapter,
+        RoboCasaOpenPIAdapterError,
+        RoboCasaOpenPIAdapterIdentity,
+        RoboCasaOpenPICompatibilityError,
+        RoboCasaOpenPIEvidenceError,
+        RoboCasaOpenPIProtocolError,
+    )
+    from alphaapollo.common.generation.vla.base import VLAPolicy
+    from alphaapollo.common.generation.vla.openpi import OpenPIClientPolicy
+    from alphaapollo.common.generation.vla.result import VLAResult
 
 __all__ = [
     "LIBERO_OPENPI_ADAPTER_IDENTITY",
@@ -53,3 +63,25 @@ __all__ = [
     "VLAPolicy",
     "VLAResult",
 ]
+
+# Keep the established facade while leaving serving independent of adapters.
+_EXPORT_MODULES = {name: ".adapters" for name in __all__}
+_EXPORT_MODULES.update(
+    OpenPIClientPolicy=".openpi",
+    VLAPolicy=".base",
+    VLAResult=".result",
+)
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name = _EXPORT_MODULES[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name, __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

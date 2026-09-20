@@ -28,8 +28,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from alphaapollo.common.execution.process_group import signal_process_group
+from alphaapollo.common.generation.vla.serving.openpi_libero import SERVICE_ROOT
 from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
-from alphaapollo.services.openpi_libero import SERVICE_ROOT
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,

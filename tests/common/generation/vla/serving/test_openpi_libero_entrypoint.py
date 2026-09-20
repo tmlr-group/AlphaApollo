@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 def test_module_help_runs_without_third_party_dependencies(tmp_path: Path) -> None:
-    project_root = Path(__file__).resolve().parents[2]
+    project_root = Path(__file__).resolve().parents[5]
     result = subprocess.run(
         [
             sys.executable,
@@ -17,7 +17,15 @@ def test_module_help_runs_without_third_party_dependencies(tmp_path: Path) -> No
             "-c",
             "import runpy, sys; "
             "sys.path.insert(0, sys.argv.pop(1)); "
-            "runpy.run_module('alphaapollo.services.openpi_libero', run_name='__main__')",
+            "import alphaapollo.common.generation.vla as vla; "
+            "from alphaapollo.common.generation.vla import VLAPolicy, OpenPIClientPolicy; "
+            "assert set(vla.__all__) <= set(dir(vla)); "
+            "assert not hasattr(vla, 'unknown_export'); "
+            "assert not any(name.split('.')[0] in ('numpy', 'jax', 'openpi') "
+            "or name.startswith(('alphaapollo.workflows', "
+            "'alphaapollo.common.generation.vla.adapters')) for name in sys.modules); "
+            "runpy.run_module('alphaapollo.common.generation.vla.serving.openpi_libero', "
+            "run_name='__main__')",
             str(project_root),
             "--help",
         ],

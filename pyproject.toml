@@ -135,13 +135,13 @@ sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
 Homepage = "https://github.com/tmlr-group/AlphaApollo"
 
 [project.scripts]
-alphaapollo-openpi-libero = "alphaapollo.services.openpi_libero:main"
+alphaapollo-openpi-libero = "alphaapollo.common.generation.vla.serving.openpi_libero:main"
 
 [tool.setuptools]
 include-package-data = true
 
 [tool.setuptools.package-data]
-"alphaapollo.services.openpi_libero" = ["*.sh", "README.md"]
+"alphaapollo.common.generation.vla.serving.openpi_libero" = ["*.sh", "README.md"]
 "alphaapollo.configs" = ["**/*.yaml"]
 "alphaloop.configs" = ["*.yaml", "*/*.yaml"]
 "alphaapollo.common.artifacts" = ["json/*.json"]
