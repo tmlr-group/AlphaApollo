@@ -14,10 +14,13 @@ the leaf does not define is rejected.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +31,7 @@ from alphaapollo.workflows.run import _apply_override
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
 SCRIPT = REPOSITORY_ROOT / "examples/robotics/run_libero.sh"
+LAUNCHER = REPOSITORY_ROOT / "examples/robotics/run_libero.py"
 RUNS_DIR = REPOSITORY_ROOT / "examples/robotics/configs/runs"
 
 
@@ -44,7 +48,7 @@ def prepared_build(tmp_path: Path) -> Path:
 
 def _environment(prepared_build: Path, tmp_path: Path) -> dict[str, str]:
     return {
-        "PATH": "/usr/bin:/bin",
+        "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
         "ALPHAAPOLLO_LIBERO_DATASET": str(prepared_build),
         "ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT": str(tmp_path / "artifacts"),
         "ALPHAAPOLLO_ROBOTICS_RUN_DIR": str(tmp_path / "run"),
@@ -54,6 +58,17 @@ def _environment(prepared_build: Path, tmp_path: Path) -> dict[str, str]:
         "ALPHAAPOLLO_AGENT_MODEL": "served-model",
         "ALPHAAPOLLO_PI_PROVIDER": "openai-codex",
     }
+
+
+def _copy_launcher_checkout(tmp_path: Path) -> tuple[Path, Path, Path]:
+    checkout = tmp_path / "checkout"
+    script = checkout / "examples/robotics/run_libero.sh"
+    script.parent.mkdir(parents=True)
+    shutil.copy2(SCRIPT, script)
+    launcher = checkout / LAUNCHER.relative_to(REPOSITORY_ROOT)
+    shutil.copy2(LAUNCHER, launcher)
+    shutil.copytree(RUNS_DIR, script.parent / "configs/runs")
+    return checkout, script, launcher
 
 
 def _run(
@@ -152,11 +167,7 @@ def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
 ) -> None:
     # Execute the real shell path in a disposable checkout. The final Python
     # command composes its generated config, without starting any model or robot.
-    checkout = tmp_path / "checkout"
-    script = checkout / "examples/robotics/run_libero.sh"
-    script.parent.mkdir(parents=True)
-    shutil.copy2(SCRIPT, script)
-    shutil.copytree(RUNS_DIR, script.parent / "configs/runs")
+    checkout, script, launcher = _copy_launcher_checkout(tmp_path)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     python = bin_dir / "python"
@@ -171,7 +182,11 @@ def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
         "print(json.dumps({'config': raw, 'path': str(path)}))\n"
     )
     python.write_text(
-        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(python_impl))} "$@"\n'
+        "#!/bin/sh\n"
+        f'if [ "$1" = {shlex.quote(str(launcher))} ]; then\n'
+        f'  exec {shlex.quote(sys.executable)} "$@"\n'
+        "fi\n"
+        f'exec {shlex.quote(sys.executable)} {shlex.quote(str(python_impl))} "$@"\n'
     )
     python.chmod(0o755)
     for cli in ("pi", "codex"):
@@ -524,3 +539,272 @@ def test_perception_options_are_never_silently_ignored(
 
     assert completed.returncode == 2
     assert message in completed.stderr
+
+
+@pytest.mark.parametrize("deployment", ["local", "remote"])
+def test_dry_run_needs_only_stdlib_and_writes_nothing(
+    prepared_build: Path, tmp_path: Path, deployment: str
+) -> None:
+    checkout, _script, launcher = _copy_launcher_checkout(tmp_path)
+    before = set(checkout.rglob("*"))
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            str(launcher),
+            "--openpi",
+            deployment,
+            "--dry-run",
+        ],
+        env=_environment(prepared_build, tmp_path),
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    argv = shlex.split(completed.stdout)
+    assert argv[:4] == ["python", "-m", "alphaapollo.workflows.main", "--config"]
+    assert _overrides(argv) == []
+    assert set(checkout.rglob("*")) == before
+    assert not (tmp_path / "run").exists()
+    assert not (tmp_path / "artifacts").exists()
+
+
+def test_structured_overrides_preserve_literal_paths_and_coverage_values(
+    prepared_build: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    renamed = tmp_path / 'build with spaces and "quotes"'
+    prepared_build.rename(renamed)
+    for half in ("public", "private"):
+        (renamed / half / "test.jsonl").touch()
+    record_dir = str(tmp_path / 'record with spaces = "literal"')
+    task = 'libero_object:0:task_with_"quoted"_name'
+    argv = _emit(
+        renamed,
+        tmp_path,
+        "--dataset-format",
+        "jsonl",
+        "--record-dir",
+        record_dir,
+        "--task",
+        task,
+    )
+    raw = _composed(argv, renamed, tmp_path, monkeypatch)
+    for override in _overrides(argv):
+        _apply_override(raw, override)
+
+    assert raw["dataset"]["path"] == f"{renamed}/public/test.jsonl"
+    assert raw["dataset"]["task_payload_path"] == f"{renamed}/private/test.jsonl"
+    assert raw["execution"]["coverage"]["tasks"] == [task]
+    assert raw["execution"]["coverage"]["suites"] == ["libero_object"]
+    assert raw["environment"]["options"]["backend"]["options"]["record_dir"] == record_dir
+
+
+def _workflow_stub_environment(
+    prepared_build: Path, tmp_path: Path, launcher: Path, source: str
+) -> dict[str, str]:
+    bin_dir = tmp_path / "workflow-bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "workflow_stub.py"
+    stub.write_text(source, encoding="utf-8")
+    python = bin_dir / "python"
+    python.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1" = {shlex.quote(str(launcher))} ]; then\n'
+        f'  exec {shlex.quote(sys.executable)} "$@"\n'
+        "fi\n"
+        f'exec {shlex.quote(sys.executable)} {shlex.quote(str(stub))} "$@"\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    env = _environment(prepared_build, tmp_path)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    return env
+
+
+def test_relative_input_checks_precede_switching_to_the_checkout(
+    prepared_build: Path, tmp_path: Path
+) -> None:
+    checkout, script, launcher = _copy_launcher_checkout(tmp_path)
+    for half in ("public", "private"):
+        (prepared_build / half / "test.jsonl").touch()
+    env = _workflow_stub_environment(
+        prepared_build,
+        tmp_path,
+        launcher,
+        "import json, os, sys\nprint(json.dumps({'cwd': os.getcwd(), 'argv': sys.argv[1:]}))\n",
+    )
+    env["ALPHAAPOLLO_LIBERO_DATASET"] = "build"
+    env["ALPHAAPOLLO_ROBOTICS_RUN_DIR"] = "relative-run"
+    completed = subprocess.run(
+        ["bash", str(script), "--dataset-format", "jsonl", "--record-dir", "relative-record"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    emitted = json.loads(completed.stdout.splitlines()[-1])
+    assert emitted["cwd"] == str(checkout)
+    raw = {
+        "dataset": {"format": "parquet", "path": "", "task_payload_path": ""},
+        "environment": {"options": {"backend": {"options": {"record_dir": ""}}}},
+    }
+    for override in _overrides(emitted["argv"]):
+        _apply_override(raw, override)
+    assert raw["dataset"]["path"] == "build/public/test.jsonl"
+    assert raw["environment"]["options"]["backend"]["options"]["record_dir"] == "relative-record"
+
+
+def _wait_for_path(path: Path) -> None:
+    deadline = time.monotonic() + 10
+    while not path.exists():
+        if time.monotonic() >= deadline:
+            pytest.fail(f"Workflow stub did not report readiness: {path}")
+        time.sleep(0.01)
+
+
+_BLOCKED_WORKFLOW = """import json, os, sys, time
+from pathlib import Path
+config = Path(sys.argv[sys.argv.index('--config') + 1])
+snapshot = {'path': str(config), 'raw': json.loads(config.read_text())}
+Path(os.environ['READY_FILE']).write_text(json.dumps(snapshot))
+while not Path(os.environ['RELEASE_FILE']).exists():
+    time.sleep(0.01)
+sys.exit(7)
+"""
+
+
+def test_concurrent_remote_launches_own_distinct_leaves_and_clean_up_failure(
+    prepared_build: Path, tmp_path: Path
+) -> None:
+    _checkout, script, launcher = _copy_launcher_checkout(tmp_path)
+    env = _workflow_stub_environment(prepared_build, tmp_path, launcher, _BLOCKED_WORKFLOW)
+    env["ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY"] = 'operator: "checkpoint" # label'
+    release = tmp_path / "release"
+    env["RELEASE_FILE"] = str(release)
+    runs = script.parent / "configs/runs"
+    previous = runs / ".run_libero_agent_alphaapollo_external.yaml"
+    previous.write_text("a pre-existing file must not be overwritten", encoding="utf-8")
+    processes = []
+    try:
+        for index in range(2):
+            ready = tmp_path / f"ready-{index}"
+            process = subprocess.Popen(
+                ["bash", str(script), "--openpi", "remote"],
+                env={**env, "READY_FILE": str(ready)},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            processes.append(process)
+            _wait_for_path(ready)
+        snapshots = [json.loads((tmp_path / f"ready-{index}").read_text()) for index in range(2)]
+        paths = [Path(snapshot["path"]) for snapshot in snapshots]
+        assert len(set(paths)) == 2
+        for path, snapshot in zip(paths, snapshots, strict=True):
+            assert path.is_file()
+            assert (
+                snapshot["raw"]["deployment"]["options"]["expected"]["checkpoint_identity"]
+                == env["ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY"]
+            )
+        release.touch()
+        for process in processes:
+            _stdout, stderr = process.communicate(timeout=10)
+            assert process.returncode == 7, stderr
+        assert all(not path.exists() for path in paths)
+        assert previous.read_text() == "a pre-existing file must not be overwritten"
+    finally:
+        release.touch()
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+            process.communicate(timeout=10)
+
+
+def test_remote_leaf_is_cleaned_when_the_launcher_receives_sigterm(
+    prepared_build: Path, tmp_path: Path
+) -> None:
+    _checkout, script, launcher = _copy_launcher_checkout(tmp_path)
+    env = _workflow_stub_environment(prepared_build, tmp_path, launcher, _BLOCKED_WORKFLOW)
+    ready = tmp_path / "ready"
+    env.update(READY_FILE=str(ready), RELEASE_FILE=str(tmp_path / "release"))
+    process = subprocess.Popen(
+        ["bash", str(script), "--openpi", "remote"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_path(ready)
+        config = Path(json.loads(ready.read_text())["path"])
+        assert config.is_file()
+        process.terminate()
+        _stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == 143, stderr
+        assert not config.exists()
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        process.communicate(timeout=10)
+
+
+@pytest.mark.parametrize("target", ["launcher", "foreground_group"])
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_launcher_signals_allow_workflow_cleanup_to_finish(
+    prepared_build: Path, tmp_path: Path, target: str, signum: int
+) -> None:
+    _checkout, script, launcher = _copy_launcher_checkout(tmp_path)
+    source = """import os, signal, sys, time
+from pathlib import Path
+
+def stop(signum, frame):
+    raise SystemExit(128 + signum)
+
+signal.signal(signal.SIGINT, stop)
+signal.signal(signal.SIGTERM, stop)
+config = Path(sys.argv[sys.argv.index('--config') + 1])
+try:
+    Path(os.environ['READY_FILE']).write_text(str(config))
+    while True:
+        time.sleep(0.01)
+finally:
+    # A second signal during shutdown must not interrupt resource cleanup.
+    time.sleep(0.2)
+    Path(os.environ['CLEANUP_FILE']).touch()
+"""
+    env = _workflow_stub_environment(prepared_build, tmp_path, launcher, source)
+    ready = tmp_path / "ready"
+    cleaned = tmp_path / "cleaned"
+    env.update(READY_FILE=str(ready), CLEANUP_FILE=str(cleaned))
+    process = subprocess.Popen(
+        ["bash", str(script), "--openpi", "remote"],
+        env=env,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_path(ready)
+        config = Path(ready.read_text())
+        assert config.is_file()
+        if target == "foreground_group":
+            # Terminal Ctrl+C delivers SIGINT to the whole foreground group.
+            os.killpg(process.pid, signum)
+        else:
+            process.send_signal(signum)
+        _stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == 128 + signum, stderr
+        assert cleaned.is_file(), "Workflow cleanup was interrupted by a second signal"
+        assert not config.exists()
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        process.communicate(timeout=10)
