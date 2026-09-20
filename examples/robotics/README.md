@@ -660,21 +660,29 @@ Which key holds that endpoint depends on the route. A robotics evaluation reads
 `driver.options.perception`; the `RobotEnvironment` route reads
 `environment.options.providers.perception`. Each rejects the other's key.
 
-### `sam3_hf_server.py` — real `facebook/sam3` service
+### `alphaapollo-sam3` — real `facebook/sam3` service
 
-Serves the same contract from a real checkout through `transformers`, so it
-requires the heavier extra, a model path, and access to the run's artifact
-store.
+The installed service in
+`alphaapollo.common.execution.tools.robotics.serving.sam3` serves the same
+contract through `transformers`. It requires the heavier extra, a model path,
+and access to the run's artifact store.
 
 ```bash
 python -m pip install -e ".[mcp,robotics-services]"
 
-python examples/robotics/services/sam3_hf_server.py \
+alphaapollo-sam3 \
   --host 127.0.0.1 --port 8003 \
   --model-path /path/to/facebook/sam3 \
   --artifact-root /path/to/run/artifacts \
   --device cuda
 ```
+
+The module command
+`python -m alphaapollo.common.execution.tools.robotics.serving.sam3` and the
+original `python examples/robotics/services/sam3_hf_server.py` command accept
+the same arguments. The example is a thin compatibility entry point; the
+protocol-only `sam3_server.py` fixture remains in examples. Neither service is
+started or stopped by Workflow. See the [serving package documentation](../../alphaapollo/common/execution/tools/robotics/serving/README.md).
 
 Two flags must mirror the config that selects the provider:
 

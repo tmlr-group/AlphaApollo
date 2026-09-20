@@ -113,6 +113,13 @@ primitive. Their filenames are kept stable for import compatibility:
   Omitting `tool_ids` retains the full executable catalog and requires both
   providers. `RoboticsToolExecutor.close()` closes shared handlers once; it
   preserves each handler's ownership of or borrowing from its provider/Episode.
+- `execution/tools/robotics/serving/sam3.py` owns the optional SAM3 MCP
+  perception server and the installed `alphaapollo-sam3` command. It reads
+  public image artifacts and writes numbered overlays in the shared ArtifactStore.
+  `robotics/perception.py` keeps tool contracts and depth grounding;
+  `robotics/mcp.py` keeps client adaptation. The operator owns the server process;
+  Workflow connects to its configured endpoint. The source example delegates to
+  this package. See the [service guide](execution/tools/robotics/serving/README.md).
 - `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
   executor. `environment/bio/environment.py` binds that executor to the shared
   `DefaultEnvironment` grant and budget policy.

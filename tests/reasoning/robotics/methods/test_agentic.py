@@ -1217,7 +1217,7 @@ def test_perception_pixels_and_model_visible_frames_share_one_orientation(
         PublicRobotRGBView,
         RobotCameraRole,
     )
-    from examples.robotics.services.sam3_hf_server import _planner_visible_frame
+    from alphaapollo.common.execution.tools.robotics.serving.sam3 import _planner_visible_frame
 
     # Asymmetric in both axes, so any correction changes the bytes.
     source = Image.new("RGB", (4, 4), (0, 0, 255))

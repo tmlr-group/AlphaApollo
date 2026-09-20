@@ -116,16 +116,15 @@ math-demo = ["scipy>=1.11,<2"]
 # Bound must stay identical to the ``data`` extra: one version everywhere.
 data-parquet = ["pyarrow>=15,<26"]
 search-retriever = ["faiss-cpu>=1.8,<2", "fastapi>=0.115", "uvicorn>=0.30"]
-# The MCP robotics services in examples/robotics/services/ and the MCP provider
-# adapter in alphaapollo/common/execution/tools/robotics/mcp.py. Nothing in the
-# library imports the MCP SDK eagerly; it loads only when a config selects an
-# "mcp" provider. ``sam3_hf_server.py`` needs a transformers release that ships
-# SAM3.
+# The packaged SAM3 perception server and Robotics MCP provider adapter.
+# Model and MCP dependencies load only when the service/provider is started.
+# SAM3 requires a transformers release that ships Sam3Model/Sam3Processor.
 robotics-services = [
     "mcp>=1.27,<2",
     "torch>=2.1",
     "transformers>=5.0,<6",
     "imageio>=2.31",
+    "pillow>=10",
     "omegaconf>=2.3",
     "numpy>=1.24",
 ]
@@ -135,12 +134,14 @@ sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
 Homepage = "https://github.com/tmlr-group/AlphaApollo"
 
 [project.scripts]
+alphaapollo-sam3 = "alphaapollo.common.execution.tools.robotics.serving.sam3:main"
 alphaapollo-openpi-libero = "alphaapollo.common.generation.vla.serving.openpi:main"
 
 [tool.setuptools]
 include-package-data = true
 
 [tool.setuptools.package-data]
+"alphaapollo.common.execution.tools.robotics.serving" = ["README.md"]
 "alphaapollo.common.generation.vla.serving.openpi" = ["*.sh", "README.md"]
 "alphaapollo.configs" = ["**/*.yaml"]
 "alphaloop.configs" = ["*.yaml", "*/*.yaml"]
