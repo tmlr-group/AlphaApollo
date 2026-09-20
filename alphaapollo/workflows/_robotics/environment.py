@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +51,7 @@ def _validate_robotics_environment_options(value: object) -> None:
             "tool_timeout_s",
             "feedback_mode",
         },
-        required={"backend", "providers"},
+        required={"backend"},
         where="environment.options",
     )
     for name in ("max_turns", "max_episode_steps"):
@@ -82,13 +82,40 @@ def _validate_robotics_environment_options(value: object) -> None:
         _non_empty_string(artifact_root, "environment.options.artifact_root")
     robot_backends._validate_robotics_backend(options["backend"], artifact_root=artifact_root)
     providers = _closed_options(
-        options["providers"],
+        options.get("providers", {}),
         allowed={"vla", "perception"},
-        required={"vla", "perception"},
+        required=set(),
         where="environment.options.providers",
     )
-    robot_providers._validate_robotics_provider(providers["vla"], kind="vla")
-    robot_providers._validate_robotics_provider(providers["perception"], kind="perception")
+    for kind, resource in providers.items():
+        robot_providers._validate_robotics_provider(resource, kind=kind)
+
+
+def _robotics_provider_names(
+    options: Mapping[str, Any], tool_ids: Sequence[str], *, where: str
+) -> tuple[str, ...]:
+    """Check the grant's dependencies before any backend or transport is acquired."""
+
+    from alphaapollo.common.execution.tools.robotics import (
+        DETECT_OBJECTS_SPEC,
+        ROBOTICS_TOOL_SPECS,
+        SEGMENT_SPEC,
+    )
+
+    granted = set(tool_ids)
+    unsupported = sorted(granted - {spec.tool_id for spec in ROBOTICS_TOOL_SPECS})
+    if unsupported:
+        raise ConfigError(f"{where} grants non-robotics tools to RobotEnvironment: {unsupported}")
+    needed = []
+    if "vla_act" in granted:
+        needed.append("vla")
+    if granted.intersection({SEGMENT_SPEC.tool_id, DETECT_OBJECTS_SPEC.tool_id}):
+        needed.append("perception")
+    configured = options.get("providers", {})
+    for kind in needed:
+        if kind not in configured:
+            raise ConfigError(f"{where} requires environment.options.providers.{kind}")
+    return tuple(needed)
 
 
 def _robotics_nonnegative_int(value: object, *, where: str) -> int | None:
@@ -270,6 +297,8 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     )
     from alphaapollo.common.execution.workspace import ArtifactStore
 
+    allowed_tools = tuple(getattr(task, "tools", ()) or ())
+    provider_names = _robotics_provider_names(options, allowed_tools, where="robotics task.tools")
     artifact_root = options.get("artifact_root")
     artifact_store = None
     if artifact_root is not None:
@@ -304,23 +333,28 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     try:
         episode = _bind_robot_episode(task, options, backend)
         resources = [episode]
-        providers = dict(options["providers"])
-        vla_provider = robot_providers._robotics_vla_provider(providers["vla"])
-        resources.append(vla_provider)
-        perception_provider = robot_providers._robotics_perception_provider(providers["perception"])
-        resources.append(perception_provider)
+        providers = options.get("providers", {})
+        vla_provider = None
+        if "vla" in provider_names:
+            vla_provider = robot_providers._robotics_vla_provider(providers["vla"])
+            resources.append(vla_provider)
+        perception_provider = None
+        if "perception" in provider_names:
+            perception_provider = robot_providers._robotics_perception_provider(
+                providers["perception"]
+            )
+            resources.append(perception_provider)
         executor = RoboticsToolExecutor(
             build_robotics_tool_executors(
+                tool_ids=allowed_tools,
                 vla_provider=vla_provider,
                 perception_provider=perception_provider,
                 episode=episode,
             )
         )
         resources = [episode, executor]
-        allowed_tools = tuple(getattr(task, "tools", ()) or ())
-        # Local observation tools bypass the bridge's allowlist. Direct control
-        # also opts into measured EEF feedback at initialization, so its catalog
-        # entry must reflect an explicit grant rather than the shared registry.
+        # Keep ordinary tools visible for the bridge's established permission
+        # refusal. Local observation and direct-pose feedback require a grant.
         task_scoped_tool_ids = {spec.tool_id for spec in OBSERVATION_TOOL_SPECS} | {"control_arm"}
         environment_specs = tuple(
             spec

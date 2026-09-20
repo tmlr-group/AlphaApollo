@@ -96,6 +96,16 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/tools/mcp.py` owns MCP server projection for every tool bridge;
   `execution/tools/mcp_content.py` validates shared inline text/image blocks.
   The external runtime content module re-exports these converters for compatibility.
+- `execution/tools/robotics/__init__.py` keeps the public tool imports. Its
+  `catalog.py` owns the executable, finish, and observation declarations;
+  `executor.py` binds granted tool families and dispatches through one cleanup
+  owner. `build_robotics_tool_executors` accepts explicit `tool_ids`, optional
+  providers, VLA action limits, and already-bound executor overrides. It checks
+  grants and required providers before construction, builds only granted
+  executable families, and leaves finish/observation handlers to RobotEnvironment.
+  Omitting `tool_ids` retains the full executable catalog and requires both
+  providers. `RoboticsToolExecutor.close()` closes shared handlers once; it
+  preserves each handler's ownership of or borrowing from its provider/Episode.
 - `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
   executor. `environment/bio/environment.py` binds that executor to the shared
   `DefaultEnvironment` grant and budget policy.

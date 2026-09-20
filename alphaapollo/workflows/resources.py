@@ -121,17 +121,24 @@ def _validate_tool_composition(
     ):
         raise ConfigError("tools require environment.type='default'")
     if config.environment.type == "robotics":
-        from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
-
-        allowed = {spec.tool_id for spec in ROBOTICS_TOOL_SPECS}
         for name in runtime_names:
-            unsupported = sorted(
-                set(runtime_resources._runtime_tool_ids(config, verifier_specs, name)) - allowed
-            )
-            if unsupported:
-                raise ConfigError(
-                    f"runtime {name!r} grants non-robotics tools to RobotEnvironment: {unsupported}"
+            tool_ids = runtime_resources._runtime_tool_ids(config, verifier_specs, name)
+            if config.execution.mode == "workflow":
+                robot_environment._robotics_provider_names(
+                    config.environment.options, tool_ids, where=f"runtime {name!r}"
                 )
+            else:
+                # Evaluation providers belong to driver/deployment configuration.
+                # Their own resolver validates the dependencies of the role union.
+                from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
+
+                allowed = {spec.tool_id for spec in ROBOTICS_TOOL_SPECS}
+                unsupported = sorted(set(tool_ids) - allowed)
+                if unsupported:
+                    raise ConfigError(
+                        f"runtime {name!r} grants non-robotics tools to RobotEnvironment: "
+                        f"{unsupported}"
+                    )
     for name in native_names:
         sampling = dict(_thaw_json(config.runtimes[name].options).get("sampling", {}))
         if sampling.get("tool_choice") is not None and not schemas_by_runtime[name]:
