@@ -569,3 +569,30 @@ def test_audited_interactive_method_budget_is_a_valid_failure() -> None:
         episode=_persisted_episode(),
         actions=[],
     )
+
+
+def test_optional_execution_extension_does_not_change_v5_scoring_projection():
+    from dataclasses import replace
+
+    result = replace(_reset_failure(), episode_execution_id="execution-id", retry_ordinal=2)
+    payload = build_episode_evidence_payload(result, evaluator_identity="test")
+    fingerprint = robot_episode_fingerprint(payload["episode"])
+    projection = project_episode_evidence(payload, expected_fingerprint=fingerprint)
+    assert projection == project_episode_result(result)
+    assert payload["execution"]["schema_version"] == 1
+    assert payload["execution"]["coverage"] == "partial"
+    # v5's scoring/cache reader deliberately ignores this additive extension.
+    # It is not an execution-accounting validator: malformed/new revisions are
+    # not allowed to rewrite a benchmark verdict in this C producer slice.
+    payload["execution"] = {"schema_version": 999, "episode_execution_id": []}
+    assert project_episode_evidence(payload, expected_fingerprint=fingerprint) == projection
+    payload.pop("execution")
+    assert project_episode_evidence(payload, expected_fingerprint=fingerprint) == projection
+    assert robot_episode_fingerprint(result.spec.to_dict()) == fingerprint
+
+
+def test_legacy_constructed_results_do_not_fabricate_execution_identity():
+    payload = build_episode_evidence_payload(_reset_failure(), evaluator_identity="test")
+    assert payload["execution"]["episode_execution_id"] is None
+    assert payload["execution"]["retry_ordinal"] is None
+    assert payload["execution"]["coverage"] == "unavailable"

@@ -154,6 +154,7 @@ class _Stages(AgentRuntime):
                     system=f"Role {stage}",
                     prompt=f"Stage {stage}: public predecessor result",
                     tools=tools,
+                    metadata={"workflow_step_id": stage, "role": stage, "iteration": 0},
                 )
             )
             self.results.append(result)
@@ -230,6 +231,25 @@ def test_stages_share_reset_state_history_and_do_not_fabricate_failure(monkeypat
     assert outcome.usage["agent_turns"] == 6
     assert outcome.evidence["workflow"] == {"stage_count": 4}
     assert len(outcome.evidence["vla_inferences"]) == 2
+    turns = outcome.evidence["robotics_execution"]["turns"]
+    assert [turn["scope"]["step_id"] for turn in turns] == [
+        "plan",
+        "grasp",
+        "grasp",
+        "reflect",
+        "reflect",
+        "place",
+    ]
+    assert [turn["environment_turn"] for turn in turns] == list(range(1, 7))
+    requests = [turn for turn in turns if turn["normalization"] == "request"]
+    assert [turn["request_sequence"] for turn in requests] == list(range(1, 6))
+    assert len({turn["request_id"] for turn in requests}) == 5
+    for result in stages.results:
+        for turn in result.turns:
+            fact = turn.environment_transition.metadata["robotics_execution"]["turn"]
+            assert fact["scope"] == turns[fact["environment_turn"] - 1]["scope"]
+            if "request_id" in fact:
+                assert fact["request_id"] == turns[fact["environment_turn"] - 1]["request_id"]
     finish = stages.results[1].turns[-1].environment_transition
     assert finish.done and finish.termination_reason == "final"
     assert finish.success is None
@@ -398,6 +418,11 @@ def test_failure_preserves_completed_vla_and_workflow_evidence():
         runner(interaction)
 
     assert captured.value.evidence["workflow"] == {"failed": "next"}
+    requests = captured.value.evidence["robotics_execution"]["turns"]
+    assert len(requests) == 1
+    assert requests[0]["request"]["tool_id"] == "vla_act"
+    assert requests[0]["disposition"] == "dispatch_returned"
+    assert requests[0]["scope"]["step_id"] == "execute"
     assert len(captured.value.evidence["vla_inferences"]) == 1
     assert backend.close_calls == 0
 

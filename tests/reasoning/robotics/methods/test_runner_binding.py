@@ -102,3 +102,52 @@ def test_recall_failure_releases_episode_before_next_runtime_run(runner_type, er
     finally:
         first_backend.close()
         following_backend.close()
+
+
+def test_single_agent_failure_keeps_original_evidence_cause_and_c_requests():
+    from alphaapollo.common.environment import EnvironmentContext
+    from alphaapollo.reasoning.runtime import AgentRuntime
+
+    interaction, backend = _interaction()
+    root_error = TimeoutError("remote generation failed")
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=None,
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=2,
+        replan_steps=1,
+        max_vla_actions=1,
+        tool_timeout_s=None,
+        runtime_max_turns=4,
+        tool_ids=("finish",),
+        quarantine=None,
+    )
+
+    class FailingRuntime(AgentRuntime):
+        def run_batch(self, tasks):
+            task = tasks[0]
+            env = runner.environment_factory(task)
+            env.init(
+                EnvironmentContext(
+                    session_id="test", actor="test", task_id=task.task_id, user_prompt=task.prompt
+                )
+            )
+            try:
+                env.step("inspect before deciding")
+                raise AgenticRunFailure(
+                    "remote failed",
+                    evidence={"vla_inferences": ["runtime-owned"], "remote": "kept"},
+                ) from root_error
+            finally:
+                env.close()
+
+    runner.bind_runtime(FailingRuntime())
+    with pytest.raises(AgenticRunFailure, match="remote failed") as caught:
+        runner(interaction)
+    assert caught.value.__cause__ is root_error
+    assert caught.value.evidence["vla_inferences"] == ["runtime-owned"]
+    assert caught.value.evidence["remote"] == "kept"
+    turns = caught.value.evidence["robotics_execution"]["turns"]
+    assert len(turns) == 1 and turns[0]["normalization"] == "prose"
+    assert turns[0]["scope"] is None
+    assert backend.close_calls == 0

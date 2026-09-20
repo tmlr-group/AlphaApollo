@@ -5,6 +5,7 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -696,6 +697,7 @@ def test_display_advisory_cannot_stop_a_tool_result_or_rejected_finish(
 @pytest.mark.parametrize("backend_success", [True, None], ids=["success", "policy-budget"])
 def test_withheld_finish_cannot_stop_before_environment_or_budget(
     backend_success: bool | None,
+    tmp_path: Path,
 ) -> None:
     class Generation:
         calls = 0
@@ -754,6 +756,17 @@ def test_withheld_finish_cannot_stop_before_environment_or_budget(
     assert generation.calls == 2
     assert result.validity is EpisodeValidity.VALID
     assert result.outcome.value == ("SUCCESS" if backend_success else "FAILURE")
+    from alphaapollo.workflows.records import write_robot_episode_evidence
+
+    path = tmp_path / "episode.json"
+    write_robot_episode_evidence(path, result, evaluator_identity="test")
+    payload = json.loads(path.read_text())
+    evidence = payload["driver_attempts"][0]["decision"]["evidence"]["agent"]["robotics_execution"]
+    assert evidence["episode_execution_id"] == payload["execution"]["episode_execution_id"]
+    assert [t["request_sequence"] for t in evidence["turns"]] == [1, 2]
+    assert [t["disposition"] for t in evidence["turns"]] == ["rejected", "dispatch_returned"]
+    assert "request_action_parent_links" in evidence["unavailable"]
+    assert all(attempt["backend_entered"] for attempt in payload["action_attempts"])
 
 
 def test_read_only_grant_without_finish_ends_at_turn_budget() -> None:

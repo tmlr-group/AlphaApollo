@@ -27,8 +27,11 @@ import logging
 import math
 import traceback
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, replace
+from threading import Lock
 from typing import Any
+from uuid import uuid4
 
 from alphaapollo.common.environment.base import (
     BaseEnvironment,
@@ -180,6 +183,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         load_artifact: ArtifactLoader | None = None,
         catalog: ToolCatalog | None = None,
         image_frame: str = "upright",
+        episode_execution_id: str | None = None,
     ) -> None:
         if not is_robot_episode(episode):
             raise TypeError("episode must implement RobotEpisode")
@@ -271,6 +275,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._finish_catalog = ToolCatalog(() if finish_spec is None else (finish_spec,))
         self._catalog = executable_catalog
         self._recorder = RobotEventRecorder(event_sink or NullEnvironmentEventSink())
+        self._episode_execution_id = episode_execution_id
+        self._environment_execution_id = str(uuid4())
+        self._execution_turns: list[dict[str, Any]] = []
+        self._execution_lock = Lock()
+        self._request_sequence = 0
         self._max_turns = _positive_int_or_none(max_turns, name="max_turns")
         self._max_episode_steps = _positive_int_or_none(
             max_episode_steps,
@@ -293,6 +302,41 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._steps_used = 0
         self._feedback: _TurnFeedback | None = None
         self._agent_claim: str | None = None
+
+    @property
+    def execution_evidence(self) -> dict[str, Any]:
+        """Snapshot C-observed facts; caller copies cannot mutate the live ledger.
+
+        This is also available after close or a failed Runtime invocation. A
+        dispatch return does not prove entry into any B-owned handler/model.
+        """
+
+        # Published rows never mutate. Copy references under the short lock,
+        # then copy their payload outside it; a timed-out caller never waits
+        # for the Environment/tool worker to finish.
+        with self._execution_lock:
+            turns = list(self._execution_turns)
+        return {
+            "schema_version": 1,
+            "episode_execution_id": self._episode_execution_id,
+            "environment_execution_id": self._environment_execution_id,
+            "coverage": "partial",
+            "unavailable": [
+                "b_handler_entries",
+                "b_inference_snapshots",
+                "external_ingress",
+                "request_action_parent_links",
+                "pending_backend_entries",
+            ],
+            "turns": deepcopy(turns),
+        }
+
+    def _publish_execution_turn(self, evidence: dict[str, Any]) -> None:
+        """Replace one immutable published row at an observed boundary."""
+
+        row = deepcopy(evidence)
+        with self._execution_lock:
+            self._execution_turns[evidence["environment_turn"] - 1] = row
 
     def tool_specs(self) -> tuple[Any, ...]:
         """Publish the same visible schemas that validate this Environment's calls."""
@@ -421,6 +465,63 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         action: Any,
         *,
         allowed_tool_ids: frozenset[str] | None = None,
+        workflow_scope: Mapping[str, Any] | None = None,
+    ) -> EnvironmentTransition:
+        """Record the actual Environment invocation without changing its outcome."""
+
+        session = self._require_session()
+        evidence: dict[str, Any] = {
+            "session_step_before": session.step_index,
+            "scope": deepcopy(dict(workflow_scope)) if workflow_scope is not None else None,
+            "normalization": "unavailable",
+            "completion": "pending",
+            "structured_turns_before": self._turns_used,
+            "structured_turn_limit": self._max_turns,
+            "episode_steps_before": self._steps_used,
+            "episode_step_limit": self._max_episode_steps,
+        }
+        with self._execution_lock:
+            evidence["environment_turn"] = len(self._execution_turns) + 1
+            self._execution_turns.append(deepcopy(evidence))
+        try:
+            transition = self._step(action, allowed_tool_ids=allowed_tool_ids, evidence=evidence)
+        except BaseException as exc:
+            evidence["completion"] = "raised"
+            evidence["error"] = {"type": type(exc).__name__, "message": str(exc)}
+            self._publish_execution_turn(evidence)
+            raise
+        evidence["structured_turns_after"] = self._turns_used
+        evidence["episode_steps_after"] = self._steps_used
+        evidence["completion"] = (
+            "failed" if transition.termination_reason == _TERMINATION_INTERNAL else "returned"
+        )
+        # The transition's existing request/error payload stays authoritative;
+        # this ledger adds only occurrence/scope and observed entry boundaries.
+        for field in ("tool_error", "tool_response"):
+            if field in transition.metadata:
+                evidence[field] = deepcopy(transition.metadata[field])
+        if transition.termination_reason == _TERMINATION_INTERNAL:
+            evidence["error"] = deepcopy(transition.metadata["observation"].get("error"))
+        self._publish_execution_turn(evidence)
+        return replace(
+            transition,
+            metadata={
+                **transition.metadata,
+                "robotics_execution": {
+                    "schema_version": 1,
+                    "episode_execution_id": self._episode_execution_id,
+                    "environment_execution_id": self._environment_execution_id,
+                    "turn": deepcopy(evidence),
+                },
+            },
+        )
+
+    def _step(
+        self,
+        action: Any,
+        *,
+        allowed_tool_ids: frozenset[str] | None,
+        evidence: dict[str, Any],
     ) -> EnvironmentTransition:
         """Validate/dispatch, snapshot the Episode, then publish one turn.
 
@@ -439,7 +540,25 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         try:
             projected = project_model_action(action)
         except Exception as exc:  # noqa: BLE001 - malformed actions fail only this Episode
+            evidence["normalization"] = "error"
             return self._fail_episode(exc, request=request, outcome=outcome)
+
+        if isinstance(projected, ToolRequest):
+            # First successful normalization, before budget/catalog/grant gates.
+            self._request_sequence += 1
+            evidence.update(
+                normalization="request",
+                request_id=f"{self._environment_execution_id}/request/{self._request_sequence}",
+                request_sequence=self._request_sequence,
+                request=deepcopy(capture_tool_request(projected)),
+                disposition="normalized",
+            )
+        elif isinstance(projected, ToolError):
+            evidence.update(normalization="malformed", tool_error=capture_tool_error(projected))
+        else:
+            evidence["normalization"] = "prose"
+
+        self._publish_execution_turn(evidence)
 
         # Check existing budgets before consuming another structured decision.
         budget_stop = None
@@ -448,6 +567,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         elif self._remaining_steps() == 0:
             budget_stop = _TERMINATION_STEPS
         if budget_stop is not None:
+            evidence.update(disposition="budget_rejected", rejection_reason=budget_stop)
+            self._publish_execution_turn(evidence)
             # Retain the received call so Runtime can bind this refusal without
             # implying dispatch or inventing a tool response.
             if isinstance(projected, ToolRequest):
@@ -470,6 +591,9 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 outcome = self._tool_request_error(request, allowed_tool_ids)
 
             if isinstance(outcome, ToolError):
+                evidence["disposition"] = "rejected"
+                evidence["tool_error"] = capture_tool_error(outcome)
+                self._publish_execution_turn(evidence)
                 call_id = outcome.call_id
                 self._recorder.record_tool_rejection(session, outcome)
                 if request is not None and request.tool_id in self._observation_tool_ids:
@@ -477,9 +601,22 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             elif request.tool_id == self._finish_tool_id:
                 claim = request.arguments.get("status")
                 self._agent_claim = claim if isinstance(claim, str) and claim.strip() else None
+                evidence["disposition"] = "finish_claim"
+                self._publish_execution_turn(evidence)
                 self._recorder.record_finish_claim(session, request)
             elif request.tool_id in self._observation_tool_ids:
+                evidence["disposition"] = "local_handler"
+                evidence["local_handler"] = {
+                    "handler_id": f"{evidence['request_id']}/handler/1",
+                    "entered": True,
+                    "outcome": "unknown",
+                }
+                self._publish_execution_turn(evidence)
                 outcome, image_blocks = self._observation_tools.execute(request)
+                evidence["local_handler"]["outcome"] = (
+                    "success" if outcome.exit_code == 0 else "failure"
+                )
+                self._publish_execution_turn(evidence)
                 self._recorder.record_tool_result(
                     session,
                     ToolBridgeResult(
@@ -495,7 +632,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 )
             else:
                 try:
+                    evidence["disposition"] = "dispatch_entered"
+                    self._publish_execution_turn(evidence)
                     outcome = self._execute_tool(request, session)
+                    evidence["disposition"] = "dispatch_returned"
+                    self._publish_execution_turn(evidence)
                 except Exception as exc:  # noqa: BLE001 - dispatch faults end only this Episode
                     return self._fail_episode(exc, request=request, outcome=outcome)
 

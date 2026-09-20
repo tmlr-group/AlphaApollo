@@ -110,7 +110,7 @@ class PolicyActionEvidence:
 
 @dataclass(frozen=True, slots=True)
 class PolicyActionAttempt:
-    """One raw Backend call, including a call that failed after moving."""
+    """One policy attempt, including refusal before dispatch or failure after motion."""
 
     policy_index: int
     action: RobotAction
@@ -118,6 +118,8 @@ class PolicyActionAttempt:
     raw_steps_after: int | None
     transition: RobotTransition | None
     error: str | None
+    backend_entered: bool | None = None
+    failure_stage: str | None = None
 
     def __post_init__(self) -> None:
         _non_negative_int(self.policy_index, name="policy_index")
@@ -154,6 +156,7 @@ class EpisodeInteraction:
         reset: RobotResetResult,
         observation: RobotObservation,
         policy_horizon: int,
+        episode_execution_id: str | None = None,
     ) -> None:
         if not _implements_robot_backend(backend):
             raise TypeError("backend must implement RobotBackend")
@@ -177,6 +180,7 @@ class EpisodeInteraction:
         if backend.termination_reason is not None:
             raise RobotProtocolError("active post-settling Backend cannot have a terminal reason")
 
+        self._episode_execution_id = episode_execution_id
         self._backend = backend
         self._task = task
         self._reset_context = reset_context
@@ -190,6 +194,10 @@ class EpisodeInteraction:
         self._fatal: BaseException | None = None
         self._proxy_claimed = False
         self._proxy: ControllerBackendProxy | None = None
+
+    @property
+    def episode_execution_id(self) -> str | None:
+        return self._episode_execution_id
 
     @property
     def task(self) -> RobotTask:
@@ -311,6 +319,8 @@ class EpisodeInteraction:
                     raw_steps_after=before,
                     transition=None,
                     error=_exception_text(error),
+                    backend_entered=False,
+                    failure_stage="pre_dispatch",
                 )
             )
             self.latch_fatal(error)
@@ -319,8 +329,10 @@ class EpisodeInteraction:
         transition: RobotTransition | None = None
         after: int | None = None
         consumed = False
+        failure_stage = "backend_execute"
         try:
             candidate = self._backend.execute(action)
+            failure_stage = "transition_validation"
             if isinstance(candidate, RobotTransition):
                 transition = candidate
             after = self._read_raw_steps()
@@ -333,7 +345,9 @@ class EpisodeInteraction:
                 raise RobotProtocolError(
                     "each policy action must advance raw Backend steps exactly once"
                 )
+            failure_stage = "backend_observe"
             observed = self._backend.observe()
+            failure_stage = "observation_validation"
             if not isinstance(observed, RobotObservation) or observed != transition.observation:
                 raise RobotProtocolError(
                     "RobotTransition observation disagrees with authoritative Backend state"
@@ -366,6 +380,8 @@ class EpisodeInteraction:
                     raw_steps_after=after,
                     transition=transition,
                     error=_exception_text(exc),
+                    backend_entered=True,
+                    failure_stage=failure_stage,
                 )
             )
             self.latch_fatal(exc)
@@ -388,6 +404,7 @@ class EpisodeInteraction:
                 raw_steps_after=after,
                 transition=transition,
                 error=None,
+                backend_entered=True,
             )
         )
         return transition

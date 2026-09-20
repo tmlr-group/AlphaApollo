@@ -217,7 +217,16 @@ class _WorkflowStageEnvironment(BaseEnvironment[str, Any]):
         if self._runner.episode_done():
             raise EnvironmentLifecycleError("cannot act after the Episode has ended")
         self._runner._environment_turns += 1
-        transition = self._environment.step(action, allowed_tool_ids=self._allowed_tool_ids)
+        transition = self._environment.step(
+            action,
+            allowed_tool_ids=self._allowed_tool_ids,
+            workflow_scope={
+                "invocation_id": self._task.task_id,
+                "step_id": self._task.metadata.get("workflow_step_id"),
+                "role": self._task.metadata.get("role"),
+                "iteration": self._task.metadata.get("iteration"),
+            },
+        )
         transition = replace(
             transition,
             metadata={
