@@ -8,6 +8,9 @@ This document covers the complete diagnostic path: install the evaluator,
 prepare LIBERO data, validate the isolated OpenPI server, run one Direct and one
 Agentic Episode, and inspect their evidence.
 
+For the Workflow refactor's current ownership boundaries and regression map,
+see the [C boundary checkpoint](../design/robotics-workflow-c-checkpoint.md).
+
 ## Supported target
 
 ```text
