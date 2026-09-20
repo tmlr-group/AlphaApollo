@@ -945,10 +945,14 @@ def test_executable_specs_exclude_environment_owned_finish() -> None:
     ]
 
 
-def test_package_layout_has_no_domain_specific_executor_or_duplicate_specs_module() -> None:
+def test_package_layout_keeps_binding_separate_from_provider_implementations() -> None:
     package = Path(__file__).parents[4] / "alphaapollo/common/execution/tools/robotics"
 
-    for forbidden in ("executor.py", "specs.py", "finish.py"):
+    # The public package now re-exports its single binding/dispatch owner;
+    # it still must not grow a duplicate spec set or an executable finish.
+    for owner in ("executor.py", "catalog.py"):
+        assert (package / owner).is_file()
+    for forbidden in ("specs.py", "finish.py"):
         assert not (package / forbidden).exists()
     for module_name in ("vla.py", "perception.py"):
         source = (package / module_name).read_text()
