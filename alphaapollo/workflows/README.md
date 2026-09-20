@@ -64,6 +64,9 @@ Robotics evaluation also resolves driver limits, runtime selection, tool grants,
 and perception options before acquiring resources. Method builders and identity
 projection consume those same records; perception transport defaults live beside
 the provider constructor. Existing sparse identity fields remain unchanged.
+Single-Agent records retain the selected GPT-6 review prompt, action limit,
+runtime settings, and image frame. Both VLA-backed and no-deployment composition
+pass the resolved record to the same method builder.
 Internal resource modules never call back into this public composition layer;
 the shared `_resources` package has no Robotics dependency.
 

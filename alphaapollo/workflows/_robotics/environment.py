@@ -318,14 +318,14 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         )
         resources = [episode, executor]
         allowed_tools = tuple(getattr(task, "tools", ()) or ())
-        # Observation tools execute inside RobotEnvironment, before provider-bridge
-        # dispatch. Apply the same task grant to their catalog entries; otherwise
-        # the bridge's allowlist never gets a chance to refuse these requests.
-        observation_tool_ids = {spec.tool_id for spec in OBSERVATION_TOOL_SPECS}
+        # Local observation tools bypass the bridge's allowlist. Direct control
+        # also opts into measured EEF feedback at initialization, so its catalog
+        # entry must reflect an explicit grant rather than the shared registry.
+        task_scoped_tool_ids = {spec.tool_id for spec in OBSERVATION_TOOL_SPECS} | {"control_arm"}
         environment_specs = tuple(
             spec
             for spec in ROBOTICS_TOOL_SPECS
-            if spec.tool_id not in observation_tool_ids or spec.tool_id in allowed_tools
+            if spec.tool_id not in task_scoped_tool_ids or spec.tool_id in allowed_tools
         )
         bridge = ExecutorToolBridge(
             executor,

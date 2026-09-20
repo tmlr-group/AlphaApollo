@@ -1,0 +1,257 @@
+"""Constructed RoboCasa composite controller contract; no MuJoCo installation.
+
+The named layout and base-mode semantics follow robosuite's CompositeController
+and HybridMobileBase at 5ce6643f3092639d08f7b0f90ed1c6a84f50552c. Native slices
+are deliberately reordered so arm mapping cannot pass by assuming 7D actions.
+"""
+
+import json
+import threading
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from alphaapollo.common.execution.robotics import BackendRobotEpisode, RobotAction
+from alphaapollo.common.execution.robotics.backends.robocasa import RoboCasaBackend
+from alphaapollo.common.execution.robotics.protocol import RobotProtocolError
+from alphaapollo.common.execution.tools import ExecutionContext, ToolRequest
+from alphaapollo.common.execution.tools.robotics import DirectPoseTool
+from alphaapollo.common.execution.workspace import ArtifactStore
+from tests.common.execution.robotics.test_robocasa_backend import _context, _Environment, _task
+
+
+class _Arm(SimpleNamespace):
+    def set_goal_update_mode(self, mode):
+        self._goal_update_mode = mode
+
+
+class _Composite:
+    name = "HYBRID_MOBILE_BASE"
+    arms = ("right",)
+
+    def __init__(self):
+        arm = _Arm(
+            name="OSC_POSE",
+            control_dim=6,
+            input_type="delta",
+            input_ref_frame="base",
+            impedance_mode="fixed",
+            _goal_update_mode="desired",
+            origin_ori=np.eye(3),
+            input_min=-1,
+            input_max=1,
+            output_min=np.array([-0.05] * 3 + [-0.5] * 3),
+            output_max=np.array([0.05] * 3 + [0.5] * 3),
+        )
+        self.part_controllers = {
+            "base": SimpleNamespace(
+                name="JOINT_VELOCITY",
+                control_dim=3,
+                impedance_mode="fixed",
+                input_min=-1,
+                input_max=1,
+                output_min=-1,
+                output_max=1,
+            ),
+            "torso": SimpleNamespace(
+                name="JOINT_POSITION",
+                control_dim=1,
+                input_type="delta",
+                impedance_mode="fixed",
+                input_min=-1,
+                input_max=1,
+                output_min=-0.05,
+                output_max=0.05,
+            ),
+            "right": arm,
+            "right_gripper": SimpleNamespace(control_dim=2),
+        }
+        self.grippers = {"right_gripper": SimpleNamespace(dof=1)}
+        self._action_split_indexes = {
+            "base": (0, 3),
+            "torso": (3, 4),
+            "right": (4, 10),
+            "right_gripper": (10, 11),
+        }
+        self.refresh_threads = []
+        self.mapping_threads = []
+        self.commands = []
+
+    def update_state(self):
+        self.refresh_threads.append(threading.get_ident())
+        self.part_controllers["right"].origin_ori = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+
+    def create_action_vector(self, commands):
+        self.commands.append(commands)
+        self.mapping_threads.append(threading.get_ident())
+        result = np.zeros(11 + int(self.name == "HYBRID_MOBILE_BASE"))
+        for part, values in commands.items():
+            if part in self._action_split_indexes:
+                start, end = self._action_split_indexes[part]
+                result[start:end] = values
+        if self.name == "HYBRID_MOBILE_BASE":
+            result[-1] = commands.get("base_mode", -1)
+        return result
+
+
+class _MobileEnvironment(_Environment):
+    action_dim = 12
+
+    def __init__(self):
+        super().__init__(succeeds_after=2)
+        self.composite = _Composite()
+        self.robots = [
+            SimpleNamespace(
+                arms=("right",),
+                composite_controller=self.composite,
+                create_action_vector=self.composite.create_action_vector,
+            )
+        ]
+        self.actions = []
+        self.step_threads = []
+
+    def reset(self):
+        return {
+            **super().reset(),
+            "robot0_eef_pos": [0.0, 0.1, 0.2],
+            "robot0_eef_quat": [0.0, 0.0, 0.0, 1.0],
+        }
+
+    def step(self, action):
+        self.actions.append(action.copy())
+        self.step_threads.append(threading.get_ident())
+        self.steps += 1
+        return (
+            {
+                "robot0_eef_pos": [0.01 * self.steps, 0.1, 0.2],
+                "robot0_eef_quat": [0.0, 0.0, 0.0, 1.0],
+            },
+            0,
+            False,
+            {},
+        )
+
+
+@pytest.fixture
+def mobile_episode(tmp_path):
+    env = _MobileEnvironment()
+    backend = RoboCasaBackend(
+        environment_factory=lambda task, seed: env,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        image_encoder=lambda image: b"fixture image",
+    )
+    episode = BackendRobotEpisode(backend=backend, task=_task(), reset_context=_context())
+    episode.reset()
+    try:
+        yield env, backend, episode
+    finally:
+        episode.close()
+
+
+def _pose():
+    return RobotAction(
+        kind="eef_pose",
+        arguments={
+            "position": [0.02, 0.1, 0.2],
+            "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+            "gripper_closed": True,
+        },
+    )
+
+
+def test_mobile_composite_maps_named_arm_and_holds_base_on_simulator_thread(mobile_episode):
+    env, _, episode = mobile_episode
+    result = DirectPoseTool(episode).execute(
+        ToolRequest(
+            call_id="move",
+            tool_id="control_arm",
+            arguments={
+                **json.loads(json.dumps(dict(_pose().arguments))),
+                "steps": 10,
+                "episode_steps_used": 0,
+                "reason": "approach",
+            },
+        ),
+        ExecutionContext(session_id="fixture"),
+    )
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["simulator_steps_executed"] == 2
+    assert episode.status().success is True
+    assert len(env.actions) == 2
+    # The refreshed controller base is rotated 90 degrees from world coordinates.
+    assert [action[5] for action in env.actions] == pytest.approx([-0.4, -0.2])
+    for action in env.actions:
+        assert action[:4].tolist() == [0, 0, 0, 0]
+        assert action[10] == 1
+        assert action[11] == -1
+        assert action[[4, 6, 7, 8, 9]].tolist() == [0] * 5
+    assert env.composite.part_controllers["right"]._goal_update_mode == "achieved"
+    assert env.composite.refresh_threads == env.composite.mapping_threads == env.step_threads
+    assert env.step_threads[0] != threading.get_ident()
+
+
+def test_basic_composite_has_no_extra_mode_dimension(mobile_episode):
+    env, backend, _ = mobile_episode
+    env.composite.name = "BASIC"
+    env.composite.part_controllers["right"]._goal_update_mode = "achieved"
+    env.action_dim = backend._action_dim = 11
+    backend.execute(_pose())
+    assert len(env.actions[0]) == 11
+    assert env.actions[0][:4].tolist() == [0, 0, 0, 0]
+    assert env.actions[0][-1] == 1
+    assert "base_mode" not in env.composite.commands[0]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "bimanual",
+        "multiple_robots",
+        "whole_body",
+        "absolute_torso",
+        "variable_torso",
+        "offset_base",
+        "unknown_part",
+        "wide_gripper",
+        "overlapping_slices",
+        "wrong_dimension",
+        "ignored_gripper",
+        "absolute_arm",
+        "missing_pose",
+    ],
+)
+def test_unsupported_mobile_control_never_steps(mobile_episode, fault):
+    env, backend, _ = mobile_episode
+    composite = env.composite
+    if fault == "bimanual":
+        env.robots[0].arms = ("right", "left")
+    elif fault == "multiple_robots":
+        env.robots *= 2
+    elif fault == "whole_body":
+        composite.name = "WHOLE_BODY_COMPOSITE"
+    elif fault == "absolute_torso":
+        composite.part_controllers["torso"].input_type = "absolute"
+    elif fault == "variable_torso":
+        composite.part_controllers["torso"].impedance_mode = "variable"
+    elif fault == "offset_base":
+        composite.part_controllers["base"].output_min = 0
+    elif fault == "unknown_part":
+        composite.part_controllers["head"] = SimpleNamespace(control_dim=1)
+        composite._action_split_indexes["head"] = (11, 12)
+    elif fault == "wide_gripper":
+        composite.grippers["right_gripper"].dof = 2
+    elif fault == "overlapping_slices":
+        composite._action_split_indexes["right"] = (3, 9)
+    elif fault == "wrong_dimension":
+        backend._action_dim = 13
+    elif fault == "ignored_gripper":
+        env.robots[0].create_action_vector = lambda commands: np.zeros(12)
+    elif fault == "absolute_arm":
+        composite.part_controllers["right"].input_type = "absolute"
+    elif fault == "missing_pose":
+        backend._observation = backend._convert_observation({}, task=_task())
+    with pytest.raises(RobotProtocolError):
+        backend.execute(_pose())
+    assert env.actions == []
+    assert backend.steps_used == 0

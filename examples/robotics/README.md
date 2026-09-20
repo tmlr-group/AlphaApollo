@@ -1,5 +1,13 @@
 # Robotics demo
 
+For one GPT planner choosing between direct arm control and VLA in the same
+episode, see [GPT arm control](GPT_ARM_CONTROL.md). This extends the existing
+Codex Agent preset with GPT-6-only VLA proposal review and the generic
+`control_arm` correction tool; other models keep their existing behavior.
+
+For the opt-in C2 VLA-first prompt candidate and its evaluation limitations,
+see [C2 VLA-first policy](C2_VLA_FIRST.md). Existing run defaults are unchanged.
+
 For RoboCasa365 with the v24 four-tool Agent and metric-depth segmentation,
 see [RoboCasa v24](ROBOCASA_V24.md) and
 `configs/runs/robocasa365_openpi_pi05_v24.yaml`.
@@ -350,8 +358,8 @@ memory:
 shares same-task memory across runs and ensemble replicas: later replicas may
 recall earlier outcomes. Without it, replica memory is isolated by run identity.
 Formal runs still reject memory.
-The existing Direct and single-Agent configurations retain `workflow: null`
-and their existing finish, external-runtime and memory behavior.
+The Direct and single-Agent configurations retain `workflow: null`.
+The GPT-6 Codex recipe below uses its own two-tool review and episode-history contract.
 
 `run_libero.sh` selects its existing Direct/native-Agent/Codex/Pi leaves and does
 not accept an arbitrary Workflow config; use the CLI command above for this leaf.
@@ -361,8 +369,10 @@ their boundaries alongside the Episode trajectory and action ledger.
 
 ### External single-Agent runtimes
 
-Codex and Pi use the shared external-agent CLI adapters and Apollo MCP bridge.
-The diagnostic recipes grant `vla_act` and `finish` and schedule one episode:
+The diagnostic recipes schedule one episode. Codex uses a persistent app-server
+thread with `vla_act` and `control_arm`; GPT-6 selects the reviewed-proposal
+contract described in [GPT arm control](GPT_ARM_CONTROL.md). Pi retains its
+CLI adapter, Apollo MCP bridge, and `vla_act` / `finish` grants.
 
 ```bash
 export ALPHAAPOLLO_AGENT_MODEL=<model-supported-by-your-CLI>
@@ -377,15 +387,16 @@ export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/absolute/path/to/run/pi
 Install the normal `codex` or `pi` executable and configure its authentication;
 the Python environment also needs the `mcp` extra. Both recipes specify the
 model explicitly. Pi additionally specifies its provider, including
-`openai-codex`. Codex defaults to `read-only` and auto-approves only the granted
-Apollo MCP tools. To use an operator's existing Codex provider configuration,
-set `runtimes.robot_agent.options.session.ignore_user_config=false` in the YAML
-or through the Workflow `--set` option. It defaults to true, matching main.
+`openai-codex`. The Codex recipe uses a fresh `workspace-write` workspace for each
+episode and verifies its effective model and reasoning effort. The model comes
+from `ALPHAAPOLLO_AGENT_MODEL` (the YAML fallback is `gpt-6-astra`). The older
+`agent: codex` CLI adapter remains available to explicitly configured callers.
 
 The Environment supplies the tool schemas, initial images, and tool-result
-images. Codex receives initial images through `--image`; Pi receives them
-through the shared extension and keeps the newest two image-bearing messages.
-Environment termination still stops the CLI after its configured grace period.
+images. Codex receives them through its persistent thread and saves supplied
+observations for same-episode recall. Pi receives them through the shared
+extension and keeps the newest two image-bearing messages. Environment
+termination ends the external session through its runtime's cleanup path.
 Codex native tools may remain available: their events are recorded separately
 from robot transitions. These recipes do not guarantee filesystem read
 isolation or an identical tool surface across agents.
@@ -410,6 +421,16 @@ reused run directory fails immediately instead of after the OpenPI handshake.
 It adds no evaluation semantics: the Profile still owns benchmark rules and the
 controller still owns the Episode.
 
+The shell locates the adjacent `run_libero.py` and forwards its arguments.
+That standard-library-only entry locates this checkout and the adjacent
+`configs/runs` recipes itself, then constructs overrides for
+`python -m alphaapollo.workflows.main`. The Workflow CLI owns complete
+configuration validation, resource construction, evaluation, and result semantics.
+Activate the evaluator's Python environment before using this launcher, including
+`--help` and `--dry-run`. Dry-run loads no optional Workflow/model dependencies
+and writes no temporary configuration. You can also invoke
+`python examples/robotics/run_libero.py` directly with the same options.
+
 ```bash
 ./examples/robotics/run_libero.sh --help
 ./examples/robotics/run_libero.sh --dry-run     # print the command, run nothing
@@ -425,9 +446,10 @@ controller still owns the Episode.
 ./examples/robotics/run_libero.sh --driver agent --agent-runtime pi
 ```
 
-`--openpi remote` generates the external-deployment leaf described below and
-removes it when the run ends. `--dataset-format jsonl` adds the three dataset
-overrides shown above. The API key is read from `ALPHAAPOLLO_AGENT_API_KEY`
+`--openpi remote` generates an exclusively owned temporary external-deployment
+leaf beside the selected run recipe and removes it when the run ends, including
+a failed or interrupted Workflow. Concurrent launches never share this file.
+`--dataset-format jsonl` adds the three dataset overrides shown above. The API key is read from `ALPHAAPOLLO_AGENT_API_KEY`
 rather than an option, so its value never reaches `argv` on a shared host.
 
 `--tools` selects what the Agent may reach. `vla_act` and `finish` are

@@ -1,0 +1,165 @@
+"""Model-selected EEF targets; each native step belongs to the public Episode."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+
+import numpy as np
+
+from alphaapollo.common.execution.robotics import RobotAction, RobotEpisode, is_robot_episode
+from alphaapollo.common.execution.robotics.pose import rotation_error, vector
+from alphaapollo.common.execution.tools.base import (
+    ExecutionContext,
+    ToolRequest,
+    ToolResponse,
+    ToolSpec,
+)
+from alphaapollo.common.execution.tools.robotics._shared import (
+    ToolArgumentError,
+    object_schema,
+    runtime_failure,
+)
+
+CONTROL_ARM_SPEC = ToolSpec(
+    tool_id="control_arm",
+    description=(
+        "Control the active robot arm. Supply an absolute world XYZ target (meters), "
+        "absolute unit quaternion in xyzw order, gripper command, and 1–10 native steps. "
+        "Targets must be within 0.05 m and 0.35 rad of the current EEF pose. "
+        "The environment backend converts the target to native control each step; "
+        "reaching the target is not guaranteed. "
+        "Copy episode_steps_used from the latest observation to prevent stale actions."
+    ),
+    parameters=object_schema(
+        {
+            "position": {
+                "type": "array",
+                "items": {"type": "number"},
+                "minItems": 3,
+                "maxItems": 3,
+            },
+            "quaternion_xyzw": {
+                "type": "array",
+                "items": {"type": "number"},
+                "minItems": 4,
+                "maxItems": 4,
+            },
+            "gripper_closed": {"type": "boolean"},
+            "steps": {"type": "integer", "minimum": 1, "maximum": 10},
+            "episode_steps_used": {"type": "integer", "minimum": 0},
+            "reason": {"type": "string", "description": "Non-empty explanation of this action."},
+        },
+        required=(
+            "position",
+            "quaternion_xyzw",
+            "gripper_closed",
+            "steps",
+            "episode_steps_used",
+            "reason",
+        ),
+    ),
+    source="AlphaApollo robot arm control",
+)
+
+
+@dataclass
+class DirectPoseTool:
+    episode: RobotEpisode
+
+    def __post_init__(self) -> None:
+        if not is_robot_episode(self.episode):
+            raise TypeError("episode must implement RobotEpisode")
+
+    def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
+        used = 0
+        in_flight = False
+        try:
+            if request.tool_id != CONTROL_ARM_SPEC.tool_id:
+                raise ToolArgumentError("DirectPoseTool only executes control_arm")
+            args = request.arguments
+            initial = self.episode.status()
+            if initial.done:
+                raise ToolArgumentError("the episode is already terminal")
+            try:
+                if set(args) != set(CONTROL_ARM_SPEC.parameters["required"]):
+                    raise ValueError("control_arm requires exactly its declared arguments")
+                if type(args["steps"]) is not int or not 1 <= args["steps"] <= 10:
+                    raise ValueError("steps must be an integer from 1 to 10")
+                if (
+                    type(args["episode_steps_used"]) is not int
+                    or args["episode_steps_used"] != initial.episode_steps_used
+                ):
+                    raise ValueError("stale episode_steps_used; inspect the latest observation")
+                if not isinstance(args["gripper_closed"], bool):
+                    raise ValueError("gripper_closed must be a boolean")
+                if not isinstance(args["reason"], str) or not args["reason"].strip():
+                    raise ValueError("reason must be non-empty")
+                proprio = self.episode.observe().proprioception
+                if proprio is None:
+                    raise ValueError("control_arm requires EEF proprioception")
+                position = vector(args["position"], 3, "position")
+                delta = position - vector(proprio.end_effector_position_m, 3, "current_position")
+                rotation = rotation_error(
+                    args["quaternion_xyzw"], proprio.end_effector_quaternion_xyzw
+                )
+                if np.linalg.norm(delta) > 0.05 + 1e-9 or np.linalg.norm(rotation) > 0.35 + 1e-9:
+                    raise ValueError("target exceeds the 0.05 m / 0.35 rad per-call bounds")
+            except (ValueError, TypeError, KeyError) as exc:
+                raise ToolArgumentError(str(exc)) from exc
+            limit = context.effective_max_steps(args["steps"])
+            if limit is None or limit < 1:
+                raise TimeoutError("no native-step budget remains")
+            timeout = context.effective_timeout_s()
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while used < limit:
+                if deadline is not None and time.monotonic() >= deadline:
+                    if used == 0:
+                        raise TimeoutError("control_arm timed out before execution")
+                    break
+                in_flight = True
+                transition = self.episode.execute(
+                    RobotAction(
+                        kind="eef_pose",
+                        arguments={
+                            key: args[key]
+                            for key in ("position", "quaternion_xyzw", "gripper_closed")
+                        },
+                        provenance={
+                            "provider": "direct_eef",
+                            "tool": "control_arm",
+                            "reason": args["reason"],
+                        },
+                    )
+                )
+                if transition.simulator_steps_executed != 1:
+                    raise RuntimeError("control_arm requires exactly one native step per execute")
+                used += 1
+                in_flight = False
+                if transition.done:
+                    break
+            return ToolResponse(
+                call_id=request.call_id,
+                tool_id=request.tool_id,
+                stdout=json.dumps(
+                    {
+                        "simulator_steps_executed": used,
+                        "episode_steps_used": self.episode.status().episode_steps_used,
+                    }
+                ),
+            )
+        except Exception as exc:
+            return runtime_failure(
+                request,
+                exc,
+                executed={}
+                if in_flight
+                else {
+                    "simulator_steps_executed": used,
+                },
+                progress_uncertain=in_flight,
+            )
+
+    def close(self) -> None:
+        """The environment owns the Episode."""

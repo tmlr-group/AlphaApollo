@@ -91,7 +91,9 @@ def test_observation_tools_reach_continuation_without_acting(tool_id, arguments)
     env = _environment(
         backend=backend,
         tool_bridge=bridge,
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=lambda _: _png_bytes(),
         event_sink=sink,
     )
@@ -189,7 +191,9 @@ def test_segment_overlay_reaches_agent_then_next_turn_returns_to_raw_rgb(instanc
     env = _environment(
         backend=backend,
         tool_bridge=ScriptedBridge([result, _ok_result()]),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=load,
     )
     env.init(_context())
@@ -247,7 +251,9 @@ def test_history_captures_action_boundaries_and_replays_old_camera():
     env = _environment(
         backend=backend,
         tool_bridge=MovingBridge(),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=load,
     )
     env.init(_context())
@@ -301,7 +307,9 @@ def test_observation_request_survives_expired_current_frame(tool_id, observation
     env = _environment(
         backend=backend,
         tool_bridge=bridge,
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=load,
     )
     try:
@@ -721,6 +729,46 @@ def test_planner_text_does_not_terminate() -> None:
     assert payload["episode_steps_used"] == 0
 
 
+@pytest.mark.parametrize("tool_id", ["vla_act", "unknown_tool"])
+def test_text_feedback_does_not_reuse_the_previous_tool_outcome(tool_id: str) -> None:
+    bridge = ScriptedBridge([_ok_result()] if tool_id == "vla_act" else [])
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=bridge)
+    env.init(_context())
+    first = env.step(_tool_call(tool_id))
+    assert "tool_request" in first.metadata
+
+    transition = env.step("inspect the current scene")
+    messages = env.continuation_messages(
+        SimpleNamespace(content="inspect the current scene", tool_calls=()), transition
+    )
+
+    assert transition.action_valid is True
+    assert transition.metadata["turns_used"] == 1
+    assert not {"tool_request", "tool_response", "tool_error"}.intersection(transition.metadata)
+    assert "tool" not in _payload(transition)
+    assert messages[1]["role"] == "user"
+    assert messages[1]["content"] == transition.observation
+    assert "tool_call_id" not in messages[1]
+
+
+def test_current_stage_input_retains_only_the_latest_tool_feedback() -> None:
+    backend = FakeRobotBackend()
+    bridge = ScriptedBridge([_ok_result()])
+    env = _environment(backend=backend, tool_bridge=bridge)
+    env.init(_context())
+    env.step(_tool_call("unknown_tool"))
+    transition = env.step(_tool_call("vla_act"))
+
+    current = env.current_input()
+    payload = _initial_payload(current)
+
+    assert len(backend.reset_calls) == 1
+    assert len(bridge.dispatched) == 1
+    assert payload["tool"] == _payload(transition)["tool"]
+    assert payload["turns_used"] == 2
+    assert "unknown_tool" not in json.dumps(payload)
+
+
 def test_init_fails_closed_when_image_artifacts_have_no_loader() -> None:
     backend = FakeRobotBackend()
     backend._observation = RobotObservation(
@@ -803,7 +851,9 @@ def test_the_shipped_robotics_catalog_is_accepted_with_the_default_finish_id() -
     env = _environment(
         backend=FakeRobotBackend(),
         tool_bridge=ScriptedBridge([]),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
     )
 
     dispatchable = {spec.tool_id for spec in env._catalog.list_specs(include_internal=True)}
@@ -816,7 +866,9 @@ def test_the_shipped_catalog_still_rejects_a_finish_id_naming_an_executable_tool
         _environment(
             backend=FakeRobotBackend(),
             tool_bridge=ScriptedBridge([]),
-            catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+            catalog=ToolCatalog(
+                tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+            ),
             finish_tool_id="vla_act",
         )
 
@@ -989,6 +1041,87 @@ def test_max_turns_budget_exhausted() -> None:
     assert second.termination_reason == "max_turns_exhausted"
     assert len(bridge.dispatched) == 1  # the second call was never executed
     assert _payload(second)["turns_used"] == 1
+    assert second.metadata["tool_request"]["call_id"] == "c2"
+    assert second.metadata["tool_request"]["tool_id"] == "vla_act"
+    assert "tool_response" not in second.metadata
+    assert second.metadata["episode_steps_used"] == first.metadata["episode_steps_used"]
+
+    # Bind actual Environment refusals through the unchanged Runtime matcher.
+    from alphaapollo.common.generation.base import SamplingOptions
+    from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+    from alphaapollo.reasoning.runtime.external_agent_runtime import (
+        ExternalEvent,
+        ExternalRunOutcome,
+        project_outcome,
+    )
+
+    events = tuple(
+        event
+        for call_id in ("c1", "c2")
+        for event in (
+            ExternalEvent(
+                kind="tool_call",
+                tool_call=ToolCall(id=call_id, name="vla_act", arguments="{}"),
+            ),
+            ExternalEvent(kind="tool_result", call_id=call_id, tool_id="vla_act"),
+        )
+    )
+    result = project_outcome(
+        AgentTask(task_id="budget", prompt="move", system=""),
+        ExternalRunOutcome(final_text="", events=events),
+        agent="pi",
+        model="test",
+        sampling=SamplingOptions(temperature=0.0, max_tokens=128),
+        environment_transitions=(first, second),
+    )
+    assert result.termination_reason == "max_turns_exhausted"
+    assert len(result.turns) == 2
+
+    # A refusal must not make unrelated reported tool activity acceptable.
+    wrong_events = (
+        *events[:2],
+        ExternalEvent(
+            kind="tool_call",
+            tool_call=ToolCall(id="c2", name="segment", arguments="{}"),
+        ),
+        ExternalEvent(kind="tool_result", call_id="c2", tool_id="segment"),
+    )
+    with pytest.raises(RuntimeError, match="did not match"):
+        project_outcome(
+            AgentTask(task_id="budget", prompt="move", system=""),
+            ExternalRunOutcome(final_text="", events=wrong_events),
+            agent="pi",
+            model="test",
+            sampling=SamplingOptions(temperature=0.0, max_tokens=128),
+            environment_transitions=(first, second),
+        )
+    env.close()
+
+
+@pytest.mark.parametrize("action", [_tool_call("vla_act", call_id="blocked"), "stop"])
+def test_exhausted_step_budget_preserves_only_received_tool_identity(action: Any) -> None:
+    backend = FakeRobotBackend()
+    backend.steps_used = 5
+    bridge = ScriptedBridge([])
+    env = _environment(backend=backend, tool_bridge=bridge, max_episode_steps=5)
+    env.init(_context())
+    try:
+        transition = env.step(action)
+
+        assert transition.done is True
+        assert transition.success is False
+        assert transition.termination_reason == "max_episode_steps_exhausted"
+        assert not bridge.dispatched
+        assert transition.metadata["turns_used"] == 0
+        assert transition.metadata["episode_steps_used"] == 5
+        assert "tool_response" not in transition.metadata
+        if isinstance(action, dict):
+            assert transition.metadata["tool_request"]["call_id"] == "blocked"
+            assert transition.metadata["tool_request"]["tool_id"] == "vla_act"
+        else:
+            assert "tool_request" not in transition.metadata
+    finally:
+        env.close()
 
 
 def test_max_episode_steps_budget_exhausted() -> None:

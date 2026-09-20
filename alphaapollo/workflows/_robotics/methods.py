@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -62,6 +63,9 @@ class _AgentMethodSpec:
     tool_ids: tuple[str, ...]
     perception: providers._PerceptionSpec | None
     pi_configured_default: bool
+    gpt6_review: bool
+    # None preserves the omitted identity field; the runner uses upright.
+    image_frame: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,13 +88,70 @@ def _agent_limits(options: Mapping[str, Any]) -> tuple[int, int | float | None]:
     return maximum, timeout
 
 
+def _uses_gpt6_review(model: str, tool_ids: Sequence[str]) -> bool:
+    """Require an exact GPT-6 family identifier and both robot action grants.
+
+    Provider aliases and substring matches do not identify the model. A model
+    label such as ``not-gpt-6-astra`` or ``gpt-60`` must keep ordinary tool
+    behavior, and a GPT-6 agent with only one action tool has no proposal/edit
+    contract to activate.
+    """
+    return re.fullmatch(r"gpt-6(?:-[a-z0-9]+)*", model) is not None and {
+        "control_arm",
+        "vla_act",
+    } <= set(tool_ids)
+
+
+def _resolve_gpt6_policy(
+    options: Mapping[str, Any], runtime: ResourceConfig, tools: Sequence[str]
+) -> tuple[dict[str, Any], ResourceConfig, bool]:
+    """Select the explicit GPT-6 recipe without changing other models' settings."""
+    resolved = _thaw_json(options)
+    runtime_options = _thaw_json(runtime.options)
+    recipe = resolved.pop("gpt6_review", None)
+    if recipe is not None:
+        recipe = _closed_options(
+            recipe,
+            allowed={"system_prompt", "max_vla_actions", "reasoning_effort"},
+            required={"system_prompt", "max_vla_actions", "reasoning_effort"},
+            where="driver.options.gpt6_review",
+        )
+        _non_empty_string(recipe["system_prompt"], "driver.options.gpt6_review.system_prompt")
+        if type(recipe["max_vla_actions"]) is not int or recipe["max_vla_actions"] != 15:
+            raise ConfigError("driver.options.gpt6_review.max_vla_actions must be 15")
+        if recipe["reasoning_effort"] not in ("low", "xhigh"):
+            raise ConfigError("driver.options.gpt6_review.reasoning_effort must be low or xhigh")
+    selected = _uses_gpt6_review(runtime_options["model"], tools)
+    if not selected:
+        return resolved, runtime, False
+    if recipe is None:
+        raise ConfigError("GPT-6 with both action tools requires driver.options.gpt6_review")
+    if set(tools) != {"control_arm", "vla_act"}:
+        raise ConfigError("GPT-6 review grants exactly control_arm and vla_act")
+    if runtime.type != "external" or runtime_options.get("agent") != "codex_app_server":
+        raise ConfigError("GPT-6 review requires the persistent codex_app_server runtime")
+    session = runtime_options.setdefault("session", {})
+    session["reasoning_effort"] = recipe["reasoning_effort"]
+    resolved["system_prompt"] = recipe["system_prompt"]
+    resolved["max_vla_actions"] = recipe["max_vla_actions"]
+    return resolved, replace(runtime, options=runtime_options), True
+
+
 def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
     """Validate a single-Agent method before any evaluation resource is acquired."""
 
     assert config.driver is not None
     driver_options = _closed_options(
         config.driver.options,
-        allowed={"runtime", "system_prompt", "max_vla_actions", "tool_timeout_s", "perception"},
+        allowed={
+            "runtime",
+            "system_prompt",
+            "max_vla_actions",
+            "tool_timeout_s",
+            "perception",
+            "image_frame",
+            "gpt6_review",
+        },
         required={"runtime", "system_prompt"},
         where="driver.options",
     )
@@ -108,11 +169,40 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
         granted = validate_evaluation_tool_ids(tools)
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"runtime {runtime_name!r}.options.tools is invalid: {exc}") from exc
+    driver_options, runtime, gpt6_review = _resolve_gpt6_policy(driver_options, runtime, granted)
+    if gpt6_review:
+        max_vla_actions = driver_options["max_vla_actions"]
+    if gpt6_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
+        raise ConfigError("GPT-6 review requires evaluation_profile.prediction_horizon in 1..50")
+    runtime_options = _thaw_json(runtime.options)
+    if gpt6_review and config.memory is not None:
+        raise ConfigError(
+            "GPT-6 review uses only current-episode history; remove cross-episode memory"
+        )
     # Perception is an Agent-method capability, not a shared evaluation
     # service, so it is configured on the driver. Cross-check both directions
     # here rather than at construction: a grant with no provider would
     # otherwise fail at the first call, mid-episode.
     perception = driver_options.get("perception")
+    image_frame = driver_options.get("image_frame", "upright")
+    if image_frame not in {"upright", "libero_policy"}:
+        raise ConfigError("driver.options.image_frame must be 'upright' or 'libero_policy'")
+    if image_frame == "libero_policy" and config.evaluation_profile.benchmark not in {
+        "libero",
+        "liberopro",
+    }:
+        raise ConfigError("libero_policy feedback requires LIBERO or LIBERO-Pro")
+    if image_frame == "libero_policy" and set(granted) - {
+        "control_arm",
+        "vla_act",
+        "view_env_state",
+        "finish",
+    }:
+        raise ConfigError("pixel-based tools require image_frame='upright'")
+    if config.deployment is None and "vla_act" in granted:
+        raise ConfigError("granting vla_act requires deployment")
+    if config.deployment is None and "max_vla_actions" in driver_options:
+        raise ConfigError("driver.options.max_vla_actions requires deployment")
     granted_perception = sorted(set(granted) & frozenset(PERCEPTION_TOOL_IDS))
     if granted_perception and perception is None:
         raise ConfigError(
@@ -149,6 +239,8 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
         tool_ids=granted,
         perception=perception_spec,
         pi_configured_default=configured_default,
+        gpt6_review=gpt6_review,
+        image_frame=driver_options.get("image_frame"),
     )
     if runtime.type == "external":
         if runtime_options["model"] == _PI_CONFIGURED_DEFAULT_LABEL and not configured_default:
@@ -156,8 +248,10 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
                 "configured-default Pi robotics requires session.configured_default=true"
             )
         if not configured_default:
-            if runtime_options["agent"] not in {"codex", "pi"}:
-                raise ConfigError("external robotics requires agent 'codex' or 'pi'")
+            if runtime_options["agent"] not in {"codex", "codex_app_server", "pi"}:
+                raise ConfigError(
+                    "external robotics requires agent 'codex', 'codex_app_server' or 'pi'"
+                )
             if config.execution.scope != "diagnostic":
                 raise ConfigError("external robotics runs are diagnostic-only")
             session = runtime_options.get("session", {})
@@ -165,6 +259,15 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
                 raise ConfigError("external robotics session.model must match runtime model")
             if runtime_options["agent"] == "pi" and not session.get("provider"):
                 raise ConfigError("external Pi robotics requires session.provider")
+            if runtime_options["agent"] == "codex_app_server":
+                where = f"runtime {runtime_name!r}"
+                runtime_resources._probe_external_session(
+                    "codex_app_server",
+                    runtime_resources._external_session_options(
+                        runtime, granted, where=where, environment_backed=True
+                    ),
+                    where=f"{where}.options.session",
+                )
             return spec
         if config.execution.scope != "diagnostic":
             raise ConfigError("configured-default Pi robotics runs are diagnostic-only")
@@ -471,15 +574,17 @@ def _build_agent_method(
         adapter=adapter,
         load_artifact=load_artifact,
         system_prompt=spec.system_prompt,
+        image_frame=spec.image_frame or "upright",
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
         max_vla_actions=spec.max_vla_actions,
         tool_timeout_s=None if spec.tool_timeout_s is None else float(spec.tool_timeout_s),
         runtime_max_turns=runtime_max_turns,
-        quarantine=adapter.quarantine,
+        quarantine=None if adapter is None else adapter.quarantine,
         memory=build_robotics_episode_memory(config, root=root),
         tool_ids=granted_tools,
         perception_provider=perception_provider,
+        gpt6_review=spec.gpt6_review,
     )
     # Same tuple the Environment publishes, so the schema the model is
     # given is the schema the handler enforces.
@@ -575,6 +680,16 @@ def _agent_method_identity(
             "tool_choice": None,
             "reasoning": session.get("thinking", "provider_default"),
         }
+        if runtime_options["agent"] == "codex_app_server":
+            generation_identity["config"].update(
+                sandbox=session.get("sandbox", "workspace-write"),
+                reasoning_effort=session.get("reasoning_effort", "low"),
+                max_continuations=session.get("max_continuations", 2),
+                network_retries=session.get("network_retries", 3),
+                prompt_role="developer",
+                observation_history="episode_files_v1",
+            )
+            sampling_identity["reasoning"] = session.get("reasoning_effort", "low")
     else:
         generation_backend_config = runtime_options["backend"]
         generation_options = generation_backend_config.get("options", {})
@@ -625,6 +740,21 @@ def _agent_method_identity(
         "sampling": sampling_identity,
         "generation_backend": generation_identity,
     }
+    if spec.gpt6_review:
+        method["control_protocol"] = {
+            "name": "gpt6_vla_review_v1",
+            "candidate_horizon": config.evaluation_profile.prediction_horizon,
+            "max_vla_steps": 15,
+            "max_correction_steps": 5,
+            "candidate_reuse": False,
+            "preview": "controller_targets",
+        }
+    if config.deployment is None:
+        method["max_vla_actions"] = None
+        if "control_arm" in spec.tool_ids:
+            method["policy_mode"] = "gpt_direct"
+    if spec.image_frame is not None:
+        method["image_frame"] = spec.image_frame
     if pi_configured_default:
         method.update(
             agent="pi",
