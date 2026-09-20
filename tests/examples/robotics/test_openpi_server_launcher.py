@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from alphaapollo.workflows._robotics.openpi_service.openpi_policy_server import (
+from alphaapollo.services.openpi_libero.openpi_policy_server import (
     OPENPI_SOURCE_REVISION,
 )
 
@@ -28,9 +28,7 @@ SERVICES_ROOT = REPOSITORY_ROOT / "examples" / "robotics" / "services"
 RUNTIME_HELPER = SERVICES_ROOT / "_openpi_runtime.sh"
 SETUP_LAUNCHER = SERVICES_ROOT / "setup_openpi_server.sh"
 SERVE_LAUNCHER = SERVICES_ROOT / "serve_openpi_server.sh"
-SERVER_ENTRYPOINT = (
-    REPOSITORY_ROOT / "alphaapollo/workflows/_robotics/openpi_service/openpi_policy_server.py"
-)
+SERVER_ENTRYPOINT = REPOSITORY_ROOT / "alphaapollo/services/openpi_libero/openpi_policy_server.py"
 SMOKE_ENTRYPOINT = SERVICES_ROOT / "smoke_openpi_server.py"
 OPENPI_ROOT = REPOSITORY_ROOT / "third_party" / "openpi"
 OPENPI_UPSTREAM_SERVER = OPENPI_ROOT / "src" / "openpi" / "serving" / "websocket_policy_server.py"
@@ -146,11 +144,11 @@ def test_openpi_pin_consumers_match_the_gitlink() -> None:
     revision = entry.split()[1]
     consumers = (
         (
-            "alphaapollo/workflows/_robotics/openpi_service/_openpi_runtime.sh",
+            "alphaapollo/services/openpi_libero/_openpi_runtime.sh",
             "OPENPI_EXPECTED_SHA",
         ),
         (
-            "alphaapollo/workflows/_robotics/openpi_service/openpi_policy_server.py",
+            "alphaapollo/services/openpi_libero/openpi_policy_server.py",
             "OPENPI_SOURCE_REVISION",
         ),
         ("alphaapollo/common/generation/vla/adapters/libero_openpi.py", "OPENPI_SOURCE_REVISION"),

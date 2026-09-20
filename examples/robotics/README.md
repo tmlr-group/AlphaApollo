@@ -1,7 +1,7 @@
 # Robotics demo
 
 The installed LIBERO model-service command is `alphaapollo-openpi-libero`.
-See the [service support and deployment matrix](../../alphaapollo/workflows/_robotics/openpi_service/README.md)
+See the [service support and deployment matrix](../../alphaapollo/services/openpi_libero/README.md)
 for source-checkout versus wheel usage, separate simulator/model environments,
 pin ownership, and the external-only RoboCasa boundary.
 

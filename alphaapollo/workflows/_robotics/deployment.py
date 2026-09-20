@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from alphaapollo.common.execution.process_group import signal_process_group
 from alphaapollo.reasoning.robotics.manifests import validate_location_free_identity
-from alphaapollo.workflows._robotics.openpi_service import SERVICE_ROOT
+from alphaapollo.services.openpi_libero import SERVICE_ROOT
 from alphaapollo.workflows.config import (
     ConfigError,
     ResourceConfig,

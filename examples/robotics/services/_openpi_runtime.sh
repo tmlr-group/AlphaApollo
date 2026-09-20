@@ -3,4 +3,4 @@
 # The checkout setup command borrows the packaged service's preflight checks.
 export ALPHAAPOLLO_OPENPI_CHECKOUT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 export ALPHAAPOLLO_OPENPI_SOURCE="${ALPHAAPOLLO_OPENPI_SOURCE:-${ALPHAAPOLLO_OPENPI_CHECKOUT_ROOT}/third_party/openpi}"
-source "${ALPHAAPOLLO_OPENPI_CHECKOUT_ROOT}/alphaapollo/workflows/_robotics/openpi_service/_openpi_runtime.sh"
+source "${ALPHAAPOLLO_OPENPI_CHECKOUT_ROOT}/alphaapollo/services/openpi_libero/_openpi_runtime.sh"

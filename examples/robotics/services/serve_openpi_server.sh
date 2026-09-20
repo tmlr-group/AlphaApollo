@@ -5,4 +5,4 @@ set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 export ALPHAAPOLLO_OPENPI_CHECKOUT_ROOT="$repo_root"
 export ALPHAAPOLLO_OPENPI_SOURCE="${ALPHAAPOLLO_OPENPI_SOURCE:-${repo_root}/third_party/openpi}"
-exec bash "${repo_root}/alphaapollo/workflows/_robotics/openpi_service/serve_openpi_server.sh" "$@"
+exec bash "${repo_root}/alphaapollo/services/openpi_libero/serve_openpi_server.sh" "$@"

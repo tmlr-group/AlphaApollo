@@ -20,7 +20,6 @@ alphaapollo/workflows/
 │   ├── environment.py # Generic Environment factories and response adaptation.
 │   └── lifecycle.py  # ExecutionResources and ordered, idempotent cleanup.
 ├── _robotics/        # Robotics resource wiring; implementations remain in Common/Reasoning.
-│   ├── openpi_service/ # Installed LIBERO OpenPI launcher, preflight, and model-server wrapper.
 │   ├── resources.py  # Evaluation validation, resource ownership, delayed Backend activation.
 │   ├── methods.py    # Resolved evaluation method options, binding, and method identity.
 │   ├── environment.py # Ordinary Workflow task-to-Episode/RobotEnvironment integration.
@@ -86,10 +85,13 @@ external Runtime and Pi configured-default behavior. The optional
 the original positional fields. It does not import main-only MathMemory features
 or change configuration defaults. `memory/robotics.py` and `memory/episode.py`
 retain memory ownership. Source identity continues to cover the entire installed
-package. Managed OpenPI service files ship in `_robotics/openpi_service`; the
-operator's separate model checkout is selected by `deployment.options.source_checkout`.
-See its [deployment/support matrix](./_robotics/openpi_service/README.md) for wheel
-and source-checkout entry points and the scope of the LIBERO dependency pins.
+package. The standalone LIBERO OpenPI service ships in
+`alphaapollo.services.openpi_libero`; `_robotics/deployment.py` consumes its
+resources and owns the process lifecycle for managed evaluation. The operator's
+separate model checkout is selected by `deployment.options.source_checkout`.
+See the [service deployment/support matrix](../services/openpi_libero/README.md)
+for wheel and source-checkout entry points and the scope of the LIBERO dependency
+pins.
 
 Tests that patch implementation details must target their owning `_resources`
 or `_robotics` module. Shared resource interface changes should be coordinated
