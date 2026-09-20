@@ -76,6 +76,14 @@ through `_robotics/resources.py`, and delays Backend activation until the run is
 ready. The Controller owns the Episode borrowed by configured Workflow stages;
 stage changes do not reset or close that Episode or the shared policy. Both
 routes use the same Runtime, Verifier, tool-grant and shutdown implementations.
+Both routes bind ordinary tool handlers through Common's
+`build_robotics_tool_executors`. Ordinary Workflows acquire only providers needed
+by the task's tool grant; missing required providers fail composition before any
+backend is acquired. Configured but unused providers are still validated.
+An empty grant remains empty. Evaluation retains its narrowed VLA limits and
+borrows run-owned perception providers; GPT-6 review supplies one shared handler
+for its proposal and correction tools. Environment-owned finish and observation
+tools retain their existing control and permission boundaries.
 Partial construction unwinds acquired resources in reverse order; repeated
 close remains idempotent. Each ensemble replica receives its own resource owner.
 

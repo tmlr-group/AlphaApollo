@@ -319,7 +319,7 @@ def test_robotics_resource_construction_failure_closes_backend(
 
     with pytest.raises(RuntimeError, match="VLA provider construction failed"):
         robot_environment._robotics_environment(
-            _robot_task(),
+            _robot_task(tools=("vla_act",)),
             _robotics_options(),
         )
 
@@ -519,7 +519,9 @@ def test_mcp_provider_resources_are_created_and_closed(
     robot_environment._validate_robotics_environment_options(options)
     monkeypatch.setattr(mcp_adapters, "StreamableHTTPMCPClient", FakeClient)
 
-    environment = robot_environment._robotics_environment(_robot_task(), options)
+    environment = robot_environment._robotics_environment(
+        _robot_task(tools=("vla_act", "segment")), options
+    )
     environment.close()
 
     assert [client.endpoint for client in clients] == [
