@@ -14,8 +14,10 @@ the leaf does not define is rejected.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -747,6 +749,61 @@ def test_remote_leaf_is_cleaned_when_the_launcher_receives_sigterm(
         process.terminate()
         _stdout, stderr = process.communicate(timeout=10)
         assert process.returncode == 143, stderr
+        assert not config.exists()
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        process.communicate(timeout=10)
+
+
+@pytest.mark.parametrize("target", ["launcher", "foreground_group"])
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_launcher_signals_allow_workflow_cleanup_to_finish(
+    prepared_build: Path, tmp_path: Path, target: str, signum: int
+) -> None:
+    _checkout, script, launcher = _copy_launcher_checkout(tmp_path)
+    source = """import os, signal, sys, time
+from pathlib import Path
+
+def stop(signum, frame):
+    raise SystemExit(128 + signum)
+
+signal.signal(signal.SIGINT, stop)
+signal.signal(signal.SIGTERM, stop)
+config = Path(sys.argv[sys.argv.index('--config') + 1])
+try:
+    Path(os.environ['READY_FILE']).write_text(str(config))
+    while True:
+        time.sleep(0.01)
+finally:
+    # A second signal during shutdown must not interrupt resource cleanup.
+    time.sleep(0.2)
+    Path(os.environ['CLEANUP_FILE']).touch()
+"""
+    env = _workflow_stub_environment(prepared_build, tmp_path, launcher, source)
+    ready = tmp_path / "ready"
+    cleaned = tmp_path / "cleaned"
+    env.update(READY_FILE=str(ready), CLEANUP_FILE=str(cleaned))
+    process = subprocess.Popen(
+        ["bash", str(script), "--openpi", "remote"],
+        env=env,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_path(ready)
+        config = Path(ready.read_text())
+        assert config.is_file()
+        if target == "foreground_group":
+            # Terminal Ctrl+C delivers SIGINT to the whole foreground group.
+            os.killpg(process.pid, signum)
+        else:
+            process.send_signal(signum)
+        _stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == 128 + signum, stderr
+        assert cleaned.is_file(), "Workflow cleanup was interrupted by a second signal"
         assert not config.exists()
     finally:
         if process.poll() is None:

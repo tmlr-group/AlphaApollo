@@ -388,10 +388,16 @@ def _remote_leaf(options: _Options, leaf: Path) -> str:
 
 
 def _run_workflow(command: list[str], checkout: Path) -> int:
-    with subprocess.Popen(command, cwd=checkout) as process:
+    # Only the launcher receives terminal signals; forwarding then reaches the
+    # Workflow and its children once, without interrupting their cleanup twice.
+    with subprocess.Popen(command, cwd=checkout, start_new_session=True) as process:
 
         def forward_signal(signum: int, _frame: FrameType | None) -> None:
-            process.send_signal(signum)
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signum)
+                except ProcessLookupError:
+                    pass  # The Workflow exited before the signal was sent.
 
         previous = {
             signum: signal.signal(signum, forward_signal)
