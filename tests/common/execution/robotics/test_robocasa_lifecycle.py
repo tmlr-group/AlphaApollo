@@ -1,0 +1,114 @@
+"""Host-runnable lifecycle contracts for the harness RoboCasa backend.
+
+These drive the adapter through a stubbed benchmark factory (no vla_eval, no
+simulator) to pin the close() threading semantics the Session/adapter split
+relies on.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+
+from alphaapollo.common.execution.robotics.backends import robocasa
+from alphaapollo.common.execution.robotics.backends.robocasa import runtime
+from alphaapollo.common.execution.robotics.schemas import (
+    EpisodeResetContext,
+    RobotTask,
+)
+from alphaapollo.common.execution.workspace import ArtifactStore
+
+
+def _task() -> RobotTask:
+    version = f"robocasa-{runtime.ROBOCASA_REVISION}+robosuite-{runtime.ROBOSUITE_REVISION}"
+    metadata = {
+        "protocol": robocasa.PROTOCOL,
+        "action_format": robocasa.ACTION_FORMAT,
+        "task_name": "CoffeeSetupMug",
+        "suite": "atomic_seen",
+        "split": "pretrain",
+        "max_episode_steps": 4,
+        "success_check_interval": 1,
+        "source_revision": runtime.ROBOCASA_REVISION,
+        "robosuite_revision": runtime.ROBOSUITE_REVISION,
+    }
+    return RobotTask("coffee", "robocasa", "instruction supplied by reset", version, metadata)
+
+
+def _context() -> EpisodeResetContext:
+    return EpisodeResetContext("episode-7", 0, 7)
+
+
+def _obs() -> dict:
+    return {
+        "video.robot0_agentview_left": np.zeros((2, 1, 3), dtype=np.uint8),
+        "video.robot0_agentview_right": np.zeros((2, 1, 3), dtype=np.uint8),
+        "video.robot0_eye_in_hand": np.zeros((2, 1, 3), dtype=np.uint8),
+        "state.end_effector_position_relative": np.zeros(3),
+        "state.end_effector_rotation_relative": np.array([0.0, 0.0, 0.0, 1.0]),
+        "state.gripper_qpos": np.zeros(2),
+        "state.base_position": np.zeros(3),
+        "state.base_rotation": np.array([0.0, 0.0, 0.0, 1.0]),
+        "annotation.human.task_description": "put the sampled mug in the coffee machine",
+    }
+
+
+class _StubBenchmark:
+    def __init__(self, **options: object) -> None:
+        self._horizon = 4
+        self.cleaned = False
+        self._last = SimpleNamespace(obs=_obs(), done=False, info={"success": False}, reward=0.0)
+
+    def get_tasks(self) -> list[dict[str, object]]:
+        return [{"name": "CoffeeSetupMug", "suite": "atomic_seen"}]
+
+    async def start_episode(self, task: dict[str, object]) -> None:
+        return None
+
+    def result(self) -> SimpleNamespace:
+        return self._last
+
+    def horizon(self) -> int:
+        return self._horizon
+
+    def native_env(self) -> None:
+        return None
+
+    def current_task(self) -> None:
+        return None
+
+    def steps(self) -> int:
+        return 0
+
+    def cleanup(self) -> None:
+        self.cleaned = True
+
+
+def _backend(tmp_path) -> robocasa.RoboCasaBackend:
+    return robocasa.RoboCasaBackend(
+        artifact_store=ArtifactStore(tmp_path),
+        factory=lambda **options: _StubBenchmark(**options),
+        image_encoder=lambda image: b"png",
+        clock=lambda: "2026-09-21T00:00:00Z",
+    )
+
+
+def test_close_from_owner_thread_disposes_without_deadlock(tmp_path):
+    backend = _backend(tmp_path)
+    backend.reset(_task(), _context())
+    # The single-worker executor is the simulator owner thread; closing on it
+    # must take the lock-free inline path instead of waiting on itself.
+    backend._executor.submit(backend.close).result(timeout=10)
+    assert backend._closed is True
+    assert backend._benchmark is None
+
+
+def test_close_from_caller_thread_is_idempotent(tmp_path):
+    backend = _backend(tmp_path)
+    backend.reset(_task(), _context())
+    benchmark = backend._benchmark
+    backend.close()
+    backend.close()
+    assert backend._closed is True
+    assert benchmark.cleaned

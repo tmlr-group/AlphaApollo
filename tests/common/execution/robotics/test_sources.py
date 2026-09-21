@@ -138,3 +138,15 @@ def test_runtime_build_and_metadata_select_the_same_versions():
     recipe = (root / "third_party/vla-evaluation-harness/docker/Dockerfile.robocasa365").read_text()
     for argument, revision in containers.CATALOG["robocasa"]["pins"].items():
         assert f"ARG {argument}={revision}" in recipe
+
+
+def test_adapter_touches_the_benchmark_only_through_public_accessors():
+    """A harness upgrade surfaces in protocol.py; scan the adapter to keep it so."""
+    import re
+
+    adapter = (
+        Path(__file__).resolve().parents[4]
+        / "alphaapollo/common/execution/robotics/backends/robocasa/adapter.py"
+    ).read_text(encoding="utf-8")
+    assert re.search(r"self\._benchmark\s*\.\s*_", adapter) is None
+    assert re.search(r"\bbenchmark\s*\.\s*_[a-z]", adapter) is None

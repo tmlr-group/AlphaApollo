@@ -13,6 +13,8 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
+from alphaapollo.common.artifacts.schemas import require_json_value
+
 logger = logging.getLogger(__name__)
 
 ImageEncoder = Callable[[Any], bytes]
@@ -49,12 +51,8 @@ def json_value(value: Any, *, path: str) -> Any:
         value = value.item()
     if isinstance(value, Mapping):
         value = {str(key): json_value(item, path=f"{path}.{key}") for key, item in value.items()}
-    elif isinstance(value, tuple):
+    elif isinstance(value, (tuple, list)):
         value = [json_value(item, path=f"{path}[]") for item in value]
-    elif isinstance(value, list):
-        value = [json_value(item, path=f"{path}[]") for item in value]
-    from alphaapollo.common.artifacts.schemas import require_json_value
-
     require_json_value(value, path=path)
     return value
 

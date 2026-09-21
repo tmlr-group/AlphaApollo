@@ -24,7 +24,6 @@ from alphaapollo.common.execution.robotics.schemas import (
 )
 from alphaapollo.common.execution.robotics.sources import VERSIONS, git_output
 from alphaapollo.common.execution.robotics.sources import source as _source
-from alphaapollo.common.execution.workspace import ArtifactStore
 
 REVISION = VERSIONS["vla-evaluation-harness"]
 logger = logging.getLogger(__name__)
@@ -48,33 +47,31 @@ def resolve(module: str, name: str) -> Any:
         or revision != REVISION
         or dirty
     ):
-        raise RobotEvidenceError(f"harness requires a clean source checkout at {REVISION}")
+        raise RobotEvidenceError(
+            f"harness requires a clean source checkout at {REVISION}; "
+            f"measured {revision or 'unknown revision'} at {root}, "
+            f"{'clean' if not dirty else 'locally modified'}"
+        )
     return getattr(importlib.import_module(module), name)
-
-
-def create(module: str, name: str, **options: Any) -> Any:
-    return resolve(module, name)(**options)
 
 
 class Session:
     """Serialize one benchmark on its simulator owner thread."""
 
-    def __init__(
-        self,
-        *,
-        artifact_store: ArtifactStore,
-        factory: Callable[..., Any],
-    ) -> None:
-        self._store = artifact_store
+    def __init__(self, *, factory: Callable[..., Any]) -> None:
         self._factory = factory
-        self._verified = factory is None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="harness")
         self._lock = threading.RLock()
         self._closed = False
         self._benchmark: Any = None
         self._observation: RobotObservation | None = None
-        self._environment: dict[str, Any] = {}
-        self._state = RobotEpisodeStatus(False, False, None, None, 0)
+        self._state = RobotEpisodeStatus(
+            terminated=False,
+            truncated=False,
+            success=None,
+            termination_reason=None,
+            episode_steps_used=0,
+        )
         self._unknown = False
 
     def reset(self, task: RobotTask, context: EpisodeResetContext) -> RobotResetResult:
@@ -147,4 +144,4 @@ class Session:
             logger.warning("harness cleanup failed", exc_info=True)
 
 
-__all__ = ["REVISION", "Session", "create", "resolve"]
+__all__ = ["REVISION", "Session", "resolve"]

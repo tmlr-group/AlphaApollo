@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from numbers import Integral
 from typing import Any
 
+from alphaapollo.common.execution.robotics.protocol import RobotProtocolError
 from alphaapollo.common.execution.robotics.schemas import RobotAction
 
 
@@ -22,7 +23,9 @@ class Control:
 
         self._require_active("preview_actions")
         if self._state.done:
-            raise RuntimeError("cannot preview actions after the RoboCasa episode is terminal")
+            raise RobotProtocolError(
+                "cannot preview actions after the RoboCasa episode is terminal"
+            )
         if not isinstance(actions, Sequence) or isinstance(actions, (str, bytes)):
             raise ValueError("preview_actions requires 1..50 RobotAction values")
         if not 1 <= len(actions) <= 50 or any(not isinstance(a, RobotAction) for a in actions):

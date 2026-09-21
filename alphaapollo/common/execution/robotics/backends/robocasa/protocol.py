@@ -18,6 +18,8 @@ RoboCasa365Benchmark = harness.resolve(
     "vla_eval.benchmarks.robocasa365.benchmark", "RoboCasa365Benchmark"
 )
 
+# resolve() verifies the checkout before vla_eval is imported; hoisting the
+# imports below would execute upstream module code unverified.
 from vla_eval.benchmarks.base import StepResult  # noqa: E402
 from vla_eval.benchmarks.robocasa365 import benchmark as upstream  # noqa: E402
 
@@ -151,6 +153,11 @@ class Benchmark(RoboCasa365Benchmark):
 
     def result(self) -> StepResult:
         """The latest start/step result recorded by the upstream runner."""
+        if self._last_result is None or self._last_result.obs is None:
+            raise RuntimeError(
+                f"pinned vla-evaluation-harness runner stored no episode result at "
+                f"{harness.REVISION}; the protocol seam changed"
+            )
         return self._last_result
 
     def execute_action(self, action: dict[str, Any]) -> StepResult:

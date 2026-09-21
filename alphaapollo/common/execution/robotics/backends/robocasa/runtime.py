@@ -52,17 +52,17 @@ def verify(task: RobotTask) -> dict[str, Any]:
             "robocasa",
             source("robocasa"),
             ROBOCASA_REVISION,
-            expected.group(1),
         ),
         (
             "robosuite",
             source("robosuite"),
             ROBOSUITE_REVISION,
-            expected.group(2),
         ),
     )
+    # validate() has already pinned the prepared revision fields to the
+    # repository pins, so only the live-checkout agreement is re-checked here.
     revisions: dict[str, str] = {}
-    for name, checkout, official_revision, declared_revision in checkouts:
+    for name, checkout, official_revision in checkouts:
         if not (checkout / ".git").exists():
             raise RuntimeError(
                 f"official {name} source is missing; run "
@@ -74,12 +74,6 @@ def verify(task: RobotTask) -> dict[str, Any]:
             raise RobotProtocolError(
                 f"official {name} checkout revision mismatch: expected "
                 f"{official_revision}, got {measured}"
-            )
-        if measured != declared_revision:
-            raise _RoboCasaProtocolValueError(
-                f"the prepared task requires the {name}-{declared_revision} runtime; "
-                f"this repository pins {official_revision}. Rebuild the prepared "
-                "dataset from the pinned official checkout."
             )
         if _git_output(checkout, "status", "--porcelain", "--untracked-files=no"):
             raise RobotProtocolError(
@@ -108,10 +102,6 @@ def verify(task: RobotTask) -> dict[str, Any]:
                 f"imported {name} from {resolved}, outside the official checkout "
                 f"{checkout}; remove other robocasa/robosuite entries from PYTHONPATH"
             ) from None
-    if revisions["robocasa"] != task.backend_metadata.get("source_revision"):
-        raise _RoboCasaProtocolValueError(
-            "RoboCasa runtime disagrees with prepared source_revision"
-        )
     return {
         "benchmark": "robocasa",
         "revision": revisions["robocasa"],
