@@ -51,7 +51,7 @@ Run a command in the image using an explicit physical GPU selection:
 ```bash
 python -m alphaapollo.common.execution.robotics.containers exec \
   --env robocasa --root "$ROBOTICS_ROOT" --gpu "$ROBOTICS_GPU" -- \
-  python requirements/robotics-robocasa/verify.py
+  python /opt/alphaapollo/requirements/robotics-robocasa/verify.py
 ```
 
 For a Podman installation requiring an explicit NVIDIA OCI runtime, add

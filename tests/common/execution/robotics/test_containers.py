@@ -48,6 +48,17 @@ def test_render_retains_verified_sources(name):
     assert '"pyarrow>=15,<26"' in recipe
 
 
+@pytest.mark.parametrize("name", container.CATALOG)
+def test_compat_layer_installs_native_agent_generation_dependency(name):
+    # OpenAICompatibleGenerationBackend imports openai lazily at client
+    # construction; without the package in the image the native Agent
+    # example fails with ModuleNotFoundError before its first request.
+    checkout = container.project() / "third_party/vla-evaluation-harness"
+    container.check(checkout)
+    recipe, _ = container.render(checkout, name)
+    assert '"openai>=1.23.6,<3"' in recipe
+
+
 def test_recipe_rejects_unexpected_upstream_change():
     with pytest.raises(ValueError, match="upstream recipe changed"):
         container.replace("python=3.9", "python=3.8", "python=3.11")

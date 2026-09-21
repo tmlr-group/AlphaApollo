@@ -196,7 +196,8 @@ def render(checkout: Path, environment: str) -> tuple[str, list[str]]:
         "RUN git -C /workspace restore .dockerignore && "
         'test -z "$(git -C /workspace status --porcelain --untracked-files=normal)"\n'
         'RUN uv pip install --no-cache-dir "pydantic>=2.7,<3" '
-        '"hydra-core>=1.3,<2" "omegaconf>=2.3,<3" "pyyaml>=6,<7" "pillow>=10,<12"\n'
+        '"hydra-core>=1.3,<2" "omegaconf>=2.3,<3" "pyyaml>=6,<7" "pillow>=10,<12" '
+        '"openai>=1.23.6,<3"\n'
         'RUN uv pip install --no-cache-dir "pyarrow>=15,<26"\n'
         "RUN uv pip install --no-cache-dir "
         f"'openpi-client @ git+https://github.com/robocasa-benchmark/openpi.git@{VERSIONS['robocasa-openpi']}"
