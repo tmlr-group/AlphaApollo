@@ -1164,7 +1164,16 @@ def test_memory_off_keeps_the_pre_memory_config_digest_shape(tmp_path: Path) -> 
     payload["dataset"].pop("task_payload_path")
     if isinstance(payload.get("scoring"), dict):
         payload["scoring"].pop("type")
-    for key in ("concurrency", "limit", "resume", "mode", "scope", "run_id", "coverage"):
+    for key in (
+        "concurrency",
+        "limit",
+        "resume",
+        "mode",
+        "scope",
+        "run_id",
+        "coverage",
+        "memory_policy",
+    ):
         payload["execution"].pop(key)
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
