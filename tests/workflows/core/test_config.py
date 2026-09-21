@@ -1738,16 +1738,23 @@ def test_fake_driver_rejects_a_deployment(tmp_path: Path) -> None:
         parse_run_config(raw, base_dir=tmp_path)
 
 
-@pytest.mark.parametrize("driver_type", ["direct", "agent"])
-def test_real_robotics_drivers_require_a_deployment(
-    tmp_path: Path,
-    driver_type: str,
-) -> None:
-    raw = _robot_run_mapping(driver_type)
+def test_direct_robotics_driver_requires_a_deployment(tmp_path: Path) -> None:
+    raw = _robot_run_mapping("direct")
     raw["deployment"] = None
 
-    with pytest.raises(ConfigError, match=rf"{driver_type} driver requires deployment"):
+    with pytest.raises(ConfigError, match="direct driver requires deployment"):
         parse_run_config(raw, base_dir=tmp_path)
+
+
+def test_single_agent_robotics_driver_accepts_no_deployment(tmp_path: Path) -> None:
+    raw = _robot_run_mapping("agent")
+    raw["deployment"] = None
+
+    config = parse_run_config(raw, base_dir=tmp_path)
+
+    assert config.driver.type == "agent"
+    assert config.workflow is None
+    assert config.deployment is None
 
 
 @pytest.mark.parametrize("runtime", [None, ""])

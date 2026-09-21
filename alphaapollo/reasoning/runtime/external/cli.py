@@ -14,7 +14,7 @@
 
 """The part of driving an agent CLI that is identical for every agent.
 
-All three shipped sessions spawn one process per task, write the prompt to
+Print-mode sessions spawn one process per task, write the prompt to
 stdin, read a JSONL stream from stdout, and have to turn a timeout or a
 non-zero exit into an honest outcome.  Only two things actually differ: the
 argument vector, and how the stream is parsed.  Everything else lives here so a

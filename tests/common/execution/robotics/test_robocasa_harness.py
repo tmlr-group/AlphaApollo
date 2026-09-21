@@ -147,7 +147,7 @@ def test_upstream_reset_maps_images_state_instruction_and_episode_seed(backend):
     )
     public = to_public_robot_observation(reset.observation)
     assert public.proprioception.end_effector_position_in_base_m == (0.1, 0.2, 0.3)
-    assert public.proprioception.end_effector_position_m is None
+    assert public.proprioception.end_effector_position_m == pytest.approx((1.1, 2.2, 3.3))
     assert public.proprioception.joint_positions_rad is None
     assert all(frame.orientation is RobotImageOrientation.UPRIGHT for frame in public.rgb_views)
     value.execute(action())

@@ -22,6 +22,19 @@ client: seed once per task, contiguous unseeded resets, zero settling, and stop
 at first success. The model adapter passes 12-D actions to the official wrapper
 and consumes its upright images.
 
+`backends/robocasa/control.py` preserves `control_arm` and read-only action previews
+through that same benchmark path. It translates world-frame arm targets into the
+wrapper's 12-D order, including its 0.5 gripper/mode thresholds, and holds base and
+torso commands at zero. These operations require the official PandaOmron
+`HYBRID_MOBILE_BASE` layout; legacy BASIC layouts are rejected before stepping
+because the official wrapper cannot represent them. World-frame EEF observations
+are reconstructed from the measured base and relative poses, while the relative
+policy inputs remain unchanged.
+
+The CPU test matrix initializes and installs the lightweight harness package on
+both Python versions and verifies its pinned checkout before running tests.
+Simulator dependencies and assets are only needed for container/GPU checks.
+
 ## Sources and installation
 
 The harness submodule is pinned at

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from alphaapollo.common.environment import (
     BaseEnvironment,
@@ -20,9 +20,6 @@ from alphaapollo.common.environment import (
 )
 from alphaapollo.common.environment.robotics import RobotEnvironment
 from alphaapollo.common.environment.robotics.projection import format_observation
-
-if TYPE_CHECKING:
-    pass
 
 
 class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
@@ -48,7 +45,7 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
 
     def step(self, action: Any) -> EnvironmentTransition:
         transition = self._environment.step(action)
-        if transition.done or not _is_advisory_finish(transition):
+        if transition.done or _accepted_finish_request(transition) is None:
             return transition
 
         self._environment.terminate("finish")
@@ -92,15 +89,17 @@ class _EvaluationFinishEnvironment(BaseEnvironment[str, Any]):
         self._environment.close()
 
 
-def _is_advisory_finish(transition: EnvironmentTransition) -> bool:
+def _accepted_finish_request(transition: EnvironmentTransition) -> Mapping[str, Any] | None:
     """Recognize only a finish call that Common already parsed and validated."""
 
-    payload = transition.metadata.get("observation")
-    if not isinstance(payload, Mapping):
-        return False
-    tool = payload.get("tool")
-    return (
-        isinstance(tool, Mapping)
-        and tool.get("tool_id") == "finish"
-        and tool.get("advisory") is True
-    )
+    if not transition.response_format_valid or not transition.env_action_valid:
+        return None
+    metadata = transition.metadata
+    # An accepted advisory claim has a canonical request and no execution
+    # outcome. Display feedback may change without changing this decision.
+    if "tool_error" in metadata or "tool_response" in metadata:
+        return None
+    request = metadata.get("tool_request")
+    if isinstance(request, Mapping) and request.get("tool_id") == "finish":
+        return request
+    return None

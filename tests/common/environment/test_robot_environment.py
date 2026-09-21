@@ -91,7 +91,9 @@ def test_observation_tools_reach_continuation_without_acting(tool_id, arguments)
     env = _environment(
         backend=backend,
         tool_bridge=bridge,
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=lambda _: _png_bytes(),
         event_sink=sink,
     )
@@ -189,7 +191,9 @@ def test_segment_overlay_reaches_agent_then_next_turn_returns_to_raw_rgb(instanc
     env = _environment(
         backend=backend,
         tool_bridge=ScriptedBridge([result, _ok_result()]),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=load,
     )
     env.init(_context())
@@ -247,7 +251,9 @@ def test_history_captures_action_boundaries_and_replays_old_camera():
     env = _environment(
         backend=backend,
         tool_bridge=MovingBridge(),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=load,
     )
     env.init(_context())
@@ -301,7 +307,9 @@ def test_observation_request_survives_expired_current_frame(tool_id, observation
     env = _environment(
         backend=backend,
         tool_bridge=bridge,
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=load,
     )
     try:
@@ -721,6 +729,46 @@ def test_planner_text_does_not_terminate() -> None:
     assert payload["episode_steps_used"] == 0
 
 
+@pytest.mark.parametrize("tool_id", ["vla_act", "unknown_tool"])
+def test_text_feedback_does_not_reuse_the_previous_tool_outcome(tool_id: str) -> None:
+    bridge = ScriptedBridge([_ok_result()] if tool_id == "vla_act" else [])
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=bridge)
+    env.init(_context())
+    first = env.step(_tool_call(tool_id))
+    assert "tool_request" in first.metadata
+
+    transition = env.step("inspect the current scene")
+    messages = env.continuation_messages(
+        SimpleNamespace(content="inspect the current scene", tool_calls=()), transition
+    )
+
+    assert transition.action_valid is True
+    assert transition.metadata["turns_used"] == 1
+    assert not {"tool_request", "tool_response", "tool_error"}.intersection(transition.metadata)
+    assert "tool" not in _payload(transition)
+    assert messages[1]["role"] == "user"
+    assert messages[1]["content"] == transition.observation
+    assert "tool_call_id" not in messages[1]
+
+
+def test_current_stage_input_retains_only_the_latest_tool_feedback() -> None:
+    backend = FakeRobotBackend()
+    bridge = ScriptedBridge([_ok_result()])
+    env = _environment(backend=backend, tool_bridge=bridge)
+    env.init(_context())
+    env.step(_tool_call("unknown_tool"))
+    transition = env.step(_tool_call("vla_act"))
+
+    current = env.current_input()
+    payload = _initial_payload(current)
+
+    assert len(backend.reset_calls) == 1
+    assert len(bridge.dispatched) == 1
+    assert payload["tool"] == _payload(transition)["tool"]
+    assert payload["turns_used"] == 2
+    assert "unknown_tool" not in json.dumps(payload)
+
+
 def test_init_fails_closed_when_image_artifacts_have_no_loader() -> None:
     backend = FakeRobotBackend()
     backend._observation = RobotObservation(
@@ -803,7 +851,9 @@ def test_the_shipped_robotics_catalog_is_accepted_with_the_default_finish_id() -
     env = _environment(
         backend=FakeRobotBackend(),
         tool_bridge=ScriptedBridge([]),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
     )
 
     dispatchable = {spec.tool_id for spec in env._catalog.list_specs(include_internal=True)}
@@ -816,7 +866,9 @@ def test_the_shipped_catalog_still_rejects_a_finish_id_naming_an_executable_tool
         _environment(
             backend=FakeRobotBackend(),
             tool_bridge=ScriptedBridge([]),
-            catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+            catalog=ToolCatalog(
+                tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+            ),
             finish_tool_id="vla_act",
         )
 
@@ -989,6 +1041,87 @@ def test_max_turns_budget_exhausted() -> None:
     assert second.termination_reason == "max_turns_exhausted"
     assert len(bridge.dispatched) == 1  # the second call was never executed
     assert _payload(second)["turns_used"] == 1
+    assert second.metadata["tool_request"]["call_id"] == "c2"
+    assert second.metadata["tool_request"]["tool_id"] == "vla_act"
+    assert "tool_response" not in second.metadata
+    assert second.metadata["episode_steps_used"] == first.metadata["episode_steps_used"]
+
+    # Bind actual Environment refusals through the unchanged Runtime matcher.
+    from alphaapollo.common.generation.base import SamplingOptions
+    from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+    from alphaapollo.reasoning.runtime.external_agent_runtime import (
+        ExternalEvent,
+        ExternalRunOutcome,
+        project_outcome,
+    )
+
+    events = tuple(
+        event
+        for call_id in ("c1", "c2")
+        for event in (
+            ExternalEvent(
+                kind="tool_call",
+                tool_call=ToolCall(id=call_id, name="vla_act", arguments="{}"),
+            ),
+            ExternalEvent(kind="tool_result", call_id=call_id, tool_id="vla_act"),
+        )
+    )
+    result = project_outcome(
+        AgentTask(task_id="budget", prompt="move", system=""),
+        ExternalRunOutcome(final_text="", events=events),
+        agent="pi",
+        model="test",
+        sampling=SamplingOptions(temperature=0.0, max_tokens=128),
+        environment_transitions=(first, second),
+    )
+    assert result.termination_reason == "max_turns_exhausted"
+    assert len(result.turns) == 2
+
+    # A refusal must not make unrelated reported tool activity acceptable.
+    wrong_events = (
+        *events[:2],
+        ExternalEvent(
+            kind="tool_call",
+            tool_call=ToolCall(id="c2", name="segment", arguments="{}"),
+        ),
+        ExternalEvent(kind="tool_result", call_id="c2", tool_id="segment"),
+    )
+    with pytest.raises(RuntimeError, match="did not match"):
+        project_outcome(
+            AgentTask(task_id="budget", prompt="move", system=""),
+            ExternalRunOutcome(final_text="", events=wrong_events),
+            agent="pi",
+            model="test",
+            sampling=SamplingOptions(temperature=0.0, max_tokens=128),
+            environment_transitions=(first, second),
+        )
+    env.close()
+
+
+@pytest.mark.parametrize("action", [_tool_call("vla_act", call_id="blocked"), "stop"])
+def test_exhausted_step_budget_preserves_only_received_tool_identity(action: Any) -> None:
+    backend = FakeRobotBackend()
+    backend.steps_used = 5
+    bridge = ScriptedBridge([])
+    env = _environment(backend=backend, tool_bridge=bridge, max_episode_steps=5)
+    env.init(_context())
+    try:
+        transition = env.step(action)
+
+        assert transition.done is True
+        assert transition.success is False
+        assert transition.termination_reason == "max_episode_steps_exhausted"
+        assert not bridge.dispatched
+        assert transition.metadata["turns_used"] == 0
+        assert transition.metadata["episode_steps_used"] == 5
+        assert "tool_response" not in transition.metadata
+        if isinstance(action, dict):
+            assert transition.metadata["tool_request"]["call_id"] == "blocked"
+            assert transition.metadata["tool_request"]["tool_id"] == "vla_act"
+        else:
+            assert "tool_request" not in transition.metadata
+    finally:
+        env.close()
 
 
 def test_max_episode_steps_budget_exhausted() -> None:
@@ -1888,3 +2021,208 @@ def test_project_response_preserves_tool_call_content_and_reasoning() -> None:
     assert "reasoning_content" not in dispatched
     assert dispatched["tool_calls"][0]["function"]["name"] == "vla_act"
     assert env.project_response(SimpleNamespace(content="inspect", tool_calls=())) == "inspect"
+
+
+def test_execution_requests_are_unique_before_grant_catalog_and_budget_rejection():
+    env = _environment(
+        backend=FakeRobotBackend(),
+        tool_bridge=ScriptedBridge([]),
+        max_turns=2,
+        episode_execution_id="controller-attempt",
+    )
+    env.init(_context())
+    denied = env.step(_tool_call("vla_act"), allowed_tool_ids=frozenset())
+    unknown = env.step(_tool_call("missing"))
+    budget = env.step(_tool_call("vla_act"))
+    evidence = env.execution_evidence
+    turns = evidence["turns"]
+    assert [turn["request_sequence"] for turn in turns] == [1, 2, 3]
+    assert len({turn["request_id"] for turn in turns}) == 3
+    assert {turn["request"]["call_id"] for turn in turns} == {"c1"}
+    assert [turn["disposition"] for turn in turns] == ["rejected", "rejected", "budget_rejected"]
+    assert turns[0]["tool_error"]["stage"] == "policy"
+    assert turns[1]["tool_error"]["stage"] == "catalog"
+    assert turns[2]["structured_turns_before"] == turns[2]["structured_turns_after"] == 2
+    assert all("local_handler" not in turn for turn in turns)
+    assert evidence["episode_execution_id"] == "controller-attempt"
+    for transition, turn in zip((denied, unknown, budget), turns, strict=True):
+        assert transition.metadata["robotics_execution"]["turn"] == turn
+        assert turn["request_id"] not in str(transition.observation)
+    evidence["turns"].clear()
+    assert len(env.execution_evidence["turns"]) == 3
+
+
+def test_malformed_prose_finish_and_local_handlers_have_distinct_evidence():
+    env = _environment(
+        backend=FakeRobotBackend(),
+        tool_bridge=ScriptedBridge([]),
+        catalog=ToolCatalog(tuple(s for s in ROBOTICS_TOOL_SPECS if s.tool_id != "control_arm")),
+    )
+    env.init(_context())
+    env.step(_tool_call("vla_act", "invalid-json"))
+    env.step("thinking")
+    env.step(_tool_call("review_history"))
+    env.step(_tool_call("review_history", '{"observation_ids": [999], "camera": "missing"}'))
+    env.step(_finish())
+    env.close()
+    turns = env.execution_evidence["turns"]
+    assert [t["normalization"] for t in turns] == [
+        "malformed",
+        "prose",
+        "request",
+        "request",
+        "request",
+    ]
+    assert "request_id" not in turns[0] and "request_id" not in turns[1]
+    assert turns[2]["local_handler"]["entered"] is True
+    assert turns[2]["local_handler"]["outcome"] == "success"
+    assert turns[3]["local_handler"]["outcome"] == "failure"
+    assert turns[2]["local_handler"]["handler_id"] != turns[3]["local_handler"]["handler_id"]
+    assert turns[4]["disposition"] == "finish_claim"
+    assert "local_handler" not in turns[4]
+    assert all(t["scope"] is None for t in turns)
+
+
+def test_dispatch_failure_retains_request_without_claiming_b_handler_entry():
+    class BrokenBridge(ScriptedBridge):
+        def dispatch(self, action, context):
+            raise TimeoutError("bridge worker unavailable")
+
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=BrokenBridge([]))
+    env.init(_context())
+    transition = env.step(_tool_call("vla_act"))
+    turn = env.execution_evidence["turns"][0]
+    assert transition.termination_reason == "internal_error"
+    assert turn["normalization"] == "request"
+    assert turn["disposition"] == "dispatch_entered"
+    assert turn["completion"] == "failed"
+    assert turn["error"]["message"] == "bridge worker unavailable"
+    assert "local_handler" not in turn
+    assert env.execution_evidence["coverage"] == "partial"
+
+
+def test_environment_invocation_sequence_is_independent_of_session_step(monkeypatch):
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+    env.init(_context())
+    original = env._step
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt("interrupted before session.advance")
+
+    monkeypatch.setattr(env, "_step", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        env.step("first")
+    monkeypatch.setattr(env, "_step", original)
+    env.step("following")
+    turns = env.execution_evidence["turns"]
+    assert [t["environment_turn"] for t in turns] == [1, 2]
+    assert [t["session_step_before"] for t in turns] == [0, 0]
+    assert turns[0]["completion"] == "raised"
+    assert turns[0]["normalization"] == "unavailable"
+
+
+def test_environment_evidence_belongs_to_one_non_reinitializable_session():
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+    env.init(_context())
+    env.step(_finish())
+    snapshot = env.execution_evidence
+    with pytest.raises(EnvironmentLifecycleError, match="created state"):
+        env.init(_context())
+    env.close()
+    with pytest.raises(EnvironmentLifecycleError, match="created state"):
+        env.init(_context())
+    assert env.execution_evidence == snapshot
+    following = _environment(backend=FakeRobotBackend(), tool_bridge=ScriptedBridge([]))
+    following.init(_context())
+    assert following.execution_evidence["turns"] == []
+    assert (
+        following.execution_evidence["environment_execution_id"]
+        != snapshot["environment_execution_id"]
+    )
+
+
+def test_in_flight_snapshot_stays_partial_when_late_dispatch_returns():
+    from threading import Event, Thread
+
+    entered, release = Event(), Event()
+
+    class BlockedBridge(ScriptedBridge):
+        def dispatch(self, action, context):
+            entered.set()
+            assert release.wait(5)
+            raise TimeoutError("late worker failure")
+
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=BlockedBridge([]))
+    env.init(_context())
+    worker = Thread(target=lambda: env.step(_tool_call("vla_act")))
+    worker.start()
+    try:
+        assert entered.wait(5)
+        snapshot = env.execution_evidence
+        assert snapshot["turns"][0]["completion"] == "pending"
+        assert snapshot["turns"][0]["disposition"] == "dispatch_entered"
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert snapshot["turns"][0]["completion"] == "pending"
+    assert "error" not in snapshot["turns"][0]
+    assert env.execution_evidence["turns"][0]["completion"] == "failed"
+
+
+def test_snapshot_uses_published_rows_while_a_worker_finishes(monkeypatch):
+    from threading import Event, Thread
+
+    from alphaapollo.common.environment.robotics import environment as environment_module
+
+    entered, release = Event(), Event()
+    copying, finish_copy = Event(), Event()
+    copied = []
+    copy_errors = []
+    original_copy = environment_module.deepcopy
+
+    class BlockedBridge(ScriptedBridge):
+        def dispatch(self, action, context):
+            entered.set()
+            assert release.wait(5)
+            raise TimeoutError("original timeout")
+
+    env = _environment(backend=FakeRobotBackend(), tool_bridge=BlockedBridge([]))
+    env.init(_context())
+    worker = Thread(target=lambda: env.step(_tool_call("vla_act")))
+    worker.start()
+
+    def delayed_copy(value):
+        # Freeze the snapshot's selected row references, then let the worker
+        # finish before copying their contents. Published rows must not mutate.
+        if isinstance(value, list):
+            copying.set()
+            assert finish_copy.wait(5)
+        return original_copy(value)
+
+    def snapshot():
+        try:
+            copied.append(env.execution_evidence)
+        except BaseException as exc:
+            copy_errors.append(exc)
+
+    reader = Thread(target=snapshot)
+    try:
+        assert entered.wait(5)
+        monkeypatch.setattr(environment_module, "deepcopy", delayed_copy)
+        reader.start()
+        assert copying.wait(5)
+        release.set()
+        worker.join(5)
+        assert not worker.is_alive()  # no tool/whole-copy lock blocks progress
+    finally:
+        release.set()
+        finish_copy.set()
+        worker.join(5)
+        if reader.ident is not None:
+            reader.join(5)
+    assert not copy_errors and not reader.is_alive()
+    assert copied[0]["turns"][0]["completion"] == "pending"
+    current = env.execution_evidence["turns"][0]
+    assert current["completion"] == "failed"
+    assert current["error"]["message"] == "original timeout"

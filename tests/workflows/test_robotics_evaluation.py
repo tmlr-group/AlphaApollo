@@ -808,6 +808,12 @@ def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
     assert attempt["request"]["call_index"] == 0
     assert attempt["decision"] is None
     assert attempt["executed_actions"] == 0
+    execution = trace["execution"]
+    assert execution["schema_version"] == 1
+    assert execution["episode_execution_id"]
+    assert execution["retry_ordinal"] == 0
+    assert attempt["execution"]["episode_execution_id"] == execution["episode_execution_id"]
+    assert "episode_execution_id" not in attempt["request"]
     assert attempt["discarded_actions"] is None
     assert attempt["error"] == "ValueError: provider decode failed"
     result_path = evidence_path.with_name("result.json")

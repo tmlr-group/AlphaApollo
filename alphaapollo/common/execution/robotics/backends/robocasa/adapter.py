@@ -15,6 +15,7 @@ from typing import Any
 from alphaapollo.common.execution.robotics.backends import harness
 from alphaapollo.common.execution.robotics.backends.robocasa import observation as observations
 from alphaapollo.common.execution.robotics.backends.robocasa import runtime
+from alphaapollo.common.execution.robotics.backends.robocasa.control import Control
 from alphaapollo.common.execution.robotics.backends.robocasa.runtime import (
     ROBOCASA_REVISION,
     ROBOSUITE_REVISION,
@@ -101,7 +102,7 @@ def load(**options: Any) -> Any:
     return Benchmark(**options)
 
 
-class RoboCasaBackend(observations.Observation, harness.Session):
+class RoboCasaBackend(Control, observations.Observation, harness.Session):
     """Diagnostic RobotBackend driven by the actual upstream benchmark."""
 
     def __init__(
@@ -300,21 +301,35 @@ class RoboCasaBackend(observations.Observation, harness.Session):
                 raise RobotProtocolError("cannot execute after the RoboCasa episode is terminal")
             if not isinstance(action, RobotAction):
                 raise TypeError("action must be a RobotAction")
-            values = action.arguments.get("values")
-            if action.kind != "continuous" or (
-                isinstance(values, (str, bytes))
-                or not isinstance(values, Sequence)
-                or len(values) != 12
-            ):
-                raise _Invalid("RoboCasa harness requires a continuous 12-D wrapper action")
-            if any(
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                for value in values
-            ):
-                raise _Invalid("RoboCasa action values must be finite numbers")
-            return self._executor.submit(self._step, tuple(float(v) for v in values)).result()
+            if action.kind == "eef_pose":
+                return self._executor.submit(self._execute_pose, action).result()
+            values = self._action_values(action)
+            return self._executor.submit(self._step, values).result()
+
+    def _execute_pose(self, action: RobotAction) -> RobotTransition:
+        try:
+            values = self._pose_action_values(action)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise _Invalid(str(exc)) from exc
+        return self._step(values)
+
+    @staticmethod
+    def _action_values(action: RobotAction) -> tuple[float, ...]:
+        values = action.arguments.get("values")
+        if action.kind != "continuous" or (
+            isinstance(values, (str, bytes))
+            or not isinstance(values, Sequence)
+            or len(values) != 12
+        ):
+            raise _Invalid("RoboCasa harness requires a continuous 12-D wrapper action")
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            for value in values
+        ):
+            raise _Invalid("RoboCasa action values must be finite numbers")
+        return tuple(float(v) for v in values)
 
     def _step(self, values: tuple[float, ...]) -> RobotTransition:
         try:
@@ -373,6 +388,7 @@ class RoboCasaBackend(observations.Observation, harness.Session):
             if source not in raw:
                 raise RobotEvidenceError(f"RoboCasa wrapper observation is missing {source}")
             projected[target] = raw[source]
+        observations.add_world_eef_pose(projected)
         self._cameras = observations._camera_metadata(self._native, projected)
         observation = (
             self._convert_observation_after_step(projected, task=self._task)

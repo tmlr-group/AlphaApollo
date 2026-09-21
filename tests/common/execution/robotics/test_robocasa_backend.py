@@ -268,3 +268,26 @@ def test_runtime_resolves_sources_again_for_each_verification(tmp_path, monkeypa
     (second / "robocasa/.git").rmdir()
     with pytest.raises(RuntimeError, match="official robocasa source is missing"):
         runtime.verify(task())
+
+
+@pytest.mark.parametrize("base_angles", [[0, 0, 0], [0.2, -0.4, 1.2]])
+def test_gym_float32_relative_pose_restores_measured_world_pose(base_angles):
+    from scipy.spatial.transform import Rotation
+
+    base = Rotation.from_euler("xyz", base_angles)
+    relative = Rotation.from_euler("xyz", [-0.3, 0.1, 0.8])
+    fields = {
+        "robot0_base_pos": np.array([1, 2, 3], dtype=np.float32),
+        "robot0_base_quat": base.as_quat().astype(np.float32),
+        "robot0_base_to_eef_pos": np.array([0.2, -0.1, 0.4], dtype=np.float32),
+        "robot0_base_to_eef_quat": relative.as_quat().astype(np.float32),
+    }
+    original = {key: value.copy() for key, value in fields.items()}
+    observations.add_world_eef_pose(fields)
+    np.testing.assert_allclose(
+        fields["robot0_eef_pos"], base.apply([0.2, -0.1, 0.4]) + [1, 2, 3], atol=1e-7
+    )
+    actual = Rotation.from_quat(fields["robot0_eef_quat"])
+    assert (actual * (base * relative).inv()).magnitude() < 1e-7
+    for key, value in original.items():
+        np.testing.assert_array_equal(fields[key], value)

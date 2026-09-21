@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
+from uuid import uuid4
 
 from alphaapollo.common.artifacts.schemas import require_json_value
 from alphaapollo.common.execution.robotics.protocol import (
@@ -222,8 +223,11 @@ class DriverRequest:
     prediction_horizon: int
     remaining_policy_steps: int
     call_index: int
+    episode_execution_id: str | None = None
 
     def __post_init__(self) -> None:
+        if self.episode_execution_id is not None:
+            _non_empty(self.episode_execution_id, path="$.episode_execution_id")
         for name in ("episode_id", "instruction", "suite"):
             object.__setattr__(self, name, _non_empty(getattr(self, name), path=f"$.{name}"))
         for name in ("task_index", "rollout_index", "initial_state_index", "call_index"):
@@ -278,7 +282,7 @@ class ActionEvidence:
 
 @dataclass(frozen=True, slots=True)
 class ActionAttemptEvidence:
-    """One Backend call, including attempts that failed after consuming a step."""
+    """One action attempt; entry may be refused before the Backend call."""
 
     phase: ActionPhase
     phase_index: int
@@ -287,6 +291,8 @@ class ActionAttemptEvidence:
     steps_after: int | None
     transition: RobotTransition | None
     error: str | None
+    backend_entered: bool | None = None
+    failure_stage: str | None = None
 
     @property
     def consumed(self) -> bool:
@@ -326,8 +332,14 @@ class EpisodeResult:
     driver_attempts: tuple[DriverAttemptEvidence, ...]
     error: str | None = None
     reset: RobotResetResult | None = None
+    episode_execution_id: str | None = None
+    retry_ordinal: int | None = None
 
     def __post_init__(self) -> None:
+        if self.episode_execution_id is not None:
+            _non_empty(self.episode_execution_id, path="$.episode_execution_id")
+        if self.retry_ordinal is not None:
+            _non_negative_int(self.retry_ordinal, path="$.retry_ordinal")
         if self.reset is not None and not isinstance(self.reset, RobotResetResult):
             raise TypeError("$.reset must be a RobotResetResult or None")
         reset_failed = self.failure_stage is EpisodeFailureStage.RESET and self.validity in {
@@ -402,6 +414,7 @@ def _public_driver_request(
     *,
     remaining_policy_steps: int,
     call_index: int,
+    episode_execution_id: str,
 ) -> DriverRequest:
     """Project private evaluator state onto the only object a Driver receives."""
 
@@ -423,6 +436,7 @@ def _public_driver_request(
         prediction_horizon=spec.prediction_horizon,
         remaining_policy_steps=remaining_policy_steps,
         call_index=call_index,
+        episode_execution_id=episode_execution_id,
     )
 
 
@@ -430,11 +444,15 @@ def run_robot_episode(
     spec: EpisodeSpec,
     method: RoboticsEvaluationMethod | InteractiveRoboticsEvaluationMethod,
     backend: RobotBackend,
+    *,
+    retry_ordinal: int = 0,
 ) -> EpisodeResult:
     """Run one Episode, recording each Driver attempt before freezing its result."""
 
     if not isinstance(spec, EpisodeSpec):
         raise TypeError("spec must be an EpisodeSpec")
+    _non_negative_int(retry_ordinal, path="$.retry_ordinal")
+    episode_execution_id = str(uuid4())
     settling_actions: list[ActionEvidence] = []
     settling_attempts: list[ActionAttemptEvidence] = []
     driver_attempts: list[DriverAttemptEvidence] = []
@@ -493,6 +511,7 @@ def run_robot_episode(
             reset=reset,
             observation=observation,
             policy_horizon=spec.policy_horizon,
+            episode_execution_id=episode_execution_id,
         )
         if isinstance(method, InteractiveRoboticsEvaluationMethod):
             stage = EpisodeFailureStage.DRIVER
@@ -501,6 +520,7 @@ def run_robot_episode(
                 interaction.observation,
                 remaining_policy_steps=interaction.remaining_policy_steps,
                 call_index=0,
+                episode_execution_id=episode_execution_id,
             )
             decision: DriverDecision | None = None
             attempt_error: str | None = None
@@ -582,6 +602,7 @@ def run_robot_episode(
                     interaction.observation,
                     remaining_policy_steps=interaction.remaining_policy_steps,
                     call_index=len(driver_attempts),
+                    episode_execution_id=episode_execution_id,
                 )
                 decision = None
                 attempt_error = None
@@ -703,6 +724,8 @@ def run_robot_episode(
         actions=tuple(settling_actions) + policy_actions,
         action_attempts=tuple(settling_attempts) + policy_attempts,
         driver_attempts=tuple(driver_attempts),
+        episode_execution_id=episode_execution_id,
+        retry_ordinal=retry_ordinal,
         reset=reset,
         error=error,
     )
@@ -734,6 +757,8 @@ def _project_policy_evidence(
             steps_after=item.raw_steps_after,
             transition=item.transition,
             error=item.error,
+            backend_entered=item.backend_entered,
+            failure_stage=item.failure_stage,
         )
         for item in interaction.action_attempts
     )
@@ -1034,8 +1059,10 @@ def _execute_settling_action(
     stage = EpisodeFailureStage.SETTLING
     before = backend.steps_used
     transition: RobotTransition | None = None
+    failure_stage = "backend_execute"
     try:
         candidate = backend.execute(action)
+        failure_stage = "transition_validation"
         if not isinstance(candidate, RobotTransition):
             raise _EpisodeProtocolError(
                 "backend.execute() must return RobotTransition", stage=stage
@@ -1066,6 +1093,8 @@ def _execute_settling_action(
                 steps_after=_backend_steps_after_failure(backend),
                 transition=transition,
                 error=f"{type(exc).__name__}: {exc}",
+                backend_entered=True,
+                failure_stage=failure_stage,
             )
         )
         raise
@@ -1086,6 +1115,7 @@ def _execute_settling_action(
             steps_after=after,
             transition=transition,
             error=None,
+            backend_entered=True,
         )
     )
     return evidence

@@ -256,6 +256,14 @@ class BackendRobotEpisode:
             camera_name_map=self._camera_registry(observation),
         )
 
+    def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
+        """Optional robot-only controller preview; the required Episode protocol is unchanged."""
+        self._require_active("preview_actions")
+        preview = getattr(self._backend, "preview_actions", None)
+        if not callable(preview):
+            raise RuntimeError("this backend does not support nominal controller-target preview")
+        return preview(actions)
+
     def _camera_registry(self, observation: Any) -> dict[str, str]:
         """Return current cameras using aliases reserved for the whole episode.
 

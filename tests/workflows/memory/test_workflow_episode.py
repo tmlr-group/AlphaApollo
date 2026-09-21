@@ -77,6 +77,7 @@ def test_workflow_stores_one_controller_outcome_only_after_persistence(
         assert result.validity is EpisodeValidity.VALID, result.error
         assert result.outcome is expected_outcome
         assert identity["memory"]["adapter"] == adapter
+        assert identity["memory"]["outcome_projection"] == "controller_v1"
         assert len(_committed(tmp_path)) == 1
         assert memory._staged == {}
         method.settle_episode_result(result=result, accepted=True)
@@ -217,7 +218,7 @@ def test_retry_stores_only_the_final_controller_outcome(tmp_path, monkeypatch):
             assert result is valid
             memory.settle_result(result=result, accepted=accepted)
 
-    def run(*_args):
+    def run(*_args, retry_ordinal):
         assert _committed(tmp_path) == []
         result = next(outcomes)
         _stage(memory, result)
@@ -304,7 +305,7 @@ def test_evaluator_keeps_old_method_bool_settlement(monkeypatch):
 
     spec = _spec()
     result = _result(spec, EpisodeValidity.VALID)
-    monkeypatch.setattr(evaluator_module, "run_robot_episode", lambda *_args: result)
+    monkeypatch.setattr(evaluator_module, "run_robot_episode", lambda *_args, retry_ordinal: result)
     evaluator = RoboticsEvaluator(
         method=Method(),
         activate_backend=_Backend,

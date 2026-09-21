@@ -224,7 +224,7 @@ def root(value: str | Path) -> Path:
         not path.is_absolute()
         or path == Path(path.anchor)
         or path == Path.home()
-        or Path("/tmp") in (path, *path.parents)
+        or Path("/tmp").resolve() in (path, *path.parents)
     ):
         raise ValueError("--root must be a dedicated absolute data directory outside /tmp")
     if len(os.fsencode(path / "run")) > 50:

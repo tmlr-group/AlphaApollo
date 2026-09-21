@@ -388,6 +388,19 @@ def build_episode_evidence_payload(
     return {
         "episode_evidence_schema_version": ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION,
         "evaluator_identity": evaluator_identity,
+        "execution": {
+            "schema_version": 1,
+            "episode_execution_id": result.episode_execution_id,
+            "retry_ordinal": result.retry_ordinal,
+            "coverage": "partial" if result.episode_execution_id else "unavailable",
+            "unavailable": [
+                "b_handler_entries",
+                "b_inference_snapshots",
+                "external_ingress",
+                "request_action_parent_links",
+                "pending_backend_entries",
+            ],
+        },
         "episode": result.spec.to_dict(),
         "reset": None if result.reset is None else result.reset.to_dict(),
         "result": {
@@ -421,12 +434,27 @@ def build_episode_evidence_payload(
                     None if attempt.transition is None else attempt.transition.to_dict()
                 ),
                 "error": attempt.error,
+                "backend_entered": attempt.backend_entered,
+                "failure_stage": attempt.failure_stage,
+                "action_attempt_id": (
+                    f"{result.episode_execution_id}/action/{index}"
+                    if result.episode_execution_id is not None
+                    else None
+                ),
             }
-            for attempt in result.action_attempts
+            for index, attempt in enumerate(result.action_attempts)
         ],
         "driver_attempts": [
             {
                 "request": _driver_request_payload(attempt.request),
+                "execution": {
+                    "episode_execution_id": attempt.request.episode_execution_id,
+                    "driver_call_id": (
+                        f"{attempt.request.episode_execution_id}/driver/{attempt.request.call_index}"
+                        if attempt.request.episode_execution_id is not None
+                        else None
+                    ),
+                },
                 "decision": (
                     None
                     if attempt.decision is None

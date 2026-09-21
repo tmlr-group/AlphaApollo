@@ -341,3 +341,31 @@ class Observation:
                 timestamp=self._clock(),
                 backend_metadata=metadata,
             )
+
+
+def add_world_eef_pose(projected: dict[str, Any]) -> None:
+    """Compose measured base and relative EEF poses without changing policy inputs.
+
+    The pinned Gym wrapper retains robosuite's EEF body orientation and grip-site
+    position. Composing them restores the same world-frame fields the native
+    backend exposed; it does not reinterpret the policy's relative orientation.
+    """
+    import numpy as np
+
+    from alphaapollo.common.execution.robotics.pose import quaternion, vector
+
+    base = quaternion(np.asarray(projected["robot0_base_quat"]).tolist())
+    relative = quaternion(np.asarray(projected["robot0_base_to_eef_quat"]).tolist())
+    offset = vector(
+        np.asarray(projected["robot0_base_to_eef_pos"]).tolist(), 3, "relative EEF position"
+    )
+    position = vector(np.asarray(projected["robot0_base_pos"]).tolist(), 3, "base position")
+    rotated = offset + 2 * np.cross(base[:3], np.cross(base[:3], offset) + base[3] * offset)
+    orientation = np.concatenate(
+        (
+            base[3] * relative[:3] + relative[3] * base[:3] + np.cross(base[:3], relative[:3]),
+            [base[3] * relative[3] - np.dot(base[:3], relative[:3])],
+        )
+    )
+    projected["robot0_eef_pos"] = position + rotated
+    projected["robot0_eef_quat"] = orientation

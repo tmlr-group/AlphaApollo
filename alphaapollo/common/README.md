@@ -7,7 +7,7 @@ Learning, and Evolving.
 
 - `artifacts/`: serializable artifact references and array descriptors.
 - `generation/`: model-generation transports: the text contract/backends
-  from Issue #185 and the provider-neutral VLA subpackage from #294.
+  from Issue #185 and the provider-neutral VLA subpackage from #294, including optional inference servers.
 - `environment/`: task action projection and Environment transitions.
 - `execution/`: typed tools, isolated backends, sessions, and workspaces.
 - `grader/`: policy-free answer grading plus protected domain ranking graders.
@@ -20,13 +20,26 @@ Learning, and Evolving.
 Some established modules intentionally expose more than one closely related
 primitive. Their filenames are kept stable for import compatibility:
 
+- `execution/tools/robotics/perception.py` owns declared perception binding
+  capabilities, their ToolSpec projection, and request enforcement. The
+  [perception capability contract](../../docs/design/robotics-perception-capabilities.md)
+  describes route defaults and the distinction between operator declarations
+  and verified service identity.
+
 - `generation/base.py` and `generation/backends/` own text generation.
   `generation/vla/` is a parallel VLA inference package: its root owns the raw
   mapping-to-mapping contract and optional clients, `result.py` owns the
   provider-neutral validated action result, and `adapters/` owns
   benchmark-specific model-boundary conversion. The former execution-tool
   result paths remain compatibility re-exports. This package owns no robot
-  execution, Agent, or Workflow policy.
+  execution, Agent, or Workflow policy. Its public names load on demand so the
+  standalone serving entry points do not import numerical adapters.
+- `generation/vla/serving/openpi/` owns the installed LIBERO OpenPI
+  launcher, source/runtime preflight, and Python server. The client stays in
+  `generation/vla/openpi.py`; model-boundary conversion stays in `adapters/`.
+  Serving has no Workflow dependency. Workflow consumes its packaged resources
+  and owns managed process startup, readiness, and shutdown. See the
+  [service deployment/support matrix](generation/vla/serving/openpi/README.md).
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.
@@ -96,6 +109,23 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/tools/mcp.py` owns MCP server projection for every tool bridge;
   `execution/tools/mcp_content.py` validates shared inline text/image blocks.
   The external runtime content module re-exports these converters for compatibility.
+- `execution/tools/robotics/__init__.py` keeps the public tool imports. Its
+  `catalog.py` owns the executable, finish, and observation declarations;
+  `executor.py` binds granted tool families and dispatches through one cleanup
+  owner. `build_robotics_tool_executors` accepts explicit `tool_ids`, optional
+  providers, VLA action limits, and already-bound executor overrides. It checks
+  grants and required providers before construction, builds only granted
+  executable families, and leaves finish/observation handlers to RobotEnvironment.
+  Omitting `tool_ids` retains the full executable catalog and requires both
+  providers. `RoboticsToolExecutor.close()` closes shared handlers once; it
+  preserves each handler's ownership of or borrowing from its provider/Episode.
+- `execution/tools/robotics/serving/sam3.py` owns the optional SAM3 MCP
+  perception server and the installed `alphaapollo-sam3` command. It reads
+  public image artifacts and writes numbered overlays in the shared ArtifactStore.
+  `robotics/perception.py` keeps tool contracts and depth grounding;
+  `robotics/mcp.py` keeps client adaptation. The operator owns the server process;
+  Workflow connects to its configured endpoint. The source example delegates to
+  this package. See the [service guide](execution/tools/robotics/serving/README.md).
 - `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
   executor. `environment/bio/environment.py` binds that executor to the shared
   `DefaultEnvironment` grant and budget policy.

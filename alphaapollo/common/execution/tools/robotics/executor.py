@@ -1,0 +1,179 @@
+"""Bind authorized Robotics tools and close shared handlers once per episode."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from types import MappingProxyType
+
+from alphaapollo.common.execution.robotics import RobotEpisode, is_robot_episode
+from alphaapollo.common.execution.tools.base import (
+    ExecutionContext,
+    ToolExecutor,
+    ToolRequest,
+    ToolResponse,
+)
+from alphaapollo.common.execution.tools.robotics.catalog import (
+    ROBOTICS_EXECUTABLE_SPECS,
+    ROBOTICS_TOOL_SPECS,
+)
+from alphaapollo.common.execution.tools.robotics.control_arm import DirectPoseTool
+from alphaapollo.common.execution.tools.robotics.inspection import InspectionTools
+from alphaapollo.common.execution.tools.robotics.perception import (
+    PerceptionCapabilities,
+    PerceptionProvider,
+    PerceptionTools,
+)
+from alphaapollo.common.execution.tools.robotics.primitives import PrimitiveTools
+from alphaapollo.common.execution.tools.robotics.vla import (
+    MAX_ACTIONS_LIMIT,
+    VLAActTool,
+    VLAProvider,
+)
+
+
+class RoboticsToolExecutor:
+    """Dispatch semantic tool requests to one episode's provider-bound handlers.
+
+    A caller may register any subset of the executable specs.  A composition
+    that cannot supply a provider for a tool family simply leaves it out, and
+    the tool grant is what decides which of the registered ids a model may
+    reach; dispatching an unregistered id is still an error.
+    """
+
+    def __init__(self, executors: Mapping[str, ToolExecutor]) -> None:
+        if not isinstance(executors, Mapping):
+            raise TypeError("executors must be a mapping")
+        materialized = dict(executors)
+        expected = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS}
+        unexpected = sorted(set(materialized) - expected)
+        if unexpected:
+            raise ValueError(f"robotics executors contain unknown tool ids: {unexpected}")
+        if any(not isinstance(executor, ToolExecutor) for executor in materialized.values()):
+            raise TypeError("robotics executor values must implement ToolExecutor")
+        self._executors = MappingProxyType(materialized)
+        self._closed = False
+
+    def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
+        if self._closed:
+            raise RuntimeError("robotics tool executor is closed")
+        executor = self._executors.get(request.tool_id)
+        if executor is None:
+            raise ValueError(f"no robotics executor for {request.tool_id!r}")
+        return executor.execute(request, context)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        closed: set[int] = set()
+        first_error: Exception | None = None
+        for executor in self._executors.values():
+            identity = id(executor)
+            if identity in closed:
+                continue
+            closed.add(identity)
+            close = getattr(executor, "close", None)
+            if not callable(close):
+                continue
+            try:
+                close()
+            except Exception as exc:  # noqa: BLE001 - close every provider-bound handler
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
+
+
+def build_robotics_tool_executors(
+    *,
+    episode: RobotEpisode,
+    tool_ids: Sequence[str] | None = None,
+    vla_provider: VLAProvider | None = None,
+    perception_provider: PerceptionProvider | None = None,
+    perception_capabilities: PerceptionCapabilities | None = None,
+    vla_default_max_actions: int = 25,
+    vla_max_actions_limit: int = MAX_ACTIONS_LIMIT,
+    overrides: Mapping[str, ToolExecutor] | None = None,
+) -> Mapping[str, ToolExecutor]:
+    """Build only granted executable handlers, sharing each tool family's instance.
+
+    Omitting ``tool_ids`` preserves the legacy full executable catalog and its
+    required VLA and perception providers. Explicit grants may also contain
+    ``finish`` and observation tools: RobotEnvironment handles those directly,
+    so they never appear in this mapping. An empty sequence builds nothing.
+
+    ``overrides`` supplies already-bound handlers for granted executable IDs,
+    such as one reviewed-control instance shared by two action tools. Provider
+    requirements and VLA limits apply only to handlers built here. This function
+    never acquires providers or changes the Episode; after successful binding,
+    RoboticsToolExecutor owns handler cleanup, including shared overrides.
+    """
+
+    executable_ids = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS}
+    if tool_ids is None:
+        granted = tuple(spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS)
+    else:
+        if isinstance(tool_ids, (str, bytes)) or not isinstance(tool_ids, Sequence):
+            raise TypeError("tool_ids must be a sequence of tool IDs")
+        if any(not isinstance(tool_id, str) for tool_id in tool_ids):
+            raise TypeError("tool_ids must contain strings")
+        granted = tuple(dict.fromkeys(tool_ids))
+        unknown = sorted(set(granted) - {spec.tool_id for spec in ROBOTICS_TOOL_SPECS})
+        if unknown:
+            raise ValueError(f"robotics grants contain unknown tool ids: {unknown}")
+    if overrides is not None and not isinstance(overrides, Mapping):
+        raise TypeError("overrides must be a mapping")
+    supplied = dict(overrides) if overrides is not None else {}
+    if any(not isinstance(tool_id, str) for tool_id in supplied):
+        raise TypeError("override tool IDs must be strings")
+    unsupported = sorted(set(supplied) - executable_ids)
+    if unsupported:
+        raise ValueError(f"robotics overrides require executable tool ids: {unsupported}")
+    ungranted = sorted(set(supplied) - set(granted))
+    if ungranted:
+        raise ValueError(f"robotics overrides contain ungranted tool ids: {ungranted}")
+    if any(not isinstance(executor, ToolExecutor) for executor in supplied.values()):
+        raise TypeError("robotics override values must implement ToolExecutor")
+    if not is_robot_episode(episode):
+        raise TypeError("episode must implement RobotEpisode")
+    if perception_capabilities is None:
+        perception_capabilities = PerceptionCapabilities()
+    if not isinstance(perception_capabilities, PerceptionCapabilities):
+        raise TypeError("perception_capabilities must be PerceptionCapabilities")
+
+    pending = (set(granted) & executable_ids) - set(supplied)
+    perception_ids = pending & {"segment", "detect_objects"}
+    inspection_ids = pending & {"view_env_state", "view_camera_meta", "back_project"}
+    primitive_ids = pending & {"set_gripper", "retreat", "move_to", "rotate_wrist"}
+    # Check every missing dependency before constructing even an unrelated
+    # family. The caller still owns all supplied providers on validation failure.
+    if "vla_act" in pending and not isinstance(vla_provider, VLAProvider):
+        raise TypeError("vla_act requires vla_provider implementing VLAProvider")
+    if perception_ids and not isinstance(perception_provider, PerceptionProvider):
+        raise TypeError(
+            "perception tools require perception_provider implementing PerceptionProvider"
+        )
+
+    if "vla_act" in pending:
+        supplied["vla_act"] = VLAActTool(
+            provider=vla_provider,
+            episode=episode,
+            default_max_actions=vla_default_max_actions,
+            max_actions_limit=vla_max_actions_limit,
+        )
+    if perception_ids:
+        perception = PerceptionTools(
+            provider=perception_provider, episode=episode, capabilities=perception_capabilities
+        )
+        supplied.update({tool_id: perception for tool_id in perception_ids})
+    if inspection_ids:
+        inspection = InspectionTools(episode=episode)
+        supplied.update({tool_id: inspection for tool_id in inspection_ids})
+    if primitive_ids:
+        primitives = PrimitiveTools(episode=episode)
+        supplied.update({tool_id: primitives for tool_id in primitive_ids})
+    if "control_arm" in pending:
+        supplied["control_arm"] = DirectPoseTool(episode=episode)
+    return MappingProxyType(
+        {tool_id: supplied[tool_id] for tool_id in granted if tool_id in supplied}
+    )

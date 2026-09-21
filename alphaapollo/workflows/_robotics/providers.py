@@ -17,12 +17,17 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
+from alphaapollo.common.execution.tools.robotics.perception import PerceptionCapabilities
 from alphaapollo.workflows.config import (
     ConfigError,
+    ResourceConfig,
     _closed_options,
     _nested_resource,
     _non_empty_string,
@@ -125,25 +130,161 @@ def _fake_vla_provider(value: object) -> _ScriptedVLAProvider:
     )
 
 
-def _fake_perception_provider(
+@dataclass(frozen=True, slots=True)
+class _PerceptionSpec:
+    """Validated provider behavior, shared by construction and manifest projection."""
+
+    resource: ResourceConfig
+    provider: str
+    model: str | None
+    timeout_s: int | float
+    segment_tool_name: str
+    detect_tool_name: str
+    capabilities: PerceptionCapabilities
+
+    def build(self) -> object:
+        options = self.resource.options
+        if self.resource.type == "fake":
+            return _ScriptedPerceptionProvider(
+                _thaw_json(options.get("items", ())), provider=self.provider, model=self.model
+            )
+        from alphaapollo.common.execution.tools.robotics.mcp import (
+            MCPPerceptionProvider,
+            StreamableHTTPMCPClient,
+        )
+
+        client = StreamableHTTPMCPClient(options["endpoint"], default_timeout_s=self.timeout_s)
+        try:
+            return MCPPerceptionProvider(
+                client,
+                provider=self.provider,
+                model=self.model,
+                segment_tool_name=self.segment_tool_name,
+                detect_tool_name=self.detect_tool_name,
+            )
+        except BaseException:
+            client.close()
+            raise
+
+    def identity(self) -> dict[str, Any]:
+        options = _thaw_json(self.resource.options)
+        identity: dict[str, Any] = {
+            "type": self.resource.type,
+            # Retain the established sparse identity: omitted fixture provider
+            # and timeout remain null, even though construction has defaults.
+            "provider": options.get("provider"),
+            "model": self.model,
+            "identity_verified": False,
+            "config": {
+                "segment_tool_name": self.segment_tool_name,
+                "detect_tool_name": self.detect_tool_name,
+                "timeout_s": options.get("timeout_s"),
+            },
+        }
+        if self.resource.type == "fake":
+            identity["config"]["fixture_sha256"] = hashlib.sha256(
+                json.dumps(options, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            identity["identity_verified"] = True
+        if "capabilities" in options:
+            # This records the operator's binding declaration, independently
+            # of any fixture/model identity verification above.
+            identity["declared_capabilities"] = self.capabilities.to_dict()
+        return identity
+
+
+def _perception_spec(
     value: object,
     *,
     where: str = "environment.options.providers.perception",
-) -> _ScriptedPerceptionProvider:
+    require_model: bool = False,
+    default_capabilities: PerceptionCapabilities | None = None,
+) -> _PerceptionSpec:
+    if default_capabilities is None:
+        default_capabilities = PerceptionCapabilities()
+    if not isinstance(default_capabilities, PerceptionCapabilities):
+        raise TypeError("default_capabilities must be PerceptionCapabilities")
     resource = _nested_resource(value, where=where)
-    if resource.type != "fake":
-        raise ConfigError(f"{where}.type currently must be 'fake'")
+    if resource.type == "fake":
+        options = _closed_options(
+            resource.options,
+            allowed={"items", "provider", "model", "capabilities"},
+            required=set(),
+            where=f"{where}.options",
+        )
+        # The scripted provider also owns the fixture shape checks. It creates
+        # no transport or resources and is safe during pure validation.
+        fixture = _ScriptedPerceptionProvider(
+            options.get("items", ()),
+            provider=options.get("provider", "fake-perception"),
+            model=options.get("model"),
+        )
+        return _PerceptionSpec(
+            resource,
+            fixture._provider,
+            fixture._model,
+            30.0,
+            "segment",
+            "detect_objects",
+            _perception_capabilities(options, default_capabilities, where=where),
+        )
+    if resource.type != "mcp":
+        raise ConfigError(f"{where}.type must be 'fake' or 'mcp', got {resource.type!r}")
     options = _closed_options(
         resource.options,
-        allowed={"items", "provider", "model"},
-        required=set(),
+        allowed={
+            "endpoint",
+            "provider",
+            "model",
+            "segment_tool_name",
+            "detect_tool_name",
+            "timeout_s",
+            "capabilities",
+        },
+        required={"endpoint", "provider", "model"} if require_model else {"endpoint", "provider"},
         where=f"{where}.options",
     )
-    return _ScriptedPerceptionProvider(
-        options.get("items", ()),
-        provider=options.get("provider", "fake-perception"),
-        model=options.get("model"),
+    for name in ("endpoint", "provider"):
+        _non_empty_string(options[name], f"{where}.options.{name}")
+    if require_model or options.get("model") is not None:
+        _non_empty_string(options["model"], f"{where}.options.model")
+    for name in ("segment_tool_name", "detect_tool_name"):
+        if options.get(name) is not None:
+            _non_empty_string(options[name], f"{where}.options.{name}")
+    timeout = options.get("timeout_s")
+    if timeout is not None and (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ConfigError(f"{where}.options.timeout_s must be finite and positive")
+    return _PerceptionSpec(
+        resource,
+        options["provider"],
+        options.get("model"),
+        30.0 if timeout is None else timeout,
+        options.get("segment_tool_name", "segment"),
+        options.get("detect_tool_name", "detect_objects"),
+        _perception_capabilities(options, default_capabilities, where=where),
     )
+
+
+def _perception_capabilities(
+    options: Mapping[str, Any], default: PerceptionCapabilities, *, where: str
+) -> PerceptionCapabilities:
+    if "capabilities" not in options:
+        return default
+    declared = _closed_options(
+        options["capabilities"],
+        allowed={"point_prompts", "cameras", "default_camera"},
+        required=set(),
+        where=f"{where}.options.capabilities",
+    )
+    try:
+        return PerceptionCapabilities(**{**default.to_dict(), **declared})
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where}.options.capabilities: {exc}") from exc
 
 
 def _validate_robotics_provider(
@@ -154,28 +295,17 @@ def _validate_robotics_provider(
     require_model: bool = False,
 ) -> None:
     where = where or f"environment.options.providers.{kind}"
+    if kind == "perception":
+        _perception_spec(value, where=where, require_model=require_model)
+        return
     resource = _nested_resource(value, where=where)
     if resource.type == "fake":
-        if kind == "vla":
-            _fake_vla_provider(value)
-        else:
-            _fake_perception_provider(value, where=where)
+        _fake_vla_provider(value)
         return
     if resource.type != "mcp":
         raise ConfigError(f"{where}.type must be 'fake' or 'mcp', got {resource.type!r}")
-    if kind == "vla":
-        allowed = {"endpoint", "provider", "model", "tool_name", "timeout_s"}
-        required = {"endpoint", "provider"}
-    else:
-        allowed = {
-            "endpoint",
-            "provider",
-            "model",
-            "segment_tool_name",
-            "detect_tool_name",
-            "timeout_s",
-        }
-        required = {"endpoint", "provider"}
+    allowed = {"endpoint", "provider", "model", "tool_name", "timeout_s"}
+    required = {"endpoint", "provider"}
     if require_model:
         required.add("model")
     options = _closed_options(
@@ -194,12 +324,8 @@ def _validate_robotics_provider(
             options["model"],
             f"{where}.options.model",
         )
-    for name in ("tool_name", "segment_tool_name", "detect_tool_name"):
-        if options.get(name) is not None:
-            _non_empty_string(
-                options[name],
-                f"{where}.options.{name}",
-            )
+    if options.get("tool_name") is not None:
+        _non_empty_string(options["tool_name"], f"{where}.options.tool_name")
     timeout = options.get("timeout_s")
     if timeout is not None and (
         isinstance(timeout, bool)
@@ -241,49 +367,6 @@ def _mcp_vla_provider(value: object) -> object:
         raise
 
 
-def _mcp_perception_provider(
-    value: object,
-    *,
-    where: str = "environment.options.providers.perception",
-) -> object:
-    from alphaapollo.common.execution.tools.robotics.mcp import (
-        MCPPerceptionProvider,
-        StreamableHTTPMCPClient,
-    )
-
-    resource = _nested_resource(value, where=where)
-    if resource.type != "mcp":
-        raise ConfigError(f"{where}.type must be 'mcp'")
-    options = _closed_options(
-        resource.options,
-        allowed={
-            "endpoint",
-            "provider",
-            "model",
-            "segment_tool_name",
-            "detect_tool_name",
-            "timeout_s",
-        },
-        required={"endpoint", "provider"},
-        where=f"{where}.options",
-    )
-    timeout = options.get("timeout_s")
-    if timeout is None:
-        timeout = 30.0
-    client = StreamableHTTPMCPClient(options["endpoint"], default_timeout_s=timeout)
-    try:
-        return MCPPerceptionProvider(
-            client,
-            provider=options["provider"],
-            model=options.get("model"),
-            segment_tool_name=options.get("segment_tool_name", "segment"),
-            detect_tool_name=options.get("detect_tool_name", "detect_objects"),
-        )
-    except BaseException:
-        client.close()
-        raise
-
-
 def _robotics_vla_provider(value: object) -> object:
     resource = _nested_resource(value, where="environment.options.providers.vla")
     if resource.type == "fake":
@@ -291,16 +374,3 @@ def _robotics_vla_provider(value: object) -> object:
     if resource.type == "mcp":
         return _mcp_vla_provider(value)
     raise ConfigError(f"unsupported VLA provider type {resource.type!r}")
-
-
-def _robotics_perception_provider(
-    value: object,
-    *,
-    where: str = "environment.options.providers.perception",
-) -> object:
-    resource = _nested_resource(value, where=where)
-    if resource.type == "fake":
-        return _fake_perception_provider(value, where=where)
-    if resource.type == "mcp":
-        return _mcp_perception_provider(value, where=where)
-    raise ConfigError(f"unsupported perception provider type {resource.type!r}")

@@ -214,7 +214,7 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
         result: EpisodeResult | None = None
         fatal: BaseException | None = None
         for _attempt in range(self._invalid_episode_retries + 1):
-            result = run_robot_episode(spec, self._method, backend)
+            result = run_robot_episode(spec, self._method, backend, retry_ordinal=_attempt)
             if result.validity is EpisodeValidity.VALID:
                 break
             fatal = self._read_fatal_error()

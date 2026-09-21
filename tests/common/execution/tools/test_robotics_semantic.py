@@ -316,6 +316,7 @@ def _failure_payload(response: ToolResponse) -> dict[str, Any]:
 def test_specs_are_semantic_provider_neutral_and_catalog_compatible() -> None:
     expected = [
         "finish",
+        "control_arm",
         "vla_act",
         "segment",
         "detect_objects",
@@ -677,7 +678,9 @@ def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> Non
         task_id="t1",
         benchmark="fake",
         tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         load_artifact=lambda _ref: _png_bytes(),
     )
     environment.init(
@@ -928,6 +931,7 @@ def test_streamable_http_client_owns_one_async_session_and_closes_it(
 
 def test_executable_specs_exclude_environment_owned_finish() -> None:
     assert [spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS] == [
+        "control_arm",
         "vla_act",
         "segment",
         "detect_objects",
@@ -941,10 +945,14 @@ def test_executable_specs_exclude_environment_owned_finish() -> None:
     ]
 
 
-def test_package_layout_has_no_domain_specific_executor_or_duplicate_specs_module() -> None:
+def test_package_layout_keeps_binding_separate_from_provider_implementations() -> None:
     package = Path(__file__).parents[4] / "alphaapollo/common/execution/tools/robotics"
 
-    for forbidden in ("executor.py", "specs.py", "finish.py"):
+    # The public package now re-exports its single binding/dispatch owner;
+    # it still must not grow a duplicate spec set or an executable finish.
+    for owner in ("executor.py", "catalog.py"):
+        assert (package / owner).is_file()
+    for forbidden in ("specs.py", "finish.py"):
         assert not (package / forbidden).exists()
     for module_name in ("vla.py", "perception.py"):
         source = (package / module_name).read_text()
@@ -2189,7 +2197,9 @@ def test_environment_step_allowance_clamps_vla_end_to_end() -> None:
         task_id="t-allow",
         benchmark="fake",
         tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
-        catalog=ToolCatalog(ROBOTICS_TOOL_SPECS),
+        catalog=ToolCatalog(
+            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
+        ),
         max_episode_steps=1,
         load_artifact=lambda _ref: b"camera-frame",
     )

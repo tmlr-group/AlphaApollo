@@ -21,10 +21,10 @@ alphaapollo/workflows/
 │   └── lifecycle.py  # ExecutionResources and ordered, idempotent cleanup.
 ├── _robotics/        # Robotics resource wiring; implementations remain in Common/Reasoning.
 │   ├── resources.py  # Evaluation validation, resource ownership, delayed Backend activation.
-│   ├── methods.py    # Direct, single-Agent, configured-Workflow binding and method identity.
+│   ├── methods.py    # Resolved evaluation method options, binding, and method identity.
 │   ├── environment.py # Ordinary Workflow task-to-Episode/RobotEnvironment integration.
 │   ├── backends.py   # Simulator backend validation and construction.
-│   ├── providers.py  # VLA/perception validation and construction.
+│   ├── providers.py  # VLA construction; resolved perception options, construction, identity.
 │   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
 │   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
 │   ├── workflow.py   # Shared WorkflowExecutor adapter within a borrowed Episode.
@@ -60,6 +60,13 @@ Import `ExecutionResources`, `RobotEvaluationResources`, `compose_resources`,
 `compose_robotics_evaluation_resources`, and `validate_composition_config` from
 `resources.py`. Public constructors validate the complete composition and pass
 resolved Verifier bindings to internal builders before starting resources.
+Robotics evaluation also resolves driver limits, runtime selection, tool grants,
+and perception options before acquiring resources. Method builders and identity
+projection consume those same records; perception transport defaults live beside
+the provider constructor. Existing sparse identity fields remain unchanged.
+Single-Agent records retain the selected GPT-6 review prompt, action limit,
+runtime settings, and image frame. Both VLA-backed and no-deployment composition
+pass the resolved record to the same method builder.
 Internal resource modules never call back into this public composition layer;
 the shared `_resources` package has no Robotics dependency.
 
@@ -69,6 +76,14 @@ through `_robotics/resources.py`, and delays Backend activation until the run is
 ready. The Controller owns the Episode borrowed by configured Workflow stages;
 stage changes do not reset or close that Episode or the shared policy. Both
 routes use the same Runtime, Verifier, tool-grant and shutdown implementations.
+Both routes bind ordinary tool handlers through Common's
+`build_robotics_tool_executors`. Ordinary Workflows acquire only providers needed
+by the task's tool grant; missing required providers fail composition before any
+backend is acquired. Configured but unused providers are still validated.
+An empty grant remains empty. Evaluation retains its narrowed VLA limits and
+borrows run-owned perception providers; GPT-6 review supplies one shared handler
+for its proposal and correction tools. Environment-owned finish and observation
+tools retain their existing control and permission boundaries.
 Partial construction unwinds acquired resources in reverse order; repeated
 close remains idempotent. Each ensemble replica receives its own resource owner.
 
@@ -78,7 +93,13 @@ external Runtime and Pi configured-default behavior. The optional
 the original positional fields. It does not import main-only MathMemory features
 or change configuration defaults. `memory/robotics.py` and `memory/episode.py`
 retain memory ownership. Source identity continues to cover the entire installed
-package, and managed OpenPI service paths still resolve from the repository root.
+package. The standalone LIBERO OpenPI service ships in
+`alphaapollo.common.generation.vla.serving.openpi`; `_robotics/deployment.py` consumes its
+resources and owns the process lifecycle for managed evaluation. The operator's
+separate model checkout is selected by `deployment.options.source_checkout`.
+See the [service deployment/support matrix](../common/generation/vla/serving/openpi/README.md)
+for wheel and source-checkout entry points and the scope of the LIBERO dependency
+pins.
 
 Tests that patch implementation details must target their owning `_resources`
 or `_robotics` module. Shared resource interface changes should be coordinated

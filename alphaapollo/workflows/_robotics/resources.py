@@ -144,7 +144,10 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             "cannot replay the same seeded task environment for an invalid retry"
         )
     adapter_identity = deployment_resources._openpi_adapter_for_benchmark(profile.benchmark)[0]
-    if profile.prediction_horizon != adapter_identity.native_action_chunk_size:
+    if (
+        config.deployment is not None
+        and profile.prediction_horizon != adapter_identity.native_action_chunk_size
+    ):
         raise ConfigError(
             "evaluation_profile.prediction_horizon must match the "
             f"{profile.benchmark!r} OpenPI adapter native chunk size "
@@ -168,7 +171,12 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             "rollout coverage"
         )
     if config.deployment is None:
-        raise ConfigError(f"robotics evaluation {driver_type} driver requires deployment")
+        if driver_type != "agent" or config.workflow is not None:
+            raise ConfigError(f"robotics evaluation {driver_type} driver requires deployment")
+        if config.execution.scope != "diagnostic":
+            raise ConfigError("robotics evaluation without VLA deployment is diagnostic-only")
+        methods._validate_agent_method_options(config)
+        return
     deployment_resources._openpi_deployment_spec(
         config.deployment, adapter_identity=adapter_identity
     )
@@ -268,7 +276,16 @@ def compose_robotics_evaluation_resources(
         config.environment.options["backend"], where="environment.options.backend"
     )
     assert config.driver is not None
-    pi_configured_default, pi_runner_version = methods._probe_agent_runtime(config)
+    method_spec = None
+    if config.driver.type == "agent":
+        method_spec = (
+            methods._validate_robotics_workflow_options(config, verifier_specs)
+            if config.workflow is not None
+            else methods._validate_agent_method_options(config)
+        )
+    pi_configured_default, pi_runner_version = methods._probe_agent_runtime(
+        method_spec if isinstance(method_spec, methods._AgentMethodSpec) else None
+    )
     if config.driver.type == "fake":
         evaluation_method, method = methods._build_fake_evaluation_method(config.driver)
         backend_options = _thaw_json(backend_resource.options)
@@ -294,7 +311,70 @@ def compose_robotics_evaluation_resources(
             _owned=[evaluation_method],
         )
 
-    assert config.deployment is not None and config.evaluation_profile is not None
+    assert config.evaluation_profile is not None
+    profile = config.evaluation_profile
+    # The Profile owns the policy cutoff, with room for settling and the
+    # final policy step regardless of which action tool the Agent chooses.
+    native_options = (
+        {
+            "native_horizon": max(s.policy_horizon for s in profile.suites)
+            + profile.settling_steps
+            + 1
+        }
+        if backend_resource.type == "libero"
+        else {}
+    )
+    if config.deployment is None:
+        from alphaapollo.common.execution.workspace import ArtifactStore
+
+        store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
+        owned: list[object] = []
+        try:
+            evaluation_method, method = methods._build_evaluation_method(
+                config,
+                method_spec=method_spec,
+                root=root,
+                workflow_replica_index=workflow_replica_index,
+                verifier_specs=verifier_specs,
+                adapter=None,
+                load_artifact=store.get,
+                owned=owned,
+                pi_configured_default=pi_configured_default,
+                pi_runner_version=pi_runner_version,
+            )
+            owned.append(evaluation_method)
+            backend_builder = (
+                backends._libero_robot_backend
+                if backend_resource.type == "libero"
+                else backends._robocasa_robot_backend
+            )
+            return RobotEvaluationResources(
+                driver=evaluation_method,
+                method=method,
+                adapter_identity={"type": "none"},
+                deployment_identity={"type": "none"},
+                backend_identity={
+                    "type": backend_resource.type,
+                    "benchmark_revision": profile.benchmark_revision,
+                    "camera_height": profile.camera_height,
+                    "camera_width": profile.camera_width,
+                    "environment_version": backend_resource.options.get("environment_version"),
+                    "enable_depth": backend_resource.options.get("enable_depth", False),
+                    **native_options,
+                },
+                checkpoint_identity_verified=False,
+                _backend_factory=lambda: backend_builder(
+                    config.environment.options["backend"],
+                    artifact_store=store,
+                    camera_height=profile.camera_height,
+                    camera_width=profile.camera_width,
+                    **native_options,
+                ),
+                _owned=owned,
+            )
+        except BaseException:
+            lifecycle_resources._shutdown_resources(owned)
+            raise
     adapter_identity, adapter_class = deployment_resources._openpi_adapter_for_benchmark(
         config.evaluation_profile.benchmark
     )
@@ -348,6 +428,7 @@ def compose_robotics_evaluation_resources(
             "camera_width": profile.camera_width,
             "environment_version": backend_resource.options.get("environment_version"),
             "enable_depth": backend_resource.options.get("enable_depth", False),
+            **native_options,
         }
         if backend_resource.type == "libero":
             backend_factory = lambda: backends._libero_robot_backend(  # noqa: E731
@@ -355,6 +436,7 @@ def compose_robotics_evaluation_resources(
                 artifact_store=store,
                 camera_height=profile.camera_height,
                 camera_width=profile.camera_width,
+                **native_options,
             )
         elif backend_resource.type == "robocasa":
             from alphaapollo.common.execution.robotics.backends.harness import REVISION
@@ -376,6 +458,7 @@ def compose_robotics_evaluation_resources(
 
         evaluation_method, method = methods._build_evaluation_method(
             config,
+            method_spec=method_spec,
             root=root,
             workflow_replica_index=workflow_replica_index,
             verifier_specs=verifier_specs,

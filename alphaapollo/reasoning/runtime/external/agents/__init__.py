@@ -12,22 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""One module per external agent, each an ``ExternalAgentSession``.
+"""Vendor protocol implementations of ``ExternalAgentSession``.
 
-A module owns exactly two things its vendor does differently: the argument
-vector, and how to read the event stream back. Everything else -- spawning,
-timeouts, the process group, the trajectory projection -- is shared, so adding
-a fifth agent means adding one file here and one registry entry.
+Print-mode sessions share the one-shot runner in ``external.cli``. The separate
+``codex_app_server`` session owns its bidirectional process and persistent
+episode conversation; ``_codex_observations`` owns its public feedback files.
+Trajectory projection and Environment lifecycle remain in ExternalAgentRuntime.
 """
 
 from alphaapollo.reasoning.runtime.external.agents.claude_code import ClaudeCodeSession
 from alphaapollo.reasoning.runtime.external.agents.codex import CodexSession
+from alphaapollo.reasoning.runtime.external.agents.codex_app_server import CodexAppServerSession
 from alphaapollo.reasoning.runtime.external.agents.fake import FakeExternalSession
 from alphaapollo.reasoning.runtime.external.agents.pi import CodexViaPiSession, PiSession
 
 __all__ = [
     "ClaudeCodeSession",
     "CodexSession",
+    "CodexAppServerSession",
     "CodexViaPiSession",
     "FakeExternalSession",
     "PiSession",

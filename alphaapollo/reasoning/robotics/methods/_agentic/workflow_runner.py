@@ -23,7 +23,9 @@ from alphaapollo.common.environment import (
 from alphaapollo.common.environment.robotics import RobotEnvironment
 from alphaapollo.common.environment.robotics.projection import project_model_action
 from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
-from alphaapollo.reasoning.robotics.methods._agentic.finish_environment import _is_advisory_finish
+from alphaapollo.reasoning.robotics.methods._agentic.finish_environment import (
+    _accepted_finish_request,
+)
 from alphaapollo.reasoning.robotics.methods._agentic.outcome import (
     AgenticRunFailure,
     AgenticRunOutcome,
@@ -215,7 +217,16 @@ class _WorkflowStageEnvironment(BaseEnvironment[str, Any]):
         if self._runner.episode_done():
             raise EnvironmentLifecycleError("cannot act after the Episode has ended")
         self._runner._environment_turns += 1
-        transition = self._environment.step(action, allowed_tool_ids=self._allowed_tool_ids)
+        transition = self._environment.step(
+            action,
+            allowed_tool_ids=self._allowed_tool_ids,
+            workflow_scope={
+                "invocation_id": self._task.task_id,
+                "step_id": self._task.metadata.get("workflow_step_id"),
+                "role": self._task.metadata.get("role"),
+                "iteration": self._task.metadata.get("iteration"),
+            },
+        )
         transition = replace(
             transition,
             metadata={
@@ -230,16 +241,21 @@ class _WorkflowStageEnvironment(BaseEnvironment[str, Any]):
                     RuntimeError("Workflow stage Environment failed internally")
                 )
             return transition
-        if _is_advisory_finish(transition) or (
+        finish_request = _accepted_finish_request(transition)
+        if finish_request is not None or (
             not self._allowed_tool_ids and project_model_action(action) is None
         ):
-            return self._finish_stage(transition, "final")
+            return self._finish_stage(transition, "final", finish_request=finish_request)
         if self._runner.remaining_environment_turns() == 0:
             return self._finish_stage(transition, "max_turns")
         return transition
 
     def _finish_stage(
-        self, transition: EnvironmentTransition, reason: str
+        self,
+        transition: EnvironmentTransition,
+        reason: str,
+        *,
+        finish_request: Mapping[str, Any] | None = None,
     ) -> EnvironmentTransition:
         self._done = True
         stage: dict[str, Any] = {
@@ -247,12 +263,11 @@ class _WorkflowStageEnvironment(BaseEnvironment[str, Any]):
             "completed": reason == "final",
             "episode_done": self._runner.episode_done(),
         }
-        if _is_advisory_finish(transition):
+        if finish_request is not None:
             # Only Common's validated, permitted finish can author a stage
             # result. The Workflow uses this explicit summary ahead of any
             # accompanying response text and retains both in the evidence.
-            request = transition.metadata.get("tool_request", {})
-            arguments = request.get("arguments", {})
+            arguments = finish_request.get("arguments", {})
             summary = arguments.get("summary")
             if isinstance(summary, str):
                 stage["output_text"] = summary

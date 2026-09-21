@@ -528,6 +528,11 @@ def test_external_robotics_recipes_use_shared_sessions(
     config = parse_run_config(compose_config_mapping(path), base_dir=path.parent.resolve())
     validate_composition_config(config)
     options = config.runtimes["robot_agent"].options
-    assert options["agent"] == agent
-    assert options["model"] == options["session"]["model"] == "served-model"
-    assert options["tools"] == ("vla_act", "finish")
+    if agent == "codex":
+        assert options["agent"] == "codex_app_server"
+        assert options["model"] == options["session"]["model"] == "served-model"
+        assert options["tools"] == ("control_arm", "vla_act")
+    else:
+        assert options["agent"] == agent
+        assert options["model"] == options["session"]["model"] == "served-model"
+        assert options["tools"] == ("vla_act", "finish")
