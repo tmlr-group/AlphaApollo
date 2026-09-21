@@ -43,9 +43,7 @@ reasoning/
 │   │       ├── outcome.py          # the run outcome contract and its validation
 │   │       ├── runner.py           # the episode runner, its memory seam, tool wiring
 │   │       └── workflow_runner.py  # sequential stages borrowing one episode and total turn budget
-│   ├── manifests.py                # identities, serialization, live projection and cache facade
-│   ├── episode_validation.py       # untrusted format/ledger validation and structured rejection
-│   ├── result_semantics.py         # pure verdict semantics shared by live and stored results
+│   ├── manifests.py                # run manifests and Episode resume validation
 │   └── metrics.py                  # task/Suite/formal score aggregation
 └── verification/
     ├── base.py                     # VerificationRequest/Result and the Verifier ABC
@@ -86,6 +84,17 @@ retry, persistence, or memory-acceptance policies. File-loading and digest
 failures rejected by Workflows before this validator remain outside this
 logger's scope; these messages are not a complete storage-status protocol.
 
+Call `robotics.manifests.validate_episode_evidence` when a consumer needs the
+rejection reason directly. It returns `EpisodeProjection` or
+`EpisodeEvidenceRejection(code, path)` without logging. The existing
+`project_episode_evidence` cache wrapper calls this same validator, logs the safe
+reason at DEBUG and maps a rejection to `None`.
+
+File I/O, JSON decoding and digest checks remain Workflow responsibilities.
+Live result serialization does not call the storage validator, so an invalid
+execution's diagnostic trace can still be saved. Episode v5, manifest identity,
+scoring and cache behavior are unchanged.
+
 ## Multimodal request history
 
 Native runtimes may set
@@ -111,18 +120,3 @@ the store, so evidence that no longer matches its content fails closed.
 `AgentVerifier` never certifies. A certified answer that is nonetheless wrong
 is a verifier false positive and is counted separately, because otherwise it
 reads as ordinary model error.
-
-The storage boundary is `robotics.episode_validation`: `parse_episode_evidence`
-accepts JSON text/bytes and `validate_episode_evidence` accepts a parsed document.
-Both return `EpisodeProjection` or `EpisodeEvidenceRejection(code, path)`.
-The existing `manifests.project_episode_evidence` wrapper uses that validator and
-preserves its cache-miss and debug-logging behavior. File I/O and digest checks
-remain in Workflows. `result_semantics` only projects the verdict of an already
-validated result; it does not replace storage shape, identity or ledger checks.
-
-Live `EpisodeResult` serialization remains independent of the storage validator,
-so protocol-invalid diagnostic traces can still be written. Episode v5, execution
-extension v1, manifest identity and historical count meanings are unchanged.
-RoboCasa zero-settling and reset-derived public instruction validation introduced
-in #550 remain part of the storage validator. Accounting and offline reporting
-are separate follow-up changes.

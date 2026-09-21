@@ -39,8 +39,6 @@ from alphaapollo.common.execution.robotics.schemas import (
 )
 from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 
-from .result_semantics import episode_correct
-
 
 class EpisodeValidity(str, Enum):
     VALID = "VALID"
@@ -356,9 +354,9 @@ class EpisodeResult:
 
     @property
     def correct(self) -> bool | None:
-        return episode_correct(
-            self.validity.value, None if self.outcome is None else self.outcome.value
-        )
+        if self.validity is not EpisodeValidity.VALID:
+            return None
+        return self.outcome is EpisodeOutcome.SUCCESS
 
     @property
     def policy_steps(self) -> int:
