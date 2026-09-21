@@ -103,7 +103,14 @@ ROBOCASA_OPENPI_ACTION_LAYOUT = RobotActionLayout(
             "position", 3, "delta_xyz", "normalized_command", "robot_base", (-1.0, 1.0)
         ),
         RobotActionComponent(
-            "rotation", 3, "axis_angle_delta", "radian", "robot_base", (-3.15, 3.15)
+            # Gym passes this through; default_pandaomron.json scales the
+            # normalized OSC input to [-0.5, 0.5] radians inside the controller.
+            "rotation",
+            3,
+            "axis_angle_delta",
+            "normalized_command",
+            "robot_base",
+            (-1.0, 1.0),
         ),
         RobotActionComponent("gripper", 1, "binary_close_01", "binary", "gripper", (0.0, 1.0)),
         RobotActionComponent(
