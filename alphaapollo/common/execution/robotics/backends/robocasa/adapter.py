@@ -103,7 +103,23 @@ def load(**options: Any) -> Any:
 
 
 class RoboCasaBackend(Control, observations.Observation, harness.Session):
-    """Diagnostic RobotBackend driven by the actual upstream benchmark."""
+    """Diagnostic RobotBackend driven by the actual upstream benchmark.
+
+    State ownership across the MRO (one owner per field):
+
+    - ``harness.Session`` owns the episode lifecycle: the executor thread,
+      the lock, the benchmark handle, the current observation, the episode
+      status and the environment evidence block.
+    - ``Observation`` owns the per-episode conversion caches (camera
+      metadata, depth maps) and the injected encoders (store, image
+      encoder, depth converter, clock); its methods are pure conversions
+      over explicit arguments.
+    - ``Control`` owns no state: it derives pose actions from the current
+      observation and the live controller and delegates stepping back to
+      the adapter.
+    - The backend class itself owns the stream identity (suite, seed,
+      version), the horizon mirror and the verified flag.
+    """
 
     def __init__(
         self,
@@ -392,7 +408,13 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
         observation = (
             self._convert_observation_after_step(projected, task=self._task)
             if after_step
-            else self._convert_observation(projected, task=self._task)
+            else self._convert_observation(
+                projected,
+                task=self._task,
+                cameras=self._cameras,
+                environment=self._native,
+                environment_metadata=self._native_metadata,
+            )
         )
         payload = observation.to_dict()
         return replace(
