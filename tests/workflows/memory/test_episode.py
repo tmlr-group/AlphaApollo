@@ -60,13 +60,29 @@ def _terminal_result(task_id: str = "row-0-0") -> AgentResult:
     )
 
 
-def test_evaluation_without_memory_builds_no_session(tmp_path: Path) -> None:
-    """The default route is untouched: no block, no session, no journal."""
+@pytest.mark.parametrize("existing_journal", [False, True])
+def test_evaluation_without_memory_builds_no_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing_journal: bool
+) -> None:
+    """No memory block means no session or journal recovery, even with old output."""
+    from alphaapollo.workflows.memory import episode as episode_module
 
     config = parse_run_config(_agent_config(tmp_path), base_dir=tmp_path)
+    journal = tmp_path / "workflow-memory.jsonl"
+    stale = b"an unrelated, unreadable previous journal\n\xe4"
+    if existing_journal:
+        journal.write_bytes(stale)
 
+    def unexpected_session(*args, **kwargs):
+        pytest.fail("memory-off evaluation must not construct or recover a session")
+
+    monkeypatch.setattr(episode_module, "WorkflowMemorySession", unexpected_session)
     assert config.memory is None
-    assert build_robotics_episode_memory(config) is None
+    assert build_robotics_episode_memory(config, root=tmp_path) is None
+    if existing_journal:
+        assert journal.read_bytes() == stale
+    else:
+        assert not journal.exists()
 
 
 def test_memory_requires_the_agent_driver(tmp_path: Path) -> None:

@@ -39,7 +39,6 @@ alphaapollo/workflows/
 │   ├── bio.py        # Bio projection.
 │   ├── robotics.py   # Robotics projection.
 │   ├── episode.py    # Robotics evaluation-route episode memory (#372).
-│   ├── diagnostics.py # Read-only Robotics journal projection for diagnostic consumers.
 │   ├── verification.py # Verification memory.
 │   └── _journal.py   # Crash-tolerant JSONL parsing shared by Workflow and Bio memory.
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
@@ -353,41 +352,5 @@ execute a Python path. This keeps executable-code selection at the application
 boundary while allowing a complete `RunConfig` to configure the registered
 implementation.
 
-### Robotics evaluation memory policy and diagnostics
-
-`execution.memory_policy` is an optional Robotics-evaluation-only policy:
-
-| Configuration | Behavior |
-| --- | --- |
-| No memory block, optionally `memory_policy: off` | No working/persistent memory shared between Episodes; runtime context retains its existing Episode-local lifetime |
-| `memory_policy: off` with any memory block | Rejected before resource creation, including working memory |
-| `memory_policy: frozen` or `adaptive` | Rejected as unimplemented evaluation protocols |
-| Existing memory recipe without an explicit policy | Existing diagnostic behavior; not certified frozen/adaptive evaluation |
-| Formal evaluation with memory | Existing rejection preserved |
-
-Absent policy preserves existing defaults and configuration digests. The ordinary
-Workflow memory API is unchanged. Storage modes `working`, `persistent` and
-`cross_run` are not evaluation protocols.
-
-The standalone read-only API below projects the existing journal for diagnostic
-consumers. It starts no memory session, writes no entries and does not recover or
-repair writes. Automatic report integration is a separate follow-up change.
-
-```python
-from pathlib import Path
-from alphaapollo.workflows.memory.diagnostics import read_robotics_memory_diagnostics
-
-result = read_robotics_memory_diagnostics(
-    Path("runs/example/workflow-memory.jsonl"),
-    run_id="example",
-    episode_ids=["example:suite:0:0"],
-)
-```
-
-The result distinguishes recall context-returned/empty/failed, staged, rejected,
-projection-skipped, completed and unconfirmed writes. A completed write must
-reference a prior intent and commit by canonical entry ID. Returned scratchpad
-context is not a retrieval hit; staged is not learned; unconfirmed writes may
-already exist. Missing journal/Episode diagnostics are unavailable. The scope is
-logical Episode and journal sequence, not inferred retries or stages. Diagnostics
-remain partial and never modify controller acceptance or settlement ordering.
+Robotics evaluation memory configuration and existing diagnostic evidence are
+described in [the Episode memory handoff](../../docs/design/robotics-episode-memory-handoff.md).

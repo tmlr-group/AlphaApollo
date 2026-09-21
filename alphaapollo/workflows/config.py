@@ -646,16 +646,8 @@ class ExecutionConfig:
     run_id: str | None = None
     coverage: CoverageConfig | None = None
     scope: str | None = None
-    memory_policy: str | None = None
 
     def __post_init__(self) -> None:
-        if self.memory_policy not in {None, "off"}:
-            raise ConfigError(
-                "execution.memory_policy supports only 'off'; "
-                "frozen/adaptive evaluation protocols are not implemented"
-            )
-        if self.memory_policy is not None and self.mode != "robotics_evaluation":
-            raise ConfigError("execution.memory_policy is only available for robotics_evaluation")
         if self.mode not in {"workflow", "robotics_evaluation"}:
             raise ConfigError("execution.mode must be 'workflow' or 'robotics_evaluation'")
         _require_positive_int(self.samples, "execution.samples")
@@ -911,10 +903,6 @@ class RunConfig:
                         f"step {step.id!r} role {role.id!r} targets unknown {resource_kind} "
                         f"{role.target!r}"
                     )
-        if self.execution.memory_policy == "off" and self.memory is not None:
-            raise ConfigError(
-                "execution.memory_policy='off' requires omitting memory, including working memory"
-            )
         if self.execution.mode == "robotics_evaluation" and self.memory is not None:
             # Memory reaches the episode loop through the agent driver's
             # runner. Under any other driver there is no agent prompt to
@@ -1438,7 +1426,6 @@ def _parse_execution(value: Any) -> ExecutionConfig:
             "resume",
             "run_id",
             "coverage",
-            "memory_policy",
         },
         where,
     )
@@ -1477,7 +1464,6 @@ def _parse_execution(value: Any) -> ExecutionConfig:
         )
     return ExecutionConfig(
         mode=mode,
-        memory_policy=_optional_string(raw.get("memory_policy"), f"{where}.memory_policy"),
         scope=_optional_string(raw.get("scope"), f"{where}.scope"),
         samples=_raw_int(raw.get("samples", 1), f"{where}.samples"),
         seed=_raw_int(raw.get("seed", 0), f"{where}.seed"),
@@ -2194,9 +2180,6 @@ def config_digest(config: RunConfig | object) -> str:
             payload.pop(optional, None)
     # Adding an opt-in capability must not invalidate every existing memory-off
     # resume key. Before this field existed, its absent representation was no key.
-    execution = payload.get("execution")
-    if isinstance(execution, dict) and execution.get("memory_policy") is None:
-        execution.pop("memory_policy", None)
     memory = payload.get("memory")
     if memory is None:
         payload.pop("memory", None)
