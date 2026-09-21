@@ -142,3 +142,28 @@ class Benchmark(RoboCasa365Benchmark):
             "replan_steps": 5,
             "enable_depth": self._enable_depth,
         }
+
+    # --- Apollo-side access boundary -------------------------------------
+    # The upstream async runner stores episode state and per-step results in
+    # private attributes without public getters. These accessors are the only
+    # sanctioned reads, so a harness upgrade surfaces in this single seam
+    # instead of scattered adapter references.
+
+    def result(self) -> StepResult:
+        """The latest start/step result recorded by the upstream runner."""
+        return self._last_result
+
+    def horizon(self) -> int:
+        return self._horizon
+
+    def steps(self) -> int:
+        return self._steps
+
+    def current_task(self) -> str | None:
+        return self._current_task
+
+    def native_env(self) -> Any:
+        env = self._env
+        if env is None:
+            return None
+        return env.unwrapped.env

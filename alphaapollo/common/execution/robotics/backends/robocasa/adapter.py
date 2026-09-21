@@ -179,7 +179,7 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
                 task.environment_version,
             )
             resource_reused = self._benchmark is not None and stream == self._stream
-            reused = resource_reused and self._benchmark._current_task == metadata["task_name"]
+            reused = resource_reused and self._benchmark.current_task() == metadata["task_name"]
             if not resource_reused:
                 self._dispose()
                 if context.initial_state_index != 0:
@@ -214,12 +214,12 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
                     }
                 )
             )
-            self._horizon = int(benchmark._horizon)
+            self._horizon = benchmark.horizon()
             if self._horizon != metadata["max_episode_steps"]:
                 raise _Invalid(
                     "RoboCasa registry horizon disagrees with prepared max_episode_steps"
                 )
-            self._native = benchmark._env.unwrapped.env
+            self._native = benchmark.native_env()
             self._task = task
             self._environment = {
                 "backend": "harness",
@@ -251,7 +251,7 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
                 "control_mode": "wrapper_01",
             }
             self._native_metadata = self._environment
-            self._observation = self._convert(benchmark._last_result.obs)
+            self._observation = self._convert(benchmark.result().obs)
             self._unknown = False
             return RobotResetResult(
                 self._observation,
@@ -336,9 +336,9 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             benchmark = self._benchmark
             asyncio.run(benchmark.apply_action({"actions": list(values)}))
             steps = self._state.episode_steps_used + 1
-            result = benchmark._last_result
+            result = benchmark.result()
             done = bool(result.done)
-            if benchmark._steps != steps or done != (
+            if benchmark.steps() != steps or done != (
                 bool(result.info["success"]) or steps >= self._horizon
             ):
                 raise RobotProtocolError("RoboCasa harness step count or horizon disagrees")
