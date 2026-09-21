@@ -15,10 +15,11 @@ camera and depth caches.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 from typing import Any
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef
+from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
 from alphaapollo.common.execution.robotics.backends import imaging
 from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
 from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError
@@ -30,11 +31,29 @@ from alphaapollo.common.execution.robotics.schemas import (
 
 ImageEncoder = imaging.ImageEncoder
 DepthConverter = imaging.DepthConverter
-Clock = imaging.Clock
+Clock = Callable[[], str]
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def json_value(value: Any, *, path: str) -> Any:
+    if hasattr(value, "tolist") and callable(value.tolist):
+        value = value.tolist()
+    elif hasattr(value, "item") and callable(value.item):
+        value = value.item()
+    if isinstance(value, Mapping):
+        value = {str(key): json_value(item, path=f"{path}.{key}") for key, item in value.items()}
+    elif isinstance(value, (tuple, list)):
+        value = [json_value(item, path=f"{path}[]") for item in value]
+    require_json_value(value, path=path)
+    return value
+
 
 # Binding points: the adapter's defaults (``_utc_now``/``_encode_png``) and
 # the tests' ``_camera_metadata`` monkeypatch seam.
-_utc_now = imaging.utc_now
+_utc_now = utc_now
 _encode_png = imaging.encode_png
 _camera_metadata = imaging.camera_metadata
 
@@ -176,7 +195,7 @@ class Observation:
                 artifact_refs.append(ref)
                 artifact_roles[name] = ref.id
                 continue
-            state[name] = imaging.json_value(value, path=f"$.state.{name}")
+            state[name] = json_value(value, path=f"$.state.{name}")
         metadata: dict[str, Any] = {
             "backend": "harness",
             "artifact_roles": artifact_roles,
@@ -238,7 +257,7 @@ class Observation:
                 if name.endswith("_image") or name.endswith("_rgb") or name.endswith("_depth"):
                     continue
                 try:
-                    state[name] = imaging.json_value(value, path=f"$.state.{name}")
+                    state[name] = json_value(value, path=f"$.state.{name}")
                 except Exception:
                     dropped.append(name)
             metadata: dict[str, Any] = {

@@ -1,8 +1,9 @@
-"""Shared observation encoding and camera/depth helpers for benchmark backends.
+"""Robosuite observation encoding and camera/depth helpers.
 
-Nothing here owns episode state or simulator lifecycle: every helper takes its
-inputs explicitly, and benchmark packages keep only their field mappings,
-image orientation, and environment access.
+Single consumer today (the RoboCasa backend); a second benchmark joins when
+its migration consumes this module instead of copying it. Scope is strictly
+robosuite image/depth/camera work -- JSON projection and clock helpers live
+with the benchmark that uses them.
 """
 
 from __future__ import annotations
@@ -10,20 +11,12 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime, timezone
 from typing import Any
-
-from alphaapollo.common.artifacts.schemas import require_json_value
 
 logger = logging.getLogger(__name__)
 
 ImageEncoder = Callable[[Any], bytes]
 DepthConverter = Callable[[Any, Any], Any]
-Clock = Callable[[], str]
-
-
-def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def encode_png(image: Any) -> bytes:
@@ -42,19 +35,6 @@ def encode_png(image: Any) -> bytes:
     if array.dtype != np.uint8:
         array = array.astype(np.uint8)
     return iio.imwrite("<bytes>", array, extension=".png")
-
-
-def json_value(value: Any, *, path: str) -> Any:
-    if hasattr(value, "tolist") and callable(value.tolist):
-        value = value.tolist()
-    elif hasattr(value, "item") and callable(value.item):
-        value = value.item()
-    if isinstance(value, Mapping):
-        value = {str(key): json_value(item, path=f"{path}.{key}") for key, item in value.items()}
-    elif isinstance(value, (tuple, list)):
-        value = [json_value(item, path=f"{path}[]") for item in value]
-    require_json_value(value, path=path)
-    return value
 
 
 def depth_pixel(depth: Any, *, pixel_x: int, pixel_y: int) -> float:

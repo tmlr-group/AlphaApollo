@@ -14,6 +14,9 @@ class Control:
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
         """Read arm-only nominal targets without stepping or updating the composite controller."""
         with self._lock:
+            # Fail with the closed-backend error before the executor, which
+            # would otherwise reject the submission with a scheduler error.
+            self._open()
             return self._executor.submit(self._preview_actions_bound, actions).result()
 
     def _preview_actions_bound(self, actions: Sequence[RobotAction]) -> dict[str, Any]:

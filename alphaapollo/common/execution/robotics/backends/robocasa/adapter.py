@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from alphaapollo.common.execution.robotics.backends import harness, imaging
+from alphaapollo.common.execution.robotics.backends import harness
 from alphaapollo.common.execution.robotics.backends.robocasa import observation as observations
 from alphaapollo.common.execution.robotics.backends.robocasa import runtime
 from alphaapollo.common.execution.robotics.backends.robocasa.control import Control
@@ -20,7 +20,7 @@ from alphaapollo.common.execution.robotics.backends.robocasa.runtime import (
     ROBOCASA_REVISION,
     ROBOSUITE_REVISION,
 )
-from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError, RobotProtocolError
+from alphaapollo.common.execution.robotics.protocol import RobotProtocolError
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
@@ -321,13 +321,6 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
         finally:
             self._executor.shutdown(wait=False)
 
-    def _require_active(self, operation: str) -> None:
-        self._open()
-        if self._unknown:
-            raise RobotEvidenceError(f"harness episode state is unknown; reset before {operation}")
-        if self._observation is None:
-            raise RuntimeError(f"reset must be called before {operation}")
-
     def back_project(self, *, camera, pixel_x, pixel_y):
         with self._lock:
             return super().back_project(camera=camera, pixel_x=pixel_x, pixel_y=pixel_y)
@@ -390,7 +383,7 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
                 success=succeeded,
                 termination_reason=reason,
                 info={
-                    "reward": imaging.json_value(result.reward, path="$.reward"),
+                    "reward": observations.json_value(result.reward, path="$.reward"),
                     "requested_action": list(values),
                     "action_format": ACTION_FORMAT,
                 },

@@ -25,7 +25,13 @@ from vla_eval.benchmarks.robocasa365 import benchmark as upstream  # noqa: E402
 
 
 class Benchmark(RoboCasa365Benchmark):
-    """RoboCasa365 using the official OpenPI task-scoped random stream."""
+    """RoboCasa365 using the official OpenPI task-scoped random stream.
+
+    Internal to the RoboCasa adapter: ``backends.robocasa.load()`` is the
+    sanctioned constructor (invoked inside the harness container), and the
+    adapter fixes its keyword set, so removed constructor options and
+    overrides are not observable through any supported path.
+    """
 
     def __init__(
         self,
