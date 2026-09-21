@@ -493,3 +493,16 @@ def test_inference_cannot_bind_to_a_changed_observation(setup):
     assert response.exit_code == 1
     assert "observation changed" in output["error"]
     assert episode.executed == []
+
+
+def test_close_discards_a_live_proposal_without_closing_borrowed_resources(setup):
+    episode, provider, control, _ = setup
+    identifier = propose(control)
+
+    control.close()
+
+    response, output = execute(control, identifier)
+    assert response.exit_code == 1
+    assert "unknown or consumed proposal_id" in output["error"]
+    assert episode.executed == []
+    assert len(provider.calls) == 1

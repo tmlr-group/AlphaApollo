@@ -307,6 +307,7 @@ class PublicRobotObservation:
 
     rgb_views: tuple[PublicRobotRGBView, ...] | Sequence[PublicRobotRGBView] = ()
     proprioception: PublicRobotProprioception | None = None
+    observation_timestamp: str = ""
 
     def __post_init__(self) -> None:
         if isinstance(self.rgb_views, (str, bytes, bytearray)) or not isinstance(
@@ -323,6 +324,8 @@ class PublicRobotObservation:
             self.proprioception, PublicRobotProprioception
         ):
             raise TypeError("$.proprioception must be PublicRobotProprioception or None")
+        if not isinstance(self.observation_timestamp, str):
+            raise TypeError("$.observation_timestamp must be a string")
         object.__setattr__(self, "rgb_views", views)
 
 
@@ -601,6 +604,7 @@ def to_public_robot_observation(
     return PublicRobotObservation(
         rgb_views=tuple(views),
         proprioception=public_proprioception,
+        observation_timestamp=observation.timestamp,
     )
 
 

@@ -48,6 +48,19 @@ from alphaapollo.common.execution.tools.robotics.primitives import (
     PrimitiveFault,
     PrimitiveTools,
 )
+from alphaapollo.common.execution.tools.robotics.robot_action_requirements import (
+    CONTROL_ARM_ACTION_REQUIREMENTS,
+    EEF_POSE_WORLD_ACTION,
+    PRIMITIVE_ACTION_LAYOUT,
+    PRIMITIVE_ACTION_REQUIREMENTS,
+    ActionCapabilityError,
+    ActionCapabilityMatch,
+    RobotActionRequirements,
+    match_action_capabilities,
+    merge_action_requirements,
+    require_action_capabilities,
+    vla_action_requirements,
+)
 from alphaapollo.common.execution.tools.robotics.vla import (
     VLA_ACT_SPEC,
     VLAActTool,
@@ -58,13 +71,17 @@ from alphaapollo.common.execution.tools.robotics.vla import (
 )
 
 __all__ = [
+    "ActionCapabilityError",
+    "ActionCapabilityMatch",
     "CONTROL_ARM_SPEC",
+    "CONTROL_ARM_ACTION_REQUIREMENTS",
     "DirectPoseTool",
     "OBSERVATION_TOOL_SPECS",
     "BACK_PROJECT_SPEC",
     "DETECT_OBJECTS_SPEC",
     "FINISH_SPEC",
     "FINISH_TOOL_SOURCE",
+    "EEF_POSE_WORLD_ACTION",
     "INSPECTION_TOOL_SOURCE",
     "InspectionTools",
     "MCPClientError",
@@ -74,6 +91,8 @@ __all__ = [
     "MCPVLAProvider",
     "MOVE_TO_SPEC",
     "PRIMITIVE_TOOL_SOURCE",
+    "PRIMITIVE_ACTION_LAYOUT",
+    "PRIMITIVE_ACTION_REQUIREMENTS",
     "PerceptionCapabilities",
     "PerceptionProvider",
     "PerceptionRequest",
@@ -87,6 +106,7 @@ __all__ = [
     "ROBOTICS_TOOL_SPECS",
     "ROTATE_WRIST_SPEC",
     "RoboticsToolExecutor",
+    "RobotActionRequirements",
     "SEGMENT_SPEC",
     "SET_GRIPPER_SPEC",
     "StreamableHTTPMCPClient",
@@ -99,4 +119,8 @@ __all__ = [
     "VLAResult",
     "VLA_ACT_SPEC",
     "build_robotics_tool_executors",
+    "match_action_capabilities",
+    "merge_action_requirements",
+    "require_action_capabilities",
+    "vla_action_requirements",
 ]

@@ -240,3 +240,4 @@ def test_server_runs_inference_on_the_planner_visible_fixed_frame(
     assert result["items"] == []
     assert result["metadata"]["frame"] == {"height": 2, "width": 3}
     assert result["metadata"]["pixel_frame"] == "planner_visible"
+    assert result["metadata"]["input_transform"] == "flip_top_bottom"

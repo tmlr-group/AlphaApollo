@@ -368,6 +368,9 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
                 vla_provider=vla_provider,
                 perception_provider=perception_provider,
                 perception_capabilities=perception_capabilities,
+                perception_provider_identity=(
+                    None if perception_spec is None else perception_spec.identity()
+                ),
                 episode=episode,
             )
         )

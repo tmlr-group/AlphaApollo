@@ -34,6 +34,8 @@ import numpy as np
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
+    RobotActionComponent,
+    RobotActionLayout,
     RobotCameraRole,
     RobotEvidenceError,
     RobotImageOrientation,
@@ -55,6 +57,7 @@ from alphaapollo.common.generation.vla.base import VLAPolicy
 from alphaapollo.common.generation.vla.result import VLAResult
 
 __all__ = [
+    "LIBERO_OPENPI_ACTION_LAYOUT",
     "LIBERO_OPENPI_ADAPTER_IDENTITY",
     "LiberoOpenPIAdapter",
     "LiberoOpenPIAdapterError",
@@ -79,6 +82,36 @@ IMAGE_TRANSFORM_REVISION = (
 ACTION_EXTRACTION_REVISION = (
     f"openpi@{OPENPI_SOURCE_REVISION}:"
     "src/openpi/policies/libero_policy.py::LiberoOutputs(actions[..., :7])"
+)
+
+LIBERO_OPENPI_ACTION_LAYOUT = RobotActionLayout(
+    layout_id="openpi_libero_osc_7d.v1",
+    action_kind="continuous",
+    controller_type="osc_pose",
+    control_mode="delta_achieved_goal",
+    components=(
+        RobotActionComponent(
+            "position", 3, "delta_xyz", "normalized_command", "world", (-1.0, 1.0)
+        ),
+        RobotActionComponent(
+            "rotation",
+            3,
+            "axis_angle_delta",
+            "normalized_command",
+            "world",
+            (-1.0, 1.0),
+        ),
+        RobotActionComponent(
+            "gripper",
+            1,
+            "binary_close_positive",
+            "normalized_command",
+            "gripper",
+            (-1.0, 1.0),
+        ),
+    ),
+    robot_ids=("primary",),
+    end_effector_ids=("primary",),
 )
 
 _CAMERA_ROLES = (RobotCameraRole.FIXED, RobotCameraRole.WRIST)
@@ -162,6 +195,8 @@ class LiberoOpenPIEvidenceError(RobotEvidenceError, LiberoOpenPIAdapterError):
 
 class LiberoOpenPIAdapter:
     """Adapt one public LIBERO observation to one pinned OpenPI inference."""
+
+    action_layout = LIBERO_OPENPI_ACTION_LAYOUT
 
     def __init__(
         self,

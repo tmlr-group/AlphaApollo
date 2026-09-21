@@ -24,6 +24,10 @@ from alphaapollo.common.execution.robotics.protocol import (
     RobotBackend,
     RobotGeometryBackend,
 )
+from alphaapollo.common.execution.robotics.robot_action_capabilities import (
+    RobotActionCapabilities,
+    read_robot_action_capabilities,
+)
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     PublicRobotObservation,
@@ -377,6 +381,12 @@ class BackendRobotEpisode:
         # progress after an action result is lost or fails validation.
         self._require_initialized("read status")
         return self._backend.status()
+
+    def action_capabilities(self) -> RobotActionCapabilities | None:
+        """Forward optional reset-scoped facts without changing RobotEpisode's requirements."""
+
+        self._require_active("read action capabilities")
+        return read_robot_action_capabilities(self._backend)
 
     def camera_metadata(self) -> Mapping[str, Any]:
         """Return the current scene's calibration keyed by public camera names.
