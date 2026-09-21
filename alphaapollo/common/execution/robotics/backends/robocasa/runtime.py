@@ -13,7 +13,7 @@ from typing import Any
 from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError, RobotProtocolError
 from alphaapollo.common.execution.robotics.schemas import RobotTask
 from alphaapollo.common.execution.robotics.sources import VERSIONS, source
-from alphaapollo.common.execution.robotics.sources import git_output as sources_git_output
+from alphaapollo.common.execution.robotics.sources import git_output as _git_output
 
 
 class _RoboCasaProtocolValueError(RobotProtocolError, ValueError):
@@ -26,10 +26,6 @@ class _RoboCasaEvidenceValueError(RobotEvidenceError, ValueError):
 
 ROBOCASA_REVISION = VERSIONS["robocasa"]
 ROBOSUITE_REVISION = VERSIONS["robosuite"]
-
-
-def _git_output(checkout: Path, *args: str) -> str:
-    return sources_git_output(checkout, *args)
 
 
 def verify(task: RobotTask) -> dict[str, Any]:

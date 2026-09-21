@@ -34,10 +34,7 @@ class Benchmark(RoboCasa365Benchmark):
         split: str = "pretrain",
         seed: int = 7,
         enable_depth: bool = False,
-        protocol: str = "openpi",
     ) -> None:
-        if protocol != "openpi":
-            raise ValueError("RoboCasa protocol must be openpi")
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise ValueError("RoboCasa seed must be an integer in [0, 2**32)")
         if type(camera_size) is not int or camera_size < 1:
@@ -82,7 +79,12 @@ class Benchmark(RoboCasa365Benchmark):
         if self._broken or (self._current_task is not None and self._env is None):
             raise RuntimeError("RoboCasa stream failed or closed; restart the task from episode 0")
         expected = self._next_episode if name == self._current_task else 0
-        if name in self._finished_tasks or episode != expected:
+        if name in self._finished_tasks:
+            raise ValueError(
+                f"RoboCasa task {name!r} already completed in this stream; "
+                "restart the benchmark for a fresh pass"
+            )
+        if episode != expected:
             raise ValueError(
                 f"RoboCasa OpenPI requires contiguous task episodes from 0; "
                 f"expected {expected}, got {episode}. Use task-level parallelism."
@@ -134,17 +136,6 @@ class Benchmark(RoboCasa365Benchmark):
             self.cleanup()
             raise
 
-    def get_metadata(self) -> dict[str, Any]:
-        return {
-            **super().get_metadata(),
-            "protocol": "openpi",
-            "seed_scope": "task_environment",
-            "success_rule": "first_success",
-            "settling_steps": 0,
-            "replan_steps": 5,
-            "enable_depth": self._enable_depth,
-        }
-
     # --- Apollo-side access boundary -------------------------------------
     # The upstream async runner stores episode state and per-step results in
     # private attributes without public getters. These accessors are the only
@@ -181,6 +172,8 @@ class Benchmark(RoboCasa365Benchmark):
         return self._current_task
 
     def native_env(self) -> Any:
+        # unwrapped strips the Gym order-enforcers to the robocasa wrapper;
+        # .env is the robosuite Environment that owns the sim handle.
         env = self._env
         if env is None:
             return None

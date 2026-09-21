@@ -56,7 +56,12 @@ def resolve(module: str, name: str) -> Any:
 
 
 class Session:
-    """Serialize one benchmark on its simulator owner thread."""
+    """Serialize one benchmark on its simulator owner thread.
+
+    Deadlock-freedom invariant: work units are submitted only while the
+    caller holds ``_lock`` and blocks on their result, and executor-thread
+    code never acquires ``_lock`` itself.
+    """
 
     def __init__(self, *, factory: Callable[..., Any]) -> None:
         self._factory = factory
@@ -125,12 +130,13 @@ class Session:
         if self._closed:
             raise RuntimeError("harness backend is closed")
 
-    def _active(self) -> None:
+    def _active(self, operation: str | None = None) -> None:
+        label = f" before {operation}" if operation else ""
         self._open()
         if self._unknown:
-            raise RobotEvidenceError("harness episode state is unknown; reset is required")
+            raise RobotEvidenceError(f"harness episode state is unknown; reset is required{label}")
         if self._observation is None:
-            raise RuntimeError("reset must be called first")
+            raise RuntimeError(f"reset must be called{label}")
 
     def _dispose(self) -> None:
         benchmark, self._benchmark = self._benchmark, None

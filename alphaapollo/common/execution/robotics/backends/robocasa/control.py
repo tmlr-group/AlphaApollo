@@ -14,21 +14,23 @@ class Control:
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
         """Read arm-only nominal targets without stepping or updating the composite controller."""
         with self._lock:
-            self._active()
             return self._executor.submit(self._preview_actions_bound, actions).result()
 
     def _preview_actions_bound(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
         from alphaapollo.common.execution.robotics.pose import osc_target_preview
         from alphaapollo.common.execution.robotics.schemas import to_public_robot_observation
 
-        self._require_active("preview_actions")
+        self._active("preview_actions")
         if self._state.done:
             raise RobotProtocolError(
                 "cannot preview actions after the RoboCasa episode is terminal"
             )
-        if not isinstance(actions, Sequence) or isinstance(actions, (str, bytes)):
-            raise ValueError("preview_actions requires 1..50 RobotAction values")
-        if not 1 <= len(actions) <= 50 or any(not isinstance(a, RobotAction) for a in actions):
+        if (
+            not isinstance(actions, Sequence)
+            or isinstance(actions, (str, bytes))
+            or not 1 <= len(actions) <= 50
+            or any(not isinstance(a, RobotAction) for a in actions)
+        ):
             raise ValueError("preview_actions requires 1..50 RobotAction values")
         _, _, arm, _, parts, _ = self._arm_control_layout()
         arm_actions = []

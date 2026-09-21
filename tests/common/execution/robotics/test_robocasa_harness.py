@@ -403,5 +403,14 @@ def test_task_changes_keep_benchmark_and_global_rng_stream(backend, monkeypatch)
         "environment_reused": False,
         "seed_scope": "task_environment",
     }
-    with pytest.raises(ValueError, match="contiguous"):
+    with pytest.raises(ValueError, match="already completed"):
         value.reset(task(), context())
+
+
+def test_projection_tables_mirror_the_pinned_wrapper_schema():
+    """observation._CAMERAS/_STATE are the second harness seam; drift fails here."""
+    upstream = pytest.importorskip("vla_eval.benchmarks.robocasa365.benchmark")
+    from alphaapollo.common.execution.robotics.backends.robocasa import observation
+
+    assert tuple(source for source, _ in observation._CAMERAS) == upstream.VIDEO_KEYS
+    assert tuple(source for source, _ in observation._STATE) == upstream.STATE_KEYS

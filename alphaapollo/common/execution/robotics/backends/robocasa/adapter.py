@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from alphaapollo.common.execution.robotics.backends import harness
+from alphaapollo.common.execution.robotics.backends import harness, imaging
 from alphaapollo.common.execution.robotics.backends.robocasa import observation as observations
 from alphaapollo.common.execution.robotics.backends.robocasa import runtime
 from alphaapollo.common.execution.robotics.backends.robocasa.control import Control
@@ -95,17 +95,19 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
     State ownership across the MRO (one owner per field):
 
     - ``harness.Session`` owns the episode lifecycle: the executor thread,
-      the lock, the benchmark handle, the current observation, the episode
-      status and the environment evidence block.
+      the lock, the benchmark handle, the current observation and the
+      episode status (including the ``_unknown`` abort flag).
     - ``Observation`` owns the per-episode conversion caches (camera
-      metadata, depth maps) and the injected encoders (store, image
-      encoder, depth converter, clock); its methods are pure conversions
-      over explicit arguments.
+      metadata and depth maps, refreshed through its own methods) and the
+      injected encoders (store, image encoder, depth converter, clock).
+    - The backend class itself owns the stream identity (suite, seed,
+      version), the horizon mirror, the verified flag, the native
+      environment handle and episode metadata (``_native``,
+      ``_native_metadata``, ``_task``, ``_owner``, ``_size``,
+      ``_enable_depth``).
     - ``Control`` owns no state: it derives pose actions from the current
       observation and the live controller and delegates stepping back to
       the adapter.
-    - The backend class itself owns the stream identity (suite, seed,
-      version), the horizon mirror and the verified flag.
     """
 
     def __init__(
@@ -194,7 +196,7 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
                 if context.initial_state_index != 0:
                     raise _Invalid(
                         "RoboCasa rollout index must start at zero for a new task stream; "
-                        "after a failed episode replay the task from rollout zero"
+                        "after a failed episode, replay the task from rollout zero"
                     )
                 if self._verified:
                     runtime.verify(task)
@@ -225,16 +227,22 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             )
             self._horizon = benchmark.horizon()
             if self._horizon != metadata["max_episode_steps"]:
-                raise _Invalid(
-                    "RoboCasa registry horizon disagrees with prepared max_episode_steps"
+                detail = (
+                    "the pinned vla-evaluation-harness runner reported a zero horizon at "
+                    f"{harness.REVISION}; the protocol seam changed"
+                    if self._horizon == 0
+                    else "RoboCasa registry horizon disagrees with prepared max_episode_steps"
                 )
+                raise _Invalid(detail)
             self._native = benchmark.native_env()
             self._task = task
             environment = self._environment_evidence(
                 task, context, environment_reused=environment_reused
             )
             self._native_metadata = environment
-            self._observation = self._convert(benchmark.result().obs, steps_used=0)
+            self._observation = self._convert(
+                benchmark.result().obs, after_step=False, steps_used=0
+            )
             self._unknown = False
             return RobotResetResult(
                 self._observation,
@@ -288,6 +296,8 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             self._stream = None
             self._native = None
             self._native_metadata = None
+            self._task = None
+            self._horizon = 0
             self._cameras, self._depth_maps = {}, {}
 
     def close(self):
@@ -324,7 +334,7 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
 
     def execute(self, action: RobotAction) -> RobotTransition:
         with self._lock:
-            self._active()
+            self._active("execute")
             if self._state.done:
                 raise RobotProtocolError("cannot execute after the RoboCasa episode is terminal")
             if not isinstance(action, RobotAction):
@@ -373,20 +383,24 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             reason = "task_success" if succeeded else "native_horizon" if done else None
             observation = self._convert(result.obs, after_step=True, steps_used=steps)
             transition = RobotTransition(
-                observation,
-                steps,
-                done and bool(succeeded),
-                done and not succeeded,
-                succeeded,
-                reason,
+                observation=observation,
+                steps_used=steps,
+                terminated=done and bool(succeeded),
+                truncated=done and not succeeded,
+                success=succeeded,
+                termination_reason=reason,
                 info={
-                    "reward": observations._json_value(result.reward, path="$.reward"),
+                    "reward": imaging.json_value(result.reward, path="$.reward"),
                     "requested_action": list(values),
                     "action_format": ACTION_FORMAT,
                 },
             )
             self._state = RobotEpisodeStatus(
-                transition.terminated, transition.truncated, succeeded, reason, steps
+                terminated=transition.terminated,
+                truncated=transition.truncated,
+                success=succeeded,
+                termination_reason=reason,
+                episode_steps_used=steps,
             )
             self._observation = observation
             return transition
@@ -396,29 +410,18 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             self._abort()
             raise
 
-    def _convert(
-        self, raw: Any, *, after_step: bool = False, steps_used: int = 0
-    ) -> RobotObservation:
+    def _convert(self, raw: Any, *, after_step: bool, steps_used: int) -> RobotObservation:
         if not isinstance(raw, Mapping):
             raise RobotProtocolError("RoboCasa wrapper observation must be a mapping")
         projected, instruction = observations.project(raw)
-        self._cameras = observations._camera_metadata(self._native, projected)
-        observation = (
-            self._convert_observation_after_step(
-                projected,
-                task=self._task,
-                cameras=self._cameras,
-                environment=self._native,
-                environment_metadata=self._native_metadata,
-            )
-            if after_step
-            else self._convert_observation(
-                projected,
-                task=self._task,
-                cameras=self._cameras,
-                environment=self._native,
-                environment_metadata=self._native_metadata,
-            )
+        self._refresh_cameras(self._native, projected)
+        convert = self._convert_observation_after_step if after_step else self._convert_observation
+        observation = convert(
+            projected,
+            task=self._task,
+            cameras=self._cameras,
+            environment=self._native,
+            environment_metadata=self._native_metadata,
         )
         payload = observation.to_dict()
         return replace(

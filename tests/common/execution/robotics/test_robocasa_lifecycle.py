@@ -97,11 +97,15 @@ def _backend(tmp_path) -> robocasa.RoboCasaBackend:
 def test_close_from_owner_thread_disposes_without_deadlock(tmp_path):
     backend = _backend(tmp_path)
     backend.reset(_task(), _context())
-    # The single-worker executor is the simulator owner thread; closing on it
-    # must take the lock-free inline path instead of waiting on itself.
-    backend._executor.submit(backend.close).result(timeout=10)
+    benchmark = backend._benchmark
+    # The single-worker executor is the simulator owner thread. Mirroring the
+    # Session discipline (caller holds the lock across submit/result) pins the
+    # real hazard: a lock-taking owner path would deadlock on this held lock.
+    with backend._lock:
+        backend._executor.submit(backend.close).result(timeout=10)
     assert backend._closed is True
     assert backend._benchmark is None
+    assert benchmark.cleaned
 
 
 def test_close_from_caller_thread_is_idempotent(tmp_path):

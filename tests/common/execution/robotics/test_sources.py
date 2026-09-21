@@ -144,9 +144,10 @@ def test_adapter_touches_the_benchmark_only_through_public_accessors():
     """A harness upgrade surfaces in protocol.py; scan the adapter to keep it so."""
     import re
 
-    adapter = (
-        Path(__file__).resolve().parents[4]
-        / "alphaapollo/common/execution/robotics/backends/robocasa/adapter.py"
-    ).read_text(encoding="utf-8")
-    assert re.search(r"self\._benchmark\s*\.\s*_", adapter) is None
-    assert re.search(r"\bbenchmark\s*\.\s*_[a-z]", adapter) is None
+    for name in ("adapter", "control", "observation"):
+        module = (
+            Path(__file__).resolve().parents[4]
+            / f"alphaapollo/common/execution/robotics/backends/robocasa/{name}.py"
+        ).read_text(encoding="utf-8")
+        assert re.search(r"self\._benchmark\s*\.\s*_", module) is None, name
+        assert re.search(r"\bbenchmark\s*\.\s*_[a-z]", module) is None, name

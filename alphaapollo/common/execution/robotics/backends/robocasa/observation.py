@@ -7,8 +7,10 @@
 
 Encoding, depth-pixel reading, camera calibration and depth-map refresh live
 in the shared :mod:`backends.imaging` kit; this module keeps only what is
-RoboCasa-specific: the field projection, world-frame EEF composition, and the
-Observation owner of the per-episode camera and depth caches.
+RoboCasa-specific: the field projection (``_CAMERAS``/``_STATE`` mirror the
+pinned upstream wrapper schema -- a harness key rename breaks here), the
+world-frame EEF composition, and the Observation owner of the per-episode
+camera and depth caches.
 """
 
 from __future__ import annotations
@@ -30,11 +32,10 @@ ImageEncoder = imaging.ImageEncoder
 DepthConverter = imaging.DepthConverter
 Clock = imaging.Clock
 
-# Binding points: the adapter's defaults (``_utc_now``/``_encode_png``/
-# ``_json_value``) and the tests' ``_camera_metadata`` monkeypatch seam.
+# Binding points: the adapter's defaults (``_utc_now``/``_encode_png``) and
+# the tests' ``_camera_metadata`` monkeypatch seam.
 _utc_now = imaging.utc_now
 _encode_png = imaging.encode_png
-_json_value = imaging.json_value
 _camera_metadata = imaging.camera_metadata
 
 # Official Gym wrapper field names -> Apollo observation roles.
@@ -96,7 +97,7 @@ class Observation:
 
     def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
         """Ground one raw camera pixel against the current metric depth."""
-        self._require_active("back_project")
+        self._active("back_project")
         if not self._enable_depth:
             raise RuntimeError("RoboCasa metric depth is disabled; set enable_depth=true")
         depth = self._depth_maps.get(camera)
@@ -140,8 +141,14 @@ class Observation:
     ) -> RobotObservation:
         if not isinstance(raw, Mapping):
             raise TypeError("RoboCasa observation must be a mapping")
-        resolved_cameras = cameras
-        depth_warnings = self._update_depth_maps(raw, environment=environment, cameras=cameras)
+        maps, depth_warnings = imaging.refresh_depth_maps(
+            raw,
+            environment=environment,
+            cameras=cameras,
+            enabled=self._enable_depth,
+            converter=self._depth_converter,
+        )
+        self._depth_maps = maps
         state: dict[str, Any] = {}
         artifact_refs: list[ArtifactRef] = []
         artifact_roles: dict[str, str] = {}
@@ -182,8 +189,8 @@ class Observation:
         # nests under state.proprio (matching LIBERO), so consumers never need
         # to guess between nested and flat layouts.
         state = {"proprio": state}
-        if resolved_cameras:
-            metadata["cameras"] = dict(resolved_cameras)
+        if cameras:
+            metadata["cameras"] = dict(cameras)
         if depth_warnings:
             metadata["depth_warnings"] = depth_warnings
         if task is not None:
@@ -195,22 +202,9 @@ class Observation:
             backend_metadata=metadata,
         )
 
-    def _update_depth_maps(
-        self,
-        raw: Mapping[str, Any],
-        *,
-        environment: Any,
-        cameras: Mapping[str, Any],
-    ) -> list[str]:
-        maps, warnings = imaging.refresh_depth_maps(
-            raw,
-            environment=environment,
-            cameras=cameras,
-            enabled=self._enable_depth,
-            converter=self._depth_converter,
-        )
-        self._depth_maps = maps
-        return warnings
+    def _refresh_cameras(self, environment: Any, projected: Mapping[str, Any]) -> None:
+        """Refresh the calibration cache this mixin owns."""
+        self._cameras = _camera_metadata(environment, projected)
 
     def _convert_observation_after_step(
         self,
