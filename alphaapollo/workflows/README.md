@@ -351,3 +351,6 @@ The `config` mapping is passed to the factory, which must return a fresh
 execute a Python path. This keeps executable-code selection at the application
 boundary while allowing a complete `RunConfig` to configure the registered
 implementation.
+
+Robotics evaluation memory configuration and existing diagnostic evidence are
+described in [the Episode memory handoff](../../docs/design/robotics-episode-memory-handoff.md).

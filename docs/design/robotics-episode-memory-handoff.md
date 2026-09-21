@@ -28,6 +28,27 @@ method digest, including configured Workflows which already projected typed
 outcomes, so the projection contract is visible in published manifests.
 Memory-off identities and recipe defaults do not change.
 
+## Supported evaluation configuration
+
+There is one enablement switch: the existing `memory` block. Omit it to disable
+memory. `build_robotics_episode_memory` returns before constructing a session or
+reading/recovering a journal, including an existing journal at the run location.
+The Agent's normal context still has its existing Episode-local lifetime.
+
+| Configuration | Supported meaning |
+| --- | --- |
+| No `memory` block | No shared working or persistent memory between Episodes |
+| Diagnostic Agent evaluation with `mode: working` | Existing run-local memory; later Episodes may recall earlier accepted outcomes |
+| Diagnostic Agent evaluation with `mode: persistent` | Existing configured storage and `cross_run` rules |
+| Formal evaluation with any memory block | Rejected before resource creation |
+| Frozen/adaptive evaluation protocol | Not implemented; no configuration declares or enables these protocols |
+
+`working`, `persistent`, `cross_run` and `profile` describe storage/lifetime or
+content choices; none certifies frozen/adaptive evaluation. There is no separate
+`execution.memory_policy` switch. Unsupported configuration keys/values remain
+errors under the existing strict parser. Defaults and configuration identities
+are unchanged.
+
 ## Journal diagnostics
 
 The existing `workflow-memory.jsonl` journal gains records with
@@ -61,6 +82,14 @@ protocol. New diagnostic kinds are ignored by recovery. An unconfirmed write
 can later be recovered and committed; the historical diagnostic is not rewritten.
 
 ## D integration and remaining boundaries
+
+Add diagnostic projection together with its actual report/export consumer, rather
+than publishing an unused reader first. Reuse `memory._journal.read_journal_records`
+for JSONL framing: it preserves complete records before a torn final append,
+including a partial UTF-8 character, and rejects malformed complete records.
+Reading must not construct `WorkflowMemorySession`, because construction can
+recover writes. Keep reporting read-only; do not settle memory or rewrite digested
+Episode evidence to add later journal outcomes.
 
 D should correlate diagnostics by run/Episode and journal sequence, and join
 successful writes by the canonical entry ID. These are logical Episode IDs:
