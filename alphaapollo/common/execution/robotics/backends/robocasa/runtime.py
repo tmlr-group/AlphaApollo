@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import importlib
 import re
-import subprocess
 from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError, RobotProtocolError
 from alphaapollo.common.execution.robotics.schemas import RobotTask
 from alphaapollo.common.execution.robotics.sources import VERSIONS, source
+from alphaapollo.common.execution.robotics.sources import git_output as sources_git_output
 
 
 class _RoboCasaProtocolValueError(RobotProtocolError, ValueError):
@@ -29,20 +29,7 @@ ROBOSUITE_REVISION = VERSIONS["robosuite"]
 
 
 def _git_output(checkout: Path, *args: str) -> str:
-    try:
-        completed = subprocess.run(
-            ("git", "-C", str(checkout), *args),
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        detail = getattr(exc, "stderr", "") or str(exc)
-        raise RuntimeError(
-            f"cannot verify the pinned official RoboCasa checkout at {checkout}: {detail.strip()}"
-        ) from exc
-    return completed.stdout.strip()
+    return sources_git_output(checkout, *args)
 
 
 def verify(task: RobotTask) -> dict[str, Any]:

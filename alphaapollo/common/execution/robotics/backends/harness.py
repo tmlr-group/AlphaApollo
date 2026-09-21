@@ -8,7 +8,6 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import logging
-import subprocess
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -23,7 +22,7 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotResetResult,
     RobotTask,
 )
-from alphaapollo.common.execution.robotics.sources import VERSIONS
+from alphaapollo.common.execution.robotics.sources import VERSIONS, git_output
 from alphaapollo.common.execution.robotics.sources import source as _source
 from alphaapollo.common.execution.workspace import ArtifactStore
 
@@ -38,19 +37,10 @@ def resolve(module: str, name: str) -> Any:
         raise RuntimeError("use containers exec to load the pinned RoboCasa harness container")
     package = Path(spec.origin).resolve().parent
     try:
-        root = Path(
-            subprocess.check_output(
-                ["git", "-C", str(package), "rev-parse", "--show-toplevel"], text=True
-            ).strip()
-        )
-        revision = subprocess.check_output(
-            ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
-        ).strip()
-        dirty = subprocess.check_output(
-            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=normal"],
-            text=True,
-        ).strip()
-    except (OSError, subprocess.CalledProcessError) as exc:
+        root = Path(git_output(package, "rev-parse", "--show-toplevel"))
+        revision = git_output(root, "rev-parse", "HEAD")
+        dirty = git_output(root, "status", "--porcelain", "--untracked-files=normal")
+    except (OSError, RuntimeError) as exc:
         raise RobotEvidenceError("cannot verify the harness source checkout") from exc
     if (
         root.resolve() != _source("vla-evaluation-harness")
