@@ -133,6 +133,10 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             f"robotics evaluation {driver_type} driver requires a LIBERO or RoboCasa "
             f"Backend, got {backend.type!r}"
         )
+    if backend.type == "robocasa" and config.execution.scope != "diagnostic":
+        raise ConfigError(
+            "RoboCasa harness runtime/assets require verification; use diagnostic scope"
+        )
     if profile.invalid_episode_retries != 0:
         raise ConfigError(
             "real robotics evaluation requires "
@@ -435,6 +439,11 @@ def compose_robotics_evaluation_resources(
                 **native_options,
             )
         elif backend_resource.type == "robocasa":
+            from alphaapollo.common.execution.robotics.backends.harness import REVISION
+
+            backend_identity.update(
+                adapter="harness", harness_revision=REVISION, diagnostic_only=True
+            )
             backend_factory = lambda: backends._robocasa_robot_backend(  # noqa: E731
                 config.environment.options["backend"],
                 artifact_store=store,

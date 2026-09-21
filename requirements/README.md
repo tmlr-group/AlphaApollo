@@ -37,3 +37,9 @@ bash requirements/install.sh learning ...
 Those commands are extension examples, not implemented targets. See
 [`docs/environments/robotics.md`](../docs/environments/robotics.md) for the
 Robotics prerequisites and clean-install procedure.
+
+## RoboCasa
+
+Use `bash requirements/robotics-robocasa/install.sh --root "$ROBOTICS_ROOT"`
+for the isolated RoboCasa harness image. Existing `robotics` installation
+targets remain unchanged. See [the RoboCasa guide](../docs/environments/robotics-harness.md).

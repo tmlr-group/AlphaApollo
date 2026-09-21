@@ -5,19 +5,16 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from alphaapollo.common.execution.robotics import BackendRobotEpisode, RobotAction
-from alphaapollo.common.execution.robotics.backends.robocasa import RoboCasaBackend
 from alphaapollo.common.execution.robotics.pose import osc_action, osc_target_preview
-from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.reasoning.robotics import EpisodeInteraction
 from tests.common.execution.robotics.test_control_arm import PoseEnv, _controller
 from tests.common.execution.robotics.test_libero_backend import _backend, _context, _task
-from tests.common.execution.robotics.test_robocasa_backend import (
-    _context as _casa_context,
+from tests.common.execution.robotics.test_robocasa_direct_pose import (
+    _make_backend,
+    _MobileEnvironment,
 )
-from tests.common.execution.robotics.test_robocasa_backend import (
-    _task as _casa_task,
-)
-from tests.common.execution.robotics.test_robocasa_direct_pose import _MobileEnvironment
+from tests.common.execution.robotics.test_robocasa_harness import context as _casa_context
+from tests.common.execution.robotics.test_robocasa_harness import task as _casa_task
 
 
 def _action(values):
@@ -145,13 +142,9 @@ class _MeasuredBaseEnvironment(_MobileEnvironment):
 
 
 @pytest.fixture
-def casa_preview(tmp_path):
+def casa_preview(tmp_path, monkeypatch):
     native = _MeasuredBaseEnvironment()
-    backend = RoboCasaBackend(
-        environment_factory=lambda task, seed: native,
-        artifact_store=ArtifactStore(tmp_path / "artifacts"),
-        image_encoder=lambda image: b"fixture image",
-    )
+    backend = _make_backend(native, tmp_path, monkeypatch)
     episode = BackendRobotEpisode(backend=backend, task=_casa_task(), reset_context=_casa_context())
     episode.reset()
     try:
@@ -161,7 +154,7 @@ def casa_preview(tmp_path):
 
 
 def _casa_action():
-    return [0, 0, 0, 0, 0.2, 0, 0, 0, 0, 0.2, 1, -1]
+    return [0.2, 0, 0, 0, 0, 0.2, 1, 0, 0, 0, 0, 0]
 
 
 def test_composite_preview_uses_measured_base_without_mutating_live_controller(casa_preview):
@@ -178,7 +171,7 @@ def test_composite_preview_uses_measured_base_without_mutating_live_controller(c
     assert "neutral base/torso" in result["limitations"]
 
 
-@pytest.mark.parametrize("index,value", [(0, 0.1), (3, 0.1), (11, 1)])
+@pytest.mark.parametrize("index,value", [(7, 0.1), (10, 0.1), (11, 0.5)])
 def test_mobile_body_motion_and_desired_tracking_are_not_predicted(casa_preview, index, value):
     native, _, episode = casa_preview
     values = _casa_action()
@@ -188,12 +181,18 @@ def test_mobile_body_motion_and_desired_tracking_are_not_predicted(casa_preview,
     assert native.steps == 0 and native.actions == []
 
 
-def test_basic_composite_uses_exact_native_dimension(casa_preview):
-    native, backend, episode = casa_preview
+def test_preview_rejects_layouts_the_official_gym_cannot_represent(casa_preview):
+    native, _, episode = casa_preview
     native.composite.name = "BASIC"
-    native.composite.part_controllers["right"]._goal_update_mode = "achieved"
-    native.action_dim = backend._action_dim = 11
-    result = episode.preview_actions([_action(_casa_action()[:-1])])
-    assert result["steps"][0]["position"] == pytest.approx([0, 0.11, 0.2])
-    with pytest.raises(ValueError, match="wrong dimension"):
+    native.action_dim = 11
+    with pytest.raises(ValueError, match="HYBRID_MOBILE_BASE"):
         episode.preview_actions([_action(_casa_action())])
+
+
+@pytest.mark.parametrize("gripper,closed", [(0, False), (0.49, False), (0.5, True), (1, True)])
+def test_preview_uses_gym_gripper_threshold(casa_preview, gripper, closed):
+    _, _, episode = casa_preview
+    values = _casa_action()
+    values[6] = gripper
+    result = episode.preview_actions([_action(values)])
+    assert result["steps"][0]["gripper_closed"] is closed

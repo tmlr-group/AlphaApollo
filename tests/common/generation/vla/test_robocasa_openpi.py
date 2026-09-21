@@ -140,19 +140,19 @@ def _views(store: ArtifactStore) -> tuple[PublicRobotRGBView, ...]:
             name="fixed_camera",
             role=RobotCameraRole.FIXED,
             artifact_ref=_stored_ref(store, _png(fixed)),
-            orientation=RobotImageOrientation.RAW,
+            orientation=RobotImageOrientation.UPRIGHT,
         ),
         PublicRobotRGBView(
             name="wrist_camera",
             role=RobotCameraRole.WRIST,
             artifact_ref=_stored_ref(store, _png(wrist)),
-            orientation=RobotImageOrientation.RAW,
+            orientation=RobotImageOrientation.UPRIGHT,
         ),
         PublicRobotRGBView(
             name="camera_view_1",
             role=RobotCameraRole.AUXILIARY,
             artifact_ref=_stored_ref(store, _png(right)),
-            orientation=RobotImageOrientation.RAW,
+            orientation=RobotImageOrientation.UPRIGHT,
         ),
     )
 
@@ -249,13 +249,10 @@ def test_adapter_builds_the_pinned_request_and_validates_the_complete_chunk(
     assert evidence["input"]["state_shape"] == [16]
 
 
-def test_adapter_pins_vertical_flip_before_resize(
+def test_adapter_preserves_official_upright_images_before_resize(
     tmp_path: Path, image_tools_stub: list[np.ndarray]
 ) -> None:
-    """The pinned robosuite raw buffer is bottom-up while the reference
-    client consumes the wrapper's upright image (same-scene byte comparison
-    on the real runtime, 2026-09-03): the decoded artifact must be flipped
-    vertically before resize_with_pad."""
+    """Gym observations already have the orientation used by official OpenPI."""
 
     store = ArtifactStore(tmp_path)
     policy = _FakePolicy()
@@ -264,9 +261,9 @@ def test_adapter_pins_vertical_flip_before_resize(
     fixed, wrist, right = _raw_frames()
     received = image_tools_stub
     assert len(received) == 3
-    np.testing.assert_array_equal(received[0], fixed[::-1])
-    np.testing.assert_array_equal(received[1], wrist[::-1])
-    np.testing.assert_array_equal(received[2], right[::-1])
+    np.testing.assert_array_equal(received[0], fixed)
+    np.testing.assert_array_equal(received[1], wrist)
+    np.testing.assert_array_equal(received[2], right)
 
 
 def test_adapter_rejects_a_non_unit_base_quaternion(tmp_path: Path) -> None:
@@ -320,7 +317,7 @@ def test_adapter_requires_exactly_one_auxiliary_view(tmp_path: Path) -> None:
     assert policy.inputs == []
 
 
-def test_adapter_requires_raw_orientation(tmp_path: Path) -> None:
+def test_adapter_requires_upright_orientation(tmp_path: Path) -> None:
     store = ArtifactStore(tmp_path)
     fixed, wrist, right = _raw_frames()
     views = _views(store)
@@ -332,7 +329,7 @@ def test_adapter_requires_raw_orientation(tmp_path: Path) -> None:
         artifact_ref=_stored_ref(store, _png(fixed[::-1, ::-1])),
         orientation=None,
     )
-    with pytest.raises(RoboCasaOpenPIProtocolError, match="orientation must be 'raw'"):
+    with pytest.raises(RoboCasaOpenPIProtocolError, match="orientation must be 'upright'"):
         _infer(
             _adapter(_FakePolicy(), store),
             _observation(store, views=(flipped, views[1], views[2])),
@@ -349,7 +346,7 @@ def test_adapter_rejects_a_wrong_resolution_png(
         name=views[0].name,
         role=views[0].role,
         artifact_ref=_stored_ref(store, _png(small)),
-        orientation=RobotImageOrientation.RAW,
+        orientation=RobotImageOrientation.UPRIGHT,
     )
 
     from alphaapollo.common.generation.vla.adapters.robocasa_openpi import (
@@ -381,15 +378,14 @@ def test_adapter_validates_the_native_chunk(
         _infer(_adapter(policy, store), _observation(store))
 
 
-def test_adapter_matches_reference_gripper_and_control_mode_conversion(
+def test_adapter_preserves_official_gym_gripper_and_control_mode_values(
     tmp_path: Path, image_tools_stub: list[np.ndarray]
 ) -> None:
     store = ArtifactStore(tmp_path)
     actions = np.arange(50 * 12, dtype=np.float64).reshape(50, 12) / 1000
-    # The reference gym wrapper switches at 0.5; the raw robosuite controller
-    # switches at zero. Positive predictions below 0.5 must still become -1.
+    # The official Gym wrapper, not the adapter, applies the 0.5 threshold.
     predictions = [-1.0, 0.0, 0.25, np.nextafter(0.5, 0.0), 0.5, 0.75, 1.0]
-    expected = [-1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0]
+    expected = predictions
     actions[:, 6] = np.resize(predictions, 50)
     actions[:, 11] = np.resize(predictions[::-1], 50)
     original = actions.copy()
@@ -405,7 +401,7 @@ def test_adapter_matches_reference_gripper_and_control_mode_conversion(
     np.testing.assert_array_equal(native[:, continuous], original[:, continuous])
     np.testing.assert_array_equal(actions, original)
     assert (
-        "PandaOmronKeyConverter.unmap_action"
+        "official_gym_action_passthrough"
         in (result.metadata["adapter"]["action_extraction_revision"])
     )
 
@@ -505,7 +501,7 @@ def test_identity_serializes_every_pinned_revision() -> None:
     for key in ("image_transform_revision", "action_extraction_revision", "state_revision"):
         assert identity[key].startswith("robocasa-benchmark/openpi@")
         assert OPENPI_SOURCE_REVISION in identity[key]
-    assert "RoboCasa runtime (external to OpenPI):" in identity["image_transform_revision"]
+    assert "upright+resize_with_pad_224" in identity["image_transform_revision"]
 
 
 # --- failure paths -----------------------------------------------------------
@@ -616,7 +612,7 @@ def test_adapter_rejects_a_non_png_artifact(
                         name="fixed_camera",
                         role=RobotCameraRole.FIXED,
                         artifact_ref=_stored_ref(store, b"definitely not a png"),
-                        orientation=RobotImageOrientation.RAW,
+                        orientation=RobotImageOrientation.UPRIGHT,
                     ),
                     wrist,
                     right,

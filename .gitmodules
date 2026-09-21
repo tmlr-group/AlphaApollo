@@ -16,3 +16,7 @@
 [submodule "third_party/liberopro"]
 	path = third_party/liberopro
 	url = https://github.com/Zxy-MLlab/LIBERO-PRO.git
+
+[submodule "third_party/vla-evaluation-harness"]
+	path = third_party/vla-evaluation-harness
+	url = https://github.com/allenai/vla-evaluation-harness.git

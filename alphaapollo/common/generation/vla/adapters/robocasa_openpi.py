@@ -15,8 +15,8 @@
 """Canonical RoboCasa365 observation adapter for the pinned fork Pi0.5 policy.
 
 This module owns only the model boundary: select the three public camera roles,
-project public proprioception onto the ordered 16-D state, and convert the
-benchmark-specific action channels to native robosuite commands. Shared OpenPI
+project public proprioception onto the ordered 16-D state, and preserve the
+benchmark-specific action channels for the official Gym converter. Shared OpenPI
 boundary mechanics live in ``_openpi``; this module keeps the pinned RoboCasa
 contract, transforms, and error types auditable in one place. It never resets
 or steps a robot backend, slices a chunk, retries inference, or owns policy
@@ -39,6 +39,7 @@ from alphaapollo.common.execution.robotics import (
     RobotImageOrientation,
     RobotProtocolError,
 )
+from alphaapollo.common.execution.robotics.sources import VERSIONS
 from alphaapollo.common.generation.vla.adapters._openpi import (
     QUATERNION_NORM_TOLERANCE,
     ArtifactLoader,
@@ -64,30 +65,23 @@ __all__ = [
     "RoboCasaOpenPIProtocolError",
 ]
 
-OPENPI_SOURCE_REVISION = "5a6beda9ff99da30b4e1b59320f6a32971d7c397"
+OPENPI_SOURCE_REVISION = VERSIONS["robocasa-openpi"]
 OPENPI_POLICY_CONFIG = "pi05_pretrain_human300"
 OPENPI_MODEL_TYPE = "pi05"
 ROBOCASA_IMAGE_SIZE = 256
 POLICY_IMAGE_SIZE = 224
 NATIVE_ACTION_DIM = 12
 NATIVE_ACTION_CHUNK_SIZE = 50
-ADAPTER_REVISION = "alphaapollo-openpi-robocasa-v3"
-# The flip lives in the fork's gym wrapper, not the eval entrypoint: the
-# wrapper hands the client an upright image (``img[::-1, :, :]``), while the
-# eval script only resizes. This adapter starts from the backend's raw
-# bottom-up artifact, so it performs the same flip itself.
+ADAPTER_REVISION = "alphaapollo-openpi-robocasa-v4"
+# The official Gym wrapper supplies upright images and owns action conversion.
 IMAGE_TRANSFORM_REVISION = (
     f"robocasa-benchmark/openpi@{OPENPI_SOURCE_REVISION}:"
-    "examples/robocasa/main.py::resize_with_pad_224+convert_to_uint8;"
-    "RoboCasa runtime (external to OpenPI):"
-    "robocasa/wrappers/gym_wrapper.py::flipud_from_raw"
+    "examples/robocasa/main.py::upright+resize_with_pad_224+convert_to_uint8"
 )
 ACTION_EXTRACTION_REVISION = (
     f"robocasa-benchmark/openpi@{OPENPI_SOURCE_REVISION}:"
     "src/openpi/policies/robocasa_policy.py::RobocasaOutputs(actions[..., :12]);"
-    "RoboCasa runtime (external to OpenPI)@921c9a5736a8d0ea5589657898aadcfa55a6a195:"
-    "robocasa/wrappers/gym_wrapper.py::PandaOmronKeyConverter.unmap_action"
-    "(gripper[6],control_mode[11]:<0.5->-1,>=0.5->+1)"
+    "official_gym_action_passthrough"
 )
 STATE_REVISION = (
     "robocasa-benchmark/openpi@"
@@ -261,7 +255,7 @@ class RoboCasaOpenPIAdapter:
                 image_tools=image_tools,
                 source_image_size=ROBOCASA_IMAGE_SIZE,
                 policy_image_size=POLICY_IMAGE_SIZE,
-                transform=_flipud_from_raw,
+                transform=np.ascontiguousarray,
                 evidence_error=RoboCasaOpenPIEvidenceError,
                 protocol_error=RoboCasaOpenPIProtocolError,
             )
@@ -279,10 +273,10 @@ class RoboCasaOpenPIAdapter:
                 role.value: selected[role].id for role in _CAMERA_ROLES
             },
             "source_image_orientations": {
-                role.value: RobotImageOrientation.RAW.value for role in _CAMERA_ROLES
+                role.value: RobotImageOrientation.UPRIGHT.value for role in _CAMERA_ROLES
             },
-            "required_source_image_orientation": "robocasa_simulator_raw",
-            "policy_image_orientation": "flipud_from_raw",
+            "required_source_image_orientation": "robocasa_gym_upright",
+            "policy_image_orientation": "upright",
             "image_shape": [POLICY_IMAGE_SIZE, POLICY_IMAGE_SIZE, 3],
             "image_dtype": "uint8",
             "state_fields": list(_STATE_FIELDS),
@@ -307,10 +301,10 @@ class RoboCasaOpenPIAdapter:
         selected: dict[RobotCameraRole, ArtifactRef] = {}
         auxiliary = []
         for view in observation.rgb_views:
-            if view.orientation is not RobotImageOrientation.RAW:
+            if view.orientation is not RobotImageOrientation.UPRIGHT:
                 actual_orientation = None if view.orientation is None else view.orientation.value
                 raise RoboCasaOpenPIProtocolError(
-                    f"{view.name} artifact orientation must be 'raw' for the pinned "
+                    f"{view.name} artifact orientation must be 'upright' for the pinned "
                     f"RoboCasa transform, got {actual_orientation!r}"
                 )
             ref = view.artifact_ref
@@ -394,28 +388,4 @@ class RoboCasaOpenPIAdapter:
             action_dim=NATIVE_ACTION_DIM,
             chunk_size=NATIVE_ACTION_CHUNK_SIZE,
             error_type=RoboCasaOpenPIProtocolError,
-            postprocess=_convert_discrete_actions,
         )
-
-
-def _flipud_from_raw(image: np.ndarray) -> np.ndarray:
-    """Apply the measured RoboCasa raw-buffer-to-upright image transform."""
-
-    # The pinned robosuite raw buffer is stored bottom-up, while the reference
-    # client consumes the wrapper's upright image. A same-scene, same-seed byte
-    # comparison on the real runtime (2026-09-03) selected this orientation:
-    # the flip lowered mean pixel difference from ~71/255 to ~27/255. The
-    # residual is not byte-equality proof because the frames come from two
-    # independently encoded pipelines, but every alternative scored ~71 or
-    # worse.
-    return image[::-1]
-
-
-def _convert_discrete_actions(actions: np.ndarray) -> None:
-    """Match PandaOmronKeyConverter's two discrete action channels in-place."""
-
-    # The reference client goes through PandaOmronKeyConverter.unmap_action;
-    # this adapter hands commands straight to robosuite. Convert the discrete
-    # channels after validating every prediction, including actions beyond the
-    # replan window.
-    actions[:, [6, 11]] = np.where(actions[:, [6, 11]] < 0.5, -1.0, 1.0)

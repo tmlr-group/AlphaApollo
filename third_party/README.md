@@ -50,3 +50,14 @@ LIBERO-Pro remains a separate `rpent-liberopro==0.1.1` package dependency.
   `common/execution/tools/output_accumulator.py` adapt Pi's coding-agent
   tail-truncation and streaming accumulation behavior to Python; no Pi runtime
   dependency is vendored.
+
+## VLA evaluation harness for RoboCasa
+
+`vla-evaluation-harness` is pinned at
+`5cf77e86884d3efa2a398c55343338dd6701c748` from
+https://github.com/allenai/vla-evaluation-harness. Initialize it with
+`git submodule update --init third_party/vla-evaluation-harness`.
+RoboCasa reuses its benchmark and Dockerfile, with simulator sources installed
+inside the image. Keep the submodule clean; AlphaApollo protocol adaptation
+lives outside it. Existing benchmark submodules keep their original pins.
+See [integration boundaries](../docs/environments/robotics-harness.md).

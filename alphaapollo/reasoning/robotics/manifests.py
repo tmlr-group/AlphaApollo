@@ -702,7 +702,7 @@ def _project_episode_evidence(
     if not _projection_value_matches(result["policy_steps"], policy_steps):
         return _EpisodeEvidenceRejection("projection_mismatch", "$.result.policy_steps")
 
-    driver_metrics = _driver_attempt_metrics(driver_attempts, episode, action_attempts)
+    driver_metrics = _driver_attempt_metrics(driver_attempts, episode, action_attempts, reset)
     if driver_metrics is None:
         return _EpisodeEvidenceRejection("invalid_driver_ledger", "$.driver_attempts")
     if not _driver_observations_match(
@@ -853,10 +853,19 @@ def _action_attempt_metrics(attempts: list[object]) -> tuple[int, int, int] | No
     return policy_steps, len(attempts), failures
 
 
+def _settling(episode: Mapping[str, Any]) -> bool:
+    value = episode.get("settling_steps")
+    task = episode.get("task")
+    if isinstance(task, Mapping) and task.get("benchmark") == "robocasa":
+        return type(value) is int and value == 0
+    return _is_positive_int(value)
+
+
 def _driver_attempt_metrics(
     attempts: list[object],
     episode: Mapping[str, Any],
     action_attempts: list[object],
+    reset: object = None,
 ) -> tuple[int, int, int] | None:
     task = episode.get("task")
     policy_horizon = episode.get("policy_horizon")
@@ -864,12 +873,19 @@ def _driver_attempt_metrics(
     if (
         not isinstance(task, Mapping)
         or not _is_positive_int(policy_horizon)
-        or not _is_positive_int(settling_steps)
+        or not _settling(episode)
     ):
         return None
+    instruction = task.get("instruction")
+    if task.get("benchmark") == "robocasa" and isinstance(reset, Mapping):
+        observation = reset.get("observation")
+        state = observation.get("state") if isinstance(observation, Mapping) else None
+        instruction = state.get("instruction") if isinstance(state, Mapping) else None
+        if not _is_non_empty_string(instruction):
+            return None
     expected_request = {
         "episode_id": episode.get("episode_id"),
-        "instruction": task.get("instruction"),
+        "instruction": instruction,
         "suite": episode.get("suite"),
         "task_index": episode.get("task_index"),
         "rollout_index": episode.get("rollout_index"),
@@ -1015,7 +1031,7 @@ def _driver_observations_match(
     if not attempts:
         return True
     settling_steps = episode.get("settling_steps")
-    if not _is_positive_int(settling_steps) or not isinstance(reset, Mapping):
+    if not _settling(episode) or not isinstance(reset, Mapping):
         return False
     private_observation = reset.get("observation")
     if not isinstance(private_observation, Mapping):

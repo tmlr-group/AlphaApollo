@@ -16,6 +16,7 @@ import alphaapollo.workflows._robotics.deployment as robot_deployment
 import alphaapollo.workflows._robotics.methods as robot_methods
 import alphaapollo.workflows._robotics.run as run_module
 import alphaapollo.workflows.resources as resources_module
+from alphaapollo.common.execution.robotics.sources import VERSIONS
 from alphaapollo.common.generation.vla import (
     LIBERO_OPENPI_ADAPTER_IDENTITY,
     ROBOCASA_OPENPI_ADAPTER_IDENTITY,
@@ -235,7 +236,11 @@ def _real_robocasa_config(tmp_path: Path, prediction_horizon: int) -> dict[str, 
     profile.update(
         profile_id="test_robocasa_v1",
         benchmark="robocasa",
-        benchmark_revision="921c9a5736a8d0ea5589657898aadcfa55a6a195",
+        benchmark_revision=VERSIONS["robocasa"],
+        settling_steps=0,
+        initial_state_selection="task_stream",
+        simulator_seed=7,
+        simulator_seed_scope="task_environment",
         prediction_horizon=prediction_horizon,
     )
     environment = raw["environment"]
@@ -1365,6 +1370,10 @@ def test_canonical_robocasa_profile_pins_the_official_chunk_and_replan() -> None
     assert profile.benchmark == "robocasa"
     assert profile.prediction_horizon == 50
     assert profile.replan_steps == 5
+    assert profile.simulator_seed == 7
+    assert profile.simulator_seed_scope == "task_environment"
+    assert profile.initial_state_selection == "task_stream"
+    assert profile.settling_steps == 0
 
 
 def test_robocasa_managed_deployment_is_rejected_before_resource_startup(

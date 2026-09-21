@@ -435,3 +435,10 @@ public checkpoint label with `checkpoint_identity_verified: false`, so a
 `formal` scope is rejected rather than silently treated as verified. A valid
 diagnostic Episode may still have `task_success: false`; installation acceptance
 checks execution integrity, not model quality.
+
+## RoboCasa installation
+
+RoboCasa uses a separate harness-derived container. See
+[RoboCasa through the harness](robotics-harness.md) for installation, official
+protocol alignment and migration from fixed-scene datasets. The LIBERO commands
+above retain their existing environment.

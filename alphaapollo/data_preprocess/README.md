@@ -106,13 +106,13 @@ checkout.
 
 ## RoboCasa365 preparation
 
-`alphaapollo.data_preprocess.robotics.prepare_robocasa` prepares one
-`target50` suite of the official RoboCasa365 benchmark from the committed
-task-suite snapshot (see `robotics/UPSTREAM.md` for pins, protocol, and the
-regeneration procedure via `generate_robocasa_snapshot`). The earlier
-integration was retired by #368; this reintegration supersedes it. The last
-pre-reintroduction tree remains archived on `archive/robocasa` at commit
-`4a4bbdad` for historical reproduction.
+`alphaapollo.data_preprocess.robotics.prepare_robocasa` prepares one row per
+official target50 task from the small packaged registry catalog. Scene sampling
+belongs to the official Gym reset at runtime; preparation needs no simulator,
+assets or GPU. The Direct and Agent recipes share the OpenPI profile. Legacy
+fixed-scene datasets must be regenerated. See
+[the source and preparation guide](robotics/UPSTREAM.md) for pins and commands.
+
 ## Prepare LIBERO task metadata
 
 AlphaApollo pins the official LIBERO repository at `third_party/libero`. Initialize

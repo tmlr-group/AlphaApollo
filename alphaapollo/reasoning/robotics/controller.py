@@ -15,7 +15,7 @@ settling and completes each Driver attempt before assembling the result.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
@@ -152,8 +152,13 @@ class EpisodeSpec:
             object.__setattr__(self, name, _non_empty(getattr(self, name), path=f"$.{name}"))
         for name in ("task_index", "rollout_index", "initial_state_index", "reset_seed"):
             _non_negative_int(getattr(self, name), path=f"$.{name}")
-        for name in ("settling_steps", "prediction_horizon", "replan_steps", "policy_horizon"):
+        for name in ("prediction_horizon", "replan_steps", "policy_horizon"):
             _positive_int(getattr(self, name), path=f"$.{name}")
+        if isinstance(self.task, RobotTask) and self.task.benchmark == "robocasa":
+            if type(self.settling_steps) is not int or self.settling_steps != 0:
+                raise ValueError("robocasa requires settling_steps=0")
+        else:
+            _positive_int(self.settling_steps, path="$.settling_steps")
         if self.replan_steps > self.prediction_horizon:
             raise ValueError("$.replan_steps cannot exceed $.prediction_horizon")
         if self.requested_scope not in {"diagnostic", "formal"}:
@@ -390,6 +395,19 @@ class _EpisodeEvidenceError(RuntimeError):
         super().__init__(message)
 
 
+def _instruction(task: RobotTask, observation: RobotObservation) -> str:
+    if task.benchmark != "robocasa":
+        return task.instruction
+    state = observation.state
+    instruction = state.get("instruction") if isinstance(state, Mapping) else None
+    if not isinstance(instruction, str) or not instruction.strip():
+        raise _EpisodeProtocolError(
+            f"{task.benchmark} reset requires its actual public instruction",
+            stage=EpisodeFailureStage.RESET,
+        )
+    return instruction
+
+
 def _public_driver_request(
     spec: EpisodeSpec,
     observation: RobotObservation,
@@ -409,7 +427,7 @@ def _public_driver_request(
         ) from exc
     return DriverRequest(
         episode_id=spec.episode_id,
-        instruction=spec.task.instruction,
+        instruction=_instruction(spec.task, observation),
         suite=spec.suite,
         task_index=spec.task_index,
         rollout_index=spec.rollout_index,
@@ -488,7 +506,7 @@ def run_robot_episode(
 
         interaction = EpisodeInteraction(
             backend=backend,
-            task=spec.task,
+            task=replace(spec.task, instruction=_instruction(spec.task, reset.observation)),
             reset_context=reset_context,
             reset=reset,
             observation=observation,
@@ -527,7 +545,13 @@ def run_robot_episode(
                 if backend.success is True:
                     outcome = EpisodeOutcome.SUCCESS
                     terminal_reason = backend.termination_reason or "task_success"
-                elif backend.terminated or backend.truncated:
+                elif (backend.terminated or backend.truncated) and not (
+                    spec.task.benchmark == "robocasa"
+                    and interaction.horizon_exhausted
+                    and backend.truncated
+                    and backend.success is False
+                    and backend.termination_reason == "native_horizon"
+                ):
                     raise _EpisodeProtocolError(
                         "backend terminated without benchmark success before the "
                         "evaluator-owned policy horizon",
@@ -639,7 +663,13 @@ def run_robot_episode(
                             outcome = EpisodeOutcome.SUCCESS
                             terminal_reason = transition.termination_reason or "task_success"
                             break
-                        if transition.done:
+                        if transition.done and not (
+                            spec.task.benchmark == "robocasa"
+                            and interaction.horizon_exhausted
+                            and transition.truncated
+                            and transition.success is False
+                            and transition.termination_reason == "native_horizon"
+                        ):
                             raise _EpisodeProtocolError(
                                 "backend terminated without benchmark success before the "
                                 "evaluator-owned policy horizon",
@@ -854,26 +884,28 @@ def _validate_formal_reset_evidence(
             stage=EpisodeFailureStage.RESET,
         )
 
-    if "initial_success" not in info:
-        raise _EpisodeEvidenceError("formal reset evidence is missing initial_success")
-    if info["initial_success"] is not False:
-        raise _EpisodeProtocolError(
-            "formal reset evidence must record initial_success=false",
-            stage=EpisodeFailureStage.RESET,
-        )
+    # OpenPI samples a stream and checks success only after policy actions.
+    if spec.task.benchmark != "robocasa":
+        if "initial_success" not in info:
+            raise _EpisodeEvidenceError("formal reset evidence is missing initial_success")
+        if info["initial_success"] is not False:
+            raise _EpisodeProtocolError(
+                "formal reset evidence must record initial_success=false",
+                stage=EpisodeFailureStage.RESET,
+            )
 
-    if "initial_states_available" not in info:
-        raise _EpisodeEvidenceError("formal reset evidence is missing initial_states_available")
-    available = info["initial_states_available"]
-    if (
-        isinstance(available, bool)
-        or not isinstance(available, int)
-        or available <= spec.initial_state_index
-    ):
-        raise _EpisodeProtocolError(
-            "formal reset selected an unavailable Initial State",
-            stage=EpisodeFailureStage.RESET,
-        )
+        if "initial_states_available" not in info:
+            raise _EpisodeEvidenceError("formal reset evidence is missing initial_states_available")
+        available = info["initial_states_available"]
+        if (
+            isinstance(available, bool)
+            or not isinstance(available, int)
+            or available <= spec.initial_state_index
+        ):
+            raise _EpisodeProtocolError(
+                "formal reset selected an unavailable Initial State",
+                stage=EpisodeFailureStage.RESET,
+            )
 
     if "seed_lifecycle" not in info:
         raise _EpisodeEvidenceError("formal reset evidence is missing seed_lifecycle")

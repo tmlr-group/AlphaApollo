@@ -185,11 +185,10 @@ def _bind_robot_episode(task: object, options: Mapping[str, Any], backend: objec
         task_payload.get("benchmark"), "robotics task_payload.benchmark"
     ).strip()
     benchmark_key = benchmark.lower()
-    # No Backend owns a horizon on the merged contract (LIBERO rejects the
-    # field outright). The prepared value is not discarded:
-    # _resolve_robot_horizon honors it as the RobotEnvironment horizon, the
-    # sole enforcement owner.
-    backend_metadata.pop("max_episode_steps", None)
+    # RoboCasa checks its official registry horizon in the harness backend.
+    # Other backends leave the prepared budget to RobotEnvironment alone.
+    if benchmark_key != "robocasa":
+        backend_metadata.pop("max_episode_steps", None)
 
     # Simulator identity is evaluator-owned: it comes only from the prepared
     # payload or explicit environment configuration, never from the runtime's
@@ -253,11 +252,9 @@ def _resolve_robot_horizon(
 ) -> int | None:
     """Resolve the episode horizon from the run options and prepared payload.
 
-    A prepared payload may pin ``max_episode_steps``. Since the merged #329
-    contract removed every Backend-owned horizon, ``RobotEnvironment`` is the
-    sole enforcement owner for every benchmark:
-    the prepared value must reach it rather than being silently dropped, and
-    a conflicting explicit run configuration fails closed, mirroring
+    A prepared payload may pin ``max_episode_steps``. The prepared budget
+    reaches RobotEnvironment, while RoboCasa also verifies the native harness
+    horizon. Conflicting explicit run configuration fails closed, mirroring
     ``simulator_seed``.
     """
 
@@ -298,6 +295,17 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         perception_tool_spec,
     )
     from alphaapollo.common.execution.workspace import ArtifactStore
+
+    task_payload = getattr(task, "task_payload", {})
+    if isinstance(task_payload, Mapping) and task_payload.get("benchmark") == "robocasa":
+        metadata = task_payload.get("backend_metadata")
+        if task_payload.get("protocol") == "openpi" or (
+            isinstance(metadata, Mapping) and metadata.get("protocol") == "openpi"
+        ):
+            raise ConfigError(
+                "RoboCasa OpenPI task streams require execution.mode='robotics_evaluation' "
+                "to use the sampled reset instruction"
+            )
 
     allowed_tools = tuple(getattr(task, "tools", ()) or ())
     provider_names = _robotics_provider_names(options, allowed_tools, where="robotics task.tools")

@@ -18,7 +18,9 @@ from alphaapollo.common.execution.robotics.protocol import RobotProtocolError
 from alphaapollo.common.execution.tools import ExecutionContext, ToolRequest
 from alphaapollo.common.execution.tools.robotics import DirectPoseTool
 from alphaapollo.common.execution.workspace import ArtifactStore
-from tests.common.execution.robotics.test_robocasa_backend import _context, _Environment, _task
+from tests.common.execution.robotics.test_robocasa_harness import Wrapper
+from tests.common.execution.robotics.test_robocasa_harness import context as _context
+from tests.common.execution.robotics.test_robocasa_harness import task as _task
 
 
 class _Arm(SimpleNamespace):
@@ -95,14 +97,15 @@ class _Composite:
         return result
 
 
-class _MobileEnvironment(_Environment):
+class _MobileEnvironment:
     action_dim = 12
 
     def __init__(self):
-        super().__init__(succeeds_after=2)
+        self.steps = 0
         self.composite = _Composite()
         self.robots = [
             SimpleNamespace(
+                robot_model=SimpleNamespace(naming_prefix="robot0_"),
                 arms=("right",),
                 composite_controller=self.composite,
                 create_action_vector=self.composite.create_action_vector,
@@ -112,8 +115,10 @@ class _MobileEnvironment(_Environment):
         self.step_threads = []
 
     def reset(self):
+        self.steps = 0
         return {
-            **super().reset(),
+            "robot0_base_pos": [0.0, 0.0, 0.0],
+            "robot0_base_quat": [0.0, 0.0, 0.0, 1.0],
             "robot0_eef_pos": [0.0, 0.1, 0.2],
             "robot0_eef_quat": [0.0, 0.0, 0.0, 1.0],
         }
@@ -133,14 +138,76 @@ class _MobileEnvironment(_Environment):
         )
 
 
-@pytest.fixture
-def mobile_episode(tmp_path):
-    env = _MobileEnvironment()
-    backend = RoboCasaBackend(
-        environment_factory=lambda task, seed: env,
+class _MobileWrapper(Wrapper):
+    """Constructed Gym mapping at the pinned revision; native slices are reordered."""
+
+    def __init__(self, native):
+        super().__init__()
+        self.unwrapped.env = native
+        self.raw = {}
+
+    def observation(self):
+        from scipy.spatial.transform import Rotation
+
+        base = Rotation.from_quat(self.raw["robot0_base_quat"])
+        position = np.asarray(self.raw["robot0_eef_pos"]) - self.raw["robot0_base_pos"]
+        return {
+            **super().observation(),
+            "state.base_position": np.asarray(self.raw["robot0_base_pos"]),
+            "state.base_rotation": base.as_quat(),
+            "state.end_effector_position_relative": base.inv().apply(position),
+            "state.end_effector_rotation_relative": (
+                base.inv() * Rotation.from_quat(self.raw["robot0_eef_quat"])
+            ).as_quat(),
+        }
+
+    def reset(self, seed=None):
+        self.raw = self.unwrapped.env.reset()
+        return super().reset(seed=seed)
+
+    def step(self, named):
+        native = self.unwrapped.env
+        commands = {
+            "right": np.concatenate(
+                (named["action.end_effector_position"], named["action.end_effector_rotation"])
+            ),
+            "right_gripper": -1 if named["action.gripper_close"][0] < 0.5 else 1,
+            "base": named["action.base_motion"][:3],
+            "torso": named["action.base_motion"][3:],
+        }
+        values = np.zeros(native.action_dim)
+        for part, (start, end) in native.composite._action_split_indexes.items():
+            values[start:end] = commands[part]
+        values[-1] = -1 if named["action.control_mode"][0] < 0.5 else 1
+        raw, _, _, _ = native.step(values)
+        self.raw.update(raw)
+        result = super().step(named)
+        assert self.steps == native.steps
+        return result
+
+
+def _make_backend(native, tmp_path, monkeypatch):
+    upstream = pytest.importorskip("vla_eval.benchmarks.robocasa365.benchmark")
+    from alphaapollo.common.execution.robotics.backends.robocasa.protocol import Benchmark
+
+    monkeypatch.setattr(upstream, "_task_horizon", lambda name: 4)
+    monkeypatch.setattr(
+        upstream,
+        "_task_registry",
+        lambda: {"atomic_seen": ["CoffeeSetupMug"], "composite_seen": [], "composite_unseen": []},
+    )
+    monkeypatch.setattr(Benchmark, "_make_env", lambda self, name: _MobileWrapper(native))
+    return RoboCasaBackend(
+        factory=Benchmark,
         artifact_store=ArtifactStore(tmp_path / "artifacts"),
         image_encoder=lambda image: b"fixture image",
     )
+
+
+@pytest.fixture
+def mobile_episode(tmp_path, monkeypatch):
+    env = _MobileEnvironment()
+    backend = _make_backend(env, tmp_path, monkeypatch)
     episode = BackendRobotEpisode(backend=backend, task=_task(), reset_context=_context())
     episode.reset()
     try:
@@ -191,16 +258,13 @@ def test_mobile_composite_maps_named_arm_and_holds_base_on_simulator_thread(mobi
     assert env.step_threads[0] != threading.get_ident()
 
 
-def test_basic_composite_has_no_extra_mode_dimension(mobile_episode):
+def test_basic_composite_is_rejected_before_gym_can_drop_its_mode(mobile_episode):
     env, backend, _ = mobile_episode
     env.composite.name = "BASIC"
-    env.composite.part_controllers["right"]._goal_update_mode = "achieved"
-    env.action_dim = backend._action_dim = 11
-    backend.execute(_pose())
-    assert len(env.actions[0]) == 11
-    assert env.actions[0][:4].tolist() == [0, 0, 0, 0]
-    assert env.actions[0][-1] == 1
-    assert "base_mode" not in env.composite.commands[0]
+    env.action_dim = 11
+    with pytest.raises(RobotProtocolError, match="HYBRID_MOBILE_BASE"):
+        backend.execute(_pose())
+    assert env.actions == []
 
 
 @pytest.mark.parametrize(
@@ -244,7 +308,7 @@ def test_unsupported_mobile_control_never_steps(mobile_episode, fault):
     elif fault == "overlapping_slices":
         composite._action_split_indexes["right"] = (3, 9)
     elif fault == "wrong_dimension":
-        backend._action_dim = 13
+        env.action_dim = 13
     elif fault == "ignored_gripper":
         env.robots[0].create_action_vector = lambda commands: np.zeros(12)
     elif fault == "absolute_arm":

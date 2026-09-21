@@ -80,7 +80,7 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/robotics/` owns only policy-free robot contracts and Backend
   capabilities. `episode.py` adapts a private `RobotBackend` to the public
   `RobotEpisode` interface; `orientation.py` owns stored-to-planner-visible
-  raster and pixel transforms; `protocol.py`, `schemas.py`, `geometry.py`, and
+  raster and pixel transforms; ``protocol.py``, `schemas.py`, `geometry.py`, and
   `backends/` define the remaining shared primitives. Evaluation controllers,
   interactions, evaluation methods, Profiles, manifests, and metrics live under
   `alphaapollo.reasoning.robotics` and are not re-exported from Common.
@@ -155,3 +155,28 @@ global schema package.
 
 See the canonical [architecture design](../../docs/design/refactor/ARCHITECTURE.md)
 and [group merge guide](../../docs/design/refactor/MERGE-GUIDE.md).
+
+## Benchmark backend layout
+
+A benchmark package keeps its public Backend export in `__init__.py`. Use these
+single-word module names when the corresponding responsibility needs a file:
+
+| Module | Responsibility |
+| --- | --- |
+| `adapter.py` | Implement RobotBackend: task validation, reset, actions and lifecycle. |
+| `protocol.py` | Align the upstream harness with the benchmark's official evaluation rules. |
+| `observation.py` | Convert images and robot state; retain depth and camera geometry. |
+| `runtime.py` | Verify simulator versions and imported source locations. |
+| `tasks.py` | Resolve task registries and initial states, when this outgrows `adapter.py`. |
+
+RoboCasa implements the first four modules under `execution/robotics/backends/robocasa/`.
+Its public import remains `alphaapollo.common.execution.robotics.backends.robocasa.RoboCasaBackend`.
+The existing LIBERO backend already contains these responsibilities in one file;
+its implementation stays unchanged until its separate harness migration. Do not
+create empty modules just to match the layout.
+
+Shared `backends/harness.py` loads the pinned harness and owns simulator-thread
+lifetime. `robotics/sources.py` reads the shared `robotics/versions.json` manifest
+and locates sources when requested; benchmark-specific validation
+belongs in each `runtime.py`. `robotics/containers.py` owns the isolated image.
+See [RoboCasa installation and scope](../../docs/environments/robotics-harness.md).

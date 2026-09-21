@@ -41,6 +41,7 @@ test = [
     "mcp>=1.27,<2",
 ]
 dev = [
+    "tomli>=2,<3; python_version < '3.11'",
     "openai>=1.0",
     "pytest>=7.0",
     "pillow>=10",
@@ -141,6 +142,7 @@ alphaapollo-openpi-libero = "alphaapollo.common.generation.vla.serving.openpi:ma
 include-package-data = true
 
 [tool.setuptools.package-data]
+"alphaapollo.common.execution.robotics" = ["versions.json"]
 "alphaapollo.common.execution.tools.robotics.serving" = ["README.md"]
 "alphaapollo.common.generation.vla.serving.openpi" = ["*.sh", "README.md"]
 "alphaapollo.configs" = ["**/*.yaml"]

@@ -789,3 +789,12 @@ execution and VLA inference use deterministic fixtures; this verifies tool
 integration, not LIBERO policy quality or a GPU benchmark score. Network proxy
 settings, if required, belong to the invoking process; keep localhost in
 `NO_PROXY` so the Environment bridge remains local.
+
+## RoboCasa harness integration
+
+RoboCasa Direct and Agent evaluation use the official task reset stream through
+its harness-backed backend. See [setup and migration](../../docs/environments/robotics-harness.md).
+Use the `robocasa365_openpi_pi05_direct.yaml` or
+`robocasa365_openpi_pi05_agentic.yaml` run leaf. Existing fixed-scene prepared
+datasets must be rebuilt. Evaluation is serial; begin at rollout zero and do
+not resume a partially consumed task stream.

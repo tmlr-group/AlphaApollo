@@ -427,6 +427,10 @@ def _run_robotics_evaluation_replica(
         materialized,
         driver_identity="pending-run-manifest",
     )
+    if profile.initial_state_selection == "task_stream" and should_resume:
+        raise ConfigError(
+            "RoboCasa task_stream cannot resume without restoring simulator RNG state"
+        )
     dataset_identity = _robotics_dataset_identity(
         normalized,
         materialized,
