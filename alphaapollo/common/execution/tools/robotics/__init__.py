@@ -2,6 +2,19 @@
 
 from __future__ import annotations
 
+from alphaapollo.common.execution.tools.robotics.action_requirements import (
+    CONTROL_ARM_ACTION_REQUIREMENTS,
+    EEF_POSE_WORLD_ACTION,
+    PRIMITIVE_ACTION_LAYOUT,
+    PRIMITIVE_ACTION_REQUIREMENTS,
+    ActionCapabilityError,
+    ActionCapabilityMatch,
+    RobotActionRequirements,
+    match_action_capabilities,
+    merge_action_requirements,
+    require_action_capabilities,
+    vla_action_requirements,
+)
 from alphaapollo.common.execution.tools.robotics.catalog import (
     FINISH_SPEC,
     FINISH_TOOL_SOURCE,
@@ -47,19 +60,6 @@ from alphaapollo.common.execution.tools.robotics.primitives import (
     SET_GRIPPER_SPEC,
     PrimitiveFault,
     PrimitiveTools,
-)
-from alphaapollo.common.execution.tools.robotics.robot_action_requirements import (
-    CONTROL_ARM_ACTION_REQUIREMENTS,
-    EEF_POSE_WORLD_ACTION,
-    PRIMITIVE_ACTION_LAYOUT,
-    PRIMITIVE_ACTION_REQUIREMENTS,
-    ActionCapabilityError,
-    ActionCapabilityMatch,
-    RobotActionRequirements,
-    match_action_capabilities,
-    merge_action_requirements,
-    require_action_capabilities,
-    vla_action_requirements,
 )
 from alphaapollo.common.execution.tools.robotics.vla import (
     VLA_ACT_SPEC,

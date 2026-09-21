@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from alphaapollo.common.execution.robotics import RobotActionCapabilities
-from alphaapollo.common.execution.tools.robotics.robot_action_requirements import (
+from alphaapollo.common.execution.tools.robotics.action_requirements import (
     RobotActionRequirements,
     require_action_capabilities,
     vla_action_requirements,

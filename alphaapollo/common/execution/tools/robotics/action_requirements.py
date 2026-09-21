@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from alphaapollo.common.execution.robotics.robot_action_capabilities import (
+from alphaapollo.common.execution.robotics.action_capabilities import (
     RobotActionCapabilities,
     RobotActionComponent,
     RobotActionLayout,

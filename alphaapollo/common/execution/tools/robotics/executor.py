@@ -18,6 +18,16 @@ from alphaapollo.common.execution.tools.base import (
     ToolResponse,
 )
 from alphaapollo.common.execution.tools.robotics._shared import runtime_failure
+from alphaapollo.common.execution.tools.robotics.action_requirements import (
+    CONTROL_ARM_ACTION_REQUIREMENTS,
+    PRIMITIVE_ACTION_REQUIREMENTS,
+    ActionCapabilityError,
+    ActionCapabilityMatch,
+    RobotActionRequirements,
+    merge_action_requirements,
+    require_action_capabilities,
+    vla_action_requirements,
+)
 from alphaapollo.common.execution.tools.robotics.catalog import (
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_TOOL_SPECS,
@@ -30,16 +40,6 @@ from alphaapollo.common.execution.tools.robotics.perception import (
     PerceptionTools,
 )
 from alphaapollo.common.execution.tools.robotics.primitives import PrimitiveTools
-from alphaapollo.common.execution.tools.robotics.robot_action_requirements import (
-    CONTROL_ARM_ACTION_REQUIREMENTS,
-    PRIMITIVE_ACTION_REQUIREMENTS,
-    ActionCapabilityError,
-    ActionCapabilityMatch,
-    RobotActionRequirements,
-    merge_action_requirements,
-    require_action_capabilities,
-    vla_action_requirements,
-)
 from alphaapollo.common.execution.tools.robotics.vla import (
     MAX_ACTIONS_LIMIT,
     VLAActTool,

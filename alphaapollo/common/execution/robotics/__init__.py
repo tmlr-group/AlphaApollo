@@ -1,5 +1,12 @@
 """Policy-free robot capabilities, data contracts, and Backend primitives."""
 
+from alphaapollo.common.execution.robotics.action_capabilities import (
+    RobotActionCapabilities,
+    RobotActionCapabilityProvider,
+    RobotActionComponent,
+    RobotActionLayout,
+    read_robot_action_capabilities,
+)
 from alphaapollo.common.execution.robotics.episode import BackendRobotEpisode
 from alphaapollo.common.execution.robotics.orientation import (
     PlannerImageTransform,
@@ -16,13 +23,6 @@ from alphaapollo.common.execution.robotics.protocol import (
     RobotProtocolError,
     is_robot_episode,
     is_robot_inspection_episode,
-)
-from alphaapollo.common.execution.robotics.robot_action_capabilities import (
-    RobotActionCapabilities,
-    RobotActionCapabilityProvider,
-    RobotActionComponent,
-    RobotActionLayout,
-    read_robot_action_capabilities,
 )
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,

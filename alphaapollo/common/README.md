@@ -84,7 +84,7 @@ primitive. Their filenames are kept stable for import compatibility:
   Podman runners and shell tools depend on this lower-level primitive instead
   of sandbox backends importing tool builtins.
 - `execution/robotics/` owns only policy-free robot contracts and Backend
-  capabilities. `robot_action_capabilities.py` owns the optional reset-scoped native
+  capabilities. `action_capabilities.py` owns the optional reset-scoped native
   action facts; `episode.py` adapts a private `RobotBackend` to the public
   `RobotEpisode` interface without adding that optional extension to its five
   required methods. `orientation.py` owns stored-to-planner-visible raster and
@@ -119,7 +119,7 @@ primitive. Their filenames are kept stable for import compatibility:
   The external runtime content module re-exports these converters for compatibility.
 - `execution/tools/robotics/__init__.py` keeps the public tool imports. Its
   `catalog.py` owns the executable, finish, and observation declarations;
-  `robot_action_requirements.py` owns action requirements and their one matcher;
+  `action_requirements.py` owns action requirements and their one matcher;
   `executor.py` binds granted tool families and dispatches through one cleanup
   owner. The [action capability contract](../../docs/design/robotics-action-capabilities.md)
   records the support and refusal matrix. `build_robotics_tool_executors`
