@@ -334,9 +334,8 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
     def _step(self, values: tuple[float, ...]) -> RobotTransition:
         try:
             benchmark = self._benchmark
-            asyncio.run(benchmark.apply_action({"actions": list(values)}))
+            result = benchmark.execute_action({"actions": list(values)})
             steps = self._state.episode_steps_used + 1
-            result = benchmark.result()
             done = bool(result.done)
             if benchmark.steps() != steps or done != (
                 bool(result.info["success"]) or steps >= self._horizon

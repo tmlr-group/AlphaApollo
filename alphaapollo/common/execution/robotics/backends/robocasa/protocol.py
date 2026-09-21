@@ -153,6 +153,17 @@ class Benchmark(RoboCasa365Benchmark):
         """The latest start/step result recorded by the upstream runner."""
         return self._last_result
 
+    def execute_action(self, action: dict[str, Any]) -> StepResult:
+        """Step synchronously and return the result explicitly.
+
+        The upstream async runner's ``apply_action`` body is exactly this
+        store-plus-nothing wrapper; the synchronous simulator needs no event
+        loop per step. ``start_episode`` keeps its one-shot async call so the
+        upstream recorder lifecycle stays intact.
+        """
+        self._last_result = self.step(action)
+        return self._last_result
+
     def horizon(self) -> int:
         return self._horizon
 
