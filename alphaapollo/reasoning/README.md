@@ -43,7 +43,9 @@ reasoning/
 │   │       ├── outcome.py          # the run outcome contract and its validation
 │   │       ├── runner.py           # the episode runner, its memory seam, tool wiring
 │   │       └── workflow_runner.py  # sequential stages borrowing one episode and total turn budget
-│   ├── manifests.py                # run manifests and Episode resume validation
+│   ├── manifests.py                # identities, serialization, live projection and cache facade
+│   ├── episode_validation.py       # untrusted format/ledger validation and structured rejection
+│   ├── result_semantics.py         # pure verdict semantics shared by live and stored results
 │   └── metrics.py                  # task/Suite/formal score aggregation
 └── verification/
     ├── base.py                     # VerificationRequest/Result and the Verifier ABC
@@ -109,3 +111,18 @@ the store, so evidence that no longer matches its content fails closed.
 `AgentVerifier` never certifies. A certified answer that is nonetheless wrong
 is a verifier false positive and is counted separately, because otherwise it
 reads as ordinary model error.
+
+The storage boundary is `robotics.episode_validation`: `parse_episode_evidence`
+accepts JSON text/bytes and `validate_episode_evidence` accepts a parsed document.
+Both return `EpisodeProjection` or `EpisodeEvidenceRejection(code, path)`.
+The existing `manifests.project_episode_evidence` wrapper uses that validator and
+preserves its cache-miss and debug-logging behavior. File I/O and digest checks
+remain in Workflows. `result_semantics` only projects the verdict of an already
+validated result; it does not replace storage shape, identity or ledger checks.
+
+Live `EpisodeResult` serialization remains independent of the storage validator,
+so protocol-invalid diagnostic traces can still be written. Episode v5, execution
+extension v1, manifest identity and historical count meanings are unchanged.
+RoboCasa zero-settling and reset-derived public instruction validation introduced
+in #550 remain part of the storage validator. Accounting and offline reporting
+are separate follow-up changes.
