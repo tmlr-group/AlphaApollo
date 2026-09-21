@@ -84,6 +84,17 @@ retry, persistence, or memory-acceptance policies. File-loading and digest
 failures rejected by Workflows before this validator remain outside this
 logger's scope; these messages are not a complete storage-status protocol.
 
+Call `robotics.manifests.validate_episode_evidence` when a consumer needs the
+rejection reason directly. It returns `EpisodeProjection` or
+`EpisodeEvidenceRejection(code, path)` without logging. The existing
+`project_episode_evidence` cache wrapper calls this same validator, logs the safe
+reason at DEBUG and maps a rejection to `None`.
+
+File I/O, JSON decoding and digest checks remain Workflow responsibilities.
+Live result serialization does not call the storage validator, so an invalid
+execution's diagnostic trace can still be saved. Episode v5, manifest identity,
+scoring and cache behavior are unchanged.
+
 ## Multimodal request history
 
 Native runtimes may set

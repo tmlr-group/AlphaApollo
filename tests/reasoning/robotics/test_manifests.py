@@ -250,11 +250,11 @@ def test_episode_rejection_identifies_the_failed_boundary_without_changing_cache
     target[field_path[-1]] = value
     original = copy.deepcopy(payload)
 
-    rejected = manifests_module._project_episode_evidence(
+    rejected = manifests_module.validate_episode_evidence(
         payload, expected_fingerprint=fingerprint, evaluator_identity="evaluator-v1"
     )
 
-    assert isinstance(rejected, manifests_module._EpisodeEvidenceRejection)
+    assert isinstance(rejected, manifests_module.EpisodeEvidenceRejection)
     assert (rejected.code, rejected.path) == (code, path)
     assert (
         project_episode_evidence(
@@ -270,7 +270,7 @@ def test_episode_rejection_preserves_successful_projection_and_argument_error_or
     payload = build_episode_evidence_payload(result, evaluator_identity="evaluator-v1")
     fingerprint = robot_episode_fingerprint(payload["episode"])
     assert fingerprint is not None
-    assert manifests_module._project_episode_evidence(
+    assert manifests_module.validate_episode_evidence(
         payload, expected_fingerprint=fingerprint
     ) == project_episode_result(result)
     # A malformed root was already a cache miss before caller argument checks.
@@ -596,3 +596,64 @@ def test_legacy_constructed_results_do_not_fabricate_execution_identity():
     assert payload["execution"]["episode_execution_id"] is None
     assert payload["execution"]["retry_ordinal"] is None
     assert payload["execution"]["coverage"] == "unavailable"
+
+
+@pytest.mark.parametrize("success", [True, False])
+@pytest.mark.parametrize("tamper", [True, False])
+def test_robocasa_zero_settling_and_sampled_instruction_have_structured_validation(success, tamper):
+    """Constructed backend tests the #550 contract without requiring its harness."""
+    from dataclasses import replace
+
+    from alphaapollo.common.execution.robotics import RobotAction, RobotObservation, RobotTransition
+    from alphaapollo.common.execution.robotics.backends import FakeBackend
+    from alphaapollo.reasoning.robotics.controller import DriverDecision, run_robot_episode
+    from alphaapollo.reasoning.robotics.manifests import (
+        build_episode_evidence_payload,
+        project_episode_result,
+        robot_episode_fingerprint,
+    )
+
+    original = _spec()
+    spec = replace(
+        original,
+        task=replace(original.task, benchmark="robocasa"),
+        settling_steps=0,
+        policy_horizon=1,
+        prediction_horizon=1,
+    )
+    observation = RobotObservation(state={"instruction": "sampled public task"})
+    backend = FakeBackend(
+        initial_observation=observation,
+        transitions=(
+            RobotTransition(
+                observation=observation,
+                steps_used=1,
+                success=success,
+                terminated=success,
+                truncated=not success,
+                termination_reason="task_success" if success else "native_horizon",
+            ),
+        ),
+    )
+
+    class Driver:
+        def decide(self, request):
+            assert request.instruction == "sampled public task"
+            return DriverDecision(
+                actions=(RobotAction(kind="continuous", arguments={"values": [0.1]}),)
+            )
+
+    result = run_robot_episode(spec, Driver(), backend)
+    assert result.correct is success, result.error
+    payload = build_episode_evidence_payload(result, evaluator_identity="constructed")
+    if tamper:
+        payload["driver_attempts"][0]["request"]["instruction"] = spec.task.instruction
+    projection = manifests_module.validate_episode_evidence(
+        payload, expected_fingerprint=robot_episode_fingerprint(spec.to_dict())
+    )
+    if tamper:
+        assert projection == manifests_module.EpisodeEvidenceRejection(
+            "invalid_driver_ledger", "$.driver_attempts"
+        )
+    else:
+        assert projection == project_episode_result(result)
