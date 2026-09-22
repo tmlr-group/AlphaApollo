@@ -88,6 +88,29 @@ class AlgoTuneVerifier(Verifier):
     def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:
         return [self._verify(request) for request in requests]
 
+    def preflight(self, task_id: str) -> Mapping[str, Any]:
+        """Bind one selected task and its official data without scoring it.
+
+        This check deliberately does not import the task implementation or probe
+        its task-specific interpreter dependencies. The official evaluator remains
+        the authority for those dependencies when the candidate is scored.
+        """
+
+        selected = validate_task_id(task_id)
+        try:
+            task = self._task_inputs[selected]
+        except KeyError as exc:
+            raise ValueError(f"unknown AlgoTune task_id {selected!r}") from exc
+        return {
+            "benchmark": BENCHMARK_NAME,
+            "task_id": selected,
+            "score_direction": task.metadata["score_direction"],
+            "source_revision": self._source_revision,
+            "dataset_provenance": self._resolve_dataset_provenance(selected),
+            "task_interpreter_dependencies_checked": False,
+            "status": "ready",
+        }
+
     def _verify(self, request: VerificationRequest) -> VerificationResult:
         task_id = _request_task_id(request.metadata)
         try:
