@@ -264,7 +264,13 @@ def test_markdown_names_duplicate_and_unplanned_record_exclusions(tmp_path):
 def test_bundle_exports_distinct_rollouts_without_video_and_unknown_times(tmp_path):
     from alphaapollo.workflows.visualize import export_robotics_bundle
     from demo.adapters.vla_view import build_vla_view
-    from demo.ui.components import vla_comparison, vla_step_details, vla_workflow
+    from demo.ui.components import (
+        vla_comparison,
+        vla_loop_summary,
+        vla_step_details,
+        vla_task_summary,
+        vla_workflow,
+    )
 
     root, report = _run(tmp_path)
     output = tmp_path / "bundle"
@@ -283,6 +289,11 @@ def test_bundle_exports_distinct_rollouts_without_video_and_unknown_times(tmp_pa
         )
         assert 'data-time="0' not in vla_comparison(view)
         assert vla_workflow(view) and vla_step_details(view)
+        assert "None VLA calls" not in vla_loop_summary(view)
+        assert "unknown VLA calls" in vla_loop_summary(view)
+        assert "EVALUATION EVIDENCE" in vla_comparison(view)
+        assert view["instance_identity"]["task"]["benchmark"].upper() in vla_task_summary(view)
+        assert "LIBERO-PRO" not in vla_task_summary(view)
 
 
 def test_bundle_joins_execution_identity_and_keeps_missing_video_visible(tmp_path):
