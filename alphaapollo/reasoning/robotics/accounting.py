@@ -64,6 +64,13 @@ def _require(condition: bool, code: str, path: str) -> None:
         raise _Rejected(code, path)
 
 
+def _valid_duration(seconds: Any) -> bool:
+    try:
+        return type(seconds) in {int, float} and math.isfinite(seconds) and seconds >= 0
+    except OverflowError:
+        return False
+
+
 def _project(evidence: Mapping[str, Any]) -> dict:
     metrics = {
         name: _metric(None, name, "unavailable", "boundary_not_observed") for name in _METRICS
@@ -230,8 +237,7 @@ def _project(evidence: Mapping[str, Any]) -> dict:
                 _require(row.get("parent_id") in handler_parents, "handler_without_dispatch", path)
             seconds = row.get("local_wall_seconds")
             _require(
-                seconds is None
-                or (type(seconds) in {int, float} and math.isfinite(seconds) and seconds >= 0),
+                seconds is None or _valid_duration(seconds),
                 "invalid_duration",
                 path,
             )
@@ -400,9 +406,7 @@ def _project(evidence: Mapping[str, Any]) -> dict:
                 ("alphaapollo.openpi", "server_policy_infer"),
                 ("alphaapollo.sam3", "model_forward"),
             }
-            and type(receipt.get("reported_wall_seconds")) in {int, float}
-            and math.isfinite(receipt["reported_wall_seconds"])
-            and receipt["reported_wall_seconds"] >= 0,
+            and _valid_duration(receipt.get("reported_wall_seconds")),
             "invalid_service_receipt",
             "$.occurrences.service_receipt",
         )
