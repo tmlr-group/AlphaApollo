@@ -1375,15 +1375,17 @@ def _domain_workflow(
 def vla_task_summary(view: dict | None) -> str:
     if view is None:
         return ""
+    identity = view.get("instance_identity", {})
+    benchmark = identity.get("benchmark") or identity.get("task", {}).get("benchmark")
     return _domain_task_summary(
         index=DOMAIN_INDEX["vla"],
         domain="VLA",
         heading="Embodied task execution",
-        intro="Task context and control workflow precede the synchronized video comparison.",
+        intro="Task context, recorded video, and execution evidence for each condition.",
         task_title=view["case_title"],
         task_copy=view["task_instruction"],
         facts=(
-            ("benchmark", "LIBERO-PRO"),
+            ("benchmark", str(benchmark).upper() if benchmark else "UNKNOWN"),
             ("case", view["case_id"]),
             ("conditions", len(view["conditions"])),
             ("success criterion", "official environment completion"),
@@ -1438,11 +1440,13 @@ def vla_loop_summary(view: dict) -> str:
             if condition["official_success"]
             else "NOT SUCCESSFUL"
         )
+        steps = condition["environment_steps"]
+        calls = condition["vla_calls"]
         cards.append(
             f"""<article class=loop-summary-card><span>{esc(condition["display_name"])}</span>
   <b>{result}</b><p>{esc(condition["termination_reason"])}</p>
-  <div><small>{esc(condition["environment_steps"])} env steps</small>
-    <small>{esc(condition["vla_calls"])} VLA calls</small>
+  <div><small>{esc(steps if steps is not None else "unknown")} env steps</small>
+    <small>{esc(calls if calls is not None else "unknown")} VLA calls</small>
     <small>{esc(_seconds(condition["wall_time_s"]))}</small></div></article>"""
         )
     return f"""<div class=loop-summary-grid aria-label="VLA condition loop summary">
@@ -1902,7 +1906,11 @@ def vla_comparison(view: dict) -> str:
     """Render a real normalized VLA bundle in the shared Workbench shell."""
 
     runs = "".join(_vla_run(condition) for condition in view["conditions"])
-    eligibility = "HISTORICAL REFERENCE"
+    eligibility = (
+        "EVALUATION EVIDENCE"
+        if view["comparison_status"] == "single_run"
+        else "HISTORICAL REFERENCE"
+    )
     if view["positive_demo_eligibility"]:
         eligibility = "VERIFIED AGENTIC WIN"
     return f"""<section class=domain-section data-section=results>
@@ -1956,7 +1964,8 @@ def _vla_run(condition: dict) -> str:
     )
     metric_cards = "".join(
         f'<div><span>{esc(label)}</span><b title="{esc(value)}">{esc(value)}</b></div>'
-        for label, value in metrics
+        for label, raw_value in metrics
+        for value in ("unknown" if raw_value is None else raw_value,)
     )
     tools = ", ".join(condition["tool_grant"]) or "tool grant unavailable"
     media = (
@@ -1970,8 +1979,8 @@ def _vla_run(condition: dict) -> str:
   <div class=vla-run-body><div class=vla-video-column><div class=vla-video-wrap>
     {media}
     <span class=vla-phase>FULL REPLAY · {esc(_seconds(video["duration_s"]))}</span></div></div>
-    <section class=vla-stream><div class=vla-stream-head><b>LLM OUTPUT TRAJECTORY</b>
-      <span>{condition["event_count"]} normalized events</span></div>
+    <section class=vla-stream><div class=vla-stream-head><b>EXECUTION TRAJECTORY</b>
+      <span>{condition["event_count"]} recorded events</span></div>
       <div class=vla-events>{events}</div></section></div>
   <div class=vla-metrics>{metric_cards}</div>
   <div class=vla-timeline>{segments}<i class=vla-cursor></i></div>
