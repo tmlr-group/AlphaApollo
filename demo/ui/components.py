@@ -1395,8 +1395,8 @@ def vla_task_summary(view: dict | None) -> str:
 def vla_workflow(view: dict | None) -> str:
     if view is None:
         return ""
-    agentic, direct = view["conditions"]
-    total_steps = sum(int(one["environment_steps"] or 0) for one in view["conditions"])
+    steps = [one["environment_steps"] for one in view["conditions"]]
+    total_steps = sum(steps) if all(value is not None for value in steps) else "UNKNOWN"
     workflow = _domain_workflow(
         title="Observation → reasoning → action → environment feedback",
         copy=(
@@ -1412,14 +1412,17 @@ def vla_workflow(view: dict | None) -> str:
             ("Verify outcome", "The environment records official success and termination reason."),
         ),
     )
-    agentic_tools = ", ".join(agentic["tool_grant"]) or "no tools"
-    direct_tools = ", ".join(direct["tool_grant"]) or "no tools"
-    branches = f"""<div class=workflow-branches>
-  <div class=workflow-branch><b>{esc(agentic["display_name"])}</b> ·
-    {esc(agentic_tools)} · {esc(agentic["vla_calls"])} VLA calls</div>
-  <div class="workflow-branch direct"><b>{esc(direct["display_name"])}</b> ·
-    {esc(direct_tools)} · {esc(direct["vla_calls"])} VLA calls</div>
-</div>"""
+    branches = (
+        "<div class=workflow-branches>"
+        + "".join(
+            f"<div class=workflow-branch><b>{esc(condition['display_name'])}</b> · "
+            f"{esc(', '.join(condition['tool_grant']) or 'tool grant unavailable')} · "
+            f"{esc(condition['vla_calls'] if condition['vla_calls'] is not None else 'unknown')}"
+            " VLA calls</div>"
+            for condition in view["conditions"]
+        )
+        + "</div>"
+    )
     return workflow.replace("</section>", branches + "</section>")
 
 
@@ -1428,7 +1431,13 @@ def vla_loop_summary(view: dict) -> str:
 
     cards = []
     for condition in view["conditions"]:
-        result = "SUCCESS" if condition["official_success"] else "NOT SUCCESSFUL"
+        result = (
+            "UNKNOWN"
+            if condition["official_success"] is None
+            else "SUCCESS"
+            if condition["official_success"]
+            else "NOT SUCCESSFUL"
+        )
         cards.append(
             f"""<article class=loop-summary-card><span>{esc(condition["display_name"])}</span>
   <b>{result}</b><p>{esc(condition["termination_reason"])}</p>
@@ -1447,10 +1456,22 @@ def vla_step_details(view: dict) -> str:
     groups = []
     for condition in view["conditions"]:
         cards = []
+        if condition.get("accounting") is not None:
+            accounting = condition["accounting"]
+            cards.append(
+                "<details class=math-step><summary>Execution accounting · "
+                f"{esc(accounting['status'])} · {esc(accounting['scope'])}</summary>"
+                "<div class=math-step-body><pre>"
+                f"{esc(json.dumps(accounting, indent=2))}</pre></div></details>"
+            )
         for index, event in enumerate(condition["events"], start=1):
             status_class = "valid" if event["status"] == "complete" else ""
             end = event["end_time_s"]
-            duration = "—" if end is None else _seconds(max(0, end - event["time_s"]))
+            duration = (
+                "—"
+                if end is None or event["time_s"] is None
+                else _seconds(max(0, end - event["time_s"]))
+            )
             stats = "".join(
                 (
                     _math_stat("time", _seconds(event["time_s"])),
@@ -1888,18 +1909,30 @@ def vla_comparison(view: dict) -> str:
 <header class=section-head><div>
   <span class=section-kicker>EXECUTION RESULTS</span>
   <h3>Condition comparison</h3>
-  <p>Two control paths, synchronized event semantics, and auditable outcomes.</p></div>
+  <p>Recorded control paths and auditable outcomes.</p></div>
   <b>{eligibility}</b></header>
 <div class=vla-notice>{esc(view["provenance_notice"])}</div>
-<div class=vla-case-head><div><span class=hero-kicker>{esc(view["case_id"])} · LIBERO-PRO</span>
+<div class=vla-case-head><div><span class=hero-kicker>{esc(view["case_id"])}</span>
   <h3>{esc(view["case_title"])}</h3><p>{esc(view["task_instruction"])}</p></div>
   <span class=source-chip>{esc(view["comparison_status"]).replace("_", " ")}</span></div>
 <div class=vla-runs>{runs}</div>{_vla_sync_script()}</section>"""
 
 
 def _vla_run(condition: dict) -> str:
-    result = "success" if condition["official_success"] else "failure"
-    result_label = "official success" if condition["official_success"] else "not successful"
+    result = (
+        "unknown"
+        if condition["official_success"] is None
+        else "success"
+        if condition["official_success"]
+        else "failure"
+    )
+    result_label = (
+        "outcome unavailable"
+        if condition["official_success"] is None
+        else "official success"
+        if condition["official_success"]
+        else "not successful"
+    )
     events = "".join(_vla_event(event) for event in condition["events"])
     video = condition["video"]
     duration = float(video["duration_s"] or 0)
@@ -1911,10 +1944,13 @@ def _vla_run(condition: dict) -> str:
         if duration > 0
     )
     metrics = (
-        ("result", "success" if condition["official_success"] else "failure"),
+        ("result", result),
         ("env steps", condition["environment_steps"]),
         ("VLA calls", condition["vla_calls"]),
-        ("tool calls", condition["tool_calls"]),
+        (
+            "handler entries" if condition.get("accounting") else "tool calls",
+            condition["tool_calls"],
+        ),
         ("wall time", _seconds(condition["wall_time_s"])),
         ("events shown", f"{len(condition['events'])} / {condition['event_count']}"),
     )
@@ -1922,13 +1958,18 @@ def _vla_run(condition: dict) -> str:
         f'<div><span>{esc(label)}</span><b title="{esc(value)}">{esc(value)}</b></div>'
         for label, value in metrics
     )
-    tools = ", ".join(condition["tool_grant"]) or "no tools"
+    tools = ", ".join(condition["tool_grant"]) or "tool grant unavailable"
+    media = (
+        f'<video controls playsinline preload=metadata src="{esc(video["url"])}"></video>'
+        if video.get("url")
+        else f"<p>Video: {esc(video.get('status', 'unavailable'))}</p>"
+    )
     return f"""<article class="vla-run {esc(condition["id"])}" data-vla-run>
   <header class=vla-run-head><div><h4>{esc(condition["display_name"])}</h4>
     <p>{esc(tools)}</p></div><span class="vla-result {result}">{result_label}</span></header>
   <div class=vla-run-body><div class=vla-video-column><div class=vla-video-wrap>
-    <video controls playsinline preload=metadata src="{esc(video["url"])}"></video>
-    <span class=vla-phase>FULL REPLAY · {esc(_seconds(duration))}</span></div></div>
+    {media}
+    <span class=vla-phase>FULL REPLAY · {esc(_seconds(video["duration_s"]))}</span></div></div>
     <section class=vla-stream><div class=vla-stream-head><b>LLM OUTPUT TRAJECTORY</b>
       <span>{condition["event_count"]} normalized events</span></div>
       <div class=vla-events>{events}</div></section></div>
@@ -1941,7 +1982,8 @@ def _vla_event(event: dict) -> str:
     text = str(event["text"])
     if len(text) > 420:
         text = text[:419] + "…"
-    return f"""<article class=vla-event data-time="{float(event["time_s"]):.6f}"
+    time_attribute = "" if event["time_s"] is None else f' data-time="{float(event["time_s"]):.6f}"'
+    return f"""<article class=vla-event{time_attribute}
   data-category="{esc(event["category"])}"><div class=vla-event-head>
   <b>{esc(event["label"])}</b><span>{esc(event["kind"])}</span></div>
   <p>{esc(text)}</p></article>"""
@@ -1960,8 +2002,9 @@ def _vla_sync_script() -> str:
     return """<script>
 document.querySelectorAll('[data-vla-run]').forEach((card) => {
   const video = card.querySelector('video');
+  if (!video) return;
   const stream = card.querySelector('.vla-events');
-  const events = [...card.querySelectorAll('.vla-event')];
+  const events = [...card.querySelectorAll('.vla-event[data-time]')];
   const cursor = card.querySelector('.vla-cursor');
   let active = null;
   const update = () => {

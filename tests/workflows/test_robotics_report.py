@@ -259,3 +259,74 @@ def test_markdown_names_duplicate_and_unplanned_record_exclusions(tmp_path):
     assert "episodes/duplicate/result.json: duplicate_episode_record" in markdown
     assert "episodes/unplanned/result.json: unplanned_record" in markdown
     assert "Excluded records: 2" in markdown
+
+
+def test_bundle_exports_distinct_rollouts_without_video_and_unknown_times(tmp_path):
+    from alphaapollo.workflows.visualize import export_robotics_bundle
+    from demo.adapters.vla_view import build_vla_view
+    from demo.ui.components import vla_comparison, vla_step_details, vla_workflow
+
+    root, report = _run(tmp_path)
+    output = tmp_path / "bundle"
+    bundle = export_robotics_bundle(root, output)
+    assert len(bundle["cases"]) == 2
+    assert len({case["id"] for case in bundle["cases"]}) == 2
+    for case in bundle["cases"]:
+        view = build_vla_view(output, case["id"])
+        [condition] = view["conditions"]
+        identity = condition["provenance"]["episode"]["episode_id"]
+        assert condition["accounting"] == report["accounting"]["episodes"][identity]
+        assert condition["video"]["url"] is None
+        assert all(event["time_s"] is None for event in condition["events"])
+        assert (
+            len([event for event in condition["events"] if event["kind"] == "native_action"]) == 2
+        )
+        assert 'data-time="0' not in vla_comparison(view)
+        assert vla_workflow(view) and vla_step_details(view)
+
+
+def test_bundle_joins_execution_identity_and_keeps_missing_video_visible(tmp_path):
+    from alphaapollo.common.execution.robotics.backends.recording import EpisodeRecorder
+    from alphaapollo.workflows.visualize import export_robotics_bundle
+    from demo.adapters.vla_view import build_vla_view
+
+    root, _ = _run(tmp_path)
+    _, plan = read_robotics_episode_plan(root)
+    evidence = json.loads((root / plan["entries"][0]["evidence"]).read_bytes())
+    recording_root = tmp_path / "recordings"
+    recorder = EpisodeRecorder(recording_root)
+    directory = recorder.start({"execution": evidence["execution"]})
+    recorder.finish(reason="backend_closed")
+    (directory / "episode.mp4").write_bytes(b"constructed-video")
+    bundle = export_robotics_bundle(root, tmp_path / "bundle", recording_root=recording_root)
+    view = build_vla_view(tmp_path / "bundle", bundle["cases"][0]["id"])
+    assert view["conditions"][0]["video"]["status"] == "available"
+    (tmp_path / "bundle" / "cases" / view["case_id"] / "episode.mp4").unlink()
+    assert (
+        build_vla_view(tmp_path / "bundle", view["case_id"])["conditions"][0]["video"]["status"]
+        == "missing"
+    )
+    recorder.start({"execution": evidence["execution"]})
+    recorder.finish(reason="backend_closed")
+    duplicate = export_robotics_bundle(root, tmp_path / "duplicate", recording_root=recording_root)
+    assert (
+        build_vla_view(tmp_path / "duplicate", duplicate["cases"][0]["id"])["conditions"][0][
+            "video"
+        ]["status"]
+        == "ambiguous"
+    )
+
+
+def test_rejected_bundle_outcome_is_unknown_and_cli_signals_no_validated_records(tmp_path):
+    from alphaapollo.workflows.visualize import main as export_main
+    from demo.adapters.vla_view import build_vla_view
+    from demo.ui.components import vla_comparison, vla_loop_summary
+
+    root, _ = _run(tmp_path)
+    shutil.rmtree(root / "episodes")
+    output = tmp_path / "bundle"
+    assert export_main([str(root), "--robotics-bundle", "-o", str(output)]) == 1
+    view = build_vla_view(output)
+    assert view["conditions"][0]["official_success"] is None
+    assert "outcome unavailable" in vla_comparison(view)
+    assert "UNKNOWN" in vla_loop_summary(view)
