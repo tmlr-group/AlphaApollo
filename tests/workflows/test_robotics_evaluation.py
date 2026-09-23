@@ -809,7 +809,7 @@ def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
     assert attempt["decision"] is None
     assert attempt["executed_actions"] == 0
     execution = trace["execution"]
-    assert execution["schema_version"] == 1
+    assert execution["schema_version"] == 2
     assert execution["episode_execution_id"]
     assert execution["retry_ordinal"] == 0
     assert attempt["execution"]["episode_execution_id"] == execution["episode_execution_id"]
@@ -1440,3 +1440,36 @@ def test_compose_wires_the_robocasa_client_revision_gate(
         robocasa_expected,
         accepted_source_revisions=(ROBOCASA_OPENPI_ADAPTER_IDENTITY.openpi_source_revision,),
     )
+
+
+def test_execution_accounting_reads_persisted_occurrences_without_inventing_model_calls(tmp_path):
+    from alphaapollo.reasoning.robotics.accounting import project_robotics_accounting
+    from alphaapollo.reasoning.robotics.manifests import (
+        project_episode_evidence,
+        robot_episode_fingerprint,
+    )
+
+    config = parse_run_config(_raw_config(tmp_path))
+    report = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    assert len(report["accounting"]["episodes"]) == 2
+    for path in (tmp_path / "output" / "episodes").glob("*/episode.json"):
+        payload = json.loads(path.read_bytes())
+        accounting = project_robotics_accounting(payload)
+        assert report["accounting"]["episodes"][payload["episode"]["episode_id"]] == accounting
+        assert accounting["status"] == "available", accounting["rejection"]
+        assert accounting["metrics"]["backend_entries"]["value"] == 2
+        assert accounting["metrics"]["confirmed_policy_steps"]["value"] == 1
+        assert accounting["metrics"]["model_inferences"]["value"] is None
+        fingerprint = robot_episode_fingerprint(payload["episode"])
+        verdict = project_episode_evidence(payload, expected_fingerprint=fingerprint)
+        damaged = copy.deepcopy(payload)
+        damaged["execution"]["boundaries"]["occurrences"][-1]["parent_id"] = "another_execution"
+        assert project_robotics_accounting(damaged)["status"] == "rejected"
+        assert project_episode_evidence(damaged, expected_fingerprint=fingerprint) == verdict
+        payload.pop("execution")
+        assert project_episode_evidence(payload, expected_fingerprint=fingerprint) == verdict
+        assert project_robotics_accounting(payload)["metrics"]["model_inferences"]["value"] is None
+    resumed = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    assert resumed["accounting"]["episodes"] == report["accounting"]["episodes"]
+    assert len(resumed["accounting"]["resumed_episode_ids"]) == 2
+    assert resumed["accounting"]["current_run_totals"] is None

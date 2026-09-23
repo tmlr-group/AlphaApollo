@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +46,7 @@ from alphaapollo.common.execution.robotics.backends.recording import (
     VideoSinkFactory,
     open_mp4_sink,
 )
+from alphaapollo.common.execution.robotics.evidence import recording_execution_metadata
 from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
 from alphaapollo.common.execution.robotics.protocol import (
     RobotEvidenceError,
@@ -1065,7 +1067,8 @@ class LiberoBackend:
                 )
                 self._gl_thread = self._gl_executor.submit(threading.current_thread).result()
             executor = self._gl_executor
-        return executor.submit(operation, *args, **kwargs).result()
+        captured_context = copy_context()
+        return executor.submit(captured_context.run, operation, *args, **kwargs).result()
 
     @property
     def terminated(self) -> bool:
@@ -1220,6 +1223,7 @@ class LiberoBackend:
                 self._recorder.start(
                     {
                         "episode_id": context.episode_id,
+                        **recording_execution_metadata(),
                         "task_id": task.task_id,
                         "instruction": task.instruction,
                         "environment": environment_metadata,

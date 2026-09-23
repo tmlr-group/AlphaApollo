@@ -32,6 +32,7 @@ from alphaapollo.reasoning.robotics import (
     RoboticsEvaluator,
     RoboticsRunManifest,
 )
+from alphaapollo.reasoning.robotics.accounting import project_robotics_accounting
 from alphaapollo.reasoning.robotics.manifests import robot_episode_fingerprint
 from alphaapollo.reasoning.robotics.planning import (
     EvaluationCoverage,
@@ -573,6 +574,20 @@ def _run_robotics_evaluation_replica(
         },
         robotics_schedule=schedule,
     )
+    # Read the bytes that were actually persisted, including resumed evidence.
+    # Optional accounting never replaces the validated controller verdict.
+    report["accounting"] = {
+        "scope": "final_persisted_retry",
+        "current_run_totals": None,
+        "current_run_totals_reason": "earlier_retries_and_cache_not_current_run_cost",
+        "episodes": {
+            record.problem_id: project_robotics_accounting(
+                json.loads(Path(record.trajectory_location).read_bytes())
+            )
+            for record in records
+        },
+        "resumed_episode_ids": [record.problem_id for record in records if record.resumed],
+    }
     report_name = normalized.scoring.report_name if normalized.scoring else "report.json"
     (root / report_name).write_text(json.dumps(report, indent=2), encoding="utf-8")
     (root / "report.md").write_text(format_report_markdown(report), encoding="utf-8")

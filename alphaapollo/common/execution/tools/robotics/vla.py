@@ -23,6 +23,11 @@ from alphaapollo.common.execution.robotics import (
     RobotEpisode,
     is_robot_episode,
 )
+from alphaapollo.common.execution.robotics.evidence import (
+    actions_from_occurrence,
+    occurrence,
+    record_handler,
+)
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolRequest,
@@ -197,6 +202,7 @@ class VLAActTool:
         if self.default_max_actions > self.max_actions_limit:
             raise ValueError("default_max_actions must be <= max_actions_limit")
 
+    @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         if request.tool_id != VLA_ACT_SPEC.tool_id:
             raise ValueError(f"VLAActTool cannot execute {request.tool_id!r}")
@@ -254,17 +260,28 @@ class VLAActTool:
                         break
                 observation = self.episode.observe()
                 vla_inference_calls += 1
-                prediction = self.provider.predict(
-                    VLARequest(
-                        instruction=instruction,
-                        observation=observation,
-                        max_actions=action_limit - actions_executed,
-                        timeout_s=remaining_s,
-                    )
+                provider_request = VLARequest(
+                    instruction=instruction,
+                    observation=observation,
+                    max_actions=action_limit - actions_executed,
+                    timeout_s=remaining_s,
                 )
+                with occurrence(
+                    "provider",
+                    input=provider_request.to_payload(),
+                    remote_model_evidence="unavailable",
+                ) as provider_scope:
+                    prediction = self.provider.predict(provider_request)
                 # Preserve each returned result before validating or executing
                 # it. RobotEnvironment records the raw response for trajectory
                 # evidence while its Agent projection omits this private field.
+                if provider_scope is not None:
+                    provider_scope.journal.update(
+                        provider_scope.parent_id,
+                        exposed_action_count=len(prediction.actions),
+                        provider=prediction.provider,
+                        model=prediction.model,
+                    )
                 inference_metadata.append(
                     json_mapping(
                         prediction.metadata,
@@ -282,7 +299,7 @@ class VLAActTool:
                     raise RuntimeError("VLA provider returned no executable actions")
                 action_chunks += 1
                 actions_requested += len(prediction.actions)
-                for action in prediction.actions:
+                for action in actions_from_occurrence(prediction.actions, provider_scope):
                     action_in_flight = True
                     transition = self.episode.execute(action)
                     if not isinstance(transition, PublicRobotTransition):

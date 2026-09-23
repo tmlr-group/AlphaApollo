@@ -19,6 +19,7 @@ import argparse
 import io
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -221,8 +222,11 @@ def build_server(
         frame = _load_visible_frame(artifact_root, fixed_id, orientation)
         height, width = frame.shape[:2]
         inputs = processor(images=frame, text=query, return_tensors="pt").to(model.device)
+        inference_id = str(uuid.uuid4())
+        started = time.monotonic()
         with torch.no_grad():
             outputs = model(**inputs)
+        model_seconds = time.monotonic() - started
         threshold = max(0.05, float(min_score))
         result = processor.post_process_instance_segmentation(
             outputs,
@@ -278,6 +282,14 @@ def build_server(
                 "instances": len(items),
                 "instances_omitted": count - len(items),
                 "camera": camera,
+                "inference_receipt": {
+                    "schema_version": 1,
+                    "id": inference_id,
+                    "producer": "alphaapollo.sam3",
+                    "boundary": "model_forward",
+                    "status": "returned",
+                    "reported_wall_seconds": model_seconds,
+                },
                 "source_artifact_id": fixed_id,
                 "overlay_artifact_id": _store_overlay(frame, instances, artifact_root),
             },

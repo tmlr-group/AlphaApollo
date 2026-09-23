@@ -1,0 +1,424 @@
+"""Validate optional execution facts independently of the benchmark verdict.
+
+Only the final persisted retry is covered. Environment transition projections
+are deliberately ignored: the Agent ledger is the authoritative occurrence set.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from typing import Any
+
+from .manifests import EpisodeEvidenceRejection
+
+_METRICS = {
+    "driver_invocations": "invocations",
+    "environment_invocations": "invocations",
+    "normalized_requests": "requests",
+    "handler_entries": "entries",
+    "provider_invocations": "invocations",
+    "policy_client_invocations": "invocations",
+    "model_inferences": "inferences",
+    "agent_turns": "turns",
+    "native_action_attempts": "attempts",
+    "backend_entries": "entries",
+    "confirmed_policy_steps": "native_steps",
+    "confirmed_settling_steps": "native_steps",
+}
+
+
+def _metric(value: int | None, name: str, coverage: str, reason: str | None = None) -> dict:
+    return {"value": value, "unit": _METRICS[name], "coverage": coverage, "reason": reason}
+
+
+def project_robotics_accounting(evidence: Mapping[str, Any]) -> dict[str, Any]:
+    """An accounting rejection cannot modify or invalidate a controller outcome."""
+    result = {
+        "schema_version": 1,
+        "scope": "final_persisted_retry",
+        "status": "available",
+        "metrics": {},
+        "rejection": None,
+    }
+    try:
+        result["metrics"] = _project(evidence)
+    except (TypeError, KeyError, ValueError, AttributeError) as error:
+        if not isinstance(error, _Rejected):
+            error = _Rejected("invalid_accounting_shape", "$.execution")
+        result["status"] = "rejected"
+        result["rejection"] = {"code": error.rejection.code, "path": error.rejection.path}
+        result["metrics"] = {
+            name: _metric(None, name, "unavailable", "accounting_rejected") for name in _METRICS
+        }
+    return result
+
+
+class _Rejected(ValueError):
+    def __init__(self, code: str, path: str) -> None:
+        self.rejection = EpisodeEvidenceRejection(code, path)
+
+
+def _require(condition: bool, code: str, path: str) -> None:
+    if not condition:
+        raise _Rejected(code, path)
+
+
+def _project(evidence: Mapping[str, Any]) -> dict:
+    metrics = {
+        name: _metric(None, name, "unavailable", "boundary_not_observed") for name in _METRICS
+    }
+    drivers = evidence["driver_attempts"]
+    attempts = evidence["action_attempts"]
+    execution = evidence.get("execution")
+    for name, count in (
+        ("driver_invocations", len(drivers)),
+        ("native_action_attempts", len(attempts)),
+    ):
+        metrics[name] = _metric(count, name, "complete")
+    for phase in ("policy", "settling"):
+        rows = [a for a in attempts if a["phase"] == phase]
+        unknown = any(a["steps_after"] is None for a in rows)
+        name = f"confirmed_{phase}_steps"
+        metrics[name] = _metric(
+            sum(a["consumed"] for a in rows),
+            name,
+            "partial" if unknown else "complete",
+            "unknown_progress" if unknown else None,
+        )
+    if not isinstance(execution, Mapping) or execution.get("schema_version") != 2:
+        return metrics
+    root = execution.get("episode_execution_id")
+    _require(isinstance(root, str) and bool(root), "invalid_execution", "$.execution")
+    _require(
+        type(execution.get("retry_ordinal")) is int and execution["retry_ordinal"] >= 0,
+        "invalid_retry",
+        "$.execution.retry_ordinal",
+    )
+    roots = {root}
+    journals = [(execution.get("boundaries"), root)]
+    environments = set()
+    requests = set()
+    turns_count = 0
+    mode = (execution.get("boundaries") or {}).get("metadata", {}).get("driver_mode")
+    interactive = mode == "interactive"
+    handler_parents = set()
+    runtime_turns = 0
+    runtime_coverage = True
+    runtime_observed = False
+    for index, driver in enumerate(drivers):
+        driver_id = f"{root}/driver/{index}"
+        _require(
+            driver.get("execution") == {"episode_execution_id": root, "driver_call_id": driver_id},
+            "driver_identity_mismatch",
+            f"$.driver_attempts[{index}].execution",
+        )
+        roots.add(driver_id)
+        decision = driver.get("decision") or {}
+        detail = decision.get("evidence", {})
+        interactive |= detail.get("execution_mode") == "interactive"
+        if detail.get("execution_mode") == "interactive":
+            trajectory = detail.get("agent", {}).get("trajectory")
+            if isinstance(trajectory, Mapping) and isinstance(trajectory.get("turns"), list):
+                _require(
+                    all(
+                        isinstance(turn, Mapping)
+                        and isinstance(turn.get("generation_response"), Mapping)
+                        for turn in trajectory["turns"]
+                    ),
+                    "invalid_agent_trajectory",
+                    "$.driver_attempts",
+                )
+                runtime_turns += len(trajectory["turns"])
+                runtime_observed = True
+                runtime_coverage &= driver.get("error") is None
+            else:
+                runtime_coverage = False
+        ledger = detail.get("agent", {}).get("robotics_execution")
+        if ledger is None:
+            continue
+        _require(
+            isinstance(ledger, Mapping) and ledger.get("schema_version") == 1,
+            "unsupported_environment_schema",
+            "$.driver_attempts",
+        )
+        env_id = ledger.get("environment_execution_id")
+        _require(
+            isinstance(env_id, str)
+            and env_id not in environments
+            and ledger.get("episode_execution_id") == root,
+            "environment_identity_mismatch",
+            "$.driver_attempts",
+        )
+        environments.add(env_id)
+        roots.add(env_id)
+        env_turns = ledger.get("turns")
+        _require(isinstance(env_turns, list), "invalid_turns", "$.driver_attempts")
+        sequence = 0
+        for turn_index, turn in enumerate(env_turns, 1):
+            _require(
+                isinstance(turn, Mapping)
+                and type(turn.get("environment_turn")) is int
+                and turn["environment_turn"] == turn_index,
+                "invalid_turn_order",
+                "$.driver_attempts",
+            )
+            _require(
+                turn.get("normalization")
+                in {"unavailable", "request", "prose", "malformed", "error"}
+                and turn.get("completion") in {"pending", "returned", "failed", "raised"},
+                "invalid_turn_state",
+                "$.driver_attempts",
+            )
+            turns_count += 1
+            if turn.get("normalization") != "request":
+                continue
+            sequence += 1
+            request_id = turn.get("request_id")
+            _require(
+                request_id == f"{env_id}/request/{sequence}"
+                and turn.get("request_sequence") == sequence
+                and request_id not in requests,
+                "duplicate_or_invalid_request",
+                "$.driver_attempts",
+            )
+            requests.add(request_id)
+            roots.add(request_id)
+            if turn.get("disposition") in {"dispatch_entered", "dispatch_returned"}:
+                handler_parents.add(request_id)
+        journals.append((ledger.get("boundaries"), env_id))
+    occurrences = {}
+    journal_complete = True
+    for journal, owner in journals:
+        if not journal:
+            journal_complete = False
+            continue
+        _require(
+            isinstance(journal, Mapping)
+            and journal.get("schema_version") == 1
+            and journal.get("execution_id") == owner
+            and journal.get("producer") == "alphaapollo"
+            and isinstance(journal.get("occurrences"), list),
+            "invalid_boundaries",
+            "$.execution.boundaries",
+        )
+        for index, row in enumerate(journal["occurrences"], 1):
+            path = f"$.boundaries[{owner}].occurrences[{index - 1}]"
+            _require(isinstance(row, Mapping), "invalid_occurrence", path)
+            identity = row.get("id")
+            _require(
+                identity == f"{owner}/occurrence/{index}" and identity not in occurrences,
+                "duplicate_or_invalid_occurrence",
+                path,
+            )
+            _require(
+                row.get("kind")
+                in {
+                    "handler",
+                    "provider",
+                    "adapter",
+                    "policy_client",
+                    "native_action",
+                    "public_action",
+                }
+                and row.get("status") in {"pending", "returned", "raised"}
+                and row.get("producer") == "alphaapollo",
+                "invalid_boundary",
+                path,
+            )
+            if row["kind"] == "handler":
+                _require(row.get("parent_id") in handler_parents, "handler_without_dispatch", path)
+            seconds = row.get("local_wall_seconds")
+            _require(
+                seconds is None
+                or (type(seconds) in {int, float} and math.isfinite(seconds) and seconds >= 0),
+                "invalid_duration",
+                path,
+            )
+            if row["kind"] != "native_action":
+                _require(
+                    (row["status"] == "pending") == (seconds is None), "invalid_lifecycle", path
+                )
+            occurrences[identity] = row
+    # Parent chains may cross Environment/controller journals, but never executions.
+    for identity, row in occurrences.items():
+        seen = {identity}
+        parent = row.get("parent_id")
+        while parent not in roots:
+            _require(
+                isinstance(parent, str) and parent in occurrences and parent not in seen,
+                "invalid_parent",
+                f"$.occurrences[{identity}].parent_id",
+            )
+            seen.add(parent)
+            parent = occurrences[parent].get("parent_id")
+    for identity, row in occurrences.items():
+        parent = row["parent_id"]
+        parent_kind = occurrences[parent]["kind"] if parent in occurrences else "root"
+        allowed = {
+            "handler": {"root"},
+            "provider": {"handler"},
+            "adapter": {"provider", "root"},
+            "policy_client": {"adapter", "provider"},
+            "native_action": {"handler", "public_action", "root"},
+            "public_action": {"handler"},
+        }
+        _require(
+            parent_kind in allowed[row["kind"]],
+            "wrong_parent_boundary",
+            f"$.occurrences[{identity}]",
+        )
+    native = [r for r in occurrences.values() if r["kind"] == "native_action"]
+    native_keys = set()
+    completed = {(r["phase"], r["phase_index"]): r for r in attempts}
+    _require(len(completed) == len(attempts), "duplicate_action_range", "$.action_attempts")
+    for row in native:
+        key = (row.get("phase"), row.get("phase_index"))
+        _require(
+            key[0] in {"policy", "settling"}
+            and type(key[1]) is int
+            and key[1] >= 0
+            and key not in native_keys,
+            "invalid_action_range",
+            "$.occurrences",
+        )
+        native_keys.add(key)
+        _require(
+            type(row.get("backend_entered")) is bool
+            and type(row.get("steps_before")) is int
+            and row["steps_before"] >= 0
+            and (
+                row.get("steps_after") is None
+                or (type(row["steps_after"]) is int and row["steps_after"] >= row["steps_before"])
+            ),
+            "invalid_action_progress",
+            "$.occurrences",
+        )
+        if row["status"] != "pending":
+            stored = completed.get(key)
+            _require(
+                stored is not None
+                and all(
+                    row.get(k) == stored.get(k)
+                    for k in ("steps_before", "steps_after", "backend_entered")
+                ),
+                "action_ledger_mismatch",
+                "$.occurrences",
+            )
+        else:
+            _require(
+                key not in completed and row["steps_after"] is None,
+                "pending_action_mismatch",
+                "$.occurrences",
+            )
+        ref = row.get("inference")
+        if ref is not None:
+            _require(
+                isinstance(ref, Mapping) and ref.get("occurrence_id") in occurrences,
+                "invalid_inference_parent",
+                "$.occurrences",
+            )
+            inference = occurrences[ref["occurrence_id"]]
+            exposed_count = (
+                inference.get("output", {}).get("actions_count", 0)
+                if inference["kind"] == "adapter"
+                else inference.get("exposed_action_count", 0)
+            )
+            _require(
+                inference["kind"] in {"adapter", "provider", "policy_client"}
+                and inference["status"] == "returned"
+                and ref["occurrence_id"].startswith(str(ref.get("execution_id")) + "/occurrence/")
+                and type(row.get("chunk_index")) is int
+                and type(exposed_count) is int
+                and 0 <= row["chunk_index"] < exposed_count,
+                "invalid_chunk_range",
+                "$.occurrences",
+            )
+    _require(
+        not journal_complete or set(completed).issubset(native_keys),
+        "missing_action_boundary",
+        "$.execution.boundaries",
+    )
+    metrics["native_action_attempts"] = _metric(
+        len(native), "native_action_attempts", "complete" if journal_complete else "partial"
+    )
+    metrics["backend_entries"] = _metric(
+        sum(r["backend_entered"] for r in native),
+        "backend_entries",
+        "complete" if journal_complete else "partial",
+    )
+    for phase in ("policy", "settling"):
+        if any(r["phase"] == phase and r["status"] == "pending" for r in native):
+            metrics[f"confirmed_{phase}_steps"]["coverage"] = "partial"
+            metrics[f"confirmed_{phase}_steps"]["reason"] = "pending_backend"
+    for name, kind in (
+        ("handler_entries", "handler"),
+        ("provider_invocations", "provider"),
+        ("policy_client_invocations", "policy_client"),
+    ):
+        metrics[name] = _metric(
+            sum(r["kind"] == kind for r in occurrences.values()),
+            name,
+            "complete" if kind == "handler" and journal_complete else "partial",
+            None if kind == "handler" else "instrumented_local_boundaries_only",
+        )
+    for name, count in (
+        ("environment_invocations", turns_count),
+        ("normalized_requests", len(requests)),
+    ):
+        applicable = bool(environments) or interactive or mode != "decision"
+        metrics[name] = _metric(
+            count if environments else None,
+            name,
+            "complete" if environments else "unavailable" if applicable else "not_applicable",
+        )
+    if mode == "decision" and not interactive:
+        metrics["agent_turns"] = _metric(None, "agent_turns", "not_applicable")
+    elif runtime_observed:
+        metrics["agent_turns"] = _metric(
+            runtime_turns,
+            "agent_turns",
+            "complete" if runtime_coverage else "partial",
+            "shared_runtime_AgentTurn_records_not_remote_model_calls",
+        )
+    receipts = set()
+    client_rows = [
+        row for row in occurrences.values() if row["kind"] in {"policy_client", "provider"}
+    ]
+    for row in client_rows:
+        receipt = row.get("service_receipt")
+        if receipt is None:
+            continue
+        _require(
+            isinstance(receipt, Mapping)
+            and receipt.get("schema_version") == 1
+            and isinstance(receipt.get("id"), str)
+            and bool(receipt["id"])
+            and receipt.get("status") == "returned"
+            and (receipt.get("producer"), receipt.get("boundary"))
+            in {
+                ("alphaapollo.openpi", "server_policy_infer"),
+                ("alphaapollo.sam3", "model_forward"),
+            }
+            and type(receipt.get("reported_wall_seconds")) in {int, float}
+            and math.isfinite(receipt["reported_wall_seconds"])
+            and receipt["reported_wall_seconds"] >= 0,
+            "invalid_service_receipt",
+            "$.occurrences.service_receipt",
+        )
+        key = (receipt["producer"], receipt["id"])
+        _require(key not in receipts, "duplicate_service_receipt", "$.occurrences.service_receipt")
+        receipts.add(key)
+    if receipts:
+        metrics["model_inferences"] = _metric(
+            len(receipts), "model_inferences", "partial", "service_reported_completions_only"
+        )
+    adapters = [row for row in occurrences.values() if row["kind"] == "adapter"]
+    if not adapters and not any(row["kind"] == "policy_client" for row in occurrences.values()):
+        metrics["policy_client_invocations"] = _metric(
+            None, "policy_client_invocations", "unavailable", "adapter_boundary_not_observed"
+        )
+    if len(handler_parents) != sum(row["kind"] == "handler" for row in occurrences.values()):
+        metrics["handler_entries"]["coverage"] = "partial"
+        metrics["handler_entries"]["reason"] = "uninstrumented_or_pending_dispatch"
+    return metrics

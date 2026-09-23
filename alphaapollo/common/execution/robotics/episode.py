@@ -37,6 +37,8 @@ from alphaapollo.common.execution.robotics.schemas import (
     to_public_robot_observation,
 )
 
+from .evidence import action_with_scope, occurrence
+
 _BACKEND_MEMBERS = (
     "reset",
     "observe",
@@ -305,27 +307,39 @@ class BackendRobotEpisode:
         self._require_active("execute")
         if not isinstance(action, RobotAction):
             raise TypeError("action must be a RobotAction")
+        action = action_with_scope(action)
         before = self._backend.status()
         # Once dispatch begins, a raised exception cannot prove whether the
         # native action happened. Keep the episode poisoned unless the complete
         # transition validates and can be projected onto the public contract.
         self._poisoned = True
-        try:
-            transition = self._backend.execute(action)
-        except Exception:
-            # A synchronous Backend may reject before native dispatch. Its
-            # complete atomic status proves that case recoverable; an advanced
-            # or unreadable status remains fail-closed as possibly dispatched.
+        with occurrence(
+            "public_action",
+            boundary="public_episode_execute",
+            backend_entered=True,
+            steps_before=before.episode_steps_used,
+            steps_after=None,
+        ) as boundary:
             try:
-                unchanged = self._backend.status() == before
+                transition = self._backend.execute(action)
             except Exception:
-                unchanged = False
-            if unchanged:
-                self._poisoned = False
-            raise
-        public_transition = self._validated_transition(before, transition)
-        self._poisoned = False
-        return public_transition
+                # A synchronous Backend may reject before native dispatch. Its
+                # complete atomic status proves that case recoverable; an advanced
+                # or unreadable status remains fail-closed as possibly dispatched.
+                try:
+                    unchanged = self._backend.status() == before
+                except Exception:
+                    unchanged = False
+                if unchanged:
+                    self._poisoned = False
+                raise
+            public_transition = self._validated_transition(before, transition)
+            if boundary is not None:
+                boundary.journal.update(
+                    boundary.parent_id, steps_after=public_transition.status.episode_steps_used
+                )
+            self._poisoned = False
+            return public_transition
 
     def _validated_transition(
         self,

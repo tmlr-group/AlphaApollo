@@ -22,6 +22,7 @@ from alphaapollo.common.execution.robotics import (
     is_robot_episode,
     is_robot_inspection_episode,
 )
+from alphaapollo.common.execution.robotics.evidence import record_handler
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolRequest,
@@ -107,6 +108,7 @@ class InspectionTools:
         if not is_robot_episode(self.episode):
             raise TypeError("episode must implement RobotEpisode")
 
+    @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         del context
         if request.tool_id not in (

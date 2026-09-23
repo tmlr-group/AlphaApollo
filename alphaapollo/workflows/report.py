@@ -885,6 +885,25 @@ def _format_robotics_report_markdown(report: Mapping[str, Any]) -> str:
                 f"{item.get('reason') or 'n/a'} | `{item['evidence_location']}` "
                 f"(`{item['evidence_digest']}`) |"
             )
+    accounting = report.get("accounting")
+    if accounting:
+        lines += [
+            "",
+            "## Execution accounting",
+            "",
+            "Counts cover the final persisted retry, including historical cached execution.",
+            "Current-run totals are unavailable; client calls do not prove model execution.",
+            "",
+            "| Episode | Metric | Value | Coverage | Reason |",
+            "|---|---|---|---|---|",
+        ]
+        for episode_id, projection in accounting["episodes"].items():
+            for name, metric in projection["metrics"].items():
+                value = "unavailable" if metric["value"] is None else str(metric["value"])
+                lines.append(
+                    f"| {episode_id} | {name} | {value} | {metric['coverage']} | "
+                    f"{metric.get('reason') or ''} |"
+                )
     return "\n".join(lines) + "\n"
 
 
