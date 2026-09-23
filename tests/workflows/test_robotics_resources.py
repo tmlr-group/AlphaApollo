@@ -1492,6 +1492,92 @@ def test_explicit_external_robotics_uses_shared_tool_bridge(tmp_path: Path, agen
         resources_module.validate_composition_config(parse_run_config(raw))
 
 
+@pytest.mark.parametrize(
+    ("session_overrides", "match"),
+    [
+        pytest.param(
+            {"tool_mode": "allowlist", "tools": ["read", "bash", "edit", "write"]},
+            r"session\.(tools|tool_mode)",
+            id="native-file-and-shell-tools",
+        ),
+        pytest.param(
+            {"tool_mode": "allowlist"},
+            r"session\.tool_mode",
+            id="native-tool-mode",
+        ),
+        pytest.param(
+            {"isolate_discovery": False},
+            r"session\.isolate_discovery",
+            id="automatic-discovery",
+        ),
+        pytest.param(
+            {"tool_mode": "no_builtin", "tools": ["read"]},
+            r"session\.tools",
+            id="native-tools-with-no-builtin-mode",
+        ),
+        pytest.param(
+            {"extra_args": ["--tools", "bash"]},
+            r"session\.extra_args",
+            id="cli-tool-override",
+        ),
+        pytest.param(
+            {"extra_args": ["-e", "host-access-extension.ts"]},
+            r"session\.extra_args",
+            id="cli-extension-override",
+        ),
+        pytest.param(
+            {"extra_args": ["--verbose"]},
+            r"session\.extra_args",
+            id="arbitrary-cli-args",
+        ),
+        pytest.param(
+            {"mcp_servers": {"extra": {"command": "extra-tool-server"}}},
+            r"session\.mcp_servers",
+            id="extra-tool-server",
+        ),
+    ],
+)
+def test_explicit_pi_robotics_rejects_host_tool_access_during_validation(
+    tmp_path: Path,
+    session_overrides: dict[str, Any],
+    match: str,
+) -> None:
+    raw = _configured_default_pi_raw_config(tmp_path)
+    options = raw["runtimes"]["robot_agent"]["options"]
+    options.update(
+        model="test-model",
+        session={"model": "test-model", "provider": "test-provider", **session_overrides},
+    )
+
+    with pytest.raises(ConfigError, match=match):
+        resources_module.validate_composition_config(parse_run_config(raw))
+
+
+def test_pi_without_environment_keeps_explicit_host_tool_configuration(tmp_path: Path) -> None:
+    raw = _configured_default_pi_raw_config(tmp_path)
+    session = {
+        "model": "test-model",
+        "provider": "test-provider",
+        "tool_mode": "allowlist",
+        "tools": ["read", "bash", "edit", "write"],
+        "isolate_discovery": False,
+        "extra_args": ["--verbose"],
+        "mcp_servers": {"extra": {"command": "extra-tool-server"}},
+    }
+    raw["runtimes"]["robot_agent"]["options"].update(model="test-model", session=session)
+    config = parse_run_config(raw)
+
+    resolved = runtime_resources._external_session_options(
+        config.runtimes["robot_agent"],
+        (),
+        where="runtimes.robot_agent",
+        environment_backed=False,
+    )
+
+    assert resolved == session
+    runtime_resources._probe_external_session("pi", resolved, where="runtimes.robot_agent")
+
+
 def test_codex_bridge_rejects_conflicting_explicit_approvals(tmp_path: Path) -> None:
     raw = _configured_default_pi_raw_config(tmp_path)
     options = raw["runtimes"]["robot_agent"]["options"]

@@ -392,7 +392,11 @@ class TestInitialMultimodalObservation:
                 return super().__call__(argv, **kwargs)
 
         recorder = ConsumingRecorder()
-        session = PiSession(runner=recorder)
+        session = PiSession(
+            runner=recorder,
+            tool_mode="no_builtin",
+            mcp_servers={"robot": {"command": "fixture-server"}},
+        )
         prompt = session.prepare_initial_observation(
             [
                 {"type": "text", "text": "pick the red cube"},
@@ -410,7 +414,10 @@ class TestInitialMultimodalObservation:
         task = AgentTask(task_id="rich", system="system", prompt=prompt)
         session.run(task, workspace=tmp_path)
 
-        assert prompt == "pick the red cube"
+        assert prompt.startswith("pick the red cube\n\n")
+        assert "images are attached directly to the model input" in prompt
+        assert "not local image filenames" in prompt
+        assert "do not search the host filesystem" in prompt
         assert recorder.document == {
             "version": 1,
             "content": [
@@ -419,11 +426,39 @@ class TestInitialMultimodalObservation:
                 {"type": "image", "data": image, "mimeType": "image/png"},
             ],
         }
-        assert recorder.kwargs["prompt"] == "pick the red cube"
+        assert recorder.kwargs["prompt"] == prompt
         assert recorder.kwargs["env"][INITIAL_CONTENT_ENV]
         assert "--no-extensions" in recorder.argv
         assert recorder.argv[recorder.argv.index("-e") + 1].endswith("pi_extension.ts")
         assert not list(tmp_path.glob(".alphaapollo-initial-content-*.json"))
+
+    def test_text_only_observation_does_not_claim_images_are_available(
+        self, tmp_path: Path
+    ) -> None:
+        session = PiSession(runner=_Recorder())
+        prompt = session.prepare_initial_observation(
+            [{"type": "text", "text": "no camera observation"}],
+            prompt="fallback",
+            workspace=tmp_path,
+        )
+
+        assert prompt == "no camera observation"
+        assert not list(tmp_path.iterdir())
+
+    def test_standalone_pi_image_input_keeps_its_prompt(self, tmp_path: Path) -> None:
+        session = PiSession(runner=_Recorder())
+        try:
+            prompt = session.prepare_initial_observation(
+                [
+                    {"type": "text", "text": "inspect this local image"},
+                    {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"},
+                ],
+                prompt="fallback",
+                workspace=tmp_path,
+            )
+            assert prompt == "inspect this local image"
+        finally:
+            session.close()
 
     def test_unconsumed_sidecar_fails_instead_of_running_text_only(self, tmp_path: Path) -> None:
         session = PiSession(runner=_Recorder())
