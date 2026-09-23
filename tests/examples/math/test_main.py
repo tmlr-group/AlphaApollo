@@ -198,6 +198,26 @@ def test_every_math_factory_initializes_its_isolated_workspace(
             lambda: FakeReplayClient({}),
         )
 
+    if task_name == "cgal-remeshing":
+        from examples.math.cgal_remeshing import verifier as cgal_verifier
+        from examples.math.cgal_remeshing.smoke import write_small_fixture
+
+        # This checks factory/workspace composition. Native CGAL baseline acquisition
+        # belongs to the opt-in smoke, just as MATLAB/Regina execution does below.
+        mesh = tmp_path / "constructed-reference.ply"
+        write_small_fixture(mesh)
+
+        def prepare_fixture_workspace(self) -> None:
+            cgal_verifier.initialize_agent_workspace(
+                self._suite, self._workspace, incumbent_mesh=mesh
+            )
+
+        monkeypatch.setattr(
+            cgal_verifier.CgalFeedbackVerifier,
+            "prepare_agent_workspace",
+            prepare_fixture_workspace,
+        )
+
     if task_name == "matlab-topology":
         from examples.math.matlab_topology import verifier as matlab_verifier
 

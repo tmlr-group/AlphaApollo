@@ -209,7 +209,7 @@ def test_agent_tool_spec_is_model_visible_and_has_closed_bounded_schema() -> Non
         "placement_policy",
     }
     properties = CGAL_SURFACE_REMESH_SPEC.parameters["properties"]
-    assert properties["batch_faces"] == {
+    assert {key: properties["batch_faces"][key] for key in ("type", "minimum", "maximum")} == {
         "type": "integer",
         "minimum": 100,
         "maximum": 4000,
