@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import pytest
 
 from alphaapollo.common.execution.robotics import (
@@ -20,6 +23,28 @@ from alphaapollo.common.execution.robotics import (
     to_public_robot_observation,
 )
 from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
+
+
+def test_action_protocol_loads_without_tool_or_model_dependencies() -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "from alphaapollo.common.execution.robotics.protocol import "
+            "match_action_capabilities\n"
+            "from alphaapollo.common.execution.robotics.schemas import "
+            "RobotActionCapabilities, RobotActionRequirements\n"
+            "assert match_action_capabilities("
+            "RobotActionRequirements(source='fixture'), RobotActionCapabilities()).compatible\n"
+            "assert not any(name.startswith(('alphaapollo.common.execution.tools', "
+            "'alphaapollo.common.generation', 'alphaapollo.reasoning')) for name in sys.modules)\n",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
 
 
 def _observation() -> RobotObservation:

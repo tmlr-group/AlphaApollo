@@ -7,28 +7,19 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
-
-from alphaapollo.common.execution.robotics.schemas import PublicRobotObservation
+from alphaapollo.common.execution.robotics import RobotActionCapabilities
+from alphaapollo.common.execution.robotics.protocol import (
+    require_action_capabilities,
+    vla_action_requirements,
+)
+from alphaapollo.common.execution.robotics.schemas import RobotActionRequirements
+from alphaapollo.common.generation.vla.base import PublicVLAAdapter
 from alphaapollo.reasoning.robotics.controller import (
     DriverDecision,
     DriverRequest,
 )
 
-if TYPE_CHECKING:
-    from alphaapollo.common.execution.tools.robotics.vla import VLAResult
-
 __all__ = ["DirectEvaluationMethod"]
-
-
-@runtime_checkable
-class _PublicVLAAdapter(Protocol):
-    def infer(
-        self,
-        *,
-        observation: PublicRobotObservation,
-        prompt: str,
-    ) -> VLAResult: ...
 
 
 class DirectEvaluationMethod:
@@ -39,10 +30,26 @@ class DirectEvaluationMethod:
     native chunk and the resulting :class:`DriverDecision` preserves it.
     """
 
-    def __init__(self, adapter: _PublicVLAAdapter) -> None:
-        if not isinstance(adapter, _PublicVLAAdapter):
+    def __init__(self, adapter: PublicVLAAdapter) -> None:
+        if not isinstance(adapter, PublicVLAAdapter):
             raise TypeError("adapter must expose infer(observation=..., prompt=...)")
         self._adapter = adapter
+        self._action_requirements = vla_action_requirements(
+            adapter,
+            source="Direct VLA adapter",
+        )
+
+    @property
+    def action_requirements(self) -> RobotActionRequirements:
+        return self._action_requirements
+
+    def validate_action_capabilities(
+        self,
+        capabilities: RobotActionCapabilities | None,
+    ) -> None:
+        """Use the same matcher as tool execution before Direct requests inference."""
+
+        require_action_capabilities(self._action_requirements, capabilities)
 
     def decide(self, request: DriverRequest) -> DriverDecision:
         from alphaapollo.common.execution.tools.robotics.vla import VLAResult

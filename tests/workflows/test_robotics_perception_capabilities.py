@@ -125,6 +125,8 @@ def test_bound_capabilities_match_model_schema_requests_and_identity(
                         "point_prompts": point_prompts,
                         "cameras": ["fixed_camera"],
                         "default_camera": "fixed_camera",
+                        "metric_depth": True,
+                        "camera_calibration": True,
                     }
         finally:
             backend.close()
@@ -197,6 +199,8 @@ def test_declaration_uses_resolved_values_without_claiming_server_verification()
             "point_prompts": False,
             "cameras": ["wrist_camera"],
             "default_camera": "wrist_camera",
+            "metric_depth": True,
+            "camera_calibration": True,
         }
     )
     assert identity["identity_verified"] is False

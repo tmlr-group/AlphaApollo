@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import FrozenInstanceError, dataclass, field
 
 import pytest
 
-from alphaapollo.common.execution.robotics import RobotObservation
+from alphaapollo.common.execution.robotics import RobotAction, RobotObservation
 from alphaapollo.common.execution.tools import ExecutionContext, ToolCatalog, ToolError, ToolRequest
 from alphaapollo.common.execution.tools.robotics import (
     DETECT_OBJECTS_SPEC,
@@ -54,6 +55,7 @@ class _Provider:
                 "camera": request.camera,
                 "source_artifact_id": view.artifact_ref.id,
                 "pixel_frame": "planner_visible",
+                "input_transform": "identity",
             },
         )
 
@@ -138,6 +140,11 @@ def test_omitted_camera_uses_declared_nonfixed_default(tool_id):
             perception_capabilities=PerceptionCapabilities(
                 cameras=("wrist_camera",), default_camera="wrist_camera"
             ),
+            perception_provider_identity={
+                "type": "fixture",
+                "config": {"fixture_sha256": "abc123"},
+                "identity_verified": True,
+            },
         )
         arguments = {"query": "cup"}
         if tool_id == "segment":
@@ -152,6 +159,97 @@ def test_omitted_camera_uses_declared_nonfixed_default(tool_id):
         assert forwarded.camera == forwarded.to_payload()["camera"] == "wrist_camera"
         assert forwarded.operation == tool_id
         assert forwarded.point == ((0.2, 0.5) if tool_id == "segment" else None)
+        source = json.loads(response.stdout)["source"]
+        assert source["observation"] == {
+            "episode_steps_used": 0,
+            "timestamp": "2026-08-16T00:00:00Z",
+        }
+        assert source["camera"]["name"] == "wrist_camera"
+        assert source["camera"]["artifact_id"] == "frame-1"
+        assert source["camera"]["provider_pixel_frame"] == "planner_visible"
+        assert source["camera"]["declared_stored_to_planner_transform"] == "identity"
+        assert source["camera"]["provider_input_transform"] == "identity"
+        assert source["provider"]["name"] == "fixture"
+        assert source["provider"]["config_identity"] == {
+            "type": "fixture",
+            "config": {"fixture_sha256": "abc123"},
+            "identity_verified": True,
+        }
+        assert source["provider"]["identity_verified"] is False
+        assert source["provider"]["declared_capabilities"] == (
+            PerceptionCapabilities(
+                cameras=("wrist_camera",), default_camera="wrist_camera"
+            ).to_dict()
+        )
+        assert backend.calls == []
+    finally:
+        episode.close()
+
+
+def test_source_step_exposes_that_a_result_became_stale_after_motion():
+    backend = _ObservedBackend()
+    episode = _episode(backend)
+    provider = _Provider()
+    try:
+        response = build_robotics_tool_executors(
+            episode=episode,
+            tool_ids=("detect_objects",),
+            perception_provider=provider,
+        )["detect_objects"].execute(
+            ToolRequest(
+                call_id="before-motion",
+                tool_id="detect_objects",
+                arguments={"query": "cup", "camera": "wrist_camera"},
+            ),
+            ExecutionContext(session_id="episode-1"),
+        )
+        source_step = json.loads(response.stdout)["source"]["observation"]["episode_steps_used"]
+
+        episode.execute(RobotAction(kind="continuous", arguments={"values": [0.0]}))
+
+        assert source_step == 0
+        assert episode.status().episode_steps_used == 1
+        assert source_step != episode.status().episode_steps_used
+    finally:
+        episode.close()
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "message"),
+    [
+        (PerceptionCapabilities(metric_depth=False), "does not authorize metric depth"),
+        (
+            PerceptionCapabilities(camera_calibration=False),
+            "does not authorize camera calibration",
+        ),
+    ],
+)
+def test_2d_result_survives_when_metric_grounding_is_not_authorized(capabilities, message):
+    backend = _Backend()
+    episode = _episode(backend)
+
+    class Provider:
+        def inspect(self, request):
+            return PerceptionResult(
+                items=({"label": "cup", "centroid_pixel": [1, 2]},),
+                provider="fixture",
+            )
+
+    try:
+        response = build_robotics_tool_executors(
+            episode=episode,
+            tool_ids=("segment",),
+            perception_provider=Provider(),
+            perception_capabilities=capabilities,
+        )["segment"].execute(
+            ToolRequest(call_id="2d-only", tool_id="segment", arguments={"query": "cup"}),
+            ExecutionContext(session_id="episode-1"),
+        )
+        assert response.exit_code == 0
+        payload = json.loads(response.stdout)
+        assert payload["items"][0]["label"] == "cup"
+        assert payload["items"][0]["grounding_valid"] is False
+        assert message in payload["items"][0]["grounding_error"]
         assert backend.calls == []
     finally:
         episode.close()

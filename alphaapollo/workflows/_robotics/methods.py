@@ -592,6 +592,9 @@ def _build_agent_method(
         tool_ids=granted_tools,
         perception_provider=perception_provider,
         perception_capabilities=(None if spec.perception is None else spec.perception.capabilities),
+        perception_provider_identity=(
+            None if spec.perception is None else spec.perception.identity()
+        ),
         gpt6_review=spec.gpt6_review,
     )
     # Same tuple the Environment publishes, so the schema the model is
@@ -833,6 +836,9 @@ def _build_robotics_workflow_method(
         tool_ids=tool_ids,
         perception_provider=perception_provider,
         perception_capabilities=(None if spec.perception is None else spec.perception.capabilities),
+        perception_provider_identity=(
+            None if spec.perception is None else spec.perception.identity()
+        ),
     )
     specs = {spec.tool_id: spec for spec in bridge.tool_specs()}
     runtimes: dict[str, Any] = {}

@@ -34,6 +34,8 @@ import numpy as np
 from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
+    RobotActionComponent,
+    RobotActionLayout,
     RobotCameraRole,
     RobotEvidenceError,
     RobotImageOrientation,
@@ -56,6 +58,7 @@ from alphaapollo.common.generation.vla.base import VLAPolicy
 from alphaapollo.common.generation.vla.result import VLAResult
 
 __all__ = [
+    "ROBOCASA_OPENPI_ACTION_LAYOUT",
     "ROBOCASA_OPENPI_ADAPTER_IDENTITY",
     "RoboCasaOpenPIAdapter",
     "RoboCasaOpenPIAdapterError",
@@ -88,6 +91,40 @@ STATE_REVISION = (
     f"{OPENPI_SOURCE_REVISION}:examples/robocasa/main.py::state=concat("
     "end_effector_position_relative, end_effector_rotation_relative, "
     "base_position, base_rotation, gripper_qpos)"
+)
+
+ROBOCASA_OPENPI_ACTION_LAYOUT = RobotActionLayout(
+    layout_id="openpi_robocasa365_wrapper_12d.v1",
+    action_kind="continuous",
+    controller_type="hybrid_mobile_base",
+    control_mode="mode_selected_delta",
+    components=(
+        RobotActionComponent(
+            "position", 3, "delta_xyz", "normalized_command", "robot_base", (-1.0, 1.0)
+        ),
+        RobotActionComponent(
+            # Gym passes this through; default_pandaomron.json scales the
+            # normalized OSC input to [-0.5, 0.5] radians inside the controller.
+            "rotation",
+            3,
+            "axis_angle_delta",
+            "normalized_command",
+            "robot_base",
+            (-1.0, 1.0),
+        ),
+        RobotActionComponent("gripper", 1, "binary_close_01", "binary", "gripper", (0.0, 1.0)),
+        RobotActionComponent(
+            "base_motion",
+            4,
+            "base_velocity3_torso1",
+            "normalized_command",
+            "robot_base",
+            (-1.0, 1.0),
+        ),
+        RobotActionComponent("control_mode", 1, "base_mode_01", "binary", "controller", (0.0, 1.0)),
+    ),
+    robot_ids=("primary",),
+    end_effector_ids=("right",),
 )
 
 # The official 16-D state order, field for field. Every entry is published by
@@ -183,6 +220,8 @@ class RoboCasaOpenPIEvidenceError(RobotEvidenceError, RoboCasaOpenPIAdapterError
 
 class RoboCasaOpenPIAdapter:
     """Adapt one public RoboCasa observation to one pinned OpenPI inference."""
+
+    action_layout = ROBOCASA_OPENPI_ACTION_LAYOUT
 
     def __init__(
         self,

@@ -36,7 +36,7 @@ from alphaapollo.common.execution.robotics import (
     RobotAction,
     RobotCameraRole,
 )
-from alphaapollo.common.generation.vla.base import VLAPolicy
+from alphaapollo.common.generation.vla.base import PublicVLAAdapter, VLAPolicy
 from alphaapollo.common.generation.vla.result import VLAResult
 
 __all__ = [
@@ -75,16 +75,8 @@ class OpenPIAdapterIdentity(Protocol):
         ...
 
 
-@runtime_checkable
-class OpenPIAdapterProtocol(Protocol):
-    """The common adapter contract used by evaluation composition."""
-
-    def infer(
-        self,
-        *,
-        observation: PublicRobotObservation,
-        prompt: str,
-    ) -> VLAResult: ...
+# Preserve the former OpenPI-specific import as an alias of the public contract.
+OpenPIAdapterProtocol = PublicVLAAdapter
 
 
 class OpenPIAdapterFactory(Protocol):
@@ -95,7 +87,7 @@ class OpenPIAdapterFactory(Protocol):
         *,
         policy: VLAPolicy,
         load_artifact: ArtifactLoader,
-    ) -> OpenPIAdapterProtocol: ...
+    ) -> PublicVLAAdapter: ...
 
 
 def _plain_json(value: Any) -> Any:
