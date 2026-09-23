@@ -27,6 +27,8 @@ alphaapollo/workflows/
 │   ├── providers.py  # VLA construction; resolved perception options, construction, identity.
 │   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
 │   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
+│   ├── readback.py   # Validates persisted Episode plans, evidence, and result records.
+│   ├── report.py     # Shared online/offline Robotics reports and read-only diagnostics.
 │   ├── workflow.py   # Shared WorkflowExecutor adapter within a borrowed Episode.
 │   └── ensemble.py   # Independent replicas, output selection, and aggregation.
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
@@ -43,7 +45,7 @@ alphaapollo/workflows/
 │   └── _journal.py   # Crash-tolerant JSONL parsing shared by Workflow and Bio memory.
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
 ├── selection.py      # Declared-answer extraction, equivalence, and ensemble selection.
-├── report.py         # Aggregates RunRecord values into JSON and Markdown reports.
+├── report.py         # Shared report aggregation, rendering, and persisted-report CLI.
 ├── visualize.py      # Renders run directories as a self-contained HTML trajectory viewer.
 ```
 
@@ -356,8 +358,9 @@ Robotics evaluation memory configuration and existing diagnostic evidence are
 described in [the Episode memory handoff](../../docs/design/robotics-episode-memory-handoff.md).
 
 Robotics offline reporting is available through
-`python -m alphaapollo.workflows.robotics_report RUN_DIRECTORY --output REPORT_DIRECTORY`.
-`_robotics/readback.py` owns validated file readback shared with exporters;
-`robotics_report.py` consumes it for planned coverage, accounting, artifact and
+`python -m alphaapollo.workflows.report RUN_DIRECTORY --output REPORT_DIRECTORY`.
+`report.py` owns the CLI; `_robotics/readback.py` owns validated plan and Episode
+file readback shared with exporters;
+`_robotics/report.py` consumes it for planned coverage, accounting, artifact and
 read-only memory diagnostics. See the
 [execution readback contract](../../docs/design/robotics-execution-readback.md).

@@ -83,7 +83,7 @@ can later be recovered and committed; the historical diagnostic is not rewritten
 
 ## D integration and remaining boundaries
 
-`workflows.robotics_report` now projects diagnostics with its actual report
+`workflows._robotics.report` now projects diagnostics with its actual report
 consumer. It reuses `memory._journal.read_journal_records`
 for JSONL framing: it preserves complete records before a torn final append,
 including a partial UTF-8 character, and rejects malformed complete records.

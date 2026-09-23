@@ -1,24 +1,19 @@
-"""Offline Robotics readback. Run with ``python -m alphaapollo.workflows.robotics_report``.
+"""Shared Robotics report assembly from validated persisted evidence.
 
-This entry never constructs resources, invokes models/backends, or recovers memory.
-The saved plan defines missing coverage even if an entire task has no files.
+Online evaluation and the public report CLI use the same projection. The saved
+plan defines missing coverage even if an entire task has no files. Reporting
+never constructs execution resources or recovers memory.
 """
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.reasoning.robotics.manifests import (
-    robot_episode_fingerprint,
-    robot_episode_plan_digest,
-)
-from alphaapollo.workflows._robotics.readback import read_episode
+from alphaapollo.workflows._robotics.readback import _schedule, read_episode, read_plan
 from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records
 from alphaapollo.workflows.report import build_report, format_report_markdown
 
@@ -106,114 +101,6 @@ def _read_memory_diagnostics(path: Path, *, run_id: str, episode_ids: list[str])
     if any(row["events"] for row in episodes.values()):
         result["status"] = "partial"
     return result
-
-
-def _digest(value: object) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-        ).encode()
-    ).hexdigest()
-
-
-def _schedule(entries: list[dict]) -> tuple:
-    return tuple(
-        tuple(
-            entry["episode"][key]
-            for key in (
-                "episode_id",
-                "suite",
-                "task_uid",
-                "task_index",
-                "rollout_index",
-                "initial_state_index",
-            )
-        )
-        for entry in entries
-    )
-
-
-def read_plan(root: Path) -> tuple[dict, dict]:
-    """Verify the complete planned schedule against its existing RunManifest."""
-    manifest = json.loads((root / "run_manifest.json").read_bytes())
-    plan = json.loads((root / "episode_plan.json").read_bytes())
-    if not isinstance(plan, dict) or plan.get("schema_version") != 1:
-        raise ValueError("unsupported Episode plan")
-    if plan.get("run_manifest_digest") != _digest(manifest):
-        raise ValueError("Episode plan RunManifest digest mismatch")
-    entries = plan.get("entries")
-    if not isinstance(entries, list) or len(entries) != manifest["schedule"]["episode_count"]:
-        raise ValueError("Episode plan count differs from RunManifest")
-    if robot_episode_plan_digest([entry["episode"] for entry in entries]) != manifest[
-        "schedule"
-    ].get("episode_specs_sha256"):
-        raise ValueError("Episode plan inputs differ from RunManifest")
-    schedule = _schedule(entries)
-    if (
-        len({row[0] for row in schedule}) != len(schedule)
-        or _digest(schedule) != manifest["schedule"]["schedule_sha256"]
-    ):
-        raise ValueError("Episode plan schedule differs from RunManifest")
-    profile = manifest["profile"]["resolved"]
-    if (
-        plan["seed_base"] != profile["simulator_seed"]
-        or plan["rollouts_per_task"] != profile["rollouts_per_task"]
-        or plan["decoding"] != {key: profile[key] for key in ("prediction_horizon", "replan_steps")}
-    ):
-        raise ValueError("Episode plan report configuration differs from RunManifest")
-    memory = manifest["method"].get("memory")
-    if plan["memory_policy"] != ("off" if memory is None else "legacy_diagnostic"):
-        raise ValueError("Episode plan memory policy differs from RunManifest")
-    expected_memory = (
-        None
-        if memory is None
-        else {
-            key: memory.get(key, False if key == "cross_run" else None)
-            for key in ("mode", "cross_run", "profile", "top_k", "outcome_projection")
-        }
-    )
-    if plan["memory"] != expected_memory:
-        raise ValueError("Episode plan memory configuration differs from RunManifest")
-    suites = {suite["name"]: suite for suite in profile["suites"]}
-    formal_execution = (
-        manifest["requested_scope"] == "formal"
-        and manifest["deployment"].get("observed", {}).get("checkpoint_identity_verified") is True
-    )
-    formal_suites = (
-        [suite["name"] for suite in profile["suites"] if suite["formal_score"]]
-        if formal_execution
-        else []
-    )
-    for index, entry in enumerate(entries):
-        episode = entry["episode"]
-        if (
-            entry["index"] != index
-            or entry["fingerprint"] != robot_episode_fingerprint(episode)
-            or episode["run_manifest_digest"] != plan["run_manifest_digest"]
-            or episode["driver_identity"] != manifest["method_identity"]
-        ):
-            raise ValueError("Episode plan identity/fingerprint mismatch")
-        if (
-            entry["suite_task_count"] != suites[episode["suite"]]["task_count"]
-            or entry["rollouts_per_task"] != profile["rollouts_per_task"]
-        ):
-            raise ValueError("Episode plan denominator differs from RunManifest")
-        if entry["formal_suites"] != formal_suites or episode["formal_scope"] != (
-            formal_execution and suites[episode["suite"]]["formal_score"]
-        ):
-            raise ValueError("Episode plan formal scope differs from RunManifest")
-        cache_key = _digest(
-            {
-                "run_manifest_digest": plan["run_manifest_digest"],
-                "episode_fingerprint": entry["fingerprint"],
-            }
-        )
-        if (
-            entry["result"] != f"episodes/{cache_key}/result.json"
-            or entry["evidence"] != f"episodes/{cache_key}/episode.json"
-        ):
-            raise ValueError("Episode plan record location mismatch")
-    return manifest, plan
 
 
 def _artifact_coverage(evidence: dict, artifact_root: Path | None) -> dict:
@@ -462,35 +349,3 @@ def format_evidence_report(report: dict[str, Any]) -> str:
     for rejection in memory["diagnostics"].get("rejections", []):
         lines.append(f"- Journal line {rejection['line']}: {rejection['code']}")
     return "\n".join(lines) + "\n"
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run_directory", type=Path)
-    parser.add_argument(
-        "--artifact-root", type=Path, help="Relocated content-addressed artifact store; read only"
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        required=True,
-        help="New report directory; input evidence is read-only",
-    )
-    args = parser.parse_args(argv)
-    root, output = args.run_directory.resolve(), args.output.resolve()
-    if output == root or root.is_relative_to(output) or output.is_relative_to(root / "episodes"):
-        parser.error("output must be a separate report directory, outside input episodes")
-    try:
-        report = build_evidence_report(root, artifact_root=args.artifact_root)
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        parser.exit(2, f"Cannot reconstruct report: {type(error).__name__}: {error}\n")
-    output.mkdir(parents=True, exist_ok=True)
-    (output / "report.json").write_text(
-        json.dumps(report, indent=2, allow_nan=False), encoding="utf-8"
-    )
-    (output / "report.md").write_text(format_evidence_report(report), encoding="utf-8")
-    return 0 if report["coverage"]["valid_success"] + report["coverage"]["valid_failure"] else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

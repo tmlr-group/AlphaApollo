@@ -16,15 +16,19 @@
 
 Unscoreable samples remain visible and count conservatively in accuracy
 denominators. Token totals retain evidence status whenever provider usage is
-partial or unavailable.
+partial or unavailable. The module CLI rebuilds Robotics reports from saved
+Episode evidence via the domain implementation in ``_robotics.report``.
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import math
 import subprocess
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from alphaapollo.common.trajectory.metrics import (
@@ -40,6 +44,7 @@ __all__ = [
     "every_run_failed",
     "format_report_markdown",
     "git_sha",
+    "main",
     "mcnemar_exact_p",
     "model_label",
     "resource_summary",
@@ -955,3 +960,44 @@ def _plan_mode_markdown(plan_mode: dict[str, Any] | None) -> list[str]:
     if len(consensus["runs"]) > _MAX_VOTE_ROWS:
         lines.append(f"\n_{len(consensus['runs']) - _MAX_VOTE_ROWS} further votes in report.json_")
     return lines
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Rebuild a Robotics report from saved evidence without execution resources."""
+    from alphaapollo.workflows._robotics.report import (
+        build_evidence_report,
+        format_evidence_report,
+    )
+
+    parser = argparse.ArgumentParser(
+        prog="python -m alphaapollo.workflows.report",
+        description="Rebuild a Robotics evaluation report from persisted evidence.",
+    )
+    parser.add_argument("run_directory", type=Path)
+    parser.add_argument(
+        "--artifact-root", type=Path, help="Relocated content-addressed artifact store; read only"
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="New report directory; input evidence is read-only",
+    )
+    args = parser.parse_args(argv)
+    root, output = args.run_directory.resolve(), args.output.resolve()
+    if output == root or root.is_relative_to(output) or output.is_relative_to(root / "episodes"):
+        parser.error("output must be a separate report directory, outside input episodes")
+    try:
+        report = build_evidence_report(root, artifact_root=args.artifact_root)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.exit(2, f"Cannot reconstruct report: {type(error).__name__}: {error}\n")
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "report.json").write_text(
+        json.dumps(report, indent=2, allow_nan=False), encoding="utf-8"
+    )
+    (output / "report.md").write_text(format_evidence_report(report), encoding="utf-8")
+    return 0 if report["coverage"]["valid_success"] + report["coverage"]["valid_failure"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

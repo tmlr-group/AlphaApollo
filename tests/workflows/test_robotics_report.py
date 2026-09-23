@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import json
 import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -13,9 +15,11 @@ from alphaapollo.reasoning.robotics.manifests import (
     project_episode_evidence,
     robot_episode_fingerprint,
 )
+from alphaapollo.workflows._robotics.readback import read_plan
+from alphaapollo.workflows._robotics.report import build_evidence_report
 from alphaapollo.workflows.config import parse_run_config
+from alphaapollo.workflows.report import main
 from alphaapollo.workflows.robotics import run_robotics_evaluation
-from alphaapollo.workflows.robotics_report import build_evidence_report, main, read_plan
 from tests.workflows.test_robotics_evaluation import _input, _raw_config
 
 
@@ -23,6 +27,38 @@ def _run(tmp_path):
     config = parse_run_config(_raw_config(tmp_path))
     report = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
     return tmp_path / "output", report
+
+
+@pytest.mark.parametrize("state,exit_code", [("complete", 0), ("empty", 1), ("no_plan", 2)])
+def test_report_module_cli_reads_persisted_run(tmp_path, state, exit_code):
+    root, online = _run(tmp_path)
+    if state == "empty":
+        shutil.rmtree(root / "episodes")
+    elif state == "no_plan":
+        (root / "episode_plan.json").unlink()
+    output = tmp_path / "report"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "alphaapollo.workflows.report",
+            str(root),
+            "--output",
+            str(output),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == exit_code, completed.stderr
+    if state == "no_plan":
+        assert "Cannot reconstruct report" in completed.stderr
+        assert not output.exists()
+    else:
+        report = json.loads((output / "report.json").read_text())
+        assert report["coverage"]["expected"] == online["coverage"]["expected"]
+        assert report["coverage"]["valid_success"] == (2 if state == "complete" else 0)
+        assert (output / "report.md").is_file()
 
 
 def test_online_offline_and_relocated_report_use_the_same_validated_projection(tmp_path):
@@ -137,7 +173,7 @@ def test_legacy_missing_extension_remains_scoreable_with_unknown_model_cost(tmp_
 def test_artifact_integrity_distinguishes_unavailable_missing_and_corrupt(tmp_path):
     import hashlib
 
-    from alphaapollo.workflows.robotics_report import _artifact_coverage
+    from alphaapollo.workflows._robotics.report import _artifact_coverage
 
     content = b"constructed artifact bytes"
     digest = hashlib.sha256(content).hexdigest()
@@ -156,10 +192,10 @@ def test_artifact_integrity_distinguishes_unavailable_missing_and_corrupt(tmp_pa
 def test_memory_diagnostics_join_committed_writes_and_keep_missing_unavailable(
     tmp_path, monkeypatch
 ):
+    from alphaapollo.workflows._robotics.report import _read_memory_diagnostics
     from alphaapollo.workflows.config import MemoryConfig
     from alphaapollo.workflows.memory import WorkflowMemorySession
     from alphaapollo.workflows.memory.episode import RoboticsEpisodeMemory
-    from alphaapollo.workflows.robotics_report import _read_memory_diagnostics
     from tests.workflows.memory.test_episode import _terminal_result
 
     path = tmp_path / "workflow-memory.jsonl"
@@ -196,7 +232,7 @@ def test_memory_diagnostics_join_committed_writes_and_keep_missing_unavailable(
 
 @pytest.mark.parametrize("tail", [b"", b"\xe4", b'{"incomplete":'])
 def test_memory_unconfirmed_write_is_preserved_and_reporting_is_read_only(tmp_path, tail):
-    from alphaapollo.workflows.robotics_report import _read_memory_diagnostics
+    from alphaapollo.workflows._robotics.report import _read_memory_diagnostics
 
     path = tmp_path / "journal.jsonl"
     event = {
@@ -224,7 +260,7 @@ def test_memory_unconfirmed_write_is_preserved_and_reporting_is_read_only(tmp_pa
 def test_offline_report_does_not_construct_execution_resources_or_read_disabled_memory(
     tmp_path, monkeypatch
 ):
-    import alphaapollo.workflows.robotics_report as reporting
+    import alphaapollo.workflows._robotics.report as reporting
 
     root, _ = _run(tmp_path)
 

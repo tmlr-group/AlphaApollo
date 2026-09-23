@@ -605,7 +605,7 @@ def _run_robotics_evaluation_replica(
             numpy_seed=profile.numpy_seed,
         ).evaluate(episodes)
 
-    from alphaapollo.workflows.robotics_report import build_evidence_report, format_evidence_report
+    from alphaapollo.workflows._robotics.report import build_evidence_report, format_evidence_report
 
     report = build_evidence_report(
         root, resumed_episode_ids={record.problem_id for record in records if record.resumed}
