@@ -69,6 +69,7 @@ from alphaapollo.common.execution.robotics import (
     RobotEpisodeStatus,
     is_robot_episode,
 )
+from alphaapollo.common.execution.robotics.evidence import ExecutionJournal, execution_scope
 from alphaapollo.common.execution.tools import ToolCatalog
 from alphaapollo.common.execution.tools.robotics import (
     FINISH_SPEC,
@@ -277,6 +278,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
         self._recorder = RobotEventRecorder(event_sink or NullEnvironmentEventSink())
         self._episode_execution_id = episode_execution_id
         self._environment_execution_id = str(uuid4())
+        self._boundary_journal = ExecutionJournal(self._environment_execution_id)
         self._execution_turns: list[dict[str, Any]] = []
         self._execution_lock = Lock()
         self._request_sequence = 0
@@ -322,13 +324,12 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             "environment_execution_id": self._environment_execution_id,
             "coverage": "partial",
             "unavailable": [
-                "b_handler_entries",
-                "b_inference_snapshots",
                 "external_ingress",
-                "request_action_parent_links",
-                "pending_backend_entries",
+                "unreported_remote_model_execution",
+                "earlier_retries",
             ],
             "turns": deepcopy(turns),
+            "boundaries": self._boundary_journal.snapshot(),
         }
 
     def _publish_execution_turn(self, evidence: dict[str, Any]) -> None:
@@ -512,6 +513,7 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                     "episode_execution_id": self._episode_execution_id,
                     "environment_execution_id": self._environment_execution_id,
                     "turn": deepcopy(evidence),
+                    "boundaries": self._boundary_journal.snapshot(),
                 },
             },
         )
@@ -634,7 +636,8 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
                 try:
                     evidence["disposition"] = "dispatch_entered"
                     self._publish_execution_turn(evidence)
-                    outcome = self._execute_tool(request, session)
+                    with execution_scope(self._boundary_journal, evidence["request_id"]):
+                        outcome = self._execute_tool(request, session)
                     evidence["disposition"] = "dispatch_returned"
                     self._publish_execution_turn(evidence)
                 except Exception as exc:  # noqa: BLE001 - dispatch faults end only this Episode

@@ -765,7 +765,8 @@ def test_withheld_finish_cannot_stop_before_environment_or_budget(
     assert evidence["episode_execution_id"] == payload["execution"]["episode_execution_id"]
     assert [t["request_sequence"] for t in evidence["turns"]] == [1, 2]
     assert [t["disposition"] for t in evidence["turns"]] == ["rejected", "dispatch_returned"]
-    assert "request_action_parent_links" in evidence["unavailable"]
+    assert "request_action_parent_links" not in evidence["unavailable"]
+    assert evidence["boundaries"]["occurrences"]
     assert all(attempt["backend_entered"] for attempt in payload["action_attempts"])
 
 

@@ -23,6 +23,7 @@ from alphaapollo.common.execution.robotics import (
     is_robot_episode,
     is_robot_inspection_episode,
 )
+from alphaapollo.common.execution.robotics.evidence import occurrence, record_handler
 from alphaapollo.common.execution.robotics.orientation import planner_image_transform
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -442,6 +443,7 @@ class PerceptionTools:
             grounded.append(item)
         return grounded
 
+    @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         if request.tool_id not in (SEGMENT_SPEC.tool_id, DETECT_OBJECTS_SPEC.tool_id):
             raise ValueError(f"PerceptionTools cannot execute {request.tool_id!r}")
@@ -455,17 +457,19 @@ class PerceptionTools:
             view = next((v for v in observation.rgb_views if v.name == camera), None)
             if camera != "fixed_camera" and view is None:
                 raise ValueError(f"observation has no camera {camera!r}")
-            result = self.provider.inspect(
-                PerceptionRequest(
-                    operation=request.tool_id,
-                    observation=observation,
-                    query=request.arguments.get("query"),
-                    point=point,
-                    min_score=request.arguments.get("min_score", self.default_min_score),
-                    timeout_s=context.effective_timeout_s(),
-                    camera=camera,
-                )
+            provider_request = PerceptionRequest(
+                operation=request.tool_id,
+                observation=observation,
+                query=request.arguments.get("query"),
+                point=point,
+                min_score=request.arguments.get("min_score", self.default_min_score),
+                timeout_s=context.effective_timeout_s(),
+                camera=camera,
             )
+            with occurrence(
+                "provider", input=provider_request.to_payload(), remote_model_evidence="unavailable"
+            ):
+                result = self.provider.inspect(provider_request)
             has_mask = any("grounding_pixels" in item for item in result.items)
             overlay_id = result.metadata.get("overlay_artifact_id")
             if camera != "fixed_camera" or has_mask or overlay_id is not None:

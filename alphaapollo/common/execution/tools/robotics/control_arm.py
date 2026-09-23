@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from alphaapollo.common.execution.robotics import RobotAction, RobotEpisode, is_robot_episode
+from alphaapollo.common.execution.robotics.evidence import record_handler
 from alphaapollo.common.execution.robotics.pose import rotation_error, vector
 from alphaapollo.common.execution.robotics.schemas import RobotActionRequirements
 from alphaapollo.common.execution.tools.base import (
@@ -81,6 +82,7 @@ class DirectPoseTool:
         if not is_robot_episode(self.episode):
             raise TypeError("episode must implement RobotEpisode")
 
+    @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         used = 0
         in_flight = False

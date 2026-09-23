@@ -2114,3 +2114,31 @@ def test_liberopro_reset_binds_hashed_assets_to_registry_task(
             assert env.init_state == [1.0]
     finally:
         backend.close()
+
+
+def test_recorder_receives_retry_execution_identity_across_gl_thread(tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from alphaapollo.common.execution.robotics.evidence import ExecutionJournal, execution_scope
+
+    backend = _backend(
+        _Env(succeeds_after=None),
+        tmp_path / "artifacts",
+        record_dir=tmp_path / "rollout",
+        video_sink_factory=lambda *_: SimpleNamespace(append=lambda _: None, close=lambda: None),
+    )
+    try:
+        for retry in (0, 1):
+            identity = f"execution-{retry}"
+            journal = ExecutionJournal(identity, metadata={"retry_ordinal": retry})
+            with execution_scope(journal, identity):
+                backend.reset(_task(), _context(episode_id="same-logical-episode"))
+    finally:
+        backend.close()
+    for retry in (0, 1):
+        payload = json.loads(
+            (tmp_path / "rollout" / f"episode-{retry:03}" / "episode.json").read_text()
+        )
+        assert payload["execution"]["episode_execution_id"] == f"execution-{retry}"
+        assert payload["execution"]["retry_ordinal"] == retry

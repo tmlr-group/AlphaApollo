@@ -47,6 +47,7 @@ import threading
 import time
 from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
+from contextvars import copy_context
 from typing import Any, TypeVar
 
 __all__ = ["OpenPIClientPolicy"]
@@ -215,7 +216,10 @@ def _call_with_deadline(
         except BaseException as exc:  # surfaced to the caller below
             error.append(exc)
 
-    worker = threading.Thread(target=run, daemon=True, name="openpi-policy-call")
+    captured_context = copy_context()
+    worker = threading.Thread(
+        target=lambda: captured_context.run(run), daemon=True, name="openpi-policy-call"
+    )
     worker.start()
     deadline = time.monotonic() + timeout_s
     while worker.is_alive():

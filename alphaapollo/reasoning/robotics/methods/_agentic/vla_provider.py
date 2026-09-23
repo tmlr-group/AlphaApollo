@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import threading
 from collections.abc import Callable, Mapping
+from contextvars import copy_context
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
@@ -210,8 +211,9 @@ class AgenticVLAProvider:
             except BaseException as exc:  # surfaced on the caller thread
                 errors.append(exc)
 
+        captured_context = copy_context()
         worker = threading.Thread(
-            target=infer,
+            target=lambda: captured_context.run(infer),
             daemon=True,
             name="agentic-vla-inference",
         )

@@ -42,7 +42,7 @@ def test_server_wraps_upstream_policy_with_gpu_provenance(monkeypatch) -> None:
         port=8123,
     )
 
-    assert captured["policy"] is policy
+    assert captured["policy"]._policy is policy
     assert captured["host"] == "127.0.0.1"
     assert captured["port"] == 8123
     assert captured["served"] is True
@@ -149,3 +149,21 @@ def test_server_rejects_credential_bearing_checkpoint_uris(checkpoint: str) -> N
             checkpoint_identity="safe-checkpoint-id",
             port=8000,
         )
+
+
+def test_successful_inference_receipts_are_unique_and_keep_upstream_actions():
+    calls = []
+    resets = []
+    policy = SimpleNamespace(
+        metadata={},
+        infer=lambda observation: calls.append(observation) or {"actions": [[1.0]]},
+        reset=lambda: resets.append(True),
+    )
+    recorded = server_entrypoint._RecordedPolicy(policy)
+    first, second = recorded.infer({"state": [0]}), recorded.infer({"state": [1]})
+    assert first["actions"] == second["actions"] == [[1.0]]
+    assert first["alphaapollo_inference"]["id"] != second["alphaapollo_inference"]["id"]
+    assert first["alphaapollo_inference"]["boundary"] == "server_policy_infer"
+    assert first["alphaapollo_inference"]["reported_wall_seconds"] >= 0
+    recorded.reset()
+    assert resets == [True] and len(calls) == 2

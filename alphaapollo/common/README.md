@@ -193,3 +193,7 @@ lifetime. `robotics/sources.py` reads the shared `robotics/versions.json` manife
 and locates sources when requested; benchmark-specific validation
 belongs in each `runtime.py`. `robotics/containers.py` owns the isolated image.
 See [RoboCasa installation and scope](../../docs/environments/robotics-harness.md).
+
+Robotics `execution/robotics/evidence.py` records context-local execution boundaries
+for the existing Episode and Environment snapshots; see the
+[execution readback contract](../../docs/design/robotics-execution-readback.md).

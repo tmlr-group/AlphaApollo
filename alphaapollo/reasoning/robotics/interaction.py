@@ -24,6 +24,10 @@ from dataclasses import dataclass, replace
 from inspect import getattr_static
 from typing import Any
 
+from alphaapollo.common.execution.robotics.evidence import (
+    ExecutionJournal,
+    current_execution_parent,
+)
 from alphaapollo.common.execution.robotics.protocol import (
     RobotBackend,
     RobotGeometryBackend,
@@ -157,6 +161,7 @@ class EpisodeInteraction:
         observation: RobotObservation,
         policy_horizon: int,
         episode_execution_id: str | None = None,
+        execution_journal: ExecutionJournal | None = None,
     ) -> None:
         if not _implements_robot_backend(backend):
             raise TypeError("backend must implement RobotBackend")
@@ -180,6 +185,7 @@ class EpisodeInteraction:
         if backend.termination_reason is not None:
             raise RobotProtocolError("active post-settling Backend cannot have a terminal reason")
 
+        self._execution_journal = execution_journal
         self._episode_execution_id = episode_execution_id
         self._backend = backend
         self._task = task
@@ -305,6 +311,23 @@ class EpisodeInteraction:
 
         policy_index = self._policy_steps
         before = self._read_raw_steps()
+        journal = self._execution_journal
+        parent = current_execution_parent()
+        occurrence_id = (
+            None
+            if journal is None
+            else journal.begin(
+                "native_action",
+                parent.get("occurrence_id", self._episode_execution_id),
+                phase="policy",
+                phase_index=policy_index,
+                steps_before=before,
+                backend_entered=False,
+                steps_after=None,
+                inference=action.to_dict()["provenance"].get("inference_execution"),
+                chunk_index=action.provenance.get("chunk_index"),
+            )
+        )
         expected_before = self._raw_step_origin + self._policy_steps
         if before != expected_before:
             error = RobotProtocolError(
@@ -323,6 +346,10 @@ class EpisodeInteraction:
                     failure_stage="pre_dispatch",
                 )
             )
+            if journal is not None:
+                journal.update(
+                    occurrence_id, status="raised", failure_stage="pre_dispatch", steps_after=before
+                )
             self.latch_fatal(error)
             raise error
 
@@ -331,6 +358,8 @@ class EpisodeInteraction:
         consumed = False
         failure_stage = "backend_execute"
         try:
+            if journal is not None:
+                journal.update(occurrence_id, backend_entered=True)
             candidate = self._backend.execute(action)
             failure_stage = "transition_validation"
             if isinstance(candidate, RobotTransition):
@@ -384,6 +413,10 @@ class EpisodeInteraction:
                     failure_stage=failure_stage,
                 )
             )
+            if journal is not None:
+                journal.update(
+                    occurrence_id, status="raised", steps_after=after, failure_stage=failure_stage
+                )
             self.latch_fatal(exc)
             raise
 
@@ -407,6 +440,8 @@ class EpisodeInteraction:
                 backend_entered=True,
             )
         )
+        if journal is not None:
+            journal.update(occurrence_id, status="returned", steps_after=after)
         return transition
 
     def _proxy_transition(self, transition: RobotTransition) -> RobotTransition:

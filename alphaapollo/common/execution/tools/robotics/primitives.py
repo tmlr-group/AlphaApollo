@@ -35,6 +35,7 @@ from alphaapollo.common.execution.robotics import (
     RobotEpisode,
     is_robot_episode,
 )
+from alphaapollo.common.execution.robotics.evidence import record_handler
 from alphaapollo.common.execution.robotics.schemas import (
     RobotActionComponent,
     RobotActionLayout,
@@ -464,6 +465,7 @@ class PrimitiveTools:
         return error
 
     # -- dispatch -------------------------------------------------------------
+    @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         self._episode_steps_before = None
         self._action_in_flight = False

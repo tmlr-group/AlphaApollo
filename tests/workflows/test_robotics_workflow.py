@@ -418,3 +418,45 @@ def test_shipped_workflow_leaf_keeps_actuators_on_executor_role(tmp_path, monkey
         "reviser": (),
         "summarizer": (),
     }
+
+
+def test_stage_requests_handlers_and_native_actions_share_persisted_causal_links(
+    tmp_path, monkeypatch
+):
+    from alphaapollo.reasoning.robotics.accounting import project_robotics_accounting
+    from alphaapollo.workflows.records import write_robot_episode_evidence
+
+    method, _, backend, _, owned = _compose(tmp_path, monkeypatch)
+    try:
+        result = _run(method, backend)
+    finally:
+        lifecycle_resources._shutdown_resources(owned)
+    path = tmp_path / "episode.json"
+    write_robot_episode_evidence(path, result, evaluator_identity="constructed-workflow-fixture")
+    payload = json.loads(path.read_text())
+    accounting = project_robotics_accounting(payload)
+    assert accounting["status"] == "available", accounting["rejection"]
+    metrics = accounting["metrics"]
+    assert metrics["driver_invocations"]["value"] == 1
+    assert metrics["handler_entries"]["value"] == 1
+    assert metrics["provider_invocations"]["value"] == 1
+    assert metrics["normalized_requests"]["value"] == 2
+    assert metrics["confirmed_policy_steps"]["value"] == 1
+    env = payload["driver_attempts"][0]["decision"]["evidence"]["agent"]["robotics_execution"]
+    handler = next(row for row in env["boundaries"]["occurrences"] if row["kind"] == "handler")
+    action = next(
+        row for row in payload["execution"]["boundaries"]["occurrences"] if row["phase"] == "policy"
+    )
+    public_action = next(
+        row for row in env["boundaries"]["occurrences"] if row["id"] == action["parent_id"]
+    )
+    assert public_action["parent_id"] == handler["id"]
+    turn = next(t for t in env["turns"] if t.get("request_id") == handler["parent_id"])
+    assert turn["scope"]["step_id"] == "execute"
+    inference = next(
+        row
+        for row in env["boundaries"]["occurrences"]
+        if row["id"] == action["inference"]["occurrence_id"]
+    )
+    assert inference["kind"] == "provider"
+    assert action["chunk_index"] < inference["exposed_action_count"]

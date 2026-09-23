@@ -24,6 +24,11 @@ from datetime import timedelta
 from typing import Any, Protocol, runtime_checkable
 
 from alphaapollo.common.execution.robotics import RobotAction
+from alphaapollo.common.execution.robotics.evidence import (
+    actions_from_occurrence,
+    occurrence,
+    record_service_receipt,
+)
 from alphaapollo.common.execution.tools.robotics.perception import (
     PerceptionProvider,
     PerceptionRequest,
@@ -419,13 +424,14 @@ class MCPVLAProvider(VLAProvider):
             raise ValueError("model must be non-empty when provided")
 
     def predict(self, request: VLARequest) -> VLAResult:
-        payload = _mapping_result(
-            self.client.call_tool(
-                self.tool_name,
-                request.to_payload(),
-                timeout_s=request.timeout_s,
-            )
-        )
+        arguments = request.to_payload()
+        with occurrence("policy_client", remote_model_evidence="unavailable") as client_scope:
+            response = self.client.call_tool(self.tool_name, arguments, timeout_s=request.timeout_s)
+        payload = _mapping_result(response)
+        metadata = payload.get("metadata")
+        if client_scope is not None and isinstance(metadata, Mapping):
+            receipt = metadata.get("inference_receipt")
+            record_service_receipt(client_scope, receipt)
         raw_actions = payload.get("actions")
         if not isinstance(raw_actions, Sequence) or isinstance(
             raw_actions,
@@ -448,6 +454,11 @@ class MCPVLAProvider(VLAProvider):
                 raise MCPProviderError(f"actions[{index}].arguments must be a mapping")
             if not isinstance(provenance, Mapping):
                 raise MCPProviderError(f"actions[{index}].provenance must be a mapping")
+            provenance = {
+                key: value
+                for key, value in provenance.items()
+                if key not in {"execution_parent", "inference_execution", "provider_execution"}
+            }
             normalized_provenance = dict(provenance)
             normalized_provenance.update({"provider": provider, "transport": "mcp"})
             if model is not None:
@@ -461,8 +472,10 @@ class MCPVLAProvider(VLAProvider):
             except (TypeError, ValueError) as exc:
                 raise MCPProviderError(f"invalid actions[{index}]: {exc}") from exc
             actions.append(action)
+        if client_scope is not None:
+            client_scope.journal.update(client_scope.parent_id, exposed_action_count=len(actions))
         return VLAResult(
-            actions=tuple(actions),
+            actions=actions_from_occurrence(actions, client_scope),
             provider=provider,
             model=model,
             metadata=metadata,
@@ -541,13 +554,14 @@ class MCPPerceptionProvider(PerceptionProvider):
         tool_name = (
             self.segment_tool_name if request.operation == "segment" else self.detect_tool_name
         )
-        payload = _mapping_result(
-            self.client.call_tool(
-                tool_name,
-                request.to_payload(),
-                timeout_s=request.timeout_s,
-            )
-        )
+        arguments = request.to_payload()
+        with occurrence("policy_client", remote_model_evidence="unavailable") as client_scope:
+            response = self.client.call_tool(tool_name, arguments, timeout_s=request.timeout_s)
+        payload = _mapping_result(response)
+        metadata = payload.get("metadata")
+        if client_scope is not None and isinstance(metadata, Mapping):
+            receipt = metadata.get("inference_receipt")
+            record_service_receipt(client_scope, receipt)
         raw_items = payload.get("items")
         if not isinstance(raw_items, Sequence) or isinstance(
             raw_items,
