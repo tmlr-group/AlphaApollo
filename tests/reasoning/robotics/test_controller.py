@@ -1157,3 +1157,40 @@ def test_backend_entry_is_preserved_when_execute_raises(phase):
     assert attempt.error == "TimeoutError: backend outcome unknown"
     assert result.validity is EpisodeValidity.SYSTEM_INVALID
     assert result.policy_steps == 0
+
+
+def test_direct_preflight_refuses_before_inference_and_preserves_settling():
+    from alphaapollo.common.execution.robotics import RobotActionCapabilities
+    from alphaapollo.common.execution.tools.robotics import PRIMITIVE_ACTION_LAYOUT
+    from alphaapollo.reasoning.robotics import DirectEvaluationMethod
+    from alphaapollo.reasoning.robotics.accounting import project_robotics_accounting
+    from alphaapollo.reasoning.robotics.manifests import build_episode_evidence_payload
+    from tests.reasoning.robotics.methods.test_direct import _Adapter
+
+    class CapableBackend(FakeBackend):
+        def action_capabilities(self):
+            assert self.status().episode_steps_used == 1
+            return RobotActionCapabilities(
+                native_layout=replace(PRIMITIVE_ACTION_LAYOUT, control_mode="absolute")
+            )
+
+    backend = CapableBackend(initial_observation=_observation(), transitions=(_transition(1),))
+    adapter = _Adapter(())
+    result = run_robot_episode(_spec(), DirectEvaluationMethod(adapter), backend)
+    assert adapter.calls == []
+    assert result.validity is EpisodeValidity.SYSTEM_INVALID
+    assert result.policy_steps == 0
+    payload = build_episode_evidence_payload(result, evaluator_identity="test")
+    checks = [
+        row
+        for row in payload["execution"]["boundaries"]["occurrences"]
+        if row["kind"] == "capability_check"
+    ]
+    assert len(checks) == 1
+    assert checks[0]["code"] == "robot_action_capability_mismatch"
+    accounting = project_robotics_accounting(payload)
+    assert accounting["status"] != "rejected"
+    assert accounting["metrics"]["driver_invocations"]["value"] == 0
+    assert accounting["metrics"]["confirmed_settling_steps"]["value"] == 1
+    checks[0]["parent_id"] = "foreign-execution"
+    assert project_robotics_accounting(payload)["status"] == "rejected"

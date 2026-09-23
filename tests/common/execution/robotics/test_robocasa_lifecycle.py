@@ -116,3 +116,30 @@ def test_close_from_caller_thread_is_idempotent(tmp_path):
     backend.close()
     assert backend._closed is True
     assert benchmark.cleaned
+
+
+def test_recorder_reset_captures_retry_identity_on_owner_thread(tmp_path):
+    import json
+
+    from alphaapollo.common.execution.robotics.evidence import ExecutionJournal, execution_scope
+
+    backend = robocasa.RoboCasaBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        factory=_StubBenchmark,
+        image_encoder=lambda image: b"png",
+        record_dir=tmp_path / "recordings",
+        video_sink_factory=lambda *_: SimpleNamespace(append=lambda _: None, close=lambda: None),
+    )
+    try:
+        for retry in (0, 1):
+            journal = ExecutionJournal(f"execution-{retry}", metadata={"retry_ordinal": retry})
+            with execution_scope(journal, journal.execution_id):
+                backend.reset(_task(), _context())
+    finally:
+        backend.close()
+    records = sorted((tmp_path / "recordings").glob("*/episode.json"))
+    assert len(records) == 2
+    for retry, path in enumerate(records):
+        metadata = json.loads(path.read_bytes())
+        assert metadata["execution"]["episode_execution_id"] == f"execution-{retry}"
+        assert metadata["summary"]["frames_recorded"] == 1

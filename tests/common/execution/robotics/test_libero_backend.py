@@ -2142,3 +2142,36 @@ def test_recorder_receives_retry_execution_identity_across_gl_thread(tmp_path):
         )
         assert payload["execution"]["episode_execution_id"] == f"execution-{retry}"
         assert payload["execution"]["retry_ordinal"] == retry
+
+
+def test_capabilities_read_live_controller_and_refuse_changed_mode(tmp_path):
+    import numpy as np
+
+    from alphaapollo.common.execution.robotics.protocol import match_action_capabilities
+    from alphaapollo.common.execution.tools.robotics import PRIMITIVE_ACTION_REQUIREMENTS
+
+    env = _Env()
+    env.action_dim = 7
+    controller = SimpleNamespace(
+        name="OSC_POSE",
+        use_delta=True,
+        control_dim=6,
+        impedance_mode="fixed",
+        output_max=np.array([0.05] * 3 + [0.5] * 3),
+        output_min=np.array([-0.05] * 3 + [-0.5] * 3),
+        input_min=-1,
+        input_max=1,
+    )
+    env.robots = [SimpleNamespace(controller=controller, gripper=SimpleNamespace(dof=1))]
+    backend = _backend(env, tmp_path / "artifacts")
+    try:
+        backend.reset(_task(), _context())
+        assert match_action_capabilities(
+            PRIMITIVE_ACTION_REQUIREMENTS, backend.action_capabilities()
+        ).compatible
+        controller.use_delta = False
+        with pytest.raises(ValueError, match="delta OSC_POSE"):
+            backend.action_capabilities()
+        assert env.steps == 0
+    finally:
+        backend.close()

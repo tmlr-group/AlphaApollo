@@ -149,6 +149,53 @@ class Control:
                     raise ValueError(f"control_arm requires zero-centered {part} command scaling")
         return robot, composite, arm, gripper, parts, splits
 
+    def action_capabilities(self):
+        with self._lock:
+            self._active("action_capabilities")
+            return self._executor.submit(self._action_capabilities_bound).result()
+
+    def _action_capabilities_bound(self):
+        from alphaapollo.common.execution.robotics.pose import osc_action_layout
+        from alphaapollo.common.execution.robotics.schemas import (
+            RobotActionCapabilities,
+            RobotActionComponent,
+            RobotActionLayout,
+        )
+
+        _, _, arm, _, parts, _ = self._arm_control_layout()
+        arm_layout = osc_action_layout(parts[arm], goal_update_mode="achieved")
+        # The pinned Gym decoder owns gripper/mode thresholds and named reordering;
+        # the live composite above establishes which controller receives each group.
+        layout = RobotActionLayout(
+            layout_id="native_robocasa_wrapper_12d.v1",
+            action_kind="continuous",
+            controller_type="hybrid_mobile_base",
+            control_mode="mode_selected_delta",
+            components=(
+                *arm_layout.components[:2],
+                RobotActionComponent(
+                    "gripper", 1, "binary_close_01", "binary", "gripper", (0.0, 1.0)
+                ),
+                RobotActionComponent(
+                    "base_motion",
+                    4,
+                    "base_velocity3_torso1",
+                    "normalized_command",
+                    "robot_base",
+                    (-1.0, 1.0),
+                ),
+                RobotActionComponent(
+                    "control_mode", 1, "base_mode_01", "binary", "controller", (0.0, 1.0)
+                ),
+            ),
+            robot_ids=("primary",),
+            end_effector_ids=(arm,),
+        )
+        return RobotActionCapabilities(
+            native_layout=layout,
+            semantic_actions=frozenset({"eef_pose.world_m.quaternion_xyzw.gripper_closed_bool.v1"}),
+        )
+
     def _pose_action_values(self, action: RobotAction) -> tuple[float, ...]:
         """Map one arm target through the live composite layout, keeping the base still."""
         import numpy as np

@@ -222,6 +222,7 @@ def _project(evidence: Mapping[str, Any]) -> dict:
                 row.get("kind")
                 in {
                     "handler",
+                    "capability_check",
                     "provider",
                     "adapter",
                     "policy_client",
@@ -235,6 +236,24 @@ def _project(evidence: Mapping[str, Any]) -> dict:
             )
             if row["kind"] == "handler":
                 _require(row.get("parent_id") in handler_parents, "handler_without_dispatch", path)
+            if row["kind"] == "capability_check":
+                _require(
+                    type(row.get("compatible")) is bool
+                    and (
+                        row.get("boundary") == "pre_handler"
+                        and row.get("parent_id") in handler_parents
+                        or row.get("boundary") == "pre_driver"
+                        and row.get("parent_id") == root
+                    ),
+                    "invalid_capability_check",
+                    path,
+                )
+                if row["status"] != "pending" and not row["compatible"]:
+                    _require(
+                        isinstance(row.get("code"), str) and bool(row["code"]),
+                        "missing_capability_refusal",
+                        path,
+                    )
             seconds = row.get("local_wall_seconds")
             _require(
                 seconds is None or _valid_duration(seconds),
@@ -262,6 +281,7 @@ def _project(evidence: Mapping[str, Any]) -> dict:
         parent = row["parent_id"]
         parent_kind = occurrences[parent]["kind"] if parent in occurrences else "root"
         allowed = {
+            "capability_check": {"root"},
             "handler": {"root"},
             "provider": {"handler"},
             "adapter": {"provider", "root"},
@@ -422,7 +442,17 @@ def _project(evidence: Mapping[str, Any]) -> dict:
         metrics["policy_client_invocations"] = _metric(
             None, "policy_client_invocations", "unavailable", "adapter_boundary_not_observed"
         )
-    if len(handler_parents) != sum(row["kind"] == "handler" for row in occurrences.values()):
+    preflight_refusals = {
+        row["parent_id"]
+        for row in occurrences.values()
+        if row["kind"] == "capability_check"
+        and row.get("boundary") == "pre_handler"
+        and row.get("compatible") is False
+        and row["status"] != "pending"
+    }
+    if len(handler_parents - preflight_refusals) != sum(
+        row["kind"] == "handler" for row in occurrences.values()
+    ):
         metrics["handler_entries"]["coverage"] = "partial"
         metrics["handler_entries"]["reason"] = "uninstrumented_or_pending_dispatch"
     return metrics

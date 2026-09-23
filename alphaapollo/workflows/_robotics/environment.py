@@ -372,7 +372,8 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
                     None if perception_spec is None else perception_spec.identity()
                 ),
                 episode=episode,
-            )
+            ),
+            enforce_action_capabilities=backend_resource.type in {"libero", "robocasa"},
         )
         resources = [episode, executor]
         # Keep ordinary tools visible for the bridge's established permission

@@ -32,6 +32,7 @@ from alphaapollo.common.execution.robotics.protocol import (
     RobotBackend,
     RobotGeometryBackend,
     RobotProtocolError,
+    read_robot_action_capabilities,
 )
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
@@ -200,6 +201,10 @@ class EpisodeInteraction:
         self._fatal: BaseException | None = None
         self._proxy_claimed = False
         self._proxy: ControllerBackendProxy | None = None
+
+    def action_capabilities(self):
+        self.raise_if_fatal()
+        return read_robot_action_capabilities(self._backend)
 
     @property
     def episode_execution_id(self) -> str | None:
@@ -527,6 +532,11 @@ class ControllerBackendProxy:
             observation=self._interaction.observation,
             info=_thaw_json(self._interaction.reset.info),
         )
+
+    def action_capabilities(self):
+        self._require_initialized()
+        self._interaction.raise_if_fatal()
+        return self._interaction.action_capabilities()
 
     def observe(self) -> RobotObservation:
         self._require_initialized()

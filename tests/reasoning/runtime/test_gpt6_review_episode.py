@@ -7,6 +7,7 @@ import pytest
 from alphaapollo.common.execution.robotics import PublicRobotObservation, RobotAction
 from alphaapollo.common.execution.robotics.backends import LiberoBackend
 from alphaapollo.common.execution.tools import ToolCatalog
+from alphaapollo.common.execution.tools.robotics import PRIMITIVE_ACTION_LAYOUT
 from alphaapollo.common.execution.tools.robotics.vla import VLAResult
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.common.generation import GenerationResponse, ToolCall
@@ -52,6 +53,8 @@ def _assessment(execution_status, intent_status="aligned"):
 
 
 class _FullHorizonAdapter:
+    action_layout = PRIMITIVE_ACTION_LAYOUT
+
     def __init__(self):
         self.calls = []
         self.chunks = []
@@ -278,7 +281,13 @@ def test_reviewed_vla_switches_controls_without_replaying_or_leaking_provenance(
         item.action for item in interaction.actions if item.action.kind == "continuous"
     ]
     expected_student = list(adapter.chunks[0][:2]) + list(adapter.chunks[2][:3])
-    assert student_actions == expected_student
+    assert [(action.kind, action.arguments) for action in student_actions] == [
+        (action.kind, action.arguments) for action in expected_student
+    ]
+    for action, expected in zip(student_actions, expected_student, strict=True):
+        assert expected.provenance.items() <= action.provenance.items()
+        assert action.provenance["inference_execution"]["occurrence_id"]
+        assert action.provenance["proposal_id"]
     assert [action.provenance["inference"] for action in student_actions] == [1, 1, 3, 3, 3]
     assert _PRIVATE_CANARY not in json.dumps(planner.messages)
     evidence = outcome.evidence["vla_inferences"]
