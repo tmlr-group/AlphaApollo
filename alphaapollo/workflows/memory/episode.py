@@ -4,7 +4,8 @@ An episode, rather than an individual Workflow stage, is the learning unit.
 The controller's persisted verdict for attempt *n* is the evidence attempt
 *n+1* can recall. This module owns the session lifetime and Workflow-side value
 types, and hands Reasoning a small ``EpisodeMemory`` implementation. Both
-evaluation routes project the controller outcome. Explicit low-level callers
+evaluation routes project the controller outcome. Read-only diagnostics interpret
+the same journal without constructing a session or recovering writes. Explicit low-level callers
 of ``settle`` can still project a staged AgentResult.
 """
 
@@ -21,6 +22,7 @@ from alphaapollo.workflows.config import (
     evaluation_profile_digest,
 )
 from alphaapollo.workflows.memory import WorkflowMemorySession
+from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records
 from alphaapollo.workflows.records import WorkflowInput
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,19 @@ logger = logging.getLogger(__name__)
 # a second invocation always starts from a fresh journal.
 _EPISODE_BRANCH_INDEX = 0
 _EPISODE_STEP_ID = "episode"
+
+
+_DIAGNOSTIC_STATUSES = {
+    "recall": {"context_returned", "empty_context", "failed"},
+    "stage": {"staged"},
+    "settle": {
+        "not_staged",
+        "rejected",
+        "projection_skipped",
+        "write_completed",
+        "write_unconfirmed",
+    },
+}
 
 
 class RoboticsEpisodeMemory:
@@ -243,4 +258,76 @@ def build_robotics_episode_memory(
     return RoboticsEpisodeMemory(session, controller_outcomes=True)
 
 
-__all__ = ["RoboticsEpisodeMemory", "build_robotics_episode_memory"]
+__all__ = [
+    "RoboticsEpisodeMemory",
+    "build_robotics_episode_memory",
+    "read_episode_memory_diagnostics",
+]
+
+
+def read_episode_memory_diagnostics(path: Path, *, run_id: str, episode_ids: list[str]) -> dict:
+    """Interpret recorded outcomes without replaying writes or inferring retrieval hits."""
+    episodes = {identity: {"status": "unavailable", "events": []} for identity in episode_ids}
+    result = {
+        "scope": "logical_episode",
+        "status": "unavailable",
+        "episodes": episodes,
+        "rejections": [],
+        "retrieval_hits": None,
+    }
+    try:
+        records = read_journal_records(path)
+    except OSError:
+        return result
+    except JournalDecodeError as error:
+        result["rejections"].append({"line": error.line_number, "code": "invalid_journal_event"})
+        return result
+    intents, committed = set(), set()
+    last_sequence = 0
+    for record in records:
+        index, event = record.line_number, record.value
+        try:
+            if not isinstance(event, dict):
+                raise ValueError("invalid_event")
+            if event.get("run_id") != run_id:
+                raise ValueError("run_identity_mismatch")
+            sequence = event.get("sequence")
+            if event.get("version") != 1 or type(sequence) is not int or sequence <= last_sequence:
+                raise ValueError("invalid_sequence")
+            last_sequence = sequence
+            kind, entry_id = event.get("kind"), event.get("entry_id")
+            if kind in {"write_intent", "write_committed"}:
+                if not isinstance(entry_id, str) or not entry_id:
+                    raise ValueError("invalid_entry_id")
+                (intents if kind == "write_intent" else committed).add(entry_id)
+            if kind != "robotics_episode_memory":
+                continue
+            episode_id = event.get("episode_id")
+            if episode_id not in episodes or event.get("status") not in _DIAGNOSTIC_STATUSES.get(
+                event.get("operation"), set()
+            ):
+                raise ValueError("invalid_diagnostic")
+            if event["status"] == "write_completed" and (
+                entry_id not in intents or entry_id not in committed
+            ):
+                raise ValueError("unconfirmed_commit_reference")
+            episodes[episode_id]["events"].append(
+                {
+                    key: event.get(key)
+                    for key in (
+                        "sequence",
+                        "operation",
+                        "status",
+                        "entry_id",
+                        "error_type",
+                        "task_key",
+                        "execution",
+                    )
+                }
+            )
+            episodes[episode_id]["status"] = "partial"
+        except (ValueError, TypeError):
+            result["rejections"].append({"line": index, "code": "invalid_journal_event"})
+    if any(row["events"] for row in episodes.values()):
+        result["status"] = "partial"
+    return result

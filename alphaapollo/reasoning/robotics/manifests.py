@@ -1260,3 +1260,16 @@ def _is_positive_int(value: object) -> bool:
 
 def _projection_value_matches(actual: object, expected: object) -> bool:
     return type(actual) is type(expected) and actual == expected
+
+
+def robot_episode_plan_digest(episodes: Sequence[Mapping[str, Any]]) -> str:
+    """Bind planned inputs before deployment resolves runtime identities."""
+    payload = [
+        {
+            key: value
+            for key, value in episode.items()
+            if key not in {"run_manifest_digest", "driver_identity", "formal_scope"}
+        }
+        for episode in episodes
+    ]
+    return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
