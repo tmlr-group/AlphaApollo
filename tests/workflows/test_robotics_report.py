@@ -19,7 +19,11 @@ from alphaapollo.workflows.config import parse_run_config
 from alphaapollo.workflows.records import read_robotics_episode_plan
 from alphaapollo.workflows.report import build_report_from_directory, format_report_markdown, main
 from alphaapollo.workflows.robotics import run_robotics_evaluation
-from tests.workflows.test_robotics_evaluation import _input, _raw_config
+from tests.workflows.test_robotics_evaluation import (
+    _input,
+    _raw_config,
+    _rewrite_evidence_with_matching_digest,
+)
 
 
 def _run(tmp_path):
@@ -127,10 +131,19 @@ def test_duplicate_files_are_excluded_without_double_counting(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "mutation", ["parent", "duplicate", "steps", "shape", "boundary_shape", "metadata_shape"]
+    "mutation",
+    [
+        "parent",
+        "duplicate",
+        "steps",
+        "shape",
+        "boundary_shape",
+        "metadata_shape",
+        "duration_overflow",
+    ],
 )
 def test_accounting_tamper_does_not_change_controller_verdict(tmp_path, mutation):
-    root, _ = _run(tmp_path)
+    root, original = _run(tmp_path)
     _, plan = read_robotics_episode_plan(root)
     entry = plan["entries"][0]
     payload = json.loads((root / entry["evidence"]).read_text())
@@ -146,11 +159,21 @@ def test_accounting_tamper_does_not_change_controller_verdict(tmp_path, mutation
         rows[-1]["phase"] = []
     elif mutation == "boundary_shape":
         payload["execution"]["boundaries"] = [1]
+    elif mutation == "duration_overflow":
+        rows[-1]["local_wall_seconds"] = 10**400
     else:
         payload["execution"]["boundaries"]["metadata"] = [1]
     accounting = project_robotics_accounting(payload)
     assert accounting["status"] == "rejected"
     assert project_episode_evidence(payload, expected_fingerprint=entry["fingerprint"]) == before
+    _rewrite_evidence_with_matching_digest(root / entry["evidence"], payload)
+    output = tmp_path / "offline"
+    assert main([str(root), "--output", str(output)]) == 0
+    report = json.loads((output / "report.json").read_text())
+    assert report["overall"] == original["overall"]
+    assert report["coverage"]["valid_success"] == 2
+    assert report["accounting"]["episodes"][payload["episode"]["episode_id"]] == accounting
+    assert (output / "report.md").is_file()
 
 
 def test_legacy_missing_extension_remains_scoreable_with_unknown_model_cost(tmp_path):
