@@ -238,6 +238,27 @@ def test_native_workflow_runs_four_public_rounds_then_one_private_round(tmp_path
     assert (workspace / "solution.cpp").read_text(encoding="utf-8").strip() == sources[3]
     assert all("Optimize the fixture." in task.prompt for task in runtime.tasks)
     assert all('"task_id": "ahc017"' in task.prompt for task in runtime.tasks)
+    first, second, third, fourth = runtime.tasks
+    assert first.system.startswith("You are the algorithm engineer")
+    assert "Later rounds resume the same Codex conversation" in first.system
+    assert all(task.tools == () for task in runtime.tasks)
+    assert "Public optimization round 1." in first.prompt
+    assert "ALE-Bench public evaluation round" not in first.prompt
+    assert "ALE-Bench public evaluation round 1:" in second.prompt
+    assert "Current official raw score: 100." in second.prompt
+    assert "This candidate is the new retained champion." in second.prompt
+    assert "ALE-Bench public evaluation round 2:" in third.prompt
+    assert "Current official raw score: 80." in third.prompt
+    assert "ALE-Bench public evaluation round 3:" in fourth.prompt
+    assert "This candidate did not beat retained round 2" in fourth.prompt
+    assert "ALE-Bench public evaluation round 1:" not in fourth.prompt
+    assert all("Private evaluation of retained round" not in task.prompt for task in runtime.tasks)
+    assert all(task.metadata["environment_user_prompt"] == task.prompt for task in runtime.tasks)
+    assert all("int main()" not in task.prompt for task in runtime.tasks)
+    assert (workspace / "best_solution.cpp").read_text(encoding="utf-8").strip() == sources[1]
+    public_history = json.loads((workspace / "evaluation_history.json").read_text(encoding="utf-8"))
+    assert public_history["best_round"] == 2
+    assert len(public_history["rounds"]) == 4
 
 
 def test_response_file_mismatch_is_rejected_without_calling_official_judge(

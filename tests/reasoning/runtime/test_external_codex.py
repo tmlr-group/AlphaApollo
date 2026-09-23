@@ -134,8 +134,9 @@ class TestPromptHandling:
         CodexSession(runner=recorder).run(_task(), workspace=tmp_path)
         assert recorder.kwargs["workspace"] == tmp_path
 
+    @pytest.mark.parametrize("sandbox", ["read-only", "workspace-write", "danger-full-access"])
     def test_continuation_resumes_the_exact_thread_without_repeating_system(
-        self, tmp_path: Path
+        self, tmp_path: Path, sandbox: str
     ) -> None:
         thread_id = "019fffa2-a62c-72f2-9a1a-20d51bd18ece"
         stream = (
@@ -152,7 +153,7 @@ class TestPromptHandling:
         session = CodexSession(
             continuation=True,
             model="gpt-5.6-sol",
-            sandbox="workspace-write",
+            sandbox=sandbox,
             runner=recorder,
         )
 
@@ -169,7 +170,10 @@ class TestPromptHandling:
         assert "--ephemeral" not in recorder.argvs[0]
         assert recorder.argvs[0][:3] == ["codex", "exec", "-"]
         assert recorder.argvs[1][recorder.argvs[1].index("resume") + 1] == thread_id
-        assert "-s" not in recorder.argvs[1]
+        # Resume has no child-level -s option; its parent exec command must
+        # receive the configured policy on every invocation.
+        resume_index = recorder.argvs[1].index("resume")
+        assert recorder.argvs[1][:resume_index] == ["codex", "exec", "-s", sandbox]
         assert recorder.kwargs[0]["prompt"].startswith("be terse\n\n")
         assert recorder.kwargs[1]["prompt"] == "revise using the feedback"
         assert first.provider_metadata["conversation_continued"] is False

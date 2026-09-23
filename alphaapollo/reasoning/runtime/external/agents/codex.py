@@ -154,9 +154,13 @@ class CodexSession:
             if not self._continuation:
                 argv.append("--ephemeral")
         else:
+            # Resume accepts sandbox selection on its parent exec command.
+            # Without it, CLI 0.151.0 resumes a workspace-write thread as read-only.
             argv = [
                 self._settings.cli,
                 "exec",
+                "-s",
+                self._sandbox,
                 "resume",
                 self._thread_id,
                 "-",
@@ -165,9 +169,6 @@ class CodexSession:
             ]
         if self._ignore_user_config:
             argv.extend(("--ignore-user-config", "--ignore-rules"))
-        # ``codex exec resume`` inherits the original sandbox and does not expose
-        # ``-s``. The initial invocation records the requested sandbox in the
-        # persisted conversation.
         if self._thread_id is None:
             argv.extend(("-s", self._sandbox))
         if self._model is not None:

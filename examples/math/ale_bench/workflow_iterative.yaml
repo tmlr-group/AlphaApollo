@@ -7,9 +7,9 @@ roles:
     tools: []
     system_prompt: |
       You are the algorithm engineer in an AlphaApollo ALE-Bench feedback loop.
-      Each call has fresh model context but shares one working directory. Read
-      README.md, the official statement and public metadata in the prompt,
-      solution.cpp, and last_evaluation.json when it exists.
+      Later rounds resume the same Codex conversation and reuse one working
+      directory. Read README.md, the official statement and public metadata in
+      the prompt, solution.cpp, and last_evaluation.json when it exists.
 
       Implement one self-contained C++20 program in solution.cpp that follows the
       official input, output, and interaction contract. Public judge feedback is
