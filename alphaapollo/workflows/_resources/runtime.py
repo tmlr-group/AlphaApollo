@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -295,6 +296,8 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
             "post_termination_grace_s",
             "session",
             "tools",
+            "reuse_session",
+            "environment_mode",
         },
         required={"agent", "model"},
         where=f"{where}.options",
@@ -305,6 +308,10 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
             f"{where}.options.agent must be one of {sorted(_external_agents())}, got {agent!r}"
         )
     _non_empty_string(options["model"], f"{where}.options.model")
+    if options.get("environment_mode", "tool_loop") not in ("tool_loop", "final_response"):
+        raise ConfigError(
+            f"{where}.options.environment_mode must be 'tool_loop' or 'final_response'"
+        )
     _positive_int(options.get("concurrency", 1), f"{where}.options.concurrency")
     workspace_root = options.get("workspace_root")
     if workspace_root is not None:
@@ -323,6 +330,14 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
         raise ConfigError(
             f"{where}.options.post_termination_grace_s must be a finite number "
             f"between 0 and {threading.TIMEOUT_MAX}"
+        )
+    if not isinstance(options.get("reuse_session", False), bool):
+        raise ConfigError(f"{where}.options.reuse_session must be a bool")
+    if options.get("reuse_session", False) and not options.get("reuse_workspace", False):
+        raise ConfigError(f"{where}.options.reuse_session requires reuse_workspace")
+    if options.get("reuse_session", False) and agent != "codex":
+        raise ConfigError(
+            f"{where}.options.reuse_session is currently verified only for agent 'codex'"
         )
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
@@ -378,6 +393,70 @@ def _external_session_options(
 
     options = _thaw_json(resource.options)
     session = dict(options.get("session", {}))
+    if options.get("environment_mode") == "final_response":
+        agent = options["agent"]
+        if not environment_backed:
+            raise ConfigError(f"{where} final_response mode requires an Environment")
+        if agent not in {"codex", "claude_code", "pi", "codex_via_pi"}:
+            raise ConfigError(f"{where} final_response mode requires a registered non-fake session")
+        if tool_ids:
+            raise ConfigError(
+                f"{where} final_response mode keeps native tools; AlphaApollo tools are unsupported"
+            )
+        if session.get("extra_args"):
+            raise ConfigError(
+                f"{where} final_response mode does not support session.extra_args; "
+                "use declared session options to preserve model, prompt, and tool controls"
+            )
+        if agent == "codex":
+            overrides = session.get("config_overrides", ())
+            if isinstance(overrides, (str, bytes)) or not isinstance(overrides, Sequence):
+                raise ConfigError(f"{where} final_response config_overrides must be a sequence")
+            for override in overrides:
+                key = override.partition("=")[0].strip() if isinstance(override, str) else ""
+                if key not in {
+                    "model_provider",
+                    "model_reasoning_effort",
+                    "model_reasoning_summary",
+                } and not key.startswith("model_providers."):
+                    raise ConfigError(
+                        f"{where} final_response config_overrides only support provider routing "
+                        "and reasoning settings; model and native instructions/tools are fixed"
+                    )
+        if (agent == "claude_code" and session.get("tools") is not None) or (
+            agent in {"pi", "codex_via_pi"}
+            and (session.get("tool_mode", "default") != "default" or session.get("tools"))
+        ):
+            raise ConfigError(
+                f"{where} final_response mode requires the native session tool defaults"
+            )
+        if session.get("model") not in (None, options["model"]):
+            raise ConfigError(
+                f"{where}.options.model and {where}.options.session.model must match "
+                "in final_response mode"
+            )
+        session["model"] = options["model"]
+        return session
+    agent = options["agent"]
+    runtime_model = options["model"]
+    session_model = session.get("model")
+    if session_model is not None and session_model != runtime_model:
+        raise ConfigError(
+            f"{where}.options.model and {where}.options.session.model must match for "
+            f"agent {agent!r}"
+        )
+    if (
+        agent != "fake"
+        and not _uses_pi_configured_default(options)
+        and runtime_model not in {"default", "Codex CLI default"}
+    ):
+        session["model"] = runtime_model
+    if options.get("reuse_session", False):
+        if agent != "codex":  # protected by semantic validation; defensive for direct calls
+            raise ConfigError(
+                f"{where}.options.reuse_session is currently verified only for agent 'codex'"
+            )
+        session["continuation"] = True
     if options["agent"] == "codex_app_server":
         if not environment_backed or not tool_ids:
             raise ConfigError(f"{where} codex_app_server requires Environment-owned tools")
@@ -456,7 +535,19 @@ def _external_session_options(
             environment_socket=ENVIRONMENT_SOCKET_NAME,
         )
     else:
-        declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(tool_ids=tool_ids)
+        from alphaapollo.common.execution.tools.math import math_bridge_limits
+
+        timeout_s, max_tool_calls = math_bridge_limits(tool_ids)
+        bridge = alphaapollo_bridge(
+            tool_ids=tool_ids,
+            timeout_s=timeout_s,
+            max_tool_calls=max_tool_calls,
+        )
+        bridge["env"] = _merge_bridge_environment(
+            bridge["env"],
+            _math_bridge_environment(tool_ids),
+        )
+        declared[BRIDGE_SERVER_NAME] = bridge
     if options["agent"] == "codex":
         configured_approvals = session.get("mcp_auto_approve_tools")
         if configured_approvals is not None and not isinstance(configured_approvals, Mapping):
@@ -480,6 +571,31 @@ def _external_session_options(
         session["mcp_auto_approve_tools"] = approvals
     session["mcp_servers"] = declared
     return session
+
+
+def _math_bridge_environment(tool_ids: Sequence[str]) -> dict[str, str]:
+    """Forward only deployment settings needed by optional host math tools."""
+
+    from alphaapollo.common.execution.tools.math import math_bridge_environment_names
+
+    names = math_bridge_environment_names(tool_ids)
+    return {name: os.environ[name] for name in names if os.environ.get(name)}
+
+
+def _merge_bridge_environment(
+    required: Mapping[str, str],
+    forwarded: Mapping[str, str],
+) -> dict[str, str]:
+    """Retain bridge boot settings while adding allowlisted tool settings."""
+
+    merged = dict(required)
+    for name, value in forwarded.items():
+        if name == "PYTHONPATH" and name in merged:
+            entries = (*value.split(os.pathsep), *merged[name].split(os.pathsep))
+            merged[name] = os.pathsep.join(dict.fromkeys(entry for entry in entries if entry))
+        else:
+            merged[name] = value
+    return merged
 
 
 def _validate_backend_options(value: object, *, where: str) -> None:
@@ -515,7 +631,14 @@ def _validate_backend_options(value: object, *, where: str) -> None:
         return
     options = _closed_options(
         raw.get("options", {}),
-        allowed={"base_url", "api_key", "max_retries", "timeout", "return_token_ids"},
+        allowed={
+            "base_url",
+            "api_key",
+            "max_retries",
+            "timeout",
+            "return_token_ids",
+            "max_concurrency",
+        },
         required={"base_url"},
         where=f"{where}.options",
     )
@@ -535,6 +658,13 @@ def _validate_backend_options(value: object, *, where: str) -> None:
     return_token_ids = options.get("return_token_ids", False)
     if not isinstance(return_token_ids, bool):
         raise ConfigError(f"{where}.options.return_token_ids must be a bool")
+    max_concurrency = options.get("max_concurrency", 1)
+    if (
+        isinstance(max_concurrency, bool)
+        or not isinstance(max_concurrency, int)
+        or max_concurrency < 1
+    ):
+        raise ConfigError(f"{where}.options.max_concurrency must be a positive int")
     if return_token_ids and _canonical_openai_backend_type() is None:
         raise ConfigError(
             f"{where}.options.return_token_ids=true requires the canonical "
@@ -571,7 +701,11 @@ def _runtime_tool_ids(
             effective_runtime = None if spec is None else spec.runtime_key
         if effective_runtime != runtime_name:
             continue
-        for tool_id in role.tools:
+        role_tools = _expand_tool_ids(
+            role.tools,
+            where=f"role {role.id!r}.tools",
+        )
+        for tool_id in role_tools:
             if tool_id not in selected:
                 selected.append(tool_id)
     return tuple(selected)
@@ -591,7 +725,21 @@ def _configured_runtime_tools(
         normalized.append(tool_id)
     if len(set(normalized)) != len(normalized):
         raise ConfigError(f"{where}.options.tools contains duplicate entries")
-    return tuple(normalized)
+    return _expand_tool_ids(
+        normalized,
+        where=f"{where}.options.tools",
+    )
+
+
+def _expand_tool_ids(tool_ids: Sequence[str], *, where: str) -> tuple[str, ...]:
+    """Resolve Math preset names before any schema, routing, or prompt consumer."""
+
+    from alphaapollo.common.execution.tools.math import expand_math_tool_ids
+
+    try:
+        return expand_math_tool_ids(tool_ids)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ConfigError(f"{where} is invalid: {exc}") from exc
 
 
 def _effective_workflow_config(
@@ -611,7 +759,11 @@ def _effective_workflow_config(
         configured = (
             () if runtime_name is None else _configured_runtime_tools(config.runtimes[runtime_name])
         )
-        roles.append(replace(role, tools=tuple(dict.fromkeys((*role.tools, *configured)))))
+        declared = _expand_tool_ids(
+            role.tools,
+            where=f"role {role.id!r}.tools",
+        )
+        roles.append(replace(role, tools=tuple(dict.fromkeys((*declared, *configured)))))
     return replace(config.workflow, roles=tuple(roles))
 
 
@@ -689,6 +841,8 @@ def _build_external_runtime(
         concurrency=options.get("concurrency", 1),
         environment_factory=environment_factory,
         post_termination_grace_s=options.get("post_termination_grace_s", 30.0),
+        reuse_session=options.get("reuse_session", False),
+        environment_mode=options.get("environment_mode", "tool_loop"),
     )
 
 
@@ -711,6 +865,7 @@ def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> obj
             max_retries=options.get("max_retries", 3),
             timeout=float(options.get("timeout", 300.0)),
             return_token_ids=options.get("return_token_ids", False),
+            max_concurrency=options.get("max_concurrency", 1),
         )
     )
 

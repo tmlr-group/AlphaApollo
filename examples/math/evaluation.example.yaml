@@ -1,0 +1,20 @@
+# Run from the repository root. Explicit CLI values override this document.
+version: 1
+evaluation:
+  benchmark: horizon_math
+  verifier: math.horizon_math
+  # Replace the whole tasks block with {mode: all} for the full catalog,
+  # or {mode: subset, official_ids: [autocorr_upper, schur_6]} for official IDs.
+  tasks:
+    mode: subset
+    ids: [15, 16, 33]
+  repeats_per_task: 1
+  # HorizonMath and AlgoTune require explicit unsafe-host acknowledgement ONLY
+  # inside a disposable external sandbox. There, replace the {} below with
+  # {allow_unsafe_host_execution: true}. This option does not create a sandbox.
+  verifier_options: {}
+run:
+  # Omit config to use the selected benchmark's existing native config.yaml.
+  # config: horizon_math/config.yaml
+  model: null  # Preserve the native recipe's model unless --model is supplied.
+  output_root: ../../runs/math/evaluations

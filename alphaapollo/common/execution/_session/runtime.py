@@ -69,6 +69,7 @@ class ExecutionRuntime:
     grep_tool: GrepTool = field(default_factory=GrepTool)
     find_tool: FindTool = field(default_factory=FindTool)
     ls_tool: LsTool = field(default_factory=LsTool)
+    additional_tools: tuple[_ToolAdapter, ...] = field(default_factory=tuple, repr=False)
     artifact_store: ArtifactStore | None = None
     sandbox_kind: str = _ISOLATED_SANDBOX_KIND
     sandbox_profile: SandboxProfile = PODMAN_DEFAULT
@@ -86,6 +87,8 @@ class ExecutionRuntime:
             raise ValueError("execution runtime sandbox profile must disable host mounts")
         if self.sandbox_profile.timeout_seconds is None:
             raise ValueError("execution runtime sandbox profile must enforce a finite timeout")
+        if not isinstance(self.additional_tools, tuple):
+            raise TypeError("execution runtime additional_tools must be a tuple")
         adapters: tuple[_ToolAdapter, ...] = (
             self.read_tool,
             self.bash_tool,
@@ -95,6 +98,7 @@ class ExecutionRuntime:
             self.find_tool,
             self.ls_tool,
             self.python_tool,
+            *self.additional_tools,
         )
         by_id = {tool.tool_id: tool for tool in adapters}
         if len(by_id) != len(adapters):
@@ -243,6 +247,7 @@ class ExecutionRuntimeSession:
             grep_tool=runtime.grep_tool,
             find_tool=runtime.find_tool,
             ls_tool=runtime.ls_tool,
+            additional_tools=runtime.additional_tools,
             artifact_store=runtime.artifact_store,
             sandbox_kind=runtime.sandbox_kind,
             sandbox_profile=runtime.sandbox_profile,

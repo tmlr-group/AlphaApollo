@@ -24,8 +24,13 @@ stay one implementation.  MCP's own input validation is switched off for the
 same reason: a second validator could accept or reject differently and quietly
 turn "the same tools" into "similar tools".
 
-Calls run in the Podman workspace at ``/workspace``, not the agent's working
-directory, and that sandbox persists for the process.  See
+Built-in file/shell calls and public ``python_execute`` run in the configured
+execution sandbox. CGAL owns a separate networkless container. MATLAB,
+SageMath, and Regina use their bounded host-runtime or child-process adapters in
+the Agent workspace. A routed bridge lets one Agent discover several tool types
+without flattening these execution boundaries. Deploy host-engine tools under a
+dedicated account with appropriately limited filesystem permissions. See
+``docs/reasoning/math-tools.md`` and
 ``docs/reasoning/external-agent-tool-bridge.md``.
 
 ``mcp`` is an optional extra; nothing imports this module eagerly.  Run it
@@ -37,20 +42,24 @@ directly to serve one client on stdio::
 from __future__ import annotations
 
 import argparse
+import os
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import anyio
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from alphaapollo.common.environment.default.environment import ToolBridge
+from alphaapollo.common.environment.default import RoutedToolBridge, ToolBridge
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
     ExecutionContext,
     ToolSpec,
     get_tool_spec,
+    list_tool_specs,
 )
+from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME as SERVER_NAME,
 )
@@ -104,6 +113,8 @@ def build_server(
     tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
     name: str = SERVER_NAME,
     environment_owned: bool = False,
+    specs: Sequence[ToolSpec] | None = None,
+    failure_guidance: Mapping[str, str] | None = None,
 ) -> Server:
     """Build an MCP server that dispatches ``tool_ids`` through ``bridge``.
 
@@ -118,20 +129,24 @@ def build_server(
     if isinstance(tool_ids, (str, bytes)) or not tool_ids:
         raise ValueError("tool_ids must be a non-empty sequence of tool ids")
     describe = getattr(bridge, "tool_specs", None) if environment_owned else None
-    specs = describe() if callable(describe) else None
+    specs = describe() if callable(describe) else specs
     if specs is None:
         specs = tuple(
             _resolve_tool_spec(str(tool_id), environment_owned=environment_owned)
             for tool_id in tool_ids
         )
-    return build_mcp_server(bridge, context, tool_ids=tool_ids, specs=specs, name=name)
+    return build_mcp_server(
+        bridge,
+        context,
+        tool_ids=tool_ids,
+        specs=specs,
+        name=name,
+        failure_guidance=failure_guidance,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     """Serve on stdio with one sandbox shared by every call in this process."""
-
-    from alphaapollo.common.environment.default.environment import GatewayToolBridge
-    from alphaapollo.common.execution.session import ToolGateway
 
     parser = argparse.ArgumentParser(
         prog="python -m alphaapollo.reasoning.runtime.external.bridge.mcp_server",
@@ -140,7 +155,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--tools",
         default=",".join(PUBLIC_TOOL_IDS),
-        help="comma-separated tool ids to advertise and permit (default: every public tool)",
+        help=(
+            "comma-separated tool ids or preset-math-* names to advertise and permit "
+            "(default: every public built-in tool)"
+        ),
     )
     parser.add_argument("--session-id", default=None, help="execution session id")
     parser.add_argument(
@@ -162,14 +180,24 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
-    tool_ids = tuple(part.strip() for part in args.tools.split(",") if part.strip())
+    from alphaapollo.common.execution.tools.math import (
+        expand_math_tool_ids,
+        math_tool_failure_guidance,
+    )
+
+    tool_ids = expand_math_tool_ids(
+        tuple(part.strip() for part in args.tools.split(",") if part.strip())
+    )
+    specs = _tool_specs(tool_ids) if args.environment_socket is None else None
     context = ExecutionContext(
         session_id=args.session_id or f"mcp-bridge-{uuid.uuid4().hex[:12]}",
         timeout_s=args.timeout_s,
     )
     if args.environment_socket is None:
-        bridge: ToolBridge = GatewayToolBridge(
-            ToolGateway(), max_tool_calls=args.max_tool_calls, allowed_tool_ids=tool_ids
+        bridge = _local_tool_bridge(
+            tool_ids,
+            specs=specs,
+            max_tool_calls=args.max_tool_calls,
         )
     else:
         from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
@@ -182,6 +210,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         context,
         tool_ids=tool_ids,
         environment_owned=args.environment_socket is not None,
+        specs=specs,
+        failure_guidance=math_tool_failure_guidance(tool_ids),
     )
 
     async def serve() -> None:
@@ -192,6 +222,124 @@ def main(argv: Sequence[str] | None = None) -> None:
         anyio.run(serve)
     finally:
         bridge.close()
+
+
+def _local_tool_bridge(
+    tool_ids: Sequence[str],
+    *,
+    specs: Sequence[ToolSpec],
+    max_tool_calls: int | None,
+) -> RoutedToolBridge:
+    """Compose selected local tools without flattening their execution semantics."""
+
+    from alphaapollo.common.environment.default import (
+        ExecutorToolBridge,
+        GatewayToolBridge,
+    )
+    from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
+    from alphaapollo.common.execution.tools.cgal import (
+        CGAL_SURFACE_REMESH_TOOL_ID,
+        CgalSurfaceRemeshTool,
+    )
+    from alphaapollo.common.execution.tools.math import (
+        PYTHON_EXECUTE_SPEC,
+        PYTHON_EXECUTE_TOOL_ID,
+        REGINA_INSPECT_TOOL_ID,
+        REGINA_PROPOSE_OR_APPLY_TOOL_ID,
+        PythonExecuteTool,
+        ReginaToolExecutor,
+    )
+    from alphaapollo.common.execution.tools.matlab import (
+        MATLAB_EXECUTE_TOOL_ID,
+        MatlabExecuteTool,
+    )
+    from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_TOOL_ID, SageExecuteTool
+
+    routes: dict[str, ToolBridge] = {}
+    gateway_ids = tuple(
+        tool_id
+        for tool_id in tool_ids
+        if tool_id in PUBLIC_TOOL_IDS or tool_id == PYTHON_EXECUTE_TOOL_ID
+    )
+    if gateway_ids:
+        if PYTHON_EXECUTE_TOOL_ID in gateway_ids:
+            runtime = ExecutionRuntime(
+                catalog=ToolCatalog((*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC)),
+                additional_tools=(PythonExecuteTool(),),
+            )
+        else:
+            runtime = ExecutionRuntime()
+        gateway = GatewayToolBridge(
+            ToolGateway(runtime=runtime),
+            allowed_tool_ids=gateway_ids,
+        )
+        routes.update({tool_id: gateway for tool_id in gateway_ids})
+
+    if CGAL_SURFACE_REMESH_TOOL_ID in tool_ids:
+        bridge = ExecutorToolBridge(
+            CgalSurfaceRemeshTool(working_directory=Path.cwd()),
+            allowed_tool_ids=(CGAL_SURFACE_REMESH_TOOL_ID,),
+        )
+        routes[CGAL_SURFACE_REMESH_TOOL_ID] = bridge
+
+    if MATLAB_EXECUTE_TOOL_ID in tool_ids:
+        _clear_proxy_environment()
+        bridge = ExecutorToolBridge(
+            MatlabExecuteTool(working_directory=Path.cwd()),
+            allowed_tool_ids=(MATLAB_EXECUTE_TOOL_ID,),
+        )
+        routes[MATLAB_EXECUTE_TOOL_ID] = bridge
+
+    if SAGE_EXECUTE_TOOL_ID in tool_ids:
+        bridge = ExecutorToolBridge(
+            SageExecuteTool(
+                sage_command=os.environ.get("ALPHAAPOLLO_SAGE_COMMAND", "sage"),
+                working_directory=Path.cwd(),
+            ),
+            allowed_tool_ids=(SAGE_EXECUTE_TOOL_ID,),
+        )
+        routes[SAGE_EXECUTE_TOOL_ID] = bridge
+
+    regina_ids = tuple(
+        tool_id
+        for tool_id in tool_ids
+        if tool_id in {REGINA_INSPECT_TOOL_ID, REGINA_PROPOSE_OR_APPLY_TOOL_ID}
+    )
+    if regina_ids:
+        bridge = ExecutorToolBridge(
+            ReginaToolExecutor(),
+            allowed_tool_ids=regina_ids,
+        )
+        routes.update({tool_id: bridge for tool_id in regina_ids})
+
+    return RoutedToolBridge(
+        routes,
+        catalog=ToolCatalog(specs),
+        max_tool_calls=max_tool_calls,
+    )
+
+
+def _clear_proxy_environment() -> None:
+    """Keep Codex's network proxy away from the local MATLAB Engine process."""
+
+    for name in (
+        "ALL_PROXY",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "all_proxy",
+        "https_proxy",
+        "http_proxy",
+    ):
+        os.environ.pop(name, None)
+
+
+def _tool_specs(tool_ids: Sequence[str]) -> tuple[ToolSpec, ...]:
+    """Resolve built-ins and every public Math tool through one catalog."""
+
+    from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
+
+    catalog = ToolCatalog((*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS))
+    return tuple(catalog.get(tool_id) for tool_id in tool_ids)
 
 
 if __name__ == "__main__":  # pragma: no cover - process entry point

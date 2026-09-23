@@ -1,0 +1,82 @@
+defaults:
+  - runtime@runtimes.solver: alphaapollo
+  - environment: circle_packing
+  - _self_
+
+version: 1
+workflow: ../../../alphaapollo/configs/preset/math/adaevolve.yaml
+dataset: {path: ../instances/tasks.jsonl, format: jsonl, input_key: instruction, id_key: id}
+
+runtimes:
+  solver:
+    options:
+      backend:
+        type: openai_compatible
+        options:
+          base_url: ${oc.env:ALPHAAPOLLO_BASE_URL,http://127.0.0.1:8001/v1}
+          api_key: ${oc.env:ALPHAAPOLLO_API_KEY,EMPTY}
+          max_retries: 3
+          timeout: 3600
+          return_token_ids: false
+      model: ${oc.env:ALPHAAPOLLO_MODEL,qwen3.5-27b}
+      tools: []
+      sampling:
+        temperature: 0.7
+        max_tokens: 16384
+        top_p: 1.0
+        seed: 0
+        tool_choice: null
+        provider_options: {extra_body: {chat_template_kwargs: {enable_thinking: false}}}
+      max_turns: 1
+      image_history_messages: null
+
+verifiers: {}
+memory:
+  adapter: math
+  mode: working
+  profile: semantic
+  options:
+    candidate_budget: 20
+    retry_times: 3
+    initial_program_path: ../initial_program.py
+    num_context_programs: 4
+    random_seed: 0
+    database:
+      population_size: 20
+      num_islands: 2
+      decay: 0.9
+      intensity_min: 0.15
+      intensity_max: 0.5
+      use_adaptive_search: true
+      use_ucb_selection: true
+      use_migration: true
+      use_unified_archive: true
+      fixed_intensity: 0.4
+      migration_interval: 15
+      migration_count: 5
+      local_context_program_ratio: 0.6
+      archive_elite_ratio: 0.2
+      pareto_weight: 0.4
+      fitness_weight: 1.0
+      novelty_weight: 0.0
+      k_neighbors: 5
+      diversity_strategy: code
+      use_dynamic_islands: true
+      max_islands: 5
+      spawn_productivity_threshold: 0.015
+      spawn_cooldown_iterations: 30
+      use_paradigm_breakthrough: true
+      paradigm_window_size: 10
+      paradigm_improvement_threshold: 0.12
+      paradigm_max_uses: 2
+      paradigm_num_to_generate: 3
+      paradigm_max_tried: 10
+      stagnation_threshold: 10
+      stagnation_multi_child_count: 3
+      sibling_context_limit: 5
+      enable_error_retry: true
+      max_error_retries: 2
+      archive_size: 100
+environment: {options: {sandbox_image: alphaapollo-circle-packing:py311, timeout_s: 600}}
+execution: {samples: 1, seed: 0, limit: 1, concurrency: 1, resume: false}
+output: {directory: ../../../runs/circle_packing_adaevolve, format: jsonl}

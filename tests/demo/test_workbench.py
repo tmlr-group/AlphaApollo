@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import gzip
 import json
+import shutil
+import subprocess
 from functools import partial
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
@@ -355,7 +357,7 @@ def test_drug_adapter_rejects_a_malformed_response_matrix(tmp_path: Path) -> Non
         build_drug_view(tmp_path)
 
 
-def test_math_registry_exposes_all_four_task_owned_replays() -> None:
+def test_math_registry_exposes_all_eight_task_owned_replays() -> None:
     views = [build_math_view(path) for path in MATH_RUNS]
 
     assert [view["task_slug"] for view in views] == [
@@ -363,10 +365,169 @@ def test_math_registry_exposes_all_four_task_owned_replays() -> None:
         "warehouse-mapf",
         "non-obtuse-mesh",
         "jobshop",
+        "cgal-remeshing",
+        "matlab-topology",
+        "sage-spectral",
+        "knot-simplification",
     ]
-    assert [view["task_type"] for view in views] == ["steiner", "mapf", "mesh", "jobshop"]
-    assert [len(view["steps"]) for view in views] == [10, 10, 12, 10]
+    assert [view["task_type"] for view in views] == [
+        "steiner",
+        "mapf",
+        "mesh",
+        "jobshop",
+        "cgal",
+        "topology",
+        "spectral",
+        "knot",
+    ]
+    assert [len(view["steps"]) for view in views] == [10, 10, 12, 10, 8, 8, 8, 6]
     assert all(view["replay_cases"] for view in views)
+
+
+def test_knot_replay_projects_trusted_gauss_evidence_into_the_math_contract(
+    tmp_path: Path,
+) -> None:
+    state = {
+        "pd": [[1, 2, 2, 1]],
+        "zero_crossing_components": 0,
+        "crossing_count": 1,
+        "component_count": 1,
+        "digest": "fixture",
+    }
+    solution = {
+        "state": state,
+        "crossing_count": 1,
+        "component_count": 1,
+        "oriented_gauss": ["+<1", "->1"],
+        "pd_ambiguous": False,
+        "moves": [{"operation": "R1_REMOVE", "crossing_index": 0}],
+        "trace": [],
+        "peak_crossing_count": 1,
+        "regina_version": "7.4",
+    }
+    payload = {
+        "schema_version": 1,
+        "source": "test",
+        "suite": {
+            "task_id": "regina-monster-knot-simplification",
+            "objective": "crossing_count",
+        },
+        "run": {
+            "model": "fixture",
+            "tool_call_attempts": 2,
+            "executed_tool_calls": 1,
+            "refused_tool_calls": 1,
+            "submitted_certificate_steps": 1,
+            "matched_certificate_steps": 1,
+            "iterations": [
+                {
+                    "iteration": 1,
+                    "agent_summary": "remove one crossing",
+                    "algorithm": "R1 removal",
+                    "valid": True,
+                    "tool_call_attempts": 2,
+                    "executed_tool_calls": 1,
+                    "refused_tool_calls": 1,
+                    "submitted_certificate_steps": 1,
+                    "matched_certificate_steps": 1,
+                    "certificate_tool_trace_matched": True,
+                    "verifier_feedback": "Round 1 replayed successfully: matched-best.",
+                }
+            ],
+        },
+        "cases": [
+            {
+                "id": "monster",
+                "initial_crossing_count": 1,
+                "max_certificate_length": 2,
+                "max_temporary_crossing_increase": 2,
+                "solutions": [
+                    {"iteration": 0, "status": "unanswered", "candidate": None, "best": solution},
+                    {"iteration": 1, "status": "improved", "candidate": solution, "best": solution},
+                ],
+            }
+        ],
+    }
+    path = tmp_path / "run-data.js"
+    path.write_text(f"window.KNOT_SIMPLIFICATION_RUN={json.dumps(payload)};\n")
+
+    view = build_math_view(path)
+
+    assert view["task_type"] == "knot"
+    assert view["replay_cases"][0]["solutions"][-1]["best"]["oriented_gauss"] == [
+        "+<1",
+        "->1",
+    ]
+    assert view["replay_cases"][0]["benchmark"]["baseline_score"] == 1.0
+    assert view["tool_call_attempts"] == 2
+    assert view["executed_tool_calls"] == 1
+    assert view["refused_tool_calls"] == 1
+    assert view["submitted_certificate_steps"] == 1
+    assert view["matched_certificate_steps"] == 1
+    assert view["steps"][0]["executed_tool_calls"] == 1
+    assert view["steps"][0]["certificate_moves"] == [
+        {"operation": "R1_REMOVE", "crossing_index": 0}
+    ]
+    assert "matched-best" in view["steps"][0]["verifier_feedback"]
+    assert view["steps"][0]["certificate_tool_trace_matched"] is True
+
+    def project_gauss(tokens: list[str]) -> object:
+        malformed = json.loads(json.dumps(payload))
+        for key in ("candidate", "best"):
+            projected = malformed["cases"][0]["solutions"][-1][key]
+            projected["crossing_count"] = 2
+            projected["oriented_gauss"] = tokens
+        path.write_text(f"window.KNOT_SIMPLIFICATION_RUN={json.dumps(malformed)};\n")
+        projected_view = build_math_view(path)
+        return projected_view["replay_cases"][0]["solutions"][-1]["candidate"]["oriented_gauss"]
+
+    assert project_gauss(["+>1", "-<1", "+>1", "-<1"]) is None
+    assert project_gauss(["+>1", "+<1", "->2", "-<2"]) is None
+
+
+def test_knot_renderer_distinguishes_missing_gauss_data_from_zero_crossings() -> None:
+    script = (ROOT / "demo" / "ui" / "static" / "math_replay.js").read_text(encoding="utf-8")
+
+    assert (
+        "const tokens = completeGaussTokens(solution.oriented_gauss, solution.crossing_count);"
+    ) in script
+    assert "solution.crossing_count === 0" in script
+    assert '"GAUSS DATA UNAVAILABLE"' in script
+    assert '"ZERO-CROSSING RETAINED STATE"' in script
+
+
+def test_knot_gauss_helper_rejects_semantically_malformed_codes() -> None:
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to execute the browser's Gauss validator")
+
+    source = (ROOT / "demo" / "ui" / "static" / "math_replay.js").read_text(encoding="utf-8")
+    helper_source = source[
+        source.index("  function parseGaussToken") : source.index("\n  function drawKnot")
+    ]
+    cases = [
+        {"tokens": ["+>1", "-<1", "+>2", "-<2"], "crossings": 2},
+        {"tokens": ["+>1", "-<1", "+>1", "-<1"], "crossings": 2},
+        {"tokens": ["+>1", "+<1", "->2", "-<2"], "crossings": 2},
+    ]
+    program = (
+        f"{helper_source}\n"
+        f"const cases = {json.dumps(cases)};\n"
+        "console.log(JSON.stringify(cases.map("
+        "(item) => completeGaussTokens(item.tokens, item.crossings).length)));\n"
+    )
+
+    result = subprocess.run(
+        [node, "-e", program],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert json.loads(result.stdout) == [4, 0, 0]
 
 
 def test_math_baselines_are_derived_from_the_recorded_verifier_scores() -> None:
@@ -399,6 +560,262 @@ def test_math_baselines_are_derived_from_the_recorded_verifier_scores() -> None:
     assert jobshop["best_score"] == 580.0
     assert jobshop["improvement_percent"] > 74.0
 
+    cgal = views["cgal-remeshing"]["replay_cases"][0]["benchmark"]
+    assert cgal["baseline_name"] == "Initialized 50k-face mesh"
+    assert cgal["baseline_score"] == 2310
+    assert cgal["best_score"] == 2203
+    assert cgal["status"] == "BEAT INITIALIZED MESH"
+    assert cgal["state"] == "improved"
+    knot = views["knot-simplification"]["replay_cases"][0]["benchmark"]
+    assert knot["baseline_name"] == "Original Monster diagram"
+    assert knot["baseline_score"] == 10.0
+    assert knot["best_score"] == 1.0
+    assert knot["state"] == "improved"
+    knot_view = views["knot-simplification"]
+    assert knot_view["round_budget"] == 6
+    assert knot_view["optimization_rounds"] == 6
+    assert knot_view["valid_replays"] == 5
+    assert knot_view["invalid_rounds"] == 1
+    assert knot_view["retained_improvements"] == 5
+    assert knot_view["tool_call_attempts"] == 26
+    assert knot_view["executed_tool_calls"] == 21
+    assert knot_view["successful_tool_calls"] == 21
+    assert knot_view["failed_tool_calls"] == 0
+    assert knot_view["refused_tool_calls"] == 5
+    assert knot_view["unmatched_tool_calls"] == 0
+    assert knot_view["submitted_certificate_steps"] == 8
+    assert knot_view["matched_certificate_steps"] == 8
+    assert [step["status"] for step in knot_view["steps"]] == [
+        "improved",
+        "improved",
+        "invalid",
+        "improved",
+        "improved",
+        "improved",
+    ]
+    assert [step["executed_tool_calls"] for step in knot_view["steps"]] == [4, 4, 4, 4, 3, 2]
+    assert all(step["agent_seconds"] is None for step in knot_view["steps"])
+    for iteration, step in enumerate(knot_view["steps"], start=1):
+        assert step["tool_call_attempts"] == (
+            step["executed_tool_calls"] + step["refused_tool_calls"] + step["unmatched_tool_calls"]
+        )
+        assert step["executed_tool_calls"] == (
+            step["successful_tool_calls"] + step["failed_tool_calls"]
+        )
+        assert step["verifier_feedback"].startswith(f"Round {iteration} ")
+    assert [step["certificate_tool_trace_matched"] for step in knot_view["steps"]] == [
+        True,
+        True,
+        None,
+        True,
+        True,
+        True,
+    ]
+
+
+def test_cgal_replay_shows_the_measured_monotonic_evolution() -> None:
+    view = next(build_math_view(path) for path in MATH_RUNS if path.parent.name == "cgal-remeshing")
+    solutions = view["replay_cases"][0]["solutions"]
+
+    assert len(solutions) == 9  # initialized baseline plus eight recorded attempts
+    assert [solution["status"] for solution in solutions[1:]] == ["improved"] * 8
+    assert [
+        solution["candidate"] and solution["candidate"]["bad_triangles"]
+        for solution in solutions[1:]
+    ] == [2292, 2232, 2229, 2218, 2211, 2209, 2208, 2203]
+    assert [solution["best_score"] for solution in solutions] == [
+        2310,
+        2292,
+        2232,
+        2229,
+        2218,
+        2211,
+        2209,
+        2208,
+        2203,
+    ]
+
+    page = render(
+        BIO,
+        "view=math&task=cgal-remeshing",
+        math_runs=MATH_RUNS,
+        vla_bundle=VLA,
+    )
+    assert "METRIC-DRIVEN WIREFRAME · RECORDED VALUES ARE AUTHORITATIVE" in page
+    assert "The retained mesh has 2,203 poor triangles" in page
+    assert "a successful tool call produces one complete candidate mesh" in page
+    assert all(f'id="math-step-{iteration}"' in page for iteration in range(1, 9))
+
+
+def test_engine_workflow_replays_render_matlab_and_sage_states(tmp_path: Path) -> None:
+    topology_problem = {
+        "nelx": 4,
+        "nely": 4,
+        "volume_fraction": 0.38,
+        "penalization": 2.5,
+        "filter_radius": 2.2,
+        "load_weights": [0.34, 0.33, 0.33],
+    }
+    topology_baseline = {
+        "kind": "matlab_topology_state",
+        "problem": topology_problem,
+        "iteration": 0,
+        "density": [[0.38] * 4 for _ in range(4)],
+        "metrics": {
+            "compliance": 100.0,
+            "load_compliances": [110.0, 100.0, 90.0],
+            "max_displacement": 1.0,
+            "volume_fraction": 0.38,
+            "gray_fraction": 1.0,
+        },
+        "constraints": {"material_ok": True},
+    }
+    topology_retained = json.loads(json.dumps(topology_baseline))
+    topology_retained["iteration"] = 1
+    topology_retained["metrics"]["compliance"] = 70.0
+    topology_payload = {
+        "schema_version": 1,
+        "source": "alphaapollo_math_workflow",
+        "task_id": "fixed-material-multiload-topology",
+        "tool": "MATLAB Engine",
+        "problem": topology_problem,
+        "engine": {"source": "mathworks-matlab-engine", "revision": "R-test"},
+        "baseline": topology_baseline,
+        "retained_best": topology_retained["metrics"],
+        "tool_calls": 2,
+        "rounds": [
+            {
+                "iteration": 1,
+                "agent_summary": "Redistribute toward high-sensitivity elements.",
+                "strategy": {"algorithm": "bounded redistribution", "strategy": "redistribute"},
+                "status": "improved",
+                "candidate_metrics": topology_retained["metrics"],
+                "candidate_snapshot": topology_retained,
+                "retained_metrics": topology_retained["metrics"],
+                "retained_snapshot": topology_retained,
+                "agent_seconds": 1.0,
+                "evaluation_seconds": 2.0,
+                "error": None,
+            }
+        ],
+        "run": {"run_id": "matlab-real", "model": "Codex", "agent_invocations": 1},
+    }
+    topology_path = tmp_path / "matlab.js"
+    topology_path.write_text(
+        f"window.ALPHAAPOLLO_MATH_RUN={json.dumps(topology_payload)};\n",
+        encoding="utf-8",
+    )
+
+    topology = build_math_view(topology_path)
+    assert topology["task_type"] == "topology"
+    assert topology["representative_case"]["scale"] == 16
+    assert topology["replay_cases"][0]["benchmark"]["improvement_percent"] == 30.0
+    topology_page = render(BIO, "view=math", math_data=topology_path, vla_bundle=VLA)
+    assert "data-math-task=topology" in topology_page
+    assert "LIVE MATERIAL DENSITY" in topology_page
+    assert "lower is better" in topology_page
+    assert "LLM OUTPUT TRAJECTORY" in topology_page
+
+    rejected_payload = json.loads(json.dumps(topology_payload))
+    rejected_payload["rounds"][0].update(
+        status="invalid",
+        error="candidate topology is invalid",
+        candidate_metrics=None,
+        candidate_snapshot=None,
+    )
+    rejected_path = tmp_path / "matlab-rejected.js"
+    rejected_path.write_text(
+        f"window.ALPHAAPOLLO_MATH_RUN={json.dumps(rejected_payload)};\n",
+        encoding="utf-8",
+    )
+
+    rejected = build_math_view(rejected_path)
+    assert rejected["steps"][0]["valid"] is False
+    rejected_solution = rejected["replay_cases"][0]["solutions"][1]
+    assert rejected_solution["candidate_score"] == rejected_solution["best_score"]
+
+    spectral_problem = {
+        "node_count": 4,
+        "edge_budget": 4,
+        "max_degree": 3,
+        "edges": [[0, 1], [1, 2], [2, 3], [0, 3]],
+    }
+    spectral_baseline = {
+        "kind": "sage_spectral_state",
+        "problem": spectral_problem,
+        "iteration": 0,
+        "edges": spectral_problem["edges"],
+        "metrics": {
+            "algebraic_connectivity": 0.2,
+            "connected": True,
+            "max_degree": 2,
+            "weak_cut_size": 2,
+            "fiedler_vector": [-0.5, -0.2, 0.2, 0.5],
+        },
+        "constraints": {"connected": True, "edge_budget_ok": True},
+    }
+    spectral_retained = json.loads(json.dumps(spectral_baseline))
+    spectral_retained["iteration"] = 1
+    spectral_retained["metrics"]["algebraic_connectivity"] = 0.3
+    spectral_payload = {
+        "schema_version": 1,
+        "source": "alphaapollo_math_workflow",
+        "task_id": "fixed-budget-spectral-network",
+        "tool": "SageMath",
+        "problem": spectral_problem,
+        "engine": {"source": "sagemath-subprocess", "revision": "10.test"},
+        "baseline": spectral_baseline,
+        "retained_best": spectral_retained["metrics"],
+        "tool_calls": 2,
+        "rounds": [
+            {
+                "iteration": 1,
+                "agent_summary": "Repair the measured weak cut.",
+                "strategy": {"algorithm": "weak-cut repair", "strategy": "weak_cut"},
+                "status": "improved",
+                "candidate_metrics": spectral_retained["metrics"],
+                "retained_metrics": spectral_retained["metrics"],
+                "retained_snapshot": spectral_retained,
+                "agent_seconds": 1.0,
+                "evaluation_seconds": 2.0,
+                "error": None,
+            }
+        ],
+        "run": {"run_id": "sage-real", "model": "Codex", "agent_invocations": 1},
+    }
+    spectral_path = tmp_path / "sage.js"
+    spectral_path.write_text(
+        f"window.ALPHAAPOLLO_MATH_RUN={json.dumps(spectral_payload)};\n",
+        encoding="utf-8",
+    )
+
+    spectral = build_math_view(spectral_path)
+    assert spectral["task_type"] == "spectral"
+    assert round(spectral["replay_cases"][0]["benchmark"]["improvement_percent"], 10) == 50.0
+    spectral_page = render(BIO, "view=math", math_data=spectral_path, vla_bundle=VLA)
+    assert "data-math-task=spectral" in spectral_page
+    assert "LIVE SPECTRAL NETWORK" in spectral_page
+    assert "higher is better" in spectral_page
+    assert "HIGHER IS BETTER" in spectral_page
+    assert "LLM OUTPUT TRAJECTORY" in spectral_page
+
+    rejected_spectral = json.loads(json.dumps(spectral_payload))
+    rejected_spectral["rounds"][0].update(
+        status="invalid",
+        error="candidate graph is disconnected",
+        candidate_metrics=None,
+        candidate_snapshot=None,
+    )
+    rejected_spectral_path = tmp_path / "sage-rejected.js"
+    rejected_spectral_path.write_text(
+        f"window.ALPHAAPOLLO_MATH_RUN={json.dumps(rejected_spectral)};\n",
+        encoding="utf-8",
+    )
+    rejected_view = build_math_view(rejected_spectral_path)
+    assert rejected_view["steps"][0]["valid"] is False
+    rejected_spectral_solution = rejected_view["replay_cases"][0]["solutions"][1]
+    assert rejected_spectral_solution["candidate_score"] == rejected_spectral_solution["best_score"]
+
 
 def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
     expected = {
@@ -426,6 +843,30 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
             "Schedule a flexible production line",
             "Sequential first-fit",
         ),
+        "knot-simplification": (
+            "knot",
+            "Untangle a knot with checked local moves",
+            "Reduce a knot diagram through certified local transformations",
+            "Original Monster diagram",
+        ),
+        "cgal-remeshing": (
+            "cgal",
+            "Improve a 50,000-face surface mesh",
+            "Prepare a scanned surface for reliable simulation",
+            "Initialized 50k-face mesh",
+        ),
+        "matlab-topology": (
+            "topology",
+            "Grow a stiffer bridge with fixed material",
+            "Design a bridge that stays stiff under multiple loads",
+            "Uniform density field",
+        ),
+        "sage-spectral": (
+            "spectral",
+            "Remove weak links without adding edges",
+            "Rewire a network so local failures are less likely to split it",
+            "Initial fixed-budget graph",
+        ),
     }
 
     for slug, (task_type, title, mission, baseline) in expected.items():
@@ -437,7 +878,7 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
         )
 
         assert page.count("data-workbench-block=") == 3
-        assert "Recorded optimization tasks · 4" in page
+        assert f"Recorded optimization tasks · {len(expected)}" in page
         assert f"data-math-task={task_type}" in page
         assert title in page
         assert mission in page
@@ -447,6 +888,20 @@ def test_each_math_task_uses_the_shared_workbench_and_its_own_replay() -> None:
         assert "ALPHAAPOLLO BEST" in page
         assert "data-math-field=baselineScore" in page
         assert f"task={slug}" in page
+        if slug == "knot-simplification":
+            assert "agent tool runs" in page
+            assert "tool attempts" in page
+            assert "policy refusals" in page
+            assert '<span>agent time</span><b class="">—</b>' in page
+            assert "trusted Verifier independently replays" in page
+            assert "AGENT-SUBMITTED CERTIFICATE" in page
+            assert "EXACT VERIFIER FEEDBACK" in page
+            assert "AGENT TOOL TRACE" in page
+            assert "2 / 2 matched" in page
+            assert "R2_REMOVE" in page
+            assert "+ OVER · − UNDER · › LEFT→RIGHT · ‹ RIGHT→LEFT" in page
+            assert 'aria-label="Previous replay round"' in page
+            assert "Use arrow keys to pan" in page
 
 
 def test_http_server_compresses_the_large_math_replay() -> None:

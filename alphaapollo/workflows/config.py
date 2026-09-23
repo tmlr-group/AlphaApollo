@@ -694,6 +694,7 @@ class MemoryConfig:
     cross_run: bool = False
     persistent_backend: str | None = None
     persistent_config: Mapping[str, Any] | None = None
+    options: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # adapter=None is the injection-only configuration: the session then
@@ -703,11 +704,22 @@ class MemoryConfig:
         # None; named selection stays validated below.
         if self.adapter is not None:
             _require_non_empty_string(self.adapter, "memory.adapter")
-            if self.adapter not in {"verification", "robotics", "unified"}:
+            if self.adapter not in {"math", "verification", "robotics", "unified"}:
                 raise ConfigError(
                     "memory.adapter must be one of the built-in adapters: "
-                    "'verification', 'robotics', or 'unified'"
+                    "'math', 'verification', 'robotics', or 'unified'"
                 )
+        if not isinstance(self.options, Mapping):
+            raise ConfigError("memory.options must be a mapping")
+        options = _freeze_json_mapping(self.options, "memory.options")
+        if self.adapter != "math" and options:
+            raise ConfigError("memory.options is currently supported only by memory.adapter='math'")
+        if self.adapter == "math" and "method" in options:
+            raise ConfigError(
+                "memory.options.method is unsupported; the validated Math workflow name "
+                "selects the search algorithm"
+            )
+        object.__setattr__(self, "options", options)
         if not isinstance(self.cross_run, bool):
             raise ConfigError("memory.cross_run must be a boolean")
         if self.cross_run and self.mode != "persistent":
@@ -1133,7 +1145,7 @@ def parse_run_config(
         driver=(
             _parse_resource(top["driver"], "run.driver") if top.get("driver") is not None else None
         ),
-        memory=_parse_memory(top.get("memory")),
+        memory=_parse_memory(top.get("memory"), root),
         grading=_parse_grading(top.get("grading")),
     )
 
@@ -1475,7 +1487,7 @@ def _parse_execution(value: Any) -> ExecutionConfig:
     )
 
 
-def _parse_memory(value: Any) -> MemoryConfig | None:
+def _parse_memory(value: Any, base_dir: Path | None = None) -> MemoryConfig | None:
     if value is None:
         return None
     where = "run.memory"
@@ -1488,6 +1500,7 @@ def _parse_memory(value: Any) -> MemoryConfig | None:
             "profile",
             "top_k",
             "cross_run",
+            "options",
             "persistent_backend",
             "persistent_config",
         },
@@ -1499,12 +1512,23 @@ def _parse_memory(value: Any) -> MemoryConfig | None:
     persistent_config = raw.get("persistent_config")
     if persistent_config is not None:
         persistent_config = _mapping(persistent_config, f"{where}.persistent_config")
+    options = dict(_mapping(raw.get("options", {}), f"{where}.options"))
+    if raw.get("adapter", "verification") == "math" and "initial_program_path" in options:
+        root = Path.cwd() if base_dir is None else base_dir
+        options["initial_program_path"] = str(
+            _resolve_path(
+                options["initial_program_path"],
+                root,
+                f"{where}.options.initial_program_path",
+            )
+        )
     return MemoryConfig(
         adapter=_raw_string(raw.get("adapter", "verification"), f"{where}.adapter"),
         mode=_raw_string(raw.get("mode", "working"), f"{where}.mode"),
         top_k=_raw_int(raw.get("top_k", 3), f"{where}.top_k"),
         profile=_raw_string(raw.get("profile", "semantic"), f"{where}.profile"),
         cross_run=cross_run,
+        options=options,
         persistent_backend=_optional_string(
             raw.get("persistent_backend"), f"{where}.persistent_backend"
         ),
@@ -2189,6 +2213,26 @@ def config_digest(config: RunConfig | object) -> str:
         # digest, or every existing memory-enabled resume key breaks. Enabled
         # cross-run is a genuinely different memory identity and keys freshly.
         memory.pop("cross_run", None)
+    if isinstance(memory, dict) and not memory.get("options"):
+        # ``options`` was added with MathMemory. Its empty default is likewise
+        # absent from every pre-Math memory identity; only configured options
+        # are semantically meaningful and should re-key a run.
+        memory.pop("options", None)
+    if isinstance(memory, dict) and memory.get("adapter") == "math":
+        options = memory.get("options")
+        if isinstance(options, dict):
+            initial_program_path = options.pop("initial_program_path", None)
+            if isinstance(initial_program_path, str):
+                path = Path(initial_program_path)
+                try:
+                    initial_program = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise ConfigError(
+                        f"could not read Math initial program for config digest: {path}: {exc}"
+                    ) from exc
+                options["initial_program_sha256"] = hashlib.sha256(
+                    initial_program.encode("utf-8")
+                ).hexdigest()
     payload.get("dataset", {}).pop("path", None)
     payload.get("dataset", {}).pop("task_payload_path", None)
     scoring = payload.get("scoring")
@@ -2249,12 +2293,18 @@ def execution_label(run: RunConfig) -> str:
 
     if run.workflow is None:
         raise ConfigError("execution_label is defined only for Workflow runs")
+    from alphaapollo.common.execution.tools.math import expand_math_tool_ids
+
     python_enabled = bool(run.environment.options.get("enable_python_code", False))
-    tool_ids = {str(tool_id) for role in run.workflow.roles for tool_id in role.tools}
+    declared = [str(tool_id) for role in run.workflow.roles for tool_id in role.tools]
     for resource in run.runtimes.values():
         configured = resource.options.get("tools", ())
         if isinstance(configured, (tuple, list)):
-            tool_ids.update(str(tool_id) for tool_id in configured)
+            declared.extend(str(tool_id) for tool_id in configured)
+    try:
+        tool_ids = set(expand_math_tool_ids(declared))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ConfigError(f"configured tools are invalid: {exc}") from exc
     if python_enabled and tool_ids:
         return "python_code_and_" + "_".join(sorted(tool_ids))
     if python_enabled:

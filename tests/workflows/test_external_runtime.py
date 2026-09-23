@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,13 @@ import pytest
 
 import alphaapollo.workflows._resources.runtime as runtime_resources
 from alphaapollo.workflows import resources as workflow_resources
-from alphaapollo.workflows.config import ConfigError, RunConfig, load_run_config, parse_run_config
+from alphaapollo.workflows.config import (
+    ConfigError,
+    RunConfig,
+    execution_label,
+    load_run_config,
+    parse_run_config,
+)
 
 workflow_main = importlib.import_module("alphaapollo.workflows.main")
 
@@ -213,6 +220,41 @@ class TestRuntimeResourceValidation:
                 parse_run_config(mapping, base_dir=tmp_path)
             )
 
+    def test_reuse_session_is_composed_for_codex_with_a_shared_workspace(
+        self, tmp_path: Path
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex",
+            model="gpt-5.6-sol",
+            reuse_workspace=True,
+            reuse_session=True,
+            session={},
+        )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        with workflow_resources.compose_resources(config) as resources:
+            runtime = resources.runtimes["solver"]
+            assert runtime._reuse_session is True  # type: ignore[attr-defined]
+
+    def test_reuse_session_requires_workspace_and_a_verified_provider(self, tmp_path: Path) -> None:
+        missing_workspace = _run_mapping(tmp_path)
+        missing_workspace["runtimes"]["solver"]["options"]["reuse_session"] = True
+        with pytest.raises(ConfigError, match="requires reuse_workspace"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(missing_workspace, base_dir=tmp_path)
+            )
+
+        unverified = _run_mapping(tmp_path)
+        unverified["runtimes"]["solver"]["options"].update(
+            reuse_workspace=True,
+            reuse_session=True,
+        )
+        with pytest.raises(ConfigError, match="verified only for agent 'codex'"):
+            workflow_resources._validate_composition_config(
+                parse_run_config(unverified, base_dir=tmp_path)
+            )
+
 
 class TestEnvironmentRequirement:
     def test_none_is_rejected_when_a_runtime_needs_an_environment(self, tmp_path: Path) -> None:
@@ -272,6 +314,27 @@ class TestEnvironmentRequirement:
         assert session_options["model"] == "gpt-5.4-mini"
         assert session_options["tool_mode"] == "no_builtin"
         assert "alphaapollo" in session_options["mcp_servers"]
+
+    def test_codex_runtime_model_reaches_the_provider_command(self, tmp_path: Path) -> None:
+        from alphaapollo.reasoning.runtime.external import session_factory
+
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex",
+            model="gpt-5.6-sol",
+            session={"sandbox": "workspace-write"},
+        )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+        options = runtime_resources._external_session_options(
+            config.runtimes["solver"],
+            (),
+            where="runtimes.solver",
+        )
+        session = session_factory("codex", options)()
+
+        argv = session.argv()  # type: ignore[attr-defined]
+
+        assert argv[argv.index("-m") + 1] == "gpt-5.6-sol"
 
     def test_codex_via_pi_rejects_conflicting_model_authorities(self, tmp_path: Path) -> None:
         mapping = _run_mapping(tmp_path)
@@ -451,6 +514,188 @@ class TestBridgedToolGrants:
         ]
         assert server["args"][server["args"].index("--tools") + 1] == "bash"
 
+    def test_cgal_grant_uses_the_bounded_direct_bridge(self, tmp_path: Path) -> None:
+        config = parse_run_config(
+            self._bridged(tmp_path, tools=["cgal_surface_remesh"]),
+            base_dir=tmp_path,
+        )
+        workflow_resources._validate_composition_config(config)
+
+        session = runtime_resources._external_session_options(
+            config.runtimes["solver"],
+            ("cgal_surface_remesh",),
+            where="runtimes.solver",
+        )
+
+        args = session["mcp_servers"]["alphaapollo"]["args"]
+        assert args[args.index("--tools") + 1] == "cgal_surface_remesh"
+        assert args[args.index("--timeout-s") + 1] == "600.0"
+        assert args[args.index("--max-tool-calls") + 1] == "4"
+
+    def test_codex_grant_keeps_sandbox_and_approves_only_granted_tools(
+        self, tmp_path: Path
+    ) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex",
+            tools=["bash"],
+            session={"sandbox": "workspace-write"},
+        )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        session = runtime_resources._external_session_options(
+            config.runtimes["solver"], ("bash",), where="runtimes.solver"
+        )
+
+        assert session["sandbox"] == "workspace-write"
+        assert session["mcp_auto_approve_tools"] == {"alphaapollo": ["bash"]}
+
+    def test_codex_auto_approves_the_complete_mixed_math_grant(self, tmp_path: Path) -> None:
+        tools = [
+            "python_execute",
+            "cgal_surface_remesh",
+            "matlab_execute",
+            "sage_execute",
+            "regina_inspect",
+            "regina_propose_or_apply",
+        ]
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex",
+            tools=tools,
+            session={"sandbox": "workspace-write"},
+        )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        workflow_resources._validate_composition_config(config)
+        session = runtime_resources._external_session_options(
+            config.runtimes["solver"], tuple(tools), where="runtimes.solver"
+        )
+
+        assert session["mcp_auto_approve_tools"] == {"alphaapollo": tools}
+
+    def test_codex_grant_preserves_explicit_third_party_approvals(self, tmp_path: Path) -> None:
+        mapping = _run_mapping(tmp_path)
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="codex",
+            tools=["bash"],
+            session={
+                "sandbox": "workspace-write",
+                "mcp_servers": {"reference": {"command": "reference-server"}},
+                "mcp_auto_approve_tools": {"reference": ["lookup"]},
+            },
+        )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        session = runtime_resources._external_session_options(
+            config.runtimes["solver"], ("bash",), where="runtimes.solver"
+        )
+
+        assert session["mcp_auto_approve_tools"] == {
+            "reference": ["lookup"],
+            "alphaapollo": ["bash"],
+        }
+
+    def test_math_bridge_forwards_only_required_runtime_settings(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PYTHONPATH", "/opt/matlab/engine")
+        monkeypatch.setenv("MLM_LICENSE_FILE", "27000@licenses.example.test")
+        config = parse_run_config(
+            self._bridged(tmp_path, tools=["matlab_execute"]), base_dir=tmp_path
+        )
+
+        session = runtime_resources._external_session_options(
+            config.runtimes["solver"], ("matlab_execute",), where="runtimes.solver"
+        )
+
+        from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+            alphaapollo_bridge,
+        )
+
+        required_path = alphaapollo_bridge(tool_ids=("matlab_execute",))["env"]["PYTHONPATH"]
+        bridge_environment = session["mcp_servers"]["alphaapollo"]["env"]
+        assert bridge_environment["MLM_LICENSE_FILE"] == "27000@licenses.example.test"
+        assert bridge_environment["PYTHONPATH"].split(os.pathsep) == [
+            "/opt/matlab/engine",
+            required_path,
+        ]
+
+    def test_sage_bridge_forwards_only_its_runtime_setting(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ALPHAAPOLLO_SAGE_COMMAND", "/opt/sage/bin/sage")
+        monkeypatch.setenv("PYTHONPATH", "/opt/matlab/engine")
+        config = parse_run_config(
+            self._bridged(tmp_path, tools=["sage_execute"]), base_dir=tmp_path
+        )
+
+        session = runtime_resources._external_session_options(
+            config.runtimes["solver"], ("sage_execute",), where="runtimes.solver"
+        )
+
+        from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
+            alphaapollo_bridge,
+        )
+
+        required_path = alphaapollo_bridge(tool_ids=("sage_execute",))["env"]["PYTHONPATH"]
+        assert session["mcp_servers"]["alphaapollo"]["env"] == {
+            "ALPHAAPOLLO_SAGE_COMMAND": "/opt/sage/bin/sage",
+            "PYTHONPATH": required_path,
+        }
+
+    def test_math_tools_can_share_one_external_agent_bridge(self, tmp_path: Path) -> None:
+        tools = [
+            "read",
+            "python_execute",
+            "cgal_surface_remesh",
+            "matlab_execute",
+            "sage_execute",
+            "regina_inspect",
+            "regina_propose_or_apply",
+        ]
+        config = parse_run_config(self._bridged(tmp_path, tools=tools), base_dir=tmp_path)
+
+        workflow_resources._validate_composition_config(config)
+        session = runtime_resources._external_session_options(
+            config.runtimes["solver"], tuple(tools), where="runtimes.solver"
+        )
+
+        args = session["mcp_servers"]["alphaapollo"]["args"]
+        assert args[args.index("--tools") + 1] == ",".join(tools)
+        assert args[args.index("--timeout-s") + 1] == "600.0"
+        assert args[args.index("--max-tool-calls") + 1] == "4"
+
+    def test_environment_backed_external_host_math_grant_is_rejected_before_agent_probe(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        mapping = self._bridged(
+            tmp_path,
+            tools=["python_execute", "sage_execute"],
+        )
+        mapping["runtimes"]["solver"]["options"].update(
+            agent="pi",
+            session={"tool_mode": "no_builtin"},
+        )
+        mapping["environment"] = {"type": "default", "options": {"max_tool_calls": 2}}
+        config = parse_run_config(mapping, base_dir=tmp_path)
+        probed = False
+
+        def _unexpected_probe(*_args: object, **_kwargs: object) -> None:
+            nonlocal probed
+            probed = True
+
+        monkeypatch.setattr(runtime_resources, "_probe_external_session", _unexpected_probe)
+
+        with pytest.raises(
+            ConfigError,
+            match="cannot route host Math tools.*sage_execute.*environment.type='default'",
+        ):
+            workflow_resources._validate_composition_config(config)
+        assert probed is False
+
     def test_environment_backed_grant_routes_the_bridge_to_the_runtime(
         self, tmp_path: Path
     ) -> None:
@@ -505,6 +750,67 @@ class TestBridgedToolGrants:
         workflow_resources._validate_composition_config(config)
 
         assert runtime_resources._runtime_tool_ids(config, {}, "solver") == ("bash",)
+
+    def test_runtime_math_preset_expands_before_schema_and_mcp_consumers(
+        self, tmp_path: Path
+    ) -> None:
+        mapping = self._bridged(
+            tmp_path,
+            tools=["preset-math-topology", "python_execute"],
+        )
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        workflow_resources._validate_composition_config(config)
+        tool_ids = runtime_resources._runtime_tool_ids(config, {}, "solver")
+        effective = runtime_resources._effective_workflow_config(config, {})
+        session = runtime_resources._external_session_options(
+            config.runtimes["solver"], tool_ids, where="runtimes.solver"
+        )
+
+        assert tool_ids == (
+            "regina_inspect",
+            "regina_propose_or_apply",
+            "python_execute",
+        )
+        assert effective.roles[0].tools == tool_ids
+        args = session["mcp_servers"]["alphaapollo"]["args"]
+        assert args[args.index("--tools") + 1] == ",".join(tool_ids)
+        assert "preset-" not in args[args.index("--tools") + 1]
+        assert execution_label(config) == ("python_execute_regina_inspect_regina_propose_or_apply")
+
+    def test_role_math_preset_expands_and_omitted_tools_stay_disabled(self, tmp_path: Path) -> None:
+        mapping = self._bridged(tmp_path)
+        mapping["workflow"]["roles"][0]["tools"] = ["preset-math-geometry"]
+        config = parse_run_config(mapping, base_dir=tmp_path)
+
+        workflow_resources._validate_composition_config(config)
+        tool_ids = runtime_resources._runtime_tool_ids(config, {}, "solver")
+        session = runtime_resources._external_session_options(
+            config.runtimes["solver"], tool_ids, where="runtimes.solver"
+        )
+
+        assert tool_ids == ("cgal_surface_remesh",)
+        assert "python_execute" not in tool_ids
+        args = session["mcp_servers"]["alphaapollo"]["args"]
+        assert args[args.index("--tools") + 1] == "cgal_surface_remesh"
+        assert args[args.index("--max-tool-calls") + 1] == "4"
+
+    def test_unknown_math_preset_fails_before_agent_probe(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mapping = self._bridged(tmp_path, tools=["preset-math-unknown"])
+        config = parse_run_config(mapping, base_dir=tmp_path)
+        probed = False
+
+        def _unexpected_probe(*_args: object, **_kwargs: object) -> None:
+            nonlocal probed
+            probed = True
+
+        monkeypatch.setattr(runtime_resources, "_probe_external_session", _unexpected_probe)
+
+        with pytest.raises(ConfigError, match="unknown Math tool preset.*available presets"):
+            workflow_resources._validate_composition_config(config)
+        assert probed is False
 
     def test_an_agent_with_no_tool_surface_cannot_be_granted_one(self, tmp_path: Path) -> None:
         # The scripted `fake` agent runs no CLI, so it can serve no bridge.

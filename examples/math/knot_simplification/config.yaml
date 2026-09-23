@@ -1,0 +1,53 @@
+version: 1
+workflow: workflow.yaml
+dataset:
+  path: instances/tasks.jsonl
+  format: jsonl
+  input_key: question
+  id_key: task_id
+  metadata_keys: [task]
+runtimes:
+  solver:
+    type: alphaapollo
+    options:
+      backend:
+        type: openai_compatible
+        options:
+          base_url: http://127.0.0.1:8001/v1
+          api_key: EMPTY
+          timeout: 900
+      model: qwen3.5-27b
+      tools: [regina_inspect, regina_propose_or_apply]
+      sampling:
+        temperature: 0.0
+        max_tokens: 4096
+        tool_choice: auto
+        provider_options:
+          extra_body:
+            chat_template_kwargs:
+              enable_thinking: false
+      # Four semantic calls are sufficient for enumerate/apply twice. A fifth
+      # attempted call is refused, leaving the sixth turn for the required JSON.
+      max_turns: 6
+verifiers:
+  knot_verifier:
+    type: custom
+    options:
+      name: math.knot_simplification
+      config:
+        suite: examples/math/knot_simplification/instances/suite.json
+        workspace: runs/math/knot-simplification/workspace
+        algorithm_versions: runs/math/knot-simplification/submission-versions
+        evidence_path: runs/math/knot-simplification/verification.json
+        round_budget: 6
+        timeout_s: 30
+environment:
+  type: default
+  options:
+    tool_executor: regina
+    max_steps: 80
+    max_tool_calls: 4
+    tool_timeout_s: 30
+output:
+  directory: runs/math/knot-simplification/apollo
+  format: jsonl

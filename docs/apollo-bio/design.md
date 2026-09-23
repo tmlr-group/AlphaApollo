@@ -414,7 +414,7 @@ flowchart TB
 | Authority | Sole responsibility | Explicitly not responsible for |
 | --- | --- | --- |
 | External benchmark | task, labels, split, metric, evaluator | Agent reasoning/tool choice |
-| `TaskPackage` | public index, artifact revisions, grants | hidden labels and acceptance decisions |
+| `TaskPackage` | model-independent public task identity, index, artifact revisions, grants, evaluator-contract digest | evaluator-image or model/checkpoint identity, hidden labels, and acceptance decisions |
 | `ExternalAgentRuntime` | session, workspace, lifecycle, result projection | scientific semantics and scoring |
 | `RuntimeEnvironmentSocket` + Bio Environment | record each external tool call as a real environment transition and expose its structured observation | scientific implementation, hidden labels, or acceptance policy |
 | Bio MCP + `ToolBridge` | transport adaptation, discovery, grant enforcement, budget, and typed dispatch | a second environment authority, Agent policy, or final-test access |

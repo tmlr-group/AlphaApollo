@@ -31,3 +31,8 @@ candidate image must provide the same bound or otherwise fit that sandbox limit.
 See
 [`alphaapollo/common/environment/circle_packing/UPSTREAM.md`](../../alphaapollo/common/environment/circle_packing/UPSTREAM.md)
 for the exact upstream commit and intentional execution-boundary differences.
+
+For MathMemory search through the registered Codex, Claude Code, Pi, and
+Codex-via-Pi sessions, see [external Agent composition](EXTERNAL_AGENTS.md).
+That guide includes the bounded recipe, capability matrix, offline coverage,
+and the real-run evidence still required by #439.

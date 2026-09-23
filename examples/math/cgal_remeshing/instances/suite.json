@@ -1,0 +1,13 @@
+{
+  "task_id": "cgal-feature-remeshing",
+  "statement": "Use measured CGAL feedback to improve one fixed-budget feature-preserving Armadillo remesh without violating topology or legality.",
+  "suite_version": "stanford-armadillo-cgal-6.1.1-v1",
+  "fixture_id": "stanford-armadillo-v1",
+  "url": "https://graphics.stanford.edu/pub/3Dscanrep/armadillo/Armadillo.ply.gz",
+  "sha256": "8b9b56cc36e66d54429b1e1e75bd89e833645bfe0dc7c1afd1205877a7356a3f",
+  "compressed_filename": "Armadillo.ply.gz",
+  "mesh_filename": "Armadillo.ply",
+  "source": "Stanford University Computer Graphics Laboratory",
+  "usage": "Research and free redistribution with attribution; non-commercial without permission",
+  "face_budget": 50000
+}

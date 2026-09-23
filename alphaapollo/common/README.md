@@ -110,6 +110,10 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/tools/builtins/files.py` is the stable workspace-tool facade.
   Worker source, command construction, and host-side adapters live separately
   under `execution/tools/builtins/_files/`.
+- `execution/tools/cgal.py` owns the optional, model-callable CGAL remeshing
+  boundary: workspace-confined mesh paths, bounded controls and output, an
+  isolated networkless Podman process, and a digest-bound candidate receipt.
+  Task-specific scoring and acceptance remain outside Common.
 - `grader/bio/` owns public Bio row identity, exact-index submissions,
   PerturbHD metrics, Podman isolation, budgets, and the test-once bundle.
   Protected labels do not cross this grading boundary. Bio grading code imports
@@ -142,6 +146,24 @@ primitive. Their filenames are kept stable for import compatibility:
 - `execution/tools/bio/scientific.py` owns the STATE-facing ToolSpecs and typed
   executor. `environment/bio/environment.py` binds that executor to the shared
   `DefaultEnvironment` grant and budget policy.
+- `execution/tools/matlab.py` and `execution/tools/sage.py` own the optional,
+  generic model-callable engine tools. Domain operations, scoring, and rendering
+  remain with their examples; the existing Workflow owns round control and
+  retention.
+- `execution/tools/math/regina.py` owns the bounded, model-visible Regina
+  ToolSpecs, reconstructable knot state, and one-shot subprocess lifecycle.
+  `_regina_worker.py` is the only Common module that imports the optional Regina
+  binding; task verification and knot-demo policy remain under `examples/math`.
+- `execution/tools/math/catalog.py` is the unified, model-visible Math discovery
+  surface for Python, CGAL, MATLAB, SageMath, and Regina. Its immutable
+  descriptors also own execution-kind, environment-forwarding, bridge-limit,
+  and failure-guidance metadata; YAML preset names expand here to explicit IDs.
+  Workflow and MCP composition therefore do not duplicate tool-specific
+  switches. It imports contracts, not vendor runtimes, and starts no engine
+  during `tools/list`.
+- `execution/tools/math/python.py` adds the structured `python_execute` tool on
+  the existing networkless execution sandbox. The internal `python` ID and
+  `<python_code>` protocol remain unchanged for compatibility.
 - `trajectory/recorder.py` is the stable recording facade. Episode assembly,
   capture contracts, sinks, bounded sanitization, and typed replay live in
   focused `trajectory/_recorder/` modules.

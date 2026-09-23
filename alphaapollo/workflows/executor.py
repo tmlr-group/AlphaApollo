@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
@@ -36,6 +36,7 @@ from alphaapollo.workflows.records import (
     Workflow,
     WorkflowInput,
     WorkflowResult,
+    WorkflowResumeStep,
     WorkflowStepOutput,
 )
 from alphaapollo.workflows.selection import select_result
@@ -101,6 +102,7 @@ class WorkflowExecutor:
         runtimes: Mapping[str, AgentRuntime],
         verifiers: Mapping[str, Verifier],
         memory: WorkflowMemorySession | None = None,
+        step_observer: Callable[[StepResult], None] | None = None,
         *,
         stop_condition: Callable[[], bool] | None = None,
         branch_index: int | None = None,
@@ -122,6 +124,9 @@ class WorkflowExecutor:
         self._memory = memory
         self._stop_condition = stop_condition
         self._branch_index = branch_index
+        if step_observer is not None and not callable(step_observer):
+            raise TypeError("step_observer must be callable when provided")
+        self._step_observer = step_observer
         self._validate_targets()
 
     def run(self, workflow_input: WorkflowInput) -> WorkflowResult:
@@ -140,7 +145,7 @@ class WorkflowExecutor:
         if self._stop_condition is not None and len(materialized) != 1:
             raise ValueError("stop_condition requires a single Workflow input")
         _validate_unique_input_ids(materialized)
-        active = [
+        all_slots = tuple(
             _ExecutionSlot(
                 input_index=input_index,
                 workflow_input=workflow_input,
@@ -153,8 +158,11 @@ class WorkflowExecutor:
                 if self._branch_index is None
                 else (self._branch_index,)
             )
-        ]
-        all_slots = tuple(active)
+        )
+        if self._memory is not None:
+            for slot in all_slots:
+                self._restore_memory_execution(slot)
+        active = [slot for slot in all_slots if not slot.completed]
 
         while active:
             grouped: dict[tuple[str, str, str], list[_ExecutionSlot]] = {}
@@ -163,18 +171,22 @@ class WorkflowExecutor:
                 role = self.workflow.get_role(step.role)
                 grouped.setdefault((step.kind, step.id, role.target), []).append(slot)
 
-            produced: dict[tuple[int, int], WorkflowStepOutput] = {}
+            produced: dict[tuple[int, int], tuple[WorkflowStepOutput, StepResult]] = {}
             for (kind, _step_id, target), slots in grouped.items():
                 if kind == "agent":
                     outputs = self._run_agent_group(target, slots)
                 else:
                     outputs = self._run_verifier_group(target, slots)
                 for slot, output in zip(slots, outputs, strict=True):
-                    produced[slot.key] = output
+                    record = self._next_step_result(slot, output)
+                    if self._step_observer is not None:
+                        self._step_observer(record)
+                    produced[slot.key] = (output, record)
 
             next_active: list[_ExecutionSlot] = []
             for slot in active:
-                self._record_and_advance(slot, produced[slot.key])
+                output, record = produced[slot.key]
+                self._record_and_advance(slot, output, record=record)
                 if not slot.completed:
                     next_active.append(slot)
             active = next_active
@@ -222,7 +234,14 @@ class WorkflowExecutor:
         slots: Sequence[_ExecutionSlot],
     ) -> list[VerificationResult]:
         verifier = self._verifiers[target]
-        requests = [self._verification_request(slot) for slot in slots]
+        requests = [
+            _select_verification_candidate(
+                slot,
+                self._verification_request(slot),
+                verifier=verifier,
+            )
+            for slot in slots
+        ]
         outputs = verifier.verify_batch(requests)
         try:
             return _validate_result_batch(
@@ -271,6 +290,22 @@ class WorkflowExecutor:
                 step_id=step.id,
                 prompt=rendered_prompt,
             )
+            memory_metadata = self._memory.task_metadata(
+                slot.workflow_input,
+                branch_index=slot.branch_index,
+                step_id=step.id,
+            )
+            if not isinstance(memory_metadata, Mapping):
+                raise WorkflowExecutionError(
+                    "workflow memory task_metadata() must return a mapping"
+                )
+            conflicts = sorted(set(metadata).intersection(memory_metadata))
+            if conflicts:
+                raise WorkflowExecutionError(
+                    f"workflow memory task metadata conflicts with executor fields: {conflicts}"
+                )
+            metadata.update(memory_metadata)
+            self._record_memory_provenance(slot)
             if memory_context:
                 # Environment-backed runtimes replace `AgentTask.prompt` with the
                 # environment-authored observation, so the context also travels
@@ -305,6 +340,120 @@ class WorkflowExecutor:
             sample_id=slot.branch_index,
         )
 
+    def _record_memory_provenance(self, slot: _ExecutionSlot) -> None:
+        """Add newly exposed memory-owned executions to the branch history."""
+
+        assert self._memory is not None
+        provenance = self._memory.provenance_steps(
+            slot.workflow_input,
+            branch_index=slot.branch_index,
+        )
+        slot.history.extend(
+            _validated_memory_provenance(
+                provenance,
+                history=slot.history,
+                workflow=self.workflow,
+                workflow_input=slot.workflow_input,
+                branch_index=slot.branch_index,
+            )
+        )
+
+    def _restore_memory_execution(self, slot: _ExecutionSlot) -> None:
+        """Replay memory-owned durable steps through the configured graph."""
+
+        assert self._memory is not None
+        resume_steps = getattr(self._memory, "resume_steps", None)
+        if resume_steps is None:
+            return
+        if not callable(resume_steps):
+            raise WorkflowExecutionError("workflow memory resume_steps must be callable")
+        recovered = resume_steps(
+            slot.workflow_input,
+            branch_index=slot.branch_index,
+        )
+        if not isinstance(recovered, tuple) or not all(
+            isinstance(item, WorkflowResumeStep) for item in recovered
+        ):
+            raise WorkflowExecutionError(
+                "workflow memory resume_steps() must return a tuple of WorkflowResumeStep records"
+            )
+        if not recovered:
+            return
+
+        self._record_memory_provenance(slot)
+        for index, item in enumerate(recovered):
+            if slot.completed:
+                raise WorkflowExecutionError(
+                    "workflow memory resume steps continue after a terminal Workflow state"
+                )
+            step = self.workflow.get_step(slot.current_step)
+            if item.step_id != step.id:
+                raise WorkflowExecutionError(
+                    "workflow memory resume step does not match the configured Workflow cursor"
+                )
+            iteration = slot.step_counts.get(step.id, 0) + 1
+            if item.iteration != iteration:
+                raise WorkflowExecutionError(
+                    "workflow memory resume step has a non-contiguous iteration"
+                )
+            if step.kind != "agent":
+                raise WorkflowExecutionError(
+                    "workflow memory may resume only configured agent steps"
+                )
+            expected_id = _invocation_id(slot, step.id, iteration)
+            if item.output.task_id != expected_id:
+                raise WorkflowExecutionError(
+                    "workflow memory resume output identity does not match its configured step"
+                )
+
+            slot.step_counts[step.id] = iteration
+            slot.executions += 1
+            if slot.executions > self.workflow.execution_limit:
+                raise WorkflowExecutionError(
+                    "workflow memory resume steps exceed the Workflow execution bound"
+                )
+            slot.history.append(
+                StepResult(
+                    input_id=slot.workflow_input.input_id,
+                    step_id=step.id,
+                    role=step.role,
+                    iteration=iteration,
+                    branch_index=slot.branch_index,
+                    output=item.output,
+                )
+            )
+
+            if step.output:
+                slot.output = item.output
+                slot.completed = True
+                continue
+            if index == len(recovered) - 1 and self._memory_complete(slot):
+                slot.output = item.output
+                slot.completed = True
+                continue
+            transition = self._select_transition(slot, item.output)
+            if transition is None:
+                slot.completed = True
+                continue
+            transition_index, target = transition
+            slot.transition_counts[transition_index] = (
+                slot.transition_counts.get(transition_index, 0) + 1
+            )
+            if target is None:
+                slot.completed = True
+            else:
+                slot.current_step = target
+
+    def _memory_complete(self, slot: _ExecutionSlot) -> bool:
+        assert self._memory is not None
+        complete = self._memory.is_complete(
+            slot.workflow_input,
+            branch_index=slot.branch_index,
+        )
+        if not isinstance(complete, bool):
+            raise WorkflowExecutionError("workflow memory is_complete() must return a bool")
+        return complete
+
     def _verification_request(self, slot: _ExecutionSlot) -> VerificationRequest:
         step = self.workflow.get_step(slot.current_step)
         iteration = slot.step_counts.get(step.id, 0) + 1
@@ -338,10 +487,28 @@ class WorkflowExecutor:
             ),
         )
 
+    def _next_step_result(
+        self,
+        slot: _ExecutionSlot,
+        output: WorkflowStepOutput,
+    ) -> StepResult:
+        step = self.workflow.get_step(slot.current_step)
+        iteration = slot.step_counts.get(step.id, 0) + 1
+        return StepResult(
+            input_id=slot.workflow_input.input_id,
+            step_id=step.id,
+            role=step.role,
+            iteration=iteration,
+            branch_index=slot.branch_index,
+            output=output,
+        )
+
     def _record_and_advance(
         self,
         slot: _ExecutionSlot,
         output: WorkflowStepOutput,
+        *,
+        record: StepResult,
     ) -> None:
         step = self.workflow.get_step(slot.current_step)
         iteration = slot.step_counts.get(step.id, 0) + 1
@@ -352,16 +519,7 @@ class WorkflowExecutor:
                 f"workflow execution exceeded its static bound for input "
                 f"{slot.workflow_input.input_id!r}, branch {slot.branch_index}"
             )
-        slot.history.append(
-            StepResult(
-                input_id=slot.workflow_input.input_id,
-                step_id=step.id,
-                role=step.role,
-                iteration=iteration,
-                branch_index=slot.branch_index,
-                output=output,
-            )
-        )
+        slot.history.append(record)
         if self._memory is not None:
             self._memory.observe_output(
                 slot.workflow_input,
@@ -375,6 +533,12 @@ class WorkflowExecutor:
             slot.output = output
             slot.completed = True
             return
+
+        if self._memory is not None:
+            if self._memory_complete(slot):
+                slot.output = output
+                slot.completed = True
+                return
 
         transition = self._select_transition(slot, output)
         if transition is None:
@@ -415,10 +579,26 @@ class WorkflowExecutor:
         assembled: list[WorkflowResult] = []
         for workflow_input, slots in zip(inputs, by_input, strict=True):
             slots.sort(key=lambda slot: slot.branch_index)
-            outputs = [slot.output for slot in slots if slot.output is not None]
+            finalized: list[tuple[_ExecutionSlot, WorkflowStepOutput]] = []
+            for slot in slots:
+                if slot.output is None:
+                    continue
+                output: object = slot.output
+                if self._memory is not None:
+                    output = self._memory.finalize_output(
+                        workflow_input,
+                        branch_index=slot.branch_index,
+                        output=output,
+                    )
+                if not isinstance(output, (AgentResult, VerificationResult)):
+                    raise WorkflowExecutionError(
+                        "workflow memory finalizer must return an AgentResult or VerificationResult"
+                    )
+                finalized.append((slot, output))
+            outputs = [output for _slot, output in finalized]
             selected: WorkflowStepOutput | None = None
             selected_branch: int | None = None
-            selected_step: str | None = None
+            selected_step_id: str | None = None
             if outputs:
                 strategy = "first"
                 if self._branch_index is None and self.workflow.config.ensemble is not None:
@@ -439,9 +619,12 @@ class WorkflowExecutor:
                         f"workflow {self.workflow.name!r} could not select a result for "
                         f"input {workflow_input.input_id!r}: {exc}"
                     ) from exc
-                selected_slot = next(slot for slot in slots if slot.output is selected)
+                selected_slot = next(slot for slot, output in finalized if output is selected)
                 selected_branch = selected_slot.branch_index
-                selected_step = selected_slot.current_step
+                selected_step_id = _source_step_id(
+                    selected_slot.history,
+                    selected,
+                )
             steps = tuple(step for slot in slots for step in slot.history)
             completed = len(outputs) == len(slots) and all(
                 slot.current_step == self.workflow.output_step_id for slot in slots
@@ -452,12 +635,112 @@ class WorkflowExecutor:
                     workflow_name=self.workflow.name,
                     steps=steps,
                     output=selected,
-                    selected_step_id=selected_step,
+                    selected_step_id=selected_step_id,
                     selected_branch_index=selected_branch,
                     status="completed" if completed else "incomplete",
                 )
             )
         return assembled
+
+
+def _validated_memory_provenance(
+    value: object,
+    *,
+    history: Sequence[StepResult],
+    workflow: Workflow,
+    workflow_input: WorkflowInput,
+    branch_index: int,
+) -> tuple[StepResult, ...]:
+    """Validate memory-owned execution evidence before adding it to history."""
+
+    if not isinstance(value, tuple):
+        raise WorkflowExecutionError(
+            "workflow memory provenance_steps() must return a tuple of StepResult records"
+        )
+    if not all(isinstance(step, StepResult) for step in value):
+        raise WorkflowExecutionError(
+            "workflow memory provenance_steps() must return only StepResult records"
+        )
+
+    configured_step_ids = {step.id for step in workflow.config.steps}
+    steps_by_coordinate = {(step.step_id, step.iteration): step for step in history}
+    execution_ids = {_step_execution_identity(step) for step in history}
+    new_steps: list[StepResult] = []
+    for step in value:
+        if step.input_id != workflow_input.input_id:
+            raise WorkflowExecutionError(
+                "workflow memory provenance input identity does not match its execution slot"
+            )
+        if step.branch_index != branch_index:
+            raise WorkflowExecutionError(
+                "workflow memory provenance branch identity does not match its execution slot"
+            )
+        if step.step_id in configured_step_ids:
+            raise WorkflowExecutionError(
+                "workflow memory provenance must not impersonate a configured Workflow step"
+            )
+        coordinate = (step.step_id, step.iteration)
+        existing = steps_by_coordinate.get(coordinate)
+        if existing == step:
+            continue
+        if existing is not None:
+            raise WorkflowExecutionError(
+                "workflow memory provenance contains a duplicate step execution"
+            )
+        execution_id = _step_execution_identity(step)
+        if execution_id in execution_ids:
+            raise WorkflowExecutionError(
+                "workflow memory provenance contains a duplicate output identity"
+            )
+        steps_by_coordinate[coordinate] = step
+        execution_ids.add(execution_id)
+        new_steps.append(step)
+    return tuple(new_steps)
+
+
+def _step_execution_identity(step: StepResult) -> tuple[str, str]:
+    if isinstance(step.output, AgentResult):
+        return ("agent", step.output.task_id)
+    return ("verification", step.output.request_id)
+
+
+def _source_step_id(
+    history: Sequence[StepResult],
+    selected: WorkflowStepOutput,
+) -> str:
+    """Resolve a finalized output back to its original Workflow step.
+
+    Memory finalizers may replace a frozen result to expose an
+    Environment-projected value or select a validated memory-owned provenance
+    step. Prefer object identity, then use the typed execution identity that
+    survives replacement.
+    """
+
+    for step in history:
+        if step.output is selected:
+            return step.step_id
+    if isinstance(selected, AgentResult):
+        matches = [
+            step.step_id
+            for step in history
+            if isinstance(step.output, AgentResult) and step.output.task_id == selected.task_id
+        ]
+    else:
+        matches = [
+            step.step_id
+            for step in history
+            if isinstance(step.output, VerificationResult)
+            and step.output.request_id == selected.request_id
+        ]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise WorkflowExecutionError(
+            "workflow memory finalizer returned an output with ambiguous source identity"
+        )
+    raise WorkflowExecutionError(
+        "workflow memory finalizer returned an output that does not match Workflow history"
+    )
 
 
 def _validate_registry(
@@ -577,6 +860,36 @@ def _candidate_result(
         if isinstance(result.output, AgentResult):
             return result.output
     return None
+
+
+def _select_verification_candidate(
+    slot: _ExecutionSlot,
+    request: VerificationRequest,
+    *,
+    verifier: Verifier,
+) -> VerificationRequest:
+    """Resolve a stateful Verifier's candidate choice from this branch history."""
+
+    selected_ref = verifier.select_candidate_ref(request)
+    if selected_ref == request.candidate_ref:
+        return request
+    if not isinstance(selected_ref, str) or not selected_ref.strip():
+        raise WorkflowExecutionError(
+            "verifier select_candidate_ref() must preserve the current reference "
+            "or return a non-empty prior AgentResult task_id"
+        )
+    for item in reversed(slot.history):
+        output = item.output
+        if isinstance(output, AgentResult) and output.task_id == selected_ref:
+            return replace(
+                request,
+                candidate=output.final_text,
+                candidate_ref=output.task_id,
+            )
+    raise WorkflowExecutionError(
+        "verifier select_candidate_ref() returned a reference outside the current "
+        f"Workflow branch history: {selected_ref!r}"
+    )
 
 
 def _latest_feedback(slot: _ExecutionSlot) -> str:

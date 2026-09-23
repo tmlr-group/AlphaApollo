@@ -70,13 +70,20 @@ and flexible job-shop scheduling. Each recipe uses the native Workflow runner,
 retains the same per-input workspace across rounds, saves standard trajectories,
 and can publish replay data to the unified demo.
 
+The same directory also contains lazy, single-submission adapters for all 136
+HorizonMath tasks, 40 ALE-Bench tasks, and 154 AlgoTune tasks. They load tasks
+from separately obtained official sources and map official evaluation output to
+the native `WorkflowInput`, `Verifier`, and `VerificationResult` contracts; no
+upstream task suite or heavyweight evaluator dependency is vendored.
+
 ```bash
 python -m pip install -e ".[math-demo]"
 python -m examples.math.main steiner --validate-only --no-publish
 ```
 
-See `examples/math/README.md` for all task names, live-run commands, output
-artifacts, and the boundary between generic Workflow support and task code.
+See `examples/math/README.md` for iterative task names, benchmark interfaces,
+live-run commands, output artifacts, and the boundary between generic Workflow
+support and task code.
 
 ## Environment tasks
 

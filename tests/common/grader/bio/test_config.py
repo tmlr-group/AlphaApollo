@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from alphaapollo.common.grader.bio import (
@@ -14,6 +16,7 @@ def test_packaged_config_builds_budget_and_digest_pinned_sandbox() -> None:
     config = load_packaged_bio_grading_config()
 
     assert config.validation_budget().remaining == 16
+    assert config.digest.startswith("sha256:") and len(config.digest) == 71
     sandbox = config.sandbox.build(image=f"local/evaluator@sha256:{'a' * 64}")
     command = sandbox.command()
 
@@ -21,6 +24,17 @@ def test_packaged_config_builds_budget_and_digest_pinned_sandbox() -> None:
     assert "--read-only" in command
     assert "--cap-drop=ALL" in command
     assert command[-1] == f"local/evaluator@sha256:{'a' * 64}"
+
+
+def test_sandbox_build_uses_portable_cpu_quota_when_affinity_is_unavailable(monkeypatch) -> None:
+    config = load_packaged_bio_grading_config()
+    monkeypatch.delattr(os, "sched_getaffinity", raising=False)
+
+    sandbox = config.sandbox.build(image=f"local/evaluator@sha256:{'a' * 64}")
+
+    assert sandbox.cpus == 1.0
+    assert sandbox.cpu_affinity is None
+    assert sandbox.command()[0] == "podman"
 
 
 def test_bio_grading_config_rejects_unread_options() -> None:

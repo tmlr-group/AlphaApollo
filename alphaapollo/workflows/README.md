@@ -35,6 +35,7 @@ alphaapollo/workflows/
 ├── memory/           # The memory subsystem behind one package boundary.
 │   ├── __init__.py   # Core working/persistent memory; the public entry point (#311).
 │   ├── adapter.py    # The adapter protocol every domain projection implements.
+│   ├── math.py       # Math candidate memory backed by bounded search policies.
 │   ├── unified.py    # One adapter over the three domain projections (#352).
 │   ├── bio.py        # Bio projection.
 │   ├── robotics.py   # Robotics projection.
@@ -90,8 +91,8 @@ close remains idempotent. Each ensemble replica receives its own resource owner.
 This adapts the shared interfaces from #523/#532 while preserving Robotics's
 external Runtime and Pi configured-default behavior. The optional
 `ExecutionResources.environment_factory` field follows the main interface after
-the original positional fields. It does not import main-only MathMemory features
-or change configuration defaults. `memory/robotics.py` and `memory/episode.py`
+the original positional fields. MathMemory and Robotics memory retain their domain-specific adapters and
+share the same Runtime and resource interfaces. Configuration defaults stay unchanged. `memory/robotics.py` and `memory/episode.py`
 retain memory ownership. Source identity continues to cover the entire installed
 package. The standalone LIBERO OpenPI service ships in
 `alphaapollo.common.generation.vla.serving.openpi`; `_robotics/deployment.py` consumes its

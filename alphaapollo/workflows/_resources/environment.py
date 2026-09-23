@@ -271,6 +271,7 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
             "execution_mode",
             "feedback_mode",
             "enable_python_code",
+            "tool_executor",
         },
         required=set(),
         where="environment.options",
@@ -301,6 +302,13 @@ def _validate_environment_resource(resource: ResourceConfig) -> None:
     enable_python_code = options.get("enable_python_code", False)
     if not isinstance(enable_python_code, bool):
         raise ConfigError("environment.options.enable_python_code must be a bool")
+    tool_executor = options.get("tool_executor")
+    if tool_executor is not None and tool_executor != "regina":
+        raise ConfigError("environment.options.tool_executor must be 'regina' when set")
+    if tool_executor == "regina" and enable_python_code:
+        raise ConfigError(
+            "environment.options.enable_python_code cannot be combined with tool_executor='regina'"
+        )
 
 
 def _build_environment(environment_type: str, options: Mapping[str, Any], task: object) -> object:
@@ -328,12 +336,37 @@ def _build_environment(environment_type: str, options: Mapping[str, Any], task: 
         if options.get("enable_python_code", False):
             allowed_tools.append(INTERNAL_PYTHON_TOOL_ID)
         allowed_tools = list(dict.fromkeys(allowed_tools))
-        if allowed_tools:
+        if allowed_tools and options.get("tool_executor") == "regina":
+            from alphaapollo.common.environment.default import ExecutorToolBridge
+            from alphaapollo.common.execution.tools.math import ReginaToolExecutor
+
+            tool_bridge = ExecutorToolBridge(
+                ReginaToolExecutor(),
+                max_tool_calls=options.get("max_tool_calls"),
+                allowed_tool_ids=allowed_tools,
+            )
+        elif allowed_tools:
             from alphaapollo.common.environment.default import GatewayToolBridge
             from alphaapollo.common.execution import ExecutionRuntime, ToolGateway
+            from alphaapollo.common.execution.tools import ToolCatalog, list_tool_specs
+            from alphaapollo.common.execution.tools.math import (
+                PYTHON_EXECUTE_SPEC,
+                PYTHON_EXECUTE_TOOL_ID,
+                PythonExecuteTool,
+            )
+
+            if PYTHON_EXECUTE_TOOL_ID in allowed_tools:
+                runtime = ExecutionRuntime(
+                    catalog=ToolCatalog(
+                        (*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC)
+                    ),
+                    additional_tools=(PythonExecuteTool(),),
+                )
+            else:
+                runtime = ExecutionRuntime()
 
             tool_bridge = GatewayToolBridge(
-                ToolGateway(runtime=ExecutionRuntime()),
+                ToolGateway(runtime=runtime),
                 max_tool_calls=options.get("max_tool_calls"),
                 allowed_tool_ids=allowed_tools,
             )

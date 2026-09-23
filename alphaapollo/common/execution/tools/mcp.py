@@ -26,8 +26,28 @@ __all__ = ["build_mcp_server"]
 
 _INSTRUCTIONS = (
     "AlphaApollo tools. Calls use the configured execution bridge, policy, "
-    "allowlist, budget, and artifact lifecycle."
+    "allowlist, budget, and artifact lifecycle. On failure, inspect the original "
+    "error fields and follow deterministic guidance when the result provides it."
 )
+
+_RECOVERY_BY_ERROR_CODE = {
+    "budget_exhausted": (
+        "The tool-call budget is exhausted; do not retry this call. Use the available "
+        "results and provide the best final answer."
+    ),
+    "tool_budget_exhausted": (
+        "The tool-call budget is exhausted; do not retry this call. Use the available "
+        "results and provide the best final answer."
+    ),
+    "execution_cancelled": (
+        "The call was cancelled; do not assume partial output is complete. Retry only if "
+        "budget remains and the cancellation cause is resolved."
+    ),
+    "execution_timeout": (
+        "The call timed out; reduce the workload or request a shorter bounded operation "
+        "before retrying. A requested timeout cannot extend the system limit."
+    ),
+}
 
 
 def build_mcp_server(
@@ -36,6 +56,7 @@ def build_mcp_server(
     *,
     tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
     specs: Sequence[ToolSpec] | None = None,
+    failure_guidance: Mapping[str, str] | None = None,
     name: str = "alphaapollo",
 ) -> Server:
     """Build an MCP server that dispatches selected canonical tools."""
@@ -43,6 +64,17 @@ def build_mcp_server(
     if isinstance(tool_ids, (str, bytes)) or not tool_ids:
         raise ValueError("tool_ids must be a non-empty sequence of tool ids")
     requested_ids = tuple(str(tool_id) for tool_id in tool_ids)
+    if failure_guidance is not None and not isinstance(failure_guidance, Mapping):
+        raise TypeError("failure_guidance must be a mapping when provided")
+    guidance_by_id = dict(failure_guidance or {})
+    if any(
+        not isinstance(tool_id, str) or not isinstance(guidance, str) or not guidance.strip()
+        for tool_id, guidance in guidance_by_id.items()
+    ):
+        raise ValueError("failure_guidance requires non-empty tool ids and messages")
+    unknown_guidance = sorted(set(guidance_by_id) - set(requested_ids))
+    if unknown_guidance:
+        raise ValueError(f"failure_guidance contains unselected tool ids: {unknown_guidance}")
     if specs is None:
         selected_specs = tuple(get_tool_spec(tool_id) for tool_id in requested_ids)
     else:
@@ -94,6 +126,9 @@ def build_mcp_server(
             server.request_context.lifespan_context, bridge, action, context
         )
         payload = result.observation_payload()
+        guidance = _failure_guidance(payload, tool_id, guidance_by_id)
+        if guidance is not None:
+            payload["guidance"] = guidance
         return types.CallToolResult(
             content=_result_content(result, payload),
             structuredContent=payload,
@@ -101,6 +136,22 @@ def build_mcp_server(
         )
 
     return server
+
+
+def _failure_guidance(
+    payload: Mapping[str, Any],
+    tool_id: str,
+    guidance_by_id: Mapping[str, str],
+) -> str | None:
+    """Prefer error-specific retry policy, then fall back to tool usage guidance."""
+
+    if payload.get("ok") is not False:
+        return None
+    error = payload.get("error")
+    code = error.get("code") if isinstance(error, Mapping) else None
+    if isinstance(code, str) and code in _RECOVERY_BY_ERROR_CODE:
+        return _RECOVERY_BY_ERROR_CODE[code]
+    return guidance_by_id.get(tool_id)
 
 
 async def _dispatch_in_worker(

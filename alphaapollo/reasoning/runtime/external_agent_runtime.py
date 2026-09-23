@@ -20,9 +20,10 @@ through a Runtime-owned Environment and retain those real transitions.
 
 Two properties are deliberate:
 
-* ``AgentTurn.environment_transition`` stays mandatory.  A run without an
-  Environment carries a synthesized transition whose metadata says so; an
-  Environment-backed run never silently falls back to synthesis.
+* ``AgentTurn.environment_transition`` stays mandatory. Native tool activity
+  carries explicitly synthesized transitions. In ``final_response`` mode only
+  the final answer is evaluated by the Environment. An Environment-backed
+  ``tool_loop`` requires all tools to pass through that Environment.
 * The generation records are honest.  An external agent returns text, not a
   trainable token span, so ``provenance`` and every token/logprob field stay
   ``None`` and ``AgentResult.metadata`` is labelled ``policy_source=external_agent``
@@ -47,7 +48,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -76,6 +77,7 @@ __all__ = [
     "TERMINATION_REASONS",
     "ExternalAgentRuntime",
     "ExternalAgentSession",
+    "ExternalAuxiliaryError",
     "ExternalEvent",
     "ExternalRunOutcome",
     "encode_arguments",
@@ -176,6 +178,18 @@ class ExternalRunOutcome:
             "provider_metadata",
             _plain_json_mapping(self.provider_metadata, name="provider_metadata"),
         )
+
+
+class ExternalAuxiliaryError(RuntimeError):
+    """An unsuccessful planning attempt with observed evidence for the search journal.
+
+    An absent outcome is represented by response=None and empty usage/events;
+    it is never projected as a successful or trainable generation.
+    """
+
+    def __init__(self, message: str, *, evidence: Mapping[str, Any]) -> None:
+        super().__init__(message)
+        self.evidence = copy.deepcopy(dict(evidence))
 
 
 @runtime_checkable
@@ -484,16 +498,7 @@ def _mark_environment_transition(transition: EnvironmentTransition) -> Environme
     marker = dict(marker) if isinstance(marker, Mapping) else {}
     marker.update(environment_stepped=True, synthesized=False)
     metadata["external_environment"] = marker
-    return EnvironmentTransition(
-        observation=transition.observation,
-        reward=transition.reward,
-        done=transition.done,
-        success=transition.success,
-        response_format_valid=transition.response_format_valid,
-        env_action_valid=transition.env_action_valid,
-        termination_reason=transition.termination_reason,
-        metadata=metadata,
-    )
+    return replace(transition, metadata=metadata)
 
 
 def _json_observation(observation: Any) -> Any:
@@ -628,6 +633,7 @@ def project_outcome(
     sampling: SamplingOptions,
     environment_transitions: Sequence[EnvironmentTransition] | None = None,
     environment_init: EnvironmentInitialization | None = None,
+    environment_mode: str = "tool_loop",
     rejected_post_termination_calls: int = 0,
 ) -> AgentResult:
     """Project one external outcome onto the canonical Runtime trajectory records.
@@ -648,8 +654,9 @@ def project_outcome(
     ):
         raise ValueError("rejected_post_termination_calls must be a non-negative integer")
 
-    if environment_transitions is not None:
+    if environment_transitions is not None and environment_mode == "tool_loop":
         outcome = _environment_outcome(outcome)
+    _validate_environment_mode(environment_mode)
     drafts = _split_turns(outcome.events)
     if (
         environment_transitions is not None
@@ -662,7 +669,29 @@ def project_outcome(
         drafts = [_TurnDraft(text_parts=[outcome.final_text])]
     bound_transitions: list[EnvironmentTransition] | None = None
     discarded_turns = 0
-    if environment_transitions is not None:
+    if environment_mode == "final_response":
+        if environment_transitions is None or len(environment_transitions) != 1:
+            raise ValueError("final_response requires exactly one Environment transition")
+        final_transition = environment_transitions[0]
+        if not isinstance(final_transition, EnvironmentTransition):
+            raise TypeError("environment_transitions must contain EnvironmentTransition records")
+        # Bind only the actual final answer to evaluation. Native tool activity
+        # retains synthesized zero-reward transitions, even in a tool-ended stream.
+        if not drafts or (
+            drafts[-1].tool_calls
+            or drafts[-1].observations
+            or not drafts[-1].text_parts
+            or "".join(drafts[-1].text_parts) != outcome.final_text
+        ):
+            drafts.append(_TurnDraft(text_parts=[outcome.final_text]))
+        bound_transitions = [
+            _transition(
+                draft, terminal=False, termination_reason=outcome.termination_reason, agent=agent
+            )
+            for draft in drafts[:-1]
+        ]
+        bound_transitions.append(_mark_environment_transition(final_transition))
+    elif environment_transitions is not None:
         drafts, bound_transitions, discarded_turns = _bind_environment_transitions(
             drafts,
             environment_transitions,
@@ -671,7 +700,11 @@ def project_outcome(
     termination_reason = outcome.termination_reason
     final_text = outcome.final_text
     if bound_transitions and bound_transitions[-1].done:
-        if outcome.termination_reason in {"final", "cancelled"} or discarded_turns:
+        if (
+            outcome.termination_reason == "final"
+            or (environment_mode == "tool_loop" and outcome.termination_reason == "cancelled")
+            or discarded_turns
+        ):
             termination_reason = bound_transitions[-1].termination_reason or termination_reason
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": task.system},
@@ -741,6 +774,11 @@ def project_outcome(
         trainable=False,
         external={"agent": agent, "model": model, **copy.deepcopy(dict(outcome.provider_metadata))},
     )
+    if environment_mode == "final_response":
+        metadata["external"].update(
+            instruction_delivery="user_context",
+            events=[asdict(event) for event in outcome.events],
+        )
     if environment_init is not None and environment_init.metadata:
         metadata["environment_init"] = copy.deepcopy(dict(environment_init.metadata))
     if bound_transitions is not None:
@@ -751,6 +789,8 @@ def project_outcome(
             "rejected_post_termination_tool_calls": rejected_post_termination_calls,
             "bounded_after_termination": bool(discarded_turns or rejected_post_termination_calls),
         }
+    if environment_mode == "final_response":
+        metadata["environment"]["mode"] = environment_mode
     return AgentResult(
         task_id=task.task_id,
         final_text=final_text,
@@ -758,6 +798,11 @@ def project_outcome(
         termination_reason=termination_reason,
         metadata=metadata,
     )
+
+
+def _validate_environment_mode(mode: str) -> None:
+    if mode not in ("tool_loop", "final_response"):
+        raise ValueError("environment_mode must be 'tool_loop' or 'final_response'")
 
 
 def _safe_directory_name(task_id: str, index: int) -> str:
@@ -999,7 +1044,7 @@ def _workflow_workspace_identity(task: AgentTask) -> tuple[str, str, int]:
 
 
 class ExternalAgentRuntime(AgentRuntime):
-    """Run each task through its own external agent session and workspace.
+    """Run tasks through isolated or explicitly continued external sessions.
 
     Unlike :class:`AlphaApolloAgentRuntime`, ``run_batch`` is bounded concurrency
     rather than a shared forward pass: each task is an independent subprocess or
@@ -1017,8 +1062,10 @@ class ExternalAgentRuntime(AgentRuntime):
         workspace_root: Path | str | None = None,
         keep_workspaces: bool = False,
         reuse_workspace: bool = False,
+        reuse_session: bool = False,
         concurrency: int = 1,
         environment_factory: Callable[[AgentTask], Any] | None = None,
+        environment_mode: str = "tool_loop",
         temperature: float = 1.0,
         max_tokens: int = 4096,
         top_p: float = 1.0,
@@ -1030,6 +1077,9 @@ class ExternalAgentRuntime(AgentRuntime):
             raise TypeError("session_factory must be callable")
         if environment_factory is not None and not callable(environment_factory):
             raise TypeError("environment_factory must be callable when provided")
+        _validate_environment_mode(environment_mode)
+        if environment_mode == "final_response" and environment_factory is None:
+            raise ValueError("final_response requires environment_factory")
         for name, value in (("agent", agent), ("model", model)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string")
@@ -1049,6 +1099,10 @@ class ExternalAgentRuntime(AgentRuntime):
                 "post_termination_grace_s must be a finite number between 0 and "
                 f"{threading.TIMEOUT_MAX}"
             )
+        if not isinstance(reuse_session, bool):
+            raise TypeError("reuse_session must be a bool")
+        if reuse_session and not reuse_workspace:
+            raise ValueError("reuse_session requires reuse_workspace")
         for name, hook in (
             ("workspace_prepare", workspace_prepare),
             ("workspace_observe", workspace_observe),
@@ -1061,8 +1115,10 @@ class ExternalAgentRuntime(AgentRuntime):
         self._workspace_root = Path(workspace_root) if workspace_root is not None else None
         self._keep_workspaces = keep_workspaces
         self._reuse_workspace = reuse_workspace
+        self._reuse_session = reuse_session
         self._concurrency = concurrency
         self._environment_factory = environment_factory
+        self._environment_mode = environment_mode
         self._workspace_prepare = workspace_prepare
         self._workspace_observe = workspace_observe
         self._post_termination_grace_s = float(post_termination_grace_s)
@@ -1073,10 +1129,12 @@ class ExternalAgentRuntime(AgentRuntime):
         )
         self._closed = False
         self._workspace_lock = threading.Lock()
+        self._session_lock = threading.Lock()
         self._reused_root: Path | None = None
         self._cleanup_reused_root: Callable[[], None] | None = None
         self._reused_workspaces: set[Path] = set()
         self._active_reused_workspaces: set[Path] = set()
+        self._reused_sessions: dict[tuple[str, str, int], ExternalAgentSession] = {}
 
     def configure_workspace_hooks(
         self,
@@ -1116,6 +1174,13 @@ class ExternalAgentRuntime(AgentRuntime):
                 "must not receive Environment-only input"
             )
         for task in materialized:
+            if self._environment_mode == "final_response":
+                if task.tools:
+                    raise ValueError("final_response does not accept AlphaApollo task tools")
+                if task.model is not None and task.model != self._model:
+                    raise ValueError(
+                        "task.model conflicts with the configured external runtime model"
+                    )
             # The same gate DefaultEnvironment applies before a model sees an
             # observation. An external process is further from us, not closer,
             # so evaluator-only material must not reach it either.
@@ -1133,11 +1198,13 @@ class ExternalAgentRuntime(AgentRuntime):
                 workspace.mkdir(parents=True, exist_ok=True)
 
             def execute(index: int) -> AgentResult:
-                session = self._session_factory()
+                task = materialized[index]
+                session, retained_session = self._session_for_task(task)
                 if not isinstance(session, ExternalAgentSession):
                     raise TypeError("session_factory must return an ExternalAgentSession")
-                sessions.append(session)
-                task = materialized[index]
+                if not retained_session:
+                    with self._session_lock:
+                        sessions.append(session)
                 session_task = replace(task, task_payload={})
                 environment = None
                 environment_socket = None
@@ -1169,6 +1236,15 @@ class ExternalAgentRuntime(AgentRuntime):
                             environments.append(environment.raw)
                         environment_init = environment.initialize(task, seed=None)
                         initial_observation = environment_init.observation
+                        if (
+                            self._environment_mode == "final_response"
+                            and initial_observation not in (None, "")
+                        ):
+                            if not isinstance(initial_observation, str):
+                                raise TypeError(
+                                    "External Environment init observation must be a string"
+                                )
+                            ensure_safe_environment_input(initial_observation)
                         if initial_observation not in (None, ""):
                             session_task = replace(
                                 session_task,
@@ -1193,12 +1269,31 @@ class ExternalAgentRuntime(AgentRuntime):
                             environment_socket as socket_bridge,
                         )
 
-                        post_termination_stop = _PostTerminationStop(self._post_termination_grace_s)
-                        environment_socket = socket_bridge.RuntimeEnvironmentSocket(
-                            environment,
-                            workspaces[index] / socket_bridge.ENVIRONMENT_SOCKET_NAME,
-                            on_terminal=post_termination_stop.arm,
-                        )
+                        if self._environment_mode == "tool_loop":
+                            post_termination_stop = _PostTerminationStop(
+                                self._post_termination_grace_s
+                            )
+                            environment_socket = socket_bridge.RuntimeEnvironmentSocket(
+                                environment,
+                                workspaces[index] / socket_bridge.ENVIRONMENT_SOCKET_NAME,
+                                on_terminal=post_termination_stop.arm,
+                            )
+                        else:
+                            prompt = session_task.prompt
+                            memory_context = task.metadata.get("agent_memory_context")
+                            if (
+                                isinstance(memory_context, str)
+                                and memory_context.strip()
+                                and memory_context not in prompt
+                            ):
+                                prompt = f"{prompt}\n\n{memory_context}"
+                            # Empty session.system preserves the harness's native base
+                            # instructions; role instructions are explicit user context.
+                            session_task = replace(
+                                session_task,
+                                system="",
+                                prompt="\n\n".join(part for part in (task.system, prompt) if part),
+                            )
                     started = time.perf_counter()
                     outcome = _run_external_session(
                         session,
@@ -1223,21 +1318,24 @@ class ExternalAgentRuntime(AgentRuntime):
                         )
                     transitions: list[EnvironmentTransition] | None = None
                     if environment is not None:
-                        outcome = _environment_outcome(outcome)
-                        assert environment_socket is not None
-                        environment_socket.close()
-                        if environment_socket.errors:
-                            raise environment_socket.errors[0]
-                        rejected_post_termination_calls = (
-                            environment_socket.rejected_post_termination_calls
-                        )
-                        transitions = list(environment_socket.transitions)
-                        if (
-                            not transitions or not transitions[-1].done
-                        ) and _has_unbound_generation(
-                            outcome.events,
-                            final_text=outcome.final_text,
-                            termination_reason=outcome.termination_reason,
+                        if self._environment_mode == "tool_loop":
+                            outcome = _environment_outcome(outcome)
+                        transitions = []
+                        if environment_socket is not None:
+                            environment_socket.close()
+                            if environment_socket.errors:
+                                raise environment_socket.errors[0]
+                            rejected_post_termination_calls = (
+                                environment_socket.rejected_post_termination_calls
+                            )
+                            transitions = list(environment_socket.transitions)
+                        if (not transitions or not transitions[-1].done) and (
+                            self._environment_mode == "final_response"
+                            or _has_unbound_generation(
+                                outcome.events,
+                                final_text=outcome.final_text,
+                                termination_reason=outcome.termination_reason,
+                            )
                         ):
                             response = GenerationResponse(
                                 request_id=f"{session_task.task_id}:final",
@@ -1262,6 +1360,7 @@ class ExternalAgentRuntime(AgentRuntime):
                         sampling=self._sampling,
                         environment_transitions=transitions,
                         environment_init=environment_init,
+                        environment_mode=self._environment_mode,
                         rejected_post_termination_calls=rejected_post_termination_calls,
                     )
                     result = replace(
@@ -1319,6 +1418,135 @@ class ExternalAgentRuntime(AgentRuntime):
             if errors and primary_error is None:
                 raise errors[0]
 
+    def generate_auxiliary(
+        self,
+        *,
+        request_id: str,
+        system: str,
+        prompt: str,
+        response_format: Mapping[str, Any] | None = None,
+    ) -> GenerationResponse:
+        """Run controller planning through the same harness without a candidate episode.
+
+        Native base instructions remain in force. Structured output is requested
+        in user context and validated locally; no provider decoding guarantee is
+        implied. Auxiliary workspaces never reuse a candidate branch or its hooks.
+        """
+
+        if self._closed:
+            raise RuntimeError("ExternalAgentRuntime is closed")
+        for name, value in (("request_id", request_id), ("system", system), ("prompt", prompt)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        format_request, validator = _auxiliary_response_format(response_format)
+        session_prompt = f"{system}\n\n{prompt}"
+        if format_request is not None:
+            session_prompt += (
+                "\n\nReturn only the final JSON value, without Markdown fences or commentary. "
+                "It must satisfy this response format (validated locally):\n"
+                + json.dumps(format_request, ensure_ascii=False, sort_keys=True, allow_nan=False)
+            )
+        ensure_safe_environment_input(session_prompt)
+        task = AgentTask(
+            task_id=request_id,
+            system="",
+            prompt=session_prompt,
+            model=self._model,
+            routing_key=f"auxiliary:{request_id}",
+        )
+        external = {
+            "agent": self._agent,
+            "model": self._model,
+            "configured_model": self._model,
+            "instruction_delivery": "user_context",
+            "events": [],
+        }
+        if format_request is not None:
+            external["response_format"] = {
+                "requested": format_request,
+                "delivery": "prompt",
+                "enforcement": f"local_{format_request['type']}",
+                "provider_native": False,
+            }
+        evidence = {
+            "response": None,
+            "usage": {},
+            "backend_metadata": {
+                "policy_source": POLICY_SOURCE_EXTERNAL_AGENT,
+                "trainable": False,
+                "external": external,
+            },
+        }
+        root, cleanup_root = self._workspace_base()
+        workspace: Path | None = None
+        sessions: list[ExternalAgentSession] = []
+        primary_error: BaseException | None = None
+        started = time.perf_counter()
+        try:
+            workspace = Path(tempfile.mkdtemp(prefix="auxiliary-", dir=root))
+            session = self._session_factory()
+            if not isinstance(session, ExternalAgentSession):
+                raise TypeError("session_factory must return an ExternalAgentSession")
+            sessions.append(session)
+            started = time.perf_counter()
+            outcome = session.run(task, workspace=workspace)
+            evidence["backend_metadata"]["runtime_seconds"] = time.perf_counter() - started
+            if not isinstance(outcome, ExternalRunOutcome):
+                raise TypeError("auxiliary session must return ExternalRunOutcome")
+            # Capture the paid invocation before checking its answer. Failed
+            # attempts must remain journalable when the search controller retries.
+            evidence["response"] = outcome.final_text
+            evidence["usage"] = copy.deepcopy(dict(outcome.usage))
+            evidence["backend_metadata"]["external"] = {
+                **copy.deepcopy(dict(outcome.provider_metadata)),
+                **external,
+                "model": outcome.provider_metadata.get("model") or self._model,
+                "events": [asdict(event) for event in outcome.events],
+                "termination_reason": outcome.termination_reason,
+            }
+            if outcome.termination_reason != "final":
+                raise RuntimeError(
+                    f"auxiliary session did not finish: {outcome.termination_reason}"
+                )
+            if not outcome.final_text.strip():
+                raise ValueError("auxiliary session returned an empty final response")
+            if format_request is not None:
+                value = _auxiliary_json(outcome.final_text)
+                if format_request["type"] == "json_object" and not isinstance(value, dict):
+                    raise ValueError("auxiliary response must be a JSON object")
+                if validator is not None:
+                    errors = validator.iter_errors(value)
+                    error = next(errors, None)
+                    if error is not None:
+                        raise ValueError(
+                            f"auxiliary response does not match JSON schema: {error.message}"
+                        )
+            return GenerationResponse(
+                request_id=request_id,
+                content=outcome.final_text,
+                finish_reason=outcome.termination_reason,
+                usage=evidence["usage"],
+                backend_metadata=evidence["backend_metadata"],
+            )
+        except BaseException as exc:
+            primary_error = exc
+            evidence["backend_metadata"].setdefault(
+                "runtime_seconds", time.perf_counter() - started
+            )
+            if isinstance(exc, Exception):
+                raise ExternalAuxiliaryError(str(exc), evidence=evidence) from exc
+            raise
+        finally:
+            errors = _close_all(sessions)
+            if not self._keep_workspaces:
+                if workspace is not None:
+                    shutil.rmtree(workspace, ignore_errors=True)
+                cleanup_root()
+            if errors and primary_error is None:
+                if not isinstance(errors[0], Exception):
+                    raise errors[0]
+                raise ExternalAuxiliaryError(str(errors[0]), evidence=evidence) from errors[0]
+
     def close(self) -> None:
         with self._workspace_lock:
             if self._closed:
@@ -1335,10 +1563,43 @@ class ExternalAgentRuntime(AgentRuntime):
             self._active_reused_workspaces.clear()
             self._reused_root = None
             self._cleanup_reused_root = None
+        with self._session_lock:
+            sessions = tuple(self._reused_sessions.values())
+            self._reused_sessions.clear()
+        errors = _close_all(sessions)
+        if errors:
+            raise errors[0]
 
     def terminate(self, reason: str = "workflow_shutdown") -> None:
         del reason
         self.close()
+
+    def _session_for_task(
+        self,
+        task: AgentTask,
+    ) -> tuple[ExternalAgentSession, bool]:
+        """Return one fresh session or the conversation owned by this branch."""
+
+        if not self._reuse_session:
+            return self._session_factory(), False
+        identity = _workflow_workspace_identity(task)
+        with self._session_lock:
+            existing = self._reused_sessions.get(identity)
+            if existing is not None:
+                return existing, True
+            session = self._session_factory()
+            if not isinstance(session, ExternalAgentSession):
+                raise TypeError("session_factory must return an ExternalAgentSession")
+            if getattr(session, "supports_continuation", False) is not True:
+                try:
+                    session.close()
+                finally:
+                    raise TypeError(
+                        "reuse_session requires an external session with verified "
+                        "conversation continuation support"
+                    )
+            self._reused_sessions[identity] = session
+            return session, True
 
     def _workspace_base(self) -> tuple[Path, Callable[[], None]]:
         if self._workspace_root is not None:
@@ -1407,6 +1668,87 @@ class ExternalAgentRuntime(AgentRuntime):
                 self._active_reused_workspaces.difference_update(workspaces)
 
         return workspaces, release
+
+
+def _auxiliary_response_format(
+    response_format: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any] | None, Any]:
+    """Validate the supported prompt/local response contract before starting a harness."""
+
+    if response_format is None:
+        return None, None
+    requested = _plain_json_mapping(response_format, name="response_format")
+    kind = requested.get("type")
+    if kind == "json_object" and set(requested) == {"type"}:
+        return requested, None
+    if kind != "json_schema" or set(requested) != {"type", "json_schema"}:
+        raise ValueError("response_format must be json_object or json_schema")
+    spec = requested["json_schema"]
+    if (
+        not isinstance(spec, Mapping)
+        or set(spec) - {"name", "strict", "schema", "description"}
+        or not isinstance(spec.get("name"), str)
+        or not spec["name"].strip()
+        or not isinstance(spec.get("schema"), Mapping)
+        or ("strict" in spec and not isinstance(spec["strict"], bool))
+        or ("description" in spec and not isinstance(spec["description"], str))
+    ):
+        raise ValueError("response_format.json_schema requires a name and schema")
+    try:
+        json.dumps(requested, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("response_format must contain valid JSON values") from exc
+
+    def check_references(value: Any) -> None:
+        if isinstance(value, Mapping):
+            for key, child in value.items():
+                if key in {"$ref", "$dynamicRef", "$recursiveRef"} and (
+                    not isinstance(child, str) or not child.startswith("#")
+                ):
+                    raise ValueError("response_format only supports local JSON schema references")
+                check_references(child)
+        elif isinstance(value, list):
+            for child in value:
+                check_references(child)
+
+    check_references(spec["schema"])
+    try:
+        from jsonschema.exceptions import SchemaError
+        from jsonschema.validators import validator_for
+    except ImportError as exc:
+        raise ImportError(
+            "JSON schema auxiliary planning requires AlphaApollo[math-evolve]"
+        ) from exc
+    validator_type = validator_for(spec["schema"], default=None)
+    if validator_type is None:
+        if "$schema" in spec["schema"]:
+            raise ValueError("response_format uses an unsupported JSON schema dialect")
+        validator_type = validator_for(spec["schema"])
+    try:
+        validator_type.check_schema(spec["schema"])
+    except SchemaError as exc:
+        raise ValueError(f"response_format contains an invalid JSON schema: {exc.message}") from exc
+    return requested, validator_type(spec["schema"])
+
+
+def _auxiliary_json(text: str) -> Any:
+    """Parse exactly one JSON value, refusing ambiguous keys and non-JSON constants."""
+
+    def object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON object key: {key}")
+            result[key] = value
+        return result
+
+    def invalid_constant(value: str) -> None:
+        raise ValueError(f"invalid JSON constant: {value}")
+
+    try:
+        return json.loads(text, object_pairs_hook=object_pairs, parse_constant=invalid_constant)
+    except ValueError as exc:
+        raise ValueError(f"auxiliary final response must be valid JSON: {exc}") from exc
 
 
 def _close_all(sessions: Sequence[ExternalAgentSession]) -> list[BaseException]:

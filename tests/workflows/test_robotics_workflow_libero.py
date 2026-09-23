@@ -21,6 +21,7 @@ from alphaapollo.common.execution.robotics.schemas import to_public_robot_observ
 from alphaapollo.common.execution.tools.robotics import VLAResult
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.common.generation import GenerationResponse, ToolCall
+from alphaapollo.common.generation.vla.adapters.libero_openpi import LIBERO_OPENPI_ACTION_LAYOUT
 from alphaapollo.reasoning.robotics import EpisodeSpec, EpisodeValidity, run_robot_episode
 from alphaapollo.reasoning.robotics.methods.agentic import (
     AgenticEvaluationMethod,
@@ -59,6 +60,8 @@ class _ObservedLiberoBackend(LiberoBackend):
 
 
 class _ScriptedPolicy:
+    action_layout = LIBERO_OPENPI_ACTION_LAYOUT
+
     def __init__(self, backend):
         self.backend = backend
         self.observations = []

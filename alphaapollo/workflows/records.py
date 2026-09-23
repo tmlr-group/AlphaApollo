@@ -72,6 +72,7 @@ __all__ = [
     "ROBOTICS_RUN_MANIFEST_SCHEMA_VERSION",
     "RoboticsRunManifest",
     "StepResult",
+    "WorkflowResumeStep",
     "RESULT_SCHEMA_VERSION",
     "RunRecord",
     "ScoredTask",
@@ -238,6 +239,29 @@ class StepResult:
             raise ValueError("branch_index must be non-negative")
         if not isinstance(self.output, (AgentResult, VerificationResult)):
             raise TypeError("output must be an AgentResult or VerificationResult")
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowResumeStep:
+    """One previously completed agent step offered for strict replay.
+
+    The executor, rather than memory, supplies input, branch, and role authority
+    after proving that these coordinates follow the configured Workflow graph.
+    """
+
+    step_id: str
+    iteration: int
+    output: AgentResult
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.step_id, str) or not self.step_id.strip():
+            raise ValueError("step_id must be a non-empty string")
+        if isinstance(self.iteration, bool) or not isinstance(self.iteration, int):
+            raise TypeError("iteration must be an int")
+        if self.iteration < 1:
+            raise ValueError("iteration must be at least one")
+        if not isinstance(self.output, AgentResult):
+            raise TypeError("output must be an AgentResult")
 
 
 @dataclass(frozen=True, slots=True)

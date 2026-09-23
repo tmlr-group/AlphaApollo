@@ -22,7 +22,12 @@ from alphaapollo.reasoning.verification import (
 )
 from alphaapollo.workflows.config import parse_workflow_config
 from alphaapollo.workflows.executor import WorkflowExecutionError, WorkflowExecutor
-from alphaapollo.workflows.records import Workflow, WorkflowInput
+from alphaapollo.workflows.records import (
+    StepResult,
+    Workflow,
+    WorkflowInput,
+    WorkflowResumeStep,
+)
 
 
 class FakeRuntime(AgentRuntime):
@@ -169,6 +174,18 @@ def test_stop_condition_preserves_real_outputs_without_running_later_nodes(
         def render_context(self, *_args, **_kwargs) -> str:
             return ""
 
+        def is_complete(self, *_args, **_kwargs):
+            return False
+
+        def provenance_steps(self, *_args, **_kwargs):
+            return ()
+
+        def task_metadata(self, *_args, **_kwargs):
+            return {}
+
+        def finalize_output(self, *_args, output, **_kwargs):
+            return output
+
         def observe_output(self, _workflow_input, *, output, **_kwargs) -> None:
             self.outputs.append(output)
 
@@ -282,6 +299,91 @@ def test_stop_condition_rejects_ensemble_before_running() -> None:
 
     assert not runtime.batches
     assert not verifier.batches
+
+
+def test_stateful_verifier_can_select_a_prior_branch_candidate() -> None:
+    class ChampionSelectingVerifier(FakeVerifier):
+        def __init__(self) -> None:
+            super().__init__(lambda _request: "pass")
+            self.champion_ref: str | None = None
+
+        def select_candidate_ref(self, request: VerificationRequest) -> str | None:
+            if request.metadata["workflow_step_id"] == "finish":
+                return self.champion_ref
+            return request.candidate_ref
+
+        def verify_batch(self, requests: Sequence[VerificationRequest]) -> list[VerificationResult]:
+            for request in requests:
+                if request.metadata["workflow_step_id"] == "evaluate":
+                    self.champion_ref = request.candidate_ref
+            return super().verify_batch(requests)
+
+    raw = {
+        "version": 1,
+        "name": "select_prior_candidate",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+            {"id": "judge", "target": "judge", "system_prompt": "judge"},
+        ],
+        "steps": [
+            {"id": "propose", "kind": "agent", "role": "solver"},
+            {"id": "evaluate", "kind": "verifier", "role": "judge"},
+            {"id": "revise", "kind": "agent", "role": "solver"},
+            {"id": "finish", "kind": "verifier", "role": "judge", "output": True},
+        ],
+        "entry_step": "propose",
+        "transitions": [
+            {"source": "propose", "target": "evaluate"},
+            {"source": "evaluate", "target": "revise"},
+            {"source": "revise", "target": "finish"},
+        ],
+    }
+    candidates = iter(("public champion", "later regression"))
+    verifier = ChampionSelectingVerifier()
+
+    result = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": FakeRuntime(lambda _task: next(candidates))},
+        verifiers={"judge": verifier},
+    ).run(WorkflowInput(input_id="select", problem="P"))
+
+    assert isinstance(result.output, VerificationResult)
+    assert result.output.candidate == "public champion"
+    assert result.output.candidate_ref == verifier.champion_ref
+    assert [batch[0].candidate for batch in verifier.batches] == [
+        "public champion",
+        "public champion",
+    ]
+
+
+def test_stateful_verifier_cannot_select_outside_branch_history() -> None:
+    class UnknownCandidateVerifier(FakeVerifier):
+        def select_candidate_ref(self, request: VerificationRequest) -> str | None:
+            del request
+            return "another-branch:agent-result"
+
+    raw = {
+        "version": 1,
+        "name": "reject_unknown_candidate",
+        "roles": [
+            {"id": "solver", "target": "runtime", "system_prompt": "solve"},
+            {"id": "judge", "target": "judge", "system_prompt": "judge"},
+        ],
+        "steps": [
+            {"id": "propose", "kind": "agent", "role": "solver"},
+            {"id": "finish", "kind": "verifier", "role": "judge", "output": True},
+        ],
+        "entry_step": "propose",
+        "transitions": [{"source": "propose", "target": "finish"}],
+    }
+    executor = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(raw)),
+        runtimes={"runtime": FakeRuntime(lambda _task: "candidate")},
+        verifiers={"judge": UnknownCandidateVerifier(lambda _request: "pass")},
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="outside the current Workflow branch"):
+        executor.run(WorkflowInput(input_id="select", problem="P"))
 
 
 def test_shared_prompt_provenance_reaches_the_agent_task() -> None:
@@ -941,3 +1043,172 @@ def test_workflow_result_retains_agent_and_verifier_trajectory_ids() -> None:
     assert result.trajectory_refs == tuple(dict.fromkeys(result.trajectory_refs))
     assert len(result.trajectory_refs) == 3
     assert any(":verify:" in task_id for task_id in result.trajectory_refs)
+
+
+def test_memory_completion_hook_must_return_bool() -> None:
+    class InvalidCompletionMemory:
+        def render_context(self, *_args: object, **_kwargs: object) -> str:
+            return ""
+
+        def task_metadata(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+            return {}
+
+        def observe_output(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        def is_complete(self, *_args: object, **_kwargs: object) -> str:
+            return "yes"
+
+        def provenance_steps(self, *_args: object, **_kwargs: object) -> tuple[()]:
+            return ()
+
+    executor = WorkflowExecutor(
+        Workflow.from_config(parse_workflow_config(_branching_config())),
+        runtimes={"runtime": FakeRuntime(lambda _task: "answer")},
+        verifiers={"judge": FakeVerifier(lambda _request: "pass")},
+        memory=InvalidCompletionMemory(),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="is_complete.*bool"):
+        executor.run(WorkflowInput(input_id="one", problem="problem"))
+
+
+def test_memory_resume_cannot_change_configured_execution_identity() -> None:
+    class MismatchedResumeMemory:
+        def resume_steps(
+            self,
+            *_args: object,
+            **_kwargs: object,
+        ) -> tuple[WorkflowResumeStep, ...]:
+            return (
+                WorkflowResumeStep(
+                    step_id="solve",
+                    iteration=1,
+                    output=AgentResult(task_id="different", final_text="invented"),
+                ),
+            )
+
+        def provenance_steps(self, *_args: object, **_kwargs: object) -> tuple[()]:
+            return ()
+
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "memory_resume",
+                "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
+                "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
+                "entry_step": "solve",
+                "transitions": [],
+            }
+        )
+    )
+    executor = WorkflowExecutor(
+        workflow,
+        runtimes={"runtime": FakeRuntime(lambda _task: "answer")},
+        verifiers={},
+        memory=MismatchedResumeMemory(),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="output identity"):
+        executor.run(WorkflowInput(input_id="one", problem="problem"))
+
+
+def test_memory_finalizer_cannot_invent_an_output_outside_workflow_history() -> None:
+    class InventingMemory:
+        def render_context(self, *_args: object, **_kwargs: object) -> str:
+            return ""
+
+        def task_metadata(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+            return {}
+
+        def observe_output(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        def is_complete(self, *_args: object, **_kwargs: object) -> bool:
+            return False
+
+        def provenance_steps(self, *_args: object, **_kwargs: object) -> tuple[()]:
+            return ()
+
+        def finalize_output(self, *_args: object, **_kwargs: object) -> AgentResult:
+            return AgentResult(task_id="unrelated", final_text="invented")
+
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "memory_provenance",
+                "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
+                "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
+                "entry_step": "solve",
+                "transitions": [],
+            }
+        )
+    )
+    executor = WorkflowExecutor(
+        workflow,
+        runtimes={"runtime": FakeRuntime(lambda _task: "answer")},
+        verifiers={},
+        memory=InventingMemory(),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="does not match Workflow history"):
+        executor.run(WorkflowInput(input_id="one", problem="problem"))
+
+
+def test_memory_provenance_cannot_impersonate_a_configured_step() -> None:
+    class ImpersonatingMemory:
+        def render_context(self, *_args: object, **_kwargs: object) -> str:
+            return ""
+
+        def task_metadata(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+            return {}
+
+        def observe_output(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        def is_complete(self, *_args: object, **_kwargs: object) -> bool:
+            return False
+
+        def provenance_steps(
+            self,
+            workflow_input: WorkflowInput,
+            *,
+            branch_index: int,
+        ) -> tuple[StepResult, ...]:
+            return (
+                StepResult(
+                    input_id=workflow_input.input_id,
+                    step_id="solve",
+                    role="solver",
+                    iteration=2,
+                    branch_index=branch_index,
+                    output=AgentResult(task_id="invented", final_text="invented"),
+                ),
+            )
+
+        def finalize_output(self, *_args: object, **kwargs: object) -> object:
+            return kwargs["output"]
+
+    workflow = Workflow.from_config(
+        parse_workflow_config(
+            {
+                "version": 1,
+                "name": "memory_provenance",
+                "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
+                "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
+                "entry_step": "solve",
+                "transitions": [],
+            }
+        )
+    )
+    executor = WorkflowExecutor(
+        workflow,
+        runtimes={"runtime": FakeRuntime(lambda _task: "answer")},
+        verifiers={},
+        memory=ImpersonatingMemory(),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(WorkflowExecutionError, match="must not impersonate"):
+        executor.run(WorkflowInput(input_id="one", problem="problem"))

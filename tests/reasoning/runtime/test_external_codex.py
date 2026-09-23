@@ -58,6 +58,21 @@ class _Recorder:
         return CliRun(self.stdout, self.stderr, self.returncode, timed_out=False)
 
 
+class _SequenceRecorder:
+    def __init__(self, runs: list[CliRun]) -> None:
+        self.runs = list(runs)
+        self.calls = 0
+        self.argvs: list[list[str]] = []
+        self.kwargs: list[dict[str, Any]] = []
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> CliRun:
+        self.argvs.append(list(argv))
+        self.kwargs.append(dict(kwargs))
+        run = self.runs[self.calls]
+        self.calls += 1
+        return run
+
+
 class TestArgv:
     def test_isolation_flags_are_always_present(self) -> None:
         argv = CodexSession().argv()
@@ -89,8 +104,11 @@ class TestArgv:
         [
             ({"sandbox": "yolo"}, "sandbox must be one of"),
             ({"config_overrides": ["not-an-override"]}, "look like 'key=value'"),
+            ({"mcp_auto_approve_tools": ["bash"]}, "must be a mapping"),
             ({"timeout_s": -1}, "timeout_s must be"),
             ({"model": ""}, "model must be"),
+            ({"continuation": "yes"}, "continuation must be"),
+            ({"eventless_error_retries": 4}, "between 0 and 3"),
         ],
     )
     def test_rejects_invalid_settings(self, kwargs: dict[str, Any], match: str) -> None:
@@ -124,6 +142,51 @@ class TestPromptHandling:
         CodexSession(runner=recorder).run(_task(), workspace=tmp_path, cancel=stop)
 
         assert recorder.kwargs["cancel"] is stop
+
+    @pytest.mark.parametrize("sandbox", ["read-only", "workspace-write", "danger-full-access"])
+    def test_continuation_resumes_the_exact_thread_without_repeating_system(
+        self, tmp_path: Path, sandbox: str
+    ) -> None:
+        thread_id = "019fffa2-a62c-72f2-9a1a-20d51bd18ece"
+        stream = (
+            json.dumps({"type": "thread.started", "thread_id": thread_id})
+            + "\n"
+            + json.dumps({"type": "turn.completed", "usage": {}})
+        )
+        recorder = _SequenceRecorder(
+            [
+                CliRun(stream, "", 0, timed_out=False),
+                CliRun(stream, "", 0, timed_out=False),
+            ]
+        )
+        session = CodexSession(
+            continuation=True,
+            model="gpt-5.6-sol",
+            sandbox=sandbox,
+            runner=recorder,
+        )
+
+        first = session.run(_task(), workspace=tmp_path)
+        second = session.run(
+            AgentTask(
+                task_id="task-2",
+                system="be terse",
+                prompt="revise using the feedback",
+            ),
+            workspace=tmp_path,
+        )
+
+        assert "--ephemeral" not in recorder.argvs[0]
+        assert recorder.argvs[0][:3] == ["codex", "exec", "-"]
+        assert recorder.argvs[1][recorder.argvs[1].index("resume") + 1] == thread_id
+        # Resume has no child-level -s option; its parent exec command must
+        # receive the configured policy on every invocation.
+        resume_index = recorder.argvs[1].index("resume")
+        assert recorder.argvs[1][:resume_index] == ["codex", "exec", "-s", sandbox]
+        assert recorder.kwargs[0]["prompt"].startswith("be terse\n\n")
+        assert recorder.kwargs[1]["prompt"] == "revise using the feedback"
+        assert first.provider_metadata["conversation_continued"] is False
+        assert second.provider_metadata["conversation_continued"] is True
 
 
 class TestParseRecordedStream:
@@ -258,6 +321,60 @@ class TestParseEdgeCases:
 
 
 class TestProcessFailures:
+    def test_explicit_retry_replays_only_an_eventless_external_error(self) -> None:
+        recorder = _SequenceRecorder(
+            [
+                CliRun(
+                    '{"type":"turn.failed","error":{"message":"service unavailable"}}',
+                    "",
+                    1,
+                    timed_out=False,
+                ),
+                CliRun(
+                    '{"type":"turn.completed","usage":{}}',
+                    "",
+                    0,
+                    timed_out=False,
+                ),
+            ]
+        )
+
+        outcome = CodexSession(eventless_error_retries=2, runner=recorder).run(
+            _task(), workspace=Path("/tmp")
+        )
+
+        assert outcome.termination_reason == "final"
+        assert outcome.provider_metadata["eventless_error_retries"] == 1
+        assert recorder.calls == 2
+
+    def test_explicit_retry_never_replays_after_an_action_event(self) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "item.completed",
+                        "item": {
+                            "id": "item-1",
+                            "type": "command_execution",
+                            "command": "touch candidate",
+                            "aggregated_output": "",
+                            "exit_code": 0,
+                            "status": "completed",
+                        },
+                    }
+                ),
+                '{"type":"turn.failed","error":{"message":"connection dropped"}}',
+            ]
+        )
+        recorder = _SequenceRecorder([CliRun(stream, "", 1, timed_out=False)])
+
+        outcome = CodexSession(eventless_error_retries=2, runner=recorder).run(
+            _task(), workspace=Path("/tmp")
+        )
+
+        assert outcome.termination_reason == "external_error"
+        assert recorder.calls == 1
+
     def test_non_zero_exit_overrides_the_stream(self) -> None:
         recorder = _Recorder(
             stdout='{"type":"turn.completed","usage":{}}',

@@ -16,6 +16,7 @@ from alphaapollo.workflows.config import (
     ConfigError,
     DatasetConfig,
     EnsembleConfig,
+    MemoryConfig,
     ResourceConfig,
     RoleConfig,
     RunConfig,
@@ -346,6 +347,22 @@ def test_config_digest_is_stable_across_the_cross_run_default(
         ),
     )
     assert config_digest(enabled) != "56e79dfa733c975d"
+
+
+def test_memory_options_preserve_existing_positional_constructor_order() -> None:
+    config = MemoryConfig(
+        "verification",
+        "persistent",
+        5,
+        "full",
+        True,
+        "mem0",
+        {"version": "v1.1"},
+    )
+
+    assert config.persistent_backend == "mem0"
+    assert config.persistent_config == {"version": "v1.1"}
+    assert config.options == {}
 
 
 def test_mem0_example_requires_the_embed_model_at_composition(

@@ -75,6 +75,10 @@ def build_workflow_memory_adapter(name: str, *, cross_run: bool = False) -> Work
         from alphaapollo.workflows.memory.robotics import RoboticsMemoryAdapter
 
         return RoboticsMemoryAdapter(cross_run=cross_run)
+    if normalized == "math":
+        from alphaapollo.workflows.memory.math import MathMemoryAdapter
+
+        return MathMemoryAdapter(cross_run=cross_run)
     if normalized == "unified":
         from alphaapollo.workflows.memory.unified import UnifiedMemoryAdapter
 
@@ -84,7 +88,7 @@ def build_workflow_memory_adapter(name: str, *, cross_run: bool = False) -> Work
         return UnifiedMemoryAdapter(cross_run=cross_run)
     raise ValueError(
         f"unknown workflow memory adapter {name!r}; "
-        "expected 'verification', 'robotics', or 'unified'"
+        "expected 'math', 'verification', 'robotics', or 'unified'"
     )
 
 
