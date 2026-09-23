@@ -11,6 +11,7 @@ import numpy as np
 from alphaapollo.common.execution.robotics import RobotAction, RobotEpisode, is_robot_episode
 from alphaapollo.common.execution.robotics.evidence import record_handler
 from alphaapollo.common.execution.robotics.pose import rotation_error, vector
+from alphaapollo.common.execution.robotics.schemas import RobotActionRequirements
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolRequest,
@@ -22,6 +23,14 @@ from alphaapollo.common.execution.tools.robotics._shared import (
     object_schema,
     runtime_failure,
 )
+
+EEF_POSE_WORLD_ACTION = "eef_pose.world_m.quaternion_xyzw.gripper_closed_bool.v1"
+
+CONTROL_ARM_ACTION_REQUIREMENTS = RobotActionRequirements(
+    source="control_arm",
+    semantic_actions=frozenset({EEF_POSE_WORLD_ACTION}),
+)
+
 
 CONTROL_ARM_SPEC = ToolSpec(
     tool_id="control_arm",

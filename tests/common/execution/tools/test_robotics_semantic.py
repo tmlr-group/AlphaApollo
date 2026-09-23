@@ -608,9 +608,9 @@ def test_perception_tools_read_observation_without_executing_backend() -> None:
     assert segment_payload["items"][0]["world_xyz"] is None
     assert segment_payload["items"][0]["grounding_valid"] is False
     assert segment_payload["query"] == "red cup"
-    assert set(segment_payload) == {"operation", "query", "items", "count"}
+    assert set(segment_payload) == {"operation", "query", "items", "count", "source"}
     assert detection_payload["items"][0]["label"] == "cup"
-    assert set(detection_payload) == {"operation", "query", "items", "count"}
+    assert set(detection_payload) == {"operation", "query", "items", "count", "source"}
     assert backend.calls == []
 
 

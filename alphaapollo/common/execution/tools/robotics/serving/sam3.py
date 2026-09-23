@@ -278,6 +278,7 @@ def build_server(
                 # skew fails loudly at the client instead of silently returning
                 # stored-frame pixels labeled as visible ones.
                 "pixel_frame": "planner_visible",
+                "input_transform": planner_image_transform(orientation).value,
                 "threshold": threshold,
                 "instances": len(items),
                 "instances_omitted": count - len(items),

@@ -2,33 +2,106 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from types import MappingProxyType
+from typing import Any
 
-from alphaapollo.common.execution.robotics import RobotEpisode, is_robot_episode
+from alphaapollo.common.execution.robotics import (
+    RobotEpisode,
+    is_robot_episode,
+    read_robot_action_capabilities,
+)
+from alphaapollo.common.execution.robotics.protocol import (
+    ActionCapabilityError,
+    require_action_capabilities,
+    vla_action_requirements,
+)
+from alphaapollo.common.execution.robotics.schemas import (
+    ActionCapabilityMatch,
+    RobotActionRequirements,
+)
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolExecutor,
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.tools.robotics._shared import runtime_failure
 from alphaapollo.common.execution.tools.robotics.catalog import (
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_TOOL_SPECS,
 )
-from alphaapollo.common.execution.tools.robotics.control_arm import DirectPoseTool
+from alphaapollo.common.execution.tools.robotics.control_arm import (
+    CONTROL_ARM_ACTION_REQUIREMENTS,
+    DirectPoseTool,
+)
 from alphaapollo.common.execution.tools.robotics.inspection import InspectionTools
 from alphaapollo.common.execution.tools.robotics.perception import (
     PerceptionCapabilities,
     PerceptionProvider,
     PerceptionTools,
 )
-from alphaapollo.common.execution.tools.robotics.primitives import PrimitiveTools
+from alphaapollo.common.execution.tools.robotics.primitives import (
+    PRIMITIVE_ACTION_REQUIREMENTS,
+    PrimitiveTools,
+)
 from alphaapollo.common.execution.tools.robotics.vla import (
     MAX_ACTIONS_LIMIT,
     VLAActTool,
     VLAProvider,
 )
+
+
+def _merge_action_requirements(
+    first: RobotActionRequirements,
+    second: RobotActionRequirements,
+    *,
+    source: str,
+) -> RobotActionRequirements:
+    """Combine requirements for one handler that performs both action contracts."""
+
+    if not isinstance(first, RobotActionRequirements) or not isinstance(
+        second, RobotActionRequirements
+    ):
+        raise TypeError("requirements must be RobotActionRequirements")
+    if not first.declared or not second.declared:
+        return RobotActionRequirements(source=source, declared=False)
+    native_layout = first.native_layout or second.native_layout
+    if (
+        first.native_layout is not None
+        and second.native_layout is not None
+        and first.native_layout != second.native_layout
+    ):
+        raise ValueError("cannot merge two different native action layouts")
+    return RobotActionRequirements(
+        source=source,
+        native_layout=native_layout,
+        semantic_actions=first.semantic_actions | second.semantic_actions,
+    )
+
+
+class _RoboticsToolBindings(Mapping[str, ToolExecutor]):
+    """Immutable handlers plus the action checks owned by their builder."""
+
+    def __init__(
+        self,
+        executors: Mapping[str, ToolExecutor],
+        *,
+        episode: RobotEpisode,
+        action_requirements: Mapping[str, RobotActionRequirements],
+    ) -> None:
+        self._executors = MappingProxyType(dict(executors))
+        self.episode = episode
+        self.action_requirements = MappingProxyType(dict(action_requirements))
+
+    def __getitem__(self, key: str) -> ToolExecutor:
+        return self._executors[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._executors)
+
+    def __len__(self) -> int:
+        return len(self._executors)
 
 
 class RoboticsToolExecutor:
@@ -40,9 +113,22 @@ class RoboticsToolExecutor:
     reach; dispatching an unregistered id is still an error.
     """
 
-    def __init__(self, executors: Mapping[str, ToolExecutor]) -> None:
+    def __init__(
+        self,
+        executors: Mapping[str, ToolExecutor],
+        *,
+        enforce_action_capabilities: bool = False,
+    ) -> None:
         if not isinstance(executors, Mapping):
             raise TypeError("executors must be a mapping")
+        if not isinstance(enforce_action_capabilities, bool):
+            raise TypeError("enforce_action_capabilities must be a bool")
+        bindings = executors if isinstance(executors, _RoboticsToolBindings) else None
+        if enforce_action_capabilities and bindings is None:
+            raise ValueError(
+                "action capability enforcement requires bindings returned by "
+                "build_robotics_tool_executors"
+            )
         materialized = dict(executors)
         expected = {spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS}
         unexpected = sorted(set(materialized) - expected)
@@ -51,6 +137,14 @@ class RoboticsToolExecutor:
         if any(not isinstance(executor, ToolExecutor) for executor in materialized.values()):
             raise TypeError("robotics executor values must implement ToolExecutor")
         self._executors = MappingProxyType(materialized)
+        self._episode = (
+            None if bindings is None or not enforce_action_capabilities else bindings.episode
+        )
+        self._action_requirements = MappingProxyType(
+            {}
+            if bindings is None or not enforce_action_capabilities
+            else dict(bindings.action_requirements)
+        )
         self._closed = False
 
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
@@ -59,6 +153,33 @@ class RoboticsToolExecutor:
         executor = self._executors.get(request.tool_id)
         if executor is None:
             raise ValueError(f"no robotics executor for {request.tool_id!r}")
+        requirements = self._action_requirements.get(request.tool_id)
+        if requirements is not None:
+            try:
+                capabilities = read_robot_action_capabilities(self._episode)
+            except Exception as exc:  # noqa: BLE001 - refuse without leaking Backend details
+                error = ActionCapabilityError(
+                    ActionCapabilityMatch(
+                        compatible=False,
+                        code="robot_action_capabilities_invalid",
+                        reason=(
+                            f"episode action capabilities could not be read: {type(exc).__name__}"
+                        ),
+                    )
+                )
+                return runtime_failure(
+                    request,
+                    error,
+                    executed={"simulator_steps_executed": 0},
+                )
+            try:
+                require_action_capabilities(requirements, capabilities)
+            except ActionCapabilityError as exc:
+                return runtime_failure(
+                    request,
+                    exc,
+                    executed={"simulator_steps_executed": 0},
+                )
         return executor.execute(request, context)
 
     def close(self) -> None:
@@ -91,6 +212,7 @@ def build_robotics_tool_executors(
     vla_provider: VLAProvider | None = None,
     perception_provider: PerceptionProvider | None = None,
     perception_capabilities: PerceptionCapabilities | None = None,
+    perception_provider_identity: Mapping[str, Any] | None = None,
     vla_default_max_actions: int = 25,
     vla_max_actions_limit: int = MAX_ACTIONS_LIMIT,
     overrides: Mapping[str, ToolExecutor] | None = None,
@@ -163,7 +285,10 @@ def build_robotics_tool_executors(
         )
     if perception_ids:
         perception = PerceptionTools(
-            provider=perception_provider, episode=episode, capabilities=perception_capabilities
+            provider=perception_provider,
+            episode=episode,
+            capabilities=perception_capabilities,
+            provider_config_identity=perception_provider_identity,
         )
         supplied.update({tool_id: perception for tool_id in perception_ids})
     if inspection_ids:
@@ -174,6 +299,38 @@ def build_robotics_tool_executors(
         supplied.update({tool_id: primitives for tool_id in primitive_ids})
     if "control_arm" in pending:
         supplied["control_arm"] = DirectPoseTool(episode=episode)
-    return MappingProxyType(
-        {tool_id: supplied[tool_id] for tool_id in granted if tool_id in supplied}
+    bound = {tool_id: supplied[tool_id] for tool_id in granted if tool_id in supplied}
+    action_requirements: dict[str, RobotActionRequirements] = {}
+    for tool_id in primitive_ids | (
+        set(supplied)
+        & {
+            "set_gripper",
+            "retreat",
+            "move_to",
+            "rotate_wrist",
+        }
+    ):
+        if tool_id in bound:
+            action_requirements[tool_id] = PRIMITIVE_ACTION_REQUIREMENTS
+    vla_requirements = None
+    if "vla_act" in bound:
+        vla_requirements = vla_action_requirements(vla_provider, source="vla_act")
+        action_requirements["vla_act"] = vla_requirements
+    if "control_arm" in bound:
+        requirements = CONTROL_ARM_ACTION_REQUIREMENTS
+        if (
+            "vla_act" in bound
+            and bound["vla_act"] is bound["control_arm"]
+            and vla_requirements is not None
+        ):
+            requirements = _merge_action_requirements(
+                vla_requirements,
+                requirements,
+                source="reviewed control_arm",
+            )
+        action_requirements["control_arm"] = requirements
+    return _RoboticsToolBindings(
+        bound,
+        episode=episode,
+        action_requirements=action_requirements,
     )
