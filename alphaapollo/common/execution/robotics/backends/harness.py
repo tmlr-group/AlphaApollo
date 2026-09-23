@@ -8,7 +8,6 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import logging
-import subprocess
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -23,9 +22,8 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotResetResult,
     RobotTask,
 )
-from alphaapollo.common.execution.robotics.sources import VERSIONS
+from alphaapollo.common.execution.robotics.sources import VERSIONS, git_output
 from alphaapollo.common.execution.robotics.sources import source as _source
-from alphaapollo.common.execution.workspace import ArtifactStore
 
 REVISION = VERSIONS["vla-evaluation-harness"]
 logger = logging.getLogger(__name__)
@@ -38,19 +36,10 @@ def resolve(module: str, name: str) -> Any:
         raise RuntimeError("use containers exec to load the pinned RoboCasa harness container")
     package = Path(spec.origin).resolve().parent
     try:
-        root = Path(
-            subprocess.check_output(
-                ["git", "-C", str(package), "rev-parse", "--show-toplevel"], text=True
-            ).strip()
-        )
-        revision = subprocess.check_output(
-            ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
-        ).strip()
-        dirty = subprocess.check_output(
-            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=normal"],
-            text=True,
-        ).strip()
-    except (OSError, subprocess.CalledProcessError) as exc:
+        root = Path(git_output(package, "rev-parse", "--show-toplevel"))
+        revision = git_output(root, "rev-parse", "HEAD")
+        dirty = git_output(root, "status", "--porcelain", "--untracked-files=normal")
+    except (OSError, RuntimeError) as exc:
         raise RobotEvidenceError("cannot verify the harness source checkout") from exc
     if (
         root.resolve() != _source("vla-evaluation-harness")
@@ -58,33 +47,36 @@ def resolve(module: str, name: str) -> Any:
         or revision != REVISION
         or dirty
     ):
-        raise RobotEvidenceError(f"harness requires a clean source checkout at {REVISION}")
+        raise RobotEvidenceError(
+            f"harness requires a clean source checkout at {REVISION}; "
+            f"measured {revision or 'unknown revision'} at {root}, "
+            f"{'clean' if not dirty else 'locally modified'}"
+        )
     return getattr(importlib.import_module(module), name)
 
 
-def create(module: str, name: str, **options: Any) -> Any:
-    return resolve(module, name)(**options)
-
-
 class Session:
-    """Serialize one benchmark on its simulator owner thread."""
+    """Serialize one benchmark on its simulator owner thread.
 
-    def __init__(
-        self,
-        *,
-        artifact_store: ArtifactStore,
-        factory: Callable[..., Any],
-    ) -> None:
-        self._store = artifact_store
+    Deadlock-freedom invariant: work units are submitted only while the
+    caller holds ``_lock`` and blocks on their result, and executor-thread
+    code never acquires ``_lock`` itself.
+    """
+
+    def __init__(self, *, factory: Callable[..., Any]) -> None:
         self._factory = factory
-        self._verified = factory is None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="harness")
         self._lock = threading.RLock()
         self._closed = False
         self._benchmark: Any = None
         self._observation: RobotObservation | None = None
-        self._environment: dict[str, Any] = {}
-        self._state = RobotEpisodeStatus(False, False, None, None, 0)
+        self._state = RobotEpisodeStatus(
+            terminated=False,
+            truncated=False,
+            success=None,
+            termination_reason=None,
+            episode_steps_used=0,
+        )
         self._unknown = False
 
     def reset(self, task: RobotTask, context: EpisodeResetContext) -> RobotResetResult:
@@ -138,12 +130,13 @@ class Session:
         if self._closed:
             raise RuntimeError("harness backend is closed")
 
-    def _active(self) -> None:
+    def _active(self, operation: str | None = None) -> None:
+        label = f" before {operation}" if operation else ""
         self._open()
         if self._unknown:
-            raise RobotEvidenceError("harness episode state is unknown; reset is required")
+            raise RobotEvidenceError(f"harness episode state is unknown; reset is required{label}")
         if self._observation is None:
-            raise RuntimeError("reset must be called first")
+            raise RuntimeError(f"reset must be called{label}")
 
     def _dispose(self) -> None:
         benchmark, self._benchmark = self._benchmark, None
@@ -157,4 +150,4 @@ class Session:
             logger.warning("harness cleanup failed", exc_info=True)
 
 
-__all__ = ["REVISION", "Session", "create", "resolve"]
+__all__ = ["REVISION", "Session", "resolve"]

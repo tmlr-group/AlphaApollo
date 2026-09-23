@@ -1111,6 +1111,7 @@ def test_supported_adapter_exports_have_one_identity() -> None:
     assert vla.__all__ == [
         *adapters.__all__,
         "OpenPIClientPolicy",
+        "PublicVLAAdapter",
         "VLAPolicy",
         "VLAResult",
     ]

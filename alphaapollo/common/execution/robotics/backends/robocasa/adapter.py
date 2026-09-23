@@ -20,7 +20,7 @@ from alphaapollo.common.execution.robotics.backends.robocasa.runtime import (
     ROBOCASA_REVISION,
     ROBOSUITE_REVISION,
 )
-from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError, RobotProtocolError
+from alphaapollo.common.execution.robotics.protocol import RobotProtocolError
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
@@ -32,25 +32,12 @@ from alphaapollo.common.execution.robotics.schemas import (
 )
 from alphaapollo.common.execution.workspace import ArtifactStore
 
+# The runtime's protocol error preserves direct-backend ``ValueError`` catches.
+_Invalid = runtime._RoboCasaProtocolValueError
+
 PROTOCOL = "openpi"
 ACTION_FORMAT = "robocasa365_12d"
 _SUITES = frozenset({"atomic_seen", "composite_seen", "composite_unseen"})
-_CAMERAS = (
-    ("video.robot0_agentview_left", "robot0_agentview_left_image"),
-    ("video.robot0_agentview_right", "robot0_agentview_right_image"),
-    ("video.robot0_eye_in_hand", "robot0_eye_in_hand_image"),
-)
-_STATE = (
-    ("state.end_effector_position_relative", "robot0_base_to_eef_pos"),
-    ("state.end_effector_rotation_relative", "robot0_base_to_eef_quat"),
-    ("state.gripper_qpos", "robot0_gripper_qpos"),
-    ("state.base_position", "robot0_base_pos"),
-    ("state.base_rotation", "robot0_base_quat"),
-)
-
-
-class _Invalid(RobotProtocolError, ValueError):
-    """A planning and runtime protocol error."""
 
 
 def validate(task: RobotTask) -> None:
@@ -103,7 +90,25 @@ def load(**options: Any) -> Any:
 
 
 class RoboCasaBackend(Control, observations.Observation, harness.Session):
-    """Diagnostic RobotBackend driven by the actual upstream benchmark."""
+    """Diagnostic RobotBackend driven by the actual upstream benchmark.
+
+    State ownership across the MRO (one owner per field):
+
+    - ``harness.Session`` owns the episode lifecycle: the executor thread,
+      the lock, the benchmark handle, the current observation and the
+      episode status (including the ``_unknown`` abort flag).
+    - ``Observation`` owns the per-episode conversion caches (camera
+      metadata and depth maps, refreshed through its own methods) and the
+      injected encoders (store, image encoder, depth converter, clock).
+    - The backend class itself owns the stream identity (suite, seed,
+      version), the horizon mirror, the verified flag, the native
+      environment handle and episode metadata (``_native``,
+      ``_native_metadata``, ``_task``, ``_owner``, ``_size``,
+      ``_enable_depth``).
+    - ``Control`` owns no state: it derives pose actions from the current
+      observation and the live controller and delegates stepping back to
+      the adapter.
+    """
 
     def __init__(
         self,
@@ -140,7 +145,7 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             raise ValueError("RoboCasa environment_version must be a nonempty string")
         if camera_height != camera_width:
             raise ValueError("RoboCasa official Gym requires square cameras")
-        super().__init__(artifact_store=artifact_store, factory=factory or load)
+        super().__init__(factory=factory or load)
         self._verified = factory is None
         self._version = environment_version
         self._size = camera_height or 256
@@ -156,7 +161,6 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
         self._native_metadata = None
         self._task = None
         self._cameras, self._depth_maps = {}, {}
-        self._steps_used = 0
         self._stream = None
         self._owner = None
 
@@ -164,8 +168,13 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
         self._owner = threading.get_ident()
         self._observation = None
         self._unknown = True
-        self._state = RobotEpisodeStatus(False, False, None, None, 0)
-        self._steps_used = 0
+        self._state = RobotEpisodeStatus(
+            terminated=False,
+            truncated=False,
+            success=None,
+            termination_reason=None,
+            episode_steps_used=0,
+        )
         try:
             validate(task)
             if not isinstance(context, EpisodeResetContext):
@@ -178,14 +187,16 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
                 context.simulator_seed,
                 task.environment_version,
             )
-            resource_reused = self._benchmark is not None and stream == self._stream
-            reused = resource_reused and self._benchmark._current_task == metadata["task_name"]
-            if not resource_reused:
+            benchmark_reused = self._benchmark is not None and stream == self._stream
+            environment_reused = (
+                benchmark_reused and self._benchmark.current_task() == metadata["task_name"]
+            )
+            if not benchmark_reused:
                 self._dispose()
                 if context.initial_state_index != 0:
                     raise _Invalid(
                         "RoboCasa rollout index must start at zero for a new task stream; "
-                        "after a failed episode replay the task from rollout zero"
+                        "after a failed episode, replay the task from rollout zero"
                     )
                 if self._verified:
                     runtime.verify(task)
@@ -214,56 +225,69 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
                     }
                 )
             )
-            self._horizon = int(benchmark._horizon)
+            self._horizon = benchmark.horizon()
             if self._horizon != metadata["max_episode_steps"]:
-                raise _Invalid(
-                    "RoboCasa registry horizon disagrees with prepared max_episode_steps"
+                detail = (
+                    "the pinned vla-evaluation-harness runner reported a zero horizon at "
+                    f"{harness.REVISION}; the protocol seam changed"
+                    if self._horizon == 0
+                    else "RoboCasa registry horizon disagrees with prepared max_episode_steps"
                 )
-            self._native = benchmark._env.unwrapped.env
+                raise _Invalid(detail)
+            self._native = benchmark.native_env()
             self._task = task
-            self._environment = {
-                "backend": "harness",
-                "runtime": "harness",
-                "benchmark": "robocasa",
-                "protocol": PROTOCOL,
-                "action_format": ACTION_FORMAT,
-                "task_id": task.task_id,
-                "environment_version": task.environment_version,
-                "backend_metadata": task.to_dict()["backend_metadata"],
-                "reset_context": context.to_dict(),
-                "harness_revision": harness.REVISION if self._verified else None,
-                "diagnostic_only": True,
-                "assets_verified": False,
-                "geometry": self._enable_depth,
-                "image_orientation": "upright",
-                "seed_scope": "task_environment",
-                "seed_lifecycle": {
-                    "simulator_seed_applied": not reused,
-                    "environment_reused": reused,
-                    "seed_scope": "task_environment",
-                },
-                "settling_owner": "benchmark",
-                "required_settling_steps": 0,
-                "success_rule": "first_success",
-                "success_check_interval": 1,
-                "horizon": self._horizon,
-                "gripper_rule": "wrapper_close_01",
-                "control_mode": "wrapper_01",
-            }
-            self._native_metadata = self._environment
-            self._observation = self._convert(benchmark._last_result.obs)
+            environment = self._environment_evidence(
+                task, context, environment_reused=environment_reused
+            )
+            self._native_metadata = environment
+            self._observation = self._convert(
+                benchmark.result().obs, after_step=False, steps_used=0
+            )
             self._unknown = False
             return RobotResetResult(
                 self._observation,
                 {
-                    "environment": self._environment,
+                    "environment": environment,
                     "reset_context": context.to_dict(),
-                    "seed_lifecycle": self._environment["seed_lifecycle"],
+                    "seed_lifecycle": environment["seed_lifecycle"],
                 },
             )
         except BaseException:
             self._abort()
             raise
+
+    def _environment_evidence(
+        self, task: RobotTask, context: EpisodeResetContext, *, environment_reused: bool
+    ) -> dict[str, Any]:
+        return {
+            "backend": "harness",
+            "runtime": "harness",
+            "benchmark": "robocasa",
+            "protocol": PROTOCOL,
+            "action_format": ACTION_FORMAT,
+            "task_id": task.task_id,
+            "environment_version": task.environment_version,
+            "backend_metadata": task.to_dict()["backend_metadata"],
+            "reset_context": context.to_dict(),
+            "harness_revision": harness.REVISION if self._verified else None,
+            "diagnostic_only": True,
+            "assets_verified": False,
+            "geometry": self._enable_depth,
+            "image_orientation": "upright",
+            "seed_scope": "task_environment",
+            "seed_lifecycle": {
+                "simulator_seed_applied": not environment_reused,
+                "environment_reused": environment_reused,
+                "seed_scope": "task_environment",
+            },
+            "settling_owner": "benchmark",
+            "required_settling_steps": 0,
+            "success_rule": "first_success",
+            "success_check_interval": 1,
+            "horizon": self._horizon,
+            "gripper_rule": "wrapper_close_01",
+            "control_mode": "wrapper_01",
+        }
 
     def _dispose(self):
         try:
@@ -272,23 +296,30 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             self._stream = None
             self._native = None
             self._native_metadata = None
+            self._task = None
+            self._horizon = 0
             self._cameras, self._depth_maps = {}, {}
 
     def close(self):
+        """Close from any thread; from the owner thread, dispose inline.
+
+        ``Session.close`` submits ``_dispose`` to the executor and blocks on
+        its result, which would deadlock on the thread that owns the
+        simulator. The owner-thread path therefore disposes directly and
+        shuts the executor down without waiting for itself. No current code
+        path closes from the owner thread; the branch pins the semantics for
+        future in-step cleanup callbacks.
+        """
         if threading.get_ident() != self._owner:
             return super().close()
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            self._observation = None
-            try:
-                self._dispose()
-            finally:
-                self._executor.shutdown(wait=False)
-
-    def _require_active(self, operation):
-        self._active()
+        if self._closed:
+            return
+        self._closed = True
+        self._observation = None
+        try:
+            self._dispose()
+        finally:
+            self._executor.shutdown(wait=False)
 
     def back_project(self, *, camera, pixel_x, pixel_y):
         with self._lock:
@@ -296,7 +327,7 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
 
     def execute(self, action: RobotAction) -> RobotTransition:
         with self._lock:
-            self._active()
+            self._active("execute")
             if self._state.done:
                 raise RobotProtocolError("cannot execute after the RoboCasa episode is terminal")
             if not isinstance(action, RobotAction):
@@ -334,33 +365,35 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
     def _step(self, values: tuple[float, ...]) -> RobotTransition:
         try:
             benchmark = self._benchmark
-            asyncio.run(benchmark.apply_action({"actions": list(values)}))
+            result = benchmark.execute_action({"actions": list(values)})
             steps = self._state.episode_steps_used + 1
-            result = benchmark._last_result
             done = bool(result.done)
-            if benchmark._steps != steps or done != (
+            if benchmark.steps() != steps or done != (
                 bool(result.info["success"]) or steps >= self._horizon
             ):
                 raise RobotProtocolError("RoboCasa harness step count or horizon disagrees")
             succeeded = bool(result.info["success"]) if done else None
             reason = "task_success" if succeeded else "native_horizon" if done else None
-            self._steps_used = steps
-            observation = self._convert(result.obs, after_step=True)
+            observation = self._convert(result.obs, after_step=True, steps_used=steps)
             transition = RobotTransition(
-                observation,
-                steps,
-                done and bool(succeeded),
-                done and not succeeded,
-                succeeded,
-                reason,
+                observation=observation,
+                steps_used=steps,
+                terminated=done and bool(succeeded),
+                truncated=done and not succeeded,
+                success=succeeded,
+                termination_reason=reason,
                 info={
-                    "reward": observations._json_value(result.reward, path="$.reward"),
+                    "reward": observations.json_value(result.reward, path="$.reward"),
                     "requested_action": list(values),
                     "action_format": ACTION_FORMAT,
                 },
             )
             self._state = RobotEpisodeStatus(
-                transition.terminated, transition.truncated, succeeded, reason, steps
+                terminated=transition.terminated,
+                truncated=transition.truncated,
+                success=succeeded,
+                termination_reason=reason,
+                episode_steps_used=steps,
             )
             self._observation = observation
             return transition
@@ -370,30 +403,18 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             self._abort()
             raise
 
-    def _convert(self, raw: Any, *, after_step: bool = False) -> RobotObservation:
+    def _convert(self, raw: Any, *, after_step: bool, steps_used: int) -> RobotObservation:
         if not isinstance(raw, Mapping):
             raise RobotProtocolError("RoboCasa wrapper observation must be a mapping")
-        instruction = raw.get("annotation.human.task_description")
-        if not isinstance(instruction, str) or not instruction.strip():
-            raise RobotEvidenceError("RoboCasa wrapper observation lacks its sampled instruction")
-        projected = {}
-        for source, role in _CAMERAS:
-            if raw.get(source) is None:
-                raise RobotEvidenceError(f"RoboCasa wrapper observation is missing {source}")
-            projected[role] = raw[source]
-            depth = raw.get(f"{source}_depth")
-            if depth is not None:
-                projected[role.removesuffix("_image") + "_depth"] = depth
-        for source, target in _STATE:
-            if source not in raw:
-                raise RobotEvidenceError(f"RoboCasa wrapper observation is missing {source}")
-            projected[target] = raw[source]
-        observations.add_world_eef_pose(projected)
-        self._cameras = observations._camera_metadata(self._native, projected)
-        observation = (
-            self._convert_observation_after_step(projected, task=self._task)
-            if after_step
-            else self._convert_observation(projected, task=self._task)
+        projected, instruction = observations.project(raw)
+        self._refresh_cameras(self._native, projected)
+        convert = self._convert_observation_after_step if after_step else self._convert_observation
+        observation = convert(
+            projected,
+            task=self._task,
+            cameras=self._cameras,
+            environment=self._native,
+            environment_metadata=self._native_metadata,
         )
         payload = observation.to_dict()
         return replace(
@@ -402,7 +423,7 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             backend_metadata={
                 **payload["backend_metadata"],
                 "runtime": "harness",
-                "steps_used": self._steps_used,
+                "steps_used": steps_used,
             },
         )
 

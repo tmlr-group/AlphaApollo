@@ -518,3 +518,16 @@ def test_proposal_retains_generating_occurrence_across_consuming_requests(setup)
         "environment/request/2",
     ]
     assert rows[1]["input"]["instruction"] == "Original Task!"
+
+
+def test_close_discards_a_live_proposal_without_closing_borrowed_resources(setup):
+    episode, provider, control, _ = setup
+    identifier = propose(control)
+
+    control.close()
+
+    response, output = execute(control, identifier)
+    assert response.exit_code == 1
+    assert "unknown or consumed proposal_id" in output["error"]
+    assert episode.executed == []
+    assert len(provider.calls) == 1

@@ -40,7 +40,7 @@ if TYPE_CHECKING:
         RoboCasaOpenPIEvidenceError,
         RoboCasaOpenPIProtocolError,
     )
-    from alphaapollo.common.generation.vla.base import VLAPolicy
+    from alphaapollo.common.generation.vla.base import PublicVLAAdapter, VLAPolicy
     from alphaapollo.common.generation.vla.openpi import OpenPIClientPolicy
     from alphaapollo.common.generation.vla.result import VLAResult
 
@@ -60,6 +60,7 @@ __all__ = [
     "RoboCasaOpenPIEvidenceError",
     "RoboCasaOpenPIProtocolError",
     "OpenPIClientPolicy",
+    "PublicVLAAdapter",
     "VLAPolicy",
     "VLAResult",
 ]
@@ -68,6 +69,7 @@ __all__ = [
 _EXPORT_MODULES = {name: ".adapters" for name in __all__}
 _EXPORT_MODULES.update(
     OpenPIClientPolicy=".openpi",
+    PublicVLAAdapter=".base",
     VLAPolicy=".base",
     VLAResult=".result",
 )

@@ -24,6 +24,17 @@ def _non_empty(value: object, *, path: str) -> str:
     return value
 
 
+def _identities(value: object, *, name: str) -> tuple[str, ...]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise TypeError(f"{name} must be a sequence of strings")
+    normalized = tuple(_non_empty(item, path=f"{name} item") for item in value)
+    if not normalized:
+        raise ValueError(f"{name} must not be empty")
+    if len(set(normalized)) != len(normalized):
+        raise ValueError(f"{name} must contain unique identities")
+    return normalized
+
+
 def _json_mapping(value: Mapping[str, Any], *, path: str) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise TypeError(f"{path} must be a mapping")
@@ -307,6 +318,7 @@ class PublicRobotObservation:
 
     rgb_views: tuple[PublicRobotRGBView, ...] | Sequence[PublicRobotRGBView] = ()
     proprioception: PublicRobotProprioception | None = None
+    observation_timestamp: str = ""
 
     def __post_init__(self) -> None:
         if isinstance(self.rgb_views, (str, bytes, bytearray)) or not isinstance(
@@ -323,6 +335,8 @@ class PublicRobotObservation:
             self.proprioception, PublicRobotProprioception
         ):
             raise TypeError("$.proprioception must be PublicRobotProprioception or None")
+        if not isinstance(self.observation_timestamp, str):
+            raise TypeError("$.observation_timestamp must be a string")
         object.__setattr__(self, "rgb_views", views)
 
 
@@ -601,6 +615,7 @@ def to_public_robot_observation(
     return PublicRobotObservation(
         rgb_views=tuple(views),
         proprioception=public_proprioception,
+        observation_timestamp=observation.timestamp,
     )
 
 
@@ -656,6 +671,165 @@ class RobotGroundedPoint:
             "episode_steps_used": self.steps_used,
             "observation_timestamp": self.observation_timestamp,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class RobotActionComponent:
+    """One ordered part of a native action vector."""
+
+    name: str
+    width: int
+    representation: str
+    unit: str
+    frame: str
+    value_range: tuple[float, float] | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("name", "representation", "unit", "frame"):
+            object.__setattr__(self, name, _non_empty(getattr(self, name), path=name))
+        if isinstance(self.width, bool) or not isinstance(self.width, int) or self.width < 1:
+            raise ValueError("width must be a positive integer")
+        if self.value_range is None:
+            return
+        if not isinstance(self.value_range, tuple) or len(self.value_range) != 2:
+            raise TypeError("value_range must be a two-value tuple or None")
+        lower, upper = self.value_range
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            for value in (lower, upper)
+        ):
+            raise ValueError("value_range must contain finite numbers")
+        if lower >= upper:
+            raise ValueError("value_range lower bound must be smaller than its upper bound")
+        object.__setattr__(self, "value_range", (float(lower), float(upper)))
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "width": self.width,
+            "representation": self.representation,
+            "unit": self.unit,
+            "frame": self.frame,
+            "value_range": None if self.value_range is None else list(self.value_range),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RobotActionLayout:
+    """Complete semantics of one native vector accepted by a robot controller."""
+
+    layout_id: str
+    action_kind: str
+    controller_type: str
+    control_mode: str
+    components: tuple[RobotActionComponent, ...] | Sequence[RobotActionComponent]
+    robot_ids: tuple[str, ...] | Sequence[str]
+    end_effector_ids: tuple[str, ...] | Sequence[str]
+
+    def __post_init__(self) -> None:
+        for name in ("layout_id", "action_kind", "controller_type", "control_mode"):
+            object.__setattr__(self, name, _non_empty(getattr(self, name), path=name))
+        if isinstance(self.components, (str, bytes)) or not isinstance(self.components, Sequence):
+            raise TypeError("components must be a sequence of RobotActionComponent values")
+        components = tuple(self.components)
+        if not components or any(not isinstance(item, RobotActionComponent) for item in components):
+            raise ValueError("components must contain RobotActionComponent values")
+        names = tuple(item.name for item in components)
+        if len(set(names)) != len(names):
+            raise ValueError("action component names must be unique")
+        object.__setattr__(self, "components", components)
+        object.__setattr__(self, "robot_ids", _identities(self.robot_ids, name="robot_ids"))
+        object.__setattr__(
+            self,
+            "end_effector_ids",
+            _identities(self.end_effector_ids, name="end_effector_ids"),
+        )
+
+    @property
+    def dimensions(self) -> int:
+        return sum(component.width for component in self.components)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "layout_id": self.layout_id,
+            "action_kind": self.action_kind,
+            "dimensions": self.dimensions,
+            "controller_type": self.controller_type,
+            "control_mode": self.control_mode,
+            "components": [component.to_dict() for component in self.components],
+            "robot_ids": list(self.robot_ids),
+            "end_effector_ids": list(self.end_effector_ids),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RobotActionCapabilities:
+    """Action facts published by one reset robot episode."""
+
+    native_layout: RobotActionLayout | None = None
+    semantic_actions: frozenset[str] = field(default_factory=frozenset)
+
+    def __post_init__(self) -> None:
+        if self.native_layout is not None and not isinstance(self.native_layout, RobotActionLayout):
+            raise TypeError("native_layout must be RobotActionLayout or None")
+        if isinstance(self.semantic_actions, (str, bytes)):
+            raise TypeError("semantic_actions must be a collection of strings")
+        semantic_actions = frozenset(
+            _non_empty(value, path="semantic action") for value in self.semantic_actions
+        )
+        object.__setattr__(self, "semantic_actions", semantic_actions)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "native_layout": (None if self.native_layout is None else self.native_layout.to_dict()),
+            "semantic_actions": sorted(self.semantic_actions),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RobotActionRequirements:
+    """Action semantics required before one consumer may issue actions."""
+
+    source: str
+    native_layout: RobotActionLayout | None = None
+    semantic_actions: frozenset[str] = field(default_factory=frozenset)
+    declared: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source, str) or not self.source.strip():
+            raise ValueError("source must be a non-empty string")
+        if self.native_layout is not None and not isinstance(self.native_layout, RobotActionLayout):
+            raise TypeError("native_layout must be RobotActionLayout or None")
+        if isinstance(self.semantic_actions, (str, bytes)):
+            raise TypeError("semantic_actions must be a collection of strings")
+        semantic_actions = frozenset(self.semantic_actions)
+        if any(not isinstance(item, str) or not item.strip() for item in semantic_actions):
+            raise ValueError("semantic_actions must contain non-empty strings")
+        if not isinstance(self.declared, bool):
+            raise TypeError("declared must be a bool")
+        if not self.declared and (self.native_layout is not None or semantic_actions):
+            raise ValueError("undeclared requirements cannot contain action claims")
+        object.__setattr__(self, "semantic_actions", semantic_actions)
+
+
+@dataclass(frozen=True, slots=True)
+class ActionCapabilityMatch:
+    compatible: bool
+    code: str | None = None
+    reason: str | None = None
+    mismatches: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.compatible:
+            if self.code is not None or self.reason is not None or self.mismatches:
+                raise ValueError("a compatible match cannot contain rejection details")
+            return
+        if not isinstance(self.code, str) or not self.code:
+            raise ValueError("an incompatible match requires a code")
+        if not isinstance(self.reason, str) or not self.reason:
+            raise ValueError("an incompatible match requires a reason")
 
 
 @dataclass(frozen=True, slots=True)
@@ -766,6 +940,11 @@ class RobotTransition:
 
 
 __all__ = [
+    "RobotActionComponent",
+    "RobotActionLayout",
+    "RobotActionCapabilities",
+    "RobotActionRequirements",
+    "ActionCapabilityMatch",
     "EpisodeResetContext",
     "PublicRobotObservation",
     "PublicRobotProprioception",

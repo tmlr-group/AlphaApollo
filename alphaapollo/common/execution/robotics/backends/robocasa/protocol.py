@@ -18,12 +18,20 @@ RoboCasa365Benchmark = harness.resolve(
     "vla_eval.benchmarks.robocasa365.benchmark", "RoboCasa365Benchmark"
 )
 
+# resolve() verifies the checkout before vla_eval is imported; hoisting the
+# imports below would execute upstream module code unverified.
 from vla_eval.benchmarks.base import StepResult  # noqa: E402
 from vla_eval.benchmarks.robocasa365 import benchmark as upstream  # noqa: E402
 
 
 class Benchmark(RoboCasa365Benchmark):
-    """RoboCasa365 using the official OpenPI task-scoped random stream."""
+    """RoboCasa365 using the official OpenPI task-scoped random stream.
+
+    Internal to the RoboCasa adapter: ``backends.robocasa.load()`` is the
+    sanctioned constructor (invoked inside the harness container), and the
+    adapter fixes its keyword set, so removed constructor options and
+    overrides are not observable through any supported path.
+    """
 
     def __init__(
         self,
@@ -32,10 +40,7 @@ class Benchmark(RoboCasa365Benchmark):
         split: str = "pretrain",
         seed: int = 7,
         enable_depth: bool = False,
-        protocol: str = "openpi",
     ) -> None:
-        if protocol != "openpi":
-            raise ValueError("RoboCasa protocol must be openpi")
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise ValueError("RoboCasa seed must be an integer in [0, 2**32)")
         if type(camera_size) is not int or camera_size < 1:
@@ -80,7 +85,12 @@ class Benchmark(RoboCasa365Benchmark):
         if self._broken or (self._current_task is not None and self._env is None):
             raise RuntimeError("RoboCasa stream failed or closed; restart the task from episode 0")
         expected = self._next_episode if name == self._current_task else 0
-        if name in self._finished_tasks or episode != expected:
+        if name in self._finished_tasks:
+            raise ValueError(
+                f"RoboCasa task {name!r} already completed in this stream; "
+                "restart the benchmark for a fresh pass"
+            )
+        if episode != expected:
             raise ValueError(
                 f"RoboCasa OpenPI requires contiguous task episodes from 0; "
                 f"expected {expected}, got {episode}. Use task-level parallelism."
@@ -132,13 +142,45 @@ class Benchmark(RoboCasa365Benchmark):
             self.cleanup()
             raise
 
-    def get_metadata(self) -> dict[str, Any]:
-        return {
-            **super().get_metadata(),
-            "protocol": "openpi",
-            "seed_scope": "task_environment",
-            "success_rule": "first_success",
-            "settling_steps": 0,
-            "replan_steps": 5,
-            "enable_depth": self._enable_depth,
-        }
+    # --- Apollo-side access boundary -------------------------------------
+    # The upstream async runner stores episode state and per-step results in
+    # private attributes without public getters. These accessors are the only
+    # sanctioned reads, so a harness upgrade surfaces in this single seam
+    # instead of scattered adapter references.
+
+    def result(self) -> StepResult:
+        """The latest start/step result recorded by the upstream runner."""
+        if self._last_result is None or self._last_result.obs is None:
+            raise RuntimeError(
+                f"pinned vla-evaluation-harness runner stored no episode result at "
+                f"{harness.REVISION}; the protocol seam changed"
+            )
+        return self._last_result
+
+    def execute_action(self, action: dict[str, Any]) -> StepResult:
+        """Step synchronously and return the result explicitly.
+
+        The upstream async runner's ``apply_action`` body is exactly this
+        store-plus-nothing wrapper; the synchronous simulator needs no event
+        loop per step. ``start_episode`` keeps its one-shot async call so the
+        upstream recorder lifecycle stays intact.
+        """
+        self._last_result = self.step(action)
+        return self._last_result
+
+    def horizon(self) -> int:
+        return self._horizon
+
+    def steps(self) -> int:
+        return self._steps
+
+    def current_task(self) -> str | None:
+        return self._current_task
+
+    def native_env(self) -> Any:
+        # unwrapped strips the Gym order-enforcers to the robocasa wrapper;
+        # .env is the robosuite Environment that owns the sim handle.
+        env = self._env
+        if env is None:
+            return None
+        return env.unwrapped.env
