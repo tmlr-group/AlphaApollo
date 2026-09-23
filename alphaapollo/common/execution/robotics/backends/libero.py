@@ -1316,7 +1316,9 @@ class LiberoBackend:
 
         self._require_active("action_capabilities")
         robots = getattr(self._env, "robots", ())
-        if len(robots) != 1 or self._env.action_dim != 7 or robots[0].gripper.dof != 1:
+        # Official OffScreenRenderEnv exposes robots but keeps action_dim on env.
+        native = self._env if hasattr(self._env, "action_dim") else self._env.env
+        if len(robots) != 1 or native.action_dim != 7 or robots[0].gripper.dof != 1:
             raise ValueError(
                 "LIBERO action capabilities require one six-channel arm and one gripper"
             )

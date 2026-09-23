@@ -2152,6 +2152,10 @@ def test_capabilities_read_live_controller_and_refuse_changed_mode(tmp_path):
 
     env = _Env()
     env.action_dim = 7
+    # Match the official OffScreenRenderEnv boundary instead of requiring a
+    # forwarding attribute that only the constructed environment supplied.
+    env.env.action_dim = env.action_dim
+    del env.action_dim
     controller = SimpleNamespace(
         name="OSC_POSE",
         use_delta=True,
