@@ -12,12 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Immutable Workflow plans plus execution, scoring, and resume records."""
+"""Workflow records and their persistence, verified loading, and Robotics plans.
+
+Resume and report adapters share file verification here. Episode semantics remain
+in Reasoning; the reader reuses its validated projection to check the stored score.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import uuid
 from collections.abc import Mapping
@@ -38,10 +43,14 @@ from alphaapollo.common.trajectory.metrics import (
 from alphaapollo.reasoning.robotics.manifests import (
     ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION,
     ROBOTICS_RUN_MANIFEST_SCHEMA_VERSION,
+    EpisodeEvidenceRejection,
+    EpisodeProjection,
     EvaluationEvidence,
     RoboticsRunManifest,
     build_episode_evidence_payload,
-    project_episode_evidence,
+    robot_episode_fingerprint,
+    robot_episode_plan_digest,
+    validate_episode_evidence,
 )
 from alphaapollo.reasoning.runtime import AgentResult
 from alphaapollo.reasoning.verification import VerificationResult
@@ -57,6 +66,7 @@ if TYPE_CHECKING:
     from alphaapollo.workflows.data import Cell
 
 __all__ = [
+    "EpisodeReadback",
     "EvaluationEvidence",
     "ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION",
     "ROBOTICS_RUN_MANIFEST_SCHEMA_VERSION",
@@ -69,6 +79,11 @@ __all__ = [
     "WorkflowInput",
     "WorkflowResult",
     "load_run_record",
+    "read_episode",
+    "read_robotics_episode_plan",
+    "write_robotics_episode_plan",
+    "robotics_episode_schedule",
+    "robotics_artifact_coverage",
     "write_robot_episode_evidence",
     "write_robotics_run_manifest",
     "write_run_record",
@@ -816,23 +831,11 @@ def _evaluation_evidence_from_json(value: object) -> EvaluationEvidence | None:
 
 
 def _robot_episode_projection_matches(
-    record: RunRecord,
-    stored: Mapping[str, Any],
-    evidence: Mapping[str, Any],
-    *,
-    expected_fingerprint: str,
+    record: RunRecord, stored: Mapping[str, Any], projection: EpisodeProjection
 ) -> bool:
-    """Verify a Workflow score row against Reasoning's typed projection."""
-
+    """Compare the score row with the projection already validated by the reader."""
     evaluation = record.evaluation
     if evaluation is None:
-        return False
-    projection = project_episode_evidence(
-        evidence,
-        expected_fingerprint=expected_fingerprint,
-        evaluator_identity=stored.get("evaluator_identity"),
-    )
-    if projection is None:
         return False
     expected_record = {
         "problem_id": projection.episode_id,
@@ -902,6 +905,17 @@ def write_run_record(
     _write_json(path, payload)
 
 
+@dataclass(frozen=True)
+class EpisodeReadback:
+    """Verified record and optional Robotics evidence, or a structured rejection."""
+
+    record: RunRecord | None = None
+    projection: EpisodeProjection | None = None
+    accounting: dict[str, Any] | None = None
+    evidence: dict[str, Any] | None = None
+    rejection: EpisodeEvidenceRejection | None = None
+
+
 def load_run_record(
     path: Path,
     *,
@@ -916,14 +930,56 @@ def load_run_record(
     expected_formal_suites: tuple[str, ...] | None = None,
     allow_relocated_evidence: bool = False,
 ) -> RunRecord | None:
-    """Load one canonical result when all resume identities and projections match."""
+    """Return a verified record, or a cache miss for rejected persisted data."""
+    return _read_run_record(
+        path,
+        problem_id=problem_id,
+        identity_digest=identity_digest,
+        fingerprint=fingerprint,
+        evaluator_identity=evaluator_identity,
+        expected_trajectory_location=expected_trajectory_location,
+        expected_problem_index=expected_problem_index,
+        expected_suite_task_count=expected_suite_task_count,
+        expected_rollouts_per_task=expected_rollouts_per_task,
+        expected_formal_suites=expected_formal_suites,
+        allow_relocated_evidence=allow_relocated_evidence,
+    ).record
+
+
+def _read_run_record(
+    path: Path,
+    *,
+    problem_id: str,
+    identity_digest: str,
+    fingerprint: str,
+    evaluator_identity: str | None = None,
+    expected_trajectory_location: str | Path | None = None,
+    expected_problem_index: int | None = None,
+    expected_suite_task_count: int | None = None,
+    expected_rollouts_per_task: int | None = None,
+    expected_formal_suites: tuple[str, ...] | None = None,
+    allow_relocated_evidence: bool = False,
+) -> EpisodeReadback:
+    """Read each file once; hash and validate the exact same evidence bytes.
+
+    Cache callers discard rejection details. Reports retain them and may explicitly
+    relocate evidence, without following an absolute path from the stored record.
+    Optional execution accounting is computed only by the Episode report adapter.
+    """
+
+    def reject(code: str, location: str) -> EpisodeReadback:
+        return EpisodeReadback(rejection=EpisodeEvidenceRejection(code, location))
 
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+        data = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return reject("missing_record", "result.json")
+    except OSError:
+        return reject("unreadable_record", "result.json")
+    except (ValueError, UnicodeError):
+        return reject("invalid_json", "result.json")
     if not isinstance(data, Mapping):
-        return None
+        return reject("invalid_record", "result.json")
     if (
         data.get("result_schema_version") != RESULT_SCHEMA_VERSION
         or data.get("problem_id") != problem_id
@@ -931,11 +987,11 @@ def load_run_record(
         or data.get("problem_fingerprint") != fingerprint
         or (evaluator_identity is not None and data.get("evaluator_identity") != evaluator_identity)
     ):
-        return None
+        return reject("record_identity_mismatch", "result.json")
     try:
         record = _run_record_from_data(data, resumed=True)
     except (KeyError, TypeError, ValueError):
-        return None
+        return reject("invalid_record", "result.json")
     robotics_projection_expected = any(
         value is not None
         for value in (
@@ -945,66 +1001,276 @@ def load_run_record(
             expected_formal_suites,
         )
     )
-    if robotics_projection_expected and record.evaluation is None:
-        return None
-    if record.evaluation is not None:
-        if (
-            expected_problem_index is None
-            or expected_suite_task_count is None
-            or expected_rollouts_per_task is None
-            or expected_formal_suites is None
-            or not _projection_value_matches(record.problem_index, expected_problem_index)
-            or not _projection_value_matches(
-                record.evaluation.suite_task_count,
-                expected_suite_task_count,
-            )
-            or not _projection_value_matches(
-                record.evaluation.rollouts_per_task,
-                expected_rollouts_per_task,
-            )
-            or not _projection_value_matches(
-                record.evaluation.formal_suites,
-                expected_formal_suites,
-            )
-        ):
-            return None
+    if record.evaluation is None:
+        if robotics_projection_expected:
+            return reject("invalid_record", "result.json.evaluation")
+        return EpisodeReadback(record=record)
+    if (
+        expected_problem_index is None
+        or expected_suite_task_count is None
+        or expected_rollouts_per_task is None
+        or expected_formal_suites is None
+        or not _projection_value_matches(record.problem_index, expected_problem_index)
+        or not _projection_value_matches(
+            record.evaluation.suite_task_count, expected_suite_task_count
+        )
+        or not _projection_value_matches(
+            record.evaluation.rollouts_per_task, expected_rollouts_per_task
+        )
+        or not _projection_value_matches(record.evaluation.formal_suites, expected_formal_suites)
+    ):
+        return reject("record_projection_mismatch", "result.json.evaluation")
+    seconds = record.wall_seconds
+    if (
+        type(seconds) not in {int, float}
+        or seconds < 0
+        or (isinstance(seconds, float) and not math.isfinite(seconds))
+    ):
+        return reject("invalid_duration", "result.json.wall_seconds")
+    try:
         evidence_path = Path(record.trajectory_location)
         if expected_trajectory_location is not None:
             expected_path = Path(expected_trajectory_location).resolve()
-            try:
-                stored_path = evidence_path.resolve()
-            except (OSError, RuntimeError):
-                return None
-            if stored_path != expected_path and not allow_relocated_evidence:
-                return None
+            if not allow_relocated_evidence and evidence_path.resolve() != expected_path:
+                return reject("evidence_location_mismatch", "result.json.trajectory_location")
             evidence_path = expected_path
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return reject("invalid_location", "result.json.trajectory_location")
+    try:
+        content = evidence_path.read_bytes()
+    except FileNotFoundError:
+        return reject("missing_evidence", "episode.json")
+    except OSError:
+        return reject("unreadable_evidence", "episode.json")
+    try:
+        evidence = json.loads(content)
+    except (ValueError, UnicodeError):
+        return reject("invalid_json", "episode.json")
+    stored_evaluator = data.get("evaluator_identity")
+    if stored_evaluator is not None and (
+        not isinstance(stored_evaluator, str) or not stored_evaluator.strip()
+    ):
+        return reject("record_identity_mismatch", "result.json.evaluator_identity")
+    projection = validate_episode_evidence(
+        evidence, expected_fingerprint=fingerprint, evaluator_identity=stored_evaluator
+    )
+    if isinstance(projection, EpisodeEvidenceRejection):
+        return EpisodeReadback(rejection=projection)
+    if hashlib.sha256(content).hexdigest() != record.evaluation.evidence_digest:
+        return reject("digest_mismatch", "result.json.evaluation.evidence_digest")
+    if projection.episode_id != problem_id or not _robot_episode_projection_matches(
+        record, data, projection
+    ):
+        return reject("record_projection_mismatch", "result.json")
+    return EpisodeReadback(record=record, evidence=evidence, projection=projection)
+
+
+def read_episode(
+    root: Path, entry: dict, *, manifest_digest: str, evaluator_identity: str
+) -> EpisodeReadback:
+    """Paths come from the persisted plan, relative to its current root.
+
+    Absolute locations inside legacy RunRecords are never followed. The original
+    evidence bytes must still match the record's digest after relocation.
+    """
+
+    def reject(code: str, path: str) -> EpisodeReadback:
+        return EpisodeReadback(rejection=EpisodeEvidenceRejection(code, path))
+
+    root = root.resolve()
+    locations = {}
+    for name in ("result", "evidence"):
         try:
-            evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        if not isinstance(evidence, Mapping):
-            return None
-        episode = evidence.get("episode")
-        if not isinstance(episode, Mapping):
-            return None
-        try:
-            digest = _file_sha256(evidence_path)
-        except OSError:
-            return None
+            relative = Path(entry[name])
+            location = (root / relative).resolve()
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return reject("unsafe_location", name)
+        if relative.is_absolute() or not location.is_relative_to(root):
+            return reject("unsafe_location", name)
+        locations[name] = location
+    result = _read_run_record(
+        locations["result"],
+        problem_id=entry["episode"]["episode_id"],
+        identity_digest=manifest_digest,
+        fingerprint=entry["fingerprint"],
+        evaluator_identity=evaluator_identity,
+        expected_trajectory_location=locations["evidence"],
+        expected_problem_index=entry["index"],
+        expected_suite_task_count=entry["suite_task_count"],
+        expected_rollouts_per_task=entry["rollouts_per_task"],
+        expected_formal_suites=tuple(entry["formal_suites"]),
+        allow_relocated_evidence=True,
+    )
+    if result.rejection is not None:
+        return result
+    from alphaapollo.reasoning.robotics.accounting import project_robotics_accounting
+
+    return replace(
+        result,
+        record=replace(result.record, trajectory_location=entry["evidence"]),
+        accounting=project_robotics_accounting(result.evidence),
+    )
+
+
+def _robotics_plan_settings(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    profile = manifest["profile"]["resolved"]
+    memory = manifest["method"].get("memory")
+    return {
+        "seed_base": profile["simulator_seed"],
+        "rollouts_per_task": profile["rollouts_per_task"],
+        "decoding": {key: profile[key] for key in ("prediction_horizon", "replan_steps")},
+        "memory_policy": "off" if memory is None else "legacy_diagnostic",
+        "memory": None
+        if memory is None
+        else {
+            key: memory.get(key, False if key == "cross_run" else None)
+            for key in ("mode", "cross_run", "profile", "top_k", "outcome_projection")
+        },
+    }
+
+
+def write_robotics_episode_plan(
+    root: Path, entries: list[dict[str, Any]], manifest: RoboticsRunManifest
+) -> None:
+    """Publish the complete plan before execution, using resolved manifest settings."""
+    _write_json(
+        root / "episode_plan.json",
+        {
+            "schema_version": 1,
+            "run_manifest_digest": manifest.digest,
+            "entries": entries,
+            **_robotics_plan_settings(manifest.to_json()),
+        },
+    )
+
+
+def _robotics_plan_digest(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        ).encode()
+    ).hexdigest()
+
+
+def robotics_episode_schedule(entries: list[dict]) -> tuple:
+    return tuple(
+        tuple(
+            entry["episode"][key]
+            for key in (
+                "episode_id",
+                "suite",
+                "task_uid",
+                "task_index",
+                "rollout_index",
+                "initial_state_index",
+            )
+        )
+        for entry in entries
+    )
+
+
+def read_robotics_episode_plan(root: Path) -> tuple[dict, dict]:
+    """Verify the complete planned schedule against its existing RunManifest."""
+    manifest = json.loads((root / "run_manifest.json").read_bytes())
+    plan = json.loads((root / "episode_plan.json").read_bytes())
+    if not isinstance(plan, dict) or plan.get("schema_version") != 1:
+        raise ValueError("unsupported Episode plan")
+    if plan.get("run_manifest_digest") != _robotics_plan_digest(manifest):
+        raise ValueError("Episode plan RunManifest digest mismatch")
+    entries = plan.get("entries")
+    if not isinstance(entries, list) or len(entries) != manifest["schedule"]["episode_count"]:
+        raise ValueError("Episode plan count differs from RunManifest")
+    if robot_episode_plan_digest([entry["episode"] for entry in entries]) != manifest[
+        "schedule"
+    ].get("episode_specs_sha256"):
+        raise ValueError("Episode plan inputs differ from RunManifest")
+    schedule = robotics_episode_schedule(entries)
+    if (
+        len({row[0] for row in schedule}) != len(schedule)
+        or _robotics_plan_digest(schedule) != manifest["schedule"]["schedule_sha256"]
+    ):
+        raise ValueError("Episode plan schedule differs from RunManifest")
+    if any(plan[key] != value for key, value in _robotics_plan_settings(manifest).items()):
+        raise ValueError("Episode plan report configuration differs from RunManifest")
+    profile = manifest["profile"]["resolved"]
+    suites = {suite["name"]: suite for suite in profile["suites"]}
+    formal_execution = (
+        manifest["requested_scope"] == "formal"
+        and manifest["deployment"].get("observed", {}).get("checkpoint_identity_verified") is True
+    )
+    formal_suites = (
+        [suite["name"] for suite in profile["suites"] if suite["formal_score"]]
+        if formal_execution
+        else []
+    )
+    for index, entry in enumerate(entries):
+        episode = entry["episode"]
         if (
-            evidence.get("episode_evidence_schema_version") != ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION
-            or (
-                evaluator_identity is not None
-                and evidence.get("evaluator_identity") != evaluator_identity
-            )
-            or episode.get("episode_id") != problem_id
-            or digest != record.evaluation.evidence_digest
-            or not _robot_episode_projection_matches(
-                record,
-                data,
-                evidence,
-                expected_fingerprint=fingerprint,
-            )
+            entry["index"] != index
+            or entry["fingerprint"] != robot_episode_fingerprint(episode)
+            or episode["run_manifest_digest"] != plan["run_manifest_digest"]
+            or episode["driver_identity"] != manifest["method_identity"]
         ):
-            return None
-    return record
+            raise ValueError("Episode plan identity/fingerprint mismatch")
+        if (
+            entry["suite_task_count"] != suites[episode["suite"]]["task_count"]
+            or entry["rollouts_per_task"] != profile["rollouts_per_task"]
+        ):
+            raise ValueError("Episode plan denominator differs from RunManifest")
+        if entry["formal_suites"] != formal_suites or episode["formal_scope"] != (
+            formal_execution and suites[episode["suite"]]["formal_score"]
+        ):
+            raise ValueError("Episode plan formal scope differs from RunManifest")
+        cache_key = _robotics_plan_digest(
+            {
+                "run_manifest_digest": plan["run_manifest_digest"],
+                "episode_fingerprint": entry["fingerprint"],
+            }
+        )
+        if (
+            entry["result"] != f"episodes/{cache_key}/result.json"
+            or entry["evidence"] != f"episodes/{cache_key}/episode.json"
+        ):
+            raise ValueError("Episode plan record location mismatch")
+    return manifest, plan
+
+
+def robotics_artifact_coverage(evidence: dict, artifact_root: Path | None) -> dict:
+    """Verify referenced artifact bytes without opening a writable ArtifactStore."""
+    references = {}
+
+    def visit(value):
+        if isinstance(value, dict):
+            identity, digest = value.get("id"), value.get("hash")
+            if isinstance(identity, str) and isinstance(digest, str) and len(digest) == 64:
+                references[identity] = digest
+            for item in value.values():
+                visit(item)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+
+    visit(evidence)
+    rows = []
+    for identity, digest in sorted(references.items()):
+        status = "unavailable"
+        if identity != digest or any(c not in "0123456789abcdef" for c in digest):
+            status = "invalid_reference"
+        elif artifact_root is not None:
+            location = artifact_root / digest[:2] / digest
+            try:
+                if not location.resolve().is_relative_to(artifact_root.resolve()):
+                    status = "invalid_location"
+                else:
+                    status = "available" if _file_sha256(location) == digest else "digest_mismatch"
+            except OSError:
+                status = "missing"
+        rows.append({"id": identity, "status": status})
+    return {
+        "status": "not_applicable"
+        if not rows
+        else "complete"
+        if all(r["status"] == "available" for r in rows)
+        else "partial",
+        "references": rows,
+    }

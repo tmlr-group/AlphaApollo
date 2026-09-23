@@ -27,12 +27,10 @@ alphaapollo/workflows/
 │   ├── providers.py  # VLA construction; resolved perception options, construction, identity.
 │   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
 │   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
-│   ├── readback.py   # Validates persisted Episode plans, evidence, and result records.
-│   ├── report.py     # Shared online/offline Robotics reports and read-only diagnostics.
 │   ├── workflow.py   # Shared WorkflowExecutor adapter within a borrowed Episode.
 │   └── ensemble.py   # Independent replicas, output selection, and aggregation.
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
-├── records.py        # Workflow input/result records and repeated-run scoring records.
+├── records.py        # Record persistence, verified reads, and saved Robotics plans.
 ├── executor.py       # Executes one Workflow graph over public WorkflowInput values.
 ├── memory/           # The memory subsystem behind one package boundary.
 │   ├── __init__.py   # Core working/persistent memory; the public entry point (#311).
@@ -40,7 +38,7 @@ alphaapollo/workflows/
 │   ├── unified.py    # One adapter over the three domain projections (#352).
 │   ├── bio.py        # Bio projection.
 │   ├── robotics.py   # Robotics projection.
-│   ├── episode.py    # Robotics evaluation-route episode memory (#372).
+│   ├── episode.py    # Robotics Episode memory and read-only journal diagnostics.
 │   ├── verification.py # Verification memory.
 │   └── _journal.py   # Crash-tolerant JSONL parsing shared by Workflow and Bio memory.
 ├── scoring.py        # Runs one seeded cell, then grades and reduces metrics out of loop.
@@ -359,8 +357,11 @@ described in [the Episode memory handoff](../../docs/design/robotics-episode-mem
 
 Robotics offline reporting is available through
 `python -m alphaapollo.workflows.report RUN_DIRECTORY --output REPORT_DIRECTORY`.
-`report.py` owns the CLI; `_robotics/readback.py` owns validated plan and Episode
-file readback shared with exporters;
-`_robotics/report.py` consumes it for planned coverage, accounting, artifact and
-read-only memory diagnostics. See the
+`report.py` owns the CLI, shared online/offline report assembly and rendering.
+`records.py` owns saved-plan I/O and the single verified reader used by both
+cache loading and Episode readback. It reads each file once and hashes the same
+evidence bytes it validates. Cache loading retains strict path checks and returns
+`None` for rejected records; report/exporter readback explicitly permits relocation
+and retains structured rejection details. `memory/episode.py` interprets journal
+diagnostics without constructing a session or recovering writes. See the
 [execution readback contract](../../docs/design/robotics-execution-readback.md).

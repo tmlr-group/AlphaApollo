@@ -553,7 +553,7 @@ def _run_robotics_evaluation_replica(
             return record
 
         # Save the complete schedule before execution so an absent task is visible offline.
-        from alphaapollo.workflows.records import _write_json
+        from alphaapollo.workflows.records import write_robotics_episode_plan
 
         plan_entries = []
         for index, spec in enumerate(episodes):
@@ -570,30 +570,7 @@ def _run_robotics_evaluation_replica(
                     "formal_suites": list(formal_suites),
                 }
             )
-        _write_json(
-            root / "episode_plan.json",
-            {
-                "schema_version": 1,
-                "run_manifest_digest": run_identity,
-                "entries": plan_entries,
-                "seed_base": profile.simulator_seed,
-                "rollouts_per_task": profile.rollouts_per_task,
-                "decoding": {
-                    "prediction_horizon": profile.prediction_horizon,
-                    "replan_steps": profile.replan_steps,
-                },
-                "memory_policy": "off" if normalized.memory is None else "legacy_diagnostic",
-                "memory": None
-                if normalized.memory is None
-                else {
-                    "mode": normalized.memory.mode,
-                    "cross_run": normalized.memory.cross_run,
-                    "profile": normalized.memory.profile,
-                    "top_k": normalized.memory.top_k,
-                    "outcome_projection": "controller_v1",
-                },
-            },
-        )
+        write_robotics_episode_plan(root, plan_entries, manifest)
 
         records = RoboticsEvaluator[RunRecord](
             method=resources.evaluation_method,  # type: ignore[arg-type]
@@ -605,12 +582,12 @@ def _run_robotics_evaluation_replica(
             numpy_seed=profile.numpy_seed,
         ).evaluate(episodes)
 
-    from alphaapollo.workflows._robotics.report import build_evidence_report, format_evidence_report
+    from alphaapollo.workflows.report import build_report_from_directory, format_report_markdown
 
-    report = build_evidence_report(
+    report = build_report_from_directory(
         root, resumed_episode_ids={record.problem_id for record in records if record.resumed}
     )
     report_name = normalized.scoring.report_name if normalized.scoring else "report.json"
     (root / report_name).write_text(json.dumps(report, indent=2), encoding="utf-8")
-    (root / "report.md").write_text(format_evidence_report(report), encoding="utf-8")
+    (root / "report.md").write_text(format_report_markdown(report), encoding="utf-8")
     return report
