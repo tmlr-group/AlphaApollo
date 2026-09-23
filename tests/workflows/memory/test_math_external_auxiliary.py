@@ -155,7 +155,7 @@ def test_pinned_ada_stagnation_uses_same_native_harness_and_journals_evidence(
             timed_out=is_failed_attempt and failure == "timeout",
         )
 
-    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.cli._spawn", spawn)
+    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.cli.host_cli_runner", spawn)
     (result,) = run_workflow(config)
     assert result.status == "completed"
     assert stagnation_checks
