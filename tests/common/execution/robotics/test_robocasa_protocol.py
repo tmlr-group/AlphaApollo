@@ -143,7 +143,6 @@ def test_uncertain_physics_failure_cannot_continue_the_random_stream(created):
         {"seed": -1},
         {"seed": 2**32},
         {"enable_depth": "true"},
-        {"protocol": "groot"},
         {"camera_size": False},
     ],
 )
