@@ -447,6 +447,22 @@ class PiSession:
         if not blocks:
             return initial_prompt
 
+        if (
+            self._bridged
+            and self._tool_mode == "no_builtin"
+            and any(block["type"] == "image" for block in blocks)
+        ):
+            initial_prompt += (
+                "\n\nObservation images are attached directly to the model input. "
+                "Subsequent observation images arrive in tool results. "
+                "Artifact references are identifiers, not local image filenames. "
+                "Use the supplied image content; do not search the host filesystem "
+                "for these observation images or run recursive searches from / "
+                "or shared mount roots. "
+                "If an image is unavailable, report the missing observation instead "
+                "of searching for a replacement or inventing visual evidence."
+            )
+
         document = _initial_content_document(blocks)
         resolved_workspace = workspace.resolve()
         resolved_workspace.mkdir(parents=True, exist_ok=True)

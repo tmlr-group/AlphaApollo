@@ -263,10 +263,10 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
                 raise ConfigError("external robotics session.model must match runtime model")
             if runtime_options["agent"] == "pi" and not session.get("provider"):
                 raise ConfigError("external Pi robotics requires session.provider")
-            if runtime_options["agent"] == "codex_app_server":
+            if runtime_options["agent"] in {"codex_app_server", "pi"}:
                 where = f"runtime {runtime_name!r}"
                 runtime_resources._probe_external_session(
-                    "codex_app_server",
+                    runtime_options["agent"],
                     runtime_resources._external_session_options(
                         runtime, granted, where=where, environment_backed=True
                     ),
