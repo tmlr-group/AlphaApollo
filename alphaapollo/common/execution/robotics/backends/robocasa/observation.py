@@ -3,107 +3,98 @@
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 
-"""Convert RoboCasa images, robot state and metric depth for Apollo."""
+"""Convert RoboCasa images, robot state and metric depth for Apollo.
+
+Encoding, depth-pixel reading, camera calibration and depth-map refresh live
+in the shared :mod:`backends.imaging` kit; this module keeps only what is
+RoboCasa-specific: the field projection (``_CAMERAS``/``_STATE`` mirror the
+pinned upstream wrapper schema -- a harness key rename breaks here), the
+world-frame EEF composition, and the Observation owner of the per-episode
+camera and depth caches.
+"""
 
 from __future__ import annotations
 
-import logging
-import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
+from alphaapollo.common.execution.robotics.backends import imaging
 from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
+from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError
 from alphaapollo.common.execution.robotics.schemas import (
     RobotGroundedPoint,
     RobotObservation,
     RobotTask,
 )
 
-logger = logging.getLogger(__name__)
-
-
-ImageEncoder = Callable[[Any], bytes]
-DepthConverter = Callable[[Any, Any], Any]
+ImageEncoder = imaging.ImageEncoder
+DepthConverter = imaging.DepthConverter
 Clock = Callable[[], str]
 
 
-def _utc_now() -> str:
+def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _camera_metadata(environment: Any, raw: Any) -> dict[str, Any]:
-    """Best-effort intrinsics/extrinsics per observed camera for geometric tools.
-
-    Camera names and render sizes are derived from the observation's image
-    keys, so this tracks whatever camera set the RoboCasa scene exposes.
-    Absent metadata is not an error: inspection tools report it as unavailable.
-    """
-
-    try:
-        from robosuite.utils import camera_utils
-    except ImportError:
-        return {}
-    sim = getattr(environment, "sim", None)
-    if sim is None or not isinstance(raw, Mapping):
-        return {}
-    cameras: dict[str, Any] = {}
-    for key, value in raw.items():
-        name = str(key)
-        if not (name.endswith("_image") or name.endswith("_rgb")):
-            continue
-        shape = getattr(value, "shape", None)
-        if not shape or len(shape) < 2:
-            continue
-        camera_name = name.rsplit("_", 1)[0]
-        height, width = int(shape[0]), int(shape[1])
-        try:
-            intrinsics = camera_utils.get_camera_intrinsic_matrix(sim, camera_name, height, width)
-            extrinsics = camera_utils.get_camera_extrinsic_matrix(sim, camera_name)
-        except Exception:  # noqa: BLE001 - a missing camera only skips its metadata
-            continue
-        cameras[name] = {
-            "name": camera_name,
-            "height": height,
-            "width": width,
-            "intrinsics": [[float(v) for v in row] for row in intrinsics],
-            "extrinsics": [[float(v) for v in row] for row in extrinsics],
-        }
-    return cameras
-
-
-def _encode_png(image: Any) -> bytes:
-    """Encode an RGB observation without importing robotics extras at module load."""
-
-    try:
-        import imageio.v3 as iio
-        import numpy as np
-    except ImportError as exc:
-        raise RuntimeError(
-            "RoboCasa image encoding requires the optional robotics dependencies"
-        ) from exc
-    array = np.asarray(image)
-    if array.ndim != 3 or array.shape[-1] != 3:
-        raise ValueError(f"RoboCasa RGB image must have HxWx3 shape, got {array.shape}")
-    if array.dtype != np.uint8:
-        array = array.astype(np.uint8)
-    return iio.imwrite("<bytes>", array, extension=".png")
-
-
-def _json_value(value: Any, *, path: str) -> Any:
+def json_value(value: Any, *, path: str) -> Any:
     if hasattr(value, "tolist") and callable(value.tolist):
         value = value.tolist()
     elif hasattr(value, "item") and callable(value.item):
         value = value.item()
     if isinstance(value, Mapping):
-        value = {str(key): _json_value(item, path=f"{path}.{key}") for key, item in value.items()}
-    elif isinstance(value, tuple):
-        value = [_json_value(item, path=f"{path}[]") for item in value]
-    elif isinstance(value, list):
-        value = [_json_value(item, path=f"{path}[]") for item in value]
+        value = {str(key): json_value(item, path=f"{path}.{key}") for key, item in value.items()}
+    elif isinstance(value, (tuple, list)):
+        value = [json_value(item, path=f"{path}[]") for item in value]
     require_json_value(value, path=path)
     return value
+
+
+# Binding points: the adapter's defaults (``_utc_now``/``_encode_png``) and
+# the tests' ``_camera_metadata`` monkeypatch seam.
+_utc_now = utc_now
+_encode_png = imaging.encode_png
+_camera_metadata = imaging.camera_metadata
+
+# Official Gym wrapper field names -> Apollo observation roles.
+_CAMERAS = (
+    ("video.robot0_agentview_left", "robot0_agentview_left_image"),
+    ("video.robot0_agentview_right", "robot0_agentview_right_image"),
+    ("video.robot0_eye_in_hand", "robot0_eye_in_hand_image"),
+)
+_STATE = (
+    ("state.end_effector_position_relative", "robot0_base_to_eef_pos"),
+    ("state.end_effector_rotation_relative", "robot0_base_to_eef_quat"),
+    ("state.gripper_qpos", "robot0_gripper_qpos"),
+    ("state.base_position", "robot0_base_pos"),
+    ("state.base_rotation", "robot0_base_quat"),
+)
+
+
+def project(raw: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+    """Project one official wrapper observation onto Apollo roles.
+
+    Returns the projected fields (including the composed world-frame EEF
+    pose) and the wrapper's live-sampled task instruction.
+    """
+    instruction = raw.get("annotation.human.task_description")
+    if not isinstance(instruction, str) or not instruction.strip():
+        raise RobotEvidenceError("RoboCasa wrapper observation lacks its sampled instruction")
+    projected: dict[str, Any] = {}
+    for source, role in _CAMERAS:
+        if raw.get(source) is None:
+            raise RobotEvidenceError(f"RoboCasa wrapper observation is missing {source}")
+        projected[role] = raw[source]
+        depth = raw.get(f"{source}_depth")
+        if depth is not None:
+            projected[role.removesuffix("_image") + "_depth"] = depth
+    for source, target in _STATE:
+        if source not in raw:
+            raise RobotEvidenceError(f"RoboCasa wrapper observation is missing {source}")
+        projected[target] = raw[source]
+    add_world_eef_pose(projected)
+    return projected, instruction
 
 
 def _default_depth_converter(environment: Any, depth: Any) -> Any:
@@ -125,7 +116,7 @@ class Observation:
 
     def back_project(self, *, camera: str, pixel_x: int, pixel_y: int) -> RobotGroundedPoint:
         """Ground one raw camera pixel against the current metric depth."""
-        self._require_active("back_project")
+        self._active("back_project")
         if not self._enable_depth:
             raise RuntimeError("RoboCasa metric depth is disabled; set enable_depth=true")
         depth = self._depth_maps.get(camera)
@@ -133,14 +124,14 @@ class Observation:
             raise RuntimeError(f"current RoboCasa observation has no depth for camera {camera!r}")
         camera_meta = self._cameras.get(camera)
         if not isinstance(camera_meta, Mapping):
-            raise ValueError(f"unknown camera {camera!r}; available: {sorted(self._depth_maps)}")
+            raise ValueError(f"unknown camera {camera!r}; available: {sorted(self._cameras)}")
         width = int(camera_meta["width"])
         height = int(camera_meta["height"])
         if not 0 <= pixel_x < width or not 0 <= pixel_y < height:
             raise ValueError(
                 f"pixel ({pixel_x}, {pixel_y}) is outside camera {camera!r} image {width}x{height}"
             )
-        depth_m = self._depth_value(depth, pixel_x=pixel_x, pixel_y=pixel_y)
+        depth_m = imaging.depth_pixel(depth, pixel_x=pixel_x, pixel_y=pixel_y)
         observation = self.observe()
         return ground_metric_depth(
             camera=camera,
@@ -154,7 +145,7 @@ class Observation:
             depth_m=depth_m,
             intrinsics=camera_meta["intrinsics"],
             camera_to_world=camera_meta["extrinsics"],
-            steps_used=self._steps_used,
+            steps_used=self.steps_used,
             observation_timestamp=observation.timestamp,
         )
 
@@ -163,18 +154,20 @@ class Observation:
         raw: Any,
         *,
         task: RobotTask | None,
-        cameras: Mapping[str, Any] | None = None,
-        environment: Any | None = None,
-        environment_metadata: Mapping[str, Any] | None = None,
+        cameras: Mapping[str, Any],
+        environment: Any,
+        environment_metadata: Mapping[str, Any],
     ) -> RobotObservation:
         if not isinstance(raw, Mapping):
             raise TypeError("RoboCasa observation must be a mapping")
-        resolved_cameras = self._cameras if cameras is None else cameras
-        depth_warnings = self._update_depth_maps(
+        maps, depth_warnings = imaging.refresh_depth_maps(
             raw,
-            environment=environment or self._native,
-            cameras=resolved_cameras,
+            environment=environment,
+            cameras=cameras,
+            enabled=self._enable_depth,
+            converter=self._depth_converter,
         )
+        self._depth_maps = maps
         state: dict[str, Any] = {}
         artifact_refs: list[ArtifactRef] = []
         artifact_roles: dict[str, str] = {}
@@ -202,7 +195,7 @@ class Observation:
                 artifact_refs.append(ref)
                 artifact_roles[name] = ref.id
                 continue
-            state[name] = _json_value(value, path=f"$.state.{name}")
+            state[name] = json_value(value, path=f"$.state.{name}")
         metadata: dict[str, Any] = {
             "backend": "harness",
             "artifact_roles": artifact_roles,
@@ -210,15 +203,13 @@ class Observation:
         # The per-episode environment block (orientation, identity, scene)
         # rides every observation; on later steps it is the stored episode
         # metadata from reset.
-        episode_environment = environment_metadata or self._native_metadata
-        if episode_environment is not None:
-            metadata["environment"] = dict(episode_environment)
+        metadata["environment"] = dict(environment_metadata)
         # Pin the contract shape both in-process backends publish: robot state
         # nests under state.proprio (matching LIBERO), so consumers never need
         # to guess between nested and flat layouts.
         state = {"proprio": state}
-        if resolved_cameras:
-            metadata["cameras"] = dict(resolved_cameras)
+        if cameras:
+            metadata["cameras"] = dict(cameras)
         if depth_warnings:
             metadata["depth_warnings"] = depth_warnings
         if task is not None:
@@ -230,80 +221,29 @@ class Observation:
             backend_metadata=metadata,
         )
 
-    @staticmethod
-    def _depth_value(depth: Any, *, pixel_x: int, pixel_y: int) -> float:
-        try:
-            value = depth[pixel_y][pixel_x]
-        except (IndexError, KeyError, TypeError) as exc:
-            raise ValueError("depth buffer does not match the advertised camera size") from exc
-        if hasattr(value, "item") and callable(value.item):
-            value = value.item()
-        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-            if len(value) != 1:
-                raise ValueError("depth pixels must be scalar or single-channel")
-            value = value[0]
-        depth_m = float(value)
-        if not math.isfinite(depth_m) or depth_m <= 0:
-            raise ValueError(f"invalid metric depth {depth_m!r} at pixel ({pixel_x}, {pixel_y})")
-        return depth_m
-
-    def _update_depth_maps(
-        self,
-        raw: Mapping[str, Any],
-        *,
-        environment: Any,
-        cameras: Mapping[str, Any],
-    ) -> list[str]:
-        """Refresh the backend-private depth maps, degrading instead of raising.
-
-        Depth is an opt-in grounding side channel. A conversion fault must cost
-        the episode its ``back_project`` support for that camera, never the
-        camera images, the proprio state, or the terminal transition that the
-        observation carries, so failures are reported and the camera is simply
-        left ungrounded.
-        """
-
-        self._depth_maps = {}
-        if not self._enable_depth:
-            return []
-        maps: dict[str, Any] = {}
-        warnings: list[str] = []
-        for key, value in raw.items():
-            name = str(key)
-            if not name.endswith("_depth") or value is None:
-                continue
-            base = name[: -len("_depth")]
-            camera = next(
-                (
-                    candidate
-                    for candidate in (f"{base}_image", f"{base}_rgb", base)
-                    if candidate in cameras
-                ),
-                None,
-            )
-            if camera is None:
-                continue
-            if environment is None:
-                warnings.append(
-                    f"{camera}: RoboCasa environment is unavailable for depth conversion"
-                )
-                continue
-            try:
-                maps[camera] = self._depth_converter(environment, value)
-            except Exception as exc:  # noqa: BLE001 - optional grounding data degrades
-                warnings.append(f"{camera}: {type(exc).__name__}: {exc}")
-        self._depth_maps = maps
-        for warning in warnings:
-            logger.warning("RoboCasa depth unavailable (%s)", warning)
-        return warnings
+    def _refresh_cameras(self, environment: Any, projected: Mapping[str, Any]) -> None:
+        """Refresh the calibration cache this mixin owns."""
+        self._cameras = _camera_metadata(environment, projected)
 
     def _convert_observation_after_step(
-        self, raw: Any, *, task: RobotTask | None
+        self,
+        raw: Any,
+        *,
+        task: RobotTask | None,
+        cameras: Mapping[str, Any],
+        environment: Any,
+        environment_metadata: Mapping[str, Any],
     ) -> RobotObservation:
         """Publish the post-step state even when optional image storage fails."""
 
         try:
-            return self._convert_observation(raw, task=task)
+            return self._convert_observation(
+                raw,
+                task=task,
+                cameras=cameras,
+                environment=environment,
+                environment_metadata=environment_metadata,
+            )
         except Exception as exc:
             if not isinstance(raw, Mapping):
                 raise
@@ -317,7 +257,7 @@ class Observation:
                 if name.endswith("_image") or name.endswith("_rgb") or name.endswith("_depth"):
                     continue
                 try:
-                    state[name] = _json_value(value, path=f"$.state.{name}")
+                    state[name] = json_value(value, path=f"$.state.{name}")
                 except Exception:
                     dropped.append(name)
             metadata: dict[str, Any] = {
@@ -327,10 +267,9 @@ class Observation:
                     f"observation conversion failed: {type(exc).__name__}: {exc}"
                 ),
             }
-            if self._native_metadata is not None:
-                metadata["environment"] = dict(self._native_metadata)
-            if self._cameras:
-                metadata["cameras"] = self._cameras
+            metadata["environment"] = dict(environment_metadata)
+            if cameras:
+                metadata["cameras"] = dict(cameras)
             if task is not None:
                 metadata["task_id"] = task.task_id
             if dropped:

@@ -314,7 +314,13 @@ def test_unsupported_mobile_control_never_steps(mobile_episode, fault):
     elif fault == "absolute_arm":
         composite.part_controllers["right"].input_type = "absolute"
     elif fault == "missing_pose":
-        backend._observation = backend._convert_observation({}, task=_task())
+        backend._observation = backend._convert_observation(
+            {},
+            task=_task(),
+            cameras={},
+            environment=None,
+            environment_metadata={"environment": {}},
+        )
     with pytest.raises(RobotProtocolError):
         backend.execute(_pose())
     assert env.actions == []

@@ -92,7 +92,7 @@ def test_loaders_keep_origin_revision_and_cleanliness_checks(monkeypatch, tmp_pa
             " M tracked.py" if failure == "dirty" else "",
         ]
     )
-    monkeypatch.setattr(backend.subprocess, "check_output", lambda *args, **kwargs: next(outputs))
+    monkeypatch.setattr(backend, "git_output", lambda *args, **kwargs: next(outputs))
     with pytest.raises(RobotEvidenceError, match="clean"):
         backend.resolve("vla_eval.benchmarks.robocasa365.benchmark", "RoboCasa365Benchmark")
 
