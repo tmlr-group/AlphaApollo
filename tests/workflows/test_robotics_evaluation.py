@@ -1473,3 +1473,56 @@ def test_execution_accounting_reads_persisted_occurrences_without_inventing_mode
     assert resumed["accounting"]["episodes"] == report["accounting"]["episodes"]
     assert len(resumed["accounting"]["resumed_episode_ids"]) == 2
     assert resumed["accounting"]["current_run_totals"] is None
+
+
+@pytest.mark.parametrize(
+    "field,code",
+    [
+        ("local_wall_seconds", "invalid_duration"),
+        ("reported_wall_seconds", "invalid_service_receipt"),
+    ],
+)
+def test_accounting_duration_overflow_does_not_abort_resumed_report(tmp_path, field, code):
+    from alphaapollo.reasoning.robotics.accounting import project_robotics_accounting
+
+    config = parse_run_config(_raw_config(tmp_path))
+    original = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    payload = json.loads(path.read_bytes())
+    execution = payload["execution"]
+    rows = execution["boundaries"]["occurrences"]
+    target = rows[0]
+    if field == "reported_wall_seconds":
+        parent = execution["episode_execution_id"]
+        for kind in ("adapter", "policy_client"):
+            identity = f"{execution['episode_execution_id']}/occurrence/{len(rows) + 1}"
+            rows.append(
+                {
+                    "id": identity,
+                    "parent_id": parent,
+                    "kind": kind,
+                    "producer": "alphaapollo",
+                    "status": "returned",
+                    "local_wall_seconds": 0.0,
+                }
+            )
+            parent = identity
+        target = rows[-1]["service_receipt"] = {
+            "schema_version": 1,
+            "id": "test-receipt",
+            "status": "returned",
+            "producer": "alphaapollo.openpi",
+            "boundary": "server_policy_infer",
+            "reported_wall_seconds": 0.0,
+        }
+    assert project_robotics_accounting(payload)["status"] == "available"
+    target[field] = 10**400
+    _rewrite_evidence_with_matching_digest(path, payload)
+
+    resumed = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    assert resumed["overall"] == original["overall"]
+    assert len(resumed["accounting"]["resumed_episode_ids"]) == 2
+    accounting = resumed["accounting"]["episodes"][payload["episode"]["episode_id"]]
+    assert accounting["status"] == "rejected"
+    assert accounting["rejection"]["code"] == code
+    assert all(metric["value"] is None for metric in accounting["metrics"].values())
