@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from alphaapollo.workflows._robotics import run as run_module
+from alphaapollo.workflows._robotics.readback import EpisodeReadback, read_episode
 from alphaapollo.workflows._robotics.run import (
     build_robotics_episode_plan as build_robotics_episode_plan,
 )
@@ -23,7 +24,12 @@ from alphaapollo.workflows.config import ConfigError, RunConfig, coerce_config
 from alphaapollo.workflows.records import WorkflowInput
 from alphaapollo.workflows.resources import validate_composition_config
 
-__all__ = ["build_robotics_episode_plan", "run_robotics_evaluation"]
+__all__ = [
+    "EpisodeReadback",
+    "read_episode",
+    "build_robotics_episode_plan",
+    "run_robotics_evaluation",
+]
 
 
 def run_robotics_evaluation(

@@ -914,12 +914,15 @@ def load_run_record(
     expected_suite_task_count: int | None = None,
     expected_rollouts_per_task: int | None = None,
     expected_formal_suites: tuple[str, ...] | None = None,
+    allow_relocated_evidence: bool = False,
 ) -> RunRecord | None:
     """Load one canonical result when all resume identities and projections match."""
 
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return None
+    if not isinstance(data, Mapping):
         return None
     if (
         data.get("result_schema_version") != RESULT_SCHEMA_VERSION
@@ -972,7 +975,7 @@ def load_run_record(
                 stored_path = evidence_path.resolve()
             except (OSError, RuntimeError):
                 return None
-            if stored_path != expected_path:
+            if stored_path != expected_path and not allow_relocated_evidence:
                 return None
             evidence_path = expected_path
         try:

@@ -83,8 +83,8 @@ can later be recovered and committed; the historical diagnostic is not rewritten
 
 ## D integration and remaining boundaries
 
-Add diagnostic projection together with its actual report/export consumer, rather
-than publishing an unused reader first. Reuse `memory._journal.read_journal_records`
+`workflows.robotics_report` now projects diagnostics with its actual report
+consumer. It reuses `memory._journal.read_journal_records`
 for JSONL framing: it preserves complete records before a torn final append,
 including a partial UTF-8 character, and rejects malformed complete records.
 Reading must not construct `WorkflowMemorySession`, because construction can

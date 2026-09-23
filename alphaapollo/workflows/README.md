@@ -354,3 +354,10 @@ implementation.
 
 Robotics evaluation memory configuration and existing diagnostic evidence are
 described in [the Episode memory handoff](../../docs/design/robotics-episode-memory-handoff.md).
+
+Robotics offline reporting is available through
+`python -m alphaapollo.workflows.robotics_report RUN_DIRECTORY --output REPORT_DIRECTORY`.
+`_robotics/readback.py` owns validated file readback shared with exporters;
+`robotics_report.py` consumes it for planned coverage, accounting, artifact and
+read-only memory diagnostics. See the
+[execution readback contract](../../docs/design/robotics-execution-readback.md).
