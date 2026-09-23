@@ -798,3 +798,10 @@ Use the `robocasa365_openpi_pi05_direct.yaml` or
 `robocasa365_openpi_pi05_agentic.yaml` run leaf. Existing fixed-scene prepared
 datasets must be rebuilt. Evaluation is serial; begin at rollout zero and do
 not resume a partially consumed task stream.
+
+## RoboDojo integration pilot
+
+The [RoboDojo guide](ROBODOJO.md) describes the single-episode GPT hybrid
+Workflow using the existing `control_arm` and `vla_act` names. It connects to
+the pinned external native worker and pi05 server. Dual-arm contracts have CPU
+tests; live Isaac Sim and formal benchmark evaluation remain unverified.

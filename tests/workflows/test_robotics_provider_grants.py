@@ -65,8 +65,8 @@ def test_unused_configured_provider_is_not_acquired_and_used_provider_closes_onc
     original = getattr(factory_owner, factory_name)
     closed = []
 
-    def tracked(resource):
-        provider = original(resource)
+    def tracked(resource, **kwargs):
+        provider = original(resource, **kwargs)
         provider.close = lambda: closed.append(provider)
         return provider
 
@@ -143,8 +143,8 @@ def test_partial_provider_failure_closes_acquired_provider_and_episode(monkeypat
         acquired.append(backend)
         return backend
 
-    def tracked(resource):
-        provider = original(resource)
+    def tracked(resource, **kwargs):
+        provider = original(resource, **kwargs)
         provider.close = lambda: closed.append(provider)
         return provider
 

@@ -1,0 +1,107 @@
+# Single-episode integration pilot. This is an ordinary Workflow, not a formal
+# robotics_evaluation profile or the single-arm GPT proposal-review recipe.
+version: 1
+workflow:
+  version: 1
+  name: robodojo_gpt_hybrid_pilot
+  roles:
+    - id: robot_agent
+      target: robot_agent
+      tools: [control_arm, vla_act]
+      system_prompt: |
+        You control a dual-arm ARX-X5 robot in RoboDojo. Complete the original
+        task using only control_arm and vla_act, one call at a time. Both tools
+        act on the same episode. Never reset, replay an uncertain action, or
+        assume a commanded pose was reached.
+
+        The observations contain upright fixed, left-wrist and right-wrist RGB.
+        These images are not mirrored or flipped. observation.proprio.arms
+        contains the measured left/right arm poses and joint angles. Pose
+        coordinates are in the environment_origin frame, metres, with unit
+        quaternions in x,y,z,w order. Gripper opening is normalized: 0 closed,
+        1 open; it is not a distance. There are no hidden object coordinates.
+
+        control_arm requires targets for BOTH left and right arms. Each target
+        has position, quaternion_xyzw and gripper_closed. To hold one arm, copy
+        its measured pose and explicitly choose its gripper state. Choose
+        steps between 1 and 10, copy the latest episode_steps_used, and give a
+        short reason. Each arm target must be within 0.05 metres and 0.35 radians
+        of its measured pose. Both arms move within each native control step;
+        the backend recomputes robot-only IK after each step. Contact can prevent
+        reaching the target. Request fewer steps near contact.
+
+        vla_act infers and executes immediately, without a proposal preview.
+        Pass the original task instruction unchanged and request max_actions
+        between 1 and 10. It observes the state left by either tool and uses
+        the native 14-dimensional joint policy. Do not invent a subgoal prompt.
+
+        Compare the actual before/after images and measurements. Keep concise
+        notes of verified progress, the current subgoal and remaining steps.
+        A closed gripper does not prove a grasp. Use direct control for a visible
+        correction, and hand back to VLA when useful. Infer task success only
+        from the environment's terminal feedback. Stop on terminal feedback.
+  steps:
+    - id: solve
+      kind: agent
+      role: robot_agent
+      output: true
+  entry_step: solve
+  transitions: []
+dataset:
+  path: ${oc.env:APOLLO_ROBODOJO_PUBLIC_TASK}
+  format: jsonl
+  input_key: instruction
+  id_key: task_id
+  metadata_keys: []
+  task_payload_path: ${oc.env:APOLLO_ROBODOJO_PRIVATE_TASK}
+  task_payload_key: env_payload
+  task_payload_envelope: robot_task
+runtimes:
+  robot_agent:
+    type: external
+    options:
+      agent: codex_app_server
+      model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL,gpt-6-astra}
+      tools: []
+      concurrency: 1
+      workspace_root: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}/agent-workspaces
+      keep_workspaces: true
+      reuse_workspace: false
+      session:
+        model: ${oc.env:ALPHAAPOLLO_AGENT_MODEL,gpt-6-astra}
+        reasoning_effort: low
+        timeout_s: 7200
+        sandbox: workspace-write
+        max_continuations: 2
+        network_retries: 3
+verifiers: {}
+environment:
+  type: robotics
+  options:
+    artifact_root: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}/artifacts
+    max_episode_steps: ${oc.decode:${oc.env:APOLLO_ROBODOJO_STEP_BUDGET}}
+    max_turns: 300
+    tool_timeout_s: 300
+    backend:
+      type: robodojo
+      options:
+        source_checkout: ${oc.env:APOLLO_GPT_AS_POLICY_CHECKOUT}
+        host: 127.0.0.1
+        port: 19113
+        timeout_s: 300
+    providers:
+      vla:
+        type: robodojo_openpi
+        options:
+          host: 127.0.0.1
+          port: 8000
+          checkpoint_sha256: ${oc.env:APOLLO_ROBODOJO_CHECKPOINT_SHA256}
+          replan_steps: 10
+execution:
+  samples: 1
+  limit: 1
+  concurrency: 1
+  resume: false
+output:
+  directory: ${oc.env:ALPHAAPOLLO_ROBOTICS_RUN_DIR}
+  format: jsonl

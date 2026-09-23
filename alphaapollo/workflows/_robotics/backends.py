@@ -37,15 +37,18 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
     if resource.type == "fake":
         _fake_robot_backend_spec(value)
         return
-    if resource.type not in {"libero", "remote", "robocasa"}:
+    if resource.type not in {"libero", "remote", "robocasa", "robodojo"}:
         raise ConfigError(
             "environment.options.backend.type must be 'fake', 'libero', 'remote', or "
-            f"'robocasa', got {resource.type!r}"
+            f"'robocasa', or 'robodojo', got {resource.type!r}"
         )
     if artifact_root is None:
         raise ConfigError(
             f"environment.options.artifact_root is required for a {resource.type} backend"
         )
+    if resource.type == "robodojo":
+        _robodojo_options(resource.options)
+        return
     if resource.type == "robocasa":
         _validate_robocasa_backend_options(resource.options)
         return
@@ -69,6 +72,42 @@ def _validate_robotics_backend(value: object, *, artifact_root: object) -> None:
         raise ConfigError(
             "environment.options.backend.options.timeout_s must be finite and positive"
         )
+
+
+def _robodojo_options(value: object) -> dict:
+    options = dict(
+        _closed_options(
+            value,
+            allowed={"source_checkout", "host", "port", "timeout_s"},
+            required={"source_checkout", "host", "port"},
+            where="environment.options.backend.options",
+        )
+    )
+    for key in ("source_checkout", "host"):
+        _non_empty_string(options[key], f"RoboDojo {key}")
+    port = options["port"]
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ConfigError("RoboDojo port must be an integer in [1,65535]")
+    timeout = options.setdefault("timeout_s", 300.0)
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+        raise ConfigError("RoboDojo timeout_s must be finite and positive")
+    return options
+
+
+def _robodojo_robot_backend(value: object, *, artifact_store: object) -> object:
+    from alphaapollo.common.execution.robotics.backends.robodojo import (
+        RoboDojoBackend,
+        connect_robodojo,
+    )
+
+    resource = _nested_resource(value, where="environment.options.backend")
+    options = _robodojo_options(resource.options)
+    client = connect_robodojo(**options)
+    try:
+        return RoboDojoBackend(client=client, artifact_store=artifact_store)
+    except BaseException:
+        client.close()
+        raise
 
 
 def _validate_enable_depth(options: Mapping[str, Any]) -> None:

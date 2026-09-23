@@ -19,6 +19,7 @@ from alphaapollo.common.execution.robotics.protocol import (
 )
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
+    PublicRobotArmState,
     PublicRobotObservation,
     PublicRobotProprioception,
     PublicRobotResetResult,
@@ -41,6 +42,7 @@ __all__ = [
     "BackendRobotEpisode",
     "ROBOT_EPISODE_CAPABILITY",
     "EpisodeResetContext",
+    "PublicRobotArmState",
     "PlannerImageTransform",
     "PublicRobotObservation",
     "PublicRobotResetResult",

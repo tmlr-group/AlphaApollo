@@ -232,6 +232,19 @@ def observation_to_payload(observation: PublicRobotObservation) -> dict[str, Any
 def direct_pose_proprioception(observation: PublicRobotObservation) -> dict[str, Any]:
     """Expose only the robot measurements needed to choose an absolute EEF target."""
 
+    if observation.arms:
+        return {
+            "arms": {
+                name: {
+                    "joint_positions_rad": list(arm.joint_positions_rad),
+                    "end_effector_position_m": list(arm.end_effector_position_m),
+                    "end_effector_quaternion_xyzw": list(arm.end_effector_quaternion_xyzw),
+                    "end_effector_frame": arm.end_effector_frame,
+                    "gripper_opening": arm.gripper_opening,
+                }
+                for name, arm in observation.arms.items()
+            }
+        }
     proprio = observation.proprioception
     if (
         proprio is None
@@ -505,7 +518,9 @@ def _project_tool_failure(output: Mapping[str, Any] | None) -> dict[str, Any]:
     return failure
 
 
-_PUBLIC_CAMERA_NAME = re.compile(r"^(?:fixed_camera|wrist_camera|camera_view_\d+)$")
+_PUBLIC_CAMERA_NAME = re.compile(
+    r"^(?:fixed_camera|(?:left_|right_)?wrist_camera|camera_view_\d+)$"
+)
 _EXECUTION_COUNTER_KEYS = ("actions_executed", "simulator_steps_executed")
 _BOUNDED_PAYLOAD_KEYS = (
     "result",

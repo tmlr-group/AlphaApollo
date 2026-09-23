@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -22,15 +23,35 @@ from alphaapollo.common.execution.tools.robotics._shared import (
     runtime_failure,
 )
 
+_TARGET_FIELDS = ("position", "quaternion_xyzw", "gripper_closed")
+_COMMON_FIELDS = ("steps", "episode_steps_used", "reason")
+_TARGET_SCHEMA = object_schema(
+    {
+        "position": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+        "quaternion_xyzw": {
+            "type": "array",
+            "items": {"type": "number"},
+            "minItems": 4,
+            "maxItems": 4,
+        },
+        "gripper_closed": {"type": "boolean"},
+    },
+    required=_TARGET_FIELDS,
+)
+
 CONTROL_ARM_SPEC = ToolSpec(
     tool_id="control_arm",
     description=(
-        "Control the active robot arm. Supply an absolute world XYZ target (meters), "
+        "Control the robot in the latest observation's EEF frame. "
+        "Supply an absolute XYZ target (meters), "
         "absolute unit quaternion in xyzw order, gripper command, and 1–10 native steps. "
         "Targets must be within 0.05 m and 0.35 rad of the current EEF pose. "
         "The environment backend converts the target to native control each step; "
         "reaching the target is not guaranteed. "
         "Copy episode_steps_used from the latest observation to prevent stale actions."
+        " For observations with named arms, instead supply targets mapping EVERY observed "
+        "arm name to position/quaternion_xyzw/gripper_closed; both arms move in the same "
+        "native step. Never mix targets with the single-arm fields."
     ),
     parameters=object_schema(
         {
@@ -51,17 +72,32 @@ CONTROL_ARM_SPEC = ToolSpec(
             "episode_steps_used": {"type": "integer", "minimum": 0},
             "reason": {"type": "string", "description": "Non-empty explanation of this action."},
         },
-        required=(
-            "position",
-            "quaternion_xyzw",
-            "gripper_closed",
-            "steps",
-            "episode_steps_used",
-            "reason",
-        ),
+        required=(*_TARGET_FIELDS, *_COMMON_FIELDS),
     ),
     source="AlphaApollo robot arm control",
 )
+
+
+def control_arm_spec(arm_names: tuple[str, ...]) -> ToolSpec:
+    """Specialize the existing tool schema for the backend's measured arms."""
+    if not arm_names or len(set(arm_names)) != len(arm_names):
+        raise ValueError("arm_names must be nonempty and unique")
+    common = {key: CONTROL_ARM_SPEC.parameters["properties"][key] for key in _COMMON_FIELDS}
+    return ToolSpec(
+        tool_id=CONTROL_ARM_SPEC.tool_id,
+        description=CONTROL_ARM_SPEC.description,
+        parameters=object_schema(
+            {
+                **common,
+                "targets": object_schema(
+                    {name: _TARGET_SCHEMA for name in arm_names},
+                    required=arm_names,
+                ),
+            },
+            required=(*_COMMON_FIELDS, "targets"),
+        ),
+        source=CONTROL_ARM_SPEC.source,
+    )
 
 
 @dataclass
@@ -83,7 +119,9 @@ class DirectPoseTool:
             if initial.done:
                 raise ToolArgumentError("the episode is already terminal")
             try:
-                if set(args) != set(CONTROL_ARM_SPEC.parameters["required"]):
+                dual = "targets" in args
+                expected = set(_COMMON_FIELDS) | ({"targets"} if dual else set(_TARGET_FIELDS))
+                if set(args) != expected:
                     raise ValueError("control_arm requires exactly its declared arguments")
                 if type(args["steps"]) is not int or not 1 <= args["steps"] <= 10:
                     raise ValueError("steps must be an integer from 1 to 10")
@@ -92,20 +130,48 @@ class DirectPoseTool:
                     or args["episode_steps_used"] != initial.episode_steps_used
                 ):
                     raise ValueError("stale episode_steps_used; inspect the latest observation")
-                if not isinstance(args["gripper_closed"], bool):
-                    raise ValueError("gripper_closed must be a boolean")
                 if not isinstance(args["reason"], str) or not args["reason"].strip():
                     raise ValueError("reason must be non-empty")
-                proprio = self.episode.observe().proprioception
-                if proprio is None:
-                    raise ValueError("control_arm requires EEF proprioception")
-                position = vector(args["position"], 3, "position")
-                delta = position - vector(proprio.end_effector_position_m, 3, "current_position")
-                rotation = rotation_error(
-                    args["quaternion_xyzw"], proprio.end_effector_quaternion_xyzw
-                )
-                if np.linalg.norm(delta) > 0.05 + 1e-9 or np.linalg.norm(rotation) > 0.35 + 1e-9:
-                    raise ValueError("target exceeds the 0.05 m / 0.35 rad per-call bounds")
+                observation = self.episode.observe()
+                if dual:
+                    targets = args["targets"]
+                    if (
+                        not isinstance(targets, Mapping)
+                        or not observation.arms
+                        or set(targets) != set(observation.arms)
+                    ):
+                        raise ValueError("targets must name every observed arm exactly once")
+                    pairs = [(targets[name], state) for name, state in observation.arms.items()]
+                    action_arguments = {"targets": targets}
+                else:
+                    if observation.arms:
+                        raise ValueError("named-arm observations require explicit targets")
+                    pairs = [(args, observation.proprioception)]
+                    action_arguments = {key: args[key] for key in _TARGET_FIELDS}
+                for target, proprio in pairs:
+                    if proprio is None:
+                        raise ValueError("control_arm requires EEF proprioception")
+                    if dual and (
+                        not isinstance(target, Mapping) or set(target) != set(_TARGET_FIELDS)
+                    ):
+                        raise ValueError(
+                            "each arm target requires exactly position, "
+                            "quaternion_xyzw and gripper_closed"
+                        )
+                    if not isinstance(target["gripper_closed"], bool):
+                        raise ValueError("gripper_closed must be a boolean")
+                    position = vector(target["position"], 3, "position")
+                    delta = position - vector(
+                        proprio.end_effector_position_m, 3, "current_position"
+                    )
+                    rotation = rotation_error(
+                        target["quaternion_xyzw"], proprio.end_effector_quaternion_xyzw
+                    )
+                    if (
+                        np.linalg.norm(delta) > 0.05 + 1e-9
+                        or np.linalg.norm(rotation) > 0.35 + 1e-9
+                    ):
+                        raise ValueError("target exceeds the 0.05 m / 0.35 rad per-call bounds")
             except (ValueError, TypeError, KeyError) as exc:
                 raise ToolArgumentError(str(exc)) from exc
             limit = context.effective_max_steps(args["steps"])
@@ -122,10 +188,7 @@ class DirectPoseTool:
                 transition = self.episode.execute(
                     RobotAction(
                         kind="eef_pose",
-                        arguments={
-                            key: args[key]
-                            for key in ("position", "quaternion_xyzw", "gripper_closed")
-                        },
+                        arguments=action_arguments,
                         provenance={
                             "provider": "direct_eef",
                             "tool": "control_arm",
