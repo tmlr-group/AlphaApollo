@@ -11,6 +11,15 @@ from alphaapollo.common.execution.robotics import (
     is_robot_episode,
     read_robot_action_capabilities,
 )
+from alphaapollo.common.execution.robotics.protocol import (
+    ActionCapabilityError,
+    require_action_capabilities,
+    vla_action_requirements,
+)
+from alphaapollo.common.execution.robotics.schemas import (
+    ActionCapabilityMatch,
+    RobotActionRequirements,
+)
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolExecutor,
@@ -18,33 +27,57 @@ from alphaapollo.common.execution.tools.base import (
     ToolResponse,
 )
 from alphaapollo.common.execution.tools.robotics._shared import runtime_failure
-from alphaapollo.common.execution.tools.robotics.action_requirements import (
-    CONTROL_ARM_ACTION_REQUIREMENTS,
-    PRIMITIVE_ACTION_REQUIREMENTS,
-    ActionCapabilityError,
-    ActionCapabilityMatch,
-    RobotActionRequirements,
-    merge_action_requirements,
-    require_action_capabilities,
-    vla_action_requirements,
-)
 from alphaapollo.common.execution.tools.robotics.catalog import (
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_TOOL_SPECS,
 )
-from alphaapollo.common.execution.tools.robotics.control_arm import DirectPoseTool
+from alphaapollo.common.execution.tools.robotics.control_arm import (
+    CONTROL_ARM_ACTION_REQUIREMENTS,
+    DirectPoseTool,
+)
 from alphaapollo.common.execution.tools.robotics.inspection import InspectionTools
 from alphaapollo.common.execution.tools.robotics.perception import (
     PerceptionCapabilities,
     PerceptionProvider,
     PerceptionTools,
 )
-from alphaapollo.common.execution.tools.robotics.primitives import PrimitiveTools
+from alphaapollo.common.execution.tools.robotics.primitives import (
+    PRIMITIVE_ACTION_REQUIREMENTS,
+    PrimitiveTools,
+)
 from alphaapollo.common.execution.tools.robotics.vla import (
     MAX_ACTIONS_LIMIT,
     VLAActTool,
     VLAProvider,
 )
+
+
+def _merge_action_requirements(
+    first: RobotActionRequirements,
+    second: RobotActionRequirements,
+    *,
+    source: str,
+) -> RobotActionRequirements:
+    """Combine requirements for one handler that performs both action contracts."""
+
+    if not isinstance(first, RobotActionRequirements) or not isinstance(
+        second, RobotActionRequirements
+    ):
+        raise TypeError("requirements must be RobotActionRequirements")
+    if not first.declared or not second.declared:
+        return RobotActionRequirements(source=source, declared=False)
+    native_layout = first.native_layout or second.native_layout
+    if (
+        first.native_layout is not None
+        and second.native_layout is not None
+        and first.native_layout != second.native_layout
+    ):
+        raise ValueError("cannot merge two different native action layouts")
+    return RobotActionRequirements(
+        source=source,
+        native_layout=native_layout,
+        semantic_actions=first.semantic_actions | second.semantic_actions,
+    )
 
 
 class _RoboticsToolBindings(Mapping[str, ToolExecutor]):
@@ -290,7 +323,7 @@ def build_robotics_tool_executors(
             and bound["vla_act"] is bound["control_arm"]
             and vla_requirements is not None
         ):
-            requirements = merge_action_requirements(
+            requirements = _merge_action_requirements(
                 vla_requirements,
                 requirements,
                 source="reviewed control_arm",

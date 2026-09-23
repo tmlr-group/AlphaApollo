@@ -22,6 +22,32 @@ from alphaapollo.common.execution.tools.robotics import (
 from tests.common.execution.tools.test_robotics_semantic import _Backend, _episode
 
 
+def test_public_action_exports_share_their_canonical_owners() -> None:
+    from alphaapollo.common.execution import robotics
+    from alphaapollo.common.execution.robotics import protocol, schemas
+    from alphaapollo.common.execution.tools import robotics as tools
+    from alphaapollo.common.execution.tools.robotics import control_arm, executor, primitives
+
+    for name in ("RobotActionComponent", "RobotActionLayout", "RobotActionCapabilities"):
+        assert getattr(robotics, name) is getattr(schemas, name)
+    for name in ("RobotActionCapabilityProvider", "read_robot_action_capabilities"):
+        assert getattr(robotics, name) is getattr(protocol, name)
+    for name in ("RobotActionRequirements", "ActionCapabilityMatch"):
+        assert getattr(tools, name) is getattr(schemas, name)
+    for name in (
+        "ActionCapabilityError",
+        "match_action_capabilities",
+        "require_action_capabilities",
+        "vla_action_requirements",
+    ):
+        assert getattr(tools, name) is getattr(protocol, name)
+    assert tools.PRIMITIVE_ACTION_LAYOUT is primitives.PRIMITIVE_ACTION_LAYOUT
+    assert tools.PRIMITIVE_ACTION_REQUIREMENTS is primitives.PRIMITIVE_ACTION_REQUIREMENTS
+    assert tools.CONTROL_ARM_ACTION_REQUIREMENTS is control_arm.CONTROL_ARM_ACTION_REQUIREMENTS
+    assert tools.EEF_POSE_WORLD_ACTION == control_arm.EEF_POSE_WORLD_ACTION
+    assert tools.merge_action_requirements is executor._merge_action_requirements
+
+
 @dataclass
 class _CapableBackend(_Backend):
     capabilities: RobotActionCapabilities | None = None

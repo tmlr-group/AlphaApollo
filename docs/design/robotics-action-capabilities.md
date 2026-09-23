@@ -11,6 +11,14 @@ description.
 robot. `RobotActionRequirements` is the requirement supplied by a tool or VLA
 adapter. `match_action_capabilities` is the only compatibility rule.
 
+Action records and match results live in `execution/robotics/schemas.py`.
+The optional capability interface, reader, and shared matcher live in
+`execution/robotics/protocol.py`, which Direct and tools both consume.
+Tool requirements live beside their implementations in `primitives.py` and
+`control_arm.py`; adapter layouts remain beside their VLA adapters. The tool
+executor owns requirement binding and the combination used by reviewed control.
+The existing Robotics and Robotics tool package exports retain their names.
+
 The optional `action_capabilities()` extension is deliberately absent from the
 five required `RobotEpisode` methods. Existing third-party Episodes remain
 structurally valid. When an implementation does not publish the extension, an

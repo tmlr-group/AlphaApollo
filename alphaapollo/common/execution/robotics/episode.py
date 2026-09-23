@@ -14,10 +14,6 @@ from types import MappingProxyType
 from typing import Any, ClassVar, Literal
 
 from alphaapollo.common.artifacts.schemas import require_json_value
-from alphaapollo.common.execution.robotics.action_capabilities import (
-    RobotActionCapabilities,
-    read_robot_action_capabilities,
-)
 from alphaapollo.common.execution.robotics.orientation import (
     PlannerImageTransform,
     planner_image_transform,
@@ -27,6 +23,7 @@ from alphaapollo.common.execution.robotics.protocol import (
     ROBOT_EPISODE_CAPABILITY,
     RobotBackend,
     RobotGeometryBackend,
+    read_robot_action_capabilities,
 )
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
@@ -34,6 +31,7 @@ from alphaapollo.common.execution.robotics.schemas import (
     PublicRobotResetResult,
     PublicRobotTransition,
     RobotAction,
+    RobotActionCapabilities,
     RobotEpisodeStatus,
     RobotGroundedPoint,
     RobotTask,

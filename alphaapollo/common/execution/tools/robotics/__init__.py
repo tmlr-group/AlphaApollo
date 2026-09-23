@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-from alphaapollo.common.execution.tools.robotics.action_requirements import (
-    CONTROL_ARM_ACTION_REQUIREMENTS,
-    EEF_POSE_WORLD_ACTION,
-    PRIMITIVE_ACTION_LAYOUT,
-    PRIMITIVE_ACTION_REQUIREMENTS,
+from alphaapollo.common.execution.robotics.protocol import (
     ActionCapabilityError,
-    ActionCapabilityMatch,
-    RobotActionRequirements,
     match_action_capabilities,
-    merge_action_requirements,
     require_action_capabilities,
     vla_action_requirements,
+)
+from alphaapollo.common.execution.robotics.schemas import (
+    ActionCapabilityMatch,
+    RobotActionRequirements,
 )
 from alphaapollo.common.execution.tools.robotics.catalog import (
     FINISH_SPEC,
@@ -21,10 +18,18 @@ from alphaapollo.common.execution.tools.robotics.catalog import (
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_TOOL_SPECS,
 )
-from alphaapollo.common.execution.tools.robotics.control_arm import CONTROL_ARM_SPEC, DirectPoseTool
+from alphaapollo.common.execution.tools.robotics.control_arm import (
+    CONTROL_ARM_ACTION_REQUIREMENTS,
+    CONTROL_ARM_SPEC,
+    EEF_POSE_WORLD_ACTION,
+    DirectPoseTool,
+)
 from alphaapollo.common.execution.tools.robotics.executor import (
     RoboticsToolExecutor,
     build_robotics_tool_executors,
+)
+from alphaapollo.common.execution.tools.robotics.executor import (
+    _merge_action_requirements as merge_action_requirements,
 )
 from alphaapollo.common.execution.tools.robotics.inspection import (
     BACK_PROJECT_SPEC,
@@ -54,6 +59,8 @@ from alphaapollo.common.execution.tools.robotics.perception import (
 )
 from alphaapollo.common.execution.tools.robotics.primitives import (
     MOVE_TO_SPEC,
+    PRIMITIVE_ACTION_LAYOUT,
+    PRIMITIVE_ACTION_REQUIREMENTS,
     PRIMITIVE_TOOL_SOURCE,
     RETREAT_SPEC,
     ROTATE_WRIST_SPEC,

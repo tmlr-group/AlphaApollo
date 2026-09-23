@@ -8,11 +8,11 @@
 from __future__ import annotations
 
 from alphaapollo.common.execution.robotics import RobotActionCapabilities
-from alphaapollo.common.execution.tools.robotics.action_requirements import (
-    RobotActionRequirements,
+from alphaapollo.common.execution.robotics.protocol import (
     require_action_capabilities,
     vla_action_requirements,
 )
+from alphaapollo.common.execution.robotics.schemas import RobotActionRequirements
 from alphaapollo.common.generation.vla.base import PublicVLAAdapter
 from alphaapollo.reasoning.robotics.controller import (
     DriverDecision,

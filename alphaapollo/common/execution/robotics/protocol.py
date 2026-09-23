@@ -12,11 +12,15 @@ from inspect import getattr_static
 from typing import Any, ClassVar, Final, Literal, Protocol, TypeGuard, runtime_checkable
 
 from alphaapollo.common.execution.robotics.schemas import (
+    ActionCapabilityMatch,
     EpisodeResetContext,
     PublicRobotObservation,
     PublicRobotResetResult,
     PublicRobotTransition,
     RobotAction,
+    RobotActionCapabilities,
+    RobotActionLayout,
+    RobotActionRequirements,
     RobotEpisodeStatus,
     RobotGroundedPoint,
     RobotObservation,
@@ -164,7 +168,171 @@ def is_robot_inspection_episode(value: object) -> TypeGuard[RobotInspectionEpiso
     )
 
 
+@runtime_checkable
+class RobotActionCapabilityProvider(Protocol):
+    """Optional extension; it is not part of the required RobotEpisode methods."""
+
+    def action_capabilities(self) -> RobotActionCapabilities | None: ...
+
+
+def read_robot_action_capabilities(value: object) -> RobotActionCapabilities | None:
+    """Read the optional capability extension without requiring it on third parties."""
+
+    member = getattr_static(value, "action_capabilities", _MISSING)
+    if member is _MISSING:
+        return None
+    operation = getattr(value, "action_capabilities", None)
+    if not callable(operation):
+        raise TypeError("action_capabilities must be callable")
+    capabilities = operation()
+    if capabilities is None:
+        return None
+    if not isinstance(capabilities, RobotActionCapabilities):
+        raise TypeError("action_capabilities() must return RobotActionCapabilities or None")
+    return capabilities
+
+
+class ActionCapabilityError(RuntimeError):
+    """A stable refusal raised before a consumer issues its first action."""
+
+    def __init__(self, match: ActionCapabilityMatch) -> None:
+        if not isinstance(match, ActionCapabilityMatch) or match.compatible:
+            raise TypeError("match must be an incompatible ActionCapabilityMatch")
+        self.code = match.code
+        self.mismatches = match.mismatches
+        super().__init__(f"{match.code}: {match.reason}")
+
+
+def vla_action_requirements(value: object, *, source: str = "vla_act") -> RobotActionRequirements:
+    """Read an adapter/provider declaration without making it a required protocol member."""
+
+    layout = getattr(value, "action_layout", None)
+    if layout is None:
+        return RobotActionRequirements(source=source, declared=False)
+    if not isinstance(layout, RobotActionLayout):
+        raise TypeError("action_layout must be RobotActionLayout when provided")
+    return RobotActionRequirements(source=source, native_layout=layout)
+
+
+def _mismatch(path: str, expected: object, actual: object) -> str:
+    return f"{path}: expected {expected!r}, got {actual!r}"
+
+
+def _layout_mismatches(
+    expected: RobotActionLayout,
+    actual: RobotActionLayout,
+) -> tuple[str, ...]:
+    mismatches: list[str] = []
+    for name in ("action_kind", "controller_type", "control_mode"):
+        wanted, offered = getattr(expected, name), getattr(actual, name)
+        if wanted != offered:
+            mismatches.append(_mismatch(f"native_layout.{name}", wanted, offered))
+    if expected.dimensions != actual.dimensions:
+        mismatches.append(
+            _mismatch("native_layout.dimensions", expected.dimensions, actual.dimensions)
+        )
+    if expected.robot_ids != actual.robot_ids:
+        mismatches.append(
+            _mismatch("native_layout.robot_ids", expected.robot_ids, actual.robot_ids)
+        )
+    if expected.end_effector_ids != actual.end_effector_ids:
+        mismatches.append(
+            _mismatch(
+                "native_layout.end_effector_ids",
+                expected.end_effector_ids,
+                actual.end_effector_ids,
+            )
+        )
+    expected_by_name = {component.name: component for component in expected.components}
+    actual_by_name = {component.name: component for component in actual.components}
+    if tuple(expected_by_name) != tuple(actual_by_name):
+        mismatches.append(
+            _mismatch(
+                "native_layout.component_order",
+                tuple(expected_by_name),
+                tuple(actual_by_name),
+            )
+        )
+    for name, component in expected_by_name.items():
+        offered = actual_by_name.get(name)
+        if offered is None:
+            continue
+        for field_name in ("width", "representation", "unit", "frame", "value_range"):
+            wanted, actual_value = getattr(component, field_name), getattr(offered, field_name)
+            if wanted != actual_value:
+                mismatches.append(
+                    _mismatch(
+                        f"native_layout.components.{name}.{field_name}",
+                        wanted,
+                        actual_value,
+                    )
+                )
+    return tuple(mismatches)
+
+
+def match_action_capabilities(
+    requirements: RobotActionRequirements,
+    capabilities: RobotActionCapabilities | None,
+) -> ActionCapabilityMatch:
+    """Compare declared semantics; vector width alone never establishes compatibility."""
+
+    if not isinstance(requirements, RobotActionRequirements):
+        raise TypeError("requirements must be RobotActionRequirements")
+    if not requirements.declared:
+        return ActionCapabilityMatch(
+            compatible=False,
+            code="action_requirements_unavailable",
+            reason=f"{requirements.source} did not declare its action requirements",
+        )
+    if capabilities is None:
+        return ActionCapabilityMatch(
+            compatible=False,
+            code="robot_action_capabilities_unavailable",
+            reason=(
+                f"{requirements.source} requires robot action capabilities, but the episode "
+                "did not publish them"
+            ),
+        )
+    if not isinstance(capabilities, RobotActionCapabilities):
+        raise TypeError("capabilities must be RobotActionCapabilities or None")
+
+    mismatches: list[str] = []
+    if requirements.native_layout is not None:
+        if capabilities.native_layout is None:
+            mismatches.append("native_layout: required but not supported")
+        else:
+            mismatches.extend(
+                _layout_mismatches(requirements.native_layout, capabilities.native_layout)
+            )
+    missing_semantic = sorted(requirements.semantic_actions - capabilities.semantic_actions)
+    if missing_semantic:
+        mismatches.append(f"semantic_actions: unsupported {missing_semantic!r}")
+    if mismatches:
+        return ActionCapabilityMatch(
+            compatible=False,
+            code="robot_action_capability_mismatch",
+            reason=f"{requirements.source} is incompatible: {'; '.join(mismatches)}",
+            mismatches=tuple(mismatches),
+        )
+    return ActionCapabilityMatch(compatible=True)
+
+
+def require_action_capabilities(
+    requirements: RobotActionRequirements,
+    capabilities: RobotActionCapabilities | None,
+) -> None:
+    match = match_action_capabilities(requirements, capabilities)
+    if not match.compatible:
+        raise ActionCapabilityError(match)
+
+
 __all__ = [
+    "RobotActionCapabilityProvider",
+    "read_robot_action_capabilities",
+    "ActionCapabilityError",
+    "match_action_capabilities",
+    "require_action_capabilities",
+    "vla_action_requirements",
     "ROBOT_EPISODE_CAPABILITY",
     "RobotBackend",
     "RobotEpisode",
