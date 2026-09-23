@@ -63,6 +63,7 @@ class _ExecutionSlot:
     executions: int = 0
     output: WorkflowStepOutput | None = None
     completed: bool = False
+    stopped_early: bool = False
 
     @property
     def key(self) -> tuple[int, int]:
@@ -530,6 +531,7 @@ class WorkflowExecutor:
 
         stopped = self._stop_condition is not None and self._stop_condition()
         if step.output or stopped:
+            slot.stopped_early = stopped and not step.output
             slot.output = output
             slot.completed = True
             return
@@ -626,9 +628,9 @@ class WorkflowExecutor:
                     selected,
                 )
             steps = tuple(step for slot in slots for step in slot.history)
-            completed = len(outputs) == len(slots) and all(
-                slot.current_step == self.workflow.output_step_id for slot in slots
-            )
+            # Math memory may finish before the configured output node. An external
+            # Episode stop retains its last output but does not complete the graph.
+            completed = len(outputs) == len(slots) and not any(slot.stopped_early for slot in slots)
             assembled.append(
                 WorkflowResult(
                     input_id=workflow_input.input_id,
