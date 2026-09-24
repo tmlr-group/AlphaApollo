@@ -1197,6 +1197,43 @@ def test_private_payload_rejects_legacy_two_argument_environment_init() -> None:
     assert environment.called is False
 
 
+@pytest.mark.parametrize("prompt", ["", " "])
+def test_environment_init_accepts_an_empty_task_prompt(prompt: str) -> None:
+    captured: list[Any] = []
+
+    class ContextEnvironment:
+        def init(self, context: Any) -> _Init:
+            captured.append(context)
+            return _Init("environment-generated task")
+
+    result = initialize_environment(
+        ContextEnvironment(), _task("learning", prompt=prompt), seed=None
+    )
+
+    assert result.observation == "environment-generated task"
+    assert captured[0].user_prompt == prompt
+
+
+@pytest.mark.parametrize("override", [None, "", " ", 1])
+def test_environment_init_rejects_invalid_explicit_prompt_override(override: Any) -> None:
+    class ContextEnvironment:
+        called = False
+
+        def init(self, context: Any) -> _Init:
+            self.called = True
+            return _Init("ready")
+
+    environment = ContextEnvironment()
+    task = _task("invalid-override", environment_user_prompt=override)
+
+    with pytest.raises(
+        TypeError, match="environment_user_prompt metadata must be a non-empty string"
+    ):
+        initialize_environment(environment, task, seed=None)
+
+    assert environment.called is False
+
+
 def test_environment_init_uses_unaugmented_prompt_when_memory_context_is_present() -> None:
     captured: list[Any] = []
 
