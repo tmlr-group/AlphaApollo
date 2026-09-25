@@ -413,7 +413,7 @@ class RuntimeAgentEpisodeRunner:
 
         bridge = ExecutorToolBridge(
             RoboticsToolExecutor(
-                executors, enforce_action_capabilities=interaction.action_capabilities() is not None
+                executors, enforce_action_capabilities=interaction.supports_action_capabilities
             ),
             allowed_tool_ids=tuple(executors),
         )

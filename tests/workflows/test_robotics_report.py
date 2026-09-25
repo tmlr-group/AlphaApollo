@@ -267,6 +267,7 @@ def test_bundle_exports_distinct_rollouts_without_video_and_unknown_times(tmp_pa
     from demo.ui.components import (
         vla_comparison,
         vla_loop_summary,
+        vla_run_sidebar,
         vla_step_details,
         vla_task_summary,
         vla_workflow,
@@ -279,6 +280,8 @@ def test_bundle_exports_distinct_rollouts_without_video_and_unknown_times(tmp_pa
     assert len({case["id"] for case in bundle["cases"]}) == 2
     for case in bundle["cases"]:
         view = build_vla_view(output, case["id"])
+        assert case["task_instruction"]
+        assert case["task_instruction"] in vla_run_sidebar(view)
         [condition] = view["conditions"]
         identity = condition["provenance"]["episode"]["episode_id"]
         assert condition["accounting"] == report["accounting"]["episodes"][identity]
@@ -341,3 +344,66 @@ def test_rejected_bundle_outcome_is_unknown_and_cli_signals_no_validated_records
     assert view["conditions"][0]["official_success"] is None
     assert "outcome unavailable" in vla_comparison(view)
     assert "UNKNOWN" in vla_loop_summary(view)
+
+
+@pytest.mark.parametrize("state", ["aborted", "unfinished", "incomplete_summary", "recorder_error"])
+def test_bundle_never_advertises_partial_recordings_as_available(tmp_path, state):
+    from alphaapollo.common.execution.robotics.backends.recording import EpisodeRecorder
+    from alphaapollo.workflows.visualize import export_robotics_bundle
+    from demo.adapters.vla_view import build_vla_view
+
+    root, _ = _run(tmp_path)
+    _, plan = read_robotics_episode_plan(root)
+    evidence = json.loads((root / plan["entries"][0]["evidence"]).read_bytes())
+    recorder = EpisodeRecorder(tmp_path / "recordings")
+    directory = recorder.start({"execution": evidence["execution"]})
+    (directory / "episode.mp4").write_bytes(b"partial-video")
+    if state == "aborted":
+        recorder.abort(reason="step_failed", error=RuntimeError("frame failed"))
+    elif state in {"incomplete_summary", "recorder_error"}:
+        recorder.finish(reason="backend_closed")
+        path = directory / "episode.json"
+        metadata = json.loads(path.read_bytes())
+        if state == "incomplete_summary":
+            del metadata["summary"]["frames_recorded"]
+        else:
+            metadata["summary"]["recorder_error"] = "frame failed"
+        path.write_text(json.dumps(metadata))
+    try:
+        output = tmp_path / "bundle"
+        bundle = export_robotics_bundle(root, output, recording_root=tmp_path / "recordings")
+        view = build_vla_view(output, bundle["cases"][0]["id"])
+        assert view["conditions"][0]["video"]["status"] == "recording_failed"
+    finally:
+        recorder.abort(reason="test_cleanup")
+
+
+def test_bundle_lists_all_recordings_without_a_unique_persisted_join(tmp_path):
+    from alphaapollo.common.execution.robotics.backends.recording import EpisodeRecorder
+    from alphaapollo.workflows.visualize import export_robotics_bundle
+
+    root, _ = _run(tmp_path)
+    _, plan = read_robotics_episode_plan(root)
+    identities = [
+        json.loads((root / entry["evidence"]).read_bytes())["execution"]
+        for entry in plan["entries"]
+    ]
+    recording_root = tmp_path / "recordings"
+    recorder = EpisodeRecorder(recording_root)
+    unmatched = []
+    for execution in (
+        identities[0],
+        {"episode_execution_id": "earlier-retry"},
+        identities[1],
+        identities[1],
+    ):
+        directory = recorder.start({"execution": execution})
+        recorder.finish(reason="backend_closed")
+        if execution != identities[0]:
+            unmatched.append((directory / "episode.json").relative_to(recording_root).as_posix())
+    invalid = recording_root / "invalid" / "episode.json"
+    invalid.parent.mkdir()
+    invalid.write_text("{")
+    unmatched.append("invalid/episode.json")
+    bundle = export_robotics_bundle(root, tmp_path / "bundle", recording_root=recording_root)
+    assert bundle["unassociated_recordings"] == sorted(unmatched)

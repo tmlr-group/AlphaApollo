@@ -179,8 +179,6 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
 
     def _reset(self, task: RobotTask, context: EpisodeResetContext) -> RobotResetResult:
         self._owner = threading.get_ident()
-        if self._recorder is not None and self._recorder.active:
-            self._recorder.finish(reason="superseded_by_reset")
         self._observation = None
         self._unknown = True
         self._state = RobotEpisodeStatus(
@@ -191,6 +189,8 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             episode_steps_used=0,
         )
         try:
+            if self._recorder is not None and self._recorder.active:
+                self._recorder.finish(reason="superseded_by_reset")
             validate(task)
             if not isinstance(context, EpisodeResetContext):
                 raise TypeError("context must be an EpisodeResetContext")

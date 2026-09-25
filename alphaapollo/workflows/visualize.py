@@ -56,6 +56,7 @@ def export_robotics_bundle(
     manifest, plan = read_robotics_episode_plan(run_dir)
     recordings: dict[str, list[tuple[Path, dict]]] = {}
     recording_rejections = []
+    associated_recordings: set[Path] = set()
     if recording_root is not None:
         recording_root = recording_root.resolve()
         for path in sorted(recording_root.rglob("episode.json")):
@@ -169,11 +170,17 @@ def export_robotics_bundle(
                 video["status"] = "ambiguous"
             elif matches:
                 directory, recording = matches[0]
-                summary = recording.get("summary", {})
+                associated_recordings.add(directory)
+                summary = recording.get("summary")
                 video["status"] = (
                     "recording_failed"
                     if (
-                        summary.get("error")
+                        not isinstance(summary, dict)
+                        or not {"reason", "steps_recorded", "frames_recorded"}.issubset(summary)
+                        or not summary.get("reason")
+                        or summary.get("aborted")
+                        or summary.get("recorder_error")
+                        or summary.get("error")
                         or summary.get("video_error")
                         or summary.get("reason") in {"recording_failed", "reset_failed"}
                     )
@@ -203,7 +210,23 @@ def export_robotics_bundle(
             "conditions": {"evaluation": condition},
         }
         (case_dir / "case.json").write_text(json.dumps(case, indent=2, allow_nan=False))
-        cases.append({"id": case_id, "title": title, "case_json": f"cases/{case_id}/case.json"})
+        cases.append(
+            {
+                "id": case_id,
+                "title": title,
+                "task_instruction": case["task_instruction"],
+                "case_json": f"cases/{case_id}/case.json",
+            }
+        )
+    unassociated_recordings = sorted(
+        recording_rejections
+        + [
+            (directory / "episode.json").relative_to(recording_root).as_posix()
+            for matches in recordings.values()
+            for directory, _ in matches
+            if directory not in associated_recordings
+        ]
+    )
     bundle = {
         "schema_version": 1,
         "title": "Robotics evaluation evidence",
@@ -211,7 +234,7 @@ def export_robotics_bundle(
         "validated_episodes": validated,
         "valid_episodes": valid,
         "expected_episodes": len(cases),
-        "unassociated_recordings": recording_rejections,
+        "unassociated_recordings": unassociated_recordings,
     }
     (output / "manifest.json").write_text(json.dumps(bundle, indent=2))
     return bundle
