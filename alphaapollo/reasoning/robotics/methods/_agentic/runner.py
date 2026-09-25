@@ -412,7 +412,9 @@ class RuntimeAgentEpisodeRunner:
         )
 
         bridge = ExecutorToolBridge(
-            RoboticsToolExecutor(executors),
+            RoboticsToolExecutor(
+                executors, enforce_action_capabilities=interaction.supports_action_capabilities
+            ),
             allowed_tool_ids=tuple(executors),
         )
         environment = RobotEnvironment(

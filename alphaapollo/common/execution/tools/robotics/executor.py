@@ -155,31 +155,39 @@ class RoboticsToolExecutor:
             raise ValueError(f"no robotics executor for {request.tool_id!r}")
         requirements = self._action_requirements.get(request.tool_id)
         if requirements is not None:
-            try:
-                capabilities = read_robot_action_capabilities(self._episode)
-            except Exception as exc:  # noqa: BLE001 - refuse without leaking Backend details
-                error = ActionCapabilityError(
-                    ActionCapabilityMatch(
-                        compatible=False,
-                        code="robot_action_capabilities_invalid",
-                        reason=(
-                            f"episode action capabilities could not be read: {type(exc).__name__}"
-                        ),
+            from alphaapollo.common.execution.robotics.evidence import occurrence
+
+            with occurrence(
+                "capability_check",
+                boundary="pre_handler",
+                tool_id=request.tool_id,
+                compatible=False,
+            ) as check:
+                try:
+                    capabilities = read_robot_action_capabilities(self._episode)
+                    require_action_capabilities(requirements, capabilities)
+                except Exception as exc:  # noqa: BLE001 - refusal must not enter a handler
+                    error = (
+                        exc
+                        if isinstance(exc, ActionCapabilityError)
+                        else ActionCapabilityError(
+                            ActionCapabilityMatch(
+                                compatible=False,
+                                code="robot_action_capabilities_invalid",
+                                reason=(
+                                    "episode action capabilities could not be read: "
+                                    f"{type(exc).__name__}"
+                                ),
+                            )
+                        )
                     )
-                )
-                return runtime_failure(
-                    request,
-                    error,
-                    executed={"simulator_steps_executed": 0},
-                )
-            try:
-                require_action_capabilities(requirements, capabilities)
-            except ActionCapabilityError as exc:
-                return runtime_failure(
-                    request,
-                    exc,
-                    executed={"simulator_steps_executed": 0},
-                )
+                    if check is not None:
+                        check.journal.update(check.parent_id, code=error.code)
+                    return runtime_failure(request, error, executed={"simulator_steps_executed": 0})
+                if check is not None:
+                    check.journal.update(
+                        check.parent_id, compatible=True, capabilities=capabilities.to_dict()
+                    )
         return executor.execute(request, context)
 
     def close(self) -> None:

@@ -1188,6 +1188,10 @@ class LiberoBackend:
                 "seed_scope": "task_environment",
             }
             environment_metadata = {
+                "recording": {
+                    "supported": True,
+                    "status": "requested" if self._recorder is not None else "not_requested",
+                },
                 "backend": "libero",
                 "benchmark": task.benchmark,
                 "package_distribution": distribution.distribution,
@@ -1300,6 +1304,28 @@ class LiberoBackend:
             camera_to_world=camera_meta["extrinsics"],
             steps_used=self._steps_used,
             observation_timestamp=observation.timestamp,
+        )
+
+    def action_capabilities(self):
+        """Read reset-scoped facts on the simulator owner thread."""
+        return self._on_gl_thread(self._action_capabilities_bound)
+
+    def _action_capabilities_bound(self):
+        from alphaapollo.common.execution.robotics.pose import osc_action_layout
+        from alphaapollo.common.execution.robotics.schemas import RobotActionCapabilities
+
+        self._require_active("action_capabilities")
+        robots = getattr(self._env, "robots", ())
+        # Official OffScreenRenderEnv exposes robots but keeps action_dim on env.
+        native = self._env if hasattr(self._env, "action_dim") else self._env.env
+        if len(robots) != 1 or native.action_dim != 7 or robots[0].gripper.dof != 1:
+            raise ValueError(
+                "LIBERO action capabilities require one six-channel arm and one gripper"
+            )
+        layout = osc_action_layout(robots[0].controller)
+        return RobotActionCapabilities(
+            native_layout=layout,
+            semantic_actions=frozenset({"eef_pose.world_m.quaternion_xyzw.gripper_closed_bool.v1"}),
         )
 
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:

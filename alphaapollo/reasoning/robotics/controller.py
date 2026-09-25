@@ -25,11 +25,14 @@ from alphaapollo.common.artifacts.schemas import require_json_value
 from alphaapollo.common.execution.robotics.evidence import (
     ExecutionJournal,
     execution_scope,
+    occurrence,
 )
 from alphaapollo.common.execution.robotics.protocol import (
+    RobotActionCapabilityProvider,
     RobotBackend,
     RobotEvidenceError,
     RobotProtocolError,
+    read_robot_action_capabilities,
 )
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
@@ -531,6 +534,28 @@ def run_robot_episode(
             if transition.done or transition.success is not None:
                 raise _EpisodeProtocolError(
                     "settling must not terminate or decide benchmark success", stage=stage
+                )
+
+        # Native capabilities exist only after reset/settling. Legacy third-party
+        # backends without this optional contract retain their existing behavior.
+        validate = getattr(method, "validate_action_capabilities", None)
+        if isinstance(backend, RobotActionCapabilityProvider) and callable(validate):
+            stage = EpisodeFailureStage.DRIVER
+            with (
+                execution_scope(journal, episode_execution_id),
+                occurrence("capability_check", boundary="pre_driver", compatible=False) as check,
+            ):
+                try:
+                    capabilities = read_robot_action_capabilities(backend)
+                    validate(capabilities)
+                except Exception as exc:
+                    check.journal.update(
+                        check.parent_id,
+                        code=getattr(exc, "code", "robot_action_capabilities_invalid"),
+                    )
+                    raise
+                check.journal.update(
+                    check.parent_id, compatible=True, capabilities=capabilities.to_dict()
                 )
 
         interaction = EpisodeInteraction(

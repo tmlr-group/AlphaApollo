@@ -84,18 +84,20 @@ never pads, truncates, selects a similar controller, or guesses from a robot
 brand. Existing handler checks remain responsible for per-request bounds,
 stale observations, live controller state, and execution progress.
 
-## C and A integration handoff
+## Native facts and execution preflight
 
-A supplies `RobotActionCapabilities` from authoritative reset or live controller
-facts. `BackendRobotEpisode` already forwards the optional method when the
-wrapped backend implements it; it does not infer facts from backend names or
-private observation keys.
+LIBERO reads the reset environment's single robot, gripper and live OSC
+controller. RoboCasa validates the native named composite slices and the pinned
+Gym decoder's 12-channel layout. Both reuse the existing OSC frame/scaling
+validator; an unsupported live mode fails instead of publishing guessed facts.
+`BackendRobotEpisode` and `ControllerBackendProxy` forward those facts.
 
-C completes the two call sites:
+C enables two call sites:
 
 1. Forward the optional facts through the controller-owned Agent attachment and
    construct its `RoboticsToolExecutor` with
-   `enforce_action_capabilities=True`.
+   capability checking when the backend publishes the optional contract.
+   Ordinary Workflow enables it for the built-in LIBERO and RoboCasa backends.
 2. After reset and legal settling, call
    `DirectEvaluationMethod.validate_action_capabilities()` before the first
    Direct inference or policy action.
@@ -103,3 +105,9 @@ C completes the two call sites:
 C records these as pre-handler or pre-driver refusals with zero policy/tool
 actions. Reset and legal settling evidence remain separate and must not be
 reported as if the backend was never entered.
+
+The existing execution journal stores `capability_check` occurrences with
+`boundary=pre_handler|pre_driver`, `compatible`, and the stable refusal `code`.
+Accounting validates their ancestry and treats a completed pre-handler refusal
+as zero handler entries, rather than an uninstrumented dispatch. Old third-party
+backends without the optional interface retain their existing evaluation path.

@@ -221,3 +221,26 @@ def test_vla_override_without_adapter_requirement_is_refused_before_handler() ->
     assert response.exit_code == 1
     assert "action_requirements_unavailable" in json.loads(response.stdout)["error"]
     assert spy.calls == 0
+
+
+def test_preflight_refusal_records_zero_handler_and_backend_entries():
+    from alphaapollo.common.execution.robotics.evidence import ExecutionJournal, execution_scope
+
+    backend = _CapableBackend(capabilities=RobotActionCapabilities())
+    episode = _episode(backend)
+    spy = _SpyExecutor()
+    executor = RoboticsToolExecutor(
+        build_robotics_tool_executors(
+            episode=episode,
+            tool_ids=("move_to",),
+            overrides={"move_to": spy},
+        ),
+        enforce_action_capabilities=True,
+    )
+    journal = ExecutionJournal("environment")
+    with execution_scope(journal, "environment/request/1"):
+        response = executor.execute(_request(), ExecutionContext(session_id="test"))
+    assert response.exit_code != 0 and spy.calls == 0
+    [row] = journal.snapshot()["occurrences"]
+    assert row["kind"] == "capability_check" and row["compatible"] is False
+    assert row["code"] == "robot_action_capability_mismatch"

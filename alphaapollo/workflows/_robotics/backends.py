@@ -90,7 +90,14 @@ def _validate_robocasa_backend_options(value: object) -> None:
 
     options = _closed_options(
         value,
-        allowed={"camera_height", "camera_width", "environment_version", "enable_depth"},
+        allowed={
+            "camera_height",
+            "camera_width",
+            "environment_version",
+            "enable_depth",
+            "record_dir",
+            "record_fps",
+        },
         required=set(),
         where="environment.options.backend.options",
     )
@@ -100,7 +107,9 @@ def _validate_robocasa_backend_options(value: object) -> None:
             "environment.options.backend.options.environment_version",
         )
     _validate_enable_depth(options)
-    for name in ("camera_height", "camera_width"):
+    if "record_dir" in options:
+        _non_empty_string(options["record_dir"], "environment.options.backend.options.record_dir")
+    for name in ("camera_height", "camera_width", "record_fps"):
         if name in options:
             candidate = options[name]
             if isinstance(candidate, bool) or not isinstance(candidate, int) or candidate < 1:
@@ -318,6 +327,8 @@ def _robocasa_robot_backend(
         camera_width=(options.get("camera_width", 256) if camera_width is None else camera_width),
         environment_version=options.get("environment_version"),
         enable_depth=options.get("enable_depth", False),
+        record_dir=options.get("record_dir"),
+        record_fps=options.get("record_fps", 20),
     )
 
 

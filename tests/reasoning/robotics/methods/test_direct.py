@@ -81,6 +81,19 @@ def test_direct_method_returns_the_complete_native_chunk_and_evidence() -> None:
     assert adapter.calls == [(_observation(), "pick up the cup")]
 
 
+def test_run_scoped_quarantine_wrapper_preserves_preflight_contract():
+    from alphaapollo.reasoning.robotics.evaluator import RunScopedVLAAdapter
+
+    adapter = _Adapter((_action(0), _action(1)))
+    wrapped = RunScopedVLAAdapter(adapter, close_policy=lambda: None)
+    method = DirectEvaluationMethod(wrapped)
+    method.validate_action_capabilities(
+        RobotActionCapabilities(native_layout=PRIMITIVE_ACTION_LAYOUT)
+    )
+    assert method.decide(_request()).actions == adapter.actions
+    assert len(adapter.calls) == 1
+
+
 def test_direct_method_rejects_a_non_native_chunk_without_slicing_it() -> None:
     method = DirectEvaluationMethod(_Adapter((_action(0),)))
 

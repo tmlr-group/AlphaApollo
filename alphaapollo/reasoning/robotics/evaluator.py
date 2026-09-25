@@ -68,6 +68,11 @@ class RunScopedVLAAdapter:
     def fatal_error(self) -> BaseException | None:
         return self._fatal_error
 
+    @property
+    def action_layout(self):
+        """Preserve the wrapped adapter's optional contract through run ownership."""
+        return getattr(self._adapter, "action_layout", None)
+
     def infer(self, *, observation: object, prompt: str) -> object:
         if self._fatal_error is not None:
             raise RuntimeError("the run-scoped VLA policy is permanently unavailable") from (

@@ -11,7 +11,7 @@ _MAX_VISIBLE_EVENTS = 160
 
 
 def build_vla_view(bundle_dir: Path, case_id: str | None = None) -> dict:
-    """Read one normalized, sanitized robotics viewer bundle."""
+    """Read one normalized robotics viewer bundle."""
 
     manifest_path = bundle_dir / "manifest.json"
     if not manifest_path.is_file():
@@ -38,14 +38,27 @@ def build_vla_view(bundle_dir: Path, case_id: str | None = None) -> dict:
 
     conditions = []
     source_conditions = payload.get("conditions", {})
-    for condition_id in _CONDITION_ORDER:
+    for condition_id in sorted(
+        source_conditions,
+        key=lambda key: (
+            _CONDITION_ORDER.index(key) if key in _CONDITION_ORDER else len(_CONDITION_ORDER),
+            key,
+        ),
+    ):
         condition = source_conditions.get(condition_id)
         if not isinstance(condition, dict):
             raise ValueError(f"VLA case {selected_id} has no {condition_id} condition")
-        video = condition.get("video")
-        if not isinstance(video, dict) or not video.get("path"):
-            raise ValueError(f"VLA case {selected_id} {condition_id} has no video")
-        _bundle_file(case_path.parent, str(video["path"]))
+        video = condition.get("video") or {}
+        video_url = None
+        video_status = video.get("status", "unavailable")
+        if video.get("path"):
+            try:
+                _bundle_file(case_path.parent, str(video["path"]))
+            except ValueError:
+                video_status = "missing"
+            else:
+                video_url = f"/vla-media/{selected_id}/{condition_id}/episode.mp4"
+                video_status = video.get("status", "available")
         conditions.append(
             {
                 "id": condition_id,
@@ -58,7 +71,8 @@ def build_vla_view(bundle_dir: Path, case_id: str | None = None) -> dict:
                 "wall_time_s": condition.get("wall_time_s"),
                 "tool_grant": condition.get("tool_grant", []),
                 "video": {
-                    "url": f"/vla-media/{selected_id}/{condition_id}/episode.mp4",
+                    "url": video_url,
+                    "status": video_status,
                     "duration_s": video.get("duration_s"),
                     "fps": video.get("fps"),
                     "preview_segments": video.get("preview_segments", []),
@@ -66,6 +80,9 @@ def build_vla_view(bundle_dir: Path, case_id: str | None = None) -> dict:
                 "events": _visible_events(condition),
                 "event_count": len(condition.get("events", [])),
                 "provenance": condition.get("provenance", {}),
+                "accounting": condition.get("accounting"),
+                "artifacts": condition.get("artifacts"),
+                "rejection": condition.get("rejection"),
             }
         )
 
@@ -95,8 +112,6 @@ def build_vla_view(bundle_dir: Path, case_id: str | None = None) -> dict:
 def resolve_vla_video(bundle_dir: Path, case_id: str, condition_id: str) -> Path:
     """Resolve only a declared case/condition episode path below the bundle."""
 
-    if condition_id not in _CONDITION_ORDER:
-        raise FileNotFoundError(condition_id)
     manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
     case_summary = next(
         (case for case in manifest.get("cases", []) if str(case.get("id")) == case_id), None
@@ -107,7 +122,10 @@ def resolve_vla_video(bundle_dir: Path, case_id: str, condition_id: str) -> Path
     payload = json.loads(case_path.read_text(encoding="utf-8"))
     if str(payload.get("case_id")) != case_id:
         raise ValueError(f"VLA case identity mismatch for {case_id}")
-    video_path = payload["conditions"][condition_id]["video"]["path"]
+    condition = payload.get("conditions", {}).get(condition_id)
+    if not isinstance(condition, dict) or not (condition.get("video") or {}).get("path"):
+        raise FileNotFoundError(condition_id)
+    video_path = condition["video"]["path"]
     return _bundle_file(case_path.parent, str(video_path))
 
 
@@ -126,18 +144,19 @@ def _visible_events(condition: dict) -> list[dict]:
     if len(events) <= _MAX_VISIBLE_EVENTS:
         selected = events
     else:
-        segments = condition.get("video", {}).get("preview_segments", [])
+        segments = (condition.get("video") or {}).get("preview_segments", [])
         selected = [
             event
             for event in events
-            if any(
+            if isinstance(event.get("source_time_s"), (int, float))
+            and any(
                 float(segment.get("start_s", 0))
                 <= float(event.get("source_time_s", 0))
                 <= float(segment.get("end_s", 0))
                 for segment in segments
             )
         ]
-        selected = [events[0], *selected, events[-1]]
+        selected = [events[0], *selected, events[-1]] if selected else events
         if len(selected) > _MAX_VISIBLE_EVENTS:
             stride = math.ceil(len(selected) / _MAX_VISIBLE_EVENTS)
             selected = [*selected[::stride], selected[-1]]
@@ -157,8 +176,13 @@ def _visible_events(condition: dict) -> list[dict]:
                 "kind": event.get("kind", "event"),
                 "label": event.get("label", event.get("kind", "event")),
                 "text": event.get("text", ""),
-                "time_s": source_time if isinstance(source_time, (int, float)) else 0,
-                "end_time_s": end_time if isinstance(end_time, (int, float)) else None,
+                "time_s": source_time
+                if type(source_time) in {int, float} and math.isfinite(source_time)
+                else None,
+                "end_time_s": end_time
+                if type(end_time) in {int, float} and math.isfinite(end_time)
+                else None,
+                "details": event.get("details", {}),
                 "status": event.get("status", "complete"),
             }
         )

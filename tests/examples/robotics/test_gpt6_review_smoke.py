@@ -37,6 +37,8 @@ def test_probe_checks_real_runner_ledger_with_constructed_dependencies(
             closed.append("policy")
 
     class Adapter:
+        action_layout = probe.LiberoOpenPIAdapter.action_layout
+
         def __init__(self, **kwargs):
             pass
 
