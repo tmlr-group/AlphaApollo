@@ -117,12 +117,10 @@ def test_runtime_build_and_metadata_select_the_same_versions():
         "ROBOSUITE_REF": runtime.ROBOSUITE_REVISION,
     }
     profile = yaml.safe_load(
-        (
-            root / "alphaapollo/configs/evaluation_profile/robotics/robocasa/robocasa365_v1.yaml"
-        ).read_text()
+        (root / "alphaapollo/configs/robotics/profiles/robocasa/robocasa365_v1.yaml").read_text()
     )
     environment = yaml.safe_load(
-        (root / "alphaapollo/configs/environment/robotics/robocasa.yaml").read_text()
+        (root / "alphaapollo/configs/robotics/environment/robocasa.yaml").read_text()
     )
     metadata = json.loads(prepare_robocasa.SNAPSHOT_PATH.with_suffix(".meta.json").read_text())
     assert profile["benchmark_revision"] == VERSIONS["robocasa"]

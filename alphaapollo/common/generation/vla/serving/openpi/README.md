@@ -39,7 +39,7 @@ alphaapollo-openpi-libero \
 entry points can show `--help` without Workflow, OpenPI, or model dependencies.
 
 For managed evaluation, `deployment.options.source_checkout` names that source
-directory. The packaged `deployment/openpi/local` recipe reads
+directory. The packaged `robotics/deployment/openpi/local` recipe reads
 `ALPHAAPOLLO_OPENPI_SOURCE`, defaulting to `third_party/openpi` relative to the
 evaluator's working directory. Thus the standard source-checkout commands keep
 their existing default. Callers launching from another directory must supply
@@ -69,10 +69,10 @@ download behavior.
 | Entry point / recipe | Supported scope | Separate requirements |
 | --- | --- | --- |
 | `requirements/robotics`, LIBERO installation smoke | LIBERO-family simulator stack: Python 3.11, MuJoCo 2.3.7, robosuite 1.4.0 | Its local smoke executes LIBERO; it does not certify other benchmarks. |
-| `alphaapollo-openpi-libero`, `deployment/openpi/local` | Managed `pi05_libero`, JAX GPU, LIBERO adapter contract | Pinned OpenPI checkout, frozen independent environment, checkpoint. |
-| `deployment/openpi/remote` | External service matching the LIBERO adapter identity; also used with LIBERO-Pro's LIBERO-compatible policy contract | Benchmark setup is separate; the evaluator does not launch or stop the server. |
+| `alphaapollo-openpi-libero`, `robotics/deployment/openpi/local` | Managed `pi05_libero`, JAX GPU, LIBERO adapter contract | Pinned OpenPI checkout, frozen independent environment, checkpoint. |
+| `robotics/deployment/openpi/remote` | External service matching the LIBERO adapter identity; also used with LIBERO-Pro's LIBERO-compatible policy contract | Benchmark setup is separate; the evaluator does not launch or stop the server. |
 | `smoke_openpi_server.py` | One `pi05_libero` request with its existing 8-value state and `(10, 7)` action contract | Not a general Robotics policy smoke. |
-| `deployment/openpi/robocasa365_external` | RoboCasa365's separate OpenPI fork and `pi05_pretrain_human300` identity | Operator-owned RoboCasa/model environments; not the managed LIBERO server. |
+| `robotics/deployment/openpi/robocasa365_external` | RoboCasa365's separate OpenPI fork and `pi05_pretrain_human300` identity | Operator-owned RoboCasa/model environments; not the managed LIBERO server. |
 | CALVIN, RoboTwin, in-flight VLABench | No support added by this service package | Dataset preparation or an open integration PR is not a runnable supported server recipe. |
 
 ## Pin ownership and upgrade checks
