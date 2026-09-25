@@ -1894,6 +1894,47 @@ def test_image_history_messages_must_be_a_positive_integer(value: Any) -> None:
         )
 
 
+@pytest.mark.parametrize("failed_slot", [0, 1])
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_factory_failure_closes_every_environment_on_its_owner_thread(
+    failed_slot: int, close_fails: bool
+) -> None:
+    task_ids = ("a", "b", "c")
+    barrier = threading.Barrier(len(task_ids))
+    owners: dict[str, threading.Thread] = {}
+    closed: dict[str, threading.Thread] = {}
+    creation_error = RuntimeError("environment creation failed")
+
+    class ThreadBoundEnvironment(_Environment):
+        def __init__(self, task_id: str) -> None:
+            super().__init__(task_id, [_final()], [])
+            owners[task_id] = threading.current_thread()
+
+        def close(self) -> None:
+            closed[self.task_id] = threading.current_thread()
+            assert closed[self.task_id] is owners[self.task_id]
+            if close_fails:
+                raise RuntimeError("environment cleanup failed")
+
+    def factory(task: AgentTask) -> ThreadBoundEnvironment:
+        # All slots start creating resources before any factory can fail.
+        barrier.wait(timeout=5)
+        if task.task_id == task_ids[failed_slot]:
+            raise creation_error
+        return ThreadBoundEnvironment(task.task_id)
+
+    backend = _Backend({})
+    runtime = AlphaApolloAgentRuntime(backend, model="fake", environment_factory=factory)
+    with pytest.raises(RuntimeError, match="environment creation failed") as caught:
+        runtime.run_batch([_task(task_id) for task_id in task_ids])
+
+    assert caught.value is creation_error
+    assert set(owners) == set(task_ids) - {task_ids[failed_slot]}
+    assert closed == owners
+    assert all(not thread.is_alive() for thread in owners.values())
+    assert backend.batches == []
+
+
 def test_each_environment_is_built_and_driven_on_one_dedicated_thread() -> None:
     """Pin per-slot thread affinity for Environment-owned resources.
 

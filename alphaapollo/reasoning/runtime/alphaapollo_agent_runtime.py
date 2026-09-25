@@ -239,7 +239,7 @@ class _PerSlotEnvironmentBatch:
         seed: int | None,
     ) -> None:
         self._tasks = tuple(tasks)
-        self._environments: list[Any] = []
+        self._environments: list[Any] = [None] * len(tasks)
         self._initialized = [False] * len(tasks)
         self._seed = seed
         # One single-worker executor per slot, and the Environment is built on
@@ -266,9 +266,9 @@ class _PerSlotEnvironmentBatch:
                 for executor, task in zip(self._executors, tasks, strict=True)
             ]
             first_error: BaseException | None = None
-            for creation in creations:
+            for index, creation in enumerate(creations):
                 try:
-                    self._environments.append(creation.result())
+                    self._environments[index] = creation.result()
                 except BaseException as exc:
                     first_error = first_error or exc
             if first_error is not None:
@@ -365,10 +365,12 @@ class _PerSlotEnvironmentBatch:
     def close(self) -> None:
         closed: set[int] = set()
         first_error: BaseException | None = None
-        # `self._environments` is a prefix of `self._executors` while a rejected
-        # construction unwinds, so pair them by index rather than by strict zip.
+        # Failed factories retain empty slots so later Environments still close
+        # on their original workers while construction unwinds.
         # One slot at a time and in slot order, for the reason terminate is.
         for index, environment in enumerate(self._environments):
+            if environment is None:
+                continue
             identity = id(environment)
             if identity in closed:
                 continue
