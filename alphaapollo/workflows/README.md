@@ -236,6 +236,11 @@ enables `<python_code>` in the Environment and selects
 `preset/python_code_reasoning.yaml`. Both retain tool exchanges in the Workflow
 trajectory.
 
+Robotics-specific resources live together under
+[`alphaapollo/configs/robotics/`](../configs/robotics/README.md). That guide maps
+the evaluation root, profiles, deployments, environments, and Workflow presets,
+and documents migration of older Hydra defaults lists.
+
 The packaged Hydra root `alphaapollo/configs/workflow.yaml` composes the generic
 dataset, runtime, verifier, Environment, and Workflow preset groups. Each runnable
 config under `examples/aime/configs/` inherits that root and directly overrides

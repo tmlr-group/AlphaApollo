@@ -426,9 +426,12 @@ def test_packaged_hydra_groups_are_installed_as_resources() -> None:
     assert root.joinpath("preset", "bash_reasoning.yaml").is_file()
     assert root.joinpath("preset", "python_code_reasoning.yaml").is_file()
     assert root.joinpath("environment", "none.yaml").is_file()
-    assert root.joinpath("environment", "robotics", "libero.yaml").is_file()
-    assert root.joinpath("deployment", "openpi", "local.yaml").is_file()
-    assert root.joinpath("deployment", "openpi", "remote.yaml").is_file()
+    assert root.joinpath("robotics", "evaluation.yaml").is_file()
+    assert root.joinpath("robotics", "environment", "libero.yaml").is_file()
+    assert root.joinpath("robotics", "environment", "robocasa.yaml").is_file()
+    assert root.joinpath("robotics", "preset", "plan_execute_review.yaml").is_file()
+    assert root.joinpath("robotics", "deployment", "openpi", "local.yaml").is_file()
+    assert root.joinpath("robotics", "deployment", "openpi", "remote.yaml").is_file()
     assert root.joinpath("grader", "bio_perturb_hd.yaml").is_file()
     assert root.joinpath("bio", "gene_discovery.yaml").is_file()
     assert root.joinpath("bio", "drug_discovery.yaml").is_file()
@@ -1423,7 +1426,7 @@ def _robot_run_mapping(driver_type: str = "fake") -> dict[str, object]:
 
 _PACKAGED_ROBOT_RUN_YAML = """
 defaults:
-  - evaluation_profile/robotics/libero@evaluation_profile: openpi_pi05_v1
+  - robotics/profiles/libero@evaluation_profile: openpi_pi05_v1
   - _self_
 version: 1
 workflow: null
@@ -1449,22 +1452,39 @@ scoring: {type: robotics_episode}
 """
 
 
-def test_packaged_robot_evaluation_profile_composes_from_nested_group(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "resource,profile_id,benchmark",
+    [
+        ("libero/openpi_pi05_v1", "openpi_pi05_libero_v1", "libero"),
+        ("libero/libero_lifelong_v1", "libero_lifelong_v1", "libero"),
+        ("liberopro_native_v1", "liberopro_native_v1", "liberopro"),
+        ("robocasa/robocasa365_v1", "robocasa365_v1", "robocasa"),
+    ],
+)
+def test_packaged_robot_evaluation_profile_composes_from_nested_group(
+    tmp_path: Path, resource: str, profile_id: str, benchmark: str
+) -> None:
     source = tmp_path / "run.yaml"
-    source.write_text(_PACKAGED_ROBOT_RUN_YAML, encoding="utf-8")
+    source.write_text(
+        _PACKAGED_ROBOT_RUN_YAML.replace(
+            "robotics/profiles/libero@evaluation_profile: openpi_pi05_v1",
+            f"robotics/profiles@evaluation_profile: {resource}",
+        ),
+        encoding="utf-8",
+    )
 
     config = load_run_config(source)
 
     assert config.workflow is None
     assert config.evaluation_profile is not None
-    assert config.evaluation_profile.profile_id == "openpi_pi05_libero_v1"
-    assert config.evaluation_profile.benchmark == "libero"
+    assert config.evaluation_profile.profile_id == profile_id
+    assert config.evaluation_profile.benchmark == benchmark
     assert config.evaluation_profile.task_order_index == 0
     assert config.evaluation_profile.camera_height == 256
     assert config.evaluation_profile.camera_width == 256
     assert workflow_config.is_canonical_robot_evaluation_profile(config.evaluation_profile)
     packaged = importlib.resources.files("alphaapollo.configs").joinpath(
-        "evaluation_profile/robotics/libero/openpi_pi05_v1.yaml"
+        f"robotics/profiles/{resource}.yaml"
     )
     assert packaged.is_file()
 
@@ -1484,14 +1504,14 @@ def test_reserved_robot_profile_rejects_a_post_composition_override(tmp_path: Pa
 def test_reserved_robot_profile_rejects_a_local_hydra_shadow(tmp_path: Path) -> None:
     source = tmp_path / "run.yaml"
     source.write_text(_PACKAGED_ROBOT_RUN_YAML, encoding="utf-8")
-    shadow = tmp_path / "evaluation_profile" / "robotics" / "libero" / "openpi_pi05_v1.yaml"
+    shadow = tmp_path / "robotics" / "profiles" / "libero" / "openpi_pi05_v1.yaml"
     shadow.parent.mkdir(parents=True)
     packaged = (
         REPOSITORY_ROOT
         / "alphaapollo"
         / "configs"
-        / "evaluation_profile"
         / "robotics"
+        / "profiles"
         / "libero"
         / "openpi_pi05_v1.yaml"
     )
@@ -1826,15 +1846,19 @@ def test_robotics_execution_rejects_unknown_driver_types(tmp_path: Path) -> None
 
 def test_packaged_robotics_groups_declare_only_their_owned_inputs() -> None:
     config_root = REPOSITORY_ROOT / "alphaapollo" / "configs"
-    root = yaml.safe_load((config_root / "robotics_evaluation.yaml").read_text(encoding="utf-8"))
+    root = yaml.safe_load((config_root / "robotics/evaluation.yaml").read_text(encoding="utf-8"))
     environment = yaml.safe_load(
-        (config_root / "environment" / "robotics" / "libero.yaml").read_text(encoding="utf-8")
+        (config_root / "robotics" / "environment" / "libero.yaml").read_text(encoding="utf-8")
     )
     local = yaml.safe_load(
-        (config_root / "deployment" / "openpi" / "local.yaml").read_text(encoding="utf-8")
+        (config_root / "robotics" / "deployment" / "openpi" / "local.yaml").read_text(
+            encoding="utf-8"
+        )
     )
     remote = yaml.safe_load(
-        (config_root / "deployment" / "openpi" / "remote.yaml").read_text(encoding="utf-8")
+        (config_root / "robotics" / "deployment" / "openpi" / "remote.yaml").read_text(
+            encoding="utf-8"
+        )
     )
 
     assert root["execution"]["scope"] == "???"

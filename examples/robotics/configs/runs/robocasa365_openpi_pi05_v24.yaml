@@ -1,9 +1,9 @@
 defaults:
-  - robotics_evaluation
-  - deployment/openpi@deployment: robocasa365_external
+  - robotics/evaluation
+  - robotics/deployment/openpi@deployment: robocasa365_external
   - runtime@runtimes.robot_agent: alphaapollo
-  - override environment: robotics/robocasa
-  - override /evaluation_profile@evaluation_profile: robotics/robocasa/robocasa365_v1
+  - robotics/environment@environment: robocasa
+  - override /robotics/profiles@evaluation_profile: robocasa/robocasa365_v1
   - _self_
 
 # RoboCasa v24: four tools, no finish, native episode horizon and metric depth.
