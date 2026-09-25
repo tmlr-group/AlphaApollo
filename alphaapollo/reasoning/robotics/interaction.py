@@ -202,6 +202,11 @@ class EpisodeInteraction:
         self._proxy_claimed = False
         self._proxy: ControllerBackendProxy | None = None
 
+    @property
+    def supports_action_capabilities(self) -> bool:
+        """Detect the optional contract without invoking backend code."""
+        return getattr_static(self._backend, "action_capabilities", _MISSING) is not _MISSING
+
     def action_capabilities(self):
         self.raise_if_fatal()
         return read_robot_action_capabilities(self._backend)

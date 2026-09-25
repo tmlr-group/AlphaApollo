@@ -1159,7 +1159,8 @@ def test_backend_entry_is_preserved_when_execute_raises(phase):
     assert result.policy_steps == 0
 
 
-def test_direct_preflight_refuses_before_inference_and_preserves_settling():
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_direct_preflight_refuses_before_inference_and_preserves_settling(unavailable):
     from alphaapollo.common.execution.robotics import RobotActionCapabilities
     from alphaapollo.common.execution.tools.robotics import PRIMITIVE_ACTION_LAYOUT
     from alphaapollo.reasoning.robotics import DirectEvaluationMethod
@@ -1170,6 +1171,8 @@ def test_direct_preflight_refuses_before_inference_and_preserves_settling():
     class CapableBackend(FakeBackend):
         def action_capabilities(self):
             assert self.status().episode_steps_used == 1
+            if unavailable:
+                return None
             return RobotActionCapabilities(
                 native_layout=replace(PRIMITIVE_ACTION_LAYOUT, control_mode="absolute")
             )
@@ -1187,7 +1190,11 @@ def test_direct_preflight_refuses_before_inference_and_preserves_settling():
         if row["kind"] == "capability_check"
     ]
     assert len(checks) == 1
-    assert checks[0]["code"] == "robot_action_capability_mismatch"
+    assert checks[0]["code"] == (
+        "robot_action_capabilities_unavailable"
+        if unavailable
+        else "robot_action_capability_mismatch"
+    )
     accounting = project_robotics_accounting(payload)
     assert accounting["status"] != "rejected"
     assert accounting["metrics"]["driver_invocations"]["value"] == 0

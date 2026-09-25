@@ -95,7 +95,7 @@ def _request(
     )
 
 
-def _interaction() -> EpisodeInteraction:
+def _interaction(backend_type: type[FakeBackend] = FakeBackend) -> EpisodeInteraction:
     task = RobotTask(
         task_id="row-0",
         benchmark="libero",
@@ -107,7 +107,7 @@ def _interaction() -> EpisodeInteraction:
         initial_state_index=0,
         simulator_seed=7,
     )
-    backend = FakeBackend(
+    backend = backend_type(
         initial_observation=RobotObservation(state={"step": 0}),
         transitions=(
             RobotTransition(
@@ -1329,3 +1329,80 @@ def test_live_external_agent_calls_apollo_tools() -> None:
     finally:
         runtime.close()
         interaction._backend.close()
+
+
+@pytest.mark.parametrize("broken", ["none", "raises", "descriptor"])
+def test_agent_capability_failure_is_refused_inside_recorded_tool_boundary(broken):
+    from alphaapollo.common.execution.tools.robotics import PRIMITIVE_ACTION_LAYOUT
+
+    reads = []
+
+    def capabilities(self):
+        reads.append(True)
+        if broken != "none":
+            raise RuntimeError("capabilities unavailable")
+        return None
+
+    class Backend(FakeBackend):
+        action_capabilities = property(capabilities) if broken == "descriptor" else capabilities
+
+    interaction = _interaction(Backend)
+    adapter = _Adapter()
+    adapter.action_layout = PRIMITIVE_ACTION_LAYOUT
+    runner = RuntimeAgentEpisodeRunner(
+        adapter=adapter,
+        load_artifact=lambda _ref: b"",
+        system_prompt="Control the robot.",
+        prediction_horizon=10,
+        replan_steps=5,
+        max_vla_actions=5,
+        tool_timeout_s=None,
+        runtime_max_turns=1,
+        quarantine=lambda _error: None,
+        tool_ids=("vla_act",),
+    )
+
+    class Generation:
+        def generate_batch(self, requests):
+            assert reads == []
+            request = requests[0]
+            return [
+                GenerationResponse(
+                    request_id=request.request_id,
+                    group_id=request.group_id,
+                    sample_id=request.sample_id,
+                    content="",
+                    finish_reason="tool_calls",
+                    tool_calls=(
+                        ToolCall(
+                            id="act",
+                            name="vla_act",
+                            arguments='{"instruction":"move","max_actions":1}',
+                        ),
+                    ),
+                )
+            ]
+
+    runner.bind_runtime(
+        AlphaApolloAgentRuntime(
+            Generation(),
+            model="fake",
+            environment_factory=runner.environment_factory,
+            max_turns=1,
+            tools=tuple(spec.to_openai_tool() for spec in runner.tool_specs()),
+        )
+    )
+    outcome = runner(interaction)
+    assert reads == [True]
+    assert adapter.calls == []
+    assert interaction.policy_steps == 0
+    rows = outcome.evidence["robotics_execution"]["boundaries"]["occurrences"]
+    checks = [row for row in rows if row["kind"] == "capability_check"]
+    assert len(checks) == 1
+    assert checks[0]["code"] == (
+        "robot_action_capabilities_unavailable"
+        if broken == "none"
+        else "robot_action_capabilities_invalid"
+    )
+    assert checks[0]["compatible"] is False
+    assert not any(row["kind"] in {"handler", "provider", "native_action"} for row in rows)

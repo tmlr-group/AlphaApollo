@@ -547,10 +547,6 @@ def run_robot_episode(
             ):
                 try:
                     capabilities = read_robot_action_capabilities(backend)
-                    if capabilities is None:
-                        raise RobotProtocolError(
-                            "native backend did not publish reset-scoped action capabilities"
-                        )
                     validate(capabilities)
                 except Exception as exc:
                     check.journal.update(

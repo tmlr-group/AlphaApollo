@@ -10,6 +10,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from alphaapollo.common.execution.robotics.backends import robocasa
 from alphaapollo.common.execution.robotics.backends.robocasa import runtime
@@ -143,3 +144,37 @@ def test_recorder_reset_captures_retry_identity_on_owner_thread(tmp_path):
         metadata = json.loads(path.read_bytes())
         assert metadata["execution"]["episode_execution_id"] == f"execution-{retry}"
         assert metadata["summary"]["frames_recorded"] == 1
+
+
+def test_failed_recorder_close_during_reset_invalidates_previous_episode(tmp_path):
+    from alphaapollo.common.execution.robotics import RobotAction
+    from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError
+
+    def fail_close():
+        raise RuntimeError("encoder close failed")
+
+    backend = robocasa.RoboCasaBackend(
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+        factory=_StubBenchmark,
+        image_encoder=lambda image: b"png",
+        record_dir=tmp_path / "recordings",
+        video_sink_factory=lambda *_: SimpleNamespace(append=lambda _: None, close=fail_close),
+    )
+    try:
+        backend.reset(_task(), _context())
+        benchmark = backend._benchmark
+        with pytest.raises(RuntimeError, match="encoder close failed"):
+            backend.reset(_task(), _context())
+        assert benchmark.cleaned
+        assert backend._benchmark is None
+        for operation in (
+            backend.observe,
+            backend.status,
+            lambda: backend.execute(
+                RobotAction(kind="continuous", arguments={"values": [0.0] * 12})
+            ),
+        ):
+            with pytest.raises(RobotEvidenceError, match="reset is required"):
+                operation()
+    finally:
+        backend.close()
