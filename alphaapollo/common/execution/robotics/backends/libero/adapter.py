@@ -9,6 +9,7 @@ import asyncio
 import os
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import copy_context
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -36,10 +37,12 @@ from alphaapollo.common.execution.robotics.backends.recording import (
     VideoSinkFactory,
     open_mp4_sink,
 )
+from alphaapollo.common.execution.robotics.evidence import recording_execution_metadata
 from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError, RobotProtocolError
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     RobotAction,
+    RobotActionCapabilities,
     RobotEpisodeStatus,
     RobotObservation,
     RobotResetResult,
@@ -299,6 +302,10 @@ class LiberoBackend(harness.Session):
                 "seed_scope": "task_environment",
             }
             environment = {
+                "recording": {
+                    "supported": True,
+                    "status": "requested" if self._recorder is not None else "not_requested",
+                },
                 "backend": "harness",
                 "runtime": "harness",
                 "benchmark": task.benchmark,
@@ -339,6 +346,7 @@ class LiberoBackend(harness.Session):
                 self._recorder.start(
                     {
                         "episode_id": context.episode_id,
+                        **recording_execution_metadata(),
                         "task_id": task.task_id,
                         "instruction": task.instruction,
                         "environment": environment,
@@ -372,9 +380,9 @@ class LiberoBackend(harness.Session):
             if not isinstance(action, RobotAction):
                 raise TypeError("action must be a RobotAction")
             if action.kind == "eef_pose":
-                return self._executor.submit(self._execute_pose, action).result()
+                return self._executor.submit(copy_context().run, self._execute_pose, action).result()
             values = control.action_values(action)
-            return self._executor.submit(self._step, values).result()
+            return self._executor.submit(copy_context().run, self._step, values).result()
 
     def back_project(self, *, camera: str, pixel_x: int, pixel_y: int):
         with self._lock:
@@ -387,6 +395,16 @@ class LiberoBackend(harness.Session):
                 steps_used=self._state.episode_steps_used,
                 observation_timestamp=self._observation.timestamp,
             )
+
+    def action_capabilities(self) -> RobotActionCapabilities:
+        """Read reset-scoped controller facts on the simulator owner thread."""
+        with self._lock:
+            self._open()
+            return self._executor.submit(self._action_capabilities).result()
+
+    def _action_capabilities(self) -> RobotActionCapabilities:
+        self._active("action_capabilities")
+        return control.action_capabilities(self._native)
 
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:
         with self._lock:

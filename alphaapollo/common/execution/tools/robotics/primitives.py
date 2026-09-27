@@ -35,6 +35,12 @@ from alphaapollo.common.execution.robotics import (
     RobotEpisode,
     is_robot_episode,
 )
+from alphaapollo.common.execution.robotics.evidence import record_handler
+from alphaapollo.common.execution.robotics.schemas import (
+    RobotActionComponent,
+    RobotActionLayout,
+    RobotActionRequirements,
+)
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolRequest,
@@ -45,6 +51,47 @@ from alphaapollo.common.execution.tools.robotics._shared import (
     object_schema,
     runtime_failure,
 )
+
+PRIMITIVE_ACTION_LAYOUT = RobotActionLayout(
+    layout_id="osc_pose_delta_7d.v1",
+    action_kind="continuous",
+    controller_type="osc_pose",
+    control_mode="delta_achieved_goal",
+    components=(
+        RobotActionComponent(
+            name="position",
+            width=3,
+            representation="delta_xyz",
+            unit="normalized_command",
+            frame="world",
+            value_range=(-1.0, 1.0),
+        ),
+        RobotActionComponent(
+            name="rotation",
+            width=3,
+            representation="axis_angle_delta",
+            unit="normalized_command",
+            frame="world",
+            value_range=(-1.0, 1.0),
+        ),
+        RobotActionComponent(
+            name="gripper",
+            width=1,
+            representation="binary_close_positive",
+            unit="normalized_command",
+            frame="gripper",
+            value_range=(-1.0, 1.0),
+        ),
+    ),
+    robot_ids=("primary",),
+    end_effector_ids=("primary",),
+)
+
+PRIMITIVE_ACTION_REQUIREMENTS = RobotActionRequirements(
+    source="robotics manipulation primitives",
+    native_layout=PRIMITIVE_ACTION_LAYOUT,
+)
+
 
 PRIMITIVE_TOOL_SOURCE = "AlphaApollo robotics manipulation primitives"
 
@@ -418,6 +465,7 @@ class PrimitiveTools:
         return error
 
     # -- dispatch -------------------------------------------------------------
+    @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         self._episode_steps_before = None
         self._action_in_flight = False
@@ -487,6 +535,8 @@ class PrimitiveTools:
 
 
 __all__ = [
+    "PRIMITIVE_ACTION_LAYOUT",
+    "PRIMITIVE_ACTION_REQUIREMENTS",
     "MOVE_TO_SPEC",
     "PRIMITIVE_TOOL_SOURCE",
     "PrimitiveFault",

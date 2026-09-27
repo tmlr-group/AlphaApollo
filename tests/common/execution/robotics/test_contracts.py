@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import pytest
 
 from alphaapollo.common.execution.robotics import (
@@ -32,6 +35,28 @@ def test_simulator_values_project_nested_arrays_and_reject_nonfinite_state() -> 
     assert raw["proprio"][0][0] == 0.1
     with pytest.raises(ValueError, match=r"\$\.state.*finite"):
         simulator_json_value({"eef": np.array([float("nan")])}, path="$.state")
+
+
+def test_action_protocol_loads_without_tool_or_model_dependencies() -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "from alphaapollo.common.execution.robotics.protocol import "
+            "match_action_capabilities\n"
+            "from alphaapollo.common.execution.robotics.schemas import "
+            "RobotActionCapabilities, RobotActionRequirements\n"
+            "assert match_action_capabilities("
+            "RobotActionRequirements(source='fixture'), RobotActionCapabilities()).compatible\n"
+            "assert not any(name.startswith(('alphaapollo.common.execution.tools', "
+            "'alphaapollo.common.generation', 'alphaapollo.reasoning')) for name in sys.modules)\n",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
 
 
 def _observation() -> RobotObservation:

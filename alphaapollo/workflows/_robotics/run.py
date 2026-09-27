@@ -32,7 +32,10 @@ from alphaapollo.reasoning.robotics import (
     RoboticsEvaluator,
     RoboticsRunManifest,
 )
-from alphaapollo.reasoning.robotics.manifests import robot_episode_fingerprint
+from alphaapollo.reasoning.robotics.manifests import (
+    robot_episode_fingerprint,
+    robot_episode_plan_digest,
+)
 from alphaapollo.reasoning.robotics.planning import (
     EvaluationCoverage,
     EvaluationPlanRequest,
@@ -59,7 +62,6 @@ from alphaapollo.workflows.records import (
     write_robotics_run_manifest,
     write_run_record,
 )
-from alphaapollo.workflows.report import build_report, format_report_markdown
 from alphaapollo.workflows.resources import (
     compose_robotics_evaluation_resources,
 )
@@ -375,6 +377,7 @@ def _robotics_schedule_identity(
         ],
         "episode_count": len(schedule),
         "schedule_sha256": _canonical_sha256(schedule),
+        "episode_specs_sha256": robot_episode_plan_digest([spec.to_dict() for spec in episodes]),
     }
 
 
@@ -549,6 +552,26 @@ def _run_robotics_evaluation_replica(
             )
             return record
 
+        # Save the complete schedule before execution so an absent task is visible offline.
+        from alphaapollo.workflows.records import write_robotics_episode_plan
+
+        plan_entries = []
+        for index, spec in enumerate(episodes):
+            suite, fingerprint, result_path, evidence_path = episode_cache_context(index, spec)
+            plan_entries.append(
+                {
+                    "index": index,
+                    "episode": spec.to_dict(),
+                    "fingerprint": fingerprint,
+                    "result": result_path.relative_to(root).as_posix(),
+                    "evidence": evidence_path.relative_to(root).as_posix(),
+                    "suite_task_count": suite.task_count,
+                    "rollouts_per_task": profile.rollouts_per_task,
+                    "formal_suites": list(formal_suites),
+                }
+            )
+        write_robotics_episode_plan(root, plan_entries, manifest)
+
         records = RoboticsEvaluator[RunRecord](
             method=resources.evaluation_method,  # type: ignore[arg-type]
             activate_backend=resources.activate_backend,  # type: ignore[arg-type]
@@ -559,19 +582,10 @@ def _run_robotics_evaluation_replica(
             numpy_seed=profile.numpy_seed,
         ).evaluate(episodes)
 
-    schedule = _robotics_schedule(episodes)
-    report = build_report(
-        records,
-        model=driver_identity,
-        config_digest=run_identity,
-        seed_base=profile.simulator_seed,
-        k=profile.rollouts_per_task,
-        code_sha=evaluator_identity,
-        decoding={
-            "prediction_horizon": profile.prediction_horizon,
-            "replan_steps": profile.replan_steps,
-        },
-        robotics_schedule=schedule,
+    from alphaapollo.workflows.report import build_report_from_directory, format_report_markdown
+
+    report = build_report_from_directory(
+        root, resumed_episode_ids={record.problem_id for record in records if record.resumed}
     )
     report_name = normalized.scoring.report_name if normalized.scoring else "report.json"
     (root / report_name).write_text(json.dumps(report, indent=2), encoding="utf-8")

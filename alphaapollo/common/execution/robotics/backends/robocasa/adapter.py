@@ -13,6 +13,7 @@ from dataclasses import replace
 from typing import Any
 
 from alphaapollo.common.execution.robotics.backends import harness
+from alphaapollo.common.execution.robotics.backends.recording import EpisodeRecorder, open_mp4_sink
 from alphaapollo.common.execution.robotics.backends.robocasa import observation as observations
 from alphaapollo.common.execution.robotics.backends.robocasa import runtime
 from alphaapollo.common.execution.robotics.backends.robocasa.control import Control
@@ -20,6 +21,7 @@ from alphaapollo.common.execution.robotics.backends.robocasa.runtime import (
     ROBOCASA_REVISION,
     ROBOSUITE_REVISION,
 )
+from alphaapollo.common.execution.robotics.evidence import recording_execution_metadata
 from alphaapollo.common.execution.robotics.protocol import RobotProtocolError
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
@@ -119,6 +121,9 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
         camera_height: int | None = None,
         camera_width: int | None = None,
         enable_depth: bool = False,
+        record_dir: str | None = None,
+        record_fps: int = 20,
+        video_sink_factory=open_mp4_sink,
         image_encoder: observations.ImageEncoder = observations._encode_png,
         depth_converter: observations.DepthConverter = observations._default_depth_converter,
         clock: observations.Clock = observations._utc_now,
@@ -145,6 +150,13 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             raise ValueError("RoboCasa environment_version must be a nonempty string")
         if camera_height != camera_width:
             raise ValueError("RoboCasa official Gym requires square cameras")
+        recorder = (
+            None
+            if record_dir is None
+            else EpisodeRecorder(
+                record_dir, fps=record_fps, video_sink_factory=video_sink_factory, clock=clock
+            )
+        )
         super().__init__(factory=factory or load)
         self._verified = factory is None
         self._version = environment_version
@@ -163,6 +175,7 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
         self._cameras, self._depth_maps = {}, {}
         self._stream = None
         self._owner = None
+        self._recorder = recorder
 
     def _reset(self, task: RobotTask, context: EpisodeResetContext) -> RobotResetResult:
         self._owner = threading.get_ident()
@@ -176,6 +189,8 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
             episode_steps_used=0,
         )
         try:
+            if self._recorder is not None and self._recorder.active:
+                self._recorder.finish(reason="superseded_by_reset")
             validate(task)
             if not isinstance(context, EpisodeResetContext):
                 raise TypeError("context must be an EpisodeResetContext")
@@ -244,6 +259,16 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
                 benchmark.result().obs, after_step=False, steps_used=0
             )
             self._unknown = False
+            if self._recorder is not None:
+                self._recorder.start(
+                    {
+                        "episode_id": context.episode_id,
+                        "task_id": task.task_id,
+                        **recording_execution_metadata(),
+                        "environment": environment,
+                    }
+                )
+                self._record_step(benchmark.result().obs, None, None)
             return RobotResetResult(
                 self._observation,
                 {
@@ -252,7 +277,9 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
                     "seed_lifecycle": environment["seed_lifecycle"],
                 },
             )
-        except BaseException:
+        except BaseException as exc:
+            if self._recorder is not None:
+                self._recorder.abort(reason="reset_failed", error=exc)
             self._abort()
             raise
 
@@ -260,6 +287,10 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
         self, task: RobotTask, context: EpisodeResetContext, *, environment_reused: bool
     ) -> dict[str, Any]:
         return {
+            "recording": {
+                "supported": True,
+                "status": "requested" if self._recorder is not None else "not_requested",
+            },
             "backend": "harness",
             "runtime": "harness",
             "benchmark": "robocasa",
@@ -291,7 +322,11 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
 
     def _dispose(self):
         try:
-            super()._dispose()
+            try:
+                if self._recorder is not None:
+                    self._recorder.finish(reason="backend_closed")
+            finally:
+                super()._dispose()
         finally:
             self._stream = None
             self._native = None
@@ -396,12 +431,30 @@ class RoboCasaBackend(Control, observations.Observation, harness.Session):
                 episode_steps_used=steps,
             )
             self._observation = observation
+            if self._recorder is not None and self._recorder.active:
+                try:
+                    self._record_step(result.obs, values, result.reward)
+                    if done:
+                        self._recorder.finish(reason=reason)
+                except Exception as exc:
+                    self._recorder.abort(reason="recording_failed", error=exc)
             return transition
         except BaseException:
             self._unknown = True
             self._observation = None
             self._abort()
             raise
+
+    def _record_step(self, raw, values, reward):
+        self._recorder.record_step(
+            step=self._state.episode_steps_used,
+            action=values,
+            reward=reward,
+            terminated=self._state.terminated,
+            truncated=self._state.truncated,
+            success=self._state.success,
+            frame=raw.get("video.robot0_agentview_left"),
+        )
 
     def _convert(self, raw: Any, *, after_step: bool, steps_used: int) -> RobotObservation:
         if not isinstance(raw, Mapping):

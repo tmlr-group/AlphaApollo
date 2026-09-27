@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaapollo.workflows import robotics
+from alphaapollo.workflows import records, robotics
 from alphaapollo.workflows._robotics import ensemble, run
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from tests.workflows.test_robotics_workflow_config import _workflow_raw_config
@@ -17,6 +17,11 @@ from tests.workflows.test_robotics_workflow_config import _workflow_raw_config
 
 def test_public_robotics_planning_api_uses_the_internal_implementation() -> None:
     assert robotics.build_robotics_episode_plan is run.build_robotics_episode_plan
+
+
+def test_public_robotics_readback_api_uses_the_internal_implementation() -> None:
+    assert robotics.EpisodeReadback is records.EpisodeReadback
+    assert robotics.read_episode is records.read_episode
 
 
 @pytest.mark.parametrize("use_ensemble", [False, True])
@@ -80,7 +85,12 @@ def test_internal_orchestration_does_not_call_back_to_public_entry(module) -> No
 
 @pytest.mark.parametrize(
     "first",
-    ["report", "_robotics.ensemble", "_robotics.workflow", "robotics"],
+    [
+        "report",
+        "_robotics.ensemble",
+        "_robotics.workflow",
+        "robotics",
+    ],
 )
 def test_report_and_orchestration_imports_do_not_cycle(first) -> None:
     subprocess.run(

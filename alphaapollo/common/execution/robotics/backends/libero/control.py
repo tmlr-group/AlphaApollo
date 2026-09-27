@@ -12,6 +12,7 @@ from typing import Any
 from alphaapollo.common.execution.robotics.backends.libero.validation import ACTION_DIM, _Invalid
 from alphaapollo.common.execution.robotics.schemas import (
     RobotAction,
+    RobotActionCapabilities,
     RobotObservation,
     to_public_robot_observation,
 )
@@ -22,6 +23,20 @@ def _controller(environment: Any) -> Any:
     if len(robots) != 1:
         raise ValueError("LIBERO arm control requires exactly one robot")
     return robots[0].controller
+
+
+def action_capabilities(environment: Any) -> RobotActionCapabilities:
+    """Validate the official arm/gripper layout before publishing capabilities."""
+    from alphaapollo.common.execution.robotics.pose import osc_action_layout
+
+    robots = getattr(environment, "robots", ())
+    native = environment if hasattr(environment, "action_dim") else environment.env
+    if len(robots) != 1 or native.action_dim != 7 or robots[0].gripper.dof != 1:
+        raise ValueError("LIBERO action capabilities require one six-channel arm and one gripper")
+    return RobotActionCapabilities(
+        native_layout=osc_action_layout(robots[0].controller),
+        semantic_actions=frozenset({"eef_pose.world_m.quaternion_xyzw.gripper_closed_bool.v1"}),
+    )
 
 
 def preview_actions(
@@ -82,4 +97,4 @@ def action_values(action: RobotAction) -> tuple[float, ...]:
     return tuple(float(value) for value in values)
 
 
-__all__ = ["action_values", "pose_action_values", "preview_actions"]
+__all__ = ["action_capabilities", "action_values", "pose_action_values", "preview_actions"]

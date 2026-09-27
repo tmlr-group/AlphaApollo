@@ -1,9 +1,11 @@
+# @package _global_
+
 # Shared robotics-evaluation composition root. Runnable leaves provide the
 # prepared dataset, concrete Backend/Driver resources, and output directory.
 defaults:
-  - evaluation_profile@evaluation_profile: robotics/libero/openpi_pi05_v1
-  - dataset: default
-  - environment: none
+  - /robotics/profiles@evaluation_profile: libero/openpi_pi05_v1
+  - /dataset@dataset: default
+  - /environment@environment: none
   - _self_
 
 version: 1

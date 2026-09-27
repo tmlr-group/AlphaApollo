@@ -101,10 +101,17 @@ Standalone inspection tools (`view_camera_meta`, `back_project`) remain outside
 the evaluation tool allowlist. `segment` uses the Episode's grounding capability
 internally and requires no additional tool grant.
 
+Packaged Robotics configuration is grouped under
+[`alphaapollo/configs/robotics/`](../../alphaapollo/configs/robotics/README.md),
+including the evaluation root, profiles, deployments, environments, and optional
+Workflow presets. See that directory's guide for resource ownership and migration
+of existing Hydra defaults lists. The run leaves here select and complete those
+resources for each experiment.
+
 Configuration has three owners. The packaged evaluation Profile owns benchmark
 semantics (suite sizes, seeds, camera shape, settling, horizons, and retry
 policy). The run leaf owns scope, coverage, dataset selection, method, and
-output. `alphaapollo/configs/deployment/openpi/{local,remote}.yaml` owns how the
+output. `alphaapollo/configs/robotics/deployment/openpi/{local,remote}.yaml` owns how the
 OpenPI service is reached or launched. Duplicating a Profile-owned field in a
 run, deployment, runtime, or Backend config is a preflight error.
 
@@ -251,7 +258,7 @@ python -m alphaapollo.workflows.main \
 ```
 
 The opt-in topology is defined in
-[`plan_execute_review.yaml`](../../alphaapollo/configs/preset/robotics/plan_execute_review.yaml):
+[`plan_execute_review.yaml`](../../alphaapollo/configs/robotics/preset/plan_execute_review.yaml):
 
 ```mermaid
 flowchart LR

@@ -391,17 +391,16 @@ def build_episode_evidence_payload(
         "episode_evidence_schema_version": ROBOT_EPISODE_EVIDENCE_SCHEMA_VERSION,
         "evaluator_identity": evaluator_identity,
         "execution": {
-            "schema_version": 1,
+            "schema_version": 2 if result.execution_evidence else 1,
             "episode_execution_id": result.episode_execution_id,
             "retry_ordinal": result.retry_ordinal,
             "coverage": "partial" if result.episode_execution_id else "unavailable",
             "unavailable": [
-                "b_handler_entries",
-                "b_inference_snapshots",
+                "unreported_remote_model_execution",
+                "earlier_retries",
                 "external_ingress",
-                "request_action_parent_links",
-                "pending_backend_entries",
             ],
+            "boundaries": _thaw_json(result.execution_evidence),
         },
         "episode": result.spec.to_dict(),
         "reset": None if result.reset is None else result.reset.to_dict(),
@@ -1261,3 +1260,16 @@ def _is_positive_int(value: object) -> bool:
 
 def _projection_value_matches(actual: object, expected: object) -> bool:
     return type(actual) is type(expected) and actual == expected
+
+
+def robot_episode_plan_digest(episodes: Sequence[Mapping[str, Any]]) -> str:
+    """Bind planned inputs before deployment resolves runtime identities."""
+    payload = [
+        {
+            key: value
+            for key, value in episode.items()
+            if key not in {"run_manifest_digest", "driver_identity", "formal_scope"}
+        }
+        for episode in episodes
+    ]
+    return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()

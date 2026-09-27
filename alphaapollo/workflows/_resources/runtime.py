@@ -412,6 +412,15 @@ def _external_session_options(
                 )
             session["tools"] = ()
         elif agent in {"pi", "codex_via_pi"}:
+            # The Environment owns the complete tool surface, including image
+            # delivery. Native tools or extra servers would expose host access
+            # outside its grants; CLI arguments can override the isolation flags.
+            for key in ("tools", "extra_args", "mcp_servers"):
+                if session.get(key):
+                    raise ConfigError(
+                        f"{where}.options.session.{key} must be empty when an "
+                        "Environment owns Pi's tools; use options.tools for grants"
+                    )
             required_mode = "no_builtin" if tool_ids else "none"
             mode = session.get("tool_mode", required_mode)
             if mode != required_mode:

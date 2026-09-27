@@ -493,3 +493,41 @@ def test_inference_cannot_bind_to_a_changed_observation(setup):
     assert response.exit_code == 1
     assert "observation changed" in output["error"]
     assert episode.executed == []
+
+
+def test_proposal_retains_generating_occurrence_across_consuming_requests(setup):
+    from alphaapollo.common.execution.robotics.evidence import ExecutionJournal, execution_scope
+
+    episode, _, control, _ = setup
+    journal = ExecutionJournal("environment")
+    with execution_scope(journal, "environment/request/1"):
+        proposal_id = propose(control)
+    assert not episode.executed
+    with execution_scope(journal, "environment/request/2"):
+        response, _ = execute(control, proposal_id, steps=1)
+    assert response.exit_code == 0
+    [action] = episode.executed
+    provenance = action.to_dict()["provenance"]
+    assert provenance["proposal_id"] == proposal_id
+    assert provenance["inference_execution"]["occurrence_id"] == "environment/occurrence/2"
+    assert provenance["chunk_index"] == 0
+    rows = journal.snapshot()["occurrences"]
+    assert [row["parent_id"] for row in rows] == [
+        "environment/request/1",
+        "environment/occurrence/1",
+        "environment/request/2",
+    ]
+    assert rows[1]["input"]["instruction"] == "Original Task!"
+
+
+def test_close_discards_a_live_proposal_without_closing_borrowed_resources(setup):
+    episode, provider, control, _ = setup
+    identifier = propose(control)
+
+    control.close()
+
+    response, output = execute(control, identifier)
+    assert response.exit_code == 1
+    assert "unknown or consumed proposal_id" in output["error"]
+    assert episode.executed == []
+    assert len(provider.calls) == 1

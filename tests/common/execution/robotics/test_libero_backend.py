@@ -676,3 +676,66 @@ def test_liberopro_manifest_rejects_a_forged_declared_identity(tmp_path):
     )
     with pytest.raises(RobotEvidenceError, match="declared manifest_id"):
         runtime._asset_manifest(root, {"asset_manifest_id": "b" * 64})
+def test_recorder_receives_retry_execution_identity_across_gl_thread(tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from alphaapollo.common.execution.robotics.evidence import ExecutionJournal, execution_scope
+
+    backend = _backend(
+        _Env(succeeds_after=None),
+        tmp_path / "artifacts",
+        record_dir=tmp_path / "rollout",
+        video_sink_factory=lambda *_: SimpleNamespace(append=lambda _: None, close=lambda: None),
+    )
+    try:
+        for retry in (0, 1):
+            identity = f"execution-{retry}"
+            journal = ExecutionJournal(identity, metadata={"retry_ordinal": retry})
+            with execution_scope(journal, identity):
+                backend.reset(_task(), _context(episode_id="same-logical-episode"))
+    finally:
+        backend.close()
+    for retry in (0, 1):
+        payload = json.loads(
+            (tmp_path / "rollout" / f"episode-{retry:03}" / "episode.json").read_text()
+        )
+        assert payload["execution"]["episode_execution_id"] == f"execution-{retry}"
+        assert payload["execution"]["retry_ordinal"] == retry
+
+
+def test_capabilities_read_live_controller_and_refuse_changed_mode(tmp_path):
+    import numpy as np
+
+    from alphaapollo.common.execution.robotics.protocol import match_action_capabilities
+    from alphaapollo.common.execution.tools.robotics import PRIMITIVE_ACTION_REQUIREMENTS
+
+    env = _Env()
+    env.action_dim = 7
+    # Match the official OffScreenRenderEnv boundary instead of requiring a
+    # forwarding attribute that only the constructed environment supplied.
+    env.env = SimpleNamespace(action_dim=env.action_dim)
+    del env.action_dim
+    controller = SimpleNamespace(
+        name="OSC_POSE",
+        use_delta=True,
+        control_dim=6,
+        impedance_mode="fixed",
+        output_max=np.array([0.05] * 3 + [0.5] * 3),
+        output_min=np.array([-0.05] * 3 + [-0.5] * 3),
+        input_min=-1,
+        input_max=1,
+    )
+    env.robots = [SimpleNamespace(controller=controller, gripper=SimpleNamespace(dof=1))]
+    backend = _backend(env, tmp_path / "artifacts")
+    try:
+        backend.reset(_task(), _context())
+        assert match_action_capabilities(
+            PRIMITIVE_ACTION_REQUIREMENTS, backend.action_capabilities()
+        ).compatible
+        controller.use_delta = False
+        with pytest.raises(ValueError, match="delta OSC_POSE"):
+            backend.action_capabilities()
+        assert env.steps == 0
+    finally:
+        backend.close()

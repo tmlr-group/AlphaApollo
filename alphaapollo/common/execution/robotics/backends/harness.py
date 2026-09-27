@@ -11,6 +11,7 @@ import logging
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any
 
@@ -82,7 +83,7 @@ class Session:
     def reset(self, task: RobotTask, context: EpisodeResetContext) -> RobotResetResult:
         with self._lock:
             self._open()
-            return self._executor.submit(self._reset, task, context).result()
+            return self._executor.submit(copy_context().run, self._reset, task, context).result()
 
     def observe(self) -> RobotObservation:
         with self._lock:

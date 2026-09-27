@@ -23,6 +23,8 @@ from alphaapollo.common.execution.robotics import (
     is_robot_episode,
     is_robot_inspection_episode,
 )
+from alphaapollo.common.execution.robotics.evidence import occurrence, record_handler
+from alphaapollo.common.execution.robotics.orientation import planner_image_transform
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
     ToolRequest,
@@ -134,10 +136,16 @@ class PerceptionCapabilities:
     point_prompts: bool = True
     cameras: tuple[str, ...] | None = None
     default_camera: str = "fixed_camera"
+    metric_depth: bool = True
+    camera_calibration: bool = True
 
     def __post_init__(self) -> None:
         if type(self.point_prompts) is not bool:
             raise TypeError("point_prompts must be a bool")
+        if type(self.metric_depth) is not bool:
+            raise TypeError("metric_depth must be a bool")
+        if type(self.camera_calibration) is not bool:
+            raise TypeError("camera_calibration must be a bool")
         if not isinstance(self.default_camera, str) or not self.default_camera.strip():
             raise ValueError("default_camera must be a non-empty public camera name")
         if self.cameras is not None:
@@ -169,6 +177,8 @@ class PerceptionCapabilities:
             "point_prompts": self.point_prompts,
             "cameras": None if self.cameras is None else list(self.cameras),
             "default_camera": self.default_camera,
+            "metric_depth": self.metric_depth,
+            "camera_calibration": self.camera_calibration,
         }
 
 
@@ -300,10 +310,16 @@ class PerceptionTools:
     episode: RobotEpisode
     default_min_score: float = 0.2
     capabilities: PerceptionCapabilities = PerceptionCapabilities()
+    provider_config_identity: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.capabilities, PerceptionCapabilities):
             raise TypeError("capabilities must be PerceptionCapabilities")
+        if self.provider_config_identity is not None:
+            self.provider_config_identity = json_mapping(
+                self.provider_config_identity,
+                path="$.provider_config_identity",
+            )
         if not isinstance(self.provider, PerceptionProvider):
             raise TypeError("provider must implement PerceptionProvider")
         if not is_robot_episode(self.episode):
@@ -357,6 +373,12 @@ class PerceptionTools:
                 pixel_x, pixel_y = self._centroid_pixel(item)
                 item["camera"] = camera
                 item["centroid_pixel"] = {"x": pixel_x, "y": pixel_y}
+                if not self.capabilities.metric_depth:
+                    raise PermissionError("perception binding does not authorize metric depth")
+                if not self.capabilities.camera_calibration:
+                    raise PermissionError(
+                        "perception binding does not authorize camera calibration"
+                    )
                 if not is_robot_inspection_episode(self.episode):
                     raise RuntimeError("episode does not expose live metric depth")
                 if not has_samples:
@@ -421,6 +443,7 @@ class PerceptionTools:
             grounded.append(item)
         return grounded
 
+    @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         if request.tool_id not in (SEGMENT_SPEC.tool_id, DETECT_OBJECTS_SPEC.tool_id):
             raise ValueError(f"PerceptionTools cannot execute {request.tool_id!r}")
@@ -434,17 +457,19 @@ class PerceptionTools:
             view = next((v for v in observation.rgb_views if v.name == camera), None)
             if camera != "fixed_camera" and view is None:
                 raise ValueError(f"observation has no camera {camera!r}")
-            result = self.provider.inspect(
-                PerceptionRequest(
-                    operation=request.tool_id,
-                    observation=observation,
-                    query=request.arguments.get("query"),
-                    point=point,
-                    min_score=request.arguments.get("min_score", self.default_min_score),
-                    timeout_s=context.effective_timeout_s(),
-                    camera=camera,
-                )
+            provider_request = PerceptionRequest(
+                operation=request.tool_id,
+                observation=observation,
+                query=request.arguments.get("query"),
+                point=point,
+                min_score=request.arguments.get("min_score", self.default_min_score),
+                timeout_s=context.effective_timeout_s(),
+                camera=camera,
             )
+            with occurrence(
+                "provider", input=provider_request.to_payload(), remote_model_evidence="unavailable"
+            ):
+                result = self.provider.inspect(provider_request)
             has_mask = any("grounding_pixels" in item for item in result.items)
             overlay_id = result.metadata.get("overlay_artifact_id")
             if camera != "fixed_camera" or has_mask or overlay_id is not None:
@@ -483,6 +508,38 @@ class PerceptionTools:
             "query": request.arguments.get("query"),
             "items": items,
             "count": len(result.items),
+            "source": {
+                "observation": {
+                    "episode_steps_used": source_steps,
+                    "timestamp": observation.observation_timestamp or None,
+                },
+                "camera": (
+                    None
+                    if view is None
+                    else {
+                        "name": view.name,
+                        "role": view.role.value,
+                        "artifact_id": view.artifact_ref.id,
+                        "stored_orientation": (
+                            None if view.orientation is None else view.orientation.value
+                        ),
+                        "declared_stored_to_planner_transform": planner_image_transform(
+                            view.orientation
+                        ).value,
+                        "provider_pixel_frame": result.metadata.get("pixel_frame"),
+                        "provider_input_transform": result.metadata.get("input_transform"),
+                        "frame": result.metadata.get("frame"),
+                    }
+                ),
+                "provider": {
+                    "name": result.provider,
+                    "model": result.model,
+                    "config_identity": self.provider_config_identity,
+                    "reported_config_identity": result.metadata.get("config_identity"),
+                    "identity_verified": False,
+                    "declared_capabilities": self.capabilities.to_dict(),
+                },
+            },
         }
         if artifacts:
             payload["overlay"] = {

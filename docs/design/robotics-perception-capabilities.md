@@ -22,15 +22,19 @@ options:
     point_prompts: false
     cameras: null
     default_camera: fixed_camera
+    metric_depth: true
+    camera_calibration: true
 ```
 
-The optional `capabilities` mapping has three fields:
+The optional `capabilities` mapping has five fields:
 
 | Field | Meaning |
 | --- | --- |
 | `point_prompts` | Whether `segment` accepts its optional normalized point. Text queries remain supported. |
 | `cameras` | `null` permits selection among the existing public camera names. A non-empty list restricts the binding to those names. |
 | `default_camera` | Camera selected when an invocation omits `camera`; defaults to `fixed_camera` and must belong to a finite `cameras` list. |
+| `metric_depth` | Whether 2D segmentation may use live metric depth. When false, 2D results remain available and 3D fields carry an authorization error. |
+| `camera_calibration` | Whether metric grounding may use public camera calibration. This never authorizes simulator object truth. |
 
 For a service restricted to one wrist view, set `cameras: [wrist_camera]` and
 `default_camera: wrist_camera`. Camera names refer to the public observation;
@@ -52,7 +56,7 @@ Omitting `capabilities` preserves the existing entry-point defaults:
 | Single-Agent and multi-stage Robotics evaluation | Disabled | Existing public cameras / `fixed_camera` |
 
 An explicit partial mapping inherits the remaining defaults from its entry
-point. Declare all three fields when sharing a provider block between routes
+point. Declare all five fields when sharing a provider block between routes
 and identical behavior is required.
 
 Evaluation identity includes the resolved `declared_capabilities` only when a
@@ -61,6 +65,15 @@ preserving the sparse identity and fingerprints of older configurations.
 MCP `identity_verified` remains false; fixture identity verification does not
 turn a declared capability into a verified remote-service claim. Ordinary
 Workflow retains the declaration in its normal configuration record.
+
+Each tool response identifies the source observation step and timestamp (when
+the backend supplied one), selected public camera and image artifact, stored
+orientation, locally declared stored-to-planner transform, provider-reported
+input transform and pixel frame, and reported input frame size, plus the bound
+provider/model and declared capabilities. An absent provider transform remains
+unknown rather than being inferred from its declaration. A caller detects a stale result by
+comparing `source.observation.episode_steps_used` with the latest episode state;
+an action never silently relabels an earlier result as current.
 
 ## Enforcement and ownership
 

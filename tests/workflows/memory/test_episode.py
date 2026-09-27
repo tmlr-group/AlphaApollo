@@ -459,3 +459,73 @@ def test_settling_an_unknown_episode_is_a_no_op(tmp_path: Path) -> None:
     memory.settle(episode_id="never-staged", accepted=True)
 
     assert _committed(tmp_path) == []
+
+
+def test_memory_diagnostics_join_committed_writes_and_keep_missing_unavailable(
+    tmp_path, monkeypatch
+):
+    from alphaapollo.workflows.config import MemoryConfig
+    from alphaapollo.workflows.memory import WorkflowMemorySession
+    from alphaapollo.workflows.memory.episode import (
+        RoboticsEpisodeMemory,
+        read_episode_memory_diagnostics,
+    )
+    from tests.workflows.memory.test_episode import _terminal_result
+
+    path = tmp_path / "workflow-memory.jsonl"
+    session = WorkflowMemorySession(
+        MemoryConfig(adapter="robotics", profile="full"),
+        workflow_name="fixture",
+        run_id="run",
+        journal_path=path,
+    )
+    memory = RoboticsEpisodeMemory(session)
+    assert memory.recall(task_key="task", instruction="move", episode_id="episode")
+    memory.stage(
+        task_key="task", instruction="move", episode_id="episode", result=_terminal_result()
+    )
+    memory.settle(episode_id="episode", accepted=True)
+    path.write_bytes(path.read_bytes() + b"\xe4")
+    before = path.read_bytes()
+
+    def forbid_session(*args, **kwargs):
+        pytest.fail("reporting must not recover memory")
+
+    monkeypatch.setattr("alphaapollo.workflows.memory.WorkflowMemorySession", forbid_session)
+    report = read_episode_memory_diagnostics(path, run_id="run", episode_ids=["episode", "absent"])
+    assert report["rejections"] == []
+    assert [row["status"] for row in report["episodes"]["episode"]["events"]] == [
+        "context_returned",
+        "staged",
+        "write_completed",
+    ]
+    assert report["episodes"]["absent"]["status"] == "unavailable"
+    assert report["retrieval_hits"] is None
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("tail", [b"", b"\xe4", b'{"incomplete":'])
+def test_memory_unconfirmed_write_is_preserved_and_reporting_is_read_only(tmp_path, tail):
+    from alphaapollo.workflows.memory.episode import read_episode_memory_diagnostics
+
+    path = tmp_path / "journal.jsonl"
+    event = {
+        "version": 1,
+        "run_id": "run",
+        "sequence": 1,
+        "kind": "robotics_episode_memory",
+        "episode_id": "episode",
+        "operation": "settle",
+        "status": "write_unconfirmed",
+        "entry_id": None,
+    }
+    content = json.dumps(event).encode() + b"\n" + tail
+    path.write_bytes(content)
+    report = read_episode_memory_diagnostics(path, run_id="run", episode_ids=["episode"])
+    assert report["status"] == "partial"
+    assert report["episodes"]["episode"]["events"][0]["status"] == "write_unconfirmed"
+    assert path.read_bytes() == content
+    path.write_bytes(content + b"\nmalformed\n")
+    report = read_episode_memory_diagnostics(path, run_id="run", episode_ids=["episode"])
+    assert report["status"] == "unavailable"
+    assert report["rejections"]

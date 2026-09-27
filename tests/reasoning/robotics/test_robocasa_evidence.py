@@ -29,8 +29,19 @@ from tests.reasoning.robotics.test_manifests import _spec
 
 
 @pytest.mark.parametrize("tamper", [False, True])
-def test_official_zero_settling_evidence_binds_reset_instruction(backend, tamper):
+def test_official_zero_settling_evidence_binds_reset_instruction(backend, tamper, monkeypatch):
+    from alphaapollo.common.execution.robotics import RobotActionCapabilities
+    from alphaapollo.common.generation.vla.adapters.robocasa_openpi import (
+        ROBOCASA_OPENPI_ACTION_LAYOUT,
+    )
+
     value, wrappers, _ = backend
+    # This fixture tests persistence, not a live composite controller.
+    monkeypatch.setattr(
+        value,
+        "action_capabilities",
+        lambda: RobotActionCapabilities(native_layout=ROBOCASA_OPENPI_ACTION_LAYOUT),
+    )
     spec = replace(
         _spec(),
         task=task(),
@@ -41,6 +52,8 @@ def test_official_zero_settling_evidence_binds_reset_instruction(backend, tamper
     )
 
     class Policy:
+        action_layout = ROBOCASA_OPENPI_ACTION_LAYOUT
+
         def infer(self, *, observation, prompt):
             assert prompt == wrappers[0].observation()["annotation.human.task_description"]
             return VLAResult((action(),), provider="constructed-official-stream")
