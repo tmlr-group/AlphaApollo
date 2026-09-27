@@ -1,0 +1,17 @@
+suite,success,valid,invalid,success_rate,official_success_rate,delta_percentage_points
+libero_goal_object,442,500,0,0.884,0.97,-8.599999999999996
+libero_goal_swap,174,500,0,0.348,0.38,-3.200000000000003
+libero_goal_lan,482,500,0,0.964,0.97,-0.6000000000000005
+libero_goal_task,103,500,0,0.206,0.0,20.599999999999998
+libero_spatial_object,485,500,0,0.97,0.97,0.0
+libero_spatial_swap,258,500,0,0.516,0.2,31.6
+libero_spatial_lan,489,500,0,0.978,0.97,0.8000000000000007
+libero_spatial_task,259,500,0,0.518,0.01,50.8
+libero_10_object,314,500,0,0.628,0.92,-29.200000000000003
+libero_10_swap,38,500,0,0.076,0.08,-0.40000000000000036
+libero_10_lan,451,500,0,0.902,0.93,-2.8000000000000025
+libero_10_task,76,500,0,0.152,0.01,14.2
+libero_object_object,454,500,0,0.908,0.98,-7.199999999999996
+libero_object_swap,95,500,0,0.19,0.17,1.9999999999999991
+libero_object_lan,496,500,0,0.992,0.96,3.200000000000003
+libero_object_task,52,500,0,0.104,0.01,9.4

@@ -4,6 +4,9 @@ These integrations use the pinned harness benchmark as the simulator protocol
 boundary. LIBERO and LIBERO-Pro share one adapter contract but run in separate
 images because both upstream projects own the same `libero` import namespace.
 
+See [LIBERO/LIBERO-Pro evaluation evidence](../research/libero-harness-evaluation-20260927/README.md)
+for measured results, their code/configuration provenance, and reproducible run templates.
+
 ## Call path
 
 ```text
