@@ -676,6 +676,8 @@ def test_liberopro_manifest_rejects_a_forged_declared_identity(tmp_path):
     )
     with pytest.raises(RobotEvidenceError, match="declared manifest_id"):
         runtime._asset_manifest(root, {"asset_manifest_id": "b" * 64})
+
+
 def test_recorder_receives_retry_execution_identity_across_gl_thread(tmp_path):
     import json
     from types import SimpleNamespace

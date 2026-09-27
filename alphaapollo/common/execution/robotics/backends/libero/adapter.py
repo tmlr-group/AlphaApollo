@@ -380,7 +380,9 @@ class LiberoBackend(harness.Session):
             if not isinstance(action, RobotAction):
                 raise TypeError("action must be a RobotAction")
             if action.kind == "eef_pose":
-                return self._executor.submit(copy_context().run, self._execute_pose, action).result()
+                return self._executor.submit(
+                    copy_context().run, self._execute_pose, action
+                ).result()
             values = control.action_values(action)
             return self._executor.submit(copy_context().run, self._step, values).result()
 
