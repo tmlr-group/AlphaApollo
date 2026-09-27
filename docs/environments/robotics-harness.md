@@ -1,26 +1,60 @@
-# RoboCasa through vla-evaluation-harness
+# RoboCasa, LIBERO and LIBERO-Pro through vla-evaluation-harness
 
-This integration replaces RoboCasa's direct simulator construction with the
-pinned harness benchmark. Other benchmarks retain their existing installers.
+These integrations use the pinned harness benchmark as the simulator protocol
+boundary. LIBERO and LIBERO-Pro share one adapter contract but run in separate
+images because both upstream projects own the same `libero` import namespace.
 
 ## Call path
 
 ```text
 AlphaApollo robotics evaluation
-  -> RoboCasaBackend
-  -> RoboCasa Benchmark adapter
-  -> vla_eval.benchmarks.robocasa365.RoboCasa365Benchmark
-  -> official RoboCasa Gym wrapper
+  -> RoboCasaBackend | LiberoBackend
+  -> benchmark protocol adapter
+  -> pinned vla_eval benchmark
+  -> official benchmark wrapper
   -> robosuite / MuJoCo
 ```
 
-The harness supplies task registration, action decoding, observation extraction
+The harness supplies task registration, reset/action semantics, observation extraction
 and the simulator dependency recipe. AlphaApollo supplies its RobotBackend
 contract, artifact storage, depth geometry and source verification. The small
-Benchmark subclass aligns reset and termination with the official OpenPI
-client: seed once per task, contiguous unseeded resets, zero settling, and stop
-at first success. The model adapter passes 12-D actions to the official wrapper
-and consumes its upright images.
+LIBERO Benchmark subclass aligns reset and termination with the official OpenPI
+client: seed once per task, contiguous resets, evaluator-owned settling, and
+stop at first success. LIBERO passes nonzero gripper commands through the harness
+discretization and preserves zero as native neutral input, including the lifelong
+profile's five zero settling actions. The protocol boundary retains recorder
+hooks for neutral steps; reset metadata reports `harness_discretized_pm1_zero_neutral`.
+RoboCasa passes the official 12-D action format. Policy-facing
+image orientation remains owned by the existing model adapter.
+
+### LIBERO interface and upstream compatibility
+
+`backends/libero/contracts.py` declares the benchmark session consumed by Apollo:
+task identity/list, initial-state count, async episode start, synchronous action/result,
+step/horizon queries, native-environment access, and cleanup. Both production and
+injected factories are checked for callable methods and compatible signatures before
+episode reset. These checks establish interface shape; native tests establish behavior.
+
+The pinned LIBERO harness exposes no public task-suite or native-environment accessor.
+`backends/libero/protocol.py` therefore retains exactly two upstream private fields:
+it initializes `_task_suite` once from the official registry and reads `_env` through
+Apollo's `native_env()` boundary. Initializing the suite prevents the upstream lazy
+initializer from permanently replacing `torch.load`; initial-state reads use the
+shared scoped NumPy allowlist. Constructor field shape and public method signatures
+are checked before a simulator is created.
+
+Apollo neither calls nor overrides upstream private methods. Episode recording uses
+the public `start_episode(task, recorder=...)` interface and Apollo retains that same
+recorder for neutral-gripper steps; it does not read the upstream `_recorder` field.
+The neutral branch preserves the pinned recorder's 180-degree raw-frame orientation,
+verified against actual reset/step frames. Nonzero steps and reset continue through
+the upstream public methods, which manage their own internal state.
+
+Removing the final two field dependencies requires public upstream suite injection
+and native-environment accessors. A harness revision update must rerun constructor,
+reset reuse, scoped state loading, neutral/nonzero physics, recorder, oracle, horizon
+and cleanup contract tests on both LIBERO and Pro. The fixed revision remains the
+authority; field-name checks alone do not make arbitrary harness versions compatible.
 
 `backends/robocasa/control.py` preserves `control_arm` and read-only action previews
 through that same benchmark path. It translates world-frame arm targets into the
@@ -42,7 +76,7 @@ The harness submodule is pinned at
 The shared version manifest is
 `alphaapollo/common/execution/robotics/versions.json`. Build, runtime
 and installation checks read that same manifest. Simulator packages stay
-inside the image; the host's existing LIBERO environment is unchanged.
+inside each image; the host's existing robotics environments are unchanged.
 
 From the repository root, choose a persistent disk directory for container
 storage, build files, temporary files, datasets and outputs:
@@ -66,6 +100,23 @@ python -m alphaapollo.common.execution.robotics.containers exec \
   --env robocasa --root "$ROBOTICS_ROOT" --gpu "$ROBOTICS_GPU" -- \
   python /opt/alphaapollo/requirements/robotics-robocasa/verify.py
 ```
+
+Use `--env libero` for standard LIBERO. LIBERO-Pro additionally requires the
+published snapshot prepared by `prepare_liberopro --prepare-assets` at build
+time:
+
+```bash
+python -m alphaapollo.common.execution.robotics.containers build \
+  --env liberopro --root "$ROBOTICS_ROOT" \
+  --assets "$LIBEROPRO_ASSET_ROOT"
+```
+
+The Pro build verifies every asset against the pinned HF tree, stores the snapshot
+and offline tree cache in the image, and exposes its root to runtime provenance
+checks. Standard and Pro prepared
+datasets contain one row per Task; the Profile/evaluator expands its configured
+contiguous rollout prefix (50 for matched OpenPI and Pro, 20 for the lifelong
+profile) and owns settling and policy horizons.
 
 For a Podman installation requiring an explicit NVIDIA OCI runtime, add
 `--runtime /absolute/path/to/nvidia-container-runtime`. Without `--gpu`, exec
@@ -112,16 +163,74 @@ Model serving and planner credentials use the existing deployment mechanism.
 
 ## Scope and validation boundary
 
-This change includes RoboCasa, its harness image, preparation, the model
-boundary and the minimal evaluator changes required by the official protocol.
-Parallel launching, remote workers, shared inference batching, CALVIN,
-LIBERO-Pro migration and RoboMME are deferred.
+### LIBERO adapter ownership
+
+LIBERO and LIBERO-Pro share `backends/libero/`:
+
+- `adapter.py` owns task binding, reset/step orchestration, episode state transitions
+  and recorder lifecycle. Its
+  `harness.Session` base owns the executor thread, lock and episode status.
+- `validation.py` owns prepared-task metadata and registry identity checks, along
+  with the shared protocol/action constants. Existing validation imports from
+  `libero` and `libero.adapter` re-export this single implementation.
+- `recording.py` projects each measured step into the shared EpisodeRecorder's
+  trace/video format. It receives recorder and episode status explicitly; reset-time
+  recording failures propagate, while step-time failures retain simulator outcomes.
+- `injected.py` implements the explicit diagnostic suite/environment factory seam.
+  Production execution uses `protocol.Benchmark`; the adapter composes the selected
+  factory and does not implement a second environment lifecycle.
+- `observation.py` is a composed converter that owns image encoders and camera/depth
+  caches. The adapter supplies the native environment and episode metadata explicitly.
+- `control.py` contains stateless continuous-action validation, pose conversion and
+  preview functions. The adapter
+  supplies the environment and measured observation and validates lifecycle access.
+- `protocol.py` owns contiguous task rollouts and the Apollo step result, count,
+  task identity and horizon. Only `_HarnessBenchmark` accesses the upstream `_env`
+  and `_task_suite` fields. It uses public methods without overriding an upstream
+  private initialization hook. A missing field fails during
+  construction; a harness revision update must revalidate this boundary.
+- Pro's policy instruction comes from its hash-verified published BDDL. Its
+  registry derives language from filenames, so that label is retained separately
+  as `registry_language`; preparation and runtime share one instruction parser.
+  The parser matches the native PDDL scanner's lowercase and whitespace handling.
+  Pro builder version 4 requires regenerating prepared data from those assets;
+  runtime verification rejects earlier rows with differently cased instructions.
+- `imaging.py` owns shared robosuite RGB/depth/camera primitives, while
+  `schemas.simulator_json_value` owns array/scalar projection into JSON records.
+
+Run the native stream and Workflow lifecycle checks in the configured LIBERO
+runtime with `ALPHAAPOLLO_RUN_LIBERO_WORKFLOW_SMOKE=1` and the renderer selected:
+
+```bash
+python -m pytest -q tests/common/execution/robotics/test_libero_protocol.py \
+  tests/workflows/test_robotics_workflow_libero.py
+```
+
+These checks use real LIBERO reset/step/render/cleanup with scripted actions.
+They do not measure policy performance or validate the separate Pro asset runtime.
+
+In the separate LIBERO-Pro runtime, set `ALPHAAPOLLO_LIBEROPRO_ASSETS` to its
+verified published snapshot and enable the Pro checks:
+
+```bash
+ALPHAAPOLLO_RUN_LIBEROPRO_SMOKE=1 python -m pytest -q \
+  tests/common/execution/robotics/test_liberopro_runtime.py
+```
+
+The Pro checks prepare each of the 16 published cells from real assets, then
+exercise its first task's RGB rendering, observation projection, action preview,
+step, contiguous reset, forged-instruction rejection and cleanup. A separate policy evaluation is still
+required to measure performance.
+
+This boundary covers RoboCasa, LIBERO and the 16 published LIBERO-Pro cells.
+Parallel launching, remote workers, shared inference batching, CALVIN and
+RoboMME remain separate work.
 
 Source/import checks do not prove that every asset or task can load. Runtime
 smokes should exercise reset, observation, step and cleanup. Mock-based contract
 tests do not establish policy performance; historical image smokes must be
-rerun after changing the container recipe. Runs remain diagnostic: this
-integration does not certify official benchmark scores.
+rerun after changing the container recipe. Formal LIBERO/Pro runs additionally
+require content-verified source, assets, prepared-task and reset provenance.
 
 
 ## Updating pinned sources

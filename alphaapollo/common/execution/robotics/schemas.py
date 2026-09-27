@@ -32,6 +32,24 @@ def _json_mapping(value: Mapping[str, Any], *, path: str) -> dict[str, Any]:
     return copied
 
 
+def simulator_json_value(value: Any, *, path: str) -> Any:
+    """Project simulator arrays/scalars into the robotics record JSON contract."""
+
+    if hasattr(value, "tolist") and callable(value.tolist):
+        value = value.tolist()
+    elif hasattr(value, "item") and callable(value.item):
+        value = value.item()
+    if isinstance(value, Mapping):
+        value = {
+            str(key): simulator_json_value(item, path=f"{path}.{key}")
+            for key, item in value.items()
+        }
+    elif isinstance(value, (tuple, list)):
+        value = [simulator_json_value(item, path=f"{path}[]") for item in value]
+    require_json_value(value, path=path)
+    return value
+
+
 def _freeze_json(value: Any) -> Any:
     if isinstance(value, Mapping):
         return MappingProxyType({key: _freeze_json(item) for key, item in value.items()})
@@ -782,5 +800,6 @@ __all__ = [
     "RobotTask",
     "RobotTransition",
     "public_camera_name_map",
+    "simulator_json_value",
     "to_public_robot_observation",
 ]

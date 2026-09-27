@@ -350,32 +350,51 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
         reset_seed = profile.simulator_seed
         policy_horizon = profile.suite(suite).policy_horizon
         if task_stream:
-            legacy_fields = {
-                "scenario_index",
-                "scenario_generator_seed",
-                "simulator_seed",
-                "initial_state_index",
-                "layout_id",
-                "style_id",
-                "obj_instance_split",
-            }.intersection(metadata)
+            legacy_fields = {"initial_state_index", "simulator_seed"}.intersection(metadata)
+            if profile.benchmark == "robocasa":
+                legacy_fields.update(
+                    {
+                        "scenario_index",
+                        "scenario_generator_seed",
+                        "layout_id",
+                        "style_id",
+                        "obj_instance_split",
+                    }.intersection(metadata)
+                )
             if legacy_fields:
                 raise PreparedRobotRowError(
-                    f"RoboCasa OpenPI task rows cannot contain {sorted(legacy_fields)}; "
+                    f"{profile.benchmark} OpenPI task rows cannot contain "
+                    f"{sorted(legacy_fields)}; "
                     "regenerate legacy prepared scenarios"
                 )
             if metadata.get("protocol") != "openpi":
-                raise PreparedRobotRowError("RoboCasa task rows require protocol=openpi")
-            policy_horizon = metadata.get("max_episode_steps")
-            if (
-                type(policy_horizon) is not int
-                or not 0 < policy_horizon <= profile.suite(suite).policy_horizon
-            ):
                 raise PreparedRobotRowError(
-                    "RoboCasa max_episode_steps must be positive and within "
-                    "the Profile suite ceiling"
+                    f"{profile.benchmark} task rows require protocol=openpi"
                 )
-            if request.requested_scope == "formal" and metadata.get("split") != "pretrain":
+            if profile.benchmark in {"libero", "liberopro"}:
+                initial_state_count = metadata.get("initial_state_count")
+                if (
+                    type(initial_state_count) is not int
+                    or initial_state_count < profile.rollouts_per_task
+                ):
+                    raise PreparedRobotRowError(
+                        f"{profile.benchmark} initial_state_count must cover all Profile rollouts"
+                    )
+            elif profile.benchmark == "robocasa":
+                policy_horizon = metadata.get("max_episode_steps")
+                if (
+                    type(policy_horizon) is not int
+                    or not 0 < policy_horizon <= profile.suite(suite).policy_horizon
+                ):
+                    raise PreparedRobotRowError(
+                        "RoboCasa max_episode_steps must be positive and within "
+                        "the Profile suite ceiling"
+                    )
+            if (
+                profile.benchmark == "robocasa"
+                and request.requested_scope == "formal"
+                and metadata.get("split") != "pretrain"
+            ):
                 raise PreparedRobotRowError(
                     "formal RoboCasa evaluation requires the pretrain split"
                 )
@@ -385,7 +404,9 @@ def _group_prepared_tasks(request: EvaluationPlanRequest) -> tuple[_PreparedRobo
         # the LIBERO Backend still needs the prepared copy to resolve its Task.
         profile_owned = sorted(
             PROFILE_OWNED_OPTION_KEYS.difference(
-                {"task_order_index", "max_episode_steps"} if task_stream else {"task_order_index"}
+                {"task_order_index", "max_episode_steps"}
+                if task_stream and profile.benchmark == "robocasa"
+                else {"task_order_index"}
             ).intersection(semantic_metadata)
         )
         if profile_owned:
@@ -539,7 +560,7 @@ def build_episode_plan(request: EvaluationPlanRequest) -> tuple[EpisodeSpec, ...
         and sorted(selected_rollouts) != list(range(len(selected_rollouts)))
     ):
         raise PlanConfigurationError(
-            "RoboCasa task_stream rollouts must be a contiguous prefix starting at zero"
+            "task_stream rollouts must be a contiguous prefix starting at zero"
         )
 
     profile_digest = evaluation_profile_digest(profile)

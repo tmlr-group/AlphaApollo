@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 
-from alphaapollo.common.artifacts.schemas import ArtifactRef, require_json_value
+from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.robotics.backends import imaging
 from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
 from alphaapollo.common.execution.robotics.protocol import RobotEvidenceError
@@ -27,6 +27,9 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotGroundedPoint,
     RobotObservation,
     RobotTask,
+)
+from alphaapollo.common.execution.robotics.schemas import (
+    simulator_json_value as json_value,
 )
 
 ImageEncoder = imaging.ImageEncoder
@@ -38,24 +41,12 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def json_value(value: Any, *, path: str) -> Any:
-    if hasattr(value, "tolist") and callable(value.tolist):
-        value = value.tolist()
-    elif hasattr(value, "item") and callable(value.item):
-        value = value.item()
-    if isinstance(value, Mapping):
-        value = {str(key): json_value(item, path=f"{path}.{key}") for key, item in value.items()}
-    elif isinstance(value, (tuple, list)):
-        value = [json_value(item, path=f"{path}[]") for item in value]
-    require_json_value(value, path=path)
-    return value
-
-
 # Binding points: the adapter's defaults (``_utc_now``/``_encode_png``) and
 # the tests' ``_camera_metadata`` monkeypatch seam.
 _utc_now = utc_now
 _encode_png = imaging.encode_png
 _camera_metadata = imaging.camera_metadata
+_default_depth_converter = imaging.metric_depth
 
 # Official Gym wrapper field names -> Apollo observation roles.
 _CAMERAS = (
@@ -95,20 +86,6 @@ def project(raw: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
         projected[target] = raw[source]
     add_world_eef_pose(projected)
     return projected, instruction
-
-
-def _default_depth_converter(environment: Any, depth: Any) -> Any:
-    try:
-        from robosuite.utils import camera_utils
-    except ImportError as exc:
-        raise RuntimeError(
-            "RoboCasa depth conversion requires the official robosuite runtime; "
-            "create it with 'bash requirements/install.sh robotics --env robocasa'"
-        ) from exc
-    sim = getattr(environment, "sim", None)
-    if sim is None:
-        raise RuntimeError("RoboCasa environment exposes no simulator for depth conversion")
-    return camera_utils.get_real_depth_map(sim, depth)
 
 
 class Observation:

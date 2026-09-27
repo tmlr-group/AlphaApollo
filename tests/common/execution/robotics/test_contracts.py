@@ -20,6 +20,18 @@ from alphaapollo.common.execution.robotics import (
     to_public_robot_observation,
 )
 from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
+from alphaapollo.common.execution.robotics.schemas import simulator_json_value
+
+
+def test_simulator_values_project_nested_arrays_and_reject_nonfinite_state() -> None:
+    np = pytest.importorskip("numpy")
+    raw = {"proprio": (np.array([0.1, 0.2]), {3: np.int64(4)})}
+    projected = simulator_json_value(raw, path="$.state")
+    assert projected == {"proprio": [[0.1, 0.2], {"3": 4}]}
+    projected["proprio"][0][0] = 99.0
+    assert raw["proprio"][0][0] == 0.1
+    with pytest.raises(ValueError, match=r"\$\.state.*finite"):
+        simulator_json_value({"eef": np.array([float("nan")])}, path="$.state")
 
 
 def _observation() -> RobotObservation:

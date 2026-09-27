@@ -173,3 +173,14 @@ def test_robocasa_requires_official_task_stream_and_no_settling():
     ):
         with pytest.raises(ProfileError):
             replace(profile, **changes)
+
+
+def test_libero_task_stream_requires_task_scoped_seed_and_no_retries():
+    profile = _profile(initial_state_selection="task_stream")
+    assert profile.initial_state_selection == "task_stream"
+    for changes in (
+        {"simulator_seed_scope": "episode"},
+        {"invalid_episode_retries": 1},
+    ):
+        with pytest.raises(ProfileError, match="task_stream"):
+            replace(profile, **changes)

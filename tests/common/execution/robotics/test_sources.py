@@ -20,6 +20,8 @@ from alphaapollo.common.execution.robotics.sources import source
 @pytest.mark.parametrize(
     "name",
     [
+        "libero",
+        "liberopro",
         "robocasa",
         "robosuite",
         "vla-evaluation-harness",
@@ -102,19 +104,41 @@ def test_runtime_build_and_metadata_select_the_same_versions():
 
     from alphaapollo.common.execution.robotics import containers
     from alphaapollo.common.execution.robotics.backends import harness
+    from alphaapollo.common.execution.robotics.backends.libero import runtime as libero_runtime
     from alphaapollo.common.execution.robotics.backends.robocasa import runtime
     from alphaapollo.common.execution.robotics.sources import VERSIONS
+    from alphaapollo.common.generation.vla.adapters.libero_openpi import (
+        OPENPI_SOURCE_REVISION as LIBERO_OPENPI_SOURCE_REVISION,
+    )
+    from alphaapollo.common.generation.vla.adapters.robocasa_openpi import (
+        OPENPI_SOURCE_REVISION,
+    )
     from alphaapollo.data_preprocess.robotics import prepare_robocasa
+    from alphaapollo.data_preprocess.robotics.prepare_liberopro import (
+        LIBEROPRO_HF_REVISION,
+        LIBEROPRO_HF_TREE_SHA256,
+    )
 
     root = Path(__file__).resolve().parents[4]
-    assert all(re.fullmatch(r"[0-9a-f]{40}", value) for value in VERSIONS.values())
+    assert all(
+        re.fullmatch(r"[0-9a-f]{40}", value)
+        for key, value in VERSIONS.items()
+        if key != "liberopro-asset-tree-sha256"
+    )
+    assert re.fullmatch(r"[0-9a-f]{64}", VERSIONS["liberopro-asset-tree-sha256"])
     assert containers.REVISION == harness.REVISION == VERSIONS["vla-evaluation-harness"]
-    from alphaapollo.common.generation.vla.adapters.robocasa_openpi import OPENPI_SOURCE_REVISION
-
     assert OPENPI_SOURCE_REVISION == VERSIONS["robocasa-openpi"]
+    assert LIBERO_OPENPI_SOURCE_REVISION == VERSIONS["openpi"]
+    assert LIBEROPRO_HF_REVISION == VERSIONS["liberopro-assets"]
+    assert LIBEROPRO_HF_TREE_SHA256 == VERSIONS["liberopro-asset-tree-sha256"]
+    assert VERSIONS["liberopro-asset-tree-sha256"] in containers.LIBEROPRO_ASSET_SCRIPT
     assert containers.CATALOG["robocasa"]["pins"] == {
         "ROBOCASA365_REF": runtime.ROBOCASA_REVISION,
         "ROBOSUITE_REF": runtime.ROBOSUITE_REVISION,
+    }
+    assert containers.CATALOG["libero"]["pins"] == {"LIBERO_REF": libero_runtime.LIBERO_REVISION}
+    assert containers.CATALOG["liberopro"]["pins"] == {
+        "LIBERO_PRO_REF": libero_runtime.LIBEROPRO_REVISION
     }
     profile = yaml.safe_load(
         (

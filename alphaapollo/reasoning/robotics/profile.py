@@ -204,16 +204,28 @@ class RobotEvaluationProfile:
             "task_stream",
         }:
             raise ProfileError("evaluation_profile.initial_state_selection is unsupported")
-        if self.initial_state_selection == "task_stream" and self.benchmark != "robocasa":
-            raise ProfileError("task_stream is the RoboCasa OpenPI reset protocol")
+        task_stream_benchmarks = {"libero", "liberopro", "robocasa"}
+        if (
+            self.initial_state_selection == "task_stream"
+            and self.benchmark not in task_stream_benchmarks
+        ):
+            raise ProfileError("task_stream is available only for OpenPI robotics benchmarks")
         if self.benchmark == "robocasa" and (
             self.initial_state_selection != "task_stream"
             or self.simulator_seed_scope != "task_environment"
             or self.invalid_episode_retries != 0
         ):
             raise ProfileError(
-                "RoboCasa requires task_stream, task_environment seeds and no episode retries; "
+                "robocasa requires task_stream, task_environment seeds and no "
+                "episode retries; "
                 "regenerate legacy prepared scenarios as task rows"
+            )
+        if self.initial_state_selection == "task_stream" and (
+            self.simulator_seed_scope != "task_environment" or self.invalid_episode_retries != 0
+        ):
+            raise ProfileError(
+                "task_stream requires simulator_seed_scope='task_environment' and "
+                "invalid_episode_retries=0"
             )
         if self.success_metric != "backend_task_success":
             raise ProfileError("evaluation_profile.success_metric must be 'backend_task_success'")
