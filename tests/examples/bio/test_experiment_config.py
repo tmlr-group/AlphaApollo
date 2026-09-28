@@ -56,7 +56,7 @@ def test_experiment_config_rejects_a_task_grader_budget_mismatch() -> None:
 
 def _run_mapping(tmp_path: Path) -> dict[str, object]:
     return {
-        "version": 2,
+        "version": 3,
         "experiment": {
             "task": {
                 "type": "gene_discovery",
@@ -77,9 +77,9 @@ def _run_mapping(tmp_path: Path) -> dict[str, object]:
         },
         "inference_budget": {
             "total_candidate_cells": 4000,
-            "max_state_calls": 16,
+            "max_state_calls": 15,
             "max_cells_per_candidate": 64,
-            "seed_schedule": list(range(42, 58)),
+            "seed_schedule": list(range(42, 57)),
         },
         "runtime": {"agent": "codex_via_pi", "session": {"timeout_s": 600}},
         "memory": {
@@ -103,13 +103,77 @@ def test_gene_run_config_resolves_paths_and_has_stable_digest(tmp_path: Path) ->
     assert config.inputs.dataset_id == "replogle_k562_essential_full"
     assert config.inputs.run_dir == source.parent / "run"
     assert config.inputs.gpu == "6"
-    assert config.inference_budget.max_state_calls == 16
+    assert config.inference_budget.max_state_calls == 15
     assert (
         config.digest
         == GeneDiscoveryRunConfig.from_mapping(
             config.to_mapping(), source=source, validate_inputs=False
         ).digest
     )
+
+
+def test_prompt_overrides_are_resolved_and_change_run_identity(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    source = tmp_path / "gene.yaml"
+    baseline = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    raw["experiment"]["prompts"] = {"evidence_only_instruction": "Use boundary evidence."}
+    changed = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    assert changed.experiment.prompts.evidence_only_instruction == "Use boundary evidence."
+    assert changed.experiment.prompts.system == baseline.experiment.prompts.system
+    assert changed.digest != baseline.digest
+    changed.write_provenance()
+    resolved = changed.to_mapping()
+    assert "Use boundary evidence." in (changed.inputs.run_dir / "resolved-config.yaml").read_text()
+    assert (
+        GeneDiscoveryRunConfig.from_mapping(
+            resolved,
+            source=source,
+            validate_inputs=False,
+        ).digest
+        == changed.digest
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"system": ""},
+        {"unknown": "text"},
+        {"user_template": "Missing public state"},
+        {"user_template": "{unsupported}"},
+        {"system": 12},
+    ],
+)
+def test_invalid_prompt_configuration_fails_before_execution(tmp_path, overrides) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["experiment"]["prompts"] = overrides
+    with pytest.raises(ValueError):
+        GeneDiscoveryRunConfig.from_mapping(
+            raw, source=tmp_path / "gene.yaml", validate_inputs=False
+        )
+
+
+def test_configured_launcher_passes_resolved_prompts(tmp_path, monkeypatch) -> None:
+    from examples.bio import run_gene_discovery as launcher
+
+    raw = _run_mapping(tmp_path)
+    raw["experiment"]["prompts"] = {"system": "Configured role"}
+    config = GeneDiscoveryRunConfig.from_mapping(
+        raw,
+        source=tmp_path / "gene.yaml",
+        validate_inputs=False,
+    )
+    received = {}
+
+    def run(inputs, **kwargs):
+        received.update(kwargs)
+        return inputs.run_dir / "demo_run.json"
+
+    monkeypatch.setattr(launcher, "load_gene_discovery_run_config", lambda _: config)
+    monkeypatch.setattr(launcher, "run_gene_discovery", run)
+    assert launcher.main(["--config", str(tmp_path / "gene.yaml")]) == 0
+    assert received["prompts"] == config.experiment.prompts
+    assert received["config_digest"] == config.digest
 
 
 def test_gene_run_config_rejects_unknown_and_legacy_precomputed_fields(
@@ -151,7 +215,7 @@ def test_gene_run_config_rejects_inference_budget_that_cannot_cover_rounds(
     budget["max_state_calls"] = 2
     budget["seed_schedule"] = [42, 43]
 
-    with pytest.raises(ValueError, match="one scout call"):
+    with pytest.raises(ValueError, match="total STATE calls"):
         GeneDiscoveryRunConfig.from_mapping(
             raw, source=tmp_path / "gene.yaml", validate_inputs=False
         )
@@ -182,3 +246,58 @@ def test_perturbhd_dataset_id_rejects_a_different_analysis_file(tmp_path: Path) 
 
     with pytest.raises(ValueError, match="parquet does not match dataset_id"):
         validate_gene_discovery_dataset("replogle_k562_essential_full", parquet)
+
+
+def test_analysis_tool_bindings_round_trip_through_yaml_config(tmp_path: Path) -> None:
+    raw = _run_mapping(tmp_path)
+    raw["experiment"]["tools"] = ["state_predict", "differential_expression", "artifact_get"]
+    with pytest.raises(ValueError, match="analysis bindings"):
+        GeneDiscoveryRunConfig.from_mapping(
+            raw, source=tmp_path / "run.yaml", validate_inputs=False
+        )
+    raw["analysis"] = {
+        "image": "localhost/analysis@sha256:" + "a" * 64,
+        "candidate_column": "gene",
+        "cell_context_column": "cell_line",
+        "control_label": "control",
+        "max_result_bytes": 16 * 1024 * 1024,
+        "pathway_profile": {
+            "revision": "test-v1",
+            "gene_sets": {"pathway": ["A", "B"]},
+            "universe_gene_ids": ["A", "B", "C"],
+            "genes_per_direction": 50,
+            "min_overlap": 1,
+        },
+    }
+    parsed = GeneDiscoveryRunConfig.from_mapping(
+        raw, source=tmp_path / "run.yaml", validate_inputs=False
+    )
+    assert parsed.to_mapping()["analysis"] == raw["analysis"]
+    assert parsed.experiment.tool_ids == (
+        "state_predict",
+        "differential_expression",
+        "artifact_get",
+    )
+
+
+def test_target_scoring_and_output_boundary_round_trip(tmp_path):
+    raw = _run_mapping(tmp_path)
+    raw["target_scoring"] = {"method": "train_ridge", "alphas": [0.1, 1.0, 10.0]}
+    raw["experiment"]["task"]["proposal_top_k"] = 7
+    source = tmp_path / "run.yaml"
+    parsed = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    assert parsed.experiment.proposal_top_k == 7
+    assert parsed.to_mapping()["target_scoring"] == raw["target_scoring"]
+    assert (
+        GeneDiscoveryRunConfig.from_mapping(
+            parsed.to_mapping(), source=source, validate_inputs=False
+        ).digest
+        == parsed.digest
+    )
+    raw["experiment"]["task"]["proposal_top_k"] = 0
+    with pytest.raises(ValueError, match="proposal_top_k"):
+        GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    raw["experiment"]["task"]["proposal_top_k"] = None
+    raw["target_scoring"]["alphas"] = [-1.0]
+    with pytest.raises(ValueError, match="positive"):
+        GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)

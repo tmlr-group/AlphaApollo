@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -122,6 +123,23 @@ def _mean_effects(
         adata.file.close()
 
 
+def _restore_gene_axis(output: Path, gene_axis: Sequence[str]) -> None:
+    """Restore the verified checkpoint axis when native STATE drops column names."""
+    import anndata as ad
+
+    expected = list(gene_axis)
+    if not expected or len(set(expected)) != len(expected):
+        raise ValueError("STATE public gene axis must be non-empty and unique")
+    matrix = ad.read_h5ad(output)
+    actual = matrix.var_names.tolist()
+    if actual == expected:
+        return
+    if len(actual) != len(expected) or actual != [str(i) for i in range(len(expected))]:
+        raise ValueError("STATE output gene axis does not match the verified checkpoint")
+    matrix.var_names = expected
+    matrix.write_h5ad(output)
+
+
 def _verify_baked_checkpoint(expected_checkpoint_sha256: str) -> None:
     import hashlib
 
@@ -193,6 +211,8 @@ def run_state(request: Mapping[str, Any]) -> Mapping[str, Any]:
     completed = subprocess.run(command, check=False, capture_output=True, text=False)
     if completed.returncode != 0:
         raise RuntimeError("STATE backend failed")
+    mapping = json.loads(Path(_PUBLIC_MAPPING).read_text())
+    _restore_gene_axis(_OUTPUT, mapping["gene_axis"])
     effects = _mean_effects(
         output=_OUTPUT,
         pert_col=pert_col,

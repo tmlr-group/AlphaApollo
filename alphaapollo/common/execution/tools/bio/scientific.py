@@ -12,7 +12,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -66,7 +66,13 @@ class StatePredictInput(BaseModel):
 class ResponseAnalyzeInput(BaseModel):
     model_config = _STRICT
 
-    response_artifact_id: str = Field(min_length=1)
+    response_artifact_id: str = Field(
+        min_length=1,
+        description=(
+            "STATE response_manifest_artifact_id returned by state_predict; "
+            "not a matrix or sandbox receipt ID."
+        ),
+    )
 
 
 class ResponseMatrixInspectInput(BaseModel):
@@ -78,7 +84,20 @@ class ResponseMatrixInspectInput(BaseModel):
 class EffectToHitRankInput(BaseModel):
     model_config = _STRICT
 
-    analysis_artifact_id: str = Field(min_length=1)
+    analysis_artifact_id: str = Field(
+        min_length=1,
+        description=(
+            "artifact.id returned by response_analyze (kind=response_analysis). "
+            "STATE manifests and sandbox evidence/receipt IDs are invalid."
+        ),
+    )
+    score_scope: Literal["auto", "cumulative", "latest"] = Field(
+        default="auto",
+        description=(
+            "auto uses cumulative effect_mean when available, otherwise latest effects; "
+            "cumulative requires accumulated evidence; latest uses only one STATE call."
+        ),
+    )
 
 
 class ArtifactGetInput(BaseModel):
@@ -164,7 +183,8 @@ _TOOL_DEFINITIONS = (
     ),
     (
         "effect_to_hit_rank",
-        "Convert response-effect evidence into a complete candidate ranking.",
+        "Rank cumulative mean evidence by default; return the actual score_scope. "
+        "Signed target predictions sort descending; undeclared effects use absolute magnitude.",
         EffectToHitRankInput,
     ),
     (
@@ -771,6 +791,12 @@ class BioScientificToolExecutor:
     ) -> ToolResponse:
         parsed = ResponseAnalyzeInput.model_validate(arguments)
         response_ref, payload = self._lookup(parsed.response_artifact_id)
+        if (
+            response_ref.type != STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE
+            or not isinstance(payload, Mapping)
+            or payload.get("kind") != "state_response"
+        ):
+            return self._error(request, "expected_state_response_manifest", exit_code=2)
         data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, Mapping):
             raise ValueError("response artifact data must be an object")
@@ -786,6 +812,14 @@ class BioScientificToolExecutor:
             "candidate_count": len(normalized),
             "max_abs_effect": max(abs(value) for value in normalized.values()),
         }
+        for key in (
+            "effect_semantics",
+            "score_direction",
+            "target_mapping_digest",
+            "cumulative_evidence",
+        ):
+            if key in data:
+                analysis[key] = data[key]
         return self._store_result(
             request,
             context,
@@ -800,12 +834,40 @@ class BioScientificToolExecutor:
     ) -> ToolResponse:
         parsed = EffectToHitRankInput.model_validate(arguments)
         analysis_ref, payload = self._lookup(parsed.analysis_artifact_id)
+        if (
+            analysis_ref.type != _JSON_ARTIFACT_TYPE
+            or not isinstance(payload, Mapping)
+            or payload.get("kind") != "response_analysis"
+        ):
+            return self._error(request, "expected_response_analysis_artifact", exit_code=2)
         data = payload.get("data") if isinstance(payload, dict) else None
-        effects = data.get("effects") if isinstance(data, Mapping) else None
+        if not isinstance(data, Mapping):
+            raise ValueError("analysis artifact data must be an object")
+        cumulative = data.get("cumulative_evidence")
+        scope = parsed.score_scope
+        if scope == "auto":
+            scope = "cumulative" if cumulative is not None else "latest"
+        if scope == "cumulative":
+            if not isinstance(cumulative, Mapping) or not cumulative:
+                raise ValueError("cumulative ranking requires accumulated evidence")
+            if any(
+                not isinstance(row, Mapping) or "effect_mean" not in row
+                for row in cumulative.values()
+            ):
+                raise ValueError("cumulative evidence requires candidate effect_mean values")
+            effects = {gene: row["effect_mean"] for gene, row in cumulative.items()}
+        else:
+            effects = data.get("effects")
         if not isinstance(effects, Mapping) or not effects:
             raise ValueError("analysis artifact has no effects")
+        signed = data.get("score_direction") == "higher_is_better"
         scored = [
-            (str(candidate), abs(_finite_number(value, field=f"effects.{candidate}")))
+            (
+                str(candidate),
+                _finite_number(value, field=f"effects.{candidate}")
+                if signed
+                else abs(_finite_number(value, field=f"effects.{candidate}")),
+            )
             for candidate, value in effects.items()
         ]
         scored.sort(key=lambda item: (-item[1], item[0]))
@@ -816,9 +878,15 @@ class BioScientificToolExecutor:
             request,
             context,
             kind="hit_ranking",
-            revision="apollo-bio-effect-rank-v1",
+            revision="apollo-bio-effect-rank-v2",
             input_ids=(analysis_ref.id,),
-            data={"ranking": ranking, "scores": {key: value for key, value in scored}},
+            data={
+                "ranking": ranking,
+                "scores": {key: value for key, value in scored},
+                "score_scope": scope,
+                "score_direction": "higher_is_better" if signed else "absolute_magnitude",
+                "target_mapping_digest": data.get("target_mapping_digest"),
+            },
         )
 
     def _artifact_get(self, request: ToolRequest, arguments: BaseModel) -> ToolResponse:

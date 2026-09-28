@@ -131,6 +131,10 @@ def main(argv: list[str] | None = None) -> int:
             tool_ids=config.experiment.tool_ids,
             config_digest=config.digest,
             inference_budget=config.inference_budget,
+            prompts=config.experiment.prompts,
+            analysis=config.analysis,
+            target_scoring=config.target_scoring,
+            proposal_top_k=config.experiment.proposal_top_k,
         )
         print(result)
         return 0

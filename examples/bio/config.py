@@ -8,7 +8,7 @@ import json
 import math
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,8 @@ from alphaapollo.evolving.memory_profile import NAMED_PROFILES
 from alphaapollo.workflows.config import compose_config_mapping
 
 from .adaptive_vc import AdaptiveVCBudget
+from .prompts import BioPromptConfig
+from .tool_config import AnalysisToolConfig, TargetScoringConfig, validate_adaptive_tools
 
 
 def _mapping(value: object, where: str) -> Mapping[str, Any]:
@@ -52,15 +54,21 @@ class BioExperimentConfig:
     reasoning_effort: str
     tool_ids: tuple[str, ...]
     grading: BioGradingConfig
+    prompts: BioPromptConfig = field(default_factory=BioPromptConfig.from_mapping)
+    proposal_top_k: int | None = None
 
     @classmethod
     def from_mapping(cls, value: object) -> BioExperimentConfig:
         raw = _mapping(value, "Bio experiment config")
-        _exact_keys(raw, {"task", "model", "tools", "grading"}, "Bio experiment config")
+        _exact_keys(
+            {key: item for key, item in raw.items() if key != "prompts"},
+            {"task", "model", "tools", "grading"},
+            "Bio experiment config",
+        )
         task = _mapping(raw["task"], "Bio experiment task")
         model = _mapping(raw["model"], "Bio experiment model")
         _exact_keys(
-            task,
+            {key: item for key, item in task.items() if key != "proposal_top_k"},
             {"type", "rounds", "proposal_budget_fraction"},
             "Bio experiment task",
         )
@@ -95,11 +103,16 @@ class BioExperimentConfig:
             raise ValueError("Bio experiment tools must be unique non-empty strings")
         if grading_name != "bio_perturb_hd":
             raise ValueError("Bio experiment grading must be 'bio_perturb_hd'")
+        top_k = task.get("proposal_top_k")
+        if top_k is not None and (
+            isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1
+        ):
+            raise ValueError(
+                "proposal_top_k must be positive or null (derive from evaluation budget)"
+            )
         grading = load_packaged_bio_grading_config()
         if budget != grading.metrics.budget_fraction:
             raise ValueError("Bio task and grading budget fractions must match")
-        if rounds + 1 > grading.validation_max_calls:
-            raise ValueError("Bio grading validation budget cannot cover the configured rounds")
         return cls(
             task_type=task_type,
             rounds=rounds,
@@ -108,6 +121,8 @@ class BioExperimentConfig:
             reasoning_effort=reasoning,
             tool_ids=tuple(tools),
             grading=grading,
+            prompts=BioPromptConfig.from_mapping(raw.get("prompts")),
+            proposal_top_k=top_k,
         )
 
 
@@ -153,6 +168,8 @@ class GeneDiscoveryRunConfig:
     memory_cross_run: bool
     memory_backend: str | None
     memory_backend_config_path: Path | None
+    analysis: AnalysisToolConfig | None = None
+    target_scoring: TargetScoringConfig | None = None
 
     @classmethod
     def from_mapping(
@@ -165,7 +182,7 @@ class GeneDiscoveryRunConfig:
         source_path = Path(source).resolve()
         raw = _mapping(value, "Gene Discovery run config")
         _exact_keys(
-            raw,
+            {key: item for key, item in raw.items() if key not in {"analysis", "target_scoring"}},
             {
                 "version",
                 "experiment",
@@ -177,13 +194,20 @@ class GeneDiscoveryRunConfig:
             },
             "Gene Discovery run config",
         )
-        if raw["version"] != 2:
-            raise ValueError("Gene Discovery run config version must be 2")
+        if raw["version"] != 3:
+            raise ValueError(
+                "Gene Discovery run config version must be 3; "
+                "task.rounds now counts all STATE calls including scout"
+            )
         experiment = BioExperimentConfig.from_mapping(raw["experiment"])
         if experiment.task_type != "gene_discovery":
             raise ValueError("experiment task.type must be 'gene_discovery'")
-        if experiment.tool_ids != ("state_predict",):
-            raise ValueError("Gene Discovery requires exactly the state_predict tool")
+        analysis = (
+            AnalysisToolConfig.model_validate(raw["analysis"])
+            if raw.get("analysis") is not None
+            else None
+        )
+        validate_adaptive_tools(experiment.tool_ids, analysis)
 
         inputs = _mapping(raw["inputs"], "Gene Discovery inputs")
         _exact_keys(
@@ -248,9 +272,10 @@ class GeneDiscoveryRunConfig:
             max_cells_per_candidate=inference_budget["max_cells_per_candidate"],
             seed_schedule=tuple(seed_schedule),
         )
-        if budget.max_state_calls != experiment.rounds + 1:
+        if budget.max_state_calls != experiment.rounds:
             raise ValueError(
-                "inference_budget.max_state_calls must equal one scout call plus task.rounds"
+                "inference_budget.max_state_calls must equal task.rounds "
+                "(total STATE calls including scout)"
             )
 
         runtime = _mapping(raw["runtime"], "Gene Discovery runtime")
@@ -314,6 +339,10 @@ class GeneDiscoveryRunConfig:
             memory_cross_run=cross_run,
             memory_backend=backend,
             memory_backend_config_path=backend_config_path,
+            analysis=analysis,
+            target_scoring=TargetScoringConfig.model_validate(raw["target_scoring"])
+            if raw.get("target_scoring") is not None
+            else None,
         )
         if validate_inputs:
             config.validate_input_paths()
@@ -362,11 +391,16 @@ class GeneDiscoveryRunConfig:
     def to_mapping(self) -> dict[str, Any]:
         grading_name = "bio_perturb_hd"
         return {
-            "version": 2,
+            "version": 3,
+            "analysis": self.analysis.model_dump(mode="json") if self.analysis else None,
+            "target_scoring": self.target_scoring.model_dump(mode="json")
+            if self.target_scoring
+            else None,
             "experiment": {
                 "task": {
                     "type": self.experiment.task_type,
                     "rounds": self.experiment.rounds,
+                    "proposal_top_k": self.experiment.proposal_top_k,
                     "proposal_budget_fraction": self.experiment.proposal_budget_fraction,
                 },
                 "model": {
@@ -375,6 +409,7 @@ class GeneDiscoveryRunConfig:
                 },
                 "tools": list(self.experiment.tool_ids),
                 "grading": grading_name,
+                "prompts": self.experiment.prompts.to_mapping(),
             },
             "inputs": {
                 "state_model_dir": str(self.inputs.state_model_dir),

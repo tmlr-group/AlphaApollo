@@ -202,9 +202,8 @@ def load_gene_discovery_evidence(
     import anndata as ad
     import numpy as np
     import pandas as pd
-    from sklearn.linear_model import RidgeCV
-    from sklearn.pipeline import make_pipeline
-    from sklearn.preprocessing import StandardScaler
+
+    from .target_scoring import fit_train_mapping
 
     if not prepared.state_output.is_file():
         raise FileNotFoundError(f"STATE output is missing: {prepared.state_output}")
@@ -213,26 +212,23 @@ def load_gene_discovery_evidence(
         expected_checkpoint_sha256=prepared.checkpoint_sha256,
     )
     benchmark = pd.read_parquet(prepared.perturbhd_parquet)
-    task_rows = benchmark[benchmark["pheno"] == PHENOTYPE].copy()
-    released = ad.read_h5ad(prepared.released_prediction, backed="r")
-    released_labels = released.obs["gene"].astype(str).to_numpy()
     candidates = prepared.candidates
-
-    released_means = _mean_by_label(released, released_labels)
-    released_control = released_means[CONTROL]
-    train = task_rows[
-        (task_rows[SPLIT_COLUMN] == "train") & task_rows["pert"].astype(str).isin(released_means)
-    ]
-    train_x = np.stack(
-        [released_means[gene] - released_control for gene in train["pert"].astype(str)]
+    calibration, train_ids, train_r2 = fit_train_mapping(
+        prepared.released_prediction,
+        benchmark,
+        phenotype=PHENOTYPE,
+        split_column=SPLIT_COLUMN,
+        control=CONTROL,
+        alphas=np.logspace(-2, 5, 16),
     )
-    train_y = train["mean_diff"].to_numpy(float)
-    ridge = RidgeCV(alphas=np.logspace(-2, 5, 16))
-    calibration = make_pipeline(StandardScaler(), ridge).fit(train_x, train_y)
+    ridge = calibration.steps[-1][1]
 
     live = ad.read_h5ad(prepared.state_output, backed="r")
-    live_labels = live.obs["gene"].astype(str).to_numpy()
-    live_means = _mean_by_label(live, live_labels)
+    try:
+        live_labels = live.obs["gene"].astype(str).to_numpy()
+        live_means = _mean_by_label(live, live_labels)
+    finally:
+        live.file.close()
     live_control = live_means[CONTROL]
     live_x = np.stack([live_means[gene] - live_control for gene in candidates])
     predicted = calibration.predict(live_x)
@@ -245,8 +241,8 @@ def load_gene_discovery_evidence(
         state_image_reference=state_receipt.image_reference,
         state_image_digest=state_receipt.image_digest,
         state_output_sha256=state_receipt.output_sha256,
-        train_count=len(train),
-        calibration_r2=float(calibration.score(train_x, train_y)),
+        train_count=len(train_ids),
+        calibration_r2=train_r2,
         state_output=prepared.state_output,
         calibration_alpha=float(ridge.alpha_),
         dataset_id=prepared.dataset_id,
@@ -254,12 +250,9 @@ def load_gene_discovery_evidence(
 
 
 def _mean_by_label(adata: Any, labels: Any) -> dict[str, Any]:
-    import numpy as np
+    from .target_scoring import mean_by_label
 
-    return {
-        label: np.asarray(adata.X[np.flatnonzero(labels == label)]).mean(axis=0)
-        for label in np.unique(labels)
-    }
+    return mean_by_label(adata, labels)
 
 
 def _sha256(path: Path) -> str:

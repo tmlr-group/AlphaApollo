@@ -14,6 +14,7 @@ from mcp import types
 from mcp.server.lowlevel import Server
 
 from alphaapollo.common.environment.default.environment import ToolBridge
+from alphaapollo.common.environment.default.projection import MAX_OBSERVATION_STREAM_BYTES
 from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
     ExecutionContext,
@@ -36,6 +37,7 @@ def build_mcp_server(
     tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
     specs: Sequence[ToolSpec] | None = None,
     name: str = "alphaapollo",
+    max_stream_bytes: int | None = MAX_OBSERVATION_STREAM_BYTES,
 ) -> Server:
     """Build an MCP server that dispatches selected canonical tools."""
 
@@ -92,7 +94,7 @@ def build_mcp_server(
         result = await _dispatch_in_worker(
             server.request_context.lifespan_context, bridge, action, context
         )
-        payload = result.observation_payload()
+        payload = result.observation_payload(max_stream_bytes=max_stream_bytes)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=json.dumps(payload, sort_keys=True))],
             structuredContent=payload,

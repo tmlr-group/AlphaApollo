@@ -109,11 +109,148 @@ python examples/bio/run_gene_discovery.py \
 Remove `--validate-config` to run. Config mode writes `resolved-config.yaml`
 and `config-digest.txt`; `demo_run.json` retains the same digest. Its
 `inference_budget` block fixes candidate-cells, STATE calls, per-candidate cells,
-and one seed per call. The coordinator runs one all-candidate scout. Each Agent
-round selects one candidate batch. `inference-budget.json` records every
+and one seed per call. Config version 3 defines `experiment.task.rounds` as the
+**total STATE forward calls, including the initial all-candidate scout**. It must
+equal `inference_budget.max_state_calls`. One continuous Agent session uses the
+remaining calls; other granted tools have no call-count limit and consume no
+STATE rounds. The call ledger, rather than the number of model messages, verifies
+completion. `inference-budget.json` records every
 reservation, result, and failure. The evaluator receives the scout ranking and
 final Agent ranking in one invocation after the last round. The legacy
-arguments remain available, but cannot mix with `--config`:
+arguments remain available, but cannot mix with `--config`.
+
+Target scoring and the submitted prefix are independently configurable:
+
+```yaml
+target_scoring:
+  method: train_ridge
+  # Optional positive RidgeCV alpha candidates. Omit for the existing 16-value grid.
+  alphas: [0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0]
+experiment:
+  task:
+    proposal_top_k: null  # Derive from grading budget; 125 candidates -> 7.
+```
+
+The packaged Gene Discovery run enables TRAIN-only calibration. Set
+`target_scoring: null` to reproduce raw global response magnitude. The calibrated
+mode fits the existing StandardScaler/RidgeCV recipe on released TRAIN predictions
+and TRAIN phenotype values, freezes numeric coefficients before the scout, and
+applies them to each live STATE matrix with a verified feature axis. No validation
+or test targets enter fitting or Agent input. `effects` then means signed target
+prediction (higher is better); `global_abs_effects` retains the original magnitude.
+The run saves `frozen-target-mapping.json` with its digest, feature axis, TRAIN IDs,
+alpha and training-fit R²; that R² is not held-out performance.
+
+Each STATE manifest includes cumulative means, variation and observation counts.
+`effect_to_hit_rank.score_scope` accepts `auto` (default), `cumulative`, or `latest`.
+`auto` selects accumulated `effect_mean` when present and otherwise uses the single
+response's effects. The returned `score_scope` states which evidence was ranked;
+explicit `cumulative` fails if accumulated evidence is missing.
+`response_analyze` accepts only a STATE response manifest. `effect_to_hit_rank`
+accepts only the analysis artifact returned by `response_analyze`; sandbox evidence
+receipts are rejected even if their JSON happens to contain an `effects` mapping.
+Wrong-kind inputs return `expected_state_response_manifest` or
+`expected_response_analysis_artifact`, rather than silently using another score.
+Signed scoring and
+the frozen mapping digest survive both analysis and ranking. This prevents a last-call
+ranking from being presented alongside four-call statistics as if they were identical.
+Final evaluation compares Agent output with an automatic descending cumulative-score
+ranking on the identical acquired evidence. A higher result than the old magnitude
+baseline alone does not establish an Agent benefit over calibrated STATE. If Agent
+allocations differ among candidates, the automatic comparison is conditional on
+those allocations, rather than an independently scheduled STATE baseline.
+
+Final `rationale` accepts text or a nonempty JSON object; structured objects are
+serialized losslessly into the coordinator's canonical text field. Ranking length,
+uniqueness, candidate membership and the final `solution` envelope remain validated.
+Original model output is retained in the audit even if postprocessing rejects it.
+
+Agent instructions are owned by `alphaapollo/configs/bio/prompts.yaml` and can be
+overridden under `experiment.prompts` in the run YAML. For example:
+
+```yaml
+experiment:
+  prompts:
+    system: >-
+      You are an Apollo-Bio discovery agent. Use only the supplied scientific
+      evidence and granted tools. Respect the frozen candidates and evaluation boundary.
+    evidence_only_instruction: >-
+      Compare the selection boundary and sampling stability before allocating.
+      Explain the selected-versus-alternative tradeoff before calling STATE.
+      No evaluation feedback is available during this episode.
+    adaptive_tool_instruction: >-
+      Complete the remaining STATE calls in this session under the frozen budget.
+      Analysis tools may be called as often as needed between STATE calls.
+```
+
+The same prompt resolver supplies the adaptive and legacy Gene entry points and
+the shared Drug proposer. `user_template`, `aggregate_feedback_instruction`, and
+`fixed_tool_instruction` are also configurable. `user_template` must retain the
+five named placeholders in the packaged template; invalid templates or unknown
+keys fail during config loading. Resolved prompt text is included in the Gene
+run's configuration digest, so editing instructions changes the run identity.
+Tool descriptions and argument schemas currently remain in
+`alphaapollo/common/execution/tools/bio/scientific.py`: `_TOOL_DEFINITIONS` owns
+descriptions and the Pydantic input models generate `BIO_TOOL_SPECS`. YAML selects
+registered tools and their bindings; it cannot redefine executable argument types.
+Tool argument validation, candidate coverage, output parsing, and protected
+evaluation boundaries remain enforced by code even when prompt text changes.
+
+The adaptive Gene launcher accepts `state_predict`, `artifact_get`, `response_analyze`,
+`effect_to_hit_rank`, and the five matrix/biological analysis tools. Select them in
+`experiment.tools`; selecting matrix inspection, feature lookup, QC, DE, or pathway
+enrichment also requires `analysis` bindings (see below). Missing bindings fail
+before STATE runs. Biological results are returned in full over Bio MCP, without
+the shared 1 KB text projection or a per-candidate top-three projection. The archived
+#508 runner remains separate; its own projection is not modified by this checkout.
+Version-2 run YAMLs are rejected with migration guidance; preserve the intended total
+STATE budget when updating `version` and `task.rounds`.
+
+For example, enable DE and access to its full saved artifact by selecting
+`[state_predict, differential_expression, artifact_get]` and setting:
+
+```yaml
+analysis:
+  image: registry.example/bio-analysis@sha256:<actual-64-character-digest>
+  max_result_bytes: 16777216  # 16 MiB; default is 1 MiB, oversized results fail.
+  candidate_column: gene
+  cell_context_column: cell_line
+  control_label: non-targeting
+  pathway_profile:
+    revision: registered-profile-v1
+    gene_sets: {example_pathway: [GENE_A, GENE_B]}
+    universe_gene_ids: [GENE_A, GENE_B, GENE_C]
+    genes_per_direction: 50
+    min_overlap: 1
+```
+
+The profile above is illustrative: use the registered gene sets and matrix axes.
+Bio pi sessions disable discovered extensions, skills, prompt templates, and context
+files; the explicitly loaded Bio MCP bridge is retained. Adaptive runs save the
+model input and complete returned trajectory under `agent-audit/`.
+
+The executor receives both the scout manifest and matrix grants, allowing analysis
+before the first Agent-selected STATE call. All inference failures remain charged;
+an incomplete/failed STATE episode is not sent to the evaluator.
+
+### Agent-only solution completion
+
+`examples/bio/configs/agent_only.yaml` is the separate public-task entry point:
+
+```bash
+python -m examples.bio.run_agent_only --config examples/bio/configs/agent_only.yaml --validate-config
+```
+
+Replace the constructed candidates/evidence before running, then omit
+`--validate-config`. There is no `rounds` field. One continuous external-agent
+session may use granted tools as often as needed and finishes successfully only
+with `{"solution":{"ranking":[...],"rationale":"..."}}` covering the frozen
+candidates. Timeouts, provider failures, and malformed final answers fail rather
+than producing a solution. `model`, `reasoning_effort`, `timeout_s`, `prompts`, and
+`tools` are YAML-controlled. A nonempty tool list requires a trusted `tool_factory`
+and its `tool_config`; STATE and benchmark evaluation cannot be granted. Tool-free
+solutions are allowed. The entry point saves the resolved configuration and final
+solution; it does not run the protected benchmark evaluator.
 
 `BIO_PERTURBHD_DATASET_ID` must name the dataset for the binding's cell context:
 `replogle_k562_essential_full`, `replogle_rpe1_essential_full`,
@@ -168,7 +305,8 @@ best-so-far statistics without copying its large geometry payload. Only the
 selected domain page is rendered at a time. Without ``--vla-bundle`` the VLA
 page remains in an explicit data-pending state.
 
-The Agent is granted only `state_predict`. Apollo starts from the exact VC-only
+The default Agent grant is `state_predict`; configured analysis tools may also be granted.
+Apollo starts from the exact VC-only
 ranking so measured lift is attributable to evolution. Each next round receives
 the tested rankings paired with aggregate validation feedback, enabling controlled
 batch exploration without exposing candidate labels. Hidden measured responses

@@ -78,3 +78,31 @@ def test_verify_baked_checkpoint_matches(tmp_path, monkeypatch) -> None:
 def test_canonical_model_dir_is_used() -> None:
     assert state_operation._MODEL_DIR == "/models/state-model"
     assert state_operation._CHECKPOINT == "/models/state-model/checkpoints/best.ckpt"
+
+
+@pytest.mark.parametrize("names", [["0", "1"], ["A", "B"]])
+def test_restores_verified_gene_names_without_changing_values(tmp_path, names):
+    import anndata as ad
+    import numpy as np
+
+    matrix = ad.AnnData(np.array([[1.0, 2.0], [3.0, 4.0]]))
+    matrix.var_names = names
+    path = tmp_path / "prediction.h5ad"
+    matrix.write_h5ad(path)
+    state_operation._restore_gene_axis(path, ["A", "B"])
+    restored = ad.read_h5ad(path)
+    assert restored.var_names.tolist() == ["A", "B"]
+    np.testing.assert_array_equal(restored.X, matrix.X)
+
+
+@pytest.mark.parametrize("names", [["B", "A"], ["0", "2"], ["0"]])
+def test_refuses_unknown_or_wrong_sized_gene_axis(tmp_path, names):
+    import anndata as ad
+    import numpy as np
+
+    matrix = ad.AnnData(np.ones((2, len(names))))
+    matrix.var_names = names
+    path = tmp_path / "prediction.h5ad"
+    matrix.write_h5ad(path)
+    with pytest.raises(ValueError, match="gene axis"):
+        state_operation._restore_gene_axis(path, ["A", "B"])

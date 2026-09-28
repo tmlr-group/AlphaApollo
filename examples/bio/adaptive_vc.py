@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -12,12 +13,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution import ArtifactStore, ExecutionContext, ToolRequest
 from alphaapollo.common.execution.bio.state_model import load_state_model_binding
 from alphaapollo.common.execution.sandbox.base import VC_SANDBOX_PROFILE
-from alphaapollo.common.execution.tools.bio import BioScientificToolExecutor, StatePrediction
+from alphaapollo.common.execution.tools.bio import (
+    BioScientificToolExecutor,
+    PathwayEnrichmentProfile,
+    StatePrediction,
+    create_analysis_sandbox_suite,
+    create_response_matrix_sandbox,
+)
 from alphaapollo.common.execution.tools.bio.vc import SandboxedVCPredictor
 from alphaapollo.data_preprocess.bio import PERTURBHD_REVISION
+
+from .tool_config import AnalysisToolConfig, validate_adaptive_tools
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,18 +64,18 @@ class AdaptiveVCBudget:
         *,
         candidates: Sequence[str],
         cells_per_candidate: int,
-        agent_rounds: int,
+        state_rounds: int,
     ) -> None:
-        if self.max_state_calls != agent_rounds + 1:
-            raise ValueError("max_state_calls must equal one scout call plus the Agent rounds")
+        if self.max_state_calls != state_rounds:
+            raise ValueError("max_state_calls must equal the total STATE rounds, including scout")
         scout_cost = len(candidates) * cells_per_candidate
-        minimum_episode_cost = scout_cost + agent_rounds * cells_per_candidate
+        minimum_episode_cost = scout_cost + (state_rounds - 1) * cells_per_candidate
         if minimum_episode_cost > self.total_candidate_cells:
             raise ValueError("total_candidate_cells cannot cover scout plus one batch per round")
         if cells_per_candidate > self.max_cells_per_candidate:
             raise ValueError("max_cells_per_candidate cannot cover one inference quantum")
         remaining_capacity = len(candidates) * (self.max_cells_per_candidate - cells_per_candidate)
-        if remaining_capacity < agent_rounds * cells_per_candidate:
+        if remaining_capacity < (state_rounds - 1) * cells_per_candidate:
             raise ValueError("per-candidate caps cannot cover one batch per Agent round")
 
 
@@ -310,6 +320,7 @@ class AdaptiveVCPredictor:
         gpu: str,
         binding_path: Path,
         ledger: AdaptiveVCBudgetLedger,
+        target_mapping: Mapping[str, Any] | None = None,
     ) -> None:
         self._store = artifact_store
         self._basal_path = Path(basal_path)
@@ -317,6 +328,16 @@ class AdaptiveVCPredictor:
         self._gpu = gpu
         self._binding = load_state_model_binding(binding_path)
         self._ledger = ledger
+        self._target_mapping = target_mapping
+        if target_mapping is not None:
+            payload = {key: value for key, value in target_mapping.items() if key != "digest"}
+            digest = hashlib.sha256(
+                json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+            ).hexdigest()
+            if digest != target_mapping.get("digest"):
+                raise ValueError("frozen target mapping digest mismatch")
+            if target_mapping.get("checkpoint_sha256") != self._binding.checkpoint_sha256:
+                raise ValueError("target mapping checkpoint mismatch")
         self._profile = VC_SANDBOX_PROFILE.with_overrides(image=self._binding.image_reference)
         self._basal_artifact = self._predictor(self._binding.seed).basal_artifact
 
@@ -362,9 +383,28 @@ class AdaptiveVCPredictor:
             if evidence is None:
                 raise RuntimeError("sandboxed STATE omitted its evidence artifact")
             receipt = prediction.sandbox_receipt or {}
+            data = dict(prediction.data)
+            if self._target_mapping is not None:
+                from alphaapollo.data_preprocess.bio.target_scoring import score_matrix
+
+                matrix_ref = prediction.predicted_cells
+                if matrix_ref.location is None:
+                    raise ValueError("STATE matrix has no stored location")
+                data["global_abs_effects"] = dict(data["effects"])
+                data["effects"] = score_matrix(
+                    self._store.root / matrix_ref.location,
+                    dict(self._target_mapping),
+                    candidate_ids,
+                    control="non-targeting",
+                )
+                data["effect_semantics"] = (
+                    "TRAIN-only predicted signed " + self._target_mapping["phenotype"]
+                )
+                data["score_direction"] = "higher_is_better"
+                data["target_mapping_digest"] = self._target_mapping["digest"]
             snapshot = self._ledger.complete(
                 reservation_id,
-                effects=prediction.data["effects"],
+                effects=data["effects"],
                 predicted_cells_artifact_id=prediction.predicted_cells.id,
                 evidence_artifact_id=evidence.id,
                 elapsed_ms=receipt.get("duration_ms"),
@@ -372,7 +412,7 @@ class AdaptiveVCPredictor:
         except Exception:
             self._ledger.fail(reservation_id)
             raise
-        data = dict(prediction.data)
+        data["cumulative_evidence"] = snapshot["evidence"]
         data["allocation"] = {
             "call_index": reservation["call_index"],
             "seed": reservation["seed"],
@@ -391,6 +431,13 @@ class AdaptiveVCPredictor:
 def create_adaptive_state_executor(config: Mapping[str, Any]) -> BioScientificToolExecutor:
     """Build the host-side Agent tool from a private, coordinator-written config."""
 
+    allowed = tuple(config.get("allowed_tool_ids", ("state_predict",)))
+    analysis = (
+        AnalysisToolConfig.model_validate(config["analysis"])
+        if config.get("analysis") is not None
+        else None
+    )
+    validate_adaptive_tools(allowed, analysis)
     candidates = tuple(str(value) for value in config["candidates"])
     budget = AdaptiveVCBudget(
         total_candidate_cells=int(config["budget"]["total_candidate_cells"]),
@@ -412,12 +459,35 @@ def create_adaptive_state_executor(config: Mapping[str, Any]) -> BioScientificTo
         gpu=str(config["gpu"]),
         binding_path=Path(str(config["binding_path"])),
         ledger=ledger,
+        target_mapping=config.get("target_mapping"),
     )
     binding = load_state_model_binding(Path(str(config["binding_path"])))
 
     def blocked_validator(**_: Any) -> Mapping[str, Any]:
         raise RuntimeError("benchmark evaluation is not an Agent-visible tool")
 
+    suite = None
+    matrix_sandbox = None
+    if analysis is not None:
+        if set(allowed) & {
+            "feature_lookup",
+            "anndata_qc",
+            "differential_expression",
+            "pathway_enrich",
+        }:
+            suite = create_analysis_sandbox_suite(
+                image=analysis.image,
+                artifact_store=store,
+                pathway_profile=PathwayEnrichmentProfile(**analysis.pathway_profile),
+                candidate_column=analysis.candidate_column,
+                cell_context_column=analysis.cell_context_column,
+                control_label=analysis.control_label,
+                max_result_bytes=analysis.max_result_bytes,
+            )
+        if "response_matrix_inspect" in allowed:
+            matrix_sandbox = create_response_matrix_sandbox(
+                image=analysis.image, artifact_store=store
+            )
     return BioScientificToolExecutor(
         artifact_store=store,
         state_predictor=predictor,
@@ -426,7 +496,12 @@ def create_adaptive_state_executor(config: Mapping[str, Any]) -> BioScientificTo
         benchmark_revision=PERTURBHD_REVISION,
         frozen_candidate_ids=candidates,
         state_basal_artifact=predictor.basal_artifact,
-        allowed_tool_ids=("state_predict",),
+        allowed_tool_ids=allowed,
+        granted_artifacts=tuple(
+            ArtifactRef.model_validate(ref) for ref in config.get("granted_artifacts", ())
+        ),
+        analysis_sandbox_suite=suite,
+        response_matrix_sandbox=matrix_sandbox,
     )
 
 

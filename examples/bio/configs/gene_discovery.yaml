@@ -2,7 +2,7 @@ defaults:
   - bio@experiment: gene_discovery
   - _self_
 
-version: 2
+version: 3
 inputs:
   state_model_dir: ${oc.env:BIO_STATE_MODEL_DIR}
   state_model_binding: ${oc.env:BIO_STATE_MODEL_BINDING,../../../alphaapollo/configs/bio/state/models/state-fewshot-k562.yaml}
@@ -17,7 +17,14 @@ inference_budget:
   seed_schedule: [42, 43, 44, 45]
 experiment:
   task:
-    rounds: 3
+    rounds: 4  # Total STATE forward calls, including the initial scout.
+    proposal_top_k: null  # Defaults to ceil(candidate_count * grading budget fraction).
+  # Defaults: alphaapollo/configs/bio/prompts.yaml. Override any instruction here.
+  prompts: {}
+target_scoring:
+  method: train_ridge  # Frozen TRAIN-only target mapping; null reproduces raw magnitude.
+  # alphas defaults to 16 log-spaced values from 0.01 through 100000.
+analysis: null  # Required when enabling DE/QC/feature/pathway/matrix-inspection tools.
 runtime:
   agent: codex_via_pi
   session:
