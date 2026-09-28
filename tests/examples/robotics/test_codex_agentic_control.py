@@ -10,7 +10,6 @@ from alphaapollo.reasoning.runtime.external.agents.codex_app_server import Codex
 from alphaapollo.workflows._robotics.methods import (
     _build_agent_method,
     _resolve_review_policy,
-    _uses_gpt6_review,
     _validate_agent_method_options,
 )
 from alphaapollo.workflows.config import ConfigError, compose_config_mapping, parse_run_config
@@ -93,7 +92,7 @@ def test_pi_review_preset_binds_review_tools_without_changing_model(
     "change,match",
     [
         ({"vla_review": "true"}, "must be a boolean"),
-        ({"gpt6_review": None}, "only one"),
+        ({"gpt6_review": None}, "was removed"),
         ({"max_vla_actions": 25}, "max_vla_actions=15"),
     ],
 )
@@ -114,7 +113,27 @@ def test_explicit_review_false_preserves_immediate_tools(robotics_run_environmen
     mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_pi_reviewed.yaml")
     mapping["driver"]["options"]["vla_review"] = False
     spec = _validate_agent_method_options(parse_run_config(mapping))
-    assert spec.gpt6_review is False
+    assert spec.vla_review is False
+
+
+@pytest.mark.parametrize("model", ["gpt-6-astra", "DeepSeek-V4.1-Flash"])
+def test_model_name_never_implicitly_enables_review(robotics_run_environment, monkeypatch, model):
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", model)
+    monkeypatch.setenv("ALPHAAPOLLO_PI_PROVIDER", "openai")
+    mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_pi_reviewed.yaml")
+    del mapping["driver"]["options"]["vla_review"]
+    assert not _validate_agent_method_options(parse_run_config(mapping)).vla_review
+
+
+def test_pi_and_codex_presets_share_the_review_policy(robotics_run_environment, monkeypatch):
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "gpt-6-astra")
+    monkeypatch.setenv("ALPHAAPOLLO_PI_PROVIDER", "openai")
+    configs = [
+        parse_run_config(compose_config_mapping(_RUNS / name))
+        for name in ("libero_openpi_pi05_pi_reviewed.yaml", "libero_openpi_pi05_codex_agentic.yaml")
+    ]
+    for key in ("vla_review", "max_vla_actions", "system_prompt"):
+        assert configs[0].driver.options[key] == configs[1].driver.options[key]
 
 
 @pytest.mark.parametrize("tools", [["vla_act"], ["control_arm"], [*_TOOLS, "finish"]])
@@ -151,7 +170,7 @@ def test_codex_control_tools_keep_existing_agentic_dataset_deployment_and_covera
     assert codex_config.evaluation_profile == baseline.evaluation_profile
     assert codex_config.execution.coverage == baseline.execution.coverage
     assert codex_config.execution.scope == baseline.execution.scope == "diagnostic"
-    assert codex_config.driver.options["max_vla_actions"] == 25
+    assert codex_config.driver.options["max_vla_actions"] == 15
     assert codex_config.workflow is None
 
 
@@ -159,12 +178,19 @@ def test_codex_control_tools_keep_existing_agentic_dataset_deployment_and_covera
 def test_codex_agentic_composition_exposes_both_actions_to_one_actual_session(
     codex_config, reasoning_effort
 ):
-    options = dict(codex_config.driver.options)
-    options["gpt6_review"] = {
-        **options["gpt6_review"],
+    runtime = codex_config.runtimes["robot_agent"]
+    runtime_options = dict(runtime.options)
+    runtime_options["session"] = {
+        **runtime_options["session"],
         "reasoning_effort": reasoning_effort,
     }
-    codex_config = replace(codex_config, driver=replace(codex_config.driver, options=options))
+    codex_config = replace(
+        codex_config,
+        runtimes={
+            **codex_config.runtimes,
+            "robot_agent": replace(runtime, options=runtime_options),
+        },
+    )
     validate_composition_config(codex_config)
 
     class Adapter:
@@ -195,10 +221,7 @@ def test_codex_agentic_composition_exposes_both_actions_to_one_actual_session(
         assert schemas["vla_act"]["properties"]["operation"]["enum"] == ["propose", "execute"]
         assert schemas["control_arm"]["properties"]["steps"]["maximum"] == 5
         assert schemas["control_arm"]["properties"]["mode"]["enum"] == ["eef", "edit"]
-        assert (
-            method._runner._system_prompt
-            == codex_config.driver.options["gpt6_review"]["system_prompt"]
-        )
+        assert method._runner._system_prompt == codex_config.driver.options["system_prompt"]
         runtime = method._runner._runtime
         session = runtime._session_factory()
         assert isinstance(session, CodexAppServerSession)
@@ -217,9 +240,7 @@ def test_codex_agentic_composition_exposes_both_actions_to_one_actual_session(
         assert identity["sampling"]["reasoning"] == reasoning_effort
         assert (
             identity["system_prompt_digest"]
-            == hashlib.sha256(
-                codex_config.driver.options["gpt6_review"]["system_prompt"].encode()
-            ).hexdigest()
+            == hashlib.sha256(codex_config.driver.options["system_prompt"].encode()).hexdigest()
         )
         backend = identity["generation_backend"]
         assert backend["agent"] == "codex_app_server"
@@ -239,9 +260,9 @@ def test_review_rejects_invalid_reasoning_effort_before_composition(
 ):
     monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "gpt-6-astra")
     mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_codex_agentic.yaml")
-    mapping["driver"]["options"]["gpt6_review"]["reasoning_effort"] = reasoning_effort
+    mapping["runtimes"]["robot_agent"]["options"]["session"]["reasoning_effort"] = reasoning_effort
     config = parse_run_config(mapping)
-    with pytest.raises(ConfigError, match=r"gpt6_review.reasoning_effort must be low or xhigh"):
+    with pytest.raises(ConfigError, match=r"session"):
         validate_composition_config(config)
 
 
@@ -265,42 +286,12 @@ def test_codex_agentic_defaults_to_gpt6_when_model_environment_is_absent(
     validate_composition_config(config)
     options = config.runtimes["robot_agent"].options
     assert options["model"] == options["session"]["model"] == "gpt-6-astra"
-    assert _uses_gpt6_review(options["model"], options["tools"])
-
-
-@pytest.mark.parametrize("model", ["gpt-6", "gpt-6-astra", "gpt-6-astra-2026-09-19"])
-def test_review_requires_canonical_gpt6_family_and_both_action_tools(model):
-    assert _uses_gpt6_review(model, _TOOLS)
-    assert _uses_gpt6_review(model, (*_TOOLS, "view_env_state"))
-    assert not _uses_gpt6_review(model, ("vla_act",))
-    assert not _uses_gpt6_review(model, ("control_arm",))
-
-
-@pytest.mark.parametrize(
-    "model",
-    [
-        "deepseek-chat",
-        "gpt-5.6-sol",
-        "gpt-60",
-        "gpt-60-astra",
-        "not-gpt-6-astra",
-        "openai/gpt-6-astra",
-        "gpt-6astra",
-        "gpt-6-",
-        "gpt-6--astra",
-        "GPT-6-astra",
-        " gpt-6-astra",
-        "gpt-6-astra ",
-    ],
-)
-def test_review_does_not_match_model_aliases_or_similar_names(model):
-    assert not _uses_gpt6_review(model, _TOOLS)
+    assert _validate_agent_method_options(config).vla_review
 
 
 def test_review_recipe_describes_fresh_proposals_and_two_distinct_judgments(codex_config):
-    recipe = codex_config.driver.options["gpt6_review"]
+    recipe = codex_config.driver.options
     assert recipe["max_vla_actions"] == 15
-    assert recipe["reasoning_effort"] == "xhigh"
     prompt = recipe["system_prompt"]
     for field in (
         "task_progress",
@@ -331,12 +322,16 @@ def test_review_recipe_describes_fresh_proposals_and_two_distinct_judgments(code
 
 
 @pytest.mark.parametrize("model", ["gpt-5.6-sol", "not-gpt-6-astra"])
-def test_same_recipe_selects_ordinary_prompt_and_tools_for_non_gpt6(
+def test_explicitly_disabled_review_selects_ordinary_tools_for_any_model(
     robotics_run_environment, monkeypatch, model
 ):
     monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", model)
     mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_codex_agentic.yaml")
+    mapping["driver"]["options"]["vla_review"] = False
     mapping["evaluation_profile"]["profile_id"] = "ordinary_51_step_candidate_test"
+    mapping["driver"]["options"]["max_vla_actions"] = 25
+    mapping["driver"]["options"]["system_prompt"] = "VLA infers and executes immediately."
+    mapping["runtimes"]["robot_agent"]["options"]["session"]["reasoning_effort"] = "low"
     mapping["evaluation_profile"]["prediction_horizon"] = 51
     mapping["evaluation_profile"]["replan_steps"] = 51
     options = mapping["runtimes"]["robot_agent"]["options"]
@@ -405,7 +400,7 @@ def test_review_rejects_oversized_horizon_before_runtime_resource_construction(
         pytest.fail("invalid reviewed horizons must fail before acquiring a runtime")
 
     monkeypatch.setattr(methods.runtime_resources, "_build_runtime", unexpected_runtime)
-    with pytest.raises(ConfigError, match=r"GPT-6 review.*prediction_horizon.*1\.\.50"):
+    with pytest.raises(ConfigError, match=r"VLA review.*prediction_horizon.*1\.\.50"):
         _validate_agent_method_options(config)
 
     class Adapter:
@@ -415,7 +410,7 @@ def test_review_rejects_oversized_horizon_before_runtime_resource_construction(
             pytest.fail("invalid reviewed horizons must not invoke the VLA")
 
     owned = []
-    with pytest.raises(ValueError, match=r"GPT-6 review.*prediction_horizon.*1\.\.50"):
+    with pytest.raises(ValueError, match=r"VLA review.*prediction_horizon.*1\.\.50"):
         _build_agent_method(
             config,
             spec=_validate_agent_method_options(config),
@@ -472,16 +467,12 @@ def test_two_action_agent_with_vla_deployment_gets_full_native_horizon(
     try:
         assert config.deployment is not None
         assert resources.method["tools"] == list(_TOOLS)
-        reviewed = model == "gpt-6-astra"
+        reviewed = True
         runner = resources.evaluation_method._runner
-        assert runner._gpt6_review is reviewed
+        assert runner._vla_review is reviewed
         assert ("control_protocol" in resources.method) is reviewed
-        assert (
-            runner._max_vla_actions
-            == resources.method["max_vla_actions"]
-            == (15 if reviewed else 25)
-        )
-        assert resources.method["sampling"]["reasoning"] == ("xhigh" if reviewed else "low")
+        assert runner._max_vla_actions == resources.method["max_vla_actions"] == 15
+        assert resources.method["sampling"]["reasoning"] == "xhigh"
         resources.activate_backend()
         assert len(acquired) == 1
         assert acquired[0]["native_horizon"] == 2011

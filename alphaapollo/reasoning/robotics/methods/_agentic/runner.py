@@ -196,14 +196,14 @@ class RuntimeAgentEpisodeRunner:
         perception_capabilities: PerceptionCapabilities | None = None,
         perception_provider_identity: Mapping[str, Any] | None = None,
         image_frame: str = "upright",
-        gpt6_review: bool = False,
+        vla_review: bool = False,
     ) -> None:
         self._tool_ids = validate_evaluation_tool_ids(tool_ids)
-        if type(gpt6_review) is not bool:
-            raise TypeError("gpt6_review must be a boolean")
-        if gpt6_review and set(self._tool_ids) != {"control_arm", "vla_act"}:
-            raise ValueError("GPT-6 review requires exactly control_arm and vla_act")
-        self._gpt6_review = gpt6_review
+        if type(vla_review) is not bool:
+            raise TypeError("vla_review must be a boolean")
+        if vla_review and set(self._tool_ids) != {"control_arm", "vla_act"}:
+            raise ValueError("VLA review requires exactly control_arm and vla_act")
+        self._vla_review = vla_review
         self._image_frame = image_frame
         granted_perception = tuple(id_ for id_ in _PERCEPTION_TOOL_IDS if id_ in self._tool_ids)
         if perception_provider is not None:
@@ -248,14 +248,14 @@ class RuntimeAgentEpisodeRunner:
             prediction_horizon,
             name="prediction_horizon",
         )
-        if gpt6_review and self._prediction_horizon > 50:
-            raise ValueError("GPT-6 review requires prediction_horizon in 1..50")
+        if vla_review and self._prediction_horizon > 50:
+            raise ValueError("VLA review requires prediction_horizon in 1..50")
         self._replan_steps = _positive_int(replan_steps, name="replan_steps")
         if self._replan_steps > self._prediction_horizon:
             raise ValueError("replan_steps cannot exceed prediction_horizon")
         self._max_vla_actions = _positive_int(max_vla_actions, name="max_vla_actions")
-        if gpt6_review and self._max_vla_actions != 15:
-            raise ValueError("GPT-6 review executes at most 15 VLA actions per decision")
+        if vla_review and self._max_vla_actions != 15:
+            raise ValueError("VLA review executes at most 15 VLA actions per decision")
         self._tool_timeout_s = tool_timeout_s
         self._runtime_max_turns = (
             None
@@ -312,7 +312,7 @@ class RuntimeAgentEpisodeRunner:
         -- loses a turn to an avoidable argument error.
         """
 
-        if self._gpt6_review:
+        if self._vla_review:
             from alphaapollo.common.execution.tools.robotics.review import (
                 reviewed_control_specs,
             )
@@ -367,11 +367,9 @@ class RuntimeAgentEpisodeRunner:
             else AgenticVLAProvider(
                 adapter=self._adapter,
                 prediction_horizon=self._prediction_horizon,
-                replan_steps=(
-                    self._prediction_horizon if self._gpt6_review else self._replan_steps
-                ),
+                replan_steps=(self._prediction_horizon if self._vla_review else self._replan_steps),
                 remaining_policy_steps=(
-                    None if self._gpt6_review else lambda: interaction.remaining_policy_steps
+                    None if self._vla_review else lambda: interaction.remaining_policy_steps
                 ),
                 poison=poison,
             )
@@ -381,7 +379,7 @@ class RuntimeAgentEpisodeRunner:
         # The review protocol owns one proposal cache shared by its two tools.
         # The common builder owns all ordinary tool-family bindings and limits.
         overrides: dict[str, ToolExecutor] = {}
-        if self._gpt6_review:
+        if self._vla_review:
             from alphaapollo.common.execution.tools.robotics.review import (
                 ReviewedVLAControl,
             )
