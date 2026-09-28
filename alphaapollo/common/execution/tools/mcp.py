@@ -126,7 +126,13 @@ def build_mcp_server(
         result = await _dispatch_in_worker(
             server.request_context.lifespan_context, bridge, action, context
         )
-        payload = result.observation_payload(max_stream_bytes=max_stream_bytes)
+        # Environment bridges already own serialization. Preserve their no-arg
+        # contract unless this server explicitly selects a stream limit.
+        payload = (
+            result.observation_payload()
+            if max_stream_bytes == MAX_OBSERVATION_STREAM_BYTES
+            else result.observation_payload(max_stream_bytes=max_stream_bytes)
+        )
         guidance = _failure_guidance(payload, tool_id, guidance_by_id)
         if guidance is not None:
             payload["guidance"] = guidance

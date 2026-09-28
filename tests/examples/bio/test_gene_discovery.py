@@ -24,12 +24,11 @@ from demo.adapters.math_view import build_math_view
 from demo.adapters.vla_view import build_vla_view, resolve_vla_video
 from demo.ui import components
 from demo.ui.app import _parse_byte_range, render
-from examples.bio.gene_discovery import (
+from examples.bio._gene_discovery.report import _ordered_state_artifacts, _response_matrix_view
+from examples.bio._gene_discovery.run import (
     _load_precomputed_state_evidence,
     _memory_task_id,
-    _ordered_state_artifacts,
     _pi_network_environment,
-    _response_matrix_view,
     _run_prepared_demo,
     build_evaluator_image,
     create_state_only_executor,
@@ -180,7 +179,7 @@ def test_evaluator_image_build_disables_network(
         stdout = f"sha256:{'c' * 64}\n" if argv[1:3] == ["image", "inspect"] else ""
         return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
 
-    monkeypatch.setattr("examples.bio.gene_discovery.subprocess.run", run)
+    monkeypatch.setattr("examples.bio._gene_discovery.run.subprocess.run", run)
 
     build_evaluator_image(_prepared(tmp_path))
 
@@ -263,7 +262,12 @@ def test_pi_environment_makes_the_current_worktree_importable() -> None:
     assert str(REPO) in roots
 
 
-def test_five_round_demo_accumulates_state_evidence_and_renders_ui(tmp_path: Path) -> None:
+@pytest.mark.parametrize("phenotype", [PHENOTYPE, "configured-target"])
+def test_five_round_demo_accumulates_state_evidence_and_renders_ui(
+    tmp_path: Path, phenotype
+) -> None:
+    from dataclasses import replace
+
     answer = json.dumps(
         {"ranking": ["G2", "G1", "G3"], "rationale": "STATE gives G2 the largest effect."}
     )
@@ -296,7 +300,9 @@ def test_five_round_demo_accumulates_state_evidence_and_renders_ui(tmp_path: Pat
     run_dir = tmp_path / "runs" / "gene-demo"
     try:
         payload = _run_prepared_demo(
-            _prepared(tmp_path, dataset_id="replogle_rpe1_essential_full"),
+            replace(
+                _prepared(tmp_path, dataset_id="replogle_rpe1_essential_full"), phenotype=phenotype
+            ),
             run_dir=run_dir,
             runtime=runtime,
             evaluator=_HitFirstEvaluator(),
@@ -306,6 +312,7 @@ def test_five_round_demo_accumulates_state_evidence_and_renders_ui(tmp_path: Pat
     finally:
         runtime.close()
 
+    assert payload["task"]["phenotype"] == phenotype
     assert len(payload["rounds"]) == 6
     assert [one["status"] for one in payload["rounds"]] == [
         "accepted",
@@ -358,7 +365,7 @@ def test_five_round_demo_accumulates_state_evidence_and_renders_ui(tmp_path: Pat
     assert "Evolution trace · evidence accumulates" not in page
     assert "codex-via-pi" in page
     assert "state_predict" in page
-    assert PHENOTYPE in page
+    assert phenotype in page
 
     vla_page = render(tmp_path / "runs", "view=vla")
     assert "Video + execution trajectory" in vla_page
@@ -589,3 +596,32 @@ def test_demo_fails_loudly_when_every_external_proposal_fails(tmp_path: Path) ->
     payload = json.loads((run_dir / "demo_run.json").read_text())
     assert payload["runtime"]["locked"] is False
     assert all(round_["metrics"] == {} for round_ in payload["rounds"][1:])
+
+
+def test_evaluator_build_failure_closes_runtime(tmp_path, monkeypatch):
+    from examples.bio._gene_discovery import run
+
+    prepared = _prepared(tmp_path)
+    closed = []
+    runtime = SimpleNamespace(close=lambda: closed.append(True))
+    monkeypatch.setattr(run, "load_state_model_binding", lambda _: object())
+    monkeypatch.setattr(run, "prepare_gene_discovery_inputs", lambda *a, **k: object())
+    monkeypatch.setattr(run, "_load_precomputed_state_evidence", lambda *a, **k: prepared)
+    monkeypatch.setattr("examples.bio.agent.build_bio_external_agent_runtime", lambda **k: runtime)
+
+    def fail(*args):
+        raise RuntimeError("constructed evaluator build failure")
+
+    monkeypatch.setattr(run, "build_evaluator_image", fail)
+    paths = SimpleNamespace(state_model_binding=tmp_path / "binding", run_dir=tmp_path)
+    with pytest.raises(RuntimeError, match="evaluator build failure"):
+        run.run_gene_discovery(paths, precomputed_state_evidence=tmp_path / "state-tool.json")
+    assert closed == [True]
+
+
+@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), True, -1])
+def test_invalid_timeout_fails_before_preparation(timeout):
+    from examples.bio.gene_discovery import run_gene_discovery
+
+    with pytest.raises(ValueError, match="session_timeout_s"):
+        run_gene_discovery(None, session_timeout_s=timeout)

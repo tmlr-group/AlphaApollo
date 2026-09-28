@@ -21,13 +21,13 @@ from alphaapollo.common.execution.bio.evolution import ProposalContext, RankingS
 from alphaapollo.common.execution.tools.bio import BIO_TOOL_IDS, CORE_BIO_TOOL_IDS
 from alphaapollo.common.execution.tools.bio.mcp import BIO_BRIDGE_SERVER_NAME
 from alphaapollo.reasoning.runtime import AgentResult
-from alphaapollo.reasoning.runtime.external import session_factory as registered_session_factory
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
     ExternalAgentRuntime,
 )
-from alphaapollo.workflows.config import RoleConfig, StepConfig, WorkflowConfig
+from alphaapollo.workflows.config import ResourceConfig, RoleConfig, StepConfig, WorkflowConfig
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.records import Workflow, WorkflowInput
+from alphaapollo.workflows.resources import compose_external_runtime
 
 from .prompts import BioPromptConfig
 
@@ -100,19 +100,23 @@ def build_bio_external_agent_runtime(
 ) -> ExternalAgentRuntime:
     """Compose the repository ExternalAgentRuntime with only Bio MCP tools."""
 
-    options = _external_session_options(
+    options = _bio_session_options(
         agent=agent,
-        model=model,
         bridge=bridge,
         supplied=session_options,
     )
-    return ExternalAgentRuntime(
-        registered_session_factory(agent, options),
-        agent=agent,
-        model=model,
-        workspace_root=workspace_root,
-        keep_workspaces=keep_workspaces,
-        concurrency=concurrency,
+    return compose_external_runtime(
+        ResourceConfig(
+            type="external",
+            options={
+                "agent": agent,
+                "model": model,
+                "session": options,
+                "workspace_root": str(workspace_root) if workspace_root is not None else None,
+                "keep_workspaces": keep_workspaces,
+                "concurrency": concurrency,
+            },
+        )
     )
 
 
@@ -339,10 +343,9 @@ class ExternalAgentRankingProposer:
         return {**self._task_context, **dynamic}
 
 
-def _external_session_options(
+def _bio_session_options(
     *,
     agent: str,
-    model: str,
     bridge: Mapping[str, Any] | None,
     supplied: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
@@ -353,10 +356,6 @@ def _external_session_options(
         raise ValueError("Apollo-Bio external sessions cannot add non-Bio MCP servers")
     if options.get("extra_args"):
         raise ValueError("Apollo-Bio external sessions cannot add unchecked CLI arguments")
-    session_model = options.get("model")
-    if session_model is not None and session_model != model:
-        raise ValueError("runtime model and external session model must match")
-    options["model"] = model
     options["mcp_servers"] = {} if bridge is None else {BIO_BRIDGE_SERVER_NAME: dict(bridge)}
     if agent == "codex":
         raise ValueError(

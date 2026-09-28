@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from alphaapollo.common.execution.tools.bio import PathwayEnrichmentProfile
+from alphaapollo.data_preprocess.bio.target_scoring import (
+    TargetScoringConfig as TargetScoringConfig,
+)
 
 ANALYSIS_TOOLS = frozenset(
     {
@@ -49,18 +52,3 @@ def validate_adaptive_tools(tool_ids, analysis: AnalysisToolConfig | None) -> No
         )
     if bool(selected & ANALYSIS_TOOLS) != (analysis is not None):
         raise ValueError("analysis bindings are required exactly when analysis tools are selected")
-
-
-class TargetScoringConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
-
-    method: Literal["train_ridge"] = "train_ridge"
-    alphas: list[float] = Field(
-        default_factory=lambda: [10.0 ** (-2 + 7 * i / 15) for i in range(16)], min_length=1
-    )
-
-    @model_validator(mode="after")
-    def validate_alphas(self):
-        if any(alpha <= 0 for alpha in self.alphas):
-            raise ValueError("target-scoring alphas must be positive")
-        return self

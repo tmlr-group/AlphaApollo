@@ -75,6 +75,14 @@ _CURRENT_LAYOUT = {
     "examples/bio/build_vc_image.sh",
     "examples/bio/build_chemistry_image.sh",
     "examples/bio/gene_discovery.py",
+    # Stable facades delegate execution, rendering, and acquisition to these owners.
+    "examples/bio/_gene_discovery/run.py",
+    "examples/bio/_gene_discovery/report.py",
+    "examples/bio/_adaptive_vc/budget.py",
+    "examples/bio/_adaptive_vc/predictor.py",
+    "examples/bio/_vcc2025/preflight.py",
+    "examples/bio/_vcc2025/acquisition.py",
+    "examples/bio/_vcc2025/cli.py",
     "examples/bio/drug_evolution.py",
     "examples/bio/drug_perturbation_smoke.py",
     "examples/bio/render_drug_gpu_run.py",
@@ -174,3 +182,58 @@ def test_run_discovery_ignores_unrelated_json_files(tmp_path) -> None:
 def test_run_view_refuses_a_directory_without_a_manifest(tmp_path) -> None:
     with pytest.raises(FileNotFoundError, match="no supported Apollo-Bio manifest"):
         build_view(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "facade, owner, names",
+    [
+        (
+            "examples.bio.gene_discovery",
+            "examples.bio._gene_discovery.run",
+            (
+                "run_gene_discovery",
+                "run_gene_discovery_config",
+                "SandboxedRankingClient",
+                "build_evaluator_image",
+                "create_state_only_executor",
+                "write_state_bridge_config",
+            ),
+        ),
+        (
+            "examples.bio.gene_discovery",
+            "examples.bio._gene_discovery.report",
+            ("hydrate_demo_evidence",),
+        ),
+        (
+            "examples.bio.adaptive_vc",
+            "examples.bio._adaptive_vc.budget",
+            ("AdaptiveVCBudget", "AdaptiveVCBudgetLedger"),
+        ),
+        (
+            "examples.bio.adaptive_vc",
+            "examples.bio._adaptive_vc.predictor",
+            ("AdaptiveVCPredictor", "create_adaptive_state_executor"),
+        ),
+        (
+            "examples.bio.vcc2025_frozen_vc_analog",
+            "examples.bio._vcc2025.preflight",
+            ("run_preflight", "PreflightConfig", "OfficialObject"),
+        ),
+        (
+            "examples.bio.vcc2025_frozen_vc_analog",
+            "examples.bio._vcc2025.acquisition",
+            ("acquire_vcc_assets", "acquire_vcc_assets_https"),
+        ),
+        (
+            "examples.bio.tool_config",
+            "alphaapollo.data_preprocess.bio.target_scoring",
+            ("TargetScoringConfig",),
+        ),
+    ],
+)
+def test_public_bio_facades_preserve_object_identity(facade, owner, names):
+    from importlib import import_module
+
+    public, implementation = import_module(facade), import_module(owner)
+    for name in names:
+        assert getattr(public, name) is getattr(implementation, name)

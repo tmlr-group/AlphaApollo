@@ -14,9 +14,18 @@ from alphaapollo.data_preprocess.bio import GeneDiscoveryInputs
 prepare_module = importlib.import_module("alphaapollo.data_preprocess.bio.prepare_gene_discovery")
 
 
+@pytest.mark.parametrize(
+    "phenotype, split_column",
+    [
+        (prepare_module.PHENOTYPE, "split-3"),
+        ("configured-target", "configured-split"),
+    ],
+)
 def test_candidates_come_from_the_inference_axis_not_released_predictions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    phenotype: str,
+    split_column: str,
 ) -> None:
     ad = pytest.importorskip("anndata")
     np = pytest.importorskip("numpy")
@@ -43,9 +52,9 @@ def test_candidates_come_from_the_inference_axis_not_released_predictions(
     pd.DataFrame(
         {
             "pert": ["A", "B"],
-            "pheno": [prepare_module.PHENOTYPE] * 2,
+            "pheno": [phenotype] * 2,
             "mean_diff": [0.1, 1.0],
-            "split-3": ["val", "val"],
+            split_column: ["val", "val"],
         }
     ).to_parquet(parquet)
     binding = SimpleNamespace(
@@ -68,6 +77,8 @@ def test_candidates_come_from_the_inference_axis_not_released_predictions(
             perturbhd_parquet=parquet,
             run_dir=tmp_path / "run",
             cells_per_perturbation=2,
+            phenotype=phenotype,
+            split_column=split_column,
         ),
         reuse_state_output=False,
     )
@@ -76,6 +87,8 @@ def test_candidates_come_from_the_inference_axis_not_released_predictions(
     assert prepared.labels == {"A": False, "B": True}
 
     assert prepared.seed == 7
+    assert prepared.phenotype == phenotype
+    assert prepared.split_column == split_column
 
 
 def test_evidence_loader_preserves_non_default_seed(tmp_path, monkeypatch):

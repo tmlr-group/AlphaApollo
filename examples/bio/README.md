@@ -4,6 +4,39 @@ This directory is reserved for local inputs and outputs used by the current
 STATE-backed gene-discovery demo. Generated data and model artifacts must stay
 out of Git.
 
+## Module map
+
+| Entry point | Implementation | Responsibility |
+| --- | --- | --- |
+| `gene_discovery.py` | `_gene_discovery/run.py` | Prepare, compose, execute, evaluate |
+| `gene_discovery.py` | `_gene_discovery/report.py` | Render retained evidence |
+| `adaptive_vc.py` | `_adaptive_vc/budget.py` | Reserve and settle inference budget |
+| `adaptive_vc.py` | `_adaptive_vc/predictor.py` | Execute STATE and bind its evidence |
+| `vcc2025_frozen_vc_analog.py` | `_vcc2025/preflight.py` | Inspect assets and runtime identity |
+| `vcc2025_frozen_vc_analog.py` | `_vcc2025/acquisition.py` | Acquire pinned assets |
+| `vcc2025_frozen_vc_analog.py` | `_vcc2025/cli.py` | Dispatch protocol stages |
+
+Public imports keep their identity. Private tests patch the implementation owner.
+`TargetScoringConfig` belongs to `alphaapollo.data_preprocess.bio.target_scoring`;
+`tool_config.py` retains its old import as a compatibility export.
+
+Bio runtime composition uses `workflows.resources.compose_external_runtime`.
+The domain adapter owns exclusive Bio tool grants. The shared composer validates
+and constructs the runtime. The coordinator closes it even if evaluator setup fails.
+
+Python callers can load a `GeneDiscoveryRunConfig` and call
+`run_gene_discovery_config(config)`. The YAML CLI calls the same function.
+Optional `inputs.phenotype` and `inputs.split_column` select the task. Existing
+version-3 recipes retain their default target and split. The resolved recipe records
+both values, so changing either changes the run digest. Memory identity also includes
+the split column. Benchmark hit fraction and control labels remain protocol constants.
+
+Frozen target mappings now require schema 2. Refit older mappings. The mapper records
+the actual ordered TRAIN features; equal feature counts alone do not establish identity.
+STATE validates the mapper before inference and verifies the returned matrix before scoring.
+
+See [the optimization record](OPTIMIZATION.md) for workflow, checks, and remaining limits.
+
 ## Run the current demo
 
 The demo requires a real Replogle STATE checkpoint, compatible basal-control

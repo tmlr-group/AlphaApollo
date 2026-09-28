@@ -23,6 +23,7 @@ from examples.bio.gene_discovery import (
     DEFAULT_ROUNDS,
     DEFAULT_THINKING,
     run_gene_discovery,
+    run_gene_discovery_config,
 )
 
 
@@ -109,33 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.validate_config:
             print(config.digest)
             return 0
-        config.write_provenance()
-        backend_config = (
-            json.loads(config.memory_backend_config_path.read_text(encoding="utf-8"))
-            if config.memory_backend_config_path is not None
-            else None
-        )
-        result = run_gene_discovery(
-            config.inputs,
-            rounds=config.experiment.rounds,
-            model=config.experiment.model,
-            thinking=config.experiment.reasoning_effort,
-            memory_mode=config.memory_mode,
-            memory_profile=config.memory_profile,
-            memory_cross_run=config.memory_cross_run,
-            memory_backend=config.memory_backend,
-            memory_backend_config=backend_config,
-            grading_config=config.experiment.grading,
-            agent=config.agent,
-            session_timeout_s=config.session_timeout_s,
-            tool_ids=config.experiment.tool_ids,
-            config_digest=config.digest,
-            inference_budget=config.inference_budget,
-            prompts=config.experiment.prompts,
-            analysis=config.analysis,
-            target_scoring=config.target_scoring,
-            proposal_top_k=config.experiment.proposal_top_k,
-        )
+        result = run_gene_discovery_config(config)
         print(result)
         return 0
     if args.validate_config:

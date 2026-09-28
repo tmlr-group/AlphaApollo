@@ -64,7 +64,11 @@ def test_train_only_serialized_mapping_matches_estimator(tmp_path, sparse):
     )
     assert "held" not in train_ids
     scores = score_matrix(path, frozen, ("A", "B", "C", "D", "held"), control="control")
-    np.testing.assert_allclose(list(scores.values()), model.predict(x[1:]), atol=1e-12)
+    np.testing.assert_allclose(
+        list(scores.values()),
+        model.predict(pd.DataFrame(x[1:], columns=matrix.var_names)),
+        atol=1e-12,
+    )
     assert scores["A"] > 0 > scores["D"]
     frozen["feature_ids"] = list(reversed(frozen["feature_ids"]))
     with pytest.raises(ValueError, match="gene axis"):
@@ -96,3 +100,27 @@ def test_training_targets_must_be_finite_and_unique(tmp_path):
             control="control",
             alphas=[1.0],
         )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"schema_version": 1},
+        {"feature_ids": ["x", "x"]},
+        {"coefficients": []},
+        {"coefficients": [float("nan")]},
+        {"intercept": float("inf")},
+        {"phenotype": ""},
+    ],
+)
+def test_invalid_mapper_fails_before_matrix_access(tmp_path, change):
+    mapping = {
+        "schema_version": 2,
+        "feature_ids": ["x"],
+        "coefficients": [1.0],
+        "intercept": 0.0,
+        "phenotype": "target",
+    }
+    mapping.update(change)
+    with pytest.raises(ValueError):
+        score_matrix(tmp_path / "must-not-be-opened.h5ad", mapping, ("A",), control="control")

@@ -166,13 +166,12 @@ def test_runtime_builder_uses_registered_external_agent_session(
     monkeypatch, tmp_path: Path
 ) -> None:
     captured: dict[str, Any] = {}
-    session = FakeExternalSession(answer="done")
 
     def factory(agent: str, options: dict[str, Any]):
         captured.update(agent=agent, options=options)
-        return lambda: session
+        return lambda: FakeExternalSession(answer="done")
 
-    monkeypatch.setattr(agent_runtime, "registered_session_factory", factory)
+    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.session_factory", factory)
     runtime = build_bio_external_agent_runtime(
         agent="pi",
         model="test-model",
@@ -258,7 +257,7 @@ def test_runtime_builder_supports_codex_via_pi_with_exclusive_bio_tools(
         captured.update(agent=agent, options=options)
         return lambda: FakeExternalSession(answer="done")
 
-    monkeypatch.setattr(agent_runtime, "registered_session_factory", factory)
+    monkeypatch.setattr("alphaapollo.reasoning.runtime.external.session_factory", factory)
     runtime = build_bio_external_agent_runtime(
         agent="codex_via_pi",
         model="gpt-5.4-mini",
@@ -484,9 +483,8 @@ def test_agent_audit_retains_full_observation_even_on_failure(tmp_path, terminat
 
 
 def test_bio_pi_disables_discovered_resources_but_keeps_explicit_bridge():
-    options = agent_runtime._external_session_options(
+    options = agent_runtime._bio_session_options(
         agent="codex_via_pi",
-        model="test",
         bridge={"command": "python", "args": []},
         supplied=None,
     )

@@ -21,17 +21,20 @@ from alphaapollo.common.grader.bio import (
 )
 from alphaapollo.data_preprocess.bio.perturbhd.contracts import DATASET_IDS
 from alphaapollo.data_preprocess.bio.prepare_gene_discovery import (
+    PHENOTYPE,
+    SPLIT_COLUMN,
     GeneDiscoveryInputs,
     validate_gene_discovery_binding,
     validate_gene_discovery_dataset,
 )
+from alphaapollo.data_preprocess.bio.target_scoring import TargetScoringConfig
 from alphaapollo.evolving.memory import MemoryMode
 from alphaapollo.evolving.memory_profile import NAMED_PROFILES
 from alphaapollo.workflows.config import compose_config_mapping
 
 from .adaptive_vc import AdaptiveVCBudget
 from .prompts import BioPromptConfig
-from .tool_config import AnalysisToolConfig, TargetScoringConfig, validate_adaptive_tools
+from .tool_config import AnalysisToolConfig, validate_adaptive_tools
 
 
 def _mapping(value: object, where: str) -> Mapping[str, Any]:
@@ -211,7 +214,11 @@ class GeneDiscoveryRunConfig:
 
         inputs = _mapping(raw["inputs"], "Gene Discovery inputs")
         _exact_keys(
-            inputs,
+            {
+                key: value
+                for key, value in inputs.items()
+                if key not in {"phenotype", "split_column"}
+            },
             {
                 "state_model_dir",
                 "state_model_binding",
@@ -251,7 +258,13 @@ class GeneDiscoveryRunConfig:
             run_dir=_path(output["directory"], source=source_path, where="output.directory"),
             gpu=gpu,
             cells_per_perturbation=cells,
+            phenotype=inputs.get("phenotype", PHENOTYPE),
+            split_column=inputs.get("split_column", SPLIT_COLUMN),
         )
+        for name in ("phenotype", "split_column"):
+            value = getattr(prepared_inputs, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"inputs.{name} must be a non-empty string")
         inference_budget = _mapping(raw["inference_budget"], "Gene Discovery inference_budget")
         _exact_keys(
             inference_budget,
@@ -415,6 +428,8 @@ class GeneDiscoveryRunConfig:
                 "state_model_dir": str(self.inputs.state_model_dir),
                 "state_model_binding": str(self.inputs.state_model_binding),
                 "dataset_id": self.inputs.dataset_id,
+                "phenotype": self.inputs.phenotype,
+                "split_column": self.inputs.split_column,
                 "perturbhd_parquet": str(self.inputs.perturbhd_parquet),
                 "gpu": self.inputs.gpu,
                 "cells_per_perturbation": self.inputs.cells_per_perturbation,

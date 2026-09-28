@@ -13,14 +13,15 @@ from alphaapollo.common.execution.bio.evolution import RankingStrategy, Revision
 from alphaapollo.common.execution.tools.bio import PREDICTED_CELLS_ARTIFACT_TYPE, StatePrediction
 from alphaapollo.common.grader.bio import load_packaged_bio_grading_config
 from alphaapollo.data_preprocess.bio import PreparedGeneDiscovery
-from examples.bio import adaptive_vc, gene_discovery
+from examples.bio._adaptive_vc import predictor as adaptive_vc
+from examples.bio._gene_discovery import run as gene_discovery
+from examples.bio._gene_discovery.run import _adaptive_round_records
 from examples.bio.adaptive_vc import (
     AdaptiveVCBudget,
     AdaptiveVCBudgetLedger,
     create_adaptive_state_executor,
 )
 from examples.bio.agent import AgentProposalTrace, AgentToolEvidence
-from examples.bio.gene_discovery import _adaptive_round_records
 
 
 def _ledger(tmp_path, *, total: int = 32, per_candidate: int = 16):
@@ -158,7 +159,14 @@ def test_adaptive_executor_charges_the_real_state_predictor_boundary(
     if target_scoring:
         from alphaapollo.data_preprocess.bio import target_scoring as scoring
 
+        axis = adaptive_vc.load_state_public_mapping(
+            adaptive_vc.load_state_model_binding(binding).model_spec
+        ).gene_axis
         target_mapping = {
+            "schema_version": 2,
+            "feature_ids": list(axis),
+            "coefficients": [1.0] * len(axis),
+            "intercept": 0.0,
             "phenotype": "target",
             "checkpoint_sha256": adaptive_vc.load_state_model_binding(binding).checkpoint_sha256,
         }

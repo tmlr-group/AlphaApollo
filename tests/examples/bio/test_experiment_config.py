@@ -170,7 +170,7 @@ def test_configured_launcher_passes_resolved_prompts(tmp_path, monkeypatch) -> N
         return inputs.run_dir / "demo_run.json"
 
     monkeypatch.setattr(launcher, "load_gene_discovery_run_config", lambda _: config)
-    monkeypatch.setattr(launcher, "run_gene_discovery", run)
+    monkeypatch.setattr("examples.bio._gene_discovery.run.run_gene_discovery", run)
     assert launcher.main(["--config", str(tmp_path / "gene.yaml")]) == 0
     assert received["prompts"] == config.experiment.prompts
     assert received["config_digest"] == config.digest
@@ -301,3 +301,31 @@ def test_target_scoring_and_output_boundary_round_trip(tmp_path):
     raw["target_scoring"]["alphas"] = [-1.0]
     with pytest.raises(ValueError, match="positive"):
         GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+
+
+def test_target_identity_is_configured_and_changes_provenance(tmp_path):
+    raw = _run_mapping(tmp_path)
+    source = tmp_path / "gene.yaml"
+    original = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    raw["inputs"].update(phenotype="configured-target", split_column="configured-split")
+    configured = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    assert configured.inputs.phenotype == "configured-target"
+    assert configured.inputs.split_column == "configured-split"
+    assert configured.digest != original.digest
+    assert (
+        GeneDiscoveryRunConfig.from_mapping(
+            configured.to_mapping(), source=source, validate_inputs=False
+        ).digest
+        == configured.digest
+    )
+
+
+@pytest.mark.parametrize("field", ["phenotype", "split_column"])
+@pytest.mark.parametrize("invalid", [None, "", 3])
+def test_invalid_target_identity_fails_during_config_parse(tmp_path, field, invalid):
+    raw = _run_mapping(tmp_path)
+    raw["inputs"][field] = invalid
+    with pytest.raises(ValueError, match=field):
+        GeneDiscoveryRunConfig.from_mapping(
+            raw, source=tmp_path / "gene.yaml", validate_inputs=False
+        )

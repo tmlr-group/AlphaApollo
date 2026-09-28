@@ -9,13 +9,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from alphaapollo.common.execution.bio.state import load_state_inference_receipt
+from alphaapollo.common.execution.bio.state import (
+    STATE_INFERENCE_SEED,
+    load_state_inference_receipt,
+)
 from alphaapollo.common.execution.bio.state_model import (
     StateModelBinding,
     load_state_model_binding,
     load_state_public_mapping,
 )
-from alphaapollo.data_preprocess.bio.perturbhd.contracts import CELL_LINES, DATASET_IDS
+from alphaapollo.data_preprocess.bio.perturbhd.contracts import (
+    CELL_LINES,
+    DATASET_IDS,
+)
 
 DATASET_ID = "replogle_k562_essential_full"
 PHENOTYPE = "HALLMARK_TNFA_SIGNALING_VIA_NFKB"
@@ -40,6 +46,8 @@ class GeneDiscoveryInputs:
     state_cli: Path = Path("state")
     gpu: str = "0"
     cells_per_perturbation: int = 64
+    phenotype: str = PHENOTYPE
+    split_column: str = SPLIT_COLUMN
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +66,8 @@ class PreparedGeneDiscovery:
     state_output: Path
     calibration_alpha: float | None = None
     dataset_id: str = DATASET_ID
+    phenotype: str = PHENOTYPE
+    split_column: str = SPLIT_COLUMN
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +84,9 @@ class PreparedGeneDiscoveryInputs:
     candidate_tsv: Path
     state_output: Path
     dataset_id: str = DATASET_ID
-    seed: int = 42
+    seed: int = STATE_INFERENCE_SEED
+    phenotype: str = PHENOTYPE
+    split_column: str = SPLIT_COLUMN
 
 
 def validate_gene_discovery_binding(
@@ -118,6 +130,10 @@ def prepare_gene_discovery_inputs(
     import numpy as np
     import pandas as pd
 
+    for name in ("phenotype", "split_column"):
+        value = getattr(paths, name)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{name} must be a non-empty string")
     model_dir = paths.state_model_dir.resolve()
     binding = load_state_model_binding(paths.state_model_binding)
     public_mapping = load_state_public_mapping(binding.model_spec)
@@ -139,21 +155,24 @@ def prepare_gene_discovery_inputs(
             f"expected {binding.checkpoint_sha256}, got {checkpoint_sha256}"
         )
     benchmark = pd.read_parquet(paths.perturbhd_parquet)
-    required_columns = {"pert", "pheno", "mean_diff", SPLIT_COLUMN}
+    required_columns = {"pert", "pheno", "mean_diff", paths.split_column}
     missing_columns = sorted(required_columns - set(benchmark.columns))
     if missing_columns:
         raise ValueError(f"PerturbHD parquet is missing columns: {missing_columns}")
-    task_rows = benchmark[benchmark["pheno"] == PHENOTYPE].copy()
+    task_rows = benchmark[benchmark["pheno"] == paths.phenotype].copy()
     if task_rows.empty:
-        raise ValueError(f"PerturbHD parquet does not contain phenotype {PHENOTYPE!r}")
+        raise ValueError(f"PerturbHD parquet does not contain phenotype {paths.phenotype!r}")
 
     supported = set(public_mapping.perturbation_axis) - {CONTROL}
-    validation_genes = set(task_rows.loc[task_rows[SPLIT_COLUMN] == SPLIT_NAME, "pert"].astype(str))
+    validation_genes = set(
+        task_rows.loc[task_rows[paths.split_column] == SPLIT_NAME, "pert"].astype(str)
+    )
     candidates = tuple(sorted(validation_genes & supported))
     if len(candidates) < 2:
         raise ValueError("STATE and PerturbHD do not share enough validation candidates")
 
-    full_validation = task_rows[task_rows[SPLIT_COLUMN] == SPLIT_NAME]
+    full_validation = task_rows[task_rows[paths.split_column] == SPLIT_NAME]
+    # Official PerturbHD labels use the top 2%; this is not a tuning parameter.
     hit_count = max(1, math.floor(0.02 * len(full_validation)))
     hit_threshold = float(full_validation["mean_diff"].nlargest(hit_count).iloc[-1])
     full_hits = set(full_validation.loc[full_validation["mean_diff"] >= hit_threshold, "pert"])
@@ -170,10 +189,13 @@ def prepare_gene_discovery_inputs(
     state_output = private / "state-predicted.h5ad"
     if not reuse_state_output or not state_output.is_file():
         real = ad.read_h5ad(released_real, backed="r")
-        control_rows = np.flatnonzero(real.obs["gene"].astype(str).to_numpy() == CONTROL)
-        if len(control_rows) < paths.cells_per_perturbation:
-            raise ValueError("released data has too few basal control cells")
-        basal = real[control_rows[: paths.cells_per_perturbation]].to_memory()
+        try:
+            control_rows = np.flatnonzero(real.obs["gene"].astype(str).to_numpy() == CONTROL)
+            if len(control_rows) < paths.cells_per_perturbation:
+                raise ValueError("released data has too few basal control cells")
+            basal = real[control_rows[: paths.cells_per_perturbation]].to_memory()
+        finally:
+            real.file.close()
         basal.write_h5ad(basal_path)
         pd.DataFrame(
             {
@@ -192,6 +214,8 @@ def prepare_gene_discovery_inputs(
         candidate_tsv=candidate_tsv,
         state_output=state_output,
         dataset_id=paths.dataset_id,
+        phenotype=paths.phenotype,
+        split_column=paths.split_column,
         seed=binding.seed,
     )
 
@@ -201,10 +225,9 @@ def load_gene_discovery_evidence(
 ) -> PreparedGeneDiscovery:
     """Calibrate one completed STATE output against the public training split."""
 
-    import numpy as np
     import pandas as pd
 
-    from .target_scoring import fit_train_mapping, freeze_mapping, score_matrix
+    from .target_scoring import TargetScoringConfig, fit_train_mapping, freeze_mapping, score_matrix
 
     if not prepared.state_output.is_file():
         raise FileNotFoundError(f"STATE output is missing: {prepared.state_output}")
@@ -218,17 +241,17 @@ def load_gene_discovery_evidence(
     calibration, train_ids, train_r2 = fit_train_mapping(
         prepared.released_prediction,
         benchmark,
-        phenotype=PHENOTYPE,
-        split_column=SPLIT_COLUMN,
+        phenotype=prepared.phenotype,
+        split_column=prepared.split_column,
         control=CONTROL,
-        alphas=np.logspace(-2, 5, 16),
+        alphas=TargetScoringConfig().alphas,
     )
     ridge = calibration.steps[-1][1]
 
     mapping = freeze_mapping(
         calibration,
         feature_ids=calibration.feature_names_in_,
-        phenotype=PHENOTYPE,
+        phenotype=prepared.phenotype,
         train_ids=train_ids,
     )
     effects = score_matrix(prepared.state_output, mapping, candidates, control=CONTROL)
@@ -245,6 +268,8 @@ def load_gene_discovery_evidence(
         state_output=prepared.state_output,
         calibration_alpha=float(ridge.alpha_),
         dataset_id=prepared.dataset_id,
+        phenotype=prepared.phenotype,
+        split_column=prepared.split_column,
     )
 
 

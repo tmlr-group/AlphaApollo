@@ -5,14 +5,14 @@ import hashlib
 import json
 from pathlib import Path
 
+from examples.bio._vcc2025.acquisition import _crc32c_base64
+from examples.bio._vcc2025.preflight import _inspect_image
 from examples.bio.vcc2025_frozen_vc_analog import (
     AcquisitionConfig,
     AnonymousAcquisitionConfig,
     CommandResult,
     OfficialObject,
     PreflightConfig,
-    _crc32c_base64,
-    _inspect_image,
     acquire_vcc_assets,
     acquire_vcc_assets_https,
     run_preflight,

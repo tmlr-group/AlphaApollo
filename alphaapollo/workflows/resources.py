@@ -30,7 +30,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from alphaapollo.common.environment.base import EnvironmentInitResult, EnvironmentTransition
 from alphaapollo.workflows._resources import environment as environment_resources
@@ -49,7 +49,35 @@ from alphaapollo.workflows.config import (
 )
 from alphaapollo.workflows.records import Workflow
 
-__all__ = ["ExecutionResources", "compose_resources", "validate_composition_config"]
+if TYPE_CHECKING:
+    from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
+
+
+__all__ = [
+    "ExecutionResources",
+    "compose_external_runtime",
+    "compose_resources",
+    "validate_composition_config",
+]
+
+
+def compose_external_runtime(resource: ResourceConfig) -> ExternalAgentRuntime:
+    """Build a standalone external runtime using the workflow resource contract.
+
+    Domain coordinators may supply their own MCP session declaration. They own
+    that bridge's tool policy and must close the returned runtime. Catalog tool
+    grants and Environment composition require ``compose_resources`` instead.
+    """
+    where = "external runtime"
+    if resource.type != "external":
+        raise ConfigError("compose_external_runtime requires type 'external'")
+    runtime_resources._validate_external_runtime_resource(resource, where=where)
+    options = _thaw_json(resource.options)
+    if options.get("tools"):
+        raise ConfigError("catalog tools require compose_resources")
+    session = runtime_resources._external_session_options(resource, (), where=where)
+    runtime_resources._probe_external_session(options["agent"], session, where=where)
+    return runtime_resources._build_external_runtime(resource, options, (), where=where)
 
 
 # ---- Math task adaptation -------------------------------------------------

@@ -2,9 +2,28 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import math
+from collections.abc import Mapping, Sequence
+from numbers import Real
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class TargetScoringConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
+
+    method: Literal["train_ridge"] = "train_ridge"
+    alphas: list[float] = Field(
+        default_factory=lambda: [10.0 ** (-2 + 7 * i / 15) for i in range(16)], min_length=1
+    )
+
+    @model_validator(mode="after")
+    def validate_alphas(self):
+        if any(alpha <= 0 for alpha in self.alphas):
+            raise ValueError("target-scoring alphas must be positive")
+        return self
 
 
 def mean_by_label(adata: Any, labels: Any) -> dict[str, Any]:
@@ -88,16 +107,39 @@ def freeze_mapping(
     }
 
 
+def validate_mapping(mapping: Mapping[str, Any]) -> None:
+    """Reject unusable frozen coefficients before paying for STATE inference."""
+    if mapping.get("schema_version") != 2:
+        raise ValueError(
+            "target mapping requires schema v2 with verified TRAIN gene identity; refit"
+        )
+    features = mapping.get("feature_ids")
+    coefficients = mapping.get("coefficients")
+    if (
+        not isinstance(features, list)
+        or not features
+        or any(not isinstance(feature, str) or not feature.strip() for feature in features)
+        or len(set(features)) != len(features)
+    ):
+        raise ValueError("target mapping gene axis must contain unique non-empty IDs")
+    if not isinstance(coefficients, list) or len(coefficients) != len(features):
+        raise ValueError("invalid frozen target coefficients")
+    if any(
+        isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value)
+        for value in [*coefficients, mapping.get("intercept")]
+    ):
+        raise ValueError("frozen target coefficients and intercept must be finite numbers")
+    if not isinstance(mapping.get("phenotype"), str) or not mapping["phenotype"].strip():
+        raise ValueError("target mapping phenotype must be non-empty")
+
+
 def score_matrix(
     path: Path, mapping: dict[str, Any], candidate_ids: Sequence[str], *, control: str
 ) -> dict[str, float]:
     import anndata as ad
     import numpy as np
 
-    if mapping.get("schema_version") != 2:
-        raise ValueError(
-            "target mapping requires schema v2 with verified TRAIN gene identity; refit"
-        )
+    validate_mapping(mapping)
     matrix = ad.read_h5ad(path, backed="r")
     try:
         if matrix.var_names.tolist() != mapping["feature_ids"]:
