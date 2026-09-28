@@ -9,6 +9,7 @@ import pytest
 from alphaapollo.reasoning.runtime.external.agents.codex_app_server import CodexAppServerSession
 from alphaapollo.workflows._robotics.methods import (
     _build_agent_method,
+    _resolve_review_policy,
     _uses_gpt6_review,
     _validate_agent_method_options,
 )
@@ -26,6 +27,106 @@ from tests.examples.robotics.test_robotics_evaluation_runs import (
 
 _RUNS = Path("examples/robotics/configs/runs")
 _TOOLS = ("control_arm", "vla_act")
+
+
+@pytest.mark.parametrize("agent", ["pi", "codex_app_server", "codex"])
+def test_explicit_review_runtime_contract(codex_config, agent):
+    runtime = codex_config.runtimes["robot_agent"]
+    runtime = replace(
+        runtime, options={**runtime.options, "agent": agent, "model": "deepseek-test"}
+    )
+    options = {"vla_review": True, "max_vla_actions": 15, "system_prompt": "review"}
+    if agent == "codex":
+        with pytest.raises(ConfigError, match="external pi or codex_app_server"):
+            _resolve_review_policy(options, runtime, _TOOLS)
+    else:
+        resolved, returned, enabled = _resolve_review_policy(options, runtime, _TOOLS)
+        assert returned is runtime
+        assert enabled is True
+        assert resolved["system_prompt"] == "review"
+
+
+@pytest.mark.parametrize("model", ["DeepSeek-V4.1-Flash", "qwen-test", "gpt-6-astra"])
+def test_pi_review_preset_binds_review_tools_without_changing_model(
+    robotics_run_environment, monkeypatch, model
+):
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", model)
+    monkeypatch.setenv("ALPHAAPOLLO_PI_PROVIDER", "openai")
+    config = parse_run_config(compose_config_mapping(_RUNS / "libero_openpi_pi05_pi_reviewed.yaml"))
+    validate_composition_config(config)
+    spec = _validate_agent_method_options(config)
+
+    class Adapter:
+        quarantine = None
+
+        def infer(self, *, observation, prompt):
+            pytest.fail("composition must not infer")
+
+    owned = []
+    try:
+        method, identity = _build_agent_method(
+            config,
+            spec=spec,
+            root=None,
+            adapter=Adapter(),
+            load_artifact=lambda ref: b"",
+            owned=owned,
+            pi_configured_default=False,
+            pi_runner_version=None,
+        )
+        schemas = {
+            s.tool_id: s.to_openai_tool()["function"]["parameters"]
+            for s in method._runner.tool_specs()
+        }
+        assert schemas["vla_act"]["properties"]["operation"]["enum"] == ["propose", "execute"]
+        assert schemas["control_arm"]["properties"]["mode"]["enum"] == ["eef", "edit"]
+        assert identity["model"] == model
+        assert identity["max_vla_actions"] == 15
+        assert identity["control_protocol"]["name"] == "gpt6_vla_review_v1"
+        assert method._runner._system_prompt == config.driver.options["system_prompt"]
+    finally:
+        for resource in reversed(owned):
+            resource.close()
+
+
+@pytest.mark.parametrize(
+    "change,match",
+    [
+        ({"vla_review": "true"}, "must be a boolean"),
+        ({"gpt6_review": None}, "only one"),
+        ({"max_vla_actions": 25}, "max_vla_actions=15"),
+    ],
+)
+def test_explicit_review_rejects_conflicting_or_malformed_options(
+    robotics_run_environment, monkeypatch, change, match
+):
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "DeepSeek-V4.1-Flash")
+    monkeypatch.setenv("ALPHAAPOLLO_PI_PROVIDER", "openai")
+    mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_pi_reviewed.yaml")
+    mapping["driver"]["options"].update(change)
+    with pytest.raises(ConfigError, match=match):
+        validate_composition_config(parse_run_config(mapping))
+
+
+def test_explicit_review_false_preserves_immediate_tools(robotics_run_environment, monkeypatch):
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "gpt-6-astra")
+    monkeypatch.setenv("ALPHAAPOLLO_PI_PROVIDER", "openai")
+    mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_pi_reviewed.yaml")
+    mapping["driver"]["options"]["vla_review"] = False
+    spec = _validate_agent_method_options(parse_run_config(mapping))
+    assert spec.gpt6_review is False
+
+
+@pytest.mark.parametrize("tools", [["vla_act"], ["control_arm"], [*_TOOLS, "finish"]])
+def test_explicit_review_requires_the_two_tool_contract(
+    robotics_run_environment, monkeypatch, tools
+):
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "deepseek-test")
+    monkeypatch.setenv("ALPHAAPOLLO_PI_PROVIDER", "openai")
+    mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_pi_reviewed.yaml")
+    mapping["runtimes"]["robot_agent"]["options"]["tools"] = tools
+    with pytest.raises(ConfigError, match="exactly control_arm and vla_act"):
+        validate_composition_config(parse_run_config(mapping))
 
 
 @pytest.fixture

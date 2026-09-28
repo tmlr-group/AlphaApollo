@@ -103,12 +103,30 @@ def _uses_gpt6_review(model: str, tool_ids: Sequence[str]) -> bool:
     } <= set(tool_ids)
 
 
-def _resolve_gpt6_policy(
+def _resolve_review_policy(
     options: Mapping[str, Any], runtime: ResourceConfig, tools: Sequence[str]
 ) -> tuple[dict[str, Any], ResourceConfig, bool]:
-    """Select the explicit GPT-6 recipe without changing other models' settings."""
+    """Resolve explicit model-independent review or the legacy GPT-6 recipe."""
     resolved = _thaw_json(options)
     runtime_options = _thaw_json(runtime.options)
+    if "vla_review" in resolved:
+        enabled = resolved.pop("vla_review")
+        if type(enabled) is not bool:
+            raise ConfigError("driver.options.vla_review must be a boolean")
+        if "gpt6_review" in resolved:
+            raise ConfigError("Declare only one of driver.options.vla_review and gpt6_review")
+        if not enabled:
+            return resolved, runtime, False
+        if set(tools) != {"control_arm", "vla_act"}:
+            raise ConfigError("VLA review grants exactly control_arm and vla_act")
+        if runtime.type == "external" and runtime_options.get("agent") not in {
+            "pi",
+            "codex_app_server",
+        }:
+            raise ConfigError("VLA review requires external pi or codex_app_server, or alphaapollo")
+        if resolved.get("max_vla_actions") != 15:
+            raise ConfigError("driver.options.vla_review requires max_vla_actions=15")
+        return resolved, runtime, True
     recipe = resolved.pop("gpt6_review", None)
     if recipe is not None:
         recipe = _closed_options(
@@ -152,6 +170,7 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
             "perception",
             "image_frame",
             "gpt6_review",
+            "vla_review",
         },
         required={"runtime", "system_prompt"},
         where="driver.options",
@@ -170,7 +189,7 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
         granted = validate_evaluation_tool_ids(tools)
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"runtime {runtime_name!r}.options.tools is invalid: {exc}") from exc
-    driver_options, runtime, gpt6_review = _resolve_gpt6_policy(driver_options, runtime, granted)
+    driver_options, runtime, gpt6_review = _resolve_review_policy(driver_options, runtime, granted)
     if gpt6_review:
         max_vla_actions = driver_options["max_vla_actions"]
     if gpt6_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
