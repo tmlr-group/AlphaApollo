@@ -131,7 +131,7 @@ robotics-services = [
 ]
 # Lightweight client only. Isaac Sim and the pinned native OpenPI client/server
 # remain in the externally provisioned GPT-as-Policy environments.
-robodojo-client = ["pillow>=10", "msgpack>=1,<2"]
+robodojo-client = ["pillow>=10", "msgpack>=1,<2", "websockets>=15,<16"]
 sokoban = ["gym-sokoban==0.0.6", "matplotlib>=3.8", "setuptools<81"]
 
 [project.urls]

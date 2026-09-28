@@ -79,6 +79,8 @@ Use the previously provisioned upstream Isaac Sim and policy environments.
 Apollo itself needs `pip install -e '.[mcp,robodojo-client]'` plus the
 `openpi_client` supplied by the pinned native OpenPI environment. Do not
 replace the worker's Isaac dependencies with Apollo's Python environment.
+The client extra requires websockets 15.x (tested with 15.0.1) for synchronous
+heartbeat control and bounded metadata reception.
 Keep simulator/policy processes on allocated compute resources and respect
 the host's scheduling rules; the Apollo client can connect through loopback
 SSH forwards. This integration does not start or stop external services.
