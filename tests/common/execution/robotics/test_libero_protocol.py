@@ -198,3 +198,47 @@ def test_real_harness_gripper_matches_native_lifelong_settling(gripper):
             assert native.check_success() == expected_success
     finally:
         native.close()
+
+
+def test_real_rgb_only_harness_supports_depth_grounding(tmp_path):
+    import math
+
+    from alphaapollo.common.execution.robotics.backends.libero import LiberoBackend, runtime
+    from alphaapollo.common.execution.robotics.schemas import (
+        EpisodeResetContext,
+        RobotAction,
+        RobotTask,
+    )
+    from alphaapollo.common.execution.workspace import ArtifactStore
+    from alphaapollo.data_preprocess.robotics._prepare_libero.catalog import libero_rows
+
+    metadata = dict(libero_rows("libero_spatial")[0][0])
+    task = RobotTask(
+        task_id=metadata.pop("source_record_id"),
+        instruction=metadata.pop("language"),
+        benchmark="libero",
+        environment_version=runtime.environment_version("libero"),
+        backend_metadata={
+            **metadata,
+            "source_revision": runtime.LIBERO_REVISION,
+            "protocol": "openpi",
+            "action_format": "libero_7d",
+        },
+    )
+    backend = LiberoBackend(artifact_store=ArtifactStore(tmp_path / "artifacts"), enable_depth=True)
+    try:
+        for episode in range(2):
+            backend.reset(task, EpisodeResetContext(f"depth-{episode}", episode, 7))
+            for step in range(2):
+                if step:
+                    backend.execute(
+                        RobotAction(kind="continuous", arguments={"values": [0.0] * 6 + [-1.0]})
+                    )
+                for camera in ("fixed_camera", "wrist_camera"):
+                    point = backend.back_project(camera=camera, pixel_x=128, pixel_y=128)
+                    assert math.isfinite(point.depth_m) and point.depth_m > 0
+                    assert all(math.isfinite(value) for value in point.world_xyz)
+                    assert point.steps_used == backend.steps_used == step
+                assert not backend.observe().backend_metadata.get("depth_warnings")
+    finally:
+        backend.close()

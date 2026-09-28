@@ -443,7 +443,8 @@ def test_metric_depth_back_projection_uses_current_camera_geometry(monkeypatch, 
         depth_converter=lambda _environment, _depth: [[2.0, 2.0], [2.0, 2.0]],
     )
     try:
-        backend.reset(_task(), _context(0))
+        reset = backend.reset(_task(), _context(0))
+        assert not reset.observation.backend_metadata.get("depth_warnings")
         point = backend.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0)
         assert point.depth_m == 2.0
         assert point.world_xyz == (0.0, 2.0, 2.0)
@@ -739,5 +740,111 @@ def test_capabilities_read_live_controller_and_refuse_changed_mode(tmp_path):
         with pytest.raises(ValueError, match="delta OSC_POSE"):
             backend.action_capabilities()
         assert env.steps == 0
+    finally:
+        backend.close()
+
+
+@pytest.mark.parametrize("enable_depth", [False, True])
+@pytest.mark.parametrize("convention", [1, -1])
+def test_rgb_only_harness_depth_follows_live_state_and_image_convention(
+    monkeypatch, tmp_path, enable_depth, convention
+):
+    import sys
+    import threading
+
+    import numpy as np
+
+    monkeypatch.setitem(
+        sys.modules, "robosuite", SimpleNamespace(macros=SimpleNamespace(IMAGE_CONVENTION="test"))
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "robosuite.utils.mjcf_utils",
+        SimpleNamespace(IMAGE_CONVENTION_MAPPING={"test": convention}),
+    )
+    cameras = {
+        source: {
+            "name": name,
+            "height": 2,
+            "width": 2,
+            "intrinsics": np.eye(3).tolist(),
+            "extrinsics": np.eye(4).tolist(),
+        }
+        for source, name in (
+            ("agentview_image", "agentview"),
+            ("robot0_eye_in_hand_image", "robot0_eye_in_hand"),
+        )
+    }
+    monkeypatch.setattr(
+        libero_observation.imaging, "camera_metadata", lambda _environment, _raw: cameras
+    )
+    calls = []
+
+    class RGBOnlyEnv(_Env):
+        render_error = False
+
+        def render(self, **options):
+            calls.append((self.steps, threading.get_ident(), options))
+            if self.render_error:
+                raise RuntimeError("renderer unavailable")
+            # Deliberately asymmetric rows detect an incorrectly flipped depth map.
+            depth = np.array([[0.1, 0.2], [0.3, 0.4]]) + self.steps * 0.1
+            return np.zeros((2, 2, 3), dtype=np.uint8), depth
+
+    environment = RGBOnlyEnv(succeeds_after=None)
+    environment.sim = SimpleNamespace(render=environment.render)
+    backend = _backend(
+        environment,
+        tmp_path / "artifacts",
+        enable_depth=enable_depth,
+        depth_converter=lambda _environment, depth: depth * 2,
+    )
+    try:
+        backend.reset(_task(), _context(0))
+        if not enable_depth:
+            backend.execute(_action())
+            assert calls == []
+            with pytest.raises(RuntimeError, match="depth is disabled"):
+                backend.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0)
+            return
+        assert environment.steps == backend.steps_used == 0
+        assert len(calls) == 2
+        for role in ("fixed_camera", "wrist_camera"):
+            point = backend.back_project(camera=role, pixel_x=0, pixel_y=0)
+            assert point.depth_m == pytest.approx(0.2 if convention == 1 else 0.6)
+            assert point.steps_used == 0
+        transition = backend.execute(_action())
+        assert transition.steps_used == environment.steps == 1
+        point = backend.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0)
+        assert point.depth_m == pytest.approx(0.4 if convention == 1 else 0.8)
+        assert point.steps_used == 1
+        assert [step for step, _, _ in calls] == [0, 0, 1, 1]
+        for _, thread, options in calls:
+            assert thread != threading.get_ident()
+            assert options == {
+                "camera_name": options["camera_name"],
+                "width": 2,
+                "height": 2,
+                "depth": True,
+            }
+        assert [entry[2]["camera_name"] for entry in calls[:2]] == [
+            "agentview",
+            "robot0_eye_in_hand",
+        ]
+        environment.render_error = True
+        transition = backend.execute(_action())
+        assert transition.steps_used == 2
+        assert len(transition.observation.artifact_refs) == 2
+        assert any(
+            "renderer unavailable" in warning
+            for warning in transition.observation.backend_metadata["depth_warnings"]
+        )
+        with pytest.raises(RuntimeError, match="no depth"):
+            backend.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0)
+        environment.render_error = False
+        backend.reset(_task(), _context(1))
+        point = backend.back_project(camera="fixed_camera", pixel_x=0, pixel_y=0)
+        assert point.depth_m == pytest.approx(0.2 if convention == 1 else 0.6)
+        assert point.steps_used == environment.steps == 0
     finally:
         backend.close()

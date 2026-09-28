@@ -30,6 +30,14 @@ hooks for neutral steps; reset metadata reports `harness_discretized_pm1_zero_ne
 RoboCasa passes the official 12-D action format. Policy-facing
 image orientation remains owned by the existing model adapter.
 
+With `enable_depth=true`, the LIBERO observation adapter fills missing depth
+buffers by rendering each observed camera from the current simulator state. The
+pinned harness has no camera-depth constructor option. This optional extra render
+uses the public `sim.render` API and robosuite's image convention, adds no physics
+steps, and preserves the harness RGB observations. Existing depth buffers are reused;
+render/conversion failures leave that camera's grounding unavailable and are recorded
+in observation warnings. Depth remains disabled by default.
+
 ### LIBERO interface and upstream compatibility
 
 `backends/libero/contracts.py` declares the benchmark session consumed by Apollo:

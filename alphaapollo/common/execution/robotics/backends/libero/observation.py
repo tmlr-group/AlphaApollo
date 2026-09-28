@@ -73,6 +73,21 @@ _encode_png = imaging.encode_png
 _default_depth_converter = imaging.metric_depth
 
 
+def _render_depth(environment: Any, camera: Mapping[str, Any]) -> Any:
+    """Match robosuite's camera-depth observable without advancing physics."""
+
+    from robosuite import macros
+    from robosuite.utils.mjcf_utils import IMAGE_CONVENTION_MAPPING
+
+    _, depth = environment.sim.render(
+        camera_name=camera["name"],
+        width=camera["width"],
+        height=camera["height"],
+        depth=True,
+    )
+    return depth[:: IMAGE_CONVENTION_MAPPING[macros.IMAGE_CONVENTION]]
+
+
 class Observation:
     """Own observation conversion and geometry caches, independent of a session."""
 
@@ -108,7 +123,22 @@ class Observation:
             for source in _DEPTHS
         }
         depth_input.update({source: raw.get(source) for source in _DEPTHS})
-        native_depths, warnings = imaging.refresh_depth_maps(
+        warnings = []
+        if self._enable_depth:
+            # The pinned harness creates RGB-only environments. Render missing
+            # depth from the same live state through the public simulator API;
+            # retain upstream reset/step ownership and its RGB observations.
+            for source in _DEPTHS:
+                camera = native_cameras.get(source.replace("_depth", "_image"))
+                if depth_input[source] is not None or camera is None:
+                    continue
+                try:
+                    depth_input[source] = _render_depth(environment, camera)
+                except Exception as exc:
+                    warnings.append(
+                        f"{source}: depth rendering failed: {type(exc).__name__}: {exc}"
+                    )
+        native_depths, conversion_warnings = imaging.refresh_depth_maps(
             depth_input,
             environment=environment,
             cameras={
@@ -120,7 +150,7 @@ class Observation:
         self._depth_maps = {
             _IMAGES[source]: depth for source, depth in native_depths.items() if source in _IMAGES
         }
-        return warnings
+        return warnings + conversion_warnings
 
     def convert(
         self,
