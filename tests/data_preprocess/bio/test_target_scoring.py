@@ -50,6 +50,13 @@ def test_train_only_serialized_mapping_matches_estimator(tmp_path, sparse):
     frozen = freeze_mapping(
         model, feature_ids=matrix.var_names, phenotype="target", train_ids=train_ids
     )
+    with pytest.raises(ValueError, match="ordered TRAIN"):
+        freeze_mapping(
+            model,
+            feature_ids=list(reversed(matrix.var_names)),
+            phenotype="target",
+            train_ids=train_ids,
+        )
     benchmark.loc[benchmark["split"] == "val", "mean_diff"] = -1e12
     other, ids, _ = fit(benchmark)
     assert frozen == freeze_mapping(

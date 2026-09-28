@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from alphaapollo.common.execution.bio.state_model import STATE_MODEL_DIRECTORY
+
 
 class CompatibilityError(RuntimeError):
     """Raised when the compatibility contract cannot be audited."""
@@ -32,10 +34,10 @@ class ProbeResult:
 
 ProbeRunner = Callable[[Sequence[str]], ProbeResult]
 
-STATE_MODEL_DIR = "/models/fewshot/k562"
+STATE_MODEL_DIR = STATE_MODEL_DIRECTORY
 _PROBE_SCRIPT = """\
 import hashlib,json,pickle,pathlib
-p=pathlib.Path('/models/fewshot/k562/var_dims.pkl')
+p=pathlib.Path(MODEL_DIRECTORY)/'var_dims.pkl'
 x=pickle.load(p.open('rb'))
 genes=x.get('gene_names')
 if not isinstance(genes,list) or not all(isinstance(g,str) for g in genes):
@@ -123,6 +125,7 @@ def check_state_compatibility(
     ):
         raise CompatibilityError("official gene axis must be list[str]")
 
+    script = "MODEL_DIRECTORY = " + repr(STATE_MODEL_DIR) + "\n" + _PROBE_SCRIPT
     argv = (
         "podman",
         "run",
@@ -132,7 +135,7 @@ def check_state_compatibility(
         config.state_image,
         "python",
         "-c",
-        _PROBE_SCRIPT,
+        script,
     )
     probe = runner(argv)
     blockers: list[str] = []

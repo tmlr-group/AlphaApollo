@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from alphaapollo.common.execution.bio.state_model import STATE_MODEL_DIRECTORY
 from examples.bio.vcc2025_compatibility import (
     CompatibilityConfig,
     check_state_compatibility,
@@ -437,7 +438,7 @@ def _inspect_image(
             "--entrypoint",
             "sha256sum",
             state_image,
-            "/models/fewshot/k562/checkpoints/best.ckpt",
+            f"{STATE_MODEL_DIRECTORY}/checkpoints/best.ckpt",
         )
     )
     evidence["checkpoint_probe"] = _command_evidence(checkpoint_probe)

@@ -15,11 +15,13 @@ from pathlib import Path
 
 import h5py
 
+from alphaapollo.common.execution.bio.state_model import STATE_MODEL_DIRECTORY
+
 EXPERIMENT_ID = "vcc2025-frozen-vc-analog"
 CONTROL_LABEL = "non-targeting"
 EXPECTED_GENE_COUNT = 18_080
 CELL_EVAL_COMMIT = "6928cf8bd7a706040ccfd13119e4085726dee64a"
-STATE_PERT_MAP = "/models/fewshot/k562/pert_onehot_map.pt"
+STATE_PERT_MAP = f"{STATE_MODEL_DIRECTORY}/pert_onehot_map.pt"
 
 SPLIT_FILES = {
     "train": ("train_h5ad", "train_counts", "adata_Training.h5ad", "pert_counts_Training.csv"),

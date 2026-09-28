@@ -28,6 +28,7 @@ def fit_train_mapping(
     """Fit the existing StandardScaler/RidgeCV recipe using only TRAIN targets."""
     import anndata as ad
     import numpy as np
+    import pandas as pd
     from sklearn.linear_model import RidgeCV
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
@@ -39,6 +40,9 @@ def fit_train_mapping(
         raise ValueError("training target rows must have unique candidate IDs")
     released = ad.read_h5ad(released_prediction, backed="r")
     try:
+        feature_ids = released.var_names.tolist()
+        if not feature_ids or len(set(feature_ids)) != len(feature_ids):
+            raise ValueError("training gene axis must be non-empty and unique")
         labels = released.obs["gene"].astype(str).to_numpy()
         # Exclude validation/test populations from feature preparation as well as fitting.
         selected = set(train["pert"].astype(str)) | {control}
@@ -57,20 +61,23 @@ def fit_train_mapping(
     y = train["mean_diff"].to_numpy(float)
     if not np.isfinite(x).all() or not np.isfinite(y).all():
         raise ValueError("training features and targets must be finite")
-    model = make_pipeline(StandardScaler(), RidgeCV(alphas=list(alphas))).fit(x, y)
-    return model, ids, float(model.score(x, y))
+    features = pd.DataFrame(x, columns=feature_ids)
+    model = make_pipeline(StandardScaler(), RidgeCV(alphas=list(alphas))).fit(features, y)
+    return model, ids, float(model.score(features, y))
 
 
 def freeze_mapping(
     model: Any, *, feature_ids: Sequence[str], phenotype: str, train_ids: Sequence[str]
 ) -> dict[str, Any]:
     """Export numeric coefficients instead of loading executable estimator pickles."""
+    if tuple(getattr(model, "feature_names_in_", ())) != tuple(feature_ids):
+        raise ValueError("mapping gene axis must match the ordered TRAIN feature IDs")
     scaler, ridge = model.steps[0][1], model.steps[1][1]
     coefficient = ridge.coef_ / scaler.scale_
     if len(coefficient) != len(feature_ids):
         raise ValueError("mapping feature axis size mismatch")
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "method": "standard-scaled-ridgecv-train-only-v1",
         "phenotype": phenotype,
         "feature_ids": list(feature_ids),
@@ -87,6 +94,10 @@ def score_matrix(
     import anndata as ad
     import numpy as np
 
+    if mapping.get("schema_version") != 2:
+        raise ValueError(
+            "target mapping requires schema v2 with verified TRAIN gene identity; refit"
+        )
     matrix = ad.read_h5ad(path, backed="r")
     try:
         if matrix.var_names.tolist() != mapping["feature_ids"]:

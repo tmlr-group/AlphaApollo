@@ -74,6 +74,7 @@ class PreparedGeneDiscoveryInputs:
     candidate_tsv: Path
     state_output: Path
     dataset_id: str = DATASET_ID
+    seed: int = 42
 
 
 def validate_gene_discovery_binding(
@@ -191,6 +192,7 @@ def prepare_gene_discovery_inputs(
         candidate_tsv=candidate_tsv,
         state_output=state_output,
         dataset_id=paths.dataset_id,
+        seed=binding.seed,
     )
 
 
@@ -199,17 +201,17 @@ def load_gene_discovery_evidence(
 ) -> PreparedGeneDiscovery:
     """Calibrate one completed STATE output against the public training split."""
 
-    import anndata as ad
     import numpy as np
     import pandas as pd
 
-    from .target_scoring import fit_train_mapping
+    from .target_scoring import fit_train_mapping, freeze_mapping, score_matrix
 
     if not prepared.state_output.is_file():
         raise FileNotFoundError(f"STATE output is missing: {prepared.state_output}")
     state_receipt = load_state_inference_receipt(
         prepared.state_output,
         expected_checkpoint_sha256=prepared.checkpoint_sha256,
+        expected_seed=prepared.seed,
     )
     benchmark = pd.read_parquet(prepared.perturbhd_parquet)
     candidates = prepared.candidates
@@ -223,16 +225,13 @@ def load_gene_discovery_evidence(
     )
     ridge = calibration.steps[-1][1]
 
-    live = ad.read_h5ad(prepared.state_output, backed="r")
-    try:
-        live_labels = live.obs["gene"].astype(str).to_numpy()
-        live_means = _mean_by_label(live, live_labels)
-    finally:
-        live.file.close()
-    live_control = live_means[CONTROL]
-    live_x = np.stack([live_means[gene] - live_control for gene in candidates])
-    predicted = calibration.predict(live_x)
-    effects = {gene: float(value) for gene, value in zip(candidates, predicted, strict=True)}
+    mapping = freeze_mapping(
+        calibration,
+        feature_ids=calibration.feature_names_in_,
+        phenotype=PHENOTYPE,
+        train_ids=train_ids,
+    )
+    effects = score_matrix(prepared.state_output, mapping, candidates, control=CONTROL)
     return PreparedGeneDiscovery(
         candidates=candidates,
         effects=effects,

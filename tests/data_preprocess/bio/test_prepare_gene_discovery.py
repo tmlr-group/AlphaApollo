@@ -50,6 +50,7 @@ def test_candidates_come_from_the_inference_axis_not_released_predictions(
     ).to_parquet(parquet)
     binding = SimpleNamespace(
         checkpoint_sha256=checkpoint_sha256,
+        seed=7,
         model_spec=SimpleNamespace(cell_context="k562"),
     )
     monkeypatch.setattr(prepare_module, "load_state_model_binding", lambda _: binding)
@@ -73,3 +74,48 @@ def test_candidates_come_from_the_inference_axis_not_released_predictions(
 
     assert prepared.candidates == ("A", "B")
     assert prepared.labels == {"A": False, "B": True}
+
+    assert prepared.seed == 7
+
+
+def test_evidence_loader_preserves_non_default_seed(tmp_path, monkeypatch):
+    import json
+    from dataclasses import asdict
+
+    from alphaapollo.common.execution.bio.state import (
+        StateInferenceReceipt,
+        state_inference_receipt_path,
+    )
+
+    output = tmp_path / "predicted.h5ad"
+    output.write_bytes(b"constructed receipt boundary fixture")
+    receipt = StateInferenceReceipt(
+        schema_version=1,
+        image_reference="local/state@sha256:" + "a" * 64,
+        image_digest="sha256:" + "a" * 64,
+        checkpoint_sha256="b" * 64,
+        basal_sha256="c" * 64,
+        candidate_tsv_sha256="d" * 64,
+        output_sha256=hashlib.sha256(output.read_bytes()).hexdigest(),
+        control_perturbation="non-targeting",
+        pert_col="gene",
+        celltype_col="cell_line",
+        batch_col="gem_group",
+        seed=7,
+    )
+    state_inference_receipt_path(output).write_text(json.dumps(asdict(receipt)))
+    prepared = prepare_module.PreparedGeneDiscoveryInputs(
+        candidates=("A", "B"),
+        labels={"A": True, "B": False},
+        checkpoint=tmp_path / "checkpoint",
+        checkpoint_sha256="b" * 64,
+        released_prediction=tmp_path / "released.h5ad",
+        perturbhd_parquet=tmp_path / "missing-benchmark.pq",
+        basal_path=tmp_path / "basal.h5ad",
+        candidate_tsv=tmp_path / "candidates.tsv",
+        state_output=output,
+        seed=7,
+    )
+    # A valid receipt must reach the next boundary, rather than fail against seed 42.
+    with pytest.raises(FileNotFoundError, match="missing-benchmark"):
+        prepare_module.load_gene_discovery_evidence(prepared)

@@ -29,6 +29,8 @@ def test_state_compatibility_fails_closed_on_output_axis(tmp_path: Path) -> None
     )
 
     def runner(argv: object) -> ProbeResult:
+        assert "/models/state-model" in argv[-1]
+        assert "/models/fewshot" not in argv[-1]
         payload = {
             "input_dim": 2,
             "gene_dim": 3,
