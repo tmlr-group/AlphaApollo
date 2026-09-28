@@ -99,10 +99,15 @@ also auto-approves only these IDs. Claude Code and pi retain their existing
 strict/no-built-in requirements.
 
 Use `environment.type: none` for a mixed direct-MCP grant containing CGAL,
-MATLAB, SageMath, or generic Regina tools. When an external Agent is backed by
-an Environment, all calls must be executable by that Environment; unsupported
-host-engine grants now fail configuration before a paid Agent invocation. The
+MATLAB, SageMath, or generic Regina tools. In `tool_loop` mode, when an external
+Agent is backed by an Environment, all calls must be executable by that
+Environment; unsupported host-engine grants now fail configuration before a paid Agent invocation. The
 existing explicit Regina Environment remains a separate supported path.
+
+Codex, Claude Code, and Pi Math evolution also support these grants with
+`environment_mode: final_response_with_tools`: a separate parent-owned tool
+bridge executes calls while the Circle Packing Environment scores final
+candidates. See the [Circle Packing recipe](../circle_packing/EXTERNAL_AGENTS.md).
 
 When `cgal_surface_remesh` is included, its existing four-call safety budget is
 the global budget for that routed bridge, including mixed grants. Split CGAL

@@ -92,6 +92,26 @@ class TestArgv:
         argv = session.argv(_task())
         assert argv[-2:] == ["--tools", ""]
 
+    def test_exact_mcp_tools_are_allowed_without_enabling_builtins(self) -> None:
+        session = ClaudeCodeSession(
+            tools=[],
+            safe_mode=False,
+            mcp_servers={"alphaapollo": {"command": "bridge"}},
+            mcp_auto_approve_tools={"alphaapollo": ["bash", "python"]},
+        )
+        argv = session.argv(_task())
+        assert argv[argv.index("--allowedTools") + 1] == (
+            "mcp__alphaapollo__bash,mcp__alphaapollo__python"
+        )
+        assert argv[-2:] == ["--tools", ""]
+
+    def test_omitting_mcp_approvals_preserves_the_existing_argument_vector(self) -> None:
+        kwargs = {
+            "safe_mode": False,
+            "mcp_servers": {"alphaapollo": {"command": "bridge"}},
+        }
+        assert "--allowedTools" not in ClaudeCodeSession(**kwargs).argv(_task())
+
     def test_safe_mode_can_be_disabled_explicitly(self) -> None:
         assert "--safe-mode" not in ClaudeCodeSession(safe_mode=False).argv(_task())
 
@@ -118,11 +138,40 @@ class TestConstruction:
             ({"permission_mode": ""}, "permission_mode must be"),
             ({"max_budget_usd": -1}, "max_budget_usd must be"),
             ({"safe_mode": "yes"}, "safe_mode must be a bool"),
+            ({"mcp_auto_approve_tools": ["bash"]}, "must be a mapping"),
         ],
     )
     def test_rejects_invalid_settings(self, kwargs: dict[str, Any], match: str) -> None:
         with pytest.raises((ValueError, TypeError), match=match):
             ClaudeCodeSession(**kwargs)
+
+    def test_mcp_approvals_must_name_declared_servers(self) -> None:
+        with pytest.raises(ValueError, match="undeclared servers.*other"):
+            ClaudeCodeSession(
+                safe_mode=False,
+                mcp_servers={"alphaapollo": {"command": "bridge"}},
+                mcp_auto_approve_tools={"other": ["bash"]},
+            )
+
+    @pytest.mark.parametrize(
+        ("approvals", "match"),
+        [
+            ({"": ["bash"]}, "server names must be non-empty literal"),
+            ({"alphaapollo": "bash"}, "must be a sequence"),
+            ({"alphaapollo": []}, "must not be empty"),
+            ({"alphaapollo": [""]}, "tool ids must be non-empty literal"),
+            ({"alphaapollo": ["ba*"]}, "tool ids must be non-empty literal"),
+            ({"alphaapollo": ["bash(command:*)"]}, "tool ids must be non-empty literal"),
+            ({"alphaapollo": ["bash,Read"]}, "tool ids must be non-empty literal"),
+        ],
+    )
+    def test_mcp_approvals_require_literal_names(self, approvals: object, match: str) -> None:
+        with pytest.raises((ValueError, TypeError), match=match):
+            ClaudeCodeSession(
+                safe_mode=False,
+                mcp_servers={"alphaapollo": {"command": "bridge"}},
+                mcp_auto_approve_tools=approvals,  # type: ignore[arg-type]
+            )
 
     def test_closed_session_refuses_to_run(self) -> None:
         session = ClaudeCodeSession()

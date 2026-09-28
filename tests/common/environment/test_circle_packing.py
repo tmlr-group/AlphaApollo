@@ -86,9 +86,14 @@ def test_constructor_preserves_a_falsy_injected_runner() -> None:
     assert len(runner.calls) == 1
 
 
-def test_init_describes_complete_upstream_contract_and_context_instruction() -> None:
+@pytest.mark.parametrize("timeout_s", [None, 30, 2.5])
+def test_init_describes_complete_upstream_contract_and_context_instruction(
+    timeout_s: float | None,
+) -> None:
+    runner = _FakeRunner(CandidateRun(payload=_valid_payload()))
     environment = CirclePackingEnvironment(
-        runner=_FakeRunner(CandidateRun(payload=_valid_payload()))
+        runner=runner,
+        **({} if timeout_s is None else {"timeout_s": timeout_s}),
     )
 
     result = environment.init(_context(user_prompt="Prefer an asymmetric constructor."))
@@ -100,8 +105,12 @@ def test_init_describes_complete_upstream_contract_and_context_instruction() -> 
     assert "not capped at 1" in result.observation
     assert "1e-06" in result.observation
     assert "Prefer an asymmetric constructor." in result.observation
-    assert result.metadata["candidate_timeout_s"] == 600.0
+    expected_timeout = 600.0 if timeout_s is None else timeout_s
+    assert f"{expected_timeout:g}-second timeout" in result.observation
+    assert result.metadata["candidate_timeout_s"] == expected_timeout
     assert result.metadata["upstream_commit"] == "411fb59c886c18704caaffb611e17cf9e7d824d2"
+    environment.step("<program>def run_packing(): return [], [], 0</program>")
+    assert runner.calls[0][1].timeout_s == expected_timeout
 
 
 def test_valid_program_is_one_terminal_success_with_trusted_score() -> None:

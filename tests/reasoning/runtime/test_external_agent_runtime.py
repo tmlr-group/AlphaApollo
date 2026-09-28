@@ -1893,3 +1893,241 @@ def test_auxiliary_close_interruption_is_not_a_retryable_failure(tmp_path: Path)
     with pytest.raises(KeyboardInterrupt, match="stop planning"):
         runtime.generate_auxiliary(request_id="aux", system="plan", prompt="ideas")
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("auxiliary", [False, True])
+def test_runtime_owns_tool_cleanup_before_evaluation(tmp_path: Path, auxiliary: bool) -> None:
+    owners = []
+
+    class Owner:
+        errors = ()
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    def tool_factory(workspace):
+        assert workspace.exists()
+        owner = Owner()
+        owners.append(owner)
+        return owner
+
+    class Environment(_RecordingEnvironment):
+        def step(self, action):
+            assert owners and owners[-1].closed
+            return super().step(action)
+
+    environment = Environment()
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(answer="answer"),
+        agent="fake",
+        model="fake",
+        workspace_root=tmp_path,
+        environment_factory=lambda task: environment,
+        environment_mode="final_response_with_tools",
+        tool_bridge_factory=tool_factory,
+    )
+    try:
+        if auxiliary:
+            runtime.generate_auxiliary(request_id="plan", system="system", prompt="plan")
+            assert not environment.initialized
+        else:
+            result = runtime.run_batch([_task(tools=("bash",))])[0]
+            assert result.turns[-1].environment_transition.reward == 1.0
+            assert environment.actions == ["answer"]
+        assert owners and all(owner.closed for owner in owners)
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize("auxiliary", [False, True])
+def test_runtime_retains_failed_tool_cleanup_for_close_retry(
+    tmp_path: Path, auxiliary: bool
+) -> None:
+    class Owner:
+        errors = ()
+        failing = True
+        attempts = 0
+
+        def close(self):
+            self.attempts += 1
+            if self.failing:
+                raise RuntimeError("tool release failed")
+
+    owner = Owner()
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(answer="answer"),
+        agent="fake",
+        model="fake",
+        workspace_root=tmp_path,
+        tool_bridge_factory=lambda workspace: owner,
+    )
+    with pytest.raises(RuntimeError, match="tool release failed"):
+        if auxiliary:
+            runtime.generate_auxiliary(request_id="plan", system="system", prompt="plan")
+        else:
+            runtime.run_batch([_task()])
+    previous = owner.attempts
+    with pytest.raises(RuntimeError, match="tool release failed"):
+        runtime.close()
+    assert owner.attempts == previous + 1
+    owner.failing = False
+    runtime.close()
+    assert owner.attempts == previous + 2
+
+
+@pytest.mark.parametrize("structural", [False, True])
+def test_external_normalization_preserves_executed_action(structural: bool) -> None:
+    from types import SimpleNamespace
+
+    from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
+        normalize_environment_transition,
+    )
+
+    action = {"candidate": "answer"}
+    if structural:
+        value = SimpleNamespace(
+            observation="accepted",
+            reward=1.0,
+            done=True,
+            success=True,
+            response_format_valid=True,
+            env_action_valid=True,
+            termination_reason="completed",
+            metadata={},
+            executed_action=action,
+        )
+    else:
+        value = {
+            "observations": "accepted",
+            "reward": 1.0,
+            "done": True,
+            "metadata": {},
+            "executed_action": action,
+        }
+    transition = normalize_environment_transition(value)
+    assert transition.executed_action == action
+    result = project_outcome(
+        _task(),
+        ExternalRunOutcome(final_text="answer"),
+        agent="fake",
+        model="fake",
+        sampling=SAMPLING,
+        environment_transitions=[transition],
+        environment_mode="final_response_with_tools",
+    )
+    assert result.turns[-1].environment_transition.executed_action == action
+
+
+@pytest.mark.parametrize("mode", ["normal", "auxiliary", "reused"])
+@pytest.mark.parametrize("temporary_root", [False, True])
+def test_failed_tool_shutdown_retains_workspace_until_retry(
+    tmp_path: Path, mode: str, temporary_root: bool
+) -> None:
+    workspaces = []
+
+    class Owner:
+        errors = ()
+        failing = True
+
+        def close(self):
+            # Simulates a worker that still needs its workspace during shutdown.
+            assert (workspaces[-1] / "working.txt").read_text() == "in flight"
+            if self.failing:
+                raise RuntimeError("tool still active")
+
+    owner = Owner()
+
+    def factory(workspace):
+        workspaces.append(workspace)
+        (workspace / "working.txt").write_text("in flight")
+        return owner
+
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(answer="answer"),
+        agent="fake",
+        model="fake",
+        workspace_root=None if temporary_root else tmp_path,
+        reuse_workspace=mode == "reused",
+        tool_bridge_factory=factory,
+    )
+    with pytest.raises(RuntimeError, match="tool still active"):
+        if mode == "auxiliary":
+            runtime.generate_auxiliary(request_id="plan", system="system", prompt="plan")
+        else:
+            runtime.run_batch(
+                [
+                    _task(
+                        metadata={
+                            "workflow_name": "test",
+                            "workflow_input_id": "input",
+                            "branch_index": 0,
+                        }
+                    )
+                ]
+            )
+    workspace = workspaces[0]
+    assert workspace.exists()
+    with pytest.raises(RuntimeError, match="tool still active"):
+        runtime.close()
+    assert workspace.exists()
+    owner.failing = False
+    runtime.close()
+    assert not workspace.exists()
+    runtime.close()
+
+
+@pytest.mark.parametrize("mode", ["normal", "auxiliary", "reused"])
+def test_pending_workspace_cleanup_runs_before_the_next_invocation(
+    tmp_path: Path, mode: str
+) -> None:
+    workspaces = []
+
+    class Owner:
+        errors = ()
+        failing = True
+
+        def close(self):
+            if self.failing:
+                raise RuntimeError("tool still active")
+
+    owner = Owner()
+
+    def factory(workspace):
+        if workspaces:
+            assert workspaces[0].exists() == (mode == "reused")
+        workspaces.append(workspace)
+        return owner
+
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(answer="answer"),
+        agent="fake",
+        model="fake",
+        workspace_root=tmp_path,
+        reuse_workspace=mode == "reused",
+        tool_bridge_factory=factory,
+    )
+
+    def invoke():
+        if mode == "auxiliary":
+            runtime.generate_auxiliary(request_id="plan", system="system", prompt="plan")
+        else:
+            runtime.run_batch(
+                [
+                    _task(
+                        metadata={
+                            "workflow_name": "test",
+                            "workflow_input_id": "input",
+                            "branch_index": 0,
+                        }
+                    )
+                ]
+            )
+
+    with pytest.raises(RuntimeError, match="tool still active"):
+        invoke()
+    owner.failing = False
+    invoke()
+    assert len(workspaces) == 2
+    runtime.close()
+    assert not any(workspace.exists() for workspace in workspaces)

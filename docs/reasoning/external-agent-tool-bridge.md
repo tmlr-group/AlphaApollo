@@ -53,8 +53,9 @@ each child is acquired lazily on its first call. Deploy host-engine tools under
 a dedicated account whose filesystem permissions match the run's trust
 boundary. See `docs/reasoning/math-tools.md` for the capability matrix.
 
-That multi-engine route is direct and therefore requires
-`environment.type: none`. An Environment-backed external Agent sends every
+The direct multi-engine route requires `environment.type: none`. MathMemory
+may instead use the separate tool endpoint in `final_response_with_tools`
+mode. A `tool_loop` Environment-backed external Agent sends every
 call through the Runtime-owned Environment socket; the default Environment can
 execute sandbox tools but has no Agent-workspace binding for CGAL, MATLAB,
 SageMath, or generic Regina execution. Such configurations fail before the
@@ -70,14 +71,24 @@ than being replaced by a tool observation. A parallel-call aggregate is marked
 `synthesized: true` because its summed reward and last observation are a
 projection, while each component transition remains embedded unchanged.
 
-An Environment-backed run requires the external agent to expose only the
+A `tool_loop` Environment-backed run requires the external agent to expose only the
 bridge. Claude Code therefore uses `tools: []`, and pi uses
 `tool_mode: no_builtin`. Native `codex exec` cannot remove every execution tool,
-so composition still rejects `agent: codex` with a configured Environment.
+so composition rejects `agent: codex` with an Environment in `tool_loop` mode.
 `agent: codex_via_pi` is the supported Codex path: pi selects the
 `openai-codex` provider and disables its built-ins, leaving only the Apollo
 extension. The trajectory records `agent=codex_via_pi` and `runner=pi` so this
 does not masquerade as a native Codex CLI run.
+
+MathMemory with Circle Packing also supports Codex, Claude Code, and Pi in
+`final_response_with_tools` mode. Its MCP client forwards selected calls to a
+separate Runtime-owned tool socket; the Environment evaluates only the final
+candidate. It shares the direct bridge's catalog and executor routing, including
+Math presets, workspace binding, call budgets, and recovery guidance. It does
+not enforce removal of native Codex tools. Claude uses no built-ins and exact
+MCP approvals; Pi uses `no_builtin` to keep Apollo's tool names unambiguous. See the
+[Circle Packing recipe](../../examples/circle_packing/EXTERNAL_AGENTS.md#apollo-tools-during-evolution)
+for invocation settings and the boundary between local tests and live acceptance.
 
 ## What bridging costs, per agent
 
