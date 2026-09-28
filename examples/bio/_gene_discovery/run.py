@@ -68,13 +68,14 @@ from alphaapollo.data_preprocess.bio.target_scoring import TargetScoringConfig
 from alphaapollo.evolving.memory import MemoryMode
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 from alphaapollo.workflows.memory.bio import BioMemoryConfig, BioMemorySession
+from alphaapollo.workflows.resources import validate_external_runtime_config
 
 from ..adaptive_vc import (
     AdaptiveVCBudget,
     AdaptiveVCBudgetLedger,
     create_adaptive_state_executor,
 )
-from ..agent import AgentProposalTrace, ExternalAgentRankingProposer
+from ..agent import AgentProposalTrace, ExternalAgentRankingProposer, bio_external_runtime_config
 from ..config import GeneDiscoveryRunConfig, load_bio_experiment_config
 from ..prompts import BioPromptConfig
 from ..tool_config import AnalysisToolConfig, validate_adaptive_tools
@@ -87,6 +88,7 @@ DEFAULT_FDR = _DEFAULT_GRADING.metrics.fdr_target
 DEFAULT_MODEL = _GENE_EXPERIMENT.model
 DEFAULT_ROUNDS = _GENE_EXPERIMENT.rounds
 DEFAULT_THINKING = _GENE_EXPERIMENT.reasoning_effort
+DEFAULT_FIXED_TOOL_MAX_CALLS = 8
 
 
 class SandboxedRankingClient:
@@ -338,6 +340,7 @@ def run_gene_discovery(
     analysis: AnalysisToolConfig | None = None,
     target_scoring: TargetScoringConfig | None = None,
     proposal_top_k: int | None = None,
+    fixed_tool_max_calls: int = DEFAULT_FIXED_TOOL_MAX_CALLS,
     prompts: BioPromptConfig | None = None,
 ) -> Path:
     """Prepare and execute a real codex-via-pi, STATE-only evolution run."""
@@ -346,10 +349,20 @@ def run_gene_discovery(
         raise ValueError("rounds must be a positive integer")
     grading = grading_config or _DEFAULT_GRADING
     prompts = prompts if prompts is not None else _GENE_EXPERIMENT.prompts
-    if inference_budget is None and (target_scoring is not None or proposal_top_k is not None):
-        raise ValueError("target_scoring and proposal_top_k require adaptive inference")
-    if inference_budget is None and rounds < 5:
-        raise ValueError("the gene-discovery demo requires at least five evolution rounds")
+    if inference_budget is None and target_scoring is not None:
+        raise ValueError("target_scoring requires adaptive inference")
+    if (
+        isinstance(fixed_tool_max_calls, bool)
+        or not isinstance(fixed_tool_max_calls, int)
+        or fixed_tool_max_calls < 1
+    ):
+        raise ValueError("fixed_tool_max_calls must be a positive integer")
+    if proposal_top_k is not None and (
+        isinstance(proposal_top_k, bool)
+        or not isinstance(proposal_top_k, int)
+        or proposal_top_k < 1
+    ):
+        raise ValueError("proposal_top_k must be a positive integer or None")
     if inference_budget is None and rounds + 1 > grading.validation_max_calls:
         raise ValueError("configured Bio validation budget cannot cover the requested rounds")
     if not thinking.strip():
@@ -383,6 +396,14 @@ def run_gene_discovery(
             or memory_backend_config is not None
         ):
             raise ValueError("adaptive inference currently requires memory.mode=off")
+    validate_external_runtime_config(
+        bio_external_runtime_config(
+            agent=agent,
+            model=model,
+            bridge=None,
+            session_options={"thinking": thinking, "timeout_s": session_timeout_s},
+        )
+    )
     binding = load_state_model_binding(paths.state_model_binding)
     prepared_inputs = prepare_gene_discovery_inputs(
         paths,
@@ -459,7 +480,7 @@ def run_gene_discovery(
         factory="examples.bio.gene_discovery:create_state_only_executor",
         config=bridge_config,
         tool_ids=tool_ids,
-        max_tool_calls=8,
+        max_tool_calls=fixed_tool_max_calls,
     )
     from ..agent import build_bio_external_agent_runtime
 
@@ -493,6 +514,7 @@ def run_gene_discovery(
             tool_ids=tool_ids,
             config_digest=config_digest,
             prompts=prompts,
+            proposal_top_k=proposal_top_k,
         )
     finally:
         runtime.close()
@@ -1020,6 +1042,7 @@ def _run_prepared_demo(
     tool_ids: tuple[str, ...] = _GENE_EXPERIMENT.tool_ids,
     config_digest: str | None = None,
     prompts: BioPromptConfig | None = None,
+    proposal_top_k: int | None = None,
 ) -> dict[str, Any]:
     prompts = prompts if prompts is not None else _GENE_EXPERIMENT.prompts
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1088,7 +1111,9 @@ def _run_prepared_demo(
             ),
         },
         trace_sink=traces.append,
-        proposal_top_k=min(10, len(prepared.candidates)),
+        proposal_top_k=min(
+            10 if proposal_top_k is None else proposal_top_k, len(prepared.candidates)
+        ),
         reasoning_context_provider=(memory_session.recall if mode is not MemoryMode.OFF else None),
         scratchpad_sink=(
             lambda content, source_event_id: memory_session.sync_scratchpad(
@@ -1142,6 +1167,21 @@ def _run_prepared_demo(
         config_digest=config_digest,
         grading=grading,
     )
+    if results[0].evaluation is None:
+        _write_demo_view(
+            run_dir,
+            prepared,
+            evolution,
+            results,
+            traces,
+            model,
+            thinking,
+            tool_ids=tool_ids,
+            config_digest=config_digest,
+            grading=grading,
+            failure="seed_evaluation_failed",
+        )
+        raise RuntimeError("seed evaluation failed; no evolution result was published")
     for _ in range(rounds):
         results.append(evolution.evolve())
         _write_demo_view(
@@ -1156,9 +1196,22 @@ def _run_prepared_demo(
             config_digest=config_digest,
             grading=grading,
         )
-    if not any(result.candidate is not None for result in results[1:]):
+    if not any(result.evaluation is not None for result in results[1:]):
+        _write_demo_view(
+            run_dir,
+            prepared,
+            evolution,
+            results,
+            traces,
+            model,
+            thinking,
+            tool_ids=tool_ids,
+            config_digest=config_digest,
+            grading=grading,
+            failure="no_revision_evaluated",
+        )
         raise RuntimeError(
-            "all ranking proposals failed before scientific evaluation; "
+            "all ranking proposals failed or no revision completed scientific evaluation; "
             "inspect the external-Agent and MCP configuration"
         )
     evolution.lock()

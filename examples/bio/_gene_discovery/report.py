@@ -47,6 +47,7 @@ def _write_demo_view(
     tool_ids: tuple[str, ...] = _GENE_EXPERIMENT.tool_ids,
     config_digest: str | None = None,
     grading: BioGradingConfig = _GENE_EXPERIMENT.grading,
+    failure: str | None = None,
 ) -> dict[str, Any]:
     trace_by_strategy = {trace.strategy_id: trace for trace in traces}
     rounds: list[dict[str, Any]] = []
@@ -81,7 +82,11 @@ def _write_demo_view(
                 "round": index,
                 "strategy_id": strategy.strategy_id if strategy else "proposal-failed",
                 "parent_id": strategy.parent_id if strategy else None,
-                "status": "accepted" if result.accepted else "rejected",
+                "status": "failed"
+                if evaluation is None
+                else "accepted"
+                if result.accepted
+                else "rejected",
                 "reason": result.reason,
                 "rationale": strategy.rationale if strategy else "",
                 "ranking_top10": list(strategy.ranking[:10]) if strategy else [],
@@ -104,6 +109,8 @@ def _write_demo_view(
     payload = {
         "schema_version": 1,
         "kind": "state_gene_discovery_demo",
+        "status": "failed" if failure else "completed" if evolution.state.locked else "running",
+        "failure": failure,
         "run_id": evolution.state.run_id,
         "task": {
             "name": "gene discovery",
@@ -148,18 +155,16 @@ def _write_demo_view(
 
 
 def _hydrate_payload_evidence(payload: dict[str, Any], run_dir: Path) -> None:
-    artifacts = _ordered_state_artifacts(run_dir)
-    cursor = 0
+    artifacts = {item["id"]: item for item in _state_response_artifacts(run_dir)}
     cumulative_calls = 0
     cumulative_genes: set[str] = set()
     cumulative_artifacts: set[str] = set()
     for round_record in payload["rounds"]:
         for evidence in round_record["tool_evidence"]:
-            if cursor < len(artifacts):
-                artifact = artifacts[cursor]
-                cursor += 1
-                if not evidence["artifact_refs"]:
-                    evidence["artifact_refs"] = [artifact["id"]]
+            matches = [artifacts[ref] for ref in set(evidence["artifact_refs"]) if ref in artifacts]
+            # Missing or ambiguous identity is absence, never an ordinal join.
+            if len(matches) == 1:
+                artifact = matches[0]
                 if not evidence["top_effects"]:
                     evidence["top_effects"] = _rank_effects(artifact["effects"])
                 if not evidence.get("proposal_effects"):
@@ -243,9 +248,9 @@ def _response_matrix_view(
         matrix.file.close()
 
 
-def _ordered_state_artifacts(run_dir: Path) -> list[dict[str, Any]]:
+def _state_response_artifacts(run_dir: Path) -> list[dict[str, Any]]:
     root = run_dir / "tool-artifacts"
-    records: list[tuple[int, str, dict[str, Any]]] = []
+    records: list[dict[str, Any]] = []
     for path in root.rglob("*") if root.is_dir() else ():
         if not path.is_file():
             continue
@@ -253,14 +258,16 @@ def _ordered_state_artifacts(run_dir: Path) -> list[dict[str, Any]]:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError):
             continue
-        if payload.get("kind") != "state_response":
+        if not isinstance(payload, Mapping) or payload.get("kind") != "state_response":
             continue
-        effects = payload.get("data", {}).get("effects")
+        data = payload.get("data")
+        if not isinstance(data, Mapping):
+            continue
+        effects = data.get("effects")
         if not isinstance(effects, Mapping):
             continue
-        records.append((path.stat().st_mtime_ns, path.name, dict(effects)))
-    records.sort(key=lambda item: (item[0], item[1]))
-    return [{"id": name, "effects": effects} for _, name, effects in records]
+        records.append({"id": path.name, "effects": dict(effects)})
+    return records
 
 
 def _write_payload(run_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:

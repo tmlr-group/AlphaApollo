@@ -271,7 +271,19 @@ def test_runtime_builder_supports_codex_via_pi_with_exclusive_bio_tools(
     assert captured["options"]["tool_mode"] == "no_builtin"
 
 
-def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "tool_result",
+    [
+        {"artifact": {"id": "response-ref"}, "effects": {"G1": 0.1, "G2": 0.9}},
+        {
+            "artifacts": [{"id": "response-ref"}, {"id": "cells-ref"}],
+            "stdout": '{"result":{"effects":{"G1":0.1,"G2":0.9}}}',
+        },
+    ],
+)
+def test_external_agent_proposer_returns_coordinator_owned_revision(
+    tmp_path: Path, tool_result: dict
+) -> None:
     answer = json.dumps({"ranking": ["G2", "G1"], "rationale": "STATE favors G2"})
     sessions: list[FakeExternalSession] = []
 
@@ -281,7 +293,7 @@ def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Pa
             reasoning="Call STATE, inspect effects, then revise the ranking.",
             tool_id="state_predict",
             tool_arguments={"candidate_ids": ["G1", "G2"]},
-            tool_result=json.dumps({"effects": {"G1": 0.1, "G2": 0.9}}),
+            tool_result=json.dumps(tool_result),
         )
         sessions.append(session)
         return session
@@ -317,7 +329,9 @@ def test_external_agent_proposer_returns_coordinator_owned_revision(tmp_path: Pa
     assert proposal.strategy_id == "seed-r1"
     assert proposal.parent_id == "seed"
     assert proposal.ranking == ("G2", "G1")
-    assert proposal.state_evidence_refs == ("state-artifact",)
+    assert proposal.state_evidence_refs[:2] == ("state-artifact", "response-ref")
+    if "artifacts" in tool_result:
+        assert proposal.state_evidence_refs[-1] == "cells-ref"
     assert ":propose-ranking:iteration-1" in sessions[0].calls[0]
     assert sessions[0].calls and sessions[0].closed is True
 

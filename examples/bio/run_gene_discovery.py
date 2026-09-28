@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the real five-round STATE-only Apollo-Bio gene-discovery demo."""
+"""Run the STATE-only Apollo-Bio gene-discovery workflow."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from alphaapollo.evolving.memory import MemoryMode
 from alphaapollo.evolving.memory_profile import NAMED_PROFILES
 from examples.bio.config import load_gene_discovery_run_config
 from examples.bio.gene_discovery import (
+    DEFAULT_FIXED_TOOL_MAX_CALLS,
     DEFAULT_MODEL,
     DEFAULT_ROUNDS,
     DEFAULT_THINKING,
@@ -58,6 +59,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--gpu")
     parser.add_argument("--rounds", type=int)
+    parser.add_argument("--fixed-tool-max-calls", type=int)
+    parser.add_argument("--proposal-top-k", type=int)
     parser.add_argument("--model")
     parser.add_argument("--thinking")
     parser.add_argument(
@@ -94,6 +97,8 @@ def main(argv: list[str] | None = None) -> int:
         "state_cli",
         "gpu",
         "rounds",
+        "fixed_tool_max_calls",
+        "proposal_top_k",
         "model",
         "thinking",
         "memory_mode",
@@ -137,6 +142,12 @@ def main(argv: list[str] | None = None) -> int:
             gpu=args.gpu or "0",
         ),
         rounds=args.rounds if args.rounds is not None else DEFAULT_ROUNDS,
+        fixed_tool_max_calls=(
+            args.fixed_tool_max_calls
+            if args.fixed_tool_max_calls is not None
+            else DEFAULT_FIXED_TOOL_MAX_CALLS
+        ),
+        proposal_top_k=args.proposal_top_k,
         model=args.model if args.model is not None else DEFAULT_MODEL,
         thinking=args.thinking if args.thinking is not None else DEFAULT_THINKING,
         memory_mode=args.memory_mode if args.memory_mode is not None else MemoryMode.OFF.value,

@@ -24,7 +24,7 @@ from demo.adapters.math_view import build_math_view
 from demo.adapters.vla_view import build_vla_view, resolve_vla_video
 from demo.ui import components
 from demo.ui.app import _parse_byte_range, render
-from examples.bio._gene_discovery.report import _ordered_state_artifacts, _response_matrix_view
+from examples.bio._gene_discovery.report import _response_matrix_view, _state_response_artifacts
 from examples.bio._gene_discovery.run import (
     _load_precomputed_state_evidence,
     _memory_task_id,
@@ -56,7 +56,7 @@ def test_state_artifact_discovery_ignores_binary_response_matrix(tmp_path: Path)
         json.dumps({"kind": "state_response", "data": {"effects": {"G1": 0.5}}})
     )
 
-    assert _ordered_state_artifacts(tmp_path) == [{"id": "response", "effects": {"G1": 0.5}}]
+    assert _state_response_artifacts(tmp_path) == [{"id": "response", "effects": {"G1": 0.5}}]
 
 
 def test_response_matrix_view_projects_real_cell_deltas(tmp_path: Path) -> None:
@@ -625,3 +625,151 @@ def test_invalid_timeout_fails_before_preparation(timeout):
 
     with pytest.raises(ValueError, match="session_timeout_s"):
         run_gene_discovery(None, session_timeout_s=timeout)
+
+
+@pytest.mark.parametrize("failure_at", ["seed", "revisions"])
+def test_evaluation_outage_fails_run_and_report(tmp_path, failure_at):
+    class FailingEvaluator:
+        calls = 0
+
+        def __call__(self, request):
+            self.calls += 1
+            if failure_at == "seed" or self.calls > 1:
+                raise RuntimeError("constructed private evaluator outage")
+            return _HitFirstEvaluator()(request)
+
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(
+            answer=json.dumps({"ranking": ["G2", "G1", "G3"], "rationale": "test"}),
+            tool_id="state_predict",
+            tool_arguments={"candidate_ids": ["G1", "G2", "G3"]},
+            tool_result=json.dumps({"effects": {"G1": 0.1, "G2": 0.9, "G3": -0.2}}),
+        ),
+        agent="fake",
+        model="test",
+        workspace_root=tmp_path / "workspaces",
+    )
+    run_dir = tmp_path / "runs" / "outage"
+    try:
+        with pytest.raises(RuntimeError, match="evaluation"):
+            _run_prepared_demo(
+                _prepared(tmp_path),
+                run_dir=run_dir,
+                runtime=runtime,
+                evaluator=FailingEvaluator(),
+                rounds=2,
+                model="test",
+            )
+    finally:
+        runtime.close()
+    payload = json.loads((run_dir / "demo_run.json").read_text())
+    assert payload["status"] == "failed"
+    assert payload["runtime"]["locked"] is False
+    assert payload["rounds"][-1]["status"] == "failed"
+    assert payload["rounds"][-1]["metrics"] == {}
+    assert "private evaluator outage" not in json.dumps(payload)
+    assert build_view(run_dir)["status"] == "failed"
+    assert "FAILED RUN" in render(tmp_path / "runs")
+
+
+@pytest.mark.parametrize("model, thinking", [("", "high"), ("test", " ")])
+def test_invalid_runtime_never_prepares_or_runs_state(tmp_path, monkeypatch, model, thinking):
+    from examples.bio._gene_discovery import run
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid runtime reached input preparation or inference")
+
+    for name in (
+        "load_state_model_binding",
+        "prepare_gene_discovery_inputs",
+        "run_state_inference",
+    ):
+        monkeypatch.setattr(run, name, forbidden)
+    with pytest.raises(ValueError):
+        run.run_gene_discovery(SimpleNamespace(), model=model, thinking=thinking)
+
+
+@pytest.mark.parametrize(
+    "refs, expected",
+    [
+        (["correct"], 0.5),
+        ([], None),
+        (["missing"], None),
+        (["correct", "unrelated"], None),
+    ],
+)
+def test_report_hydrates_only_unambiguous_artifact_identity(tmp_path, monkeypatch, refs, expected):
+    from examples.bio._gene_discovery import report
+
+    monkeypatch.setattr(
+        report,
+        "_state_response_artifacts",
+        lambda _: [
+            {"id": "unrelated", "effects": {"G1": 99.0}},
+            {"id": "correct", "effects": {"G1": 0.5}},
+        ],
+    )
+    evidence = {
+        "call_id": "call",
+        "queried_candidates": ["G1"],
+        "artifact_refs": refs[:],
+        "top_effects": [],
+        "proposal_effects": [],
+    }
+    payload = {"rounds": [{"ranking_top10": ["G1"], "tool_evidence": [evidence]}]}
+    report._hydrate_payload_evidence(payload, tmp_path)
+    assert evidence["artifact_refs"] == refs
+    assert evidence["top_effects"] == (
+        [] if expected is None else [{"gene": "G1", "effect": expected}]
+    )
+    assert evidence["proposal_effects"] == evidence["top_effects"]
+
+
+@pytest.mark.parametrize("option", ["fixed_tool_max_calls", "proposal_top_k"])
+@pytest.mark.parametrize("value", [0, -1, True, 1.5])
+def test_invalid_fixed_limits_fail_before_preparation(option, value):
+    from examples.bio.gene_discovery import run_gene_discovery
+
+    with pytest.raises(ValueError, match=option):
+        run_gene_discovery(None, **{option: value})
+
+
+def test_fixed_path_supports_one_round_and_configured_limits(tmp_path, monkeypatch):
+    from examples.bio._gene_discovery import run
+
+    prepared = _prepared(tmp_path)
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(
+            answer='{"ranking":["G2"],"rationale":"one priority gene"}',
+            tool_id="state_predict",
+            tool_arguments={"candidate_ids": ["G2"]},
+            tool_result='{"artifact":{"id":"state-ref"},"result":{"effects":{"G2":0.9}}}',
+        ),
+        agent="fake",
+        model="test",
+        workspace_root=tmp_path / "workspaces",
+    )
+    monkeypatch.setattr(run, "load_state_model_binding", lambda _: object())
+    monkeypatch.setattr(run, "prepare_gene_discovery_inputs", lambda *a, **k: object())
+    monkeypatch.setattr(run, "_load_precomputed_state_evidence", lambda *a, **k: prepared)
+    monkeypatch.setattr("examples.bio.agent.build_bio_external_agent_runtime", lambda **k: runtime)
+    monkeypatch.setattr(run, "build_evaluator_image", lambda *a: _HitFirstEvaluator())
+    bridge_builder = run.bio_external_bridge
+
+    def checked_bridge(**kwargs):
+        assert kwargs["max_tool_calls"] == 3
+        return bridge_builder(**kwargs)
+
+    monkeypatch.setattr(run, "bio_external_bridge", checked_bridge)
+    paths = SimpleNamespace(state_model_binding=tmp_path / "binding", run_dir=tmp_path)
+    result = run.run_gene_discovery(
+        paths,
+        precomputed_state_evidence=tmp_path / "state-tool.json",
+        rounds=1,
+        fixed_tool_max_calls=3,
+        proposal_top_k=1,
+    )
+    payload = json.loads(result.read_text())
+    assert payload["status"] == "completed"
+    assert len(payload["rounds"]) == 2
+    assert payload["rounds"][-1]["ranking_top10"] == ["G2", "G1", "G3"]

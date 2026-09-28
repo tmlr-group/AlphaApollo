@@ -35,7 +35,9 @@ Frozen target mappings now require schema 2. Refit older mappings. The mapper re
 the actual ordered TRAIN features; equal feature counts alone do not establish identity.
 STATE validates the mapper before inference and verifies the returned matrix before scoring.
 
-See [the optimization record](OPTIMIZATION.md) for workflow, checks, and remaining limits.
+See [the repair report and current workflow](REPAIR_REPORT.md) for failure handling,
+DeepSeek V4.1 smoke results, and validation limits. The earlier structural changes
+are recorded in [the optimization record](OPTIMIZATION.md).
 
 ## Run the current demo
 

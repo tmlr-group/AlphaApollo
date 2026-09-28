@@ -3,6 +3,7 @@
 from ._gene_discovery.report import hydrate_demo_evidence as hydrate_demo_evidence
 from ._gene_discovery.run import DEFAULT_BUDGET as DEFAULT_BUDGET
 from ._gene_discovery.run import DEFAULT_FDR as DEFAULT_FDR
+from ._gene_discovery.run import DEFAULT_FIXED_TOOL_MAX_CALLS as DEFAULT_FIXED_TOOL_MAX_CALLS
 from ._gene_discovery.run import DEFAULT_MODEL as DEFAULT_MODEL
 from ._gene_discovery.run import DEFAULT_ROUNDS as DEFAULT_ROUNDS
 from ._gene_discovery.run import DEFAULT_THINKING as DEFAULT_THINKING

@@ -88,6 +88,36 @@ class AgentProposalTrace:
     termination_reason: str
 
 
+def bio_external_runtime_config(
+    *,
+    agent: str,
+    model: str,
+    bridge: Mapping[str, Any] | None,
+    session_options: Mapping[str, Any] | None = None,
+    workspace_root: Path | str | None = None,
+    keep_workspaces: bool = False,
+    concurrency: int = 1,
+) -> ResourceConfig:
+    """Resolve Bio tool isolation into the shared external runtime contract."""
+
+    options = _bio_session_options(
+        agent=agent,
+        bridge=bridge,
+        supplied=session_options,
+    )
+    return ResourceConfig(
+        type="external",
+        options={
+            "agent": agent,
+            "model": model,
+            "session": options,
+            "workspace_root": str(workspace_root) if workspace_root is not None else None,
+            "keep_workspaces": keep_workspaces,
+            "concurrency": concurrency,
+        },
+    )
+
+
 def build_bio_external_agent_runtime(
     *,
     agent: str,
@@ -99,23 +129,15 @@ def build_bio_external_agent_runtime(
     concurrency: int = 1,
 ) -> ExternalAgentRuntime:
     """Compose the repository ExternalAgentRuntime with only Bio MCP tools."""
-
-    options = _bio_session_options(
-        agent=agent,
-        bridge=bridge,
-        supplied=session_options,
-    )
     return compose_external_runtime(
-        ResourceConfig(
-            type="external",
-            options={
-                "agent": agent,
-                "model": model,
-                "session": options,
-                "workspace_root": str(workspace_root) if workspace_root is not None else None,
-                "keep_workspaces": keep_workspaces,
-                "concurrency": concurrency,
-            },
+        bio_external_runtime_config(
+            agent=agent,
+            model=model,
+            bridge=bridge,
+            session_options=session_options,
+            workspace_root=workspace_root,
+            keep_workspaces=keep_workspaces,
+            concurrency=concurrency,
         )
     )
 
@@ -507,6 +529,11 @@ def _artifact_ids(content: str) -> tuple[str, ...]:
             artifact = item.get("artifact")
             if isinstance(artifact, Mapping) and isinstance(artifact.get("id"), str):
                 found.append(artifact["id"])
+            artifacts = item.get("artifacts")
+            if isinstance(artifacts, list):
+                for artifact in artifacts:
+                    if isinstance(artifact, Mapping) and isinstance(artifact.get("id"), str):
+                        found.append(artifact["id"])
             for child in item.values():
                 visit(child)
         elif isinstance(item, list):

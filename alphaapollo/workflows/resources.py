@@ -57,17 +57,13 @@ __all__ = [
     "ExecutionResources",
     "compose_external_runtime",
     "compose_resources",
+    "validate_external_runtime_config",
     "validate_composition_config",
 ]
 
 
-def compose_external_runtime(resource: ResourceConfig) -> ExternalAgentRuntime:
-    """Build a standalone external runtime using the workflow resource contract.
-
-    Domain coordinators may supply their own MCP session declaration. They own
-    that bridge's tool policy and must close the returned runtime. Catalog tool
-    grants and Environment composition require ``compose_resources`` instead.
-    """
+def validate_external_runtime_config(resource: ResourceConfig) -> None:
+    """Probe the standalone session contract before a coordinator acquires data."""
     where = "external runtime"
     if resource.type != "external":
         raise ConfigError("compose_external_runtime requires type 'external'")
@@ -77,7 +73,14 @@ def compose_external_runtime(resource: ResourceConfig) -> ExternalAgentRuntime:
         raise ConfigError("catalog tools require compose_resources")
     session = runtime_resources._external_session_options(resource, (), where=where)
     runtime_resources._probe_external_session(options["agent"], session, where=where)
-    return runtime_resources._build_external_runtime(resource, options, (), where=where)
+
+
+def compose_external_runtime(resource: ResourceConfig) -> ExternalAgentRuntime:
+    """Build a standalone runtime; its caller owns cleanup and MCP tool policy."""
+    validate_external_runtime_config(resource)
+    return runtime_resources._build_external_runtime(
+        resource, _thaw_json(resource.options), (), where="external runtime"
+    )
 
 
 # ---- Math task adaptation -------------------------------------------------
