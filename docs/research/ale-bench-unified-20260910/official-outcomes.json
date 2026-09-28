@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-09-10T21:26:59+08:00",
+  "benchmark": "ale_bench",
+  "task_id": "ahc001",
+  "source_revision": "f7d927906dc1dcd860ee086e4560d576438b1354",
+  "toolkit_version": "1.6.1",
+  "evaluation_split": "public",
+  "n_public_cases": 1,
+  "judge_version": "202301",
+  "results": [
+    {
+      "candidate": "upstream known-valid fixture",
+      "candidate_sha256": "e0f9ce0235c9175b9a1355bb047e1e140f4bc2d4cd00e4816dd82848c008c2a1",
+      "verdict": "pass",
+      "outcome_kind": "valid_score",
+      "official_judge_result": "ACCEPTED",
+      "valid": true,
+      "score": 989178978
+    },
+    {
+      "candidate": "compilable program that emits no output",
+      "candidate_sha256": "594b2be248e0b8b1538e2185411ca9258e69c55b258b29304721ce609aa52c7c",
+      "verdict": "fail",
+      "outcome_kind": "invalid_output",
+      "official_judge_result": "WRONG_ANSWER",
+      "valid": false,
+      "score": null,
+      "official_message": "Wrong answer. Unexpected EOF"
+    },
+    {
+      "candidate": "intentionally malformed C++",
+      "candidate_sha256": "1b38ec72a7b46af849ffb96c725c575ade224f3e7587f3c06f96ba687ddff75e",
+      "verdict": "fail",
+      "outcome_kind": "compilation_error",
+      "official_judge_result": "COMPILATION_ERROR",
+      "valid": false,
+      "score": null
+    },
+    {
+      "candidate": "intentionally non-terminating C++",
+      "candidate_sha256": "df7ce4fdf0b81ea70100f5267ed12634fa26f756f140fae44ad7148cbf2b2ad2",
+      "verdict": "fail",
+      "outcome_kind": "runtime_error",
+      "official_judge_result": "TIME_LIMIT_EXCEEDED",
+      "valid": false,
+      "score": null,
+      "execution_time_seconds": 5.1,
+      "official_message": "Time limit exceeded."
+    }
+  ],
+  "infrastructure_failure_probe": {
+    "operation": "single-task preflight with a nonexistent upstream_root",
+    "solver_created": false,
+    "status": "rejected",
+    "error": "upstream_root does not exist"
+  },
+  "limitations": [
+    "These are path-classification probes on one public case, not model evaluation.",
+    "The official Session was recreated for every result; elapsed wall time is not a benchmark metric.",
+    "No private data or private result was exposed to an Agent."
+  ]
+}

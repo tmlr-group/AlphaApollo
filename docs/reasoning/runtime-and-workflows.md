@@ -84,10 +84,25 @@ records `policy_source="external_agent"` with `trainable=False`. A Learning-side
 consumer must reject those records on a PPO/GRPO path rather than silently
 mixing external text into an on-policy batch.
 
-`run_batch()` here is bounded concurrency plus order-preserving return — one
-session per task, no shared forward pass. Failures propagate as they do in the
-AlphaApollo runtime; sessions and workspaces are released on success, failure,
-and cancellation, and a cleanup failure never masks the error that caused it.
+`run_batch()` here is bounded concurrency plus order-preserving return, with no
+shared forward pass. The default remains one isolated session per task. An
+external Runtime may opt into `reuse_workspace: true` and `reuse_session: true`;
+the latter is branch-scoped, requires the former, and is currently verified for
+native Codex only. Its first command creates a persistent thread and later Agent
+steps use `codex exec resume <thread-id> -`; different Workflow inputs or
+branches never share a conversation. The configured non-default Runtime model
+is also bound into the provider session, so the recorded identity and actual
+`-m` argument agree. Failures propagate as they do in the AlphaApollo runtime;
+sessions and workspaces are released on success, failure, and cancellation, and
+a cleanup failure never masks the error that caused it.
+
+Native Workflow runs reject a non-empty output directory unless an enabled
+Workflow-memory run is explicitly resuming. Before the next Workflow step can
+start, every completed step is atomically stored as
+`workflow-step-NNNNNN.json`, including its full output and any producing Agent
+trajectory. The canonical aggregate files are still written on successful
+completion. If a later evaluator times out or crashes, the last candidate and
+trajectory therefore remain available without claiming a completed result.
 
 Three native agent runners ship, plus an explicit Codex-through-pi runner and a
 scripted `fake` for offline runs:

@@ -804,7 +804,7 @@ def vla_run_sidebar(view: dict) -> str:
 
 
 def math_run_sidebar(views: list[dict], current: dict) -> str:
-    """MATH owns its four task replays and URL-backed selection."""
+    """MATH owns its task replays and URL-backed selection."""
 
     items = "".join(
         f'<a class="{"on" if view["task_slug"] == current["task_slug"] else ""}" '
@@ -1484,12 +1484,20 @@ def math_task_summary(view: dict | None) -> str:
         return ""
     display = view["display"]
     application = display["application"]
-    facts = (
-        ("mathematical model", display["technical_name"]),
-        ("largest problem", view["representative_case"]["label"]),
-        ("success target", application["success"]),
-        ("measured cases", view["evaluation_case_count"]),
-    )
+    if view["task_type"] == "knot":
+        facts = (
+            ("mathematical model", display["technical_name"]),
+            ("public demo case", view.get("public_demo_case_count") or len(view["replay_cases"])),
+            ("success target", application["success"]),
+            ("acceptance owner", "Trusted Regina replay"),
+        )
+    else:
+        facts = (
+            ("mathematical model", display["technical_name"]),
+            ("largest problem", view["representative_case"]["label"]),
+            ("success target", application["success"]),
+            ("measured cases", view["evaluation_case_count"]),
+        )
     fact_cards = "".join(
         f"<div class=task-fact><span>{esc(label)}</span><b>{esc(value)}</b></div>"
         for label, value in facts
@@ -1514,25 +1522,50 @@ def math_workflow(view: dict | None) -> str:
         return ""
     display = view["display"]
     improved = sum(step["status"] == "improved" for step in view["steps"])
+    if view["task_type"] == "cgal":
+        proposal_node = (
+            "Call the CGAL tool",
+            "The solver records bounded controls; a successful tool call produces one "
+            "complete candidate mesh for that round.",
+        )
+        evaluation_node = (
+            "Measure independently",
+            "The protected reference is used only by the trusted Verifier to recompute "
+            "surface and feature metrics.",
+        )
+    elif view["task_type"] == "knot":
+        proposal_node = (
+            "Use Regina tools",
+            "The model submits a bounded state-local certificate; the adapter records "
+            "the tool evidence and the Verifier owns acceptance.",
+        )
+        evaluation_node = (
+            "Replay public demo",
+            f"{display['evaluation']} is measured on the recorded public demo case; "
+            "no held-out split is claimed.",
+        )
+    else:
+        proposal_node = (
+            "Propose algorithm",
+            "The solver records a concrete algorithm and code change for each of "
+            f"{len(view['steps'])} rounds.",
+        )
+        evaluation_node = (
+            "Evaluate held-out",
+            f"{display['evaluation']} is measured across "
+            f"{view['evaluation_case_count'] or 'the recorded'} evaluation cases.",
+        )
     return _domain_workflow(
         title="Propose → validate → evaluate → retain or revise",
         copy=display["workflow"],
         badge=f"{len(view['steps'])}× EVOLUTION LOOP",
         nodes=(
-            (
-                "Propose algorithm",
-                "The solver records a concrete algorithm and code change for each of "
-                f"{len(view['steps'])} rounds.",
-            ),
+            proposal_node,
             (
                 "Validate contract",
                 f"{display['validation']} are checked before a result can be scored.",
             ),
-            (
-                "Evaluate held-out",
-                f"{display['evaluation']} is measured across "
-                f"{view['evaluation_case_count'] or 'the recorded'} evaluation cases.",
-            ),
+            evaluation_node,
             ("Retain best", f"{improved} proposals improved the accepted best-so-far solution."),
             (
                 "Revise from feedback",
@@ -2037,14 +2070,32 @@ def math_loop_summary(math_view: dict) -> str:
         "AlphaApollo revises one general solution, then the Verifier measures every round.",
     )
     improved = sum(step["status"] == "improved" for step in math_view["steps"])
-    kpis = (
-        ("evolution rounds", math_view["agent_invocations"]),
-        ("measured cases", math_view["evaluation_case_count"]),
-        ("new best rounds", improved),
-        ("largest problem", case_label),
-        ("reference baseline", display["baseline"]["name"]),
-        ("primary score", display["score_label"]),
-    )
+    if math_view["task_type"] == "knot":
+        best = math_view["replay_cases"][-1]["benchmark"]["best_score"]
+        kpis = (
+            ("model rounds", math_view["agent_invocations"]),
+            ("new best rounds", improved),
+            ("agent tool runs", math_view.get("executed_tool_calls")),
+            ("tool attempts", math_view.get("tool_call_attempts")),
+            ("policy refusals", math_view.get("refused_tool_calls")),
+            ("retained crossings", best),
+        )
+        identity = (
+            "AlphaApollo explores with Regina; the trusted Verifier independently "
+            "replays each submitted certificate."
+        )
+    else:
+        kpis = (
+            ("evolution rounds", math_view["agent_invocations"]),
+            ("measured cases", math_view["evaluation_case_count"]),
+            ("new best rounds", improved),
+            ("largest problem", case_label),
+            ("reference baseline", display["baseline"]["name"]),
+            ("primary score", display["score_label"]),
+        )
+        identity = (
+            "AlphaApollo revises one general solution, then the Verifier measures every round."
+        )
     kpi_cards = "".join(
         f"<div><span>{esc(label)}</span><b>{esc(value if value is not None else '—')}</b></div>"
         for label, value in kpis
@@ -2052,7 +2103,7 @@ def math_loop_summary(math_view: dict) -> str:
     return f"""<div class=math-run-head>
   <article class=math-identity><span class=hero-kicker>RECORDED ALPHAAPOLLO EVOLUTION</span>
     <h3>{esc(display["title"])}</h3>
-    <p>{esc(identity_copy)}</p></article>
+    <p>{esc(identity_copy if math_view["task_type"] != "knot" else identity)}</p></article>
   <div class=math-kpis>{kpi_cards}</div>
 </div>"""
 
@@ -2068,7 +2119,11 @@ def math_step_details(math_view: dict) -> str:
 
     last_index = len(math_view["steps"]) - 1
     steps = "".join(
-        _math_step(step, expanded=index in (0, last_index))
+        _math_step(
+            step,
+            expanded=index in (0, last_index),
+            task_type=math_view["task_type"],
+        )
         for index, step in enumerate(math_view["steps"])
     )
     return f"<div class=math-steps>{steps}</div>"
@@ -2110,10 +2165,12 @@ def _math_replay(math_view: dict) -> str:
     improvement_display = "—" if improvement is None else f"{improvement:.2f}%"
     return f"""<section class=math-live data-math-replay data-math-task={task_type}>
   <div class=math-live-controls><div class=math-case-switch>{case_buttons}</div>
-    <div class=math-play-controls><button type=button data-math-previous>←</button>
-      <button type=button data-math-play>▶ PLAY</button>
-      <button type=button data-math-next>→</button>
-      <button type=button data-math-reset>RESET VIEW</button></div></div>
+    <div class=math-play-controls><button type=button data-math-previous
+      aria-label="Previous replay round">←</button>
+      <button type=button data-math-play aria-label="Play replay rounds">▶ PLAY</button>
+      <button type=button data-math-next aria-label="Next replay round">→</button>
+      <button type=button data-math-reset aria-label="Reset replay view">
+        RESET VIEW</button></div></div>
   <section class=math-benchmark aria-label="Baseline comparison">
     <header><span>BASELINE COMPARISON ·
       <b data-math-field=benchmarkCase>{esc(cases[-1]["label"])}</b></span>
@@ -2142,7 +2199,8 @@ def _math_replay(math_view: dict) -> str:
     <header class=math-canvas-head><b>{visual_title}</b>
       <span data-math-field=hint>{visual_hint}</span></header>
     <div class=math-canvas-wrap>
-      <canvas aria-label="Animated {visual_heading} replay"></canvas>
+      <canvas tabindex=0 aria-label="Animated {visual_heading} replay. Use arrow keys to pan,
+        plus or minus to zoom, and zero to reset."></canvas>
       <div class=math-canvas-overlay><span data-math-field=context>—</span>
         <span data-math-field=zoom>1.0×</span></div></div>
     <footer class=math-canvas-footer><span>{visual_footer}</span>
@@ -2165,7 +2223,7 @@ def _math_replay(math_view: dict) -> str:
       <b data-math-field=algorithm>Seed baseline</b>
       <p data-math-field=proposal>No proposal recorded for the seed solution.</p></article>
   </aside></div>
-  <div class=math-timeline data-math-timeline></div>
+  <div class=math-timeline data-math-timeline aria-label="Replay round timeline"></div>
   <input class=math-slider data-math-slider type=range min=0 value=0
     aria-label="Choose AlphaApollo Math round">
 </section>
@@ -2173,31 +2231,113 @@ def _math_replay(math_view: dict) -> str:
 <script src="/ui-assets/math_replay.js"></script>"""
 
 
-def _math_step(step: dict, *, expanded: bool) -> str:
+def _math_step(step: dict, *, expanded: bool, task_type: str) -> str:
     status = str(step["status"])
     valid = step["valid"] is True
-    stats = "".join(
-        (
-            _math_stat("candidate score", step["candidate_score"]),
-            _math_stat("best score", step["best_score"], good=True),
-            _math_stat("round improvement", step["candidate_improvement"], suffix="%", good=True),
-            _math_stat("best improvement", step["best_improvement"], suffix="%", good=True),
-            _math_stat("agent time", step["agent_seconds"], suffix="s"),
-            _math_stat("evaluation time", step["evaluation_seconds"], suffix="s"),
+    stat_items = [
+        _math_stat("candidate score", step["candidate_score"]),
+        _math_stat("best score", step["best_score"], good=True),
+        _math_stat("round improvement", step["candidate_improvement"], suffix="%", good=True),
+        _math_stat("best improvement", step["best_improvement"], suffix="%", good=True),
+        _math_stat("agent time", step["agent_seconds"], suffix="s"),
+        _math_stat("evaluation time", step["evaluation_seconds"], suffix="s"),
+    ]
+    if step.get("tool_call_attempts") is not None:
+        stat_items.extend(
+            (
+                _math_stat("tool attempts", step["tool_call_attempts"]),
+                _math_stat("tool executed", step["executed_tool_calls"], good=True),
+                _math_stat("policy refusals", step["refused_tool_calls"]),
+            )
         )
-    )
+        if step.get("failed_tool_calls"):
+            stat_items.append(_math_stat("failed executions", step["failed_tool_calls"]))
+        if step.get("unmatched_tool_calls"):
+            stat_items.append(_math_stat("unmatched evidence", step["unmatched_tool_calls"]))
+    stats = "".join(stat_items)
     open_attribute = " open" if expanded else ""
     status_class = "improved" if status == "improved" else ("valid" if valid else "")
     detail = "valid submission" if valid else "validation failed"
-    if step["code_changed"] is False:
-        detail += " · no code change"
+    changed = step.get("candidate_changed") if task_type == "knot" else step.get("code_changed")
+    if changed is False:
+        detail += " · no candidate change" if task_type == "knot" else " · no code change"
+    audit = _math_knot_audit(step) if task_type == "knot" else ""
     return f"""<details class=math-step id="math-step-{step["iteration"]}"{open_attribute}>
   <summary><span class=math-step-index>R{step["iteration"]:02d}</span>
     <span class=math-step-title><b>{esc(step["algorithm"])}</b><span>{esc(detail)}</span></span>
     <span class="math-step-status {status_class}">{esc(status)}</span></summary>
   <div class=math-step-body><article class=proposal-copy><h4>DETAILED PROPOSAL</h4>
-    <p>{esc(step["summary"])}</p></article><div class=math-stats>{stats}</div></div>
+    <p>{esc(step["summary"])}</p></article><div class=math-stats>{stats}</div></div>{audit}
 </details>"""
+
+
+def _math_knot_audit(step: dict) -> str:
+    raw_moves = step.get("certificate_moves")
+    moves = raw_moves if isinstance(raw_moves, list) else []
+    if moves:
+        move_items = "".join(_math_knot_move(move, index) for index, move in enumerate(moves, 1))
+    else:
+        move_items = "<li class=empty>No replayable certificate reached the Verifier.</li>"
+
+    status = str(step.get("status", "unknown"))
+    decision = {
+        "improved": "VALID · RETAINED AS NEW BEST",
+        "matched-best": "VALID · BEST UNCHANGED",
+        "regressed": "VALID · ROLLED BACK TO PRIOR BEST",
+        "invalid": "REJECTED · PRIOR BEST RETAINED",
+    }.get(status, status.upper())
+    decision_class = "" if step.get("valid") is True else " rejected"
+    feedback = step.get("verifier_feedback") or step.get("verifier_error")
+    feedback = feedback or "No Verifier feedback was recorded for this round."
+    move_limit = step.get("max_certificate_length")
+    peak = step.get("peak_crossing_count")
+    temporary = step.get("max_temporary_crossing_increase")
+    version = step.get("regina_version") or "not invoked"
+    submitted = step.get("submitted_certificate_steps")
+    matched = step.get("matched_certificate_steps")
+    trace_matched = step.get("certificate_tool_trace_matched")
+    if trace_matched is None:
+        tool_trace = "not submitted"
+    elif trace_matched:
+        tool_trace = f"{matched} / {submitted} matched"
+    else:
+        tool_trace = f"{matched} / {submitted} mismatch"
+    move_limit_display = move_limit if move_limit is not None else "—"
+    peak_display = peak if peak is not None else "—"
+    temporary_display = temporary if temporary is not None else "—"
+    return f"""<section class=math-knot-audit aria-label="Trusted certificate audit">
+  <div><h4>AGENT-SUBMITTED CERTIFICATE · TRUSTED REPLAY</h4>
+    <ol class=math-knot-moves>{move_items}</ol></div>
+  <div class=math-knot-decision><b class="{decision_class.strip()}">{esc(decision)}</b>
+    <div class=math-knot-bounds>
+      <span>CERTIFICATE<strong>{len(moves)} / {esc(move_limit_display)} moves</strong></span>
+      <span>PEAK STATE<strong>{esc(peak_display)} crossings</strong></span>
+      <span>TEMPORARY LIMIT<strong>+{esc(temporary_display)} crossings</strong></span>
+      <span>TRUSTED ENGINE<strong>Regina {esc(version)}</strong></span>
+      <span>AGENT TOOL TRACE<strong>{esc(tool_trace)}</strong></span>
+    </div>
+    <details class=math-knot-feedback><summary>EXACT VERIFIER FEEDBACK</summary>
+      <p>{esc(feedback)}</p></details></div>
+</section>"""
+
+
+def _math_knot_move(move: object, index: int) -> str:
+    if not isinstance(move, dict):
+        return f"<li class=empty>{index:02d} · malformed move evidence</li>"
+    operation = move.get("operation", "UNKNOWN")
+    locator_order = (
+        "crossing_index",
+        "arc_id",
+        "upper_arc_id",
+        "upper_side",
+        "lower_arc_id",
+        "lower_side",
+        "side",
+        "sign",
+    )
+    locator = " · ".join(f"{name}={move[name]}" for name in locator_order if name in move)
+    suffix = f"<span>{esc(locator)}</span>" if locator else ""
+    return f"<li><span>{index:02d}</span><code>{esc(operation)}</code>{suffix}</li>"
 
 
 def _virtual_cell_visual(view: dict) -> str:

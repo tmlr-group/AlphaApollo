@@ -41,6 +41,7 @@ from alphaapollo.workflows.config import (
 from alphaapollo.workflows.config import read_config_mapping as read_config_mapping
 from alphaapollo.workflows.data import (
     Cell,
+    IncrementalWorkflowRecorder,
     InputDataError,
     align_public_inputs_with_private_gold,
     expand_cells,
@@ -260,6 +261,10 @@ def run_workflow(
         load_prepared_inputs(config) if inputs is None else _validate_injected_inputs(inputs)
     )
     with compose_resources(config) as resources:
+        incremental = IncrementalWorkflowRecorder(
+            config.output.directory,
+            resume=config.memory is not None and config.execution.resume,
+        )
         memory: WorkflowMemorySession | None = None
         if config.memory is not None:
             memory_run_id = _workflow_memory_run_id(config, resources.workflow.name)
@@ -303,6 +308,7 @@ def run_workflow(
             resources.runtimes,
             resources.verifiers,
             memory=memory,
+            step_observer=incremental.record,
         )
         results = executor.run_batch(materialized_inputs)
         persist_results(config, results)

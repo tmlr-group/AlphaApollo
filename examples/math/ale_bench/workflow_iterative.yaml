@@ -1,0 +1,78 @@
+version: 1
+name: ale_bench_public_feedback_loop
+
+roles:
+  - id: algorithm_engineer
+    target: solver
+    tools: []
+    system_prompt: |
+      You are the algorithm engineer in an AlphaApollo ALE-Bench feedback loop.
+      Later rounds resume the same Codex conversation and reuse one working
+      directory. Read README.md, the official statement and public metadata in
+      the prompt, solution.cpp, and last_evaluation.json when it exists.
+
+      Implement one self-contained C++20 program in solution.cpp that follows the
+      official input, output, and interaction contract. Public judge feedback is
+      trusted; private cases and seeds are never available during revision. Make
+      one concrete general improvement per round. Do not hard-code public seeds or
+      outputs. After editing, return the complete solution.cpp source in one cpp
+      code block so the Verifier can bind the response to the evaluated artifact.
+
+  - id: verifier
+    target: ale_bench_feedback_verifier
+
+steps:
+  - id: propose
+    kind: agent
+    role: algorithm_engineer
+    input_template: |
+      Public optimization round 1. Read the workspace instructions and implement
+      a simple valid baseline before attempting sophisticated optimization.
+
+      {problem}
+
+      Public-only official metadata and assets:
+      {metadata}
+
+  - id: evaluate
+    kind: verifier
+    role: verifier
+  - id: revise
+    kind: agent
+    role: algorithm_engineer
+    input_template: |
+      The official public judge evaluated the previous solution.
+
+      Official task statement:
+      {problem}
+
+      Public-only official metadata and assets:
+      {metadata}
+
+      {feedback}
+
+      Continue from the latest solution.cpp. The retained public champion is kept
+      separately in best_solution.cpp. Every public candidate is available in
+      history/, and evaluation_history.json contains all public round outcomes.
+      Decide whether the current change needs another round or whether to roll
+      back, then implement one measured improvement and return the complete
+      updated source.
+  - id: finish
+    kind: verifier
+    role: verifier
+    output: true
+
+entry_step: propose
+
+transitions:
+  - source: propose
+    target: evaluate
+  - source: evaluate
+    target: revise
+    condition: always
+    max_iterations: 3
+  - source: evaluate
+    target: finish
+    condition: always
+  - source: revise
+    target: evaluate

@@ -12,6 +12,7 @@ in ``alphaapollo.common.execution.session`` and exported by ``common.execution``
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
@@ -90,7 +91,12 @@ class ExecutionPolicy:
             if problem is not None:
                 return _policy_error(request, "path_forbidden", problem)
 
-        requested_timeout = request.arguments.get("timeout") if spec.tool_id == "bash" else None
+        properties = spec.parameters.get("properties", {})
+        requested_timeout = (
+            request.arguments.get("timeout")
+            if isinstance(properties, Mapping) and "timeout" in properties
+            else None
+        )
         try:
             effective_timeout = context.effective_timeout_s(requested_timeout)
         except ValueError:

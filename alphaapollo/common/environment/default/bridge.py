@@ -29,6 +29,7 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
 
@@ -161,6 +162,106 @@ class ToolBridge(Protocol):
     """Environment-facing seam for exactly one model action."""
 
     def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult: ...
+
+
+class RoutedToolBridge:
+    """Route one granted model tool call to one of several owned bridges.
+
+    The router owns only shared catalog validation, the global call budget, and
+    child lifecycle. Each child retains its tool-specific execution semantics.
+    """
+
+    def __init__(
+        self,
+        bridges_by_tool_id: Mapping[str, ToolBridge],
+        *,
+        catalog: ToolCatalog,
+        max_tool_calls: int | None = None,
+    ) -> None:
+        if not isinstance(bridges_by_tool_id, Mapping) or not bridges_by_tool_id:
+            raise ValueError("RoutedToolBridge requires at least one tool route")
+        if not isinstance(catalog, ToolCatalog):
+            raise TypeError("RoutedToolBridge requires a ToolCatalog")
+        if max_tool_calls is not None and (
+            isinstance(max_tool_calls, bool)
+            or not isinstance(max_tool_calls, int)
+            or max_tool_calls < 1
+        ):
+            raise ValueError("max_tool_calls must be positive when provided")
+        routes: dict[str, ToolBridge] = {}
+        for tool_id, bridge in bridges_by_tool_id.items():
+            if not isinstance(tool_id, str) or not tool_id.strip():
+                raise ValueError("tool routes require non-empty tool ids")
+            if not isinstance(bridge, ToolBridge):
+                raise TypeError("tool routes must contain ToolBridge implementations")
+            spec = catalog.get(tool_id)
+            if not spec.model_visible:
+                raise ValueError(f"internal tool {tool_id!r} cannot be routed to a model")
+            routes[tool_id] = bridge
+        self._bridges_by_tool_id = routes
+        self._catalog = catalog
+        self._max_tool_calls = max_tool_calls
+        self._tool_calls = 0
+        self._closed_child_ids: set[int] = set()
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
+        if self._closed:
+            raise RuntimeError("RoutedToolBridge is closed")
+        normalized = normalize(action)
+        if normalized is None:
+            return ToolBridgeResult(model_output=_extract_text_output(action))
+        if isinstance(normalized, ToolError):
+            return ToolBridgeResult(error=normalized)
+        self._tool_calls += 1
+        if self._max_tool_calls is not None and self._tool_calls > self._max_tool_calls:
+            return ToolBridgeResult(
+                refusal_code="tool_budget_exhausted",
+                refusal_message="tool budget exhausted; provide your final answer now",
+            )
+        resolved = self._catalog.resolve(normalized)
+        if isinstance(resolved, ToolError):
+            return ToolBridgeResult(request=normalized, error=resolved)
+        bridge = self._bridges_by_tool_id.get(normalized.tool_id)
+        if bridge is None:
+            return ToolBridgeResult(
+                request=normalized,
+                error=ToolError(
+                    stage="policy",
+                    code="tool_not_granted",
+                    message=f"tool {normalized.tool_id!r} is not granted to this session",
+                    call_id=normalized.call_id,
+                    tool_id=normalized.tool_id,
+                ),
+            )
+        return bridge.dispatch(action, context)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        errors: list[BaseException] = []
+        visited: set[int] = set()
+        for bridge in self._bridges_by_tool_id.values():
+            identity = id(bridge)
+            if identity in visited or identity in self._closed_child_ids:
+                continue
+            visited.add(identity)
+            close = getattr(bridge, "close", None)
+            try:
+                if callable(close):
+                    close()
+            except BaseException as exc:  # noqa: BLE001 - close every owned child
+                errors.append(exc)
+            else:
+                self._closed_child_ids.add(identity)
+        distinct_children = {id(bridge) for bridge in self._bridges_by_tool_id.values()}
+        self._closed = self._closed_child_ids == distinct_children
+        if errors:
+            raise errors[0]
 
 
 # Bridge implementations -----------------------------------------------------

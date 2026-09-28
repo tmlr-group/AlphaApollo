@@ -70,7 +70,7 @@ _ACTION_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_searc
 
 
 class CodexSession:
-    """One headless ``codex exec`` invocation per task."""
+    """A headless Codex channel, optionally continued across tasks."""
 
     def __init__(
         self,
@@ -83,6 +83,8 @@ class CodexSession:
         mcp_servers: Mapping[str, Any] | None = None,
         mcp_auto_approve_tools: Mapping[str, Sequence[str]] | None = None,
         ignore_user_config: bool = True,
+        continuation: bool = False,
+        eventless_error_retries: int = 0,
         extra_args: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
         runner: Callable[..., Any] | None = None,
@@ -98,6 +100,14 @@ class CodexSession:
                 raise ValueError("config_overrides entries must look like 'key=value'")
         if not isinstance(ignore_user_config, bool):
             raise TypeError("ignore_user_config must be a bool")
+        if not isinstance(continuation, bool):
+            raise TypeError("continuation must be a bool")
+        if (
+            isinstance(eventless_error_retries, bool)
+            or not isinstance(eventless_error_retries, int)
+            or not 0 <= eventless_error_retries <= 3
+        ):
+            raise ValueError("eventless_error_retries must be an int between 0 and 3")
         self._settings = CliSettings(
             cli=cli, timeout_s=timeout_s, env=env, extra_args=extra_args, runner=runner
         )
@@ -124,15 +134,43 @@ class CodexSession:
             + tuple(codex_approval_overrides(approvals))
         )
         self._ignore_user_config = ignore_user_config
+        self._continuation = continuation
+        self._eventless_error_retries = eventless_error_retries
         self._closed = False
+        self._thread_id: str | None = None
+        self._system_prompt: str | None = None
+
+    @property
+    def supports_continuation(self) -> bool:
+        """Whether this configured channel can safely be retained by a Runtime."""
+
+        return self._continuation
 
     def argv(self) -> list[str]:
         """Build the exact command line, exposed so tests can assert isolation."""
 
-        argv = [self._settings.cli, "exec", "-", "--json", "--skip-git-repo-check", "--ephemeral"]
+        if self._thread_id is None:
+            argv = [self._settings.cli, "exec", "-", "--json", "--skip-git-repo-check"]
+            if not self._continuation:
+                argv.append("--ephemeral")
+        else:
+            # Resume accepts sandbox selection on its parent exec command.
+            # Without it, CLI 0.151.0 resumes a workspace-write thread as read-only.
+            argv = [
+                self._settings.cli,
+                "exec",
+                "-s",
+                self._sandbox,
+                "resume",
+                self._thread_id,
+                "-",
+                "--json",
+                "--skip-git-repo-check",
+            ]
         if self._ignore_user_config:
             argv.extend(("--ignore-user-config", "--ignore-rules"))
-        argv.extend(("-s", self._sandbox))
+        if self._thread_id is None:
+            argv.extend(("-s", self._sandbox))
         if self._model is not None:
             argv.extend(("-m", self._model))
         for override in self._config_overrides:
@@ -145,15 +183,54 @@ class CodexSession:
             raise RuntimeError("CodexSession is closed")
         if not isinstance(task, AgentTask):
             raise TypeError("task must be an AgentTask")
-        # Codex has no --system-prompt, so the role's system text is prepended.
-        prompt = f"{task.system}\n\n{task.prompt}" if task.system else task.prompt
-        run = run_cli(self.argv(), prompt=prompt, workspace=workspace, settings=self._settings)
-        return finalize_outcome(
-            parse_exec_json(run.stdout),
-            run,
-            timeout_s=self._settings.timeout_s,
-            extra={"system_prompt_inlined": bool(task.system)},
-        )
+        if self._thread_id is not None and task.system != self._system_prompt:
+            raise ValueError("a continued Codex conversation cannot change its system prompt")
+        outcome: ExternalRunOutcome | None = None
+        retries = 0
+        for attempt in range(self._eventless_error_retries + 1):
+            resuming = self._thread_id is not None
+            # Codex has no --system-prompt, so the role's system text is prepended
+            # to the first turn. A resumed conversation already contains it.
+            inline_system = not resuming and bool(task.system)
+            prompt = f"{task.system}\n\n{task.prompt}" if inline_system else task.prompt
+            run = run_cli(self.argv(), prompt=prompt, workspace=workspace, settings=self._settings)
+            outcome = finalize_outcome(
+                parse_exec_json(run.stdout),
+                run,
+                timeout_s=self._settings.timeout_s,
+                extra={
+                    "system_prompt_inlined": inline_system,
+                    "conversation_continued": resuming,
+                },
+            )
+            reported_thread = outcome.provider_metadata.get("thread_id")
+            if self._continuation:
+                if not isinstance(reported_thread, str) or not reported_thread.strip():
+                    raise RuntimeError(
+                        "Codex continuation requires a non-empty thread_id in the JSON stream"
+                    )
+                if self._thread_id is not None and reported_thread != self._thread_id:
+                    raise RuntimeError("resumed Codex conversation reported a different thread_id")
+                self._thread_id = reported_thread
+                if self._system_prompt is None:
+                    self._system_prompt = task.system
+            if outcome.termination_reason != "external_error" or outcome.events:
+                break
+            if attempt < self._eventless_error_retries:
+                retries += 1
+        assert outcome is not None
+        if retries:
+            outcome = ExternalRunOutcome(
+                final_text=outcome.final_text,
+                events=outcome.events,
+                termination_reason=outcome.termination_reason,
+                usage=outcome.usage,
+                provider_metadata={
+                    **dict(outcome.provider_metadata),
+                    "eventless_error_retries": retries,
+                },
+            )
+        return outcome
 
     def close(self) -> None:
         self._closed = True

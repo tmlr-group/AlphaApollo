@@ -38,6 +38,7 @@ from alphaapollo.evolving.memory import (
 )
 from alphaapollo.reasoning.runtime import AgentResult, AgentTask, AgentTurn
 from alphaapollo.reasoning.runtime.environment_lifecycle import invoke_environment_init
+from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAuxiliaryError
 from alphaapollo.workflows.config import MemoryConfig, WorkflowConfig, _thaw_json
 from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.memory._journal import JournalDecodeError, read_journal_records
@@ -1490,20 +1491,39 @@ class MathMemorySession(WorkflowMemorySession):
                 f"ada-paradigm:iteration-{state.logical_iteration}:call-{call_index}"
             )
             call_index += 1
-            response = auxiliary(
-                request_id=request_id,
-                system=system,
-                prompt=prompt,
-                response_format=response_format,
-            )
+            record = {
+                "kind": "math_ada_paradigm_generation",
+                "input_id": workflow_input.input_id,
+                "branch_index": branch_index,
+                "logical_iteration": state.logical_iteration,
+                "request_id": request_id,
+                "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+            }
+            try:
+                response = auxiliary(
+                    request_id=request_id,
+                    system=system,
+                    prompt=prompt,
+                    response_format=response_format,
+                )
+            except Exception as exc:
+                evidence = (
+                    exc.evidence
+                    if isinstance(exc, ExternalAuxiliaryError)
+                    else {"response": None, "usage": {}, "backend_metadata": {}}
+                )
+                cause = exc.__cause__ if isinstance(exc, ExternalAuxiliaryError) else exc
+                self._append_journal(
+                    {
+                        **record,
+                        **_thaw_json(evidence),
+                        "error": {"type": type(cause).__name__, "message": str(exc)},
+                    }
+                )
+                raise  # Preserve the pinned generator's retry policy.
             self._append_journal(
                 {
-                    "kind": "math_ada_paradigm_generation",
-                    "input_id": workflow_input.input_id,
-                    "branch_index": branch_index,
-                    "logical_iteration": state.logical_iteration,
-                    "request_id": request_id,
-                    "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                    **record,
                     "response": getattr(response, "content", None),
                     "usage": _thaw_json(getattr(response, "usage", {})),
                     "backend_metadata": _thaw_json(getattr(response, "backend_metadata", {})),

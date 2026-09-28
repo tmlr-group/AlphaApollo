@@ -42,12 +42,24 @@ Two consequences of the shared sandbox:
   does by default), and one gateway session owns one container, exactly as an
   Environment steps one action at a time.
 
-The optional `matlab_execute` and `sage_execute` tools are a deliberate runtime
-exception to the Podman statement above. Their vendor runtimes execute under the
+The unified Math catalog can advertise `python_execute`, CGAL, MATLAB,
+SageMath, and both Regina tools in one bridge. `python_execute` uses the shared
+networkless execution sandbox. CGAL owns a separate networkless tool container.
+MATLAB, SageMath, and Regina are deliberate runtime exceptions to the shared
+Podman statement: their vendor runtimes or bounded workers execute under the
 bridge process's operating-system account with the Agent workspace as the
-working directory. This makes task-local MATLAB and SageMath files visible to
-the model call, but it is not container isolation. Deploy these tools under a
-dedicated account whose filesystem permissions match the run's trust boundary.
+working directory. Listing tools starts none of these heavyweight runtimes;
+each child is acquired lazily on its first call. Deploy host-engine tools under
+a dedicated account whose filesystem permissions match the run's trust
+boundary. See `docs/reasoning/math-tools.md` for the capability matrix.
+
+That multi-engine route is direct and therefore requires
+`environment.type: none`. An Environment-backed external Agent sends every
+call through the Runtime-owned Environment socket; the default Environment can
+execute sandbox tools but has no Agent-workspace binding for CGAL, MATLAB,
+SageMath, or generic Regina execution. Such configurations fail before the
+Agent starts. The explicit Regina Environment remains supported for its two
+Regina IDs only.
 
 When an Environment transition is terminal, the Runtime endpoint stops calling
 `Environment.step` and rejects every later tool request with
@@ -135,6 +147,36 @@ thing — these AlphaApollo tools, through the same catalog, policy, and sandbox
 Only the delivery differs, and the composition root wires that up, so a bridged
 recipe never spells out an MCP server. `role.tools` works too, and reaches
 whichever runtime executes that role.
+
+Several Math tools can be granted together. The bridge validates every request
+through one catalog, applies one session-wide call budget, and routes to the
+tool-specific executor without flattening its runtime semantics:
+
+```yaml
+runtimes:
+  solver:
+    type: external
+    options:
+      agent: codex
+      model: gpt-5.6-sol
+      tools:
+        - python_execute
+        - sage_execute
+        - regina_inspect
+        - regina_propose_or_apply
+      session:
+        sandbox: workspace-write
+```
+
+The complete Math handoff, dependency setup, calls, and canonical result shape
+are in `examples/math/TOOLS.md`.
+
+Math grants may use exact IDs or `preset-math-*` names. Presets expand to an
+explicit allowlist before this bridge is declared, so only selected schemas
+reach the Agent. Each Agent invocation starts one stdio server for the whole
+selection; tools do not allocate separate network ports, and optional vendor
+runtimes remain lazy until called. Failed Math calls retain their original
+typed result and add deterministic recovery guidance for the next Agent turn.
 
 For a Codex model bounded by an Environment, use
 `examples/aime/configs/external_codex_via_pi_environment_smoke.yaml`. Its
@@ -225,6 +267,10 @@ The live tests are skipped unless their variable is set:
 ```bash
 ALPHAAPOLLO_LIVE_BRIDGED_CLAUDE=1 ALPHAAPOLLO_LIVE_BRIDGED_PI=1 \
   python -m pytest tests/reasoning/runtime/test_external_bridge.py -k live
+
+ALPHAAPOLLO_LIVE_MATH_TOOLS=1 \
+  python -m pytest tests/reasoning/runtime/test_external_bridge.py \
+  -k live_entrypoint_executes_public_python
 ```
 
 `pi_extension.ts` has no unit tests — the repository has no TypeScript test
