@@ -431,3 +431,31 @@ new perturbation and reruns VC each round, and it is not a PerturbHD leaderboard
 claims require the frozen official task units, checkpoint-leakage audit, pinned
 evaluator reproduction, and registered baselines documented in
 `docs/apollo-bio/plan.md`.
+
+## External agent and provider
+
+The default remains `codex_via_pi`. For a configured Pi provider, the fixed-path
+CLI accepts `--agent pi --provider bio-deepseek --model deepseek-flash`.
+The Gene Discovery YAML uses `runtime.agent: pi` and
+`runtime.session.provider: bio-deepseek`. Agent-only uses top-level `agent` and
+`provider`. Both entry points validate the session before executing it.
+
+Register the provider in Pi's `models.json` (or an isolated directory selected by
+`PI_CODING_AGENT_DIR`):
+
+```json
+{"providers":{"bio-deepseek":{
+  "baseUrl":"https://api.deepseek.com",
+  "api":"openai-completions",
+  "apiKey":"$OPENAI_API_KEY",
+  "models":[{"id":"deepseek-flash"}]
+}}}
+```
+
+Load your local `.env` into the calling process with `load_dotenv` before invoking
+the Python entry point. The CLI does not load an arbitrary `.env` implicitly.
+The provider name must match Pi's registration. A conflicting provider for
+`codex_via_pi` is rejected; it is not silently replaced.
+
+Explicit `proposal_top_k` values must fit the candidate set. Report hydration
+verifies stored bytes against their artifact ID and fails on a hash mismatch.

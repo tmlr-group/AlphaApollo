@@ -15,8 +15,13 @@ from alphaapollo.common.execution.bio.evolution import ProposalContext, RankingS
 from alphaapollo.common.execution.tools.bio import BIO_TOOL_IDS
 from alphaapollo.common.execution.tools.bio.mcp import bio_external_bridge, load_bio_executor
 from alphaapollo.workflows.config import compose_config_mapping
+from alphaapollo.workflows.resources import validate_external_runtime_config
 
-from .agent import ExternalAgentRankingProposer, build_bio_external_agent_runtime
+from .agent import (
+    ExternalAgentRankingProposer,
+    bio_external_runtime_config,
+    build_bio_external_agent_runtime,
+)
 from .prompts import BioPromptConfig
 
 
@@ -26,6 +31,8 @@ class AgentOnlyConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
 
     version: Literal[1] = 1
+    agent: str = "codex_via_pi"
+    provider: str | None = None
     model: str = Field(min_length=1)
     reasoning_effort: str = Field(min_length=1)
     timeout_s: float = Field(gt=0)
@@ -60,6 +67,17 @@ class AgentOnlyConfig(BaseModel):
 def run(config: AgentOnlyConfig, *, source: Path, validate_only: bool = False) -> Path | str:
     """Use one continuous agent session; tool calls do not consume reasoning rounds."""
 
+    options = {"thinking": config.reasoning_effort, "timeout_s": config.timeout_s}
+    if config.provider is not None:
+        options["provider"] = config.provider
+    validate_external_runtime_config(
+        bio_external_runtime_config(
+            agent=config.agent,
+            model=config.model,
+            bridge=None,
+            session_options=options,
+        )
+    )
     source = source.resolve()
     directory = (source.parent / config.output_directory).resolve()
     prompts = BioPromptConfig.from_mapping(config.prompts)
@@ -91,10 +109,10 @@ def run(config: AgentOnlyConfig, *, source: Path, validate_only: bool = False) -
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "resolved-config.yaml").write_text(yaml.safe_dump(resolved, sort_keys=False))
     runtime = build_bio_external_agent_runtime(
-        agent="codex_via_pi",
+        agent=config.agent,
         model=config.model,
         bridge=bridge,
-        session_options={"thinking": config.reasoning_effort, "timeout_s": config.timeout_s},
+        session_options=options,
         workspace_root=directory / "agent-workspaces",
         keep_workspaces=True,
     )

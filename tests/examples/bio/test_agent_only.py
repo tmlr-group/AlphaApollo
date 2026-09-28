@@ -81,3 +81,41 @@ def test_timeout_does_not_publish_solution(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="did not complete"):
         runner.run(config(tmp_path), source=tmp_path / "config.yaml")
     assert not (tmp_path / "output" / "solution.json").exists()
+
+
+@pytest.mark.parametrize("validate_only", [False, True])
+@pytest.mark.parametrize(
+    "overrides", [{"model": " "}, {"reasoning_effort": " "}, {"provider": "deepseek"}]
+)
+def test_preflight_rejects_invalid_session_before_writes(tmp_path, validate_only, overrides):
+    with pytest.raises(ValueError):
+        runner.run(
+            config(tmp_path, **overrides),
+            source=tmp_path / "config.yaml",
+            validate_only=validate_only,
+        )
+    assert not (tmp_path / "output").exists()
+
+
+def test_pi_provider_reaches_runtime(tmp_path, monkeypatch):
+    captured = {}
+    runtime = ExternalAgentRuntime(
+        lambda: FakeExternalSession(
+            answer='{"solution":{"ranking":["G2","G1"],"rationale":"evidence"}}'
+        ),
+        agent="pi",
+        model="deepseek-flash",
+        workspace_root=tmp_path / "workspaces",
+    )
+
+    def build(**kwargs):
+        captured.update(kwargs)
+        return runtime
+
+    monkeypatch.setattr(runner, "build_bio_external_agent_runtime", build)
+    runner.run(
+        config(tmp_path, agent="pi", provider="deepseek", model="deepseek-flash"),
+        source=tmp_path / "config.yaml",
+    )
+    assert captured["agent"] == "pi"
+    assert captured["session_options"]["provider"] == "deepseek"

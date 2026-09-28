@@ -96,8 +96,24 @@ flowchart TD
 
 本次 DeepSeek 测试覆盖真实模型、MCP 和 Bio 排名/报告接口，STATE 与候选数据为构造数据。
 没有运行真实 STATE GPU 推理、正式 PerturbHD 评测或完整实验协议，不能据此声称生物效果提升。
-高层 Gene Discovery CLI 仍保留 `codex_via_pi` 协议；DeepSeek 测试通过已有的
-`build_bio_external_agent_runtime(agent="pi", ...)` 入口执行，没有把 DeepSeek 标成 Codex。
+9 月 28 日的 DeepSeek 测试使用底层 Pi 入口。9 月 29 日已接通高层 Agent/provider 配置，
+并通过 Agent-only 高层入口完成真实 DeepSeek 调用。
 
 `_gene_discovery/run.py` 仍承载多条路径的编排。此次按缺陷修复，没有仅为减少行数继续拆分。
 原工作区的既有修改保留；修复和验证在独立 worktree 中完成。
+
+## 后续修复（2026-09-29）
+
+- 报告读取 artifact 时调用共享 `ArtifactStore.get`，内容与 ID 不匹配即失败。
+- Agent-only 的校验和执行共用 Runtime 预检，空白模型名、空白思考配置和 provider 冲突在写文件前被拒绝。
+- 显式排名前缀超出候选数时拒绝；固定路径在 STATE 推理前检查，自适应路径保留同样规则。
+- Gene Discovery 的 Python、CLI、YAML 和 Agent-only 支持声明 Agent/provider。
+  默认 Codex 行为保留。报告记录实际 Agent/provider，不把 Pi 写成 Codex。
+- 更新编排模块说明，明确固定证据与自适应路径的反馈边界；公共模块名称不变。
+
+高层真实烟测：`run_agent_only.run → Pi → DeepSeek V4.1`，构造公开效应输入，
+返回 `G2 → G1` 和 `termination=solution`。该测试不调用 STATE 或隐藏标签评测。
+Provider 注册及 `.env` 加载方式见 [README](README.md#external-agent-and-provider)。
+
+本轮共享回归：2296 项通过、133 项跳过，4 条已有 tar 弃用警告。
+Ruff、格式检查、Schema 导出、编译和空白检查通过。未新增生产依赖。

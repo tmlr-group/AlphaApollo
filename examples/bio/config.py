@@ -173,6 +173,7 @@ class GeneDiscoveryRunConfig:
     memory_backend_config_path: Path | None
     analysis: AnalysisToolConfig | None = None
     target_scoring: TargetScoringConfig | None = None
+    provider: str | None = None
 
     @classmethod
     def from_mapping(
@@ -294,11 +295,25 @@ class GeneDiscoveryRunConfig:
         runtime = _mapping(raw["runtime"], "Gene Discovery runtime")
         _exact_keys(runtime, {"agent", "session"}, "Gene Discovery runtime")
         session = _mapping(runtime["session"], "Gene Discovery runtime.session")
-        _exact_keys(session, {"timeout_s"}, "Gene Discovery runtime.session")
+        _exact_keys(
+            {key: value for key, value in session.items() if key != "provider"},
+            {"timeout_s"},
+            "Gene Discovery runtime.session",
+        )
         agent = runtime["agent"]
         timeout = session["timeout_s"]
-        if agent != "codex_via_pi":
-            raise ValueError("runtime.agent must be 'codex_via_pi'")
+        from alphaapollo.workflows.resources import validate_external_runtime_config
+
+        from .agent import bio_external_runtime_config
+
+        validate_external_runtime_config(
+            bio_external_runtime_config(
+                agent=agent,
+                model=experiment.model,
+                bridge=None,
+                session_options={"thinking": experiment.reasoning_effort, **dict(session)},
+            )
+        )
         if (
             isinstance(timeout, bool)
             or not isinstance(timeout, (int, float))
@@ -346,6 +361,7 @@ class GeneDiscoveryRunConfig:
             inputs=prepared_inputs,
             inference_budget=budget,
             agent=agent,
+            provider=session.get("provider"),
             session_timeout_s=float(timeout),
             memory_mode=memory_mode,
             memory_profile=profile,
@@ -442,7 +458,10 @@ class GeneDiscoveryRunConfig:
             },
             "runtime": {
                 "agent": self.agent,
-                "session": {"timeout_s": self.session_timeout_s},
+                "session": {
+                    "timeout_s": self.session_timeout_s,
+                    **({"provider": self.provider} if self.provider is not None else {}),
+                },
             },
             "memory": {
                 "mode": self.memory_mode.value,

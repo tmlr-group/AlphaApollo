@@ -62,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fixed-tool-max-calls", type=int)
     parser.add_argument("--proposal-top-k", type=int)
     parser.add_argument("--model")
+    parser.add_argument("--agent")
+    parser.add_argument("--provider")
     parser.add_argument("--thinking")
     parser.add_argument(
         "--memory-mode",
@@ -100,6 +102,8 @@ def main(argv: list[str] | None = None) -> int:
         "fixed_tool_max_calls",
         "proposal_top_k",
         "model",
+        "agent",
+        "provider",
         "thinking",
         "memory_mode",
         "memory_profile",
@@ -149,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
         ),
         proposal_top_k=args.proposal_top_k,
         model=args.model if args.model is not None else DEFAULT_MODEL,
+        agent=args.agent if args.agent is not None else "codex_via_pi",
+        provider=args.provider,
         thinking=args.thinking if args.thinking is not None else DEFAULT_THINKING,
         memory_mode=args.memory_mode if args.memory_mode is not None else MemoryMode.OFF.value,
         memory_profile=args.memory_profile if args.memory_profile is not None else "semantic",

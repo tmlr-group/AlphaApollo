@@ -1,8 +1,9 @@
-"""Compose a STATE-only gene-discovery demo on a real PerturbHD task slice.
+"""Compose fixed-evidence and adaptive STATE gene-discovery runs.
 
-The coordinator owns benchmark labels and sandbox evaluation.  The external
-agent sees only a frozen candidate vocabulary, aggregate validation feedback,
-and the ``state_predict`` MCP tool backed by a real STATE checkpoint run.
+This module owns the scientific session lifecycle: tool binding, protected
+assessment, and the two coordinators. Fixed-evidence revisions receive aggregate
+feedback; adaptive inference withholds it until the episode ends. Reporting is
+owned by report.py; neither path releases hidden labels to the external agent.
 """
 
 from __future__ import annotations
@@ -307,6 +308,7 @@ def run_gene_discovery_config(config: GeneDiscoveryRunConfig) -> Path:
         memory_backend_config=backend_config,
         grading_config=config.experiment.grading,
         agent=config.agent,
+        provider=config.provider,
         session_timeout_s=config.session_timeout_s,
         tool_ids=config.experiment.tool_ids,
         config_digest=config.digest,
@@ -333,6 +335,7 @@ def run_gene_discovery(
     precomputed_state_evidence: Path | None = None,
     grading_config: BioGradingConfig | None = None,
     agent: str = "codex_via_pi",
+    provider: str | None = None,
     session_timeout_s: float = 600.0,
     tool_ids: tuple[str, ...] = _GENE_EXPERIMENT.tool_ids,
     config_digest: str | None = None,
@@ -343,7 +346,7 @@ def run_gene_discovery(
     fixed_tool_max_calls: int = DEFAULT_FIXED_TOOL_MAX_CALLS,
     prompts: BioPromptConfig | None = None,
 ) -> Path:
-    """Prepare and execute a real codex-via-pi, STATE-only evolution run."""
+    """Prepare and execute a STATE-backed run with the configured external agent."""
 
     if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:
         raise ValueError("rounds must be a positive integer")
@@ -367,8 +370,6 @@ def run_gene_discovery(
         raise ValueError("configured Bio validation budget cannot cover the requested rounds")
     if not thinking.strip():
         raise ValueError("thinking must be non-empty")
-    if agent != "codex_via_pi":
-        raise ValueError("agent must be 'codex_via_pi'")
     if (
         isinstance(session_timeout_s, bool)
         or not isinstance(session_timeout_s, (int, float))
@@ -401,7 +402,11 @@ def run_gene_discovery(
             agent=agent,
             model=model,
             bridge=None,
-            session_options={"thinking": thinking, "timeout_s": session_timeout_s},
+            session_options={
+                "thinking": thinking,
+                "timeout_s": session_timeout_s,
+                **({"provider": provider} if provider is not None else {}),
+            },
         )
     )
     binding = load_state_model_binding(paths.state_model_binding)
@@ -409,6 +414,8 @@ def run_gene_discovery(
         paths,
         reuse_state_output=False,
     )
+    if proposal_top_k is not None and proposal_top_k > len(prepared_inputs.candidates):
+        raise ValueError("proposal_top_k must fit the frozen candidate set")
     if inference_budget is not None:
         return _run_adaptive_gene_discovery(
             paths,
@@ -420,6 +427,7 @@ def run_gene_discovery(
             thinking=thinking,
             grading=grading,
             agent=agent,
+            provider=provider,
             session_timeout_s=session_timeout_s,
             tool_ids=tool_ids,
             config_digest=config_digest,
@@ -492,6 +500,7 @@ def run_gene_discovery(
             "thinking": thinking,
             "timeout_s": session_timeout_s,
             "env": _pi_network_environment(),
+            **({"provider": provider} if provider is not None else {}),
         },
         workspace_root=paths.run_dir / "agent-workspaces",
     )
@@ -502,6 +511,8 @@ def run_gene_discovery(
             run_dir=paths.run_dir,
             runtime=runtime,
             evaluator=evaluator,
+            agent=agent,
+            provider=provider,
             rounds=rounds,
             model=model,
             thinking=thinking,
@@ -532,6 +543,7 @@ def _run_adaptive_gene_discovery(
     thinking: str,
     grading: BioGradingConfig,
     agent: str,
+    provider: str | None,
     session_timeout_s: float,
     tool_ids: tuple[str, ...],
     config_digest: str | None,
@@ -670,6 +682,7 @@ def _run_adaptive_gene_discovery(
             "thinking": thinking,
             "timeout_s": session_timeout_s,
             "env": _pi_network_environment(),
+            **({"provider": provider} if provider is not None else {}),
         },
         workspace_root=paths.run_dir / "agent-workspaces",
     )
@@ -680,6 +693,8 @@ def _run_adaptive_gene_discovery(
             run_dir=paths.run_dir,
             runtime=runtime,
             evaluator=evaluator,
+            agent=agent,
+            provider=provider,
             ledger=ledger,
             rounds=rounds,
             model=model,
@@ -714,6 +729,8 @@ def _run_adaptive_prepared_demo(
     scout_manifest_id: str | None = None,
     proposal_top_k: int | None = None,
     target_scoring_active: bool = False,
+    agent: str = "codex_via_pi",
+    provider: str | None = None,
 ) -> dict[str, Any]:
     """Accept evidence-driven rankings without exposing evaluation during the episode."""
 
@@ -820,7 +837,8 @@ def _run_adaptive_prepared_demo(
             ],
         },
         "runtime": {
-            "agent": "codex-via-pi",
+            "agent": agent.replace("_", "-"),
+            "provider": provider,
             "model": model,
             "thinking": thinking,
             "allowed_tools": list(tool_ids),
@@ -1043,7 +1061,11 @@ def _run_prepared_demo(
     config_digest: str | None = None,
     prompts: BioPromptConfig | None = None,
     proposal_top_k: int | None = None,
+    agent: str = "codex_via_pi",
+    provider: str | None = None,
 ) -> dict[str, Any]:
+    if proposal_top_k is not None and not 1 <= proposal_top_k <= len(prepared.candidates):
+        raise ValueError("proposal_top_k must fit the frozen candidate set")
     prompts = prompts if prompts is not None else _GENE_EXPERIMENT.prompts
     run_dir.mkdir(parents=True, exist_ok=True)
     artifacts = ArtifactStore(run_dir / "artifacts")
@@ -1163,6 +1185,8 @@ def _run_prepared_demo(
         traces,
         model,
         thinking,
+        agent=agent,
+        provider=provider,
         tool_ids=tool_ids,
         config_digest=config_digest,
         grading=grading,
@@ -1176,6 +1200,8 @@ def _run_prepared_demo(
             traces,
             model,
             thinking,
+            agent=agent,
+            provider=provider,
             tool_ids=tool_ids,
             config_digest=config_digest,
             grading=grading,
@@ -1192,6 +1218,8 @@ def _run_prepared_demo(
             traces,
             model,
             thinking,
+            agent=agent,
+            provider=provider,
             tool_ids=tool_ids,
             config_digest=config_digest,
             grading=grading,
@@ -1205,6 +1233,8 @@ def _run_prepared_demo(
             traces,
             model,
             thinking,
+            agent=agent,
+            provider=provider,
             tool_ids=tool_ids,
             config_digest=config_digest,
             grading=grading,
@@ -1223,6 +1253,8 @@ def _run_prepared_demo(
         traces,
         model,
         thinking,
+        agent=agent,
+        provider=provider,
         tool_ids=tool_ids,
         config_digest=config_digest,
         grading=grading,

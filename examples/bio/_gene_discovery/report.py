@@ -9,6 +9,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from alphaapollo.common.artifacts.schemas import ArtifactRef
+from alphaapollo.common.execution import ArtifactStore
 from alphaapollo.common.execution.bio.evolution import (
     StateEvolutionRunner,
 )
@@ -48,6 +50,8 @@ def _write_demo_view(
     config_digest: str | None = None,
     grading: BioGradingConfig = _GENE_EXPERIMENT.grading,
     failure: str | None = None,
+    agent: str = "codex_via_pi",
+    provider: str | None = None,
 ) -> dict[str, Any]:
     trace_by_strategy = {trace.strategy_id: trace for trace in traces}
     rounds: list[dict[str, Any]] = []
@@ -126,7 +130,8 @@ def _write_demo_view(
             ],
         },
         "runtime": {
-            "agent": "codex-via-pi",
+            "agent": agent.replace("_", "-"),
+            "provider": provider,
             "model": model,
             "thinking": thinking,
             "allowed_tools": list(tool_ids),
@@ -251,11 +256,15 @@ def _response_matrix_view(
 def _state_response_artifacts(run_dir: Path) -> list[dict[str, Any]]:
     root = run_dir / "tool-artifacts"
     records: list[dict[str, Any]] = []
-    for path in root.rglob("*") if root.is_dir() else ():
+    if not root.is_dir():
+        return records
+    store = ArtifactStore(root)
+    for path in root.rglob("*"):
         if not path.is_file():
             continue
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            content = store.get(ArtifactRef(id=path.name, hash=path.name))
+            payload = json.loads(content)
         except (OSError, UnicodeError, json.JSONDecodeError):
             continue
         if not isinstance(payload, Mapping) or payload.get("kind") != "state_response":

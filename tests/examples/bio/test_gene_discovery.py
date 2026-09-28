@@ -49,14 +49,20 @@ class _HitFirstEvaluator:
 
 
 def test_state_artifact_discovery_ignores_binary_response_matrix(tmp_path: Path) -> None:
-    artifact_root = tmp_path / "tool-artifacts" / "aa"
-    artifact_root.mkdir(parents=True)
-    (artifact_root / "matrix").write_bytes(b"\x89HDF\r\n\x1a\n")
-    (artifact_root / "response").write_text(
-        json.dumps({"kind": "state_response", "data": {"effects": {"G1": 0.5}}})
-    )
+    from alphaapollo.common.execution import ArtifactStore
 
-    assert _state_response_artifacts(tmp_path) == [{"id": "response", "effects": {"G1": 0.5}}]
+    store = ArtifactStore(tmp_path / "tool-artifacts")
+    store.put(b"\x89HDF\r\n\x1a\n", type_="application/x-hdf5", created_by="test")
+    response = store.put(
+        json.dumps({"kind": "state_response", "data": {"effects": {"G1": 0.5}}}).encode(),
+        type_="application/json",
+        created_by="test",
+    )
+    assert _state_response_artifacts(tmp_path) == [{"id": response.id, "effects": {"G1": 0.5}}]
+    path = store.root / response.id[:2] / response.id
+    path.write_text(json.dumps({"kind": "state_response", "data": {"effects": {"G1": 99.0}}}))
+    with pytest.raises(ValueError, match="hash mismatch"):
+        _state_response_artifacts(tmp_path)
 
 
 def test_response_matrix_view_projects_real_cell_deltas(tmp_path: Path) -> None:
@@ -605,7 +611,7 @@ def test_evaluator_build_failure_closes_runtime(tmp_path, monkeypatch):
     closed = []
     runtime = SimpleNamespace(close=lambda: closed.append(True))
     monkeypatch.setattr(run, "load_state_model_binding", lambda _: object())
-    monkeypatch.setattr(run, "prepare_gene_discovery_inputs", lambda *a, **k: object())
+    monkeypatch.setattr(run, "prepare_gene_discovery_inputs", lambda *a, **k: prepared)
     monkeypatch.setattr(run, "_load_precomputed_state_evidence", lambda *a, **k: prepared)
     monkeypatch.setattr("examples.bio.agent.build_bio_external_agent_runtime", lambda **k: runtime)
 
@@ -750,7 +756,7 @@ def test_fixed_path_supports_one_round_and_configured_limits(tmp_path, monkeypat
         workspace_root=tmp_path / "workspaces",
     )
     monkeypatch.setattr(run, "load_state_model_binding", lambda _: object())
-    monkeypatch.setattr(run, "prepare_gene_discovery_inputs", lambda *a, **k: object())
+    monkeypatch.setattr(run, "prepare_gene_discovery_inputs", lambda *a, **k: prepared)
     monkeypatch.setattr(run, "_load_precomputed_state_evidence", lambda *a, **k: prepared)
     monkeypatch.setattr("examples.bio.agent.build_bio_external_agent_runtime", lambda **k: runtime)
     monkeypatch.setattr(run, "build_evaluator_image", lambda *a: _HitFirstEvaluator())
@@ -768,8 +774,26 @@ def test_fixed_path_supports_one_round_and_configured_limits(tmp_path, monkeypat
         rounds=1,
         fixed_tool_max_calls=3,
         proposal_top_k=1,
+        agent="pi",
+        provider="deepseek",
     )
     payload = json.loads(result.read_text())
+    assert payload["runtime"]["agent"] == "pi"
+    assert payload["runtime"]["provider"] == "deepseek"
     assert payload["status"] == "completed"
     assert len(payload["rounds"]) == 2
     assert payload["rounds"][-1]["ranking_top10"] == ["G2", "G1", "G3"]
+
+
+def test_explicit_oversized_prefix_fails_before_evaluation(tmp_path):
+    with pytest.raises(ValueError, match="proposal_top_k"):
+        _run_prepared_demo(
+            _prepared(tmp_path),
+            run_dir=tmp_path / "run",
+            runtime=None,
+            evaluator=None,
+            rounds=1,
+            model="test",
+            proposal_top_k=99,
+        )
+    assert not (tmp_path / "run").exists()

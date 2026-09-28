@@ -329,3 +329,19 @@ def test_invalid_target_identity_fails_during_config_parse(tmp_path, field, inva
         GeneDiscoveryRunConfig.from_mapping(
             raw, source=tmp_path / "gene.yaml", validate_inputs=False
         )
+
+
+def test_pi_provider_roundtrips_in_gene_recipe(tmp_path):
+    raw = _run_mapping(tmp_path)
+    raw["runtime"]["agent"] = "pi"
+    raw["runtime"]["session"]["provider"] = "deepseek"
+    parsed = GeneDiscoveryRunConfig.from_mapping(
+        raw, source=tmp_path / "gene.yaml", validate_inputs=False
+    )
+    assert parsed.agent == "pi"
+    assert parsed.provider == "deepseek"
+    roundtrip = GeneDiscoveryRunConfig.from_mapping(
+        parsed.to_mapping(), source=tmp_path / "gene.yaml", validate_inputs=False
+    )
+    assert roundtrip.provider == parsed.provider
+    assert roundtrip.digest == parsed.digest
