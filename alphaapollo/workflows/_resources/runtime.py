@@ -545,6 +545,7 @@ def _external_session_options(
         declared[BRIDGE_SERVER_NAME] = alphaapollo_bridge(
             tool_ids=tool_ids,
             tool_socket=TOOL_SOCKET_NAME,
+            tool_result_feedback=tool_result_feedback,
         )
     elif environment_backed:
         from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (

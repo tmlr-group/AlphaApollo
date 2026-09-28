@@ -1016,8 +1016,12 @@ def write_trajectory_projection(
                 external_usage_once and turn_position < len(agent.turns) - 1 and not usage
             )
             if usage_expected:
-                prompt_tokens, prompt_error = _token_count(usage, "prompt_tokens")
-                completion_tokens, completion_error = _token_count(usage, "completion_tokens")
+                prompt_tokens, prompt_error = _response_token_count(
+                    turn.generation_response, usage, "prompt_tokens"
+                )
+                completion_tokens, completion_error = _response_token_count(
+                    turn.generation_response, usage, "completion_tokens"
+                )
             else:
                 prompt_tokens = completion_tokens = 0
                 prompt_error = completion_error = None
@@ -1096,7 +1100,28 @@ def _trajectory_event(
     }
 
 
-def _token_count(usage: Mapping[str, Any], key: str) -> tuple[int, str | None]:
+def _response_token_count(
+    response: object, usage: Mapping[str, Any], key: str
+) -> tuple[int, str | None]:
+    metadata = getattr(response, "backend_metadata", None)
+    if not isinstance(metadata, Mapping) or "usage_by_message" not in metadata:
+        return _token_count(usage, key)
+    messages = metadata["usage_by_message"]
+    if isinstance(messages, (str, bytes)) or not isinstance(messages, Sequence) or not messages:
+        return 0, f"model_usage.{key}: provider message usage is not a non-empty sequence"
+    total = 0
+    errors = []
+    for index, message_usage in enumerate(messages):
+        count, error = _token_count(message_usage, key)
+        total += count
+        if error is not None:
+            errors.append(f"message[{index}]: {error}")
+    return total, "; ".join(errors) or None
+
+
+def _token_count(usage: object, key: str) -> tuple[int, str | None]:
+    if not isinstance(usage, Mapping):
+        return 0, f"model_usage.{key}: provider usage is not a mapping"
     candidates = _TOKEN_COUNT_KEYS.get(key, (key,))
     present = [(name, usage[name]) for name in candidates if name in usage]
     if not present:
@@ -1104,7 +1129,28 @@ def _token_count(usage: Mapping[str, Any], key: str) -> tuple[int, str | None]:
     invalid = [name for name, value in present if not _is_token_count(value)]
     if invalid:
         return 0, f"model_usage.{key}: provider returned invalid fields {invalid}"
-    values = {int(value) for _, value in present}
+    totals = []
+    for name, value in present:
+        # Anthropic and Pi report cache reads/writes separately from uncached
+        # input; canonical prompt_tokens (and Codex input_tokens) already total
+        # their input. Normalize each alias before checking they agree.
+        cache_keys = ()
+        if key == "prompt_tokens":
+            if name == "input_tokens":
+                cache_keys = ("cache_creation_input_tokens", "cache_read_input_tokens")
+            elif name == "input":
+                cache_keys = ("cacheWrite", "cacheRead")
+        if any(field in usage for field in cache_keys):
+            invalid_cache = [field for field in cache_keys if not _is_token_count(usage.get(field))]
+            if invalid_cache:
+                return (
+                    0,
+                    f"model_usage.{key}: provider returned missing or invalid "
+                    f"fields {invalid_cache}",
+                )
+            value += sum(usage[field] for field in cache_keys)
+        totals.append(value)
+    values = set(totals)
     if len(values) != 1:
         names = [name for name, _ in present]
         return 0, f"model_usage.{key}: provider returned conflicting fields {names}"

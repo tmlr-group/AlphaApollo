@@ -525,6 +525,34 @@ def test_real_math_tools_workflow_runs_canonical_geometry_and_retains_candidate(
             backend.release()
 
 
+@pytest.mark.parametrize(
+    ("agent", "reuse"), [("codex", False), ("claude_code", False), ("pi", False), ("codex", True)]
+)
+@pytest.mark.parametrize("feedback", ["raw", "guided"])
+def test_math_tool_feedback_reaches_runtime_owned_mcp(
+    agent: str, reuse: bool, feedback: str
+) -> None:
+    resource = ResourceConfig(
+        type="external",
+        options={
+            "agent": agent,
+            "model": "fixture-model",
+            "environment_mode": MODE,
+            "tool_result_feedback": feedback,
+            "reuse_workspace": reuse,
+            "reuse_session": reuse,
+        },
+    )
+    session = _external_session_options(
+        resource, ("python_execute",), where="solver", environment_backed=True
+    )
+    args = session["mcp_servers"]["alphaapollo"]["args"]
+    assert args[args.index("--tool-socket") + 1] == ".alphaapollo-tools.json"
+    assert args[args.index("--tool-result-feedback") + 1] == feedback
+    if reuse:
+        assert session["continuation"] is True
+
+
 @pytest.mark.parametrize("mode", ["final_response", MODE])
 def test_math_codex_continuation_reaches_session_options(mode: str) -> None:
     resource = _config().runtimes["solver"]

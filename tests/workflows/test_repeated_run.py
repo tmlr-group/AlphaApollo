@@ -298,6 +298,43 @@ def test_fresh_batch_returns_partial_usage_evidence_in_memory(
             0,
             True,
         ),
+        (
+            {
+                "input_tokens": 4,
+                "cache_creation_input_tokens": 3245,
+                "cache_read_input_tokens": 55095,
+                "output_tokens": 145,
+            },
+            "complete",
+            58344,
+            False,
+        ),
+        ({"input": 4, "cacheWrite": 5, "cacheRead": 6, "output": 2}, "complete", 15, False),
+        (
+            {"prompt_tokens": 15, "input": 4, "cacheWrite": 5, "cacheRead": 6, "output": 2},
+            "complete",
+            15,
+            False,
+        ),
+        (
+            {"prompt_tokens": 4, "input": 4, "cacheWrite": 5, "cacheRead": 6, "output": 2},
+            "partial",
+            0,
+            True,
+        ),
+        (
+            {
+                "input_tokens": 4,
+                "cache_creation_input_tokens": -1,
+                "cache_read_input_tokens": 5,
+                "output_tokens": 2,
+            },
+            "partial",
+            0,
+            True,
+        ),
+        ({"input": 4, "cacheWrite": True, "cacheRead": 5, "output": 2}, "partial", 0, True),
+        ({"input": 4, "cacheRead": 5, "output": 2}, "partial", 0, True),
     ],
 )
 def test_canonical_usage_projection_distinguishes_zero_from_missing_or_invalid(
@@ -1500,3 +1537,102 @@ def test_scored_run_accepts_an_environment_without_in_loop_grading(tmp_path: Pat
     config = parse_run_config(raw)
     workflow_resources.validate_composition_config(config)
     assert config.environment.options["max_steps"] == 4
+
+
+@pytest.mark.parametrize(
+    ("provider", "fixture_name", "expected_prompt", "expected_completion"),
+    [
+        ("pi", "pi_bash_stream.jsonl", 1500, 128),
+        ("claude_code", "claude_code_bash_stream.jsonl", 58344, 145),
+    ],
+)
+def test_recorded_external_usage_projects_every_message_and_cached_input(
+    tmp_path: Path, provider: str, fixture_name: str, expected_prompt: int, expected_completion: int
+) -> None:
+    from alphaapollo.common.generation import SamplingOptions
+    from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+    from alphaapollo.reasoning.runtime.external.agents.claude_code import parse_stream_json
+    from alphaapollo.reasoning.runtime.external.agents.pi import parse_mode_json
+    from alphaapollo.reasoning.runtime.external_agent_runtime import project_outcome
+
+    fixture = Path(__file__).parents[1] / "reasoning/runtime/fixtures" / fixture_name
+    parser = parse_mode_json if provider == "pi" else parse_stream_json
+    agent = project_outcome(
+        AgentTask(task_id="native-usage", system="system", prompt="problem"),
+        parser(fixture.read_text()),
+        agent=provider,
+        model="fixture",
+        sampling=SamplingOptions(temperature=1.0, max_tokens=4096),
+    )
+    outcome = WorkflowResult(
+        input_id="native-usage",
+        workflow_name="usage",
+        steps=(StepResult("native-usage", "solve", "solver", 1, 0, agent),),
+        output=agent,
+        selected_step_id="solve",
+        selected_branch_index=0,
+        status="completed",
+    )
+    path = tmp_path / "trajectory.jsonl"
+    projection_module.write_trajectory_projection(outcome, path, session_id="native-usage")
+    metrics = materialize_trajectory_metrics({}, path)
+    assert metrics["prompt_tokens"] == expected_prompt
+    assert metrics["completion_tokens"] == expected_completion
+    assert metrics["metrics_evidence_status"] == "complete"
+    assert metrics["solver_tool_calls"] == 1
+
+
+@pytest.mark.parametrize(
+    ("message_usages", "expected_prompt", "expected_completion"),
+    [
+        ([None, {"input": 10, "output": 2}], 10, 2),
+        ([{"input": 1, "output": 1}, {"output": 2}], 1, 3),
+        ([{"input": True, "output": -1}, {"input": 10, "output": 2}], 10, 2),
+        (
+            [
+                {"input": 1, "prompt_tokens": 2, "output": 3},
+                {"input": 2, "prompt_tokens": 1, "output": 4},
+            ],
+            0,
+            7,
+        ),
+    ],
+)
+def test_external_per_message_usage_gaps_survive_aggregation(
+    tmp_path: Path, message_usages: list, expected_prompt: int, expected_completion: int
+) -> None:
+    from alphaapollo.common.generation import SamplingOptions
+    from alphaapollo.reasoning.runtime.agent_runtime import AgentTask
+    from alphaapollo.reasoning.runtime.external.agents.pi import parse_mode_json
+    from alphaapollo.reasoning.runtime.external_agent_runtime import project_outcome
+
+    rows = [
+        {
+            "type": "message_end",
+            "message": {"role": "assistant", "content": f"message {index}", "usage": usage},
+        }
+        for index, usage in enumerate(message_usages)
+    ] + [{"type": "agent_settled"}]
+    agent = project_outcome(
+        AgentTask(task_id="usage-gaps", system="system", prompt="problem"),
+        parse_mode_json("\n".join(json.dumps(row) for row in rows)),
+        agent="pi",
+        model="fixture",
+        sampling=SamplingOptions(temperature=1.0, max_tokens=4096),
+    )
+    outcome = WorkflowResult(
+        input_id="usage-gaps",
+        workflow_name="usage",
+        steps=(StepResult("usage-gaps", "solve", "solver", 1, 0, agent),),
+        output=agent,
+        selected_step_id="solve",
+        selected_branch_index=0,
+        status="completed",
+    )
+    path = tmp_path / "trajectory.jsonl"
+    projection_module.write_trajectory_projection(outcome, path, session_id="usage-gaps")
+    metrics = materialize_trajectory_metrics({}, path)
+    assert metrics["prompt_tokens"] == expected_prompt
+    assert metrics["completion_tokens"] == expected_completion
+    assert metrics["metrics_evidence_status"] == "partial"
+    assert metrics["metrics_evidence_gaps"]

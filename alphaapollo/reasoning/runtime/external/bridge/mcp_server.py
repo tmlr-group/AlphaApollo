@@ -44,8 +44,10 @@ from __future__ import annotations
 import argparse
 import os
 import signal
+import stat
+import sys
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import contextmanager
 
 import anyio
@@ -162,7 +164,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
 
     async def serve() -> None:
-        async with stdio_server() as (read_stream, write_stream):
+        # The SDK's default pipe reader blocks an AnyIO worker on readline.
+        # Cancellation leaves that thread waiting for client EOF at process exit.
+        # Borrow the pipe without closing it, so SIGTERM can finish independently.
+        stdin = None
+        if os.name == "posix" and stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode):
+            stdin = _pipe_lines(sys.stdin.fileno())
+        async with stdio_server(stdin=stdin) as (read_stream, write_stream):
             await server.run(read_stream, write_stream, server.create_initialization_options())
 
     termination_signals: list[int] = []
@@ -176,6 +184,22 @@ def main(argv: Sequence[str] | None = None) -> None:
         bridge.close()
     if termination_signals:
         raise SystemExit(128 + termination_signals[-1])
+
+
+async def _pipe_lines(fd: int) -> AsyncIterator[str]:
+    """Read UTF-8 protocol lines without retaining a blocked worker thread."""
+    pending = b""
+    while True:
+        await anyio.wait_readable(fd)
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            if pending:
+                yield pending.decode("utf-8", errors="replace")
+            return
+        pending += chunk
+        while b"\n" in pending:
+            line, pending = pending.split(b"\n", 1)
+            yield (line + b"\n").decode("utf-8", errors="replace")
 
 
 @contextmanager
