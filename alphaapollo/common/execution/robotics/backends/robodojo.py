@@ -16,11 +16,19 @@ from pathlib import Path
 
 import numpy as np
 
+from alphaapollo.common.execution.robotics.backends.robodojo_protocol import (
+    ACTION_LAYOUT,
+    GPT_AS_POLICY_REVISION,
+    PROTOCOL,
+    ROBODOJO_REVISION,
+)
 from alphaapollo.common.execution.robotics.pose import quaternion
+from alphaapollo.common.execution.robotics.protocol import EEF_POSE_NAMED_ARMS_ACTION
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
     PublicRobotArmState,
     RobotAction,
+    RobotActionCapabilities,
     RobotEpisodeStatus,
     RobotObservation,
     RobotResetResult,
@@ -28,8 +36,6 @@ from alphaapollo.common.execution.robotics.schemas import (
     RobotTransition,
 )
 
-GPT_AS_POLICY_REVISION = "8f3d362b077d8efb77e2a7274d5b2c20e2243846"
-ROBODOJO_REVISION = "ee67a1468510da7624a089164402359f2afc72c8"
 _PROTOCOL_SHA256 = "815c2ee8b6a5086825b057ddeff3261c37411eabd6a2a5541e297307cf3c4942"
 CAMERAS = {
     "cam_high": "fixed_camera",
@@ -73,6 +79,11 @@ class RoboDojoBackend:
         self._observation = None
         self._status = RobotEpisodeStatus(False, False, None, None, 0)
         self._source = None
+        self._finished = False
+
+    def action_capabilities(self):
+        self.observe()
+        return RobotActionCapabilities(ACTION_LAYOUT, frozenset({EEF_POSE_NAMED_ARMS_ACTION}))
 
     def _request(self, op, **args):
         if self._closed or self._poisoned:
@@ -113,6 +124,12 @@ class RoboDojoBackend:
             }
             if any(meta.get(k) != v for k, v in expected.items()):
                 raise ValueError("RoboDojo worker task/embodiment metadata does not match")
+            evaluated = task.backend_metadata.get("protocol") == PROTOCOL
+            if (
+                evaluated
+                and meta.get("max_episode_steps") != task.backend_metadata["max_episode_steps"]
+            ):
+                raise ValueError("RoboDojo native horizon differs from the prepared catalog")
             reply = self._request(
                 "reset",
                 seed=context.initial_state_index,
@@ -133,8 +150,19 @@ class RoboDojoBackend:
             ):
                 raise ValueError("RoboDojo eval_seed/layout_id differs from the prepared task")
             raw = self._active_request("teacher_observation")
-            if raw["instruction"] != task.instruction or reply["instruction"] != task.instruction:
+            if not isinstance(raw["instruction"], str) or not raw["instruction"].strip():
+                raise ValueError("RoboDojo requires a native task instruction")
+            if raw["instruction"] != reply["instruction"] or (
+                not evaluated and raw["instruction"] != task.instruction
+            ):
                 raise ValueError("RoboDojo native instruction differs from the public task prompt")
+            if evaluated:
+                identity = reset_meta.get("evaluation_case", {})
+                if (
+                    identity.get("case_id") != task.backend_metadata["case"]["case_id"]
+                    or identity.get("panel_sha256") != task.backend_metadata["panel_sha256"]
+                ):
+                    raise ValueError("RoboDojo worker did not verify the prepared evaluation case")
             self._source = "student"
             self._observation = self._convert_observation(raw)
             return RobotResetResult(
@@ -184,7 +212,7 @@ class RoboDojoBackend:
             refs.append(ref)
             roles[public] = ref.id
         return RobotObservation(
-            state={"arms": arms},
+            state={"arms": arms, "instruction": raw["instruction"]},
             artifact_refs=tuple(refs),
             timestamp=datetime.now(timezone.utc).isoformat(),
             backend_metadata={
@@ -326,8 +354,14 @@ class RoboDojoBackend:
         if self._closed:
             return
         try:
-            if self._episode_id is not None and not self._poisoned:
-                self._active_request("finish_pilot", reason="apollo_close")
+            self.finish(reason="apollo_close")
         finally:
             self._closed = True
             self._client.close()
+
+    def finish(self, *, reason):
+        if self._episode_id is not None and not self._poisoned and not self._finished:
+            result = self._active_request("finish_pilot", reason=reason)
+            self._finished = True
+            return result
+        return None

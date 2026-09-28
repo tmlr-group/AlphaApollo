@@ -1037,6 +1037,10 @@ def test_all_invalid_robotics_episodes_are_a_failed_run() -> None:
     assert every_run_failed(report) is True
 
 
+def test_no_validated_robotics_records_is_not_a_successful_run() -> None:
+    assert every_run_failed({"type": "robotics_evaluation", "status": "no_validated_records"})
+
+
 def test_robotics_report_rejects_mixed_record_and_method_identity() -> None:
     robot = _robot_record(suite="suite_a", task_index=0, rollout_index=0, correct=True)
     with pytest.raises(ValueError, match="mix Workflow"):

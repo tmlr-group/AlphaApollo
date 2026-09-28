@@ -147,6 +147,7 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
         fatal_error: Callable[[], BaseException | None],
         invalid_episode_retries: int,
         numpy_seed: int | None = None,
+        finish_episode: Callable[[EpisodeResult], EpisodeResult] | None = None,
     ) -> None:
         for name, callback in (
             ("activate_backend", activate_backend),
@@ -176,6 +177,9 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
         self._fatal_error = fatal_error
         self._invalid_episode_retries = invalid_episode_retries
         self._numpy_seed = numpy_seed
+        if finish_episode is not None and not callable(finish_episode):
+            raise TypeError("finish_episode must be callable or None")
+        self._finish_episode = finish_episode
 
     def evaluate(self, episodes: Sequence[EpisodeSpec]) -> list[StoredEpisode]:
         """Return persisted or cached records in schedule order."""
@@ -226,6 +230,10 @@ class RoboticsEvaluator(Generic[StoredEpisode]):
             if fatal is not None:
                 break
         assert result is not None
+        if self._finish_episode is not None:
+            result = self._finish_episode(result)
+            if not isinstance(result, EpisodeResult):
+                raise TypeError("finish_episode must return EpisodeResult")
 
         def elapsed_seconds() -> float:
             """Include persistence work sampled by the storage adapter."""

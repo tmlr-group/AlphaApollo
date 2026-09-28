@@ -1,172 +1,183 @@
-# RoboDojo integration pilot
+# RoboDojo in Apollo
 
-Based on `demo/robotics` at `95fa9c76ec3c63a5f917dcaa0d988323003833b2`.
-This first integration runs one ordinary Apollo Workflow episode against an
-externally launched RoboDojo worker. GPT can alternate `control_arm` and
-`vla_act` in that episode. No simulator or paid model evaluation was launched
-while implementing it; CPU tests use constructed RPC and policy responses.
+RoboDojo supports standard dataset preparation and the shared
+`robotics_evaluation` entry point for Direct VLA and a single Agent. Each
+episode acquires a fresh native worker and Pi0.5 server, verifies the native
+outcome, and releases both before the next case. This targets GPT-as-Policy's
+60-case panel; it does not claim a certified leaderboard score.
 
-## Ownership and supported path
+## Ownership
 
 ```mermaid
 flowchart TD
-  GPT[GPT planner / existing Codex runtime] --> Tools[control_arm and vla_act]
-  Tools --> Episode[Apollo RobotEnvironment and BackendRobotEpisode]
-  Episode --> Backend[RoboDojoBackend]
-  Backend --> RPC[Native GPT-as-Policy RPC worker]
-  RPC --> Sim[RoboDojo / Isaac Sim / dual ARX-X5]
-  Sim --> Obs[Three RGB views and measured left/right arm state]
-  Obs --> Episode
-  Episode --> GPT
-  Tools --> Policy[RoboDojoOpenPIAdapter / native pi05 server]
-  Policy --> Episode
+  Prep[prepare_robodojo: catalog and asset hashes] --> Data[PreparedDataset: public tasks / private cases]
+  Data --> Plan[Profile and shared episode plan]
+  Plan --> Eval[RoboticsEvaluator and controller]
+  Eval --> Method[Direct VLA or single Agent]
+  Method --> Actions[vla_act / control_arm]
+  Actions --> Eval
+  Eval --> Owner[Episode resource owner]
+  Owner --> Worker[Fresh RoboDojo worker / Isaac Sim]
+  Owner --> Policy[Fresh native Pi0.5 server]
+  Worker --> Obs[Three images and measured dual-arm state]
+  Obs --> Method
+  Owner --> Evidence[Native outcome, files and hashes]
+  Evidence --> Report[Shared episode.json and report.json]
 ```
 
-`control_arm` keeps its name. On this backend its schema requires explicit
-`targets.left` and `targets.right`, each containing `position`,
-`quaternion_xyzw`, and `gripper_closed`. Existing single-arm backends retain
-their original flat arguments. Both targets execute in one native step, with
-robot-only IK recomputed each step. A call accepts 1–10 steps and each target
-is limited to 0.05 m / 0.35 rad from the current measured pose.
+- `backends/robodojo.py`: simulator RPC, measured observations and capabilities.
+- `backends/robodojo_protocol.py`: pinned task catalog and native action layout.
+- `vla/adapters/robodojo_openpi.py`: policy input/output transformation.
+- `workflows/_robotics/robodojo.py`: process acquisition, deadlines and cleanup.
+- The common controller owns all physical steps and the step budget.
 
-`vla_act` runs inference immediately and executes up to 10 actions per call.
-The native policy returns 50×14 actions; Apollo exposes prefixes through its
-existing bounded VLA provider. State/action order is left six joint angles,
-left gripper opening, right six joint angles, right gripper opening. Openings
-stay continuous in [0,1], where 0 is closed. They are not metre-valued finger
-positions. All motion goes through the same Episode and step budget.
+`control_arm` retains its generic name. Its dual-arm schema requires
+`targets.left` and `targets.right`, each with `position`, `quaternion_xyzw`
+and `gripper_closed`. Both targets execute in one native step, with robot-only
+IK recomputed each step. Calls allow 1–10 steps; targets are limited to
+0.05 m / 0.35 rad from the current measured pose. Positions are absolute in
+`environment_origin`; Apollo converts XYZW to native WXYZ at the IK boundary.
 
-The stored and displayed images remain upright, without LIBERO's flips.
-`cam_high`, `cam_left_wrist`, `cam_right_wrist` become `fixed_camera`,
-`left_wrist_camera`, `right_wrist_camera`. The policy receives the original
-RGB in CHW order; its server owns preprocessing and normalization. Robot
-poses use the native `environment_origin` frame. Apollo exposes XYZW and
-converts it back to WXYZ at the native IK boundary. Neither images nor poses
-are relabelled as LIBERO data.
+`vla_act` executes bounded prefixes of the native 50×14 policy chunk.
+The Agent recipe permits up to 15 actions per call; Direct replans every 10
+steps. Joint/action order is left six joints, left gripper, right six joints,
+right gripper. Openings remain continuous in [0,1], with 0 closed. Public
+capabilities distinguish this layout and dual-arm pose control from single-arm
+world-frame control before execution.
 
-The upstream worker owns task success, reset settling and native recording.
-One acknowledged action is one budgeted native step. Observation and IK
-requests do not consume steps. A lost/malformed motion ACK invalidates the
-connection; Apollo never retries that action. Native success is absent until
-a terminal response. An Apollo budget cutoff is not native completion.
+Images remain upright RGB at native 640×480. `cam_high`, `cam_left_wrist`,
+`cam_right_wrist` map to `fixed_camera`, `left_wrist_camera`,
+`right_wrist_camera`. The policy receives CHW RGB; its server owns resizing
+and normalization. Public observations contain images, measured robot state
+and the native instruction. Layouts, support trajectories and goal internals
+remain private.
 
-## Fixed compatibility target
+## Sources and panel
 
-- GPT-as-Policy: [`8f3d362b`](https://github.com/anonymous-report-421/GPT-as-Policy/tree/8f3d362b077d8efb77e2a7274d5b2c20e2243846/hybrid_rollout/robodojo).
-- RoboDojo revision: `ee67a1468510da7624a089164402359f2afc72c8`.
-- Policy config: `pi05_base_aloha_full_sim_arx-x5_seed_0`.
-- Native checkpoint: `RoboDojo-sim-arx_x5-joint-0/59999`, using its native
-  `arx_x5_sim` normalization assets. A LIBERO/RoboCasa checkpoint is incompatible.
+- GPT-as-Policy: [8f3d362b](https://github.com/anonymous-report-421/GPT-as-Policy/tree/8f3d362b077d8efb77e2a7274d5b2c20e2243846/hybrid_rollout/robodojo).
+- RoboDojo: `ee67a1468510da7624a089164402359f2afc72c8`.
+- Native OpenPI: `432f82b1758c5b1202e42a3dfe014546dbc50871`.
+- Policy: `pi05_base_aloha_full_sim_arx-x5_seed_0`, checkpoint
+  `RoboDojo-sim-arx_x5-joint-0/59999`, with native `arx_x5_sim` normalization.
+  LIBERO/RoboCasa checkpoints are incompatible.
 - RPC codec SHA256: `815c2ee8b6a5086825b057ddeff3261c37411eabd6a2a5541e297307cf3c4942`.
 
-Apollo loads that exact local RPC codec from `source_checkout`, without
-altering `sys.path`. This verifies the codec, **not the remote simulator
-installation**. The native pi05 server reports a checkpoint digest and an
-inference counter. Apollo checks both, requires an unused server, and records
-`formal_provenance_verified: false`; this is not Apollo's canonical OpenPI
-source/checkpoint handshake. Each episode needs a fresh simulator worker and
-a fresh policy server to match the upstream policy RNG lifecycle.
+The packaged `robodojo/panel60_v1` Profile covers ten task families, six cases
+each. `simulator_seed` selects published layout **group** 0, 1 or 2; it is
+not a physics PRNG seed. The packaged Profile selects group 0. Native startup
+and each fresh policy use seed 0, without a warm-up inference.
 
-`providers.vla.options.startup_timeout_s` defaults to 30 seconds and covers
-connection attempts, the WebSocket handshake and the initial metadata frame
-together. Startup failure closes any acquired socket. Client heartbeat timeouts
-are disabled because first JAX compilation blocks the native server event loop;
-Apollo still enforces the tool inference timeout and never retries failed inference.
+| Task | Native step limit | Cases |
+|---|---:|---|
+| organize_table | 1000 | standard layouts 0–5 |
+| classify_objects_by_language | 1100 | standard layouts 0–5 |
+| imitate_sorting_sequence | 1600 | standard layouts 0–5 |
+| arrange_largest_number | 1050 | standard 0–2, random 0–2 |
+| pack_objects_into_box | 1300 | standard 0–2, random 0–2 |
+| classify_objects | 1100 | standard layouts 0–5 |
+| build_tower | 1050 | standard layouts 0–5 |
+| make_kong | 600 | standard layouts 0–5 |
+| fold_clothes | 500 | standard 0–2, random 0–2 |
+| put_bottles_into_dustbin | 700 | standard layouts 0–5 |
 
-## Preparing one run
+Prepared rollout indices are 0–5. For the generalization tasks, indices 3–5
+select the random variant's layouts 0–2. The plan records native layout
+separately. Native numerical file ordering determines layout identity, not
+an assumed filename suffix. Preparation checks native horizons and freezes
+source, layout and support-trajectory hashes. Runtime verifies the complete
+panel before launching a service.
 
-Use the previously provisioned upstream Isaac Sim and policy environments.
-Apollo itself needs `pip install -e '.[mcp,robodojo-client]'` plus the
-`openpi_client` supplied by the pinned native OpenPI environment. Do not
-replace the worker's Isaac dependencies with Apollo's Python environment.
-The client extra requires websockets 15.x (tested with 15.0.1) for synchronous
-heartbeat control and bounded metadata reception.
-Keep simulator/policy processes on allocated compute resources and respect
-the host's scheduling rules; the Apollo client can connect through loopback
-SSH forwards. This integration does not start or stop external services.
+## Standard preparation and evaluation
 
-The native modules are
-`hybrid_rollout.robodojo.robodojo_server.server` (port 19113, explicit task,
-`--eval-seed`, `--output`) and
-`hybrid_rollout.robodojo.pi05_server.server` (port 8000, explicit checkpoint,
-`--identity-output`). Launch them using upstream's provisioned environment.
-The pi05 identity JSON supplies the expected `checkpoint_sha256` below.
-
-Prepare one public JSONL row:
-
-```json
-{"task_id":"tower-layout3","instruction":"<exact native task instruction>"}
-```
-
-Prepare a separate private JSONL row:
-
-```json
-{"task_id":"tower-layout3","env_payload":{"benchmark":"robodojo","environment_version":"ee67a1468510da7624a089164402359f2afc72c8","native_task":"build_tower","initial_state_index":3,"simulator_seed":7}}
-```
-
-These are examples of the envelope, not a certified task/seed panel. Here
-`initial_state_index` means the native **layout ID**, while `simulator_seed`
-means the worker's **eval-seed/layout group**. They are different inputs.
-The worker must actually provide that layout. Apollo validates both values
-and the exact native instruction on reset; it never substitutes a guessed
-instruction or silently picks a different layout.
-
-Set:
+Keep the Isaac and policy environments separate from the Apollo client.
+The client needs Apollo's `robodojo-client` extra, pinned native
+`openpi_client`, and `pyarrow` for Parquet output. JSONL is also supported.
+Preparation does not launch a simulator.
 
 ```bash
 export APOLLO_GPT_AS_POLICY_CHECKOUT=/path/to/pinned/GPT-as-Policy
-export APOLLO_ROBODOJO_PUBLIC_TASK=/path/to/public.jsonl
-export APOLLO_ROBODOJO_PRIVATE_TASK=/path/to/private.jsonl
-export APOLLO_ROBODOJO_CHECKPOINT_SHA256='<native-server-identity-digest>'
-export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/path/to/fresh/apollo-output
-export APOLLO_ROBODOJO_STEP_BUDGET=10
+export APOLLO_ROBODOJO_CHECKOUT=/path/to/pinned/RoboDojo
+python -m alphaapollo.data_preprocess.robotics.prepare_robodojo \
+  --source-checkout "$APOLLO_GPT_AS_POLICY_CHECKOUT" \
+  --native-checkout "$APOLLO_ROBODOJO_CHECKOUT" \
+  --eval-seed 0 --output-root /path/to/prepared
+export ALPHAAPOLLO_ROBODOJO_DATASET=/path/to/prepared/robodojo_panel60/v1
 ```
 
-Ten steps is a smoke-test budget, **not a benchmark horizon**. Choose a
-task-appropriate budget before a real evaluation. After services and the
-existing Codex login are ready, the entry point is:
+This writes normal `public/test.parquet`, `private/test.parquet`, a dataset
+manifest and `private/robodojo_panel.json`. Public rows carry task labels;
+the controller obtains the possibly layout-dependent instruction from reset.
+No handwritten task rows are needed.
+
+Provide two trusted launchers forwarding appended arguments with `"$@"`.
+They select allocated GPUs, environments, container binds and camera settings.
+Apollo owns these per-episode arguments:
+
+| Launcher | Native module | Appended arguments |
+|---|---|---|
+| worker | `hybrid_rollout.robodojo.robodojo_server.server` | task, eval-seed, output, port, eval-manifest, case-file |
+| policy | `hybrid_rollout.robodojo.pi05_server.server` | checkpoint, host, port, identity-output |
+
+Workers must see the same sources, assets and output paths inside the
+container. Git is required for native source verification. The tested
+read-only Isaac image uses a read-only host Git binary bind and external
+dependency/cache directories. Launchers stay in Apollo-owned process groups:
+use `exec`, not detached background services. On Slurm, run the evaluator
+and both services inside one allocated compute-node job.
 
 ```bash
+export APOLLO_ROBODOJO_WORKER_LAUNCHER=/path/to/worker-launcher.sh
+export APOLLO_ROBODOJO_POLICY_LAUNCHER=/path/to/policy-launcher.sh
+export APOLLO_ROBODOJO_CHECKPOINT=/path/to/checkpoint/59999
+export APOLLO_ROBODOJO_CHECKPOINT_SHA256='<native checkpoint identity digest>'
+export ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT=/path/to/fresh/artifacts
+export ALPHAAPOLLO_ROBOTICS_RUN_DIR=/path/to/fresh/run
 python -m alphaapollo.workflows.main \
-  --config examples/robotics/configs/runs/robodojo_gpt_hybrid.yaml
+  --config examples/robotics/configs/runs/robodojo_pi05_direct.yaml
 ```
 
-This configuration grants only the two action tools, uses GPT-6 Astra with
-low reasoning effort, and has `samples=1`, `limit=1`, `concurrency=1`,
-`resume=false`. Composition rejects attempts to reuse the worker for a batch.
-The model never receives the private task envelope. Apollo writes its normal
-Workflow results, trajectories and content-addressed image artifacts; retain
-the native worker output directory as well for native actions, video and
-`evaluation_outcome.json`.
+For Agent + VLA, select `robodojo_pi05_agentic.yaml` and set
+`ALPHAAPOLLO_AGENT_BASE_URL`, `ALPHAAPOLLO_AGENT_API_KEY` and
+`ALPHAAPOLLO_AGENT_MODEL` to a vision/tool-capable OpenAI-compatible model.
+It grants `control_arm`, `vla_act` and `finish`. Provider-specific thinking
+options belong in `sampling.provider_options.extra_body`.
 
-## Remaining validation and extensions
+Coverage accepts task UIDs, e.g. `robodojo:6:build_tower`, and rollout indices.
+For a short smoke, copy the resolved Profile under a distinct `profile_id`
+and reduce its horizon ceiling. Actual episode budget is the smaller of
+that ceiling and the native task limit. Changing layout group also requires
+a distinct Profile ID and a matching prepared dataset.
 
-- Isaac rendering, real IK/contact, real policy inference and real GPT
-  dispatch still need a live smoke test once the server environment is ready.
-- The supplied path is immediate hybrid control. Apollo's existing GPT
-  **proposal → review → edit** recipe is currently single-arm and is not
-  enabled here. Native `fk_preview` exists, but a dual-arm proposal/edit
-  contract is still needed before claiming alignment with that upstream mode.
-- Formal task panels, native partial-score aggregation, verified remote
-  provenance, per-episode worker launch/restart and batch orchestration remain
-  outside this first pilot. There is deliberately no formal evaluation
-  profile or published benchmark score for this integration.
-- SAM3, depth grounding, extra embodiments and cross-episode memory are not
-  enabled by this recipe.
+## Lifecycle, evidence and limitations
 
-The CPU tests cover dual-arm schema selection, three-view feedback, unflipped
-policy inputs, unit/frame conversion, continuous grippers, native step
-accounting, terminal stop, source switching, stale commands, reset identity,
-and invalidation after uncertain motion. They do not establish simulator
-correctness or benchmark reproducibility.
+Concurrency is 1, resume is false and invalid retries are 0. Workflow graphs,
+formal scope, single-arm reviewed GPT-6 tools, SAM3 and unsupported motion
+tools fail at preflight. The older `robodojo_gpt_hybrid.yaml` ordinary-Workflow
+pilot still accepts one externally owned worker; it is a separate entry point.
 
-Run the CPU contract tests with:
+Each case starts a fresh policy at inference index 0. Worker startup, policy
+connection/metadata, inference and shutdown have deadlines. Heartbeat timeout
+is disabled for first JAX compilation; Apollo's inference deadline remains.
+Uncertain motions are never retried. A failed policy persists the invalid
+episode, closes both services and aborts later episodes.
 
-```bash
-python -m pytest -q tests/common/execution/robotics/test_robodojo_backend.py tests/workflows/test_robodojo.py
-```
+Apollo flushes `finish_pilot` before releasing the worker. Episode execution
+evidence records native file paths/digests, policy metadata, cleanup errors
+and `evaluation_outcome.json`. Keep `native/<episode-digest>/worker/` for
+native action records and video; reset metadata points there. Apollo image
+artifacts and trajectories use their standard stores.
 
-These tests do not launch Isaac Sim or a paid model. A live smoke test must
-validate rendering, IK/contact and policy inference before using this pilot
-for evaluation. The PR records the checks run against the current base and
-any environment limitations.
+Only native-completed, eligible cases with matching Apollo/native success
+contribute to success rate. Native-invalid layouts, runtime errors, missing
+or mismatched evidence and budget-censored cases remain invalid. Resource
+finalization has its own failure stage; it does not fabricate a Driver error.
+Native completed failure is a measurement; an early Apollo cutoff is not.
+Runs without scoreable episodes exit nonzero and report an unavailable rate.
+Native partial scores remain evidence and are not aggregated as another metric.
+
+The local codec and panel contents are checked. The external launch recipe
+and server-reported implementation/checkpoint metadata remain diagnostic
+provenance, not Apollo's certified OpenPI handshake. Fixed seeds do not
+guarantee bit-identical physics across hardware. The upstream dual-arm
+proposal/review/edit mode and formal benchmark certification remain outside
+this integration.

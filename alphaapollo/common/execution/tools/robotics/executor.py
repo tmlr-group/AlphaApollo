@@ -154,6 +154,12 @@ class RoboticsToolExecutor:
         if executor is None:
             raise ValueError(f"no robotics executor for {request.tool_id!r}")
         requirements = self._action_requirements.get(request.tool_id)
+        if requirements is CONTROL_ARM_ACTION_REQUIREMENTS and "targets" in request.arguments:
+            from alphaapollo.common.execution.robotics.protocol import EEF_POSE_NAMED_ARMS_ACTION
+
+            requirements = RobotActionRequirements(
+                source="control_arm", semantic_actions=frozenset({EEF_POSE_NAMED_ARMS_ACTION})
+            )
         if requirements is not None:
             from alphaapollo.common.execution.robotics.evidence import occurrence
 

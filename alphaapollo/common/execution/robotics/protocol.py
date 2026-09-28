@@ -36,6 +36,9 @@ _ROBOT_EPISODE_MARKER = "_alphaapollo_robot_episode_capability"
 _ROBOT_EPISODE_METHODS = ("reset", "observe", "execute", "status", "close")
 _ROBOT_INSPECTION_METHODS = ("camera_metadata", "camera_names", "back_project")
 _MISSING = object()
+EEF_POSE_NAMED_ARMS_ACTION = (
+    "eef_pose.named_arms.environment_origin_m.quaternion_xyzw.gripper_closed_bool.v1"
+)
 
 
 class RobotProtocolError(RuntimeError):

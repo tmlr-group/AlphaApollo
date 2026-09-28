@@ -78,7 +78,16 @@ def _robodojo_options(value: object) -> dict:
     options = dict(
         _closed_options(
             value,
-            allowed={"source_checkout", "host", "port", "timeout_s"},
+            allowed={
+                "source_checkout",
+                "host",
+                "port",
+                "timeout_s",
+                "native_checkout",
+                "evaluation_panel",
+                "worker_command",
+                "startup_timeout_s",
+            },
             required={"source_checkout", "host", "port"},
             where="environment.options.backend.options",
         )
@@ -102,6 +111,8 @@ def _robodojo_robot_backend(value: object, *, artifact_store: object) -> object:
 
     resource = _nested_resource(value, where="environment.options.backend")
     options = _robodojo_options(resource.options)
+    if set(options) - {"source_checkout", "host", "port", "timeout_s"}:
+        raise ConfigError("Managed RoboDojo worker options require robotics_evaluation mode")
     client = connect_robodojo(**options)
     try:
         return RoboDojoBackend(client=client, artifact_store=artifact_store)

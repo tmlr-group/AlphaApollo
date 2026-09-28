@@ -806,9 +806,9 @@ Use the `robocasa365_openpi_pi05_direct.yaml` or
 datasets must be rebuilt. Evaluation is serial; begin at rollout zero and do
 not resume a partially consumed task stream.
 
-## RoboDojo integration pilot
+## RoboDojo evaluation
 
-The [RoboDojo guide](ROBODOJO.md) describes the single-episode GPT hybrid
-Workflow using the existing `control_arm` and `vla_act` names. It connects to
-the pinned external native worker and pi05 server. Dual-arm contracts have CPU
-tests; live Isaac Sim and formal benchmark evaluation remain unverified.
+The [RoboDojo guide](ROBODOJO.md) describes standard panel preparation and
+shared Direct/Agent evaluation using `control_arm` and `vla_act`. Each episode
+owns a fresh native worker and Pi0.5 server. Budget-censored short tests are
+excluded from success rates; formal benchmark certification remains unsupported.

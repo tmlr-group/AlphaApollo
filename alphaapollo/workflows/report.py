@@ -73,6 +73,8 @@ def every_run_failed(report: Mapping[str, Any]) -> bool:
     """
 
     if report.get("type") == "robotics_evaluation":
+        if report.get("status") == "no_validated_records":
+            return True
         suites = report.get("suites") or {}
         total = int((report.get("provenance") or {}).get("n_records", 0))
         invalid = sum(int(summary.get("invalid_episodes", 0)) for summary in suites.values())
