@@ -154,7 +154,7 @@ def validate_config(config):
         )
     elif config.driver.type == "agent":
         spec = methods._validate_agent_method_options(config)
-        if spec.gpt6_review:
+        if spec.vla_review:
             raise ConfigError(
                 "RoboDojo does not support the single-arm reviewed VLA control method"
             )

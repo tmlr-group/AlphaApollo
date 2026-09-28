@@ -340,8 +340,10 @@ def test_agent_recipe_publishes_dual_arm_tools_and_rejects_single_arm_review(pre
     validate_composition_config(parse_run_config(raw))
     runtime = raw["runtimes"]["robot_agent"]["options"]
     runtime["model"] = "gpt-6-astra"
+    validate_composition_config(parse_run_config(raw))
     runtime["tools"] = ["control_arm", "vla_act"]
-    with pytest.raises(ConfigError, match="gpt6_review"):
+    raw["driver"]["options"]["vla_review"] = True
+    with pytest.raises(ConfigError, match="single-arm reviewed"):
         validate_composition_config(parse_run_config(raw))
 
 

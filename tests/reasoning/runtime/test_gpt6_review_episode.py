@@ -200,7 +200,7 @@ def test_reviewed_vla_switches_controls_without_replaying_or_leaking_provenance(
         runtime_max_turns=12,
         tool_ids=("control_arm", "vla_act"),
         image_frame="libero_policy",
-        gpt6_review=True,
+        vla_review=True,
     )
     runtime = AlphaApolloAgentRuntime(
         planner,

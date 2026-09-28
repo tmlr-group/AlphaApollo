@@ -139,8 +139,9 @@ python -m alphaapollo.workflows.main \
 For Agent + VLA, select `robodojo_pi05_agentic.yaml` and set
 `ALPHAAPOLLO_AGENT_BASE_URL`, `ALPHAAPOLLO_AGENT_API_KEY` and
 `ALPHAAPOLLO_AGENT_MODEL` to a vision/tool-capable OpenAI-compatible model.
-It grants `control_arm`, `vla_act` and `finish`. Provider-specific thinking
-options belong in `sampling.provider_options.extra_body`.
+It grants `control_arm`, `vla_act` and `finish`. The shared Agent evaluator
+requires empty `sampling.provider_options` so its method identity covers
+all result-affecting sampling settings.
 
 Coverage accepts task UIDs, e.g. `robodojo:6:build_tower`, and rollout indices.
 For a short smoke, copy the resolved Profile under a distinct `profile_id`
@@ -151,7 +152,7 @@ a distinct Profile ID and a matching prepared dataset.
 ## Lifecycle, evidence and limitations
 
 Concurrency is 1, resume is false and invalid retries are 0. Workflow graphs,
-formal scope, single-arm reviewed GPT-6 tools, SAM3 and unsupported motion
+formal scope, single-arm reviewed VLA tools, SAM3 and unsupported motion
 tools fail at preflight. The older `robodojo_gpt_hybrid.yaml` ordinary-Workflow
 pilot still accepts one externally owned worker; it is a separate entry point.
 

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -64,7 +63,7 @@ class _AgentMethodSpec:
     tool_ids: tuple[str, ...]
     perception: providers._PerceptionSpec | None
     pi_configured_default: bool
-    gpt6_review: bool
+    vla_review: bool
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
 
@@ -89,53 +88,31 @@ def _agent_limits(options: Mapping[str, Any]) -> tuple[int, int | float | None]:
     return maximum, timeout
 
 
-def _uses_gpt6_review(model: str, tool_ids: Sequence[str]) -> bool:
-    """Require an exact GPT-6 family identifier and both robot action grants.
-
-    Provider aliases and substring matches do not identify the model. A model
-    label such as ``not-gpt-6-astra`` or ``gpt-60`` must keep ordinary tool
-    behavior, and a GPT-6 agent with only one action tool has no proposal/edit
-    contract to activate.
-    """
-    return re.fullmatch(r"gpt-6(?:-[a-z0-9]+)*", model) is not None and {
-        "control_arm",
-        "vla_act",
-    } <= set(tool_ids)
-
-
-def _resolve_gpt6_policy(
+def _resolve_review_policy(
     options: Mapping[str, Any], runtime: ResourceConfig, tools: Sequence[str]
 ) -> tuple[dict[str, Any], ResourceConfig, bool]:
-    """Select the explicit GPT-6 recipe without changing other models' settings."""
+    """Select the same explicit review contract for every planner model."""
     resolved = _thaw_json(options)
-    runtime_options = _thaw_json(runtime.options)
-    recipe = resolved.pop("gpt6_review", None)
-    if recipe is not None:
-        recipe = _closed_options(
-            recipe,
-            allowed={"system_prompt", "max_vla_actions", "reasoning_effort"},
-            required={"system_prompt", "max_vla_actions", "reasoning_effort"},
-            where="driver.options.gpt6_review",
+    if "gpt6_review" in resolved:
+        raise ConfigError(
+            "driver.options.gpt6_review was removed; use vla_review: true, "
+            "system_prompt and max_vla_actions=15; set reasoning effort on the runtime session"
         )
-        _non_empty_string(recipe["system_prompt"], "driver.options.gpt6_review.system_prompt")
-        if type(recipe["max_vla_actions"]) is not int or recipe["max_vla_actions"] != 15:
-            raise ConfigError("driver.options.gpt6_review.max_vla_actions must be 15")
-        if recipe["reasoning_effort"] not in ("low", "xhigh"):
-            raise ConfigError("driver.options.gpt6_review.reasoning_effort must be low or xhigh")
-    selected = _uses_gpt6_review(runtime_options["model"], tools)
-    if not selected:
+    enabled = resolved.pop("vla_review", False)
+    if type(enabled) is not bool:
+        raise ConfigError("driver.options.vla_review must be a boolean")
+    if not enabled:
         return resolved, runtime, False
-    if recipe is None:
-        raise ConfigError("GPT-6 with both action tools requires driver.options.gpt6_review")
     if set(tools) != {"control_arm", "vla_act"}:
-        raise ConfigError("GPT-6 review grants exactly control_arm and vla_act")
-    if runtime.type != "external" or runtime_options.get("agent") != "codex_app_server":
-        raise ConfigError("GPT-6 review requires the persistent codex_app_server runtime")
-    session = runtime_options.setdefault("session", {})
-    session["reasoning_effort"] = recipe["reasoning_effort"]
-    resolved["system_prompt"] = recipe["system_prompt"]
-    resolved["max_vla_actions"] = recipe["max_vla_actions"]
-    return resolved, replace(runtime, options=runtime_options), True
+        raise ConfigError("VLA review grants exactly control_arm and vla_act")
+    if runtime.type == "external" and runtime.options.get("agent") not in {
+        "pi",
+        "codex_app_server",
+    }:
+        raise ConfigError("VLA review requires external pi or codex_app_server, or alphaapollo")
+    if resolved.get("max_vla_actions") != 15:
+        raise ConfigError("driver.options.vla_review requires max_vla_actions=15")
+    return resolved, runtime, True
 
 
 def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
@@ -152,6 +129,7 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
             "perception",
             "image_frame",
             "gpt6_review",
+            "vla_review",
         },
         required={"runtime", "system_prompt"},
         where="driver.options",
@@ -170,15 +148,15 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
         granted = validate_evaluation_tool_ids(tools)
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"runtime {runtime_name!r}.options.tools is invalid: {exc}") from exc
-    driver_options, runtime, gpt6_review = _resolve_gpt6_policy(driver_options, runtime, granted)
-    if gpt6_review:
+    driver_options, runtime, vla_review = _resolve_review_policy(driver_options, runtime, granted)
+    if vla_review:
         max_vla_actions = driver_options["max_vla_actions"]
-    if gpt6_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
-        raise ConfigError("GPT-6 review requires evaluation_profile.prediction_horizon in 1..50")
+    if vla_review and not 1 <= config.evaluation_profile.prediction_horizon <= 50:
+        raise ConfigError("VLA review requires evaluation_profile.prediction_horizon in 1..50")
     runtime_options = _thaw_json(runtime.options)
-    if gpt6_review and config.memory is not None:
+    if vla_review and config.memory is not None:
         raise ConfigError(
-            "GPT-6 review uses only current-episode history; remove cross-episode memory"
+            "VLA review uses only current-episode history; remove cross-episode memory"
         )
     # Perception is an Agent-method capability, not a shared evaluation
     # service, so it is configured on the driver. Cross-check both directions
@@ -243,7 +221,7 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
         tool_ids=granted,
         perception=perception_spec,
         pi_configured_default=configured_default,
-        gpt6_review=gpt6_review,
+        vla_review=vla_review,
         image_frame=driver_options.get("image_frame"),
     )
     if runtime.type == "external":
@@ -595,7 +573,7 @@ def _build_agent_method(
         perception_provider_identity=(
             None if spec.perception is None else spec.perception.identity()
         ),
-        gpt6_review=spec.gpt6_review,
+        vla_review=spec.vla_review,
         arm_names=("left", "right") if profile.benchmark == "robodojo" else (),
     )
     # Same tuple the Environment publishes, so the schema the model is
@@ -752,7 +730,7 @@ def _agent_method_identity(
         "sampling": sampling_identity,
         "generation_backend": generation_identity,
     }
-    if spec.gpt6_review:
+    if spec.vla_review:
         method["control_protocol"] = {
             "name": "gpt6_vla_review_v1",
             "candidate_horizon": config.evaluation_profile.prediction_horizon,
