@@ -129,6 +129,8 @@ def targets():
 
 def test_dual_observation_and_control_preserve_identity_and_native_step_counts(setup):
     observation = setup.episode.observe()
+    assert observation.observation_timestamp
+    assert observation.observation_timestamp == setup.backend.observe().timestamp
     assert set(observation.arms) == {"left", "right"}
     assert observation.proprioception is None
     assert observation.arms["right"].gripper_opening == 0.65

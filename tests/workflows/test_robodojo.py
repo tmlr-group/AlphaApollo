@@ -104,6 +104,13 @@ def test_workflow_native_factory_two_tools_and_three_feedback_images(tmp_path, m
             assert result.env_action_valid, result.observation
         assert rpc.tick == 2
         assert sum(op == "reset" for op, _ in rpc.calls) == 1
+        execution = result.metadata["robotics_execution"]
+        assert execution["turn"]["episode_steps_after"] == 2
+        handlers = [
+            row for row in execution["boundaries"]["occurrences"] if row["kind"] == "handler"
+        ]
+        assert [row["tool_id"] for row in handlers] == ["control_arm", "vla_act"]
+        assert all(row["exit_code"] == 0 for row in handlers)
     finally:
         env.close()
     assert rpc.closed

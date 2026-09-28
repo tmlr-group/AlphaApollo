@@ -8,6 +8,7 @@ from alphaapollo.common.execution.robotics.orientation import (
 )
 from alphaapollo.common.execution.robotics.protocol import (
     ROBOT_EPISODE_CAPABILITY,
+    RobotActionCapabilityProvider,
     RobotBackend,
     RobotEpisode,
     RobotEvidenceError,
@@ -16,6 +17,7 @@ from alphaapollo.common.execution.robotics.protocol import (
     RobotProtocolError,
     is_robot_episode,
     is_robot_inspection_episode,
+    read_robot_action_capabilities,
 )
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
@@ -26,6 +28,9 @@ from alphaapollo.common.execution.robotics.schemas import (
     PublicRobotRGBView,
     PublicRobotTransition,
     RobotAction,
+    RobotActionCapabilities,
+    RobotActionComponent,
+    RobotActionLayout,
     RobotCameraRole,
     RobotEpisodeStatus,
     RobotGroundedPoint,
@@ -50,6 +55,10 @@ __all__ = [
     "PublicRobotRGBView",
     "PublicRobotTransition",
     "RobotAction",
+    "RobotActionCapabilities",
+    "RobotActionCapabilityProvider",
+    "RobotActionComponent",
+    "RobotActionLayout",
     "RobotBackend",
     "RobotEpisode",
     "RobotInspectionEpisode",
@@ -68,6 +77,7 @@ __all__ = [
     "is_robot_inspection_episode",
     "planner_image_transform",
     "public_camera_name_map",
+    "read_robot_action_capabilities",
     "transform_stored_visible_pixel",
     "to_public_robot_observation",
 ]

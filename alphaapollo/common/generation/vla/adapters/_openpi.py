@@ -36,7 +36,8 @@ from alphaapollo.common.execution.robotics import (
     RobotAction,
     RobotCameraRole,
 )
-from alphaapollo.common.generation.vla.base import VLAPolicy
+from alphaapollo.common.execution.robotics.evidence import occurrence, record_service_receipt
+from alphaapollo.common.generation.vla.base import PublicVLAAdapter, VLAPolicy
 from alphaapollo.common.generation.vla.result import VLAResult
 
 __all__ = [
@@ -75,16 +76,8 @@ class OpenPIAdapterIdentity(Protocol):
         ...
 
 
-@runtime_checkable
-class OpenPIAdapterProtocol(Protocol):
-    """The common adapter contract used by evaluation composition."""
-
-    def infer(
-        self,
-        *,
-        observation: PublicRobotObservation,
-        prompt: str,
-    ) -> VLAResult: ...
+# Preserve the former OpenPI-specific import as an alias of the public contract.
+OpenPIAdapterProtocol = PublicVLAAdapter
 
 
 class OpenPIAdapterFactory(Protocol):
@@ -95,7 +88,7 @@ class OpenPIAdapterFactory(Protocol):
         *,
         policy: VLAPolicy,
         load_artifact: ArtifactLoader,
-    ) -> OpenPIAdapterProtocol: ...
+    ) -> PublicVLAAdapter: ...
 
 
 def _plain_json(value: Any) -> Any:
@@ -359,9 +352,24 @@ def build_openpi_result(
     if not isinstance(prompt, str) or not prompt.strip():
         raise protocol_error("prompt must be a non-empty string")
 
-    inputs, input_evidence = prepare_inputs(observation, prompt)
-    output = policy.infer(inputs)
-    actions, output_evidence = validate_actions(output)
+    with occurrence("adapter", adapter=adapter_identity.to_dict(), prompt=prompt) as adapter_scope:
+        inputs, input_evidence = prepare_inputs(observation, prompt)
+        if adapter_scope is not None:
+            adapter_scope.journal.update(
+                adapter_scope.parent_id, input=input_evidence, stage="prepared"
+            )
+        with occurrence("policy_client", remote_model_evidence="unavailable") as policy_scope:
+            output = policy.infer(inputs)
+            if policy_scope is not None and isinstance(output, Mapping):
+                receipt = output.get("alphaapollo_inference")
+                record_service_receipt(policy_scope, receipt)
+        if adapter_scope is not None:
+            adapter_scope.journal.update(adapter_scope.parent_id, stage="output_validation")
+        actions, output_evidence = validate_actions(output)
+        if adapter_scope is not None:
+            adapter_scope.journal.update(
+                adapter_scope.parent_id, output=output_evidence, stage="decoded"
+            )
 
     identity = adapter_identity.to_dict()
     inference_evidence = {
@@ -381,6 +389,11 @@ def build_openpi_result(
         # checkpoint, transform, or input evidence.
         "inference": inference_evidence,
     }
+    if adapter_scope is not None:
+        action_provenance["inference_execution"] = {
+            "execution_id": adapter_scope.journal.execution_id,
+            "occurrence_id": adapter_scope.parent_id,
+        }
     robot_actions = tuple(
         RobotAction(
             kind="continuous",

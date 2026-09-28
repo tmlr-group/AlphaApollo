@@ -16,6 +16,7 @@ from alphaapollo.common.execution.tools.robotics.perception import (
     PerceptionCapabilities,
     perception_tool_spec,
 )
+from alphaapollo.common.generation.vla.base import PublicVLAAdapter
 from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 
 if TYPE_CHECKING:
@@ -36,7 +37,6 @@ from alphaapollo.reasoning.robotics.methods._agentic.outcome import (
 )
 from alphaapollo.reasoning.robotics.methods._agentic.vla_provider import (
     AgenticVLAProvider,
-    _PublicVLAAdapter,
 )
 
 
@@ -181,7 +181,7 @@ class RuntimeAgentEpisodeRunner:
     def __init__(
         self,
         *,
-        adapter: _PublicVLAAdapter | None,
+        adapter: PublicVLAAdapter | None,
         load_artifact: Callable[[Any], bytes],
         system_prompt: str,
         prediction_horizon: int,
@@ -194,6 +194,7 @@ class RuntimeAgentEpisodeRunner:
         tool_ids: Sequence[str] = _DEFAULT_TOOL_IDS,
         perception_provider: PerceptionProvider | None = None,
         perception_capabilities: PerceptionCapabilities | None = None,
+        perception_provider_identity: Mapping[str, Any] | None = None,
         image_frame: str = "upright",
         gpt6_review: bool = False,
     ) -> None:
@@ -229,9 +230,10 @@ class RuntimeAgentEpisodeRunner:
         if not isinstance(perception_capabilities, PerceptionCapabilities):
             raise TypeError("perception_capabilities must be PerceptionCapabilities")
         self._perception_capabilities = perception_capabilities
+        self._perception_provider_identity = perception_provider_identity
         if adapter is None and "vla_act" in self._tool_ids:
             raise ValueError("vla_act requires a VLA adapter")
-        if adapter is not None and not isinstance(adapter, _PublicVLAAdapter):
+        if adapter is not None and not isinstance(adapter, PublicVLAAdapter):
             raise TypeError("adapter must expose infer(observation=..., prompt=...)")
         if memory is not None and not isinstance(memory, EpisodeMemory):
             raise TypeError("memory must implement recall(), stage(), and settle()")
@@ -403,13 +405,16 @@ class RuntimeAgentEpisodeRunner:
                 else _DetachedPerceptionProvider(self._perception_provider)
             ),
             perception_capabilities=self._perception_capabilities,
+            perception_provider_identity=self._perception_provider_identity,
             vla_default_max_actions=self._max_vla_actions,
             vla_max_actions_limit=self._max_vla_actions,
             overrides=overrides,
         )
 
         bridge = ExecutorToolBridge(
-            RoboticsToolExecutor(executors),
+            RoboticsToolExecutor(
+                executors, enforce_action_capabilities=interaction.supports_action_capabilities
+            ),
             allowed_tool_ids=tuple(executors),
         )
         environment = RobotEnvironment(

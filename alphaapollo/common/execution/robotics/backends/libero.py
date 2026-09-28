@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +46,7 @@ from alphaapollo.common.execution.robotics.backends.recording import (
     VideoSinkFactory,
     open_mp4_sink,
 )
+from alphaapollo.common.execution.robotics.evidence import recording_execution_metadata
 from alphaapollo.common.execution.robotics.geometry import ground_metric_depth
 from alphaapollo.common.execution.robotics.protocol import (
     RobotEvidenceError,
@@ -1065,7 +1067,8 @@ class LiberoBackend:
                 )
                 self._gl_thread = self._gl_executor.submit(threading.current_thread).result()
             executor = self._gl_executor
-        return executor.submit(operation, *args, **kwargs).result()
+        captured_context = copy_context()
+        return executor.submit(captured_context.run, operation, *args, **kwargs).result()
 
     @property
     def terminated(self) -> bool:
@@ -1185,6 +1188,10 @@ class LiberoBackend:
                 "seed_scope": "task_environment",
             }
             environment_metadata = {
+                "recording": {
+                    "supported": True,
+                    "status": "requested" if self._recorder is not None else "not_requested",
+                },
                 "backend": "libero",
                 "benchmark": task.benchmark,
                 "package_distribution": distribution.distribution,
@@ -1220,6 +1227,7 @@ class LiberoBackend:
                 self._recorder.start(
                     {
                         "episode_id": context.episode_id,
+                        **recording_execution_metadata(),
                         "task_id": task.task_id,
                         "instruction": task.instruction,
                         "environment": environment_metadata,
@@ -1296,6 +1304,28 @@ class LiberoBackend:
             camera_to_world=camera_meta["extrinsics"],
             steps_used=self._steps_used,
             observation_timestamp=observation.timestamp,
+        )
+
+    def action_capabilities(self):
+        """Read reset-scoped facts on the simulator owner thread."""
+        return self._on_gl_thread(self._action_capabilities_bound)
+
+    def _action_capabilities_bound(self):
+        from alphaapollo.common.execution.robotics.pose import osc_action_layout
+        from alphaapollo.common.execution.robotics.schemas import RobotActionCapabilities
+
+        self._require_active("action_capabilities")
+        robots = getattr(self._env, "robots", ())
+        # Official OffScreenRenderEnv exposes robots but keeps action_dim on env.
+        native = self._env if hasattr(self._env, "action_dim") else self._env.env
+        if len(robots) != 1 or native.action_dim != 7 or robots[0].gripper.dof != 1:
+            raise ValueError(
+                "LIBERO action capabilities require one six-channel arm and one gripper"
+            )
+        layout = osc_action_layout(robots[0].controller)
+        return RobotActionCapabilities(
+            native_layout=layout,
+            semantic_actions=frozenset({"eef_pose.world_m.quaternion_xyzw.gripper_closed_bool.v1"}),
         )
 
     def preview_actions(self, actions: Sequence[RobotAction]) -> dict[str, Any]:

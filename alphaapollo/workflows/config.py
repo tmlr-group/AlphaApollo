@@ -122,10 +122,10 @@ _MAX_SEMANTIC_ROUTE_STATES = 100_000
 _MAX_ENSEMBLE_REPLICAS = 64
 _CANONICAL_ROBOT_EVALUATION_PROFILE_RESOURCES = MappingProxyType(
     {
-        "openpi_pi05_libero_v1": ("evaluation_profile/robotics/libero/openpi_pi05_v1.yaml"),
-        "liberopro_native_v1": ("evaluation_profile/robotics/liberopro_native_v1.yaml"),
-        "libero_lifelong_v1": ("evaluation_profile/robotics/libero/libero_lifelong_v1.yaml"),
-        "robocasa365_v1": ("evaluation_profile/robotics/robocasa/robocasa365_v1.yaml"),
+        "openpi_pi05_libero_v1": ("robotics/profiles/libero/openpi_pi05_v1.yaml"),
+        "liberopro_native_v1": ("robotics/profiles/liberopro_native_v1.yaml"),
+        "libero_lifelong_v1": ("robotics/profiles/libero/libero_lifelong_v1.yaml"),
+        "robocasa365_v1": ("robotics/profiles/robocasa/robocasa365_v1.yaml"),
     }
 )
 _TEMPLATE_FIELDS = frozenset(

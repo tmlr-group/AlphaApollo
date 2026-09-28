@@ -809,7 +809,7 @@ def test_driver_failure_is_persisted_as_an_attempt_and_counted_as_a_round(
     assert attempt["decision"] is None
     assert attempt["executed_actions"] == 0
     execution = trace["execution"]
-    assert execution["schema_version"] == 1
+    assert execution["schema_version"] == 2
     assert execution["episode_execution_id"]
     assert execution["retry_ordinal"] == 0
     assert attempt["execution"]["episode_execution_id"] == execution["episode_execution_id"]
@@ -1440,3 +1440,89 @@ def test_compose_wires_the_robocasa_client_revision_gate(
         robocasa_expected,
         accepted_source_revisions=(ROBOCASA_OPENPI_ADAPTER_IDENTITY.openpi_source_revision,),
     )
+
+
+def test_execution_accounting_reads_persisted_occurrences_without_inventing_model_calls(tmp_path):
+    from alphaapollo.reasoning.robotics.accounting import project_robotics_accounting
+    from alphaapollo.reasoning.robotics.manifests import (
+        project_episode_evidence,
+        robot_episode_fingerprint,
+    )
+
+    config = parse_run_config(_raw_config(tmp_path))
+    report = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    assert len(report["accounting"]["episodes"]) == 2
+    for path in (tmp_path / "output" / "episodes").glob("*/episode.json"):
+        payload = json.loads(path.read_bytes())
+        accounting = project_robotics_accounting(payload)
+        assert report["accounting"]["episodes"][payload["episode"]["episode_id"]] == accounting
+        assert accounting["status"] == "available", accounting["rejection"]
+        assert accounting["metrics"]["backend_entries"]["value"] == 2
+        assert accounting["metrics"]["confirmed_policy_steps"]["value"] == 1
+        assert accounting["metrics"]["model_inferences"]["value"] is None
+        fingerprint = robot_episode_fingerprint(payload["episode"])
+        verdict = project_episode_evidence(payload, expected_fingerprint=fingerprint)
+        damaged = copy.deepcopy(payload)
+        damaged["execution"]["boundaries"]["occurrences"][-1]["parent_id"] = "another_execution"
+        assert project_robotics_accounting(damaged)["status"] == "rejected"
+        assert project_episode_evidence(damaged, expected_fingerprint=fingerprint) == verdict
+        payload.pop("execution")
+        assert project_episode_evidence(payload, expected_fingerprint=fingerprint) == verdict
+        assert project_robotics_accounting(payload)["metrics"]["model_inferences"]["value"] is None
+    resumed = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    assert resumed["accounting"]["episodes"] == report["accounting"]["episodes"]
+    assert len(resumed["accounting"]["resumed_episode_ids"]) == 2
+    assert resumed["accounting"]["current_run_totals"] is None
+
+
+@pytest.mark.parametrize(
+    "field,code",
+    [
+        ("local_wall_seconds", "invalid_duration"),
+        ("reported_wall_seconds", "invalid_service_receipt"),
+    ],
+)
+def test_accounting_duration_overflow_does_not_abort_resumed_report(tmp_path, field, code):
+    from alphaapollo.reasoning.robotics.accounting import project_robotics_accounting
+
+    config = parse_run_config(_raw_config(tmp_path))
+    original = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
+    payload = json.loads(path.read_bytes())
+    execution = payload["execution"]
+    rows = execution["boundaries"]["occurrences"]
+    target = rows[0]
+    if field == "reported_wall_seconds":
+        parent = execution["episode_execution_id"]
+        for kind in ("adapter", "policy_client"):
+            identity = f"{execution['episode_execution_id']}/occurrence/{len(rows) + 1}"
+            rows.append(
+                {
+                    "id": identity,
+                    "parent_id": parent,
+                    "kind": kind,
+                    "producer": "alphaapollo",
+                    "status": "returned",
+                    "local_wall_seconds": 0.0,
+                }
+            )
+            parent = identity
+        target = rows[-1]["service_receipt"] = {
+            "schema_version": 1,
+            "id": "test-receipt",
+            "status": "returned",
+            "producer": "alphaapollo.openpi",
+            "boundary": "server_policy_infer",
+            "reported_wall_seconds": 0.0,
+        }
+    assert project_robotics_accounting(payload)["status"] == "available"
+    target[field] = 10**400
+    _rewrite_evidence_with_matching_digest(path, payload)
+
+    resumed = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    assert resumed["overall"] == original["overall"]
+    assert len(resumed["accounting"]["resumed_episode_ids"]) == 2
+    accounting = resumed["accounting"]["episodes"][payload["episode"]["episode_id"]]
+    assert accounting["status"] == "rejected"
+    assert accounting["rejection"]["code"] == code
+    assert all(metric["value"] is None for metric in accounting["metrics"].values())

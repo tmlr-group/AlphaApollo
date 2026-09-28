@@ -27,19 +27,25 @@ primitive. Their filenames are kept stable for import compatibility:
   and verified service identity.
 
 - `generation/base.py` and `generation/backends/` own text generation.
-  `generation/vla/` is a parallel VLA inference package: its root owns the raw
-  mapping-to-mapping contract and optional clients, `result.py` owns the
-  provider-neutral validated action result, and `adapters/` owns
-  benchmark-specific model-boundary conversion. The former execution-tool
-  result paths remain compatibility re-exports. This package owns no robot
-  execution, Agent, or Workflow policy. Its public names load on demand so the
-  standalone serving entry points do not import numerical adapters.
+  `generation/vla/` is a parallel VLA inference package: `base.py` owns
+  `VLAPolicy` for encoded inputs/raw outputs and `PublicVLAAdapter` for public
+  observations/validated action chunks. Direct and Agent evaluation consume the
+  latter; the OpenPI factory returns it. `OpenPIAdapterProtocol` remains an
+  identity alias for existing imports. `result.py` owns the provider-neutral
+  validated action result, and `adapters/` owns benchmark-specific model-boundary
+  conversion. The former execution-tool result paths remain compatibility
+  re-exports. This package owns no robot execution, Agent, or Workflow policy.
+  Its public names load on demand so serving entry points do not import
+  numerical adapters.
 - `generation/vla/serving/openpi/` owns the installed LIBERO OpenPI
   launcher, source/runtime preflight, and Python server. The client stays in
   `generation/vla/openpi.py`; model-boundary conversion stays in `adapters/`.
   Serving has no Workflow dependency. Workflow consumes its packaged resources
   and owns managed process startup, readiness, and shutdown. See the
   [service deployment/support matrix](generation/vla/serving/openpi/README.md).
+  The [VLA transform and lifecycle table](../../docs/design/robotics-vla-adapter-lifecycle.md)
+  records the currently supported LIBERO and RoboCasa model boundaries and
+  resource ownership.
 - `environment/default/environment.py` is the stable default Environment facade.
   Tool bridges, the single-episode lifecycle, and outcome projection live in
   focused sibling modules under `environment/default/`.
@@ -78,10 +84,13 @@ primitive. Their filenames are kept stable for import compatibility:
   Podman runners and shell tools depend on this lower-level primitive instead
   of sandbox backends importing tool builtins.
 - `execution/robotics/` owns only policy-free robot contracts and Backend
-  capabilities. `episode.py` adapts a private `RobotBackend` to the public
-  `RobotEpisode` interface; `orientation.py` owns stored-to-planner-visible
-  raster and pixel transforms; ``protocol.py``, `schemas.py`, `geometry.py`, and
-  `backends/` define the remaining shared primitives. Evaluation controllers,
+  capabilities. `schemas.py` owns action layouts, capabilities, requirements,
+  and match results; `protocol.py` owns the optional capability interface,
+  capability reading, and semantic matching. `episode.py` adapts a private
+  `RobotBackend` to the public `RobotEpisode` interface without adding that optional extension to its five
+  required methods. `orientation.py` owns stored-to-planner-visible raster and
+  pixel transforms; `protocol.py`, `schemas.py`, `geometry.py`, and `backends/`
+  define the remaining shared primitives. Evaluation controllers,
   interactions, evaluation methods, Profiles, manifests, and metrics live under
   `alphaapollo.reasoning.robotics` and are not re-exported from Common.
 - `execution/sandbox/local.py` bounds wall clock, CPU time and open files, and
@@ -111,8 +120,12 @@ primitive. Their filenames are kept stable for import compatibility:
   The external runtime content module re-exports these converters for compatibility.
 - `execution/tools/robotics/__init__.py` keeps the public tool imports. Its
   `catalog.py` owns the executable, finish, and observation declarations;
-  `executor.py` binds granted tool families and dispatches through one cleanup
-  owner. `build_robotics_tool_executors` accepts explicit `tool_ids`, optional
+  `primitives.py` and `control_arm.py` declare their own action requirements;
+  `executor.py` binds and combines those requirements, calls the shared Robotics
+  protocol matcher, and dispatches granted tool families through one cleanup
+  owner. The [action capability contract](../../docs/design/robotics-action-capabilities.md)
+  records the support and refusal matrix. `build_robotics_tool_executors`
+  accepts explicit `tool_ids`, optional
   providers, VLA action limits, and already-bound executor overrides. It checks
   grants and required providers before construction, builds only granted
   executable families, and leaves finish/observation handlers to RobotEnvironment.
@@ -180,3 +193,7 @@ lifetime. `robotics/sources.py` reads the shared `robotics/versions.json` manife
 and locates sources when requested; benchmark-specific validation
 belongs in each `runtime.py`. `robotics/containers.py` owns the isolated image.
 See [RoboCasa installation and scope](../../docs/environments/robotics-harness.md).
+
+Robotics `execution/robotics/evidence.py` records context-local execution boundaries
+for the existing Episode and Environment snapshots; see the
+[execution readback contract](../../docs/design/robotics-execution-readback.md).

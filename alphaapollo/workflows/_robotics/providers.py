@@ -277,7 +277,13 @@ def _perception_capabilities(
         return default
     declared = _closed_options(
         options["capabilities"],
-        allowed={"point_prompts", "cameras", "default_camera"},
+        allowed={
+            "point_prompts",
+            "cameras",
+            "default_camera",
+            "metric_depth",
+            "camera_calibration",
+        },
         required=set(),
         where=f"{where}.options.capabilities",
     )

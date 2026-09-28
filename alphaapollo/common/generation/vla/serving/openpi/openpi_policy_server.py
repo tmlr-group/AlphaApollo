@@ -18,7 +18,9 @@ import os
 import pathlib
 import re
 import subprocess
+import time
 import urllib.parse
+import uuid
 from collections.abc import Sequence
 from typing import Any
 
@@ -273,6 +275,34 @@ def _server_class():
     return WebsocketPolicyServer
 
 
+class _RecordedPolicy:
+    """Successful server policy receipts; duration includes its input/output transforms."""
+
+    def __init__(self, policy):
+        self._policy = policy
+
+    @property
+    def metadata(self):
+        return self._policy.metadata
+
+    def infer(self, observation, **kwargs):
+        identity = str(uuid.uuid4())
+        started = time.monotonic()
+        result = dict(self._policy.infer(observation, **kwargs))
+        result["alphaapollo_inference"] = {
+            "schema_version": 1,
+            "id": identity,
+            "producer": "alphaapollo.openpi",
+            "boundary": "server_policy_infer",
+            "status": "returned",
+            "reported_wall_seconds": time.monotonic() - started,
+        }
+        return result
+
+    def reset(self):
+        return self._policy.reset()
+
+
 def serve(*, checkpoint: str, checkpoint_identity: str, port: int, host: str = "127.0.0.1") -> None:
     """Load one pinned policy and serve it forever on the verified JAX GPU."""
     host = _validate_host(host)
@@ -312,7 +342,9 @@ def serve(*, checkpoint: str, checkpoint_identity: str, port: int, host: str = "
         host,
         jax_backend,
     )
-    server = _server_class()(policy=policy, host=host, port=port, metadata=metadata)
+    server = _server_class()(
+        policy=_RecordedPolicy(policy), host=host, port=port, metadata=metadata
+    )
     server.serve_forever()
 
 

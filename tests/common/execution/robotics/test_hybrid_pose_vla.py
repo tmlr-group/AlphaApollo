@@ -10,6 +10,7 @@ from PIL import Image
 from alphaapollo.common.execution.robotics import PublicRobotObservation
 from alphaapollo.common.execution.robotics.backends import LiberoBackend
 from alphaapollo.common.execution.tools import ToolCatalog
+from alphaapollo.common.execution.tools.robotics import PRIMITIVE_ACTION_LAYOUT
 from alphaapollo.common.execution.tools.robotics.vla import VLAResult
 from alphaapollo.common.execution.workspace import ArtifactStore
 from alphaapollo.common.generation import GenerationResponse, ToolCall
@@ -118,6 +119,8 @@ class _ScriptedPlanner:
 
 
 class _NativeChunkAdapter:
+    action_layout = PRIMITIVE_ACTION_LAYOUT
+
     def __init__(self):
         self.calls = []
 

@@ -11,25 +11,17 @@ from __future__ import annotations
 import math
 import threading
 from collections.abc import Callable, Mapping
+from contextvars import copy_context
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any
 
 from alphaapollo.common.artifacts.schemas import require_json_value
-from alphaapollo.common.execution.robotics.schemas import PublicRobotObservation
+from alphaapollo.common.execution.robotics import RobotActionLayout
+from alphaapollo.common.generation.vla.base import PublicVLAAdapter
 
 if TYPE_CHECKING:
     from alphaapollo.common.execution.tools.robotics.vla import VLARequest, VLAResult
 from alphaapollo.reasoning.robotics.methods._agentic.outcome import _positive_int
-
-
-@runtime_checkable
-class _PublicVLAAdapter(Protocol):
-    def infer(
-        self,
-        *,
-        observation: PublicRobotObservation,
-        prompt: str,
-    ) -> VLAResult: ...
 
 
 class AgenticVLAProvider:
@@ -45,14 +37,14 @@ class AgenticVLAProvider:
     def __init__(
         self,
         *,
-        adapter: _PublicVLAAdapter,
+        adapter: PublicVLAAdapter,
         prediction_horizon: int,
         replan_steps: int,
         remaining_policy_steps: Callable[[], int] | None = None,
         poison: Callable[[BaseException], None] | None = None,
         close_on_fatal: Callable[[], None] | None = None,
     ) -> None:
-        if not isinstance(adapter, _PublicVLAAdapter):
+        if not isinstance(adapter, PublicVLAAdapter):
             raise TypeError("adapter must expose infer(observation=..., prompt=...)")
         prediction_horizon = _positive_int(
             prediction_horizon,
@@ -82,6 +74,15 @@ class AgenticVLAProvider:
     @property
     def fatal_error(self) -> BaseException | None:
         return self._fatal
+
+    @property
+    def action_layout(self) -> RobotActionLayout | None:
+        """Forward the optional adapter requirement to the common tool builder."""
+
+        layout = getattr(self._adapter, "action_layout", None)
+        if layout is not None and not isinstance(layout, RobotActionLayout):
+            raise TypeError("adapter action_layout must be RobotActionLayout")
+        return layout
 
     @property
     def evidence(self) -> tuple[Mapping[str, Any], ...]:
@@ -210,8 +211,9 @@ class AgenticVLAProvider:
             except BaseException as exc:  # surfaced on the caller thread
                 errors.append(exc)
 
+        captured_context = copy_context()
         worker = threading.Thread(
-            target=infer,
+            target=lambda: captured_context.run(infer),
             daemon=True,
             name="agentic-vla-inference",
         )

@@ -22,10 +22,17 @@ from typing import Protocol, runtime_checkable
 from uuid import uuid4
 
 from alphaapollo.common.artifacts.schemas import require_json_value
+from alphaapollo.common.execution.robotics.evidence import (
+    ExecutionJournal,
+    execution_scope,
+    occurrence,
+)
 from alphaapollo.common.execution.robotics.protocol import (
+    RobotActionCapabilityProvider,
     RobotBackend,
     RobotEvidenceError,
     RobotProtocolError,
+    read_robot_action_capabilities,
 )
 from alphaapollo.common.execution.robotics.schemas import (
     EpisodeResetContext,
@@ -334,8 +341,14 @@ class EpisodeResult:
     reset: RobotResetResult | None = None
     episode_execution_id: str | None = None
     retry_ordinal: int | None = None
+    execution_evidence: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "execution_evidence",
+            _json_evidence(self.execution_evidence, path="$.execution_evidence"),
+        )
         if self.episode_execution_id is not None:
             _non_empty(self.episode_execution_id, path="$.episode_execution_id")
         if self.retry_ordinal is not None:
@@ -453,6 +466,20 @@ def run_robot_episode(
         raise TypeError("spec must be an EpisodeSpec")
     _non_negative_int(retry_ordinal, path="$.retry_ordinal")
     episode_execution_id = str(uuid4())
+    journal = ExecutionJournal(
+        episode_execution_id,
+        metadata={
+            "driver_mode": "interactive"
+            if isinstance(method, InteractiveRoboticsEvaluationMethod)
+            else "decision",
+            "retry_ordinal": retry_ordinal,
+            "episode_id": spec.episode_id,
+            "rollout_index": spec.rollout_index,
+            "reset_seed": spec.reset_seed,
+            "profile_id": spec.profile_id,
+            "profile_digest": spec.profile_digest,
+        },
+    )
     settling_actions: list[ActionEvidence] = []
     settling_attempts: list[ActionAttemptEvidence] = []
     driver_attempts: list[DriverAttemptEvidence] = []
@@ -471,7 +498,8 @@ def run_robot_episode(
             initial_state_index=spec.initial_state_index,
             simulator_seed=spec.reset_seed,
         )
-        candidate_reset = backend.reset(spec.task, reset_context)
+        with execution_scope(journal, episode_execution_id):
+            candidate_reset = backend.reset(spec.task, reset_context)
         if not isinstance(candidate_reset, RobotResetResult):
             raise _EpisodeProtocolError(
                 "backend.reset() must return RobotResetResult", stage=EpisodeFailureStage.RESET
@@ -494,7 +522,11 @@ def run_robot_episode(
         stage = EpisodeFailureStage.SETTLING
         for index in range(spec.settling_steps):
             action_evidence = _execute_settling_action(
-                backend, spec.settling_action, phase_index=index, attempts=settling_attempts
+                backend,
+                spec.settling_action,
+                phase_index=index,
+                attempts=settling_attempts,
+                journal=journal,
             )
             settling_actions.append(action_evidence)
             transition = action_evidence.transition
@@ -502,6 +534,28 @@ def run_robot_episode(
             if transition.done or transition.success is not None:
                 raise _EpisodeProtocolError(
                     "settling must not terminate or decide benchmark success", stage=stage
+                )
+
+        # Native capabilities exist only after reset/settling. Legacy third-party
+        # backends without this optional contract retain their existing behavior.
+        validate = getattr(method, "validate_action_capabilities", None)
+        if isinstance(backend, RobotActionCapabilityProvider) and callable(validate):
+            stage = EpisodeFailureStage.DRIVER
+            with (
+                execution_scope(journal, episode_execution_id),
+                occurrence("capability_check", boundary="pre_driver", compatible=False) as check,
+            ):
+                try:
+                    capabilities = read_robot_action_capabilities(backend)
+                    validate(capabilities)
+                except Exception as exc:
+                    check.journal.update(
+                        check.parent_id,
+                        code=getattr(exc, "code", "robot_action_capabilities_invalid"),
+                    )
+                    raise
+                check.journal.update(
+                    check.parent_id, compatible=True, capabilities=capabilities.to_dict()
                 )
 
         interaction = EpisodeInteraction(
@@ -512,6 +566,7 @@ def run_robot_episode(
             observation=observation,
             policy_horizon=spec.policy_horizon,
             episode_execution_id=episode_execution_id,
+            execution_journal=journal,
         )
         if isinstance(method, InteractiveRoboticsEvaluationMethod):
             stage = EpisodeFailureStage.DRIVER
@@ -610,7 +665,10 @@ def run_robot_episode(
                 action_start = len(interaction.actions)
                 cursor_before = interaction.policy_steps
                 try:
-                    candidate_decision = method.decide(request)
+                    with execution_scope(
+                        journal, f"{episode_execution_id}/driver/{request.call_index}"
+                    ):
+                        candidate_decision = method.decide(request)
                     if isinstance(candidate_decision, DriverDecision):
                         decision = candidate_decision
                     _validate_driver_did_not_mutate_backend(
@@ -658,7 +716,10 @@ def run_robot_episode(
                     execute_count = min(spec.replan_steps, interaction.remaining_policy_steps)
                     for action in decision.actions[:execute_count]:
                         stage = EpisodeFailureStage.POLICY
-                        transition = interaction.execute_policy(action)
+                        with execution_scope(
+                            journal, f"{episode_execution_id}/driver/{request.call_index}"
+                        ):
+                            transition = interaction.execute_policy(action)
                         if transition.success is True:
                             outcome = EpisodeOutcome.SUCCESS
                             terminal_reason = transition.termination_reason or "task_success"
@@ -726,6 +787,7 @@ def run_robot_episode(
         driver_attempts=tuple(driver_attempts),
         episode_execution_id=episode_execution_id,
         retry_ordinal=retry_ordinal,
+        execution_evidence=journal.snapshot(),
         reset=reset,
         error=error,
     )
@@ -1055,9 +1117,23 @@ def _execute_settling_action(
     *,
     phase_index: int,
     attempts: list[ActionAttemptEvidence],
+    journal: ExecutionJournal | None = None,
 ) -> ActionEvidence:
     stage = EpisodeFailureStage.SETTLING
     before = backend.steps_used
+    occurrence_id = (
+        None
+        if journal is None
+        else journal.begin(
+            "native_action",
+            journal.execution_id,
+            phase="settling",
+            phase_index=phase_index,
+            steps_before=before,
+            steps_after=None,
+            backend_entered=True,
+        )
+    )
     transition: RobotTransition | None = None
     failure_stage = "backend_execute"
     try:
@@ -1084,6 +1160,13 @@ def _execute_settling_action(
                 "RobotTransition disagrees with authoritative Backend state", stage=stage
             )
     except Exception as exc:
+        if journal is not None:
+            journal.update(
+                occurrence_id,
+                status="raised",
+                steps_after=_backend_steps_after_failure(backend),
+                failure_stage=failure_stage,
+            )
         attempts.append(
             ActionAttemptEvidence(
                 phase=ActionPhase.SETTLING,
@@ -1099,6 +1182,8 @@ def _execute_settling_action(
         )
         raise
 
+    if journal is not None:
+        journal.update(occurrence_id, status="returned", steps_after=after)
     evidence = ActionEvidence(
         phase=ActionPhase.SETTLING,
         phase_index=phase_index,

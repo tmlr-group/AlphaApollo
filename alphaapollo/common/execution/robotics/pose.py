@@ -90,6 +90,38 @@ def _osc_parameters(
     return scale, origin
 
 
+def osc_action_layout(controller: Any, *, goal_update_mode: str | None = None):
+    """Describe the live OSC channel semantics after validating the native controller."""
+    from alphaapollo.common.execution.robotics.schemas import (
+        RobotActionComponent,
+        RobotActionLayout,
+    )
+
+    _osc_parameters(controller, goal_update_mode=goal_update_mode)
+    if controller.control_dim != 6:
+        raise ValueError("OSC action layout requires six fixed-impedance arm channels")
+    frame = "robot_base" if getattr(controller, "input_ref_frame", "world") == "base" else "world"
+    return RobotActionLayout(
+        layout_id="native_osc_pose_7d.v1",
+        action_kind="continuous",
+        controller_type="osc_pose",
+        control_mode="delta_achieved_goal",
+        components=(
+            RobotActionComponent(
+                "position", 3, "delta_xyz", "normalized_command", frame, (-1.0, 1.0)
+            ),
+            RobotActionComponent(
+                "rotation", 3, "axis_angle_delta", "normalized_command", frame, (-1.0, 1.0)
+            ),
+            RobotActionComponent(
+                "gripper", 1, "binary_close_positive", "normalized_command", "gripper", (-1.0, 1.0)
+            ),
+        ),
+        robot_ids=("primary",),
+        end_effector_ids=("primary",),
+    )
+
+
 def osc_action(
     controller: Any,
     *,

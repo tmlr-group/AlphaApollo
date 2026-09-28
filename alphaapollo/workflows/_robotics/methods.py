@@ -263,10 +263,10 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
                 raise ConfigError("external robotics session.model must match runtime model")
             if runtime_options["agent"] == "pi" and not session.get("provider"):
                 raise ConfigError("external Pi robotics requires session.provider")
-            if runtime_options["agent"] == "codex_app_server":
+            if runtime_options["agent"] in {"codex_app_server", "pi"}:
                 where = f"runtime {runtime_name!r}"
                 runtime_resources._probe_external_session(
-                    "codex_app_server",
+                    runtime_options["agent"],
                     runtime_resources._external_session_options(
                         runtime, granted, where=where, environment_backed=True
                     ),
@@ -592,6 +592,9 @@ def _build_agent_method(
         tool_ids=granted_tools,
         perception_provider=perception_provider,
         perception_capabilities=(None if spec.perception is None else spec.perception.capabilities),
+        perception_provider_identity=(
+            None if spec.perception is None else spec.perception.identity()
+        ),
         gpt6_review=spec.gpt6_review,
     )
     # Same tuple the Environment publishes, so the schema the model is
@@ -833,6 +836,9 @@ def _build_robotics_workflow_method(
         tool_ids=tool_ids,
         perception_provider=perception_provider,
         perception_capabilities=(None if spec.perception is None else spec.perception.capabilities),
+        perception_provider_identity=(
+            None if spec.perception is None else spec.perception.identity()
+        ),
     )
     specs = {spec.tool_id: spec for spec in bridge.tool_specs()}
     runtimes: dict[str, Any] = {}

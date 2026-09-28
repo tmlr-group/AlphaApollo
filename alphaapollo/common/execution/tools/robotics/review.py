@@ -14,6 +14,12 @@ from typing import Any
 import numpy as np
 
 from alphaapollo.common.execution.robotics import RobotAction, RobotEpisode, is_robot_episode
+from alphaapollo.common.execution.robotics.evidence import (
+    actions_from_occurrence,
+    current_execution_parent,
+    occurrence,
+    record_handler,
+)
 from alphaapollo.common.execution.robotics.pose import quaternion, rotation_error, vector
 from alphaapollo.common.execution.tools.base import (
     ExecutionContext,
@@ -275,6 +281,7 @@ class ReviewedVLAControl:
                 "target exceeds 0.05 m / 0.35 rad from the current measured EEF"
             )
 
+    @record_handler
     def execute(self, request: ToolRequest, context: ExecutionContext) -> ToolResponse:
         used = 0
         in_flight = False
@@ -327,14 +334,25 @@ class ReviewedVLAControl:
                         )
                     self._proposal = None
                 inference_calls = 1
-                prediction = self.provider.predict(
-                    VLARequest(
-                        self.instruction,
-                        observation,
-                        self.prediction_horizon,
-                        timeout_s=context.effective_timeout_s(),
-                    )
+                provider_request = VLARequest(
+                    self.instruction,
+                    observation,
+                    self.prediction_horizon,
+                    timeout_s=context.effective_timeout_s(),
                 )
+                with occurrence(
+                    "provider",
+                    input=provider_request.to_payload(),
+                    remote_model_evidence="unavailable",
+                ) as provider_scope:
+                    prediction = self.provider.predict(provider_request)
+                if provider_scope is not None:
+                    provider_scope.journal.update(
+                        provider_scope.parent_id,
+                        exposed_action_count=len(prediction.actions),
+                        provider=prediction.provider,
+                        model=prediction.model,
+                    )
                 inference_metadata.append(
                     json_mapping(prediction.metadata, path="$.inference_metadata[0]")
                 )
@@ -375,7 +393,11 @@ class ReviewedVLAControl:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise TimeoutError("reviewed proposal exceeded the tool timeout")
                 proposal = _Proposal(
-                    uuid.uuid4().hex, before, fingerprint, prediction.actions, preview
+                    uuid.uuid4().hex,
+                    before,
+                    fingerprint,
+                    actions_from_occurrence(prediction.actions, provider_scope),
+                    preview,
                 )
                 payload = {
                     "phase": "proposed",
@@ -451,6 +473,16 @@ class ReviewedVLAControl:
                         )
                     else:
                         action = proposal.actions[used]
+                    if current_execution_parent():
+                        action_data = action.to_dict()
+                        action_data["provenance"].update(
+                            proposal_id=proposal.proposal_id,
+                            inference_execution=proposal.actions[used]
+                            .to_dict()["provenance"]
+                            .get("inference_execution"),
+                            chunk_index=used,
+                        )
+                        action = RobotAction(**action_data)
                     self._proposal = None
                     in_flight = True
                     transition = self.episode.execute(action)

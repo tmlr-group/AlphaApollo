@@ -227,6 +227,27 @@ def _pose():
     )
 
 
+def test_native_capabilities_match_robocasa_adapter_but_refuse_libero_primitives(mobile_episode):
+    from alphaapollo.common.execution.robotics.protocol import (
+        match_action_capabilities,
+        vla_action_requirements,
+    )
+    from alphaapollo.common.execution.tools.robotics import PRIMITIVE_ACTION_REQUIREMENTS
+    from alphaapollo.common.generation.vla.adapters.robocasa_openpi import RoboCasaOpenPIAdapter
+
+    env, backend, episode = mobile_episode
+    capabilities = backend.action_capabilities()
+    assert match_action_capabilities(
+        vla_action_requirements(RoboCasaOpenPIAdapter), capabilities
+    ).compatible
+    assert not match_action_capabilities(PRIMITIVE_ACTION_REQUIREMENTS, capabilities).compatible
+    assert episode.action_capabilities() == capabilities
+    assert env.actions == []
+    env.composite.part_controllers["right"].input_type = "absolute"
+    with pytest.raises(ValueError, match="delta OSC_POSE"):
+        backend.action_capabilities()
+
+
 def test_mobile_composite_maps_named_arm_and_holds_base_on_simulator_thread(mobile_episode):
     env, _, episode = mobile_episode
     result = DirectPoseTool(episode).execute(

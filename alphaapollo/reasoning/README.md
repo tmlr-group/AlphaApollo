@@ -120,3 +120,7 @@ the store, so evidence that no longer matches its content fails closed.
 `AgentVerifier` never certifies. A certified answer that is nonetheless wrong
 is a verifier false positive and is counted separately, because otherwise it
 reads as ordinary model error.
+
+`robotics/accounting.py` validates optional execution statistics independently
+of the controller verdict. The evaluation report consumes its projection from
+persisted Episode evidence; old records keep unavailable values for new boundaries.

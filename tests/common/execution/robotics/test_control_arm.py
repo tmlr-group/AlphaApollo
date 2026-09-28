@@ -26,9 +26,13 @@ def _controller():
 
 
 class PoseEnv(_Env):
+    action_dim = 7
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.robots = [SimpleNamespace(controller=_controller())]
+        controller = _controller()
+        controller.control_dim = 6
+        self.robots = [SimpleNamespace(controller=controller, gripper=SimpleNamespace(dof=1))]
 
     def _obs(self):
         return {

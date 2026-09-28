@@ -20,6 +20,7 @@ from alphaapollo.common.generation.vla import adapters, base, openpi, result
 expected = {name: getattr(adapters, name) for name in adapters.__all__}
 expected.update(
     VLAPolicy=base.VLAPolicy,
+    PublicVLAAdapter=base.PublicVLAAdapter,
     OpenPIClientPolicy=openpi.OpenPIClientPolicy,
     VLAResult=result.VLAResult,
 )
@@ -39,3 +40,37 @@ assert not hasattr(vla, 'unknown_export')
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_public_adapter_contract_has_no_eager_model_or_reasoning_import(tmp_path: Path) -> None:
+    script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from alphaapollo.common.generation.vla import PublicVLAAdapter
+assert PublicVLAAdapter.__module__ == 'alphaapollo.common.generation.vla.base'
+assert 'numpy' not in sys.modules
+assert 'alphaapollo.reasoning' not in sys.modules
+assert 'alphaapollo.common.generation.vla.adapters' not in sys.modules
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(Path(__file__).resolve().parents[4])],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_openpi_alias_and_benchmark_adapters_use_public_contract() -> None:
+    from alphaapollo.common.generation.vla import (
+        LiberoOpenPIAdapter,
+        PublicVLAAdapter,
+        RoboCasaOpenPIAdapter,
+    )
+    from alphaapollo.common.generation.vla.adapters._openpi import OpenPIAdapterProtocol
+
+    assert OpenPIAdapterProtocol is PublicVLAAdapter
+    assert issubclass(LiberoOpenPIAdapter, PublicVLAAdapter)
+    assert issubclass(RoboCasaOpenPIAdapter, PublicVLAAdapter)

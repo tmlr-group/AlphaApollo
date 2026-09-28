@@ -411,13 +411,17 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
                 vla_provider=vla_provider,
                 perception_provider=perception_provider,
                 perception_capabilities=perception_capabilities,
+                perception_provider_identity=(
+                    None if perception_spec is None else perception_spec.identity()
+                ),
                 episode=episode,
                 **(
                     {"vla_default_max_actions": 10, "vla_max_actions_limit": 10}
                     if backend_resource.type == "robodojo"
                     else {}
                 ),
-            )
+            ),
+            enforce_action_capabilities=backend_resource.type in {"libero", "robocasa"},
         )
         resources = [episode, executor]
         # Keep ordinary tools visible for the bridge's established permission
