@@ -9,6 +9,8 @@ policy server, exactly as in the upstream Pi05Client.
 from __future__ import annotations
 
 import hashlib
+import math
+import time
 from io import BytesIO
 
 import numpy as np
@@ -23,6 +25,67 @@ _CAMERAS = {
     "left_wrist_camera": "cam_left_wrist",
     "right_wrist_camera": "cam_right_wrist",
 }
+
+
+def connect_robodojo_policy(*, host: str, port: int, startup_timeout_s: float):
+    """Bound the native client's connection and metadata handshake together.
+
+    Override only startup: inference and serialization remain native OpenPI.
+    The upstream constructor otherwise retries forever and receives metadata
+    without a timeout. No background constructor or late socket outlives failure.
+    """
+    if (
+        type(startup_timeout_s) not in (int, float)
+        or not math.isfinite(startup_timeout_s)
+        or startup_timeout_s <= 0
+    ):
+        raise ValueError("RoboDojo startup_timeout_s must be finite and positive")
+
+    from openpi_client import msgpack_numpy
+    from openpi_client.websocket_client_policy import WebsocketClientPolicy
+    from websockets.sync.client import connect
+
+    deadline = time.monotonic() + startup_timeout_s
+    message = f"RoboDojo policy startup exceeded {startup_timeout_s:g}s"
+
+    def remaining():
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            raise TimeoutError(message)
+        return budget
+
+    class BoundedPolicy(WebsocketClientPolicy):
+        def _wait_for_server(self):
+            while True:
+                try:
+                    connection = connect(
+                        self._uri,
+                        compression=None,
+                        max_size=None,
+                        open_timeout=remaining(),
+                        # Native inference blocks the server event loop during
+                        # first JAX compilation. AgenticVLAProvider owns its deadline.
+                        ping_timeout=None,
+                    )
+                except ConnectionRefusedError:
+                    time.sleep(min(0.1, remaining()))
+                    continue
+                except TimeoutError as exc:
+                    raise TimeoutError(message) from exc
+                try:
+                    metadata = msgpack_numpy.unpackb(connection.recv(timeout=remaining()))
+                    remaining()
+                    return connection, metadata
+                except BaseException as exc:
+                    # A stalled peer must not add the normal close-handshake
+                    # wait to an exhausted startup budget.
+                    connection.close_timeout = 0
+                    connection.close()
+                    if isinstance(exc, TimeoutError):
+                        raise TimeoutError(message) from exc
+                    raise
+
+    return BoundedPolicy(host=host, port=port)
 
 
 class RoboDojoOpenPIAdapter:

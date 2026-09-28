@@ -67,6 +67,12 @@ inference counter. Apollo checks both, requires an unused server, and records
 source/checkpoint handshake. Each episode needs a fresh simulator worker and
 a fresh policy server to match the upstream policy RNG lifecycle.
 
+`providers.vla.options.startup_timeout_s` defaults to 30 seconds and covers
+connection attempts, the WebSocket handshake and the initial metadata frame
+together. Startup failure closes any acquired socket. Client heartbeat timeouts
+are disabled because first JAX compilation blocks the native server event loop;
+Apollo still enforces the tool inference timeout and never retries failed inference.
+
 ## Preparing one run
 
 Use the previously provisioned upstream Isaac Sim and policy environments.

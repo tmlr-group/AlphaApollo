@@ -382,7 +382,7 @@ def _robodojo_vla_options(value: object) -> dict:
     options = dict(
         _closed_options(
             value,
-            allowed={"host", "port", "checkpoint_sha256", "replan_steps"},
+            allowed={"host", "port", "checkpoint_sha256", "replan_steps", "startup_timeout_s"},
             required={"host", "port", "checkpoint_sha256"},
             where="environment.options.providers.vla.options",
         )
@@ -393,6 +393,9 @@ def _robodojo_vla_options(value: object) -> dict:
     digest = options["checkpoint_sha256"]
     if not isinstance(digest, str) or re.fullmatch("[0-9a-f]{64}", digest) is None:
         raise ConfigError("RoboDojo checkpoint_sha256 must be an explicit SHA256 digest")
+    timeout = options.setdefault("startup_timeout_s", 30.0)
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+        raise ConfigError("RoboDojo startup_timeout_s must be finite and positive")
     replan = options.setdefault("replan_steps", 10)
     if type(replan) is not int or not 1 <= replan <= 15:
         raise ConfigError("RoboDojo replan_steps must be in [1,15]")
@@ -403,14 +406,19 @@ class _RoboDojoVLAProvider:
     """Own the native socket; reuse Apollo's bounded, no-retry inference lifecycle."""
 
     def __init__(self, options, load_artifact):
-        from openpi_client.websocket_client_policy import WebsocketClientPolicy
-
-        from alphaapollo.common.generation.vla.adapters.robodojo_openpi import RoboDojoOpenPIAdapter
+        from alphaapollo.common.generation.vla.adapters.robodojo_openpi import (
+            RoboDojoOpenPIAdapter,
+            connect_robodojo_policy,
+        )
         from alphaapollo.reasoning.robotics.methods._agentic.vla_provider import AgenticVLAProvider
 
         if not callable(load_artifact):
             raise ConfigError("RoboDojo pi05 requires an artifact loader")
-        self._policy = WebsocketClientPolicy(options["host"], options["port"])
+        self._policy = connect_robodojo_policy(
+            host=options["host"],
+            port=options["port"],
+            startup_timeout_s=options["startup_timeout_s"],
+        )
         try:
             adapter = RoboDojoOpenPIAdapter(
                 policy=self._policy,

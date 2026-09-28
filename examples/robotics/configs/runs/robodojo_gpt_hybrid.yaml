@@ -97,6 +97,7 @@ environment:
           port: 8000
           checkpoint_sha256: ${oc.env:APOLLO_ROBODOJO_CHECKPOINT_SHA256}
           replan_steps: 10
+          startup_timeout_s: 30
 execution:
   samples: 1
   limit: 1
