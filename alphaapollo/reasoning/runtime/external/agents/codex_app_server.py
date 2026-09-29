@@ -102,17 +102,26 @@ def _content_items(blocks: Sequence[Mapping[str, Any]], *, initial: bool = False
 class CodexAppServerSession:
     """Persistent episode context, explicitly granted tools, bounded recovery."""
 
+    # Constructor and composition share the defaults recorded in run identity.
+    CONFIG_DEFAULTS = {
+        "timeout_s": 7200,
+        "sandbox": "workspace-write",
+        "reasoning_effort": "low",
+        "max_continuations": 2,
+        "network_retries": 3,
+    }
+
     def __init__(
         self,
         *,
         cli: str = "codex",
         model: str | None = None,
-        reasoning_effort: str = "low",
+        reasoning_effort: str = CONFIG_DEFAULTS["reasoning_effort"],
         tools: Sequence[str],
-        timeout_s: float = 7200.0,
-        sandbox: str = "workspace-write",
-        max_continuations: int = 2,
-        network_retries: int = 3,
+        timeout_s: float = CONFIG_DEFAULTS["timeout_s"],
+        sandbox: str = CONFIG_DEFAULTS["sandbox"],
+        max_continuations: int = CONFIG_DEFAULTS["max_continuations"],
+        network_retries: int = CONFIG_DEFAULTS["network_retries"],
         env: Mapping[str, str] | None = None,
         transport_factory: Callable[..., Any] | None = None,
     ) -> None:

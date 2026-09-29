@@ -35,10 +35,38 @@ from alphaapollo.workflows.config import (
     RunConfig,
     WorkflowConfig,
     _closed_options,
+    _freeze_json_mapping,
     _non_empty_string,
     _positive_int,
     _thaw_json,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedRuntime:
+    """Keep raw identity input separate from validated, effective execution options."""
+
+    resource: ResourceConfig
+    options: Mapping[str, Any]
+    backend: ResourceConfig | None = None
+    session_options: Mapping[str, Any] | None = None
+
+
+def _bind_runtime_tools(
+    name: str,
+    spec: _ResolvedRuntime,
+    tool_ids: Sequence[str],
+    *,
+    environment_backed: bool,
+) -> _ResolvedRuntime:
+    if spec.resource.type != "external":
+        return spec
+    where = f"runtime {name!r}"
+    session = _external_session_options(
+        spec.resource, tool_ids, where=where, environment_backed=environment_backed
+    )
+    _probe_external_session(spec.options["agent"], session, where=f"{where}.options.session")
+    return replace(spec, session_options=_freeze_json_mapping(session, f"{where}.options.session"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,11 +238,10 @@ def _validate_generation_response_identity(
             )
 
 
-def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:
+def _validate_runtime_resource(name: str, resource: ResourceConfig) -> _ResolvedRuntime:
     where = f"runtime {name!r}"
     if resource.type == "external":
-        _validate_external_runtime_resource(resource, where=where)
-        return
+        return _validate_external_runtime_resource(resource, where=where)
     if resource.type != "alphaapollo":
         raise ConfigError(
             f"{where}.type must be 'alphaapollo' or 'external', got {resource.type!r}"
@@ -268,7 +295,9 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:
         or not 0.0 < top_p <= 1.0
     ):
         raise ConfigError(f"{where}.options.sampling.top_p must be in (0, 1]")
-    _positive_int(sampling.get("max_tokens", 4096), f"{where}.options.sampling.max_tokens")
+    max_tokens = _positive_int(
+        sampling.get("max_tokens", 4096), f"{where}.options.sampling.max_tokens"
+    )
     seed = sampling.get("seed")
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
         raise ConfigError(f"{where}.options.sampling.seed must be an int or null")
@@ -278,10 +307,22 @@ def _validate_runtime_resource(name: str, resource: ResourceConfig) -> None:
     provider_options = sampling.get("provider_options", {})
     if not isinstance(provider_options, Mapping):
         raise ConfigError(f"{where}.options.sampling.provider_options must be a mapping")
-    _validate_backend_options(options["backend"], where=f"{where}.options.backend")
+    backend = _validate_backend_options(options["backend"], where=f"{where}.options.backend")
+    options.update(max_turns=max_turns, image_history_messages=image_history_messages)
+    options["sampling"] = {
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "top_p": top_p,
+        "seed": seed,
+        "tool_choice": tool_choice,
+        "provider_options": provider_options,
+    }
+    return _ResolvedRuntime(resource, _freeze_json_mapping(options, f"{where}.options"), backend)
 
 
-def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str) -> None:
+def _validate_external_runtime_resource(
+    resource: ResourceConfig, *, where: str
+) -> _ResolvedRuntime:
     """Validate one external agent runtime without importing its session module."""
 
     options = _closed_options(
@@ -320,7 +361,7 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
         raise ConfigError(f"{where}.options.keep_workspaces must be a bool")
     if not isinstance(options.get("reuse_workspace", False), bool):
         raise ConfigError(f"{where}.options.reuse_workspace must be a bool")
-    grace = options.get("post_termination_grace_s", 30.0)
+    grace = options.get("post_termination_grace_s", 30)
     if (
         isinstance(grace, bool)
         or not isinstance(grace, (int, float))
@@ -342,6 +383,16 @@ def _validate_external_runtime_resource(resource: ResourceConfig, *, where: str)
     if not isinstance(options.get("session", {}), Mapping):
         raise ConfigError(f"{where}.options.session must be a mapping")
     _configured_runtime_tools(resource, where=where)
+    options.update(
+        concurrency=options.get("concurrency", 1),
+        workspace_root=workspace_root,
+        keep_workspaces=options.get("keep_workspaces", False),
+        reuse_workspace=options.get("reuse_workspace", False),
+        post_termination_grace_s=grace,
+        reuse_session=options.get("reuse_session", False),
+        environment_mode=options.get("environment_mode", "tool_loop"),
+    )
+    return _ResolvedRuntime(resource, _freeze_json_mapping(options, f"{where}.options"))
 
 
 def _external_agents() -> tuple[str, ...]:
@@ -386,13 +437,15 @@ def _external_session_options(
     and the bridge wiring is not something a recipe has to spell out.
     """
 
+    from alphaapollo.reasoning.runtime.external import session_defaults
     from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
         BRIDGE_SERVER_NAME,
         alphaapollo_bridge,
     )
 
     options = _thaw_json(resource.options)
-    session = dict(options.get("session", {}))
+    defaults = session_defaults(options["agent"]) if options["agent"] in _external_agents() else {}
+    session = {**defaults, **options.get("session", {})}
     if options.get("environment_mode") == "final_response":
         agent = options["agent"]
         if not environment_backed:
@@ -464,21 +517,12 @@ def _external_session_options(
             raise ConfigError(f"{where} codex_app_server requires a fresh workspace per episode")
         if "tools" in session:
             raise ConfigError(f"{where} declare tools in options.tools, not options.session.tools")
-        if session.get("model", options["model"]) != options["model"]:
-            raise ConfigError(f"{where}.options.model and options.session.model must match")
         session["model"] = options["model"]
         session["tools"] = tuple(tool_ids)
         # This session dispatches dynamic calls through the Environment socket
         # directly. It must not also expose an MCP copy of the same tools.
         return session
     if options["agent"] == "codex_via_pi":
-        runtime_model = options["model"]
-        session_model = session.get("model")
-        if session_model is not None and session_model != runtime_model:
-            raise ConfigError(
-                f"{where}.options.model and {where}.options.session.model must match for "
-                "agent 'codex_via_pi'"
-            )
         session["model"] = runtime_model
     if environment_backed:
         agent = options["agent"]
@@ -607,7 +651,7 @@ def _merge_bridge_environment(
     return merged
 
 
-def _validate_backend_options(value: object, *, where: str) -> None:
+def _validate_backend_options(value: object, *, where: str) -> ResourceConfig:
     raw = _closed_options(
         value,
         allowed={"type", "options"},
@@ -634,10 +678,10 @@ def _validate_backend_options(value: object, *, where: str) -> None:
         _non_empty_string(verdict, f"{where}.options.verdict")
         if verdict not in {"pass", "fail", "inconclusive"}:
             raise ConfigError(f"{where}.options.verdict must be pass, fail, or inconclusive")
-        _non_empty_string(
-            options.get("feedback", "fake verifier accepted"), f"{where}.options.feedback"
-        )
-        return
+        feedback = options.get("feedback", "fake verifier accepted")
+        _non_empty_string(feedback, f"{where}.options.feedback")
+        options.update(text=text, verdict=verdict, feedback=feedback)
+        return ResourceConfig(backend_type, options)
     options = _closed_options(
         raw.get("options", {}),
         allowed={
@@ -656,7 +700,7 @@ def _validate_backend_options(value: object, *, where: str) -> None:
     max_retries = options.get("max_retries", 3)
     if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
         raise ConfigError(f"{where}.options.max_retries must be a non-negative int")
-    timeout = options.get("timeout", 300.0)
+    timeout = options.get("timeout", 300)
     if (
         isinstance(timeout, bool)
         or not isinstance(timeout, (int, float))
@@ -680,6 +724,15 @@ def _validate_backend_options(value: object, *, where: str) -> None:
             "OpenAICompatibleGenerationBackend from #189; the legacy backend cannot "
             "return token-native generation data"
         )
+
+    options.update(
+        api_key=options.get("api_key", "EMPTY"),
+        max_retries=max_retries,
+        timeout=timeout,
+        return_token_ids=return_token_ids,
+        max_concurrency=max_concurrency,
+    )
+    return ResourceConfig(backend_type, options)
 
 
 def _needed_runtime_keys(
@@ -784,35 +837,41 @@ def _build_runtime(
     verifier_formats: Mapping[str, str],
     tools: Sequence[Mapping[str, Any]],
     tool_ids: Sequence[str] = (),
+    resolved: _ResolvedRuntime | None = None,
 ) -> tuple[object, object | None]:
-    options = _thaw_json(resource.options)
+    if resolved is None:
+        resolved = _bind_runtime_tools(
+            name,
+            _validate_runtime_resource(name, resource),
+            tool_ids,
+            environment_backed=environment_factory is not None,
+        )
+    options = _thaw_json(resolved.options)
     if resource.type == "external":
         return (
             _build_external_runtime(
-                resource,
-                options,
-                tool_ids,
+                resolved,
                 environment_factory=environment_factory,
-                where=f"runtimes.{name}",
             ),
             None,
         )
-    backend = _build_backend(options["backend"], verifier_formats=verifier_formats)
-    sampling = dict(options.get("sampling", {}))
+    assert resolved.backend is not None
+    backend = _build_backend(resolved.backend, verifier_formats=verifier_formats)
+    sampling = options["sampling"]
     try:
         runtime = AlphaApolloAgentRuntime(
             backend,
             model=options["model"],
             environment_factory=environment_factory,
-            temperature=float(sampling.get("temperature", 0.6)),
-            max_tokens=sampling.get("max_tokens", 4096),
-            top_p=float(sampling.get("top_p", 1.0)),
-            max_turns=options.get("max_turns", 6),
-            seed=sampling.get("seed"),
+            temperature=float(sampling["temperature"]),
+            max_tokens=sampling["max_tokens"],
+            top_p=float(sampling["top_p"]),
+            max_turns=options["max_turns"],
+            seed=sampling["seed"],
             tools=tools,
-            tool_choice=sampling.get("tool_choice"),
-            provider_options=sampling.get("provider_options", {}),
-            image_history_messages=options.get("image_history_messages"),
+            tool_choice=sampling["tool_choice"],
+            provider_options=sampling["provider_options"],
+            image_history_messages=options["image_history_messages"],
         )
     except BaseException:
         lifecycle_resources._shutdown_resources((backend,))
@@ -821,60 +880,55 @@ def _build_runtime(
 
 
 def _build_external_runtime(
-    resource: ResourceConfig,
-    options: Mapping[str, Any],
-    tool_ids: Sequence[str],
+    spec: _ResolvedRuntime,
     *,
     environment_factory: Any = None,
-    where: str,
 ) -> object:
     from alphaapollo.reasoning.runtime.external import session_factory
     from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalAgentRuntime
 
+    options = spec.options
+    assert spec.session_options is not None
     agent = options["agent"]
     return ExternalAgentRuntime(
-        session_factory(
-            agent,
-            _external_session_options(
-                resource,
-                tool_ids,
-                where=where,
-                environment_backed=environment_factory is not None,
-            ),
-        ),
+        session_factory(agent, _thaw_json(spec.session_options)),
         agent=agent,
         model=options["model"],
-        workspace_root=options.get("workspace_root"),
-        keep_workspaces=options.get("keep_workspaces", False),
-        reuse_workspace=options.get("reuse_workspace", False),
-        concurrency=options.get("concurrency", 1),
+        workspace_root=options["workspace_root"],
+        keep_workspaces=options["keep_workspaces"],
+        reuse_workspace=options["reuse_workspace"],
+        concurrency=options["concurrency"],
         environment_factory=environment_factory,
-        post_termination_grace_s=options.get("post_termination_grace_s", 30.0),
-        reuse_session=options.get("reuse_session", False),
-        environment_mode=options.get("environment_mode", "tool_loop"),
+        post_termination_grace_s=options["post_termination_grace_s"],
+        reuse_session=options["reuse_session"],
+        environment_mode=options["environment_mode"],
     )
 
 
 def _build_backend(value: object, *, verifier_formats: Mapping[str, str]) -> object:
-    raw = _thaw_json(value)  # semantic validation has already required a mapping
-    backend_type = raw["type"]
-    options = dict(raw.get("options", {}))
+    spec = (
+        value
+        if isinstance(value, ResourceConfig)
+        else _validate_backend_options(value, where="generation backend")
+    )
+    backend_type = spec.type
+    options = spec.options
     if backend_type == "fake":
         return _FakeBackend(
             verifier_formats=verifier_formats,
-            text=options.get("text"),
-            verdict=options.get("verdict", "pass"),
-            feedback=options.get("feedback", "fake verifier accepted"),
+            text=options["text"],
+            verdict=options["verdict"],
+            feedback=options["feedback"],
         )
     canonical_backend_type = _canonical_openai_backend_type()
     return _OwnedGenerationBackend(
         canonical_backend_type(
             base_url=options["base_url"],
-            api_key=options.get("api_key", "EMPTY"),
-            max_retries=options.get("max_retries", 3),
-            timeout=float(options.get("timeout", 300.0)),
-            return_token_ids=options.get("return_token_ids", False),
-            max_concurrency=options.get("max_concurrency", 1),
+            api_key=options["api_key"],
+            max_retries=options["max_retries"],
+            timeout=float(options["timeout"]),
+            return_token_ids=options["return_token_ids"],
+            max_concurrency=options["max_concurrency"],
         )
     )
 

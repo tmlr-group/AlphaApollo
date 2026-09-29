@@ -55,9 +55,8 @@ _PI_CONFIGURED_DEFAULT_TOOLS = ("vla_act", "finish")
 @dataclass(frozen=True, slots=True)
 class _AgentMethodSpec:
     runtime_name: str
-    runtime: ResourceConfig
+    runtime_spec: runtime_resources._ResolvedRuntime
     system_prompt: str
-    runtime_max_turns: int | None
     max_vla_actions: int
     tool_timeout_s: int | float | None
     tool_ids: tuple[str, ...]
@@ -67,10 +66,19 @@ class _AgentMethodSpec:
     # None preserves the omitted identity field; the runner uses upright.
     image_frame: str | None
 
+    @property
+    def runtime(self) -> ResourceConfig:
+        return self.runtime_spec.resource
+
+    @property
+    def runtime_max_turns(self) -> int | None:
+        return None if self.runtime.type == "external" else self.runtime_spec.options["max_turns"]
+
 
 @dataclass(frozen=True, slots=True)
 class _WorkflowMethodSpec:
     workflow: Workflow
+    runtimes: Mapping[str, runtime_resources._ResolvedRuntime]
     max_turns: int
     max_vla_actions: int
     tool_timeout_s: int | float | None
@@ -141,8 +149,7 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
     runtime = config.runtimes[runtime_name]
     if runtime.type not in {"alphaapollo", "external"}:
         raise ConfigError("robotics Agent runtime.type must be 'alphaapollo' or 'external'")
-    runtime_resources._validate_runtime_resource(runtime_name, runtime)
-    runtime_options = _thaw_json(runtime.options)
+    runtime_spec = runtime_resources._validate_runtime_resource(runtime_name, runtime)
     tools = runtime_resources._configured_runtime_tools(runtime, where=f"runtime {runtime_name!r}")
     try:
         granted = validate_evaluation_tool_ids(tools)
@@ -209,13 +216,13 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
         runtime.type == "external"
         and runtime_resources._uses_pi_configured_default(runtime_options)
     )
+    runtime_spec = runtime_resources._bind_runtime_tools(
+        runtime_name, runtime_spec, granted, environment_backed=True
+    )
     spec = _AgentMethodSpec(
         runtime_name=runtime_name,
-        runtime=runtime,
+        runtime_spec=runtime_spec,
         system_prompt=driver_options["system_prompt"],
-        runtime_max_turns=(
-            None if runtime.type == "external" else int(runtime_options.get("max_turns", 6))
-        ),
         max_vla_actions=max_vla_actions,
         tool_timeout_s=tool_timeout,
         tool_ids=granted,
@@ -236,20 +243,15 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
                 )
             if config.execution.scope != "diagnostic":
                 raise ConfigError("external robotics runs are diagnostic-only")
+            assert runtime_spec.session_options is not None
+            if runtime_spec.session_options.get("model") is None:
+                raise ConfigError(
+                    "external robotics requires an explicit model; "
+                    "configured-default selection is supported only for Pi"
+                )
             session = runtime_options.get("session", {})
-            if session.get("model") != runtime_options["model"]:
-                raise ConfigError("external robotics session.model must match runtime model")
             if runtime_options["agent"] == "pi" and not session.get("provider"):
                 raise ConfigError("external Pi robotics requires session.provider")
-            if runtime_options["agent"] in {"codex_app_server", "pi"}:
-                where = f"runtime {runtime_name!r}"
-                runtime_resources._probe_external_session(
-                    runtime_options["agent"],
-                    runtime_resources._external_session_options(
-                        runtime, granted, where=where, environment_backed=True
-                    ),
-                    where=f"{where}.options.session",
-                )
             return spec
         if config.execution.scope != "diagnostic":
             raise ConfigError("configured-default Pi robotics runs are diagnostic-only")
@@ -322,7 +324,10 @@ def _validate_agent_method_options(config: RunConfig) -> _AgentMethodSpec:
 
 
 def _validate_robotics_workflow_options(
-    config: RunConfig, verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None]
+    config: RunConfig,
+    verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
+    *,
+    runtime_specs: Mapping[str, runtime_resources._ResolvedRuntime] | None = None,
 ) -> _WorkflowMethodSpec:
     """Validate the capabilities the shared graph can use in one live episode."""
 
@@ -335,8 +340,17 @@ def _validate_robotics_workflow_options(
     )
     _positive_int(options["max_turns"], "driver.options.max_turns")
     maximum, tool_timeout = _agent_limits(options)
-    for name, runtime in config.runtimes.items():
-        runtime_resources._validate_runtime_resource(name, runtime)
+    if runtime_specs is None:
+        runtime_specs = {
+            name: runtime_resources._bind_runtime_tools(
+                name,
+                runtime_resources._validate_runtime_resource(name, runtime),
+                runtime_resources._runtime_tool_ids(config, verifier_specs, name),
+                environment_backed=True,
+            )
+            for name, runtime in config.runtimes.items()
+        }
+    for runtime in config.runtimes.values():
         if runtime.type == "external" and config.execution.scope != "diagnostic":
             raise ConfigError(
                 "external robotics runs are diagnostic-only: the external agent owns "
@@ -371,6 +385,7 @@ def _validate_robotics_workflow_options(
     )
     return _WorkflowMethodSpec(
         workflow=effective,
+        runtimes=runtime_specs,
         max_turns=options["max_turns"],
         max_vla_actions=maximum,
         tool_timeout_s=tool_timeout,
@@ -585,6 +600,7 @@ def _build_agent_method(
         verifier_formats={},
         tools=tuple(spec.to_openai_tool() for spec in catalog.list_specs()),
         tool_ids=granted_tools,
+        resolved=spec.runtime_spec,
     )
     if owned_generation_backend is not None:
         owned.append(owned_generation_backend)
@@ -610,12 +626,14 @@ def _agent_method_identity(
     """Record method-affecting options without deployment locations or credentials."""
 
     runtime_resource = spec.runtime
-    runtime_options = _thaw_json(runtime_resource.options)
-    sampling = dict(runtime_options.get("sampling", {}))
+    runtime_options = _thaw_json(spec.runtime_spec.options)
+    raw_runtime_options = _thaw_json(runtime_resource.options)
+    raw_session = raw_runtime_options.get("session", {})
+    sampling = runtime_options.get("sampling", {})
     if pi_configured_default:
         if pi_runner_version is None:
             raise RuntimeError("external Pi runner version was not resolved")
-        session = dict(runtime_options.get("session", {}))
+        session = _thaw_json(spec.runtime_spec.session_options)
         generation_identity: dict[str, Any] = {
             "type": "external",
             "agent": "pi",
@@ -626,7 +644,7 @@ def _agent_method_identity(
             "requested_model_label": runtime_options["model"],
             "config": {
                 "session_timeout_s": session["timeout_s"],
-                "post_termination_grace_s": runtime_options.get("post_termination_grace_s", 30),
+                "post_termination_grace_s": runtime_options["post_termination_grace_s"],
                 "reasoning": "provider_default",
             },
         }
@@ -640,7 +658,7 @@ def _agent_method_identity(
             "reasoning": "provider_default",
         }
     elif runtime_resource.type == "external":
-        session = dict(runtime_options.get("session", {}))
+        session = _thaw_json(spec.runtime_spec.session_options)
         generation_identity = {
             "type": "external",
             "agent": runtime_options["agent"],
@@ -649,14 +667,12 @@ def _agent_method_identity(
             "identity_verified": False,
             "model_selection": "explicit",
             "config": {
-                "session_timeout_s": session.get("timeout_s", 600),
-                "post_termination_grace_s": runtime_options.get("post_termination_grace_s", 30),
+                "session_timeout_s": session["timeout_s"],
+                "post_termination_grace_s": runtime_options["post_termination_grace_s"],
                 "thinking": session.get("thinking"),
-                "sandbox": session.get("sandbox", "read-only")
-                if runtime_options["agent"] == "codex"
-                else None,
+                "sandbox": session["sandbox"] if runtime_options["agent"] == "codex" else None,
                 "session_config_sha256": hashlib.sha256(
-                    json.dumps(session, sort_keys=True, separators=(",", ":")).encode()
+                    json.dumps(raw_session, sort_keys=True, separators=(",", ":")).encode()
                 ).hexdigest(),
             },
         }
@@ -667,30 +683,31 @@ def _agent_method_identity(
             "top_p": None,
             "seed": None,
             "tool_choice": None,
-            "reasoning": session.get("thinking", "provider_default"),
+            "reasoning": raw_session.get("thinking", "provider_default"),
         }
         if runtime_options["agent"] == "codex_app_server":
             generation_identity["config"].update(
-                sandbox=session.get("sandbox", "workspace-write"),
-                reasoning_effort=session.get("reasoning_effort", "low"),
-                max_continuations=session.get("max_continuations", 2),
-                network_retries=session.get("network_retries", 3),
+                sandbox=session["sandbox"],
+                reasoning_effort=session["reasoning_effort"],
+                max_continuations=session["max_continuations"],
+                network_retries=session["network_retries"],
                 prompt_role="developer",
                 observation_history="episode_files_v1",
             )
-            sampling_identity["reasoning"] = session.get("reasoning_effort", "low")
+            sampling_identity["reasoning"] = session["reasoning_effort"]
     else:
         generation_backend_config = runtime_options["backend"]
-        generation_options = generation_backend_config.get("options", {})
+        assert spec.runtime_spec.backend is not None
+        generation_options = spec.runtime_spec.backend.options
         if generation_backend_config["type"] == "openai_compatible":
             generation_identity = {
                 "type": "openai_compatible",
                 "model": runtime_options["model"],
                 "identity_verified": False,
                 "config": {
-                    "max_retries": generation_options.get("max_retries", 3),
-                    "timeout": generation_options.get("timeout", 300),
-                    "return_token_ids": generation_options.get("return_token_ids", False),
+                    "max_retries": generation_options["max_retries"],
+                    "timeout": generation_options["timeout"],
+                    "return_token_ids": generation_options["return_token_ids"],
                 },
             }
         else:
@@ -701,7 +718,7 @@ def _agent_method_identity(
                 "config": {
                     "fixture_sha256": hashlib.sha256(
                         json.dumps(
-                            generation_options,
+                            raw_runtime_options["backend"].get("options", {}),
                             sort_keys=True,
                             separators=(",", ":"),
                         ).encode("utf-8")
@@ -710,11 +727,11 @@ def _agent_method_identity(
             }
         image_history_messages = runtime_options.get("image_history_messages")
         sampling_identity = {
-            "temperature": sampling.get("temperature", 0.6),
-            "max_tokens": sampling.get("max_tokens", 4096),
-            "top_p": sampling.get("top_p", 1.0),
-            "seed": sampling.get("seed"),
-            "tool_choice": sampling.get("tool_choice"),
+            "temperature": sampling["temperature"],
+            "max_tokens": sampling["max_tokens"],
+            "top_p": sampling["top_p"],
+            "seed": sampling["seed"],
+            "tool_choice": sampling["tool_choice"],
         }
     method = {
         "driver": "agent",
@@ -830,6 +847,7 @@ def _build_robotics_workflow_method(
             verifier_formats=formats.get(name, {}),
             tools=tuple(specs[tool].to_openai_tool() for tool in selected),
             tool_ids=selected,
+            resolved=spec.runtimes[name],
         )
         owned.extend((backend, runtime))
         runtimes[name] = runtime
@@ -847,15 +865,16 @@ def _build_robotics_workflow_method(
             "identity_verified": not external and generation["type"] == "fake",
             "config_sha256": _robotics_workflow_digest(runtime_config),
             "tools": list(selected),
-            "max_turns": None if external else runtime_config.get("max_turns", 6),
+            "max_turns": None if external else spec.runtimes[name].options["max_turns"],
         }
         if external:
-            session_options = runtime_config.get("session", {})
+            session_options = spec.runtimes[name].session_options
+            assert session_options is not None
             runtime_identities[name].update(
                 agent=runtime_config["agent"],
                 sampling_controlled_by="external_agent",
-                session_timeout_s=session_options.get("timeout_s", 600),
-                post_termination_grace_s=runtime_config.get("post_termination_grace_s", 30),
+                session_timeout_s=session_options.get("timeout_s"),
+                post_termination_grace_s=spec.runtimes[name].options["post_termination_grace_s"],
             )
     workflow_method = RoboticsWorkflowMethod(
         workflow, session, runtimes, branch_index=workflow_replica_index

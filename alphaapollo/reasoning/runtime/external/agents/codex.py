@@ -76,13 +76,16 @@ _ACTION_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_searc
 class CodexSession:
     """A headless Codex channel, optionally continued across tasks."""
 
+    # Constructor and composition share the defaults recorded in run identity.
+    CONFIG_DEFAULTS = {"timeout_s": 600, "sandbox": "read-only"}
+
     def __init__(
         self,
         *,
         cli: str = "codex",
         model: str | None = None,
-        timeout_s: float = 600.0,
-        sandbox: str = "read-only",
+        timeout_s: float = CONFIG_DEFAULTS["timeout_s"],
+        sandbox: str = CONFIG_DEFAULTS["sandbox"],
         config_overrides: Sequence[str] = (),
         mcp_servers: Mapping[str, Any] | None = None,
         mcp_auto_approve_tools: Mapping[str, Sequence[str]] | None = None,

@@ -219,6 +219,9 @@ def probe_pi_configured_default(cli: str = "pi") -> PiConfiguredDefaultIdentity:
 class PiSession:
     """One headless ``pi -p --mode json`` invocation per task."""
 
+    # Constructor and composition share the defaults recorded in run identity.
+    CONFIG_DEFAULTS = {"timeout_s": 600}
+
     def __init__(
         self,
         *,
@@ -226,7 +229,7 @@ class PiSession:
         model: str | None = None,
         provider: str | None = None,
         thinking: str | None = None,
-        timeout_s: float = 600.0,
+        timeout_s: float = CONFIG_DEFAULTS["timeout_s"],
         tool_mode: str = "default",
         tools: Sequence[str] = (),
         mcp_servers: Mapping[str, Any] | None = None,

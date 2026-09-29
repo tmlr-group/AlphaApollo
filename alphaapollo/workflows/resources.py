@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -255,6 +255,7 @@ def _validate_math_memory_composition(config: RunConfig) -> None:
 class _ResolvedComposition:
     verifier_specs: dict[str, verifier_resources._AgentVerifierSpec | None]
     robotics: robot_resources._RoboticsEvaluationSpec | None = None
+    runtimes: Mapping[str, runtime_resources._ResolvedRuntime] = field(default_factory=dict)
 
 
 def _validate_composition_config(
@@ -274,8 +275,10 @@ def _resolve_composition_config(config: RunConfig) -> _ResolvedComposition:
         robotics = robot_resources._validate_robotics_evaluation_config(config)
         if config.workflow is None:
             return _ResolvedComposition(verifier_specs={}, robotics=robotics)
-    for name, resource in config.runtimes.items():
-        runtime_resources._validate_runtime_resource(name, resource)
+    runtimes = {
+        name: runtime_resources._validate_runtime_resource(name, resource)
+        for name, resource in config.runtimes.items()
+    }
     if config.execution.mode == "workflow":
         _validate_environment_resource(config.environment)
     for name, resource in config.verifiers.items():
@@ -286,12 +289,15 @@ def _resolve_composition_config(config: RunConfig) -> _ResolvedComposition:
     # error before run_workflow creates a backend.
     verifier_resources._fake_verifier_formats(resolved)
     _validate_environment_requirement(config, resolved)
-    _validate_tool_composition(config, resolved)
+    runtimes = _validate_tool_composition(config, resolved, runtimes)
     if robotics is not None:
         robotics = replace(
-            robotics, method=robot_methods._validate_robotics_workflow_options(config, resolved)
+            robotics,
+            method=robot_methods._validate_robotics_workflow_options(
+                config, resolved, runtime_specs=runtimes
+            ),
         )
-    return _ResolvedComposition(verifier_specs=resolved, robotics=robotics)
+    return _ResolvedComposition(verifier_specs=resolved, robotics=robotics, runtimes=runtimes)
 
 
 def _validate_environment_requirement(
@@ -347,7 +353,8 @@ def _validate_environment_requirement(
 def _validate_tool_composition(
     config: RunConfig,
     verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
-) -> None:
+    runtime_specs: Mapping[str, runtime_resources._ResolvedRuntime],
+) -> dict[str, runtime_resources._ResolvedRuntime]:
     runtime_names = runtime_resources._needed_runtime_keys(config, verifier_specs)
     native_names = [name for name in runtime_names if config.runtimes[name].type != "external"]
     schemas_by_runtime = {
@@ -418,28 +425,19 @@ def _validate_tool_composition(
                     "legacy Regina Environment"
                 )
     for name in native_names:
-        sampling = dict(_thaw_json(config.runtimes[name].options).get("sampling", {}))
+        sampling = runtime_specs[name].options["sampling"]
         if sampling.get("tool_choice") is not None and not schemas_by_runtime[name]:
             raise ConfigError(f"runtime {name!r}.options.sampling.tool_choice requires role tools")
-    for name in runtime_names:
-        resource = config.runtimes[name]
-        if resource.type != "external":
-            continue
-        where = f"runtimes.{name}"
-        # Session keywords belong to the selected agent, and a bridged session
-        # is shaped by the grants resolved above, so bind it here: a typo or an
-        # agent that cannot serve the requested tools is a configuration error,
-        # not a TypeError at the first subprocess.
-        runtime_resources._probe_external_session(
-            _thaw_json(resource.options)["agent"],
-            runtime_resources._external_session_options(
-                resource,
-                runtime_resources._runtime_tool_ids(config, verifier_specs, name),
-                where=where,
-                environment_backed=config.environment.type != "none",
-            ),
-            where=f"{where}.options.session",
+    # Bind each validated Runtime once, after role and Verifier grants are known.
+    return {
+        name: runtime_resources._bind_runtime_tools(
+            name,
+            runtime_specs[name],
+            runtime_resources._runtime_tool_ids(config, verifier_specs, name),
+            environment_backed=config.environment.type != "none",
         )
+        for name in runtime_names
+    }
 
 
 def validate_composition_config(config: RunConfig) -> None:
@@ -453,7 +451,8 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
 
     if config.execution.mode != "workflow":
         raise ConfigError("compose_resources is defined only for Workflow execution")
-    verifier_specs = _validate_composition_config(config)
+    resolved = _resolve_composition_config(config)
+    verifier_specs = resolved.verifier_specs
     workflow = Workflow.from_config(
         runtime_resources._effective_workflow_config(config, verifier_specs)
     )
@@ -473,6 +472,7 @@ def compose_resources(config: RunConfig) -> ExecutionResources:
                 verifier_formats=verifier_formats.get(name, {}),
                 tools=_runtime_tool_schemas(config, verifier_specs, name),
                 tool_ids=runtime_resources._runtime_tool_ids(config, verifier_specs, name),
+                resolved=resolved.runtimes[name],
             )
             owned.extend((backend, runtime))
             runtimes[name] = runtime

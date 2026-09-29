@@ -70,12 +70,15 @@ class ClaudeCodeSession:
     network round trip.
     """
 
+    # Constructor and composition share the defaults recorded in run identity.
+    CONFIG_DEFAULTS = {"timeout_s": 600}
+
     def __init__(
         self,
         *,
         cli: str = "claude",
         model: str | None = None,
-        timeout_s: float = 600.0,
+        timeout_s: float = CONFIG_DEFAULTS["timeout_s"],
         tools: Sequence[str] | None = None,
         permission_mode: str | None = None,
         safe_mode: bool = True,

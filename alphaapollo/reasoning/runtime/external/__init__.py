@@ -44,6 +44,7 @@ __all__ = [
     "available_agents",
     "normalize_mcp_servers",
     "session_factory",
+    "session_defaults",
 ]
 
 _AGENTS: dict[str, type[Any]] = {
@@ -60,6 +61,14 @@ def available_agents() -> tuple[str, ...]:
     """Names accepted by :func:`session_factory`, in registration order."""
 
     return tuple(_AGENTS)
+
+
+def session_defaults(agent: str) -> dict[str, Any]:
+    """Return identity-relevant defaults owned by the registered Session."""
+
+    if agent not in _AGENTS:
+        raise ValueError(f"unknown external agent {agent!r}; available: {sorted(_AGENTS)}")
+    return dict(getattr(_AGENTS[agent], "CONFIG_DEFAULTS", {}))
 
 
 def session_factory(
