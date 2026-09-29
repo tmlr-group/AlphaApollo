@@ -96,6 +96,14 @@ SageMath, or generic Regina execution. Such configurations fail before the
 Agent starts. The explicit Regina Environment remains supported for its two
 Regina IDs only.
 
+MCP entry points resolve one validated tool selection before registration. An
+Environment's `tool_specs()` catalog takes precedence over injected specs, even
+when empty; missing and empty catalogs are distinct. Legacy Environments without
+a catalog retain the workspace/Math fallback. Robotics Environments must publish
+their actual catalog (or explicitly inject specs when no catalog endpoint exists);
+the bridge no longer guesses capabilities from a static robotics union. The local
+standalone bridge and MCP registration use the same resolved specs.
+
 When an Environment transition is terminal, the Runtime endpoint stops calling
 `Environment.step` and rejects every later tool request with the non-retryable
 `environment_terminated` result. After that terminal reply is sent, the Runtime

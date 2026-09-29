@@ -7,6 +7,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 import anyio
@@ -22,7 +23,7 @@ from alphaapollo.common.execution.tools.base import (
 )
 from alphaapollo.common.execution.tools.mcp_content import mcp_content_blocks
 
-__all__ = ["build_mcp_server"]
+__all__ = ["ResolvedMCPTools", "build_mcp_server", "build_resolved_mcp_server"]
 
 _INSTRUCTIONS = (
     "AlphaApollo tools. Calls use the configured execution bridge, policy, "
@@ -50,6 +51,47 @@ _RECOVERY_BY_ERROR_CODE = {
 }
 
 
+@dataclass(frozen=True, slots=True, init=False)
+class ResolvedMCPTools:
+    """One validated, ordered tool selection ready for MCP registration.
+
+    Entry points supply their authoritative catalog. Omitting it preserves the
+    public workspace-tool default; an explicitly empty catalog never falls back.
+    """
+
+    specs: tuple[ToolSpec, ...]
+
+    def __init__(
+        self,
+        tool_ids: Sequence[str] = PUBLIC_TOOL_IDS,
+        *,
+        specs: Sequence[ToolSpec] | None = None,
+    ) -> None:
+        if isinstance(tool_ids, (str, bytes)) or not tool_ids:
+            raise ValueError("tool_ids must be a non-empty sequence of tool ids")
+        requested_ids = tuple(str(tool_id) for tool_id in tool_ids)
+        if specs is None:
+            selected_specs = tuple(get_tool_spec(tool_id) for tool_id in requested_ids)
+        else:
+            if isinstance(specs, (str, bytes)) or not isinstance(specs, Sequence):
+                raise TypeError("specs must be a sequence of ToolSpec records")
+            supplied = tuple(specs)
+            if any(not isinstance(spec, ToolSpec) for spec in supplied):
+                raise TypeError("specs must contain ToolSpec records")
+            by_id = {spec.tool_id: spec for spec in supplied}
+            if len(by_id) != len(supplied):
+                raise ValueError("specs must have unique tool ids")
+            try:
+                selected_specs = tuple(by_id[tool_id] for tool_id in requested_ids)
+            except KeyError as exc:
+                raise KeyError(f"unknown injected tool id: {exc.args[0]}") from exc
+        for spec in selected_specs:
+            if not spec.model_visible:
+                raise ValueError(f"tool {spec.tool_id!r} is internal and must not be bridged")
+
+        object.__setattr__(self, "specs", selected_specs)
+
+
 def build_mcp_server(
     bridge: ToolBridge,
     context: ExecutionContext,
@@ -59,11 +101,29 @@ def build_mcp_server(
     failure_guidance: Mapping[str, str] | None = None,
     name: str = "alphaapollo",
 ) -> Server:
-    """Build an MCP server that dispatches selected canonical tools."""
+    """Resolve the public workspace/default API, then register its selected tools."""
 
-    if isinstance(tool_ids, (str, bytes)) or not tool_ids:
-        raise ValueError("tool_ids must be a non-empty sequence of tool ids")
-    requested_ids = tuple(str(tool_id) for tool_id in tool_ids)
+    return build_resolved_mcp_server(
+        bridge,
+        context,
+        tools=ResolvedMCPTools(tool_ids, specs=specs),
+        failure_guidance=failure_guidance,
+        name=name,
+    )
+
+
+def build_resolved_mcp_server(
+    bridge: ToolBridge,
+    context: ExecutionContext,
+    *,
+    tools: ResolvedMCPTools,
+    failure_guidance: Mapping[str, str] | None = None,
+    name: str = "alphaapollo",
+) -> Server:
+    """Register an already resolved catalog without probing or selecting tools."""
+
+    if not isinstance(tools, ResolvedMCPTools):
+        raise TypeError("tools must be a ResolvedMCPTools selection")
     if failure_guidance is not None and not isinstance(failure_guidance, Mapping):
         raise TypeError("failure_guidance must be a mapping when provided")
     guidance_by_id = dict(failure_guidance or {})
@@ -72,27 +132,9 @@ def build_mcp_server(
         for tool_id, guidance in guidance_by_id.items()
     ):
         raise ValueError("failure_guidance requires non-empty tool ids and messages")
-    unknown_guidance = sorted(set(guidance_by_id) - set(requested_ids))
+    unknown_guidance = sorted(set(guidance_by_id) - {spec.tool_id for spec in tools.specs})
     if unknown_guidance:
         raise ValueError(f"failure_guidance contains unselected tool ids: {unknown_guidance}")
-    if specs is None:
-        selected_specs = tuple(get_tool_spec(tool_id) for tool_id in requested_ids)
-    else:
-        if isinstance(specs, (str, bytes)) or not isinstance(specs, Sequence):
-            raise TypeError("specs must be a sequence of ToolSpec records")
-        supplied = tuple(specs)
-        if any(not isinstance(spec, ToolSpec) for spec in supplied):
-            raise TypeError("specs must contain ToolSpec records")
-        by_id = {spec.tool_id: spec for spec in supplied}
-        if len(by_id) != len(supplied):
-            raise ValueError("specs must have unique tool ids")
-        try:
-            selected_specs = tuple(by_id[tool_id] for tool_id in requested_ids)
-        except KeyError as exc:
-            raise KeyError(f"unknown injected tool id: {exc.args[0]}") from exc
-    for spec in selected_specs:
-        if not spec.model_visible:
-            raise ValueError(f"tool {spec.tool_id!r} is internal and must not be bridged")
 
     @asynccontextmanager
     async def bridge_lifespan(
@@ -113,7 +155,7 @@ def build_mcp_server(
                 description=spec.description,
                 inputSchema=_thaw(spec.parameters),
             )
-            for spec in selected_specs
+            for spec in tools.specs
         ]
 
     @server.call_tool(validate_input=False)

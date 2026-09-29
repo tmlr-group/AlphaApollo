@@ -1007,49 +1007,25 @@ def _robotics_spec(tool_id: str) -> Any:
     raise AssertionError(f"no robotics spec named {tool_id!r}")
 
 
-def test_a_workspace_bridge_still_refuses_environment_owned_tools() -> None:
-    """The fallback must not widen the ordinary coding-agent bridge.
-
-    Nothing outside a Runtime-owned Environment can execute `vla_act`, so a
-    bridge without one must keep failing loudly rather than advertise a tool it
-    cannot run.
-    """
-
+@pytest.mark.parametrize("environment_owned", [False, True])
+def test_robotics_tools_require_a_published_or_explicit_catalog(environment_owned) -> None:
     with pytest.raises(KeyError, match="vla_act"):
-        tool_bridge.build_server(FakeToolBridge(()), CONTEXT, tool_ids=("vla_act",))
+        tool_bridge.build_server(
+            FakeToolBridge(()), CONTEXT, tool_ids=("vla_act",), environment_owned=environment_owned
+        )
 
 
 def test_an_internal_environment_tool_is_never_bridged() -> None:
-    """`model_visible=False` outranks the Environment fallback.
-
-    A tool the Environment keeps for itself must not become reachable just
-    because the run is Environment-backed.
-
-    Read this narrowly. It patches ``_resolve_tool_spec`` because no real
-    robotics spec is internal today, so what it proves is that ``build_server``
-    still applies its ``model_visible`` guard *after* resolution -- not that the
-    fallback itself refuses such a spec. If a robotics spec is ever marked
-    internal, replace the patch with that spec.
-    """
-
     from dataclasses import replace as dataclass_replace
 
     hidden = dataclass_replace(_robotics_spec("vla_act"), model_visible=False)
 
-    def _resolve(tool_id: str, *, environment_owned: bool) -> Any:
-        del environment_owned
-        assert tool_id == "vla_act"
-        return hidden
+    class Bridge:
+        def tool_specs(self):
+            return (hidden,)
 
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(tool_bridge, "_resolve_tool_spec", _resolve)
-        with pytest.raises(ValueError, match="internal"):
-            tool_bridge.build_server(
-                FakeToolBridge(()),
-                CONTEXT,
-                tool_ids=("vla_act",),
-                environment_owned=True,
-            )
+    with pytest.raises(ValueError, match="internal"):
+        tool_bridge.build_server(Bridge(), CONTEXT, tool_ids=("vla_act",), environment_owned=True)
 
 
 def test_a_robotics_tool_call_reaches_the_runtime_owned_environment(tmp_path: Path) -> None:
@@ -1062,6 +1038,9 @@ def test_a_robotics_tool_call_reaches_the_runtime_owned_environment(tmp_path: Pa
     class _Environment:
         def __init__(self) -> None:
             self.actions: list[object] = []
+
+        def tool_specs(self):
+            return (_robotics_spec("vla_act"), _robotics_spec("finish"))
 
         def step(self, action: object) -> EnvironmentTransition:
             self.actions.append(action)
@@ -1334,42 +1313,17 @@ def test_structural_private_keys_never_appear_in_a_bridged_result(tmp_path: Path
         assert private_key not in encoded, f"{private_key} reached the agent through the bridge"
 
 
-def test_the_bridge_and_config_validation_admit_the_same_robotics_tools() -> None:
-    """Both layers must agree on which tools a robotics run may be granted.
-
-    Config validation resolves a robotics run against
-    ``list_tool_specs() + ROBOTICS_TOOL_SPECS`` while the bridge resolves each
-    id through its own fallback. When those two drift, validation accepts a
-    config whose bridge then dies at child spawn -- which is exactly the bug
-    this module's fallback was added to fix, so it is worth pinning rather than
-    re-discovering.
-    """
-
-    from alphaapollo.common.execution.tools import list_tool_specs
-    from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
-
-    validation_ids = {
-        spec.tool_id for spec in (*list_tool_specs(include_internal=True), *ROBOTICS_TOOL_SPECS)
-    }
-    bridged_ids = {
-        tool_id for tool_id in validation_ids if _bridge_resolves(tool_id, environment_owned=True)
-    }
-
-    # Every id validation would accept for a robotics run resolves in the
-    # bridge. The internal python tool is the one exception, and it is refused
-    # later by build_server's model_visible guard rather than at resolution.
-    assert validation_ids - bridged_ids == set(), (
-        "config validation accepts tool ids the bridge cannot resolve: "
-        f"{sorted(validation_ids - bridged_ids)}"
+def test_explicit_robotics_catalog_is_supported_without_an_environment_capability() -> None:
+    selected = (_robotics_spec("finish"), _robotics_spec("vla_act"))
+    server = tool_bridge.build_server(
+        FakeToolBridge(()),
+        CONTEXT,
+        tool_ids=("vla_act", "finish"),
+        specs=selected,
+        environment_owned=True,
     )
 
-
-def _bridge_resolves(tool_id: str, *, environment_owned: bool) -> bool:
-    try:
-        tool_bridge._resolve_tool_spec(tool_id, environment_owned=environment_owned)
-    except KeyError:
-        return False
-    return True
+    assert [tool.name for tool in _list_tools(server).tools] == ["vla_act", "finish"]
 
 
 def test_mcp_catalog_uses_runtime_environment_schema_and_refuses_ungranted_tools(
@@ -1379,8 +1333,11 @@ def test_mcp_catalog_uses_runtime_environment_schema_and_refuses_ungranted_tools
 
     narrowed = vla_act_spec(max_actions_limit=3)
 
+    reads = []
+
     class Environment:
         def tool_specs(self) -> tuple[Any, ...]:
+            reads.append("catalog")
             return (narrowed,)
 
         def step(self, action: Any) -> Any:
@@ -1390,11 +1347,17 @@ def test_mcp_catalog_uses_runtime_environment_schema_and_refuses_ungranted_tools
     bridge = EnvironmentSocketToolBridge(tmp_path / ENVIRONMENT_SOCKET_NAME)
     try:
         server = tool_bridge.build_server(
-            bridge, CONTEXT, tool_ids=("vla_act",), environment_owned=True
+            bridge,
+            CONTEXT,
+            tool_ids=("vla_act",),
+            environment_owned=True,
+            specs=(_robotics_spec("vla_act"),),
         )
 
         listed = _list_tools(server)
         assert listed.tools[0].inputSchema == narrowed.to_openai_tool()["function"]["parameters"]
+        assert _list_tools(server).tools == listed.tools
+        assert reads == ["catalog"]
         assert owner.transitions == ()
         with pytest.raises(KeyError, match="finish"):
             tool_bridge.build_server(bridge, CONTEXT, tool_ids=("finish",), environment_owned=True)

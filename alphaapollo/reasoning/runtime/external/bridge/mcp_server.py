@@ -58,53 +58,13 @@ from alphaapollo.common.execution.tools.base import (
     ToolSpec,
     list_tool_specs,
 )
+from alphaapollo.common.execution.tools.mcp import ResolvedMCPTools, build_resolved_mcp_server
 from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.reasoning.runtime.external.bridge.mcp_config import (
     BRIDGE_SERVER_NAME as SERVER_NAME,
 )
 
 __all__ = ["SERVER_NAME", "build_server", "main"]
-
-
-def _resolve_tool_spec(tool_id: str, *, environment_owned: bool) -> ToolSpec:
-    """Resolve one bridged tool id, including tools an Environment owns.
-
-    ``tools/base.py`` holds the fixed workspace catalog. An Environment may own
-    tools that are not in it: ``RobotEnvironment`` executes
-    ``ROBOTICS_EXECUTABLE_SPECS``, which is why the native runtime can call
-    ``vla_act`` while this bridge could not. Without this an Environment-backed
-    external agent can never be granted the tools its Environment exists to
-    serve, and the failure only appears when the agent spawns this process.
-
-    The Environment catalog is consulted only for an Environment-backed run,
-    because nothing else can execute those tools.
-    """
-
-    try:
-        # Legacy Environments have no catalog endpoint. Keep the same canonical
-        # workspace + Math fallback used by standalone MCP sessions.
-        return _tool_specs((tool_id,))[0]
-    except KeyError as workspace_miss:
-        if not environment_owned:
-            raise
-        # Kept so the second miss can name the first. Without it the
-        # Environment-backed path -- the one that looked in *more* places --
-        # would report less than the workspace-only path does.
-        missed_in_workspace = workspace_miss
-
-    # ROBOTICS_TOOL_SPECS, not a hand-rebuilt union: workflows/resources.py
-    # resolves a robotics run against the same constant, and rebuilding it here
-    # would let the two layers disagree about which tools exist -- the same
-    # class of drift this function exists to fix.
-    from alphaapollo.common.execution.tools.robotics import ROBOTICS_TOOL_SPECS
-
-    for spec in ROBOTICS_TOOL_SPECS:
-        if spec.tool_id == tool_id:
-            return spec
-    raise KeyError(
-        f"unknown tool id: {tool_id}; it is in neither the workspace catalog nor "
-        "the Environment-owned catalog"
-    ) from missed_in_workspace
 
 
 def build_server(
@@ -125,27 +85,40 @@ def build_server(
     own allowlist, which the caller is expected to set to the same ids.
     """
 
-    from alphaapollo.common.execution.tools.mcp import build_mcp_server
+    return build_resolved_mcp_server(
+        bridge,
+        context,
+        tools=_resolve_tools(
+            tool_ids, bridge=bridge, environment_owned=environment_owned, specs=specs
+        ),
+        name=name,
+        failure_guidance=failure_guidance,
+    )
+
+
+def _resolve_tools(
+    tool_ids: Sequence[str],
+    *,
+    bridge: ToolBridge | None = None,
+    environment_owned: bool = False,
+    specs: Sequence[ToolSpec] | None = None,
+) -> ResolvedMCPTools:
+    """Select this entry point's catalog once, preserving its legacy defaults."""
 
     if isinstance(tool_ids, (str, bytes)) or not tool_ids:
         raise ValueError("tool_ids must be a non-empty sequence of tool ids")
     describe = getattr(bridge, "tool_specs", None) if environment_owned else None
     environment_specs = describe() if callable(describe) else None
     if environment_specs is not None:
+        # The executor's catalog is authoritative, including an empty grant.
         specs = environment_specs
     if specs is None:
-        specs = tuple(
-            _resolve_tool_spec(str(tool_id), environment_owned=environment_owned)
-            for tool_id in tool_ids
-        )
-    return build_mcp_server(
-        bridge,
-        context,
-        tool_ids=tool_ids,
-        specs=specs,
-        name=name,
-        failure_guidance=failure_guidance,
-    )
+        from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
+
+        # Main's standalone and legacy Environment bridges both served Math.
+        # Other domains must publish their actual catalog or inject it explicitly.
+        specs = (*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS)
+    return ResolvedMCPTools(tool_ids, specs=specs)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -191,15 +164,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     tool_ids = expand_math_tool_ids(
         tuple(part.strip() for part in args.tools.split(",") if part.strip())
     )
-    specs = _tool_specs(tool_ids) if args.environment_socket is None else None
     context = ExecutionContext(
         session_id=args.session_id or f"mcp-bridge-{uuid.uuid4().hex[:12]}",
         timeout_s=args.timeout_s,
     )
     if args.environment_socket is None:
+        resolved = _resolve_tools(tool_ids)
         bridge = _local_tool_bridge(
-            tool_ids,
-            specs=specs,
+            resolved,
             max_tool_calls=args.max_tool_calls,
         )
     else:
@@ -208,12 +180,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
         bridge = EnvironmentSocketToolBridge(args.environment_socket)
-    server = build_server(
+        resolved = _resolve_tools(tool_ids, bridge=bridge, environment_owned=True)
+    server = build_resolved_mcp_server(
         bridge,
         context,
-        tool_ids=tool_ids,
-        environment_owned=args.environment_socket is not None,
-        specs=specs,
+        tools=resolved,
         failure_guidance=math_tool_failure_guidance(tool_ids),
     )
 
@@ -228,9 +199,8 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 def _local_tool_bridge(
-    tool_ids: Sequence[str],
+    tools: ResolvedMCPTools,
     *,
-    specs: Sequence[ToolSpec],
     max_tool_calls: int | None,
 ) -> RoutedToolBridge:
     """Compose selected local tools without flattening their execution semantics."""
@@ -245,7 +215,6 @@ def _local_tool_bridge(
         CgalSurfaceRemeshTool,
     )
     from alphaapollo.common.execution.tools.math import (
-        PYTHON_EXECUTE_SPEC,
         PYTHON_EXECUTE_TOOL_ID,
         REGINA_INSPECT_TOOL_ID,
         REGINA_PROPOSE_OR_APPLY_TOOL_ID,
@@ -258,6 +227,7 @@ def _local_tool_bridge(
     )
     from alphaapollo.common.execution.tools.sage import SAGE_EXECUTE_TOOL_ID, SageExecuteTool
 
+    tool_ids = tuple(spec.tool_id for spec in tools.specs)
     routes: dict[str, ToolBridge] = {}
     gateway_ids = tuple(
         tool_id
@@ -265,13 +235,12 @@ def _local_tool_bridge(
         if tool_id in PUBLIC_TOOL_IDS or tool_id == PYTHON_EXECUTE_TOOL_ID
     )
     if gateway_ids:
-        if PYTHON_EXECUTE_TOOL_ID in gateway_ids:
-            runtime = ExecutionRuntime(
-                catalog=ToolCatalog((*list_tool_specs(include_internal=True), PYTHON_EXECUTE_SPEC)),
-                additional_tools=(PythonExecuteTool(),),
-            )
-        else:
-            runtime = ExecutionRuntime()
+        runtime = ExecutionRuntime(
+            catalog=ToolCatalog(spec for spec in tools.specs if spec.tool_id in gateway_ids),
+            additional_tools=(PythonExecuteTool(),)
+            if PYTHON_EXECUTE_TOOL_ID in gateway_ids
+            else (),
+        )
         gateway = GatewayToolBridge(
             ToolGateway(runtime=runtime),
             allowed_tool_ids=gateway_ids,
@@ -317,7 +286,7 @@ def _local_tool_bridge(
 
     return RoutedToolBridge(
         routes,
-        catalog=ToolCatalog(specs),
+        catalog=ToolCatalog(tools.specs),
         max_tool_calls=max_tool_calls,
     )
 
@@ -334,15 +303,6 @@ def _clear_proxy_environment() -> None:
         "http_proxy",
     ):
         os.environ.pop(name, None)
-
-
-def _tool_specs(tool_ids: Sequence[str]) -> tuple[ToolSpec, ...]:
-    """Resolve built-ins and every public Math tool through one catalog."""
-
-    from alphaapollo.common.execution.tools.math import MATH_TOOL_SPECS
-
-    catalog = ToolCatalog((*list_tool_specs(include_internal=True), *MATH_TOOL_SPECS))
-    return tuple(catalog.get(tool_id) for tool_id in tool_ids)
 
 
 if __name__ == "__main__":  # pragma: no cover - process entry point
