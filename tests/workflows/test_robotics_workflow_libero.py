@@ -118,7 +118,7 @@ def _episode_spec(policy_horizon):
         task_id="workflow-smoke-libero-spatial-3",
         benchmark="libero",
         instruction="pick up the black bowl on the cookie box and place it on the plate",
-        environment_version="libero-runtime-v1",
+        environment_version="libero-8f1084e3132a39270c3a13ebe37270a43ece2a01",
         backend_metadata={
             "suite": "libero_spatial",
             "task_order_index": 0,
@@ -127,6 +127,9 @@ def _episode_spec(policy_horizon):
             "problem_folder": "libero_spatial",
             "bddl_file": f"{name}.bddl",
             "init_states_file": f"{name}.pruned_init",
+            "initial_state_count": 50,
+            "protocol": "openpi",
+            "action_format": "libero_7d",
             "source_revision": "8f1084e3132a39270c3a13ebe37270a43ece2a01",
         },
     )
@@ -140,7 +143,7 @@ def _episode_spec(policy_horizon):
         rollout_index=0,
         initial_state_index=0,
         reset_seed=0,
-        simulator_seed_scope="episode",
+        simulator_seed_scope="task_environment",
         settling_action=RobotAction(
             kind="continuous", arguments={"values": [0, 0, 0, 0, 0, 0, -1]}
         ),
@@ -164,7 +167,7 @@ def test_real_libero_stages_share_state_budget_and_cleanup(
     tmp_path, monkeypatch, turn_budget, policy_horizon, expected_reason
 ):
     store = ArtifactStore(tmp_path / "artifacts")
-    backend = _ObservedLiberoBackend(artifact_store=store, camera_height=64, camera_width=64)
+    backend = _ObservedLiberoBackend(artifact_store=store, camera_height=256, camera_width=256)
     policy = _ScriptedPolicy(backend)
     generation = _ScriptedGeneration()
     runner = WorkflowAgentEpisodeRunner(
@@ -235,8 +238,8 @@ def test_real_libero_stages_share_state_budget_and_cleanup(
     assert result.policy_steps == 2
     assert backend.reset_calls == 1
     assert backend.close_calls == 1
-    assert backend._env is None
-    assert backend._gl_executor is None
+    with pytest.raises(RuntimeError, match="closed"):
+        backend.observe()
     assert len(closed_environments) == 1
     assert policy.steps_before_inference == [1, 2]  # One settling action, then stage one's action.
     assert policy.observations[0].proprioception != policy.observations[1].proprioception
@@ -256,7 +259,7 @@ def test_real_libero_stages_share_state_budget_and_cleanup(
                 "stages": ["first", "second"],
                 "policy_steps": result.policy_steps,
                 "agent_turns": len(generation.requests),
-                "backend_closed": backend._env is None,
+                "backend_closed": backend.close_calls == 1,
                 "environment_close_calls": len(closed_environments),
             }
         )

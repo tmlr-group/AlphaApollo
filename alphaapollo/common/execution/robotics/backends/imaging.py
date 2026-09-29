@@ -1,9 +1,7 @@
-"""Robosuite observation encoding and camera/depth helpers.
+"""Shared RoboCasa/LIBERO observation encoding and camera/depth helpers.
 
-Single consumer today (the RoboCasa backend); a second benchmark joins when
-its migration consumes this module instead of copying it. Scope is strictly
-robosuite image/depth/camera work -- JSON projection and clock helpers live
-with the benchmark that uses them.
+Scope is strictly robosuite image/depth/camera work. Simulator JSON projection
+lives at the robotics record boundary in schemas.py.
 """
 
 from __future__ import annotations
@@ -52,6 +50,19 @@ def depth_pixel(depth: Any, *, pixel_x: int, pixel_y: int) -> float:
     if not math.isfinite(depth_m) or depth_m <= 0:
         raise ValueError(f"invalid metric depth {depth_m!r} at pixel ({pixel_x}, {pixel_y})")
     return depth_m
+
+
+def metric_depth(environment: Any, depth: Any) -> Any:
+    """Convert a robosuite depth buffer using the live simulator's scale."""
+
+    try:
+        from robosuite.utils import camera_utils
+    except ImportError as exc:
+        raise RuntimeError("metric depth conversion requires robosuite") from exc
+    sim = getattr(environment, "sim", None)
+    if sim is None:
+        raise RuntimeError("metric depth conversion requires a simulator")
+    return camera_utils.get_real_depth_map(sim, depth)
 
 
 def camera_metadata(environment: Any, raw: Any) -> dict[str, Any]:

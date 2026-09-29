@@ -432,7 +432,7 @@ def _run_robotics_evaluation_replica(
     )
     if profile.initial_state_selection == "task_stream" and should_resume:
         raise ConfigError(
-            "RoboCasa task_stream cannot resume without restoring simulator RNG state"
+            f"{profile.benchmark} task_stream cannot resume without restoring simulator state"
         )
     dataset_identity = _robotics_dataset_identity(
         normalized,

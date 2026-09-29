@@ -98,15 +98,9 @@ memory = [
 # bumps its major yearly. Raise a bound only after running ``pytest -q`` against
 # the new major and updating the version recorded here.
 data = ["datasets>=2.16,<6", "pyarrow>=15,<26"]
-# LIBERO is deliberately NOT an extra. AlphaApollo pins the official source at
-# `third_party/libero` and reads its benchmark registry, BDDL, Initial States,
-# and assets directly from that gitlink. The import is lazy and isolated, so an
-# unrelated installed `libero` package cannot replace the pinned source. The
-# dedicated robotics runtime must provide LIBERO's optional torch/robosuite/
-# MuJoCo dependencies; metadata-only AlphaApollo installations do not inherit
-# that environment stack.
-# LIBERO-Pro is deliberately not a package extra. The native integration owns
-# its pinned checkout and isolated simulator environment (see issue #463).
+# LIBERO and LIBERO-Pro are deliberately not extras. Host-side preparation reads
+# packaged, digest-bound task catalogs; the pinned VLA harness images own the
+# simulator source, MuJoCo, Robosuite and Torch dependency stacks.
 # Symbolic answer grading; integer-answer benchmarks never need it.
 # Run against sympy 1.14.0; sympy 2 is unreleased and unmeasured.
 math = ["sympy>=1.12,<2"]

@@ -122,8 +122,8 @@ checkpoint identity in that deployment selection. The external recipe contains
 no launcher, checkpoint locator, or shutdown option, so AlphaApollo never owns
 or signals that service.
 
-From the repository root, select the rendering backend before installation;
-the installer finishes with a real LIBERO simulator smoke. For OSMesa:
+From the repository root, initialize only the evaluation harness and choose a
+persistent container root. For OSMesa:
 
 ```bash
 export MUJOCO_GL=osmesa
@@ -140,36 +140,35 @@ export MUJOCO_EGL_DEVICE_ID=0
 export MPLBACKEND=Agg
 ```
 
-Then install and activate the locked evaluator environment:
+Build the standard LIBERO image:
 
 ```bash
-bash requirements/install.sh robotics --env libero
-source .venv-robotics/bin/activate
-export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
+git submodule update --init --depth 1 third_party/vla-evaluation-harness
+export ROBOTICS_ROOT=/absolute/path/to/robotics-runtime
+bash requirements/install.sh robotics --env libero --root "$ROBOTICS_ROOT"
 ```
 
-The installer initializes the pinned LIBERO and OpenPI client sources, writes
-the venv-local LIBERO configuration, and installs the AlphaApollo data stack,
-CPU-only Torch 2.5.1, and the lightweight OpenPI client. It does not download
-demonstrations or checkpoints. No `PYTHONPATH`, home-directory LIBERO config,
-or separate OpenPI client install is needed.
+The build derives from the pinned harness Dockerfile and installs only standard
+LIBERO plus the matching lightweight OpenPI client in that image. LIBERO-Pro
+uses a different image and a verified asset snapshot. The host has neither
+simulator checkout nor simulator virtual environment. See
+[`docs/environments/robotics.md`](../../docs/environments/robotics.md) for the
+build, verification and execution commands.
 
 Prepare one integrity-checked suite build first. The default Parquet build is:
 
 ```bash
 python -m alphaapollo.data_preprocess.robotics.prepare_libero \
   --suite libero_spatial \
-  --environment-version libero-runtime-v1 \
   --output-root /absolute/path/to/prepared-data
 ```
 
-The locked Robotics evaluator includes `pyarrow`. For a custom evaluator
+The normal AlphaApollo data environment includes `pyarrow`. For a preparation
 environment without it, choose a JSONL build instead:
 
 ```bash
 python -m alphaapollo.data_preprocess.robotics.prepare_libero \
   --suite libero_spatial \
-  --environment-version libero-runtime-v1 \
   --format jsonl \
   --output-root /absolute/path/to/prepared-data
 ```
@@ -177,12 +176,18 @@ python -m alphaapollo.data_preprocess.robotics.prepare_libero \
 Choose one preparation command, not both. They produce the same build-directory
 shape; only the public/private file suffix and manifest format differ.
 
+All evaluator commands below describe the workflow arguments used inside the
+selected harness image. Put the final resolved configuration and prepared data
+beneath `$ROBOTICS_ROOT/data`, then invoke it through `containers exec` as shown
+in the environment guide. The examples are not a host-side simulator install
+procedure.
+
 Then provide operator-owned locations and the public checkpoint label. The
 dataset variable names the concrete build directory containing
 `manifest.json`, not the parent output root:
 
 ```bash
-export ALPHAAPOLLO_LIBERO_DATASET=/absolute/path/to/prepared-data/libero_spatial/v1
+export ALPHAAPOLLO_LIBERO_DATASET=/absolute/path/to/prepared-data/libero_spatial/v2
 export ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT=/absolute/path/to/run/artifacts
 export ALPHAAPOLLO_OPENPI_CHECKPOINT=gs://openpi-assets/checkpoints/pi05_libero
 export ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY=openpi-assets/pi05_libero
@@ -438,9 +443,9 @@ That standard-library-only entry locates this checkout and the adjacent
 `configs/runs` recipes itself, then constructs overrides for
 `python -m alphaapollo.workflows.main`. The Workflow CLI owns complete
 configuration validation, resource construction, evaluation, and result semantics.
-Activate the evaluator's Python environment before using this launcher, including
-`--help` and `--dry-run`. Dry-run loads no optional Workflow/model dependencies
-and writes no temporary configuration. You can also invoke
+Run the resulting command inside the matching harness image. Dry-run loads no
+optional Workflow/model dependencies and writes no temporary configuration.
+You can also invoke
 `python examples/robotics/run_libero.py` directly with the same options.
 
 ```bash
@@ -566,13 +571,9 @@ JAX or loading a checkpoint. A custom virtual environment must therefore be
 created by this checkout's setup command; an environment containing another
 OpenPI installation is rejected.
 
-The Robotics installer above already pins the lightweight protocol client and
-NumPy `<2` in the Python 3.11 evaluator environment. Activate that environment
-for the smoke client and evaluator; do not install the JAX/CUDA server into it:
-
-```bash
-source .venv-robotics/bin/activate
-```
+The harness image already pins the lightweight protocol client. Do not install
+the JAX/CUDA server into that image; keep the policy server in its separate
+pinned OpenPI environment.
 
 Start the model server in a separate terminal. The foreground process refuses
 to load the checkpoint unless JAX reports a GPU, owns the loaded model, and
@@ -752,30 +753,28 @@ root.
 
 ## LIBERO backend
 
-The LIBERO backend opens the pinned official simulator directly from the
+The LIBERO backend drives the pinned official simulator inside the harness
+image through the shared OpenPI harness adapter from the
 prepared task payload (`benchmark`, `environment_version`, `source_revision`,
 and the suite/BDDL task spec produced by
 `alphaapollo.data_preprocess.robotics.prepare_libero`); no environment service
-or RPC transport is involved. The Robotics installer initializes and validates
-this checkout before preparing data or running the Backend.
+or RPC transport is involved. The host-side preparation reads the packaged
+catalog; image verification validates the simulator checkout and import origin.
 
 Formal runs do not fall back to a separately pip-installed LIBERO. If a prepared
-row predates the `source_revision` field, rebuild it from the pinned checkout:
+row predates the `source_revision` field, rebuild it from the packaged catalog:
 
 ```bash
 python -m alphaapollo.data_preprocess.robotics.prepare_libero \
   --suite libero_spatial \
-  --environment-version libero-runtime-v1 \
   --output-root ./data
 ```
 
 The Backend verifies that the prepared `source_revision` equals the actual
-`third_party/libero` Git revision. `environment_version` remains a separate
-runtime-compatibility label and is not a Git revision. The evaluator-owned
-`environment.options.simulator_seed` selects the LIBERO Simulator RNG and is
-independent of `runtimes.<role>.options.sampling.seed`, which controls model
-generation only. A prepared row may instead carry `simulator_seed`; conflicting
-prepared and configured values are rejected. Camera dimensions size the raw
+runtime checkout revision. `environment_version` is derived from that pin. The evaluator-owned
+Profile `simulator_seed` selects the LIBERO Simulator RNG and is independent of
+`runtimes.<role>.options.sampling.seed`, which controls model generation only.
+Task-stream rows cannot carry per-row seeds. Camera dimensions size the raw
 offscreen render; policy-specific orientation, resize, normalization, and other
 model transforms belong to the VLA adapter.
 

@@ -17,7 +17,7 @@ settling_steps: 10
 prediction_horizon: 10
 replan_steps: 5
 invalid_episode_retries: 0
-initial_state_selection: rollout_index
+initial_state_selection: task_stream
 suites:
   - name: libero_spatial
     task_count: 10
