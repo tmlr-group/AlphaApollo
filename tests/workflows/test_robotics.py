@@ -1000,24 +1000,6 @@ def test_prepared_libero_horizon_is_honored_not_dropped() -> None:
     assert resolve({"benchmark": "liberopro", "max_episode_steps": 220}, {}) == 220
     assert resolve({"benchmark": "libero"}, {"max_episode_steps": 4}) == 4
     assert resolve({"benchmark": "libero", "max_episode_steps": 4}, {"max_episode_steps": 4}) == 4
-    # A preparer may nest the horizon under backend_metadata; since #329 no
-    # Backend owns one, so it resolves identically to the flat spelling.
-    assert (
-        resolve({"benchmark": "libero", "backend_metadata": {"max_episode_steps": 350}}, {}) == 350
-    )
-    assert (
-        resolve(
-            {"benchmark": "libero", "backend_metadata": {"max_episode_steps": 350}},
-            {"max_episode_steps": 350},
-        )
-        == 350
-    )
-    with pytest.raises(ConfigError, match="conflicts"):
-        resolve(
-            {"benchmark": "libero", "backend_metadata": {"max_episode_steps": 350}},
-            {"max_episode_steps": 500},
-        )
-
     with pytest.raises(ConfigError, match="conflicts"):
         resolve({"benchmark": "libero", "max_episode_steps": 220}, {"max_episode_steps": 4})
     with pytest.raises(ConfigError, match="positive integer"):
@@ -1026,29 +1008,38 @@ def test_prepared_libero_horizon_is_honored_not_dropped() -> None:
         resolve({"benchmark": "libero", "max_episode_steps": True}, {})
 
 
-def test_prepared_libero_horizon_reaches_the_environment() -> None:
+@pytest.mark.parametrize(
+    "benchmark,nested,horizon,configured_seed",
+    [("libero", False, 220, True), ("libero", True, 300, True), ("fake", True, 350, False)],
+)
+def test_prepared_horizon_reaches_the_environment(
+    benchmark: str, nested: bool, horizon: int, configured_seed: bool
+) -> None:
     options = _robotics_options()
     del options["max_episode_steps"]
+    if not configured_seed:
+        del options["simulator_seed"]
+    backend_metadata = {"max_episode_steps": horizon}
+    if benchmark == "libero":
+        backend_metadata.update(suite="libero_spatial", task_index=3)
     task = SimpleNamespace(
         task_id="task-7",
         prompt="pick up the cup",
         tools=(),
         metadata={"session_id": "episode-7"},
         task_payload={
-            "benchmark": "libero",
-            "environment_version": "libero-v1",
+            "benchmark": benchmark,
+            "environment_version": "libero-v1" if benchmark == "libero" else "test-v1",
             "instruction": "pick up the cup",
-            "suite": "libero_spatial",
-            "task_index": 3,
-            "initial_state_index": 2,
+            **({"initial_state_index": 2} if benchmark == "libero" else {}),
             "simulator_seed": 7,
-            "max_episode_steps": 220,
+            **({"backend_metadata": backend_metadata} if nested else backend_metadata),
         },
     )
 
     environment = robot_environment._robotics_environment(task, options)
     try:
-        assert environment._max_episode_steps == 220
+        assert environment._max_episode_steps == horizon
     finally:
         environment.close()
 
@@ -1083,63 +1074,6 @@ def test_prepared_horizon_reads_the_canonical_nested_shape() -> None:
             },
             {},
         )
-
-
-def test_prepared_nested_horizon_reaches_the_environment() -> None:
-    options = _robotics_options()
-    del options["max_episode_steps"]
-    task = SimpleNamespace(
-        task_id="task-8",
-        prompt="pick up the cup",
-        tools=(),
-        metadata={"session_id": "episode-8"},
-        task_payload={
-            "benchmark": "libero",
-            "environment_version": "libero-v1",
-            "instruction": "pick up the cup",
-            "backend_metadata": {
-                "suite": "libero_spatial",
-                "task_index": 3,
-                "max_episode_steps": 300,
-            },
-            "initial_state_index": 2,
-            "simulator_seed": 7,
-        },
-    )
-
-    environment = robot_environment._robotics_environment(task, options)
-    try:
-        assert environment._max_episode_steps == 300
-    finally:
-        environment.close()
-
-
-def test_a_prepared_nested_horizon_reaches_the_environment() -> None:
-    # A preparer may pin the official per-task horizon under backend_metadata;
-    # with no Backend-owned enforcement since #329, the value must reach
-    # RobotEnvironment, the sole enforcement owner.
-    options = _robotics_options()
-    del options["max_episode_steps"]
-    del options["simulator_seed"]
-    task = SimpleNamespace(
-        task_id="task-9",
-        prompt="set up the coffee station",
-        tools=(),
-        metadata={"session_id": "episode-9"},
-        task_payload={
-            "benchmark": "fake",
-            "environment_version": "test-v1",
-            "instruction": "set up the coffee station",
-            "backend_metadata": {"max_episode_steps": 350},
-            "simulator_seed": 7,
-        },
-    )
-
-    environment = robot_environment._robotics_environment(task, options)
-    try:
-        assert environment._max_episode_steps == 350
-    finally:
-        environment.close()
 
 
 def test_prepared_robocasa_horizon_reaches_backend_and_environment() -> None:

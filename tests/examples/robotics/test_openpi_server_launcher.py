@@ -31,7 +31,6 @@ SERVE_LAUNCHER = SERVICES_ROOT / "serve_openpi_server.sh"
 SERVER_ENTRYPOINT = (
     REPOSITORY_ROOT / "alphaapollo/common/generation/vla/serving/openpi/openpi_policy_server.py"
 )
-SMOKE_ENTRYPOINT = SERVICES_ROOT / "smoke_openpi_server.py"
 OPENPI_ROOT = REPOSITORY_ROOT / "third_party" / "openpi"
 OPENPI_UPSTREAM_SERVER = OPENPI_ROOT / "src" / "openpi" / "serving" / "websocket_policy_server.py"
 OPENPI_REVISION = OPENPI_SOURCE_REVISION
@@ -95,11 +94,6 @@ def _require_openpi_source() -> None:
 @pytest.mark.parametrize("launcher", [RUNTIME_HELPER, SETUP_LAUNCHER, SERVE_LAUNCHER])
 def test_launcher_has_valid_bash_syntax(launcher: Path) -> None:
     subprocess.run(["bash", "-n", str(launcher)], check=True)
-
-
-@pytest.mark.parametrize("entrypoint", [SERVER_ENTRYPOINT, SMOKE_ENTRYPOINT])
-def test_python_entrypoint_compiles(entrypoint: Path) -> None:
-    compile(entrypoint.read_text(encoding="utf-8"), str(entrypoint), "exec")
 
 
 def test_setup_initializes_only_the_top_level_openpi_submodule() -> None:

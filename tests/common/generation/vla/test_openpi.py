@@ -137,14 +137,9 @@ def _policy(port: int, **overrides: Any):
     return OpenPIClientPolicy(**kwargs)
 
 
-def test_infer_delegates_exactly_once(fake_client, reachable_port) -> None:
-    policy = _policy(reachable_port)
-    out = policy.infer({"observation/state": [0.0] * 8})
-    assert len(out["actions"]) == 10
-    assert len(fake_client.infer_calls) == 1  # a failure would surface, never re-call
-
-
-def test_infer_forwards_the_request_without_rewriting(fake_client, reachable_port) -> None:
+def test_infer_forwards_the_request_exactly_once_without_rewriting(
+    fake_client, reachable_port
+) -> None:
     # Case 1's contract: every key, value, shape, and dtype reaches the client
     # unchanged; this class never branches on benchmark-specific content.
     request = {
@@ -153,7 +148,9 @@ def test_infer_forwards_the_request_without_rewriting(fake_client, reachable_por
         "observation/state": np.zeros(8, dtype=np.float32),
         "prompt": "put the bowl on the plate",
     }
-    _policy(reachable_port).infer(request)
+    out = _policy(reachable_port).infer(request)
+    assert len(out["actions"]) == 10
+    assert len(fake_client.infer_calls) == 1
     forwarded = fake_client.infer_inputs[0]
     assert forwarded.keys() == request.keys()
     for key, value in request.items():

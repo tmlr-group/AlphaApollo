@@ -75,8 +75,13 @@ def test_reference_resolves_across_store_instances(tmp_path: Path) -> None:
     assert ArtifactStore(tmp_path).get(ref) == b"shared"
 
 
-def test_put_rejects_non_bytes_and_empty_metadata(tmp_path: Path) -> None:
-    store = ArtifactStore(tmp_path)
+@pytest.mark.parametrize(
+    "store_factory", [ArtifactStore, InMemoryArtifactStore], ids=["file", "memory"]
+)
+def test_put_rejects_non_bytes_and_empty_metadata(
+    tmp_path: Path, store_factory: type[ArtifactStore]
+) -> None:
+    store = store_factory(tmp_path) if store_factory is ArtifactStore else store_factory()
     with pytest.raises(TypeError):
         store.put("text", type_="text", created_by="x")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
@@ -200,22 +205,6 @@ def test_in_memory_verify_missing_content_fails_loudly() -> None:
     dropped = InMemoryArtifactStore()
     with pytest.raises(ValueError, match="artifact content is missing"):
         dropped.verify(ref)
-
-
-def test_in_memory_put_rejects_non_bytes_and_empty_metadata(tmp_path: Path) -> None:
-    store = InMemoryArtifactStore()
-    with pytest.raises(TypeError):
-        store.put("text", type_="text", created_by="x")  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
-        store.put(b"x", type_="", created_by="x")
-    with pytest.raises(ValueError):
-        store.put(b"x", type_="text", created_by="")
-    source = tmp_path / "source.txt"
-    source.write_bytes(b"x")
-    with pytest.raises(ValueError):
-        store.put_file(source, type_="", created_by="x")
-    with pytest.raises(ValueError):
-        store.put_file(source, type_="text", created_by="")
 
 
 def test_in_memory_put_file_reads_source_into_the_store(tmp_path: Path) -> None:

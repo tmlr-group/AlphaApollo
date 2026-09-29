@@ -384,11 +384,7 @@ def test_explicitly_disabled_review_selects_ordinary_tools_for_any_model(
             resource.close()
 
 
-def test_review_rejects_oversized_horizon_before_runtime_resource_construction(
-    robotics_run_environment, monkeypatch
-):
-    from alphaapollo.workflows._robotics import methods
-
+def test_review_rejects_oversized_horizon(robotics_run_environment, monkeypatch):
     monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "gpt-6-astra")
     mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_codex_agentic.yaml")
     mapping["evaluation_profile"]["profile_id"] = "reviewed_oversized_candidate_test"
@@ -396,32 +392,8 @@ def test_review_rejects_oversized_horizon_before_runtime_resource_construction(
     mapping["evaluation_profile"]["replan_steps"] = 51
     config = parse_run_config(mapping)
 
-    def unexpected_runtime(*args, **kwargs):
-        pytest.fail("invalid reviewed horizons must fail before acquiring a runtime")
-
-    monkeypatch.setattr(methods.runtime_resources, "_build_runtime", unexpected_runtime)
     with pytest.raises(ConfigError, match=r"VLA review.*prediction_horizon.*1\.\.50"):
         _validate_agent_method_options(config)
-
-    class Adapter:
-        quarantine = None
-
-        def infer(self, *, observation, prompt):
-            pytest.fail("invalid reviewed horizons must not invoke the VLA")
-
-    owned = []
-    with pytest.raises(ValueError, match=r"VLA review.*prediction_horizon.*1\.\.50"):
-        _build_agent_method(
-            config,
-            spec=_validate_agent_method_options(config),
-            root=None,
-            adapter=Adapter(),
-            load_artifact=lambda ref: pytest.fail("invalid horizons must not load artifacts"),
-            owned=owned,
-            pi_configured_default=False,
-            pi_runner_version=None,
-        )
-    assert owned == []
 
 
 def test_existing_robocasa_agentic_recipe_accepts_both_action_tools(

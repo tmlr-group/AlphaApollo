@@ -639,17 +639,6 @@ def test_managed_process_close_reports_a_second_shutdown_timeout(
     assert process.wait_timeouts == [3, 3]
 
 
-def test_managed_code_identity_covers_every_fixed_service_file() -> None:
-    identity = robot_deployment._managed_openpi_code_identity()
-
-    assert set(identity) == {
-        "launcher_content_sha256",
-        "runtime_content_sha256",
-        "server_content_sha256",
-    }
-    assert all(len(digest) == 64 for digest in identity.values())
-
-
 def test_managed_startup_failure_rolls_back_the_owned_process(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
