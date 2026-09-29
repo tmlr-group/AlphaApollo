@@ -384,8 +384,8 @@ class ScoredTask:
 # bump makes those cells re-run rather than be read under the new rule.
 #
 # v5: optional robotics evaluation evidence joins Workflow rows in the same
-# ledger. A v4 row cannot prove Profile/method identity or formal completeness,
-# so it must not be resumed into a robotics-aware report.
+# ledger. Ordinary Workflow rows retain their v4 measurements. Only robotics
+# rows need the subsequent versions' identity and evidence contracts.
 #
 # v6: a robotics row references a complete, digested Episode trace and records
 # the evaluator identity that produced it. Older rows cannot prove either, so
@@ -756,6 +756,21 @@ def _file_sha256(path: Path) -> str:
         raise OSError(f"could not read persisted evidence {path}: {exc}") from exc
 
 
+def _record_schema_compatible(data: Mapping[str, Any]) -> bool:
+    version = data.get("result_schema_version")
+    if type(version) is not int:
+        return False
+    if version == RESULT_SCHEMA_VERSION:
+        return True
+    # v5-v7 changed only robotics evidence; v1-v3 lack ordinary measurements.
+    return (
+        version in {4, 5, 6}
+        and data.get("evaluation") is None
+        and data.get("condition") != "robotics_evaluation"
+        and data.get("evaluator_identity") is None
+    )
+
+
 def _load_record(
     path: Path,
     cell: Cell,
@@ -768,6 +783,10 @@ def _load_record(
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    if not isinstance(data, Mapping):
+        return None
+    if data.get("evaluation") is not None or data.get("condition") == "robotics_evaluation":
+        return None  # Robotics must go through the Episode evidence reader.
     if data.get("problem_id") != cell.problem.id:
         return None
     if data.get("problem_index") != cell.problem_index:
@@ -780,7 +799,7 @@ def _load_record(
         return None
     if data.get("termination_reason") == "error":
         return None
-    if data.get("result_schema_version") != RESULT_SCHEMA_VERSION:
+    if not _record_schema_compatible(data):
         return None
     evidence_status = data.get("metrics_evidence_status")
     if evidence_status not in {None, METRICS_EVIDENCE_COMPLETE}:
@@ -1005,7 +1024,7 @@ def _read_run_record(
     if not isinstance(data, Mapping):
         return reject("invalid_record", "result.json")
     if (
-        data.get("result_schema_version") != RESULT_SCHEMA_VERSION
+        not _record_schema_compatible(data)
         or data.get("problem_id") != problem_id
         or data.get("config_digest") != identity_digest
         or data.get("problem_fingerprint") != fingerprint
