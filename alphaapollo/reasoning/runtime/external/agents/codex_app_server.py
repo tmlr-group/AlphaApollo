@@ -15,6 +15,7 @@ import json
 import math
 import os
 import queue
+import selectors
 import signal
 import subprocess
 import threading
@@ -569,6 +570,7 @@ class _StdioTransport:
         self._pending: deque = deque()
         self._closed = False
         self._close_lock = threading.Lock()
+        self._stdin_lock = threading.Lock()
         self._next_id = 0
         self._stderr = (workspace / "codex-app-server.stderr.log").open("wb")
         try:
@@ -592,11 +594,31 @@ class _StdioTransport:
     def _read(self) -> None:
         try:
             assert self.process.stdout is not None
-            for line in self.process.stdout:
-                value = json.loads(line)
-                if not isinstance(value, dict):
-                    raise RuntimeError("Codex app-server output is not an object")
-                self._incoming.put(value)
+            # A detached descendant can keep stdout open after the owned process
+            # group exits. Poll raw bytes so even an unfinished JSON line cannot
+            # block shutdown or hold BufferedReader's lock during close().
+            with self.process.stdout as stream, selectors.DefaultSelector() as selector:
+                os.set_blocking(stream.fileno(), False)
+                selector.register(stream, selectors.EVENT_READ)
+                pending = b""
+                while not self._closed:
+                    if not selector.select(timeout=0.1):
+                        continue
+                    try:
+                        chunk = os.read(stream.fileno(), 65536)
+                    except BlockingIOError:
+                        continue
+                    lines = (pending + chunk).split(b"\n")
+                    pending = lines.pop()
+                    if not chunk and pending:
+                        lines.append(pending)
+                    for line in lines:
+                        value = json.loads(line)
+                        if not isinstance(value, dict):
+                            raise RuntimeError("Codex app-server output is not an object")
+                        self._incoming.put(value)
+                    if not chunk:
+                        break
         except Exception as exc:
             self._incoming.put(exc)
         finally:
@@ -605,11 +627,31 @@ class _StdioTransport:
             )
 
     def _send(self, message: dict) -> None:
-        if self._closed:
-            raise RuntimeError("Codex app-server transport is closed")
-        assert self.process.stdin is not None
-        self.process.stdin.write((json.dumps(message, separators=(",", ":")) + "\n").encode())
-        self.process.stdin.flush()
+        pending = memoryview((json.dumps(message, separators=(",", ":")) + "\n").encode())
+        with selectors.DefaultSelector() as selector:
+            with self._stdin_lock:
+                if self._closed:
+                    raise RuntimeError("Codex app-server transport is closed")
+                assert self.process.stdin is not None
+                stream = self.process.stdin
+                os.set_blocking(stream.fileno(), False)
+                selector.register(stream, selectors.EVENT_WRITE)
+            while pending:
+                if self._closed:
+                    raise RuntimeError("Codex app-server transport is closed")
+                if not selector.select(timeout=0.1):
+                    continue
+                # Share the lock only for nonblocking IO and close: a full pipe
+                # must not block the watchdog, and close must not recycle the FD
+                # between our closed check and write.
+                with self._stdin_lock:
+                    if self._closed:
+                        raise RuntimeError("Codex app-server transport is closed")
+                    try:
+                        written = os.write(stream.fileno(), pending)
+                    except BlockingIOError:
+                        continue
+                pending = pending[written:]
 
     def request(self, method: str, params: dict, timeout: float) -> dict:
         self._next_id += 1
@@ -659,6 +701,8 @@ class _StdioTransport:
                 pass
             self.process.wait(timeout=2)
             self._reader.join(timeout=2)
-            for stream in (self.process.stdin, self.process.stdout, self._stderr):
-                if stream is not None:
-                    stream.close()
+            # The reader owns and closes stdout; never contend for its IO lock.
+            with self._stdin_lock:
+                if self.process.stdin is not None:
+                    self.process.stdin.close()
+            self._stderr.close()

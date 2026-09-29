@@ -463,6 +463,95 @@ def test_initial_images_use_standard_cli_attachments_and_are_cleaned(tmp_path: P
     assert not image.exists()
 
 
+@pytest.mark.parametrize("continuation", [False, True])
+def test_initial_images_are_released_between_runs(tmp_path: Path, continuation: bool) -> None:
+    stream = "\n".join(
+        [
+            '{"type":"thread.started","thread_id":"thread-1"}',
+            '{"type":"turn.completed","usage":{}}',
+        ]
+    )
+    images = []
+
+    def runner(argv, **kwargs):
+        image = Path(argv[argv.index("--image") + 1])
+        assert image.read_bytes() == b"fixture-image"
+        images.append(image)
+        return CliRun(stream, "", 0, timed_out=False)
+
+    session = CodexSession(continuation=continuation, runner=runner)
+    try:
+        for _ in range(2):
+            session.prepare_initial_observation(
+                [{"type": "image", "data": "Zml4dHVyZS1pbWFnZQ==", "mimeType": "image/png"}],
+                prompt="look",
+                workspace=tmp_path,
+            )
+            assert session.run(_task(), workspace=tmp_path).termination_reason == "final"
+            assert not images[-1].exists()
+            assert "--image" not in session.argv()
+    finally:
+        session.close()
+    assert len(images) == 2 and images[0] != images[1]
+
+
+def test_initial_images_survive_retries_then_are_released(tmp_path: Path) -> None:
+    images = []
+
+    def runner(argv, **kwargs):
+        image = Path(argv[argv.index("--image") + 1])
+        assert image.read_bytes() == b"fixture-image"
+        images.append(image)
+        stream = (
+            '{"type":"turn.failed","error":{"message":"service unavailable"}}'
+            if len(images) == 1
+            else '{"type":"turn.completed","usage":{}}'
+        )
+        return CliRun(stream, "", int(len(images) == 1), timed_out=False)
+
+    session = CodexSession(eventless_error_retries=1, runner=runner)
+    session.prepare_initial_observation(
+        [{"type": "image", "data": "Zml4dHVyZS1pbWFnZQ==", "mimeType": "image/png"}],
+        prompt="look",
+        workspace=tmp_path,
+    )
+    try:
+        outcome = session.run(_task(), workspace=tmp_path)
+        assert outcome.termination_reason == "final"
+        assert outcome.provider_metadata["eventless_error_retries"] == 1
+        assert len(images) == 2 and images[0] == images[1]
+        assert not images[0].exists()
+        assert "--image" not in session.argv()
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize("failure", ["runner", "parser", "continuation"])
+def test_initial_images_are_released_when_run_raises(tmp_path: Path, failure: str) -> None:
+    def runner(argv, **kwargs):
+        assert Path(argv[argv.index("--image") + 1]).exists()
+        if failure == "runner":
+            raise RuntimeError("runner failed")
+        stream = "not-json" if failure == "parser" else '{"type":"turn.completed","usage":{}}'
+        return CliRun(stream, "", 0, timed_out=False)
+
+    session = CodexSession(continuation=failure == "continuation", runner=runner)
+    session.prepare_initial_observation(
+        [{"type": "image", "data": "Zml4dHVyZS1pbWFnZQ==", "mimeType": "image/png"}],
+        prompt="look",
+        workspace=tmp_path,
+    )
+    argv = session.argv()
+    image = Path(argv[argv.index("--image") + 1])
+    try:
+        with pytest.raises((RuntimeError, ValueError)):
+            session.run(_task(), workspace=tmp_path)
+        assert not image.exists()
+        assert "--image" not in session.argv()
+    finally:
+        session.close()
+
+
 def test_native_activity_is_recorded_without_consuming_robot_transitions() -> None:
     from alphaapollo.common.environment import EnvironmentTransition
 

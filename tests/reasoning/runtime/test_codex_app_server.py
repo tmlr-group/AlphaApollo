@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -395,7 +396,8 @@ def test_timeout_and_cancellation_close_transport(monkeypatch, tmp_path, task):
     assert outcome.termination_reason == "cancelled" and transport.closed
 
 
-def test_real_stdio_transport_json_rpc_and_process_cleanup(tmp_path):
+@pytest.mark.parametrize("payload_size", [1, 256 * 1024])
+def test_real_stdio_transport_json_rpc_and_process_cleanup(tmp_path, payload_size):
     code = """
 import json, sys
 for line in sys.stdin:
@@ -408,12 +410,54 @@ for line in sys.stdin:
 """
     transport = _StdioTransport([sys.executable, "-u", "-c", code], tmp_path)
     try:
-        assert transport.request("initialize", {"test": 1}, 2) == {"echo": {"test": 1}}
+        params = {"test": "x" * payload_size}
+        assert transport.request("initialize", params, 2) == {"echo": params}
         assert transport.next_message(1)["method"] == "thread/started"
     finally:
         transport.close()
     assert transport.process.returncode is not None
     assert not transport._reader.is_alive()
+
+
+@pytest.mark.parametrize("fragmented", [False, True])
+def test_real_transport_preserves_json_frames_and_final_unterminated_line(tmp_path, fragmented):
+    first = {"method": "message", "params": {"text": "机器人"}}
+    second = {"method": "done", "params": {}}
+    wire = (json.dumps(first, ensure_ascii=False) + "\n" + json.dumps(second)).encode()
+    # Splitting inside a UTF-8 character exercises byte buffering as well as
+    # multiple messages per read. EOF must still deliver the last JSON object.
+    split = wire.index("机".encode()) + 1
+    chunks = [wire[:split], wire[split:]] if fragmented else [wire]
+    code = f"""
+import os, time
+for chunk in {chunks!r}:
+    os.write(1, chunk)
+    time.sleep(0.02)
+os.close(1)
+time.sleep(60)
+"""
+    transport = _StdioTransport([sys.executable, "-u", "-c", code], tmp_path)
+    try:
+        assert transport.next_message(2) == first
+        assert transport.next_message(2) == second
+        with pytest.raises(EOFError):
+            transport.next_message(2)
+    finally:
+        transport.close()
+    assert transport.process.stdout.closed
+
+
+@pytest.mark.parametrize("wire", [b"[]\n", b"{\n", b"{"])
+def test_real_transport_reports_invalid_json_output(tmp_path, wire):
+    code = f"import os, time; os.write(1, {wire!r}); os.close(1); time.sleep(60)"
+    transport = _StdioTransport([sys.executable, "-u", "-c", code], tmp_path)
+    try:
+        with pytest.raises((RuntimeError, json.JSONDecodeError)):
+            transport.next_message(2)
+    finally:
+        transport.close()
+    assert not transport._reader.is_alive()
+    assert transport.process.stdout.closed
 
 
 def test_real_transport_reaps_group_after_leader_exits(tmp_path):
@@ -439,3 +483,108 @@ print(json.dumps({'method':'child','params':{'pid':child.pid}}), flush=True)
         time.sleep(0.02)
     else:
         pytest.fail("Codex descendant survived process-group cleanup")
+
+
+@pytest.mark.parametrize("partial_line", [False, True])
+def test_real_transport_close_is_bounded_when_detached_child_holds_stdout(tmp_path, partial_line):
+    code = f"""
+import json, subprocess, sys, time
+child = subprocess.Popen(
+    [sys.executable, '-c', 'import time; time.sleep(60)'],
+    stdin=subprocess.DEVNULL, start_new_session=True,
+)
+print(json.dumps({{'method':'child','params':{{'pid':child.pid}}}}), flush=True)
+if {partial_line!r}:
+    sys.stdout.write('{{"unfinished":')
+    sys.stdout.flush()
+time.sleep(60)
+"""
+    transport = _StdioTransport([sys.executable, "-u", "-c", code], tmp_path)
+    child = transport.next_message(2)["params"]["pid"]
+    errors = []
+
+    def close():
+        try:
+            transport.close()
+        except Exception as exc:
+            errors.append(exc)
+
+    closer = threading.Thread(target=close, daemon=True)
+    try:
+        closer.start()
+        closer.join(timeout=3)
+        assert not closer.is_alive(), "transport close waited for a detached stdout writer"
+        assert not errors
+        assert transport.process.returncode is not None
+        assert not transport._reader.is_alive()
+        assert transport.process.stdin.closed
+        assert transport.process.stdout.closed
+    finally:
+        try:
+            os.kill(child, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        closer.join(timeout=3)
+        transport.close()
+
+
+def test_real_transport_close_interrupts_send_when_detached_child_holds_stdin(tmp_path):
+    code = """
+import json, subprocess, sys, time
+child = subprocess.Popen(
+    [sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True,
+)
+print(json.dumps({'method':'child','params':{'pid':child.pid}}), flush=True)
+time.sleep(60)
+"""
+    transport = _StdioTransport([sys.executable, "-u", "-c", code], tmp_path)
+    child = transport.next_message(2)["params"]["pid"]
+    sending = threading.Event()
+    send_errors, close_errors = [], []
+
+    def send():
+        sending.set()
+        try:
+            # Larger than the pipe capacity: neither process reads stdin.
+            transport.notify("test", {"data": "x" * (2 * 1024 * 1024)})
+        except Exception as exc:
+            send_errors.append(exc)
+
+    def close():
+        try:
+            transport.close()
+        except Exception as exc:
+            close_errors.append(exc)
+
+    sender = threading.Thread(target=send, daemon=True)
+    closers = [threading.Thread(target=close, daemon=True) for _ in range(2)]
+    try:
+        sender.start()
+        assert sending.wait(timeout=1)
+        sender.join(timeout=0.1)
+        assert sender.is_alive()
+        for closer in closers:
+            closer.start()
+        deadline = time.monotonic() + 3
+        for thread in [sender, *closers]:
+            thread.join(timeout=max(0, deadline - time.monotonic()))
+        assert not any(thread.is_alive() for thread in [sender, *closers]), (
+            "send/close waited for a detached stdin reader"
+        )
+        assert not close_errors
+        assert len(send_errors) == 1
+        assert isinstance(send_errors[0], RuntimeError)
+        assert "closed" in str(send_errors[0])
+        assert transport.process.returncode is not None
+        assert not transport._reader.is_alive()
+        assert transport.process.stdin.closed
+        assert transport.process.stdout.closed
+    finally:
+        try:
+            os.kill(child, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        for thread in [sender, *closers]:
+            if thread.ident is not None:
+                thread.join(timeout=3)
+        transport.close()

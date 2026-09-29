@@ -194,58 +194,64 @@ class CodexSession:
             raise TypeError("task must be an AgentTask")
         if self._thread_id is not None and task.system != self._system_prompt:
             raise ValueError("a continued Codex conversation cannot change its system prompt")
-        outcome: ExternalRunOutcome | None = None
-        retries = 0
-        for attempt in range(self._eventless_error_retries + 1):
-            resuming = self._thread_id is not None
-            # Codex has no --system-prompt, so the role's system text is prepended
-            # to the first turn. A resumed conversation already contains it.
-            inline_system = not resuming and bool(task.system)
-            prompt = f"{task.system}\n\n{task.prompt}" if inline_system else task.prompt
-            run = run_cli(
-                self.argv(),
-                prompt=prompt,
-                workspace=workspace,
-                settings=self._settings,
-                cancel=cancel,
-            )
-            outcome = finalize_outcome(
-                parse_exec_json(run.stdout),
-                run,
-                timeout_s=self._settings.timeout_s,
-                extra={
-                    "system_prompt_inlined": inline_system,
-                    "conversation_continued": resuming,
-                },
-            )
-            reported_thread = outcome.provider_metadata.get("thread_id")
-            if self._continuation:
-                if not isinstance(reported_thread, str) or not reported_thread.strip():
-                    raise RuntimeError(
-                        "Codex continuation requires a non-empty thread_id in the JSON stream"
-                    )
-                if self._thread_id is not None and reported_thread != self._thread_id:
-                    raise RuntimeError("resumed Codex conversation reported a different thread_id")
-                self._thread_id = reported_thread
-                if self._system_prompt is None:
-                    self._system_prompt = task.system
-            if outcome.termination_reason != "external_error" or outcome.events:
-                break
-            if attempt < self._eventless_error_retries:
-                retries += 1
-        assert outcome is not None
-        if retries:
-            outcome = ExternalRunOutcome(
-                final_text=outcome.final_text,
-                events=outcome.events,
-                termination_reason=outcome.termination_reason,
-                usage=outcome.usage,
-                provider_metadata={
-                    **dict(outcome.provider_metadata),
-                    "eventless_error_retries": retries,
-                },
-            )
-        return outcome
+        try:
+            outcome: ExternalRunOutcome | None = None
+            retries = 0
+            for attempt in range(self._eventless_error_retries + 1):
+                resuming = self._thread_id is not None
+                # Codex has no --system-prompt, so the role's system text is prepended
+                # to the first turn. A resumed conversation already contains it.
+                inline_system = not resuming and bool(task.system)
+                prompt = f"{task.system}\n\n{task.prompt}" if inline_system else task.prompt
+                run = run_cli(
+                    self.argv(),
+                    prompt=prompt,
+                    workspace=workspace,
+                    settings=self._settings,
+                    cancel=cancel,
+                )
+                outcome = finalize_outcome(
+                    parse_exec_json(run.stdout),
+                    run,
+                    timeout_s=self._settings.timeout_s,
+                    extra={
+                        "system_prompt_inlined": inline_system,
+                        "conversation_continued": resuming,
+                    },
+                )
+                reported_thread = outcome.provider_metadata.get("thread_id")
+                if self._continuation:
+                    if not isinstance(reported_thread, str) or not reported_thread.strip():
+                        raise RuntimeError(
+                            "Codex continuation requires a non-empty thread_id in the JSON stream"
+                        )
+                    if self._thread_id is not None and reported_thread != self._thread_id:
+                        raise RuntimeError(
+                            "resumed Codex conversation reported a different thread_id"
+                        )
+                    self._thread_id = reported_thread
+                    if self._system_prompt is None:
+                        self._system_prompt = task.system
+                if outcome.termination_reason != "external_error" or outcome.events:
+                    break
+                if attempt < self._eventless_error_retries:
+                    retries += 1
+            assert outcome is not None
+            if retries:
+                outcome = ExternalRunOutcome(
+                    final_text=outcome.final_text,
+                    events=outcome.events,
+                    termination_reason=outcome.termination_reason,
+                    usage=outcome.usage,
+                    provider_metadata={
+                        **dict(outcome.provider_metadata),
+                        "eventless_error_retries": retries,
+                    },
+                )
+            return outcome
+        finally:
+            # Retries share the same input; the next run must get its own images.
+            self._clear_initial_images()
 
     def prepare_initial_observation(self, observation: Any, *, prompt: str, workspace: Path) -> str:
         """Attach Environment images using the standard Codex CLI image input."""
@@ -270,10 +276,13 @@ class CodexSession:
                     image.write(base64.b64decode(block["data"], validate=True))
         return "\n".join(text) or prompt
 
-    def close(self) -> None:
+    def _clear_initial_images(self) -> None:
         for image in self._initial_images:
             image.unlink(missing_ok=True)
         self._initial_images.clear()
+
+    def close(self) -> None:
+        self._clear_initial_images()
         self._closed = True
 
 
