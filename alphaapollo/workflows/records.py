@@ -873,14 +873,9 @@ def _evaluation_evidence_from_json(value: object) -> EvaluationEvidence | None:
     return EvaluationEvidence.from_json(value)
 
 
-def _robot_episode_projection_matches(
-    record: RunRecord, stored: Mapping[str, Any], projection: EpisodeProjection
-) -> bool:
-    """Compare the score row with the projection already validated by the reader."""
-    evaluation = record.evaluation
-    if evaluation is None:
-        return False
-    expected_record = {
+def _robot_episode_record_fields(projection: EpisodeProjection) -> dict[str, Any]:
+    """Project Episode-owned score fields for both persistence and verified readback."""
+    return {
         "problem_id": projection.episode_id,
         "condition": "robotics_evaluation",
         "seed": projection.reset_seed,
@@ -906,9 +901,18 @@ def _robot_episode_projection_matches(
         "metrics_evidence_status": METRICS_EVIDENCE_UNAVAILABLE,
         "metrics_evidence_gaps": (),
     }
+
+
+def _robot_episode_projection_matches(
+    record: RunRecord, stored: Mapping[str, Any], projection: EpisodeProjection
+) -> bool:
+    """Compare the score row with the projection already validated by the reader."""
+    evaluation = record.evaluation
+    if evaluation is None:
+        return False
     if any(
         not _projection_value_matches(getattr(record, key), expected)
-        for key, expected in expected_record.items()
+        for key, expected in _robot_episode_record_fields(projection).items()
     ):
         return False
     expected_evaluation = projection.evaluation_evidence(
@@ -959,6 +963,44 @@ class EpisodeReadback:
     rejection: EpisodeEvidenceRejection | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _EpisodeRecordContext:
+    """Complete plan-derived expectations that an Episode cannot establish itself."""
+
+    problem_index: int
+    suite_task_count: int
+    rollouts_per_task: int
+    formal_suites: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        for name, minimum in (
+            ("problem_index", 0),
+            ("suite_task_count", 1),
+            ("rollouts_per_task", 1),
+        ):
+            value = getattr(self, name)
+            if type(value) is not int or value < minimum:
+                raise ValueError(f"{name} must be an int >= {minimum}")
+        if type(self.formal_suites) is not tuple:
+            raise TypeError("formal_suites must be a tuple")
+        if any(not isinstance(suite, str) or not suite.strip() for suite in self.formal_suites):
+            raise ValueError("formal_suites must contain non-empty strings")
+        if len(set(self.formal_suites)) != len(self.formal_suites):
+            raise ValueError("formal_suites must be unique")
+
+    def matches(self, record: RunRecord) -> bool:
+        evaluation = record.evaluation
+        return evaluation is not None and all(
+            _projection_value_matches(actual, expected)
+            for actual, expected in (
+                (record.problem_index, self.problem_index),
+                (evaluation.suite_task_count, self.suite_task_count),
+                (evaluation.rollouts_per_task, self.rollouts_per_task),
+                (evaluation.formal_suites, self.formal_suites),
+            )
+        )
+
+
 def load_run_record(
     path: Path,
     *,
@@ -974,6 +1016,32 @@ def load_run_record(
     allow_relocated_evidence: bool = False,
 ) -> RunRecord | None:
     """Return a verified record, or a cache miss for rejected persisted data."""
+    episode_context = None
+    if (
+        expected_problem_index is not None
+        and expected_suite_task_count is not None
+        and expected_rollouts_per_task is not None
+        and expected_formal_suites is not None
+    ):
+        try:
+            episode_context = _EpisodeRecordContext(
+                problem_index=expected_problem_index,
+                suite_task_count=expected_suite_task_count,
+                rollouts_per_task=expected_rollouts_per_task,
+                formal_suites=expected_formal_suites,
+            )
+        except (TypeError, ValueError):
+            return None
+    elif any(
+        value is not None
+        for value in (
+            expected_problem_index,
+            expected_suite_task_count,
+            expected_rollouts_per_task,
+            expected_formal_suites,
+        )
+    ):
+        return None
     return _read_run_record(
         path,
         problem_id=problem_id,
@@ -981,10 +1049,7 @@ def load_run_record(
         fingerprint=fingerprint,
         evaluator_identity=evaluator_identity,
         expected_trajectory_location=expected_trajectory_location,
-        expected_problem_index=expected_problem_index,
-        expected_suite_task_count=expected_suite_task_count,
-        expected_rollouts_per_task=expected_rollouts_per_task,
-        expected_formal_suites=expected_formal_suites,
+        episode_context=episode_context,
         allow_relocated_evidence=allow_relocated_evidence,
     ).record
 
@@ -997,10 +1062,7 @@ def _read_run_record(
     fingerprint: str,
     evaluator_identity: str | None = None,
     expected_trajectory_location: str | Path | None = None,
-    expected_problem_index: int | None = None,
-    expected_suite_task_count: int | None = None,
-    expected_rollouts_per_task: int | None = None,
-    expected_formal_suites: tuple[str, ...] | None = None,
+    episode_context: _EpisodeRecordContext | None = None,
     allow_relocated_evidence: bool = False,
 ) -> EpisodeReadback:
     """Read each file once; hash and validate the exact same evidence bytes.
@@ -1035,33 +1097,11 @@ def _read_run_record(
         record = _run_record_from_data(data, resumed=True)
     except (KeyError, TypeError, ValueError):
         return reject("invalid_record", "result.json")
-    robotics_projection_expected = any(
-        value is not None
-        for value in (
-            expected_problem_index,
-            expected_suite_task_count,
-            expected_rollouts_per_task,
-            expected_formal_suites,
-        )
-    )
     if record.evaluation is None:
-        if robotics_projection_expected:
+        if episode_context is not None:
             return reject("invalid_record", "result.json.evaluation")
         return EpisodeReadback(record=record)
-    if (
-        expected_problem_index is None
-        or expected_suite_task_count is None
-        or expected_rollouts_per_task is None
-        or expected_formal_suites is None
-        or not _projection_value_matches(record.problem_index, expected_problem_index)
-        or not _projection_value_matches(
-            record.evaluation.suite_task_count, expected_suite_task_count
-        )
-        or not _projection_value_matches(
-            record.evaluation.rollouts_per_task, expected_rollouts_per_task
-        )
-        or not _projection_value_matches(record.evaluation.formal_suites, expected_formal_suites)
-    ):
+    if episode_context is None or not episode_context.matches(record):
         return reject("record_projection_mismatch", "result.json.evaluation")
     seconds = record.wall_seconds
     if (
@@ -1131,6 +1171,15 @@ def read_episode(
         if relative.is_absolute() or not location.is_relative_to(root):
             return reject("unsafe_location", name)
         locations[name] = location
+    try:
+        episode_context = _EpisodeRecordContext(
+            problem_index=entry["index"],
+            suite_task_count=entry["suite_task_count"],
+            rollouts_per_task=entry["rollouts_per_task"],
+            formal_suites=tuple(entry["formal_suites"]),
+        )
+    except (TypeError, ValueError):
+        return reject("record_projection_mismatch", "result.json.evaluation")
     result = _read_run_record(
         locations["result"],
         problem_id=entry["episode"]["episode_id"],
@@ -1138,10 +1187,7 @@ def read_episode(
         fingerprint=entry["fingerprint"],
         evaluator_identity=evaluator_identity,
         expected_trajectory_location=locations["evidence"],
-        expected_problem_index=entry["index"],
-        expected_suite_task_count=entry["suite_task_count"],
-        expected_rollouts_per_task=entry["rollouts_per_task"],
-        expected_formal_suites=tuple(entry["formal_suites"]),
+        episode_context=episode_context,
         allow_relocated_evidence=True,
     )
     if result.rejection is not None:

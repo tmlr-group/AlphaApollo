@@ -68,6 +68,7 @@ from alphaapollo.workflows.records import (
     _failure_record,
     _load_record,
     _problem_fingerprint,
+    _robot_episode_record_fields,
     _write_result,
 )
 from alphaapollo.workflows.run import run_workflow
@@ -690,7 +691,6 @@ def robotics_episode_to_run_record(
 ) -> RunRecord:
     """Adapt a common robot Episode result to Apollo's canonical score row."""
 
-    from alphaapollo.common.trajectory.metrics import METRICS_EVIDENCE_UNAVAILABLE
     from alphaapollo.reasoning.robotics.manifests import project_episode_result
 
     projection = project_episode_result(result)  # type: ignore[arg-type]
@@ -701,29 +701,10 @@ def robotics_episode_to_run_record(
         evidence_digest=evidence_digest,
     )
     return RunRecord(
-        problem_id=projection.episode_id,
+        **_robot_episode_record_fields(projection),
         problem_index=problem_index,
-        condition="robotics_evaluation",
-        seed=projection.reset_seed,
-        final_answer=None,
-        correct=projection.correct,
-        verdict=projection.verdict,
-        rounds=projection.driver_calls,
-        repeated_steps=projection.repeated_driver_calls,
-        termination_reason=projection.terminal_reason,
-        solver_tool_calls=projection.action_calls,
-        verifier_tool_calls=0,
-        solver_tool_failures=projection.action_failures,
-        verifier_tool_failures=0,
-        solver_python_tool_failures=0,
-        verifier_python_tool_failures=0,
-        solver_python_tool_repairs=0,
-        verifier_python_tool_repairs=0,
-        prompt_tokens=projection.prompt_tokens,
-        completion_tokens=projection.completion_tokens,
         wall_seconds=wall_seconds,
         trajectory_location=str(Path(trajectory_location).resolve()),
         resumed=False,
-        metrics_evidence_status=METRICS_EVIDENCE_UNAVAILABLE,
         evaluation=evidence,
     )
