@@ -460,8 +460,14 @@ def test_external_identity_failure_is_system_invalid_before_terminal_precedence(
                         task_payload=dict(task.task_payload),
                     )
                 )
-                assert runner._interaction is not None
-                runner._interaction.execute_policy(_action(0))
+                environment.step(
+                    {
+                        "function": {
+                            "name": "vla_act",
+                            "arguments": {"instruction": task.prompt, "max_actions": 1},
+                        }
+                    }
+                )
             finally:
                 environment.close()
             return [
@@ -909,16 +915,16 @@ def _tool_runner(tool_ids: Sequence[str]) -> RuntimeAgentEpisodeRunner:
 def test_environment_factory_registers_only_the_granted_tools(tool_ids: tuple[str, ...]) -> None:
     interaction = _interaction()
     runner = _tool_runner(tool_ids)
-    runner._interaction = interaction
+    with runner.episode(interaction):
+        environment = runner.environment_factory(None)
+        robot_environment = environment._environment
+        executable_ids = {spec.tool_id for spec in robot_environment._catalog.list_specs()}
+        finish_ids = {spec.tool_id for spec in robot_environment._finish_catalog.list_specs()}
 
-    environment = runner.environment_factory(None)
-    robot_environment = environment._environment
-    executable_ids = {spec.tool_id for spec in robot_environment._catalog.list_specs()}
-    finish_ids = {spec.tool_id for spec in robot_environment._finish_catalog.list_specs()}
-
-    # Finish has its own catalog; observation tools are executed by the Environment.
-    assert executable_ids == set(tool_ids) - {"finish"}
-    assert finish_ids == set(tool_ids) & {"finish"}
+        # Finish has its own catalog; observation tools are executed by the Environment.
+        assert executable_ids == set(tool_ids) - {"finish"}
+        assert finish_ids == set(tool_ids) & {"finish"}
+        environment.close()
 
 
 def test_environment_factory_defaults_to_the_minimal_grant() -> None:
@@ -934,12 +940,12 @@ def test_environment_factory_defaults_to_the_minimal_grant() -> None:
         runtime_max_turns=4,
         quarantine=lambda _error: None,
     )
-    runner._interaction = interaction
+    with runner.episode(interaction):
+        environment = runner.environment_factory(None)
+        executable_ids = {spec.tool_id for spec in environment._environment._catalog.list_specs()}
 
-    environment = runner.environment_factory(None)
-    executable_ids = {spec.tool_id for spec in environment._environment._catalog.list_specs()}
-
-    assert executable_ids == {"vla_act"}
+        assert executable_ids == {"vla_act"}
+        environment.close()
 
 
 def test_environment_factory_advertises_the_configured_vla_budget_as_a_ceiling() -> None:
@@ -957,14 +963,16 @@ def test_environment_factory_advertises_the_configured_vla_budget_as_a_ceiling()
         runtime_max_turns=4,
         quarantine=lambda _error: None,
     )
-    runner._interaction = interaction
+    with runner.episode(interaction):
+        environment = runner.environment_factory(None)
+        spec = next(
+            item
+            for item in environment._environment._catalog.list_specs()
+            if item.tool_id == "vla_act"
+        )
 
-    environment = runner.environment_factory(None)
-    spec = next(
-        item for item in environment._environment._catalog.list_specs() if item.tool_id == "vla_act"
-    )
-
-    assert spec.parameters["properties"]["max_actions"]["maximum"] == 25
+        assert spec.parameters["properties"]["max_actions"]["maximum"] == 25
+        environment.close()
 
 
 def test_generation_request_publishes_the_same_narrowed_schema_as_the_environment() -> None:
@@ -1193,9 +1201,9 @@ def test_episode_teardown_leaves_the_run_scoped_perception_provider_open() -> No
     )
 
     for _episode in range(2):
-        runner._interaction = _interaction()
-        environment = runner.environment_factory(None)
-        environment.close()
+        with runner.episode(_interaction()):
+            environment = runner.environment_factory(None)
+            environment.close()
         assert provider.close_calls == 0, "an Episode closed the run's provider"
 
     # The run, not the Episode, is what finally closes it.

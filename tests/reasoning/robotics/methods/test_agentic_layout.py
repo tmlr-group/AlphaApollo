@@ -24,6 +24,9 @@ from alphaapollo.reasoning.robotics.methods._agentic.vla_provider import (
 from alphaapollo.reasoning.robotics.methods._agentic.workflow_runner import (
     WorkflowAgentEpisodeRunner as SplitWorkflowRunner,
 )
+from alphaapollo.reasoning.robotics.methods._agentic.workflow_session import (
+    WorkflowEpisodeSession as SplitWorkflowSession,
+)
 from alphaapollo.reasoning.robotics.methods.agentic import (
     EVALUATION_TOOL_IDS,
     AgenticEvaluationMethod,
@@ -32,6 +35,7 @@ from alphaapollo.reasoning.robotics.methods.agentic import (
     AgenticVLAProvider,
     RuntimeAgentEpisodeRunner,
     WorkflowAgentEpisodeRunner,
+    WorkflowEpisodeSession,
     validate_evaluation_tool_ids,
 )
 
@@ -44,4 +48,5 @@ def test_agentic_facade_reexports_split_implementations() -> None:
     assert AgenticEvaluationMethod is SplitMethod
     assert RuntimeAgentEpisodeRunner is SplitRunner
     assert WorkflowAgentEpisodeRunner is SplitWorkflowRunner
+    assert WorkflowEpisodeSession is SplitWorkflowSession
     assert AgenticVLAProvider is SplitProvider
