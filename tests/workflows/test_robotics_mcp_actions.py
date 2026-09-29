@@ -95,12 +95,10 @@ def _unexpected(*args, **kwargs):
     raise AssertionError("invalid composition acquired a resource")
 
 
-@pytest.mark.parametrize("backend_type", ["libero", "robocasa"])
-def test_missing_action_declaration_fails_before_acquisition(tmp_path, monkeypatch, backend_type):
+def test_missing_action_declaration_fails_before_acquisition(tmp_path, monkeypatch):
     options = _options(tmp_path)
-    options["backend"]["type"] = backend_type
     del options["providers"]["vla"]["options"]["action_layout"]
-    monkeypatch.setattr(backends, f"_{backend_type}_robot_backend", _unexpected)
+    monkeypatch.setattr(backends, "_libero_robot_backend", _unexpected)
     monkeypatch.setattr(mcp, "StreamableHTTPMCPClient", _unexpected)
     with pytest.raises(ConfigError, match=r"requires .*vla.options.action_layout"):
         resources.compose_resources(_config(tmp_path, options))
@@ -108,6 +106,25 @@ def test_missing_action_declaration_fails_before_acquisition(tmp_path, monkeypat
         environment._robotics_environment(_robot_task(tools=("vla_act",)), options)
     # A configured but unused provider needs no action declaration or transport.
     resources.validate_composition_config(_config(tmp_path, options, tools=("finish",)))
+
+
+@pytest.mark.parametrize("tools", [("finish",), ("vla_act",)])
+def test_ordinary_robocasa_requires_evaluation_before_any_acquisition(tmp_path, monkeypatch, tools):
+    from alphaapollo.workflows._resources import runtime as runtime_resources
+
+    options = _options(tmp_path)
+    options["backend"]["type"] = "robocasa"
+    del options["providers"]["vla"]["options"]["action_layout"]
+    monkeypatch.setattr(backends, "_robocasa_robot_backend", _unexpected)
+    monkeypatch.setattr(mcp, "StreamableHTTPMCPClient", _unexpected)
+    monkeypatch.setattr(runtime_resources, "_build_runtime", _unexpected)
+    message = "RoboCasa backend requires execution.mode='robotics_evaluation'"
+    with pytest.raises(ConfigError, match=message):
+        resources.compose_resources(_config(tmp_path, options, tools=tools))
+    task = _robot_task(tools=tools)
+    with pytest.raises(ConfigError, match=message):
+        environment._robotics_environment(task, options)
+    assert not (tmp_path / "artifacts").exists()
 
 
 @pytest.mark.parametrize(

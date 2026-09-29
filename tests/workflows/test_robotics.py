@@ -551,9 +551,7 @@ def test_robotics_episode_recovers_from_a_provider_failure(
 
 
 @pytest.mark.parametrize("resolution", [None, 192], ids=["official-default", "camera-override"])
-def test_robocasa_composition_routes_camera_resolution_to_backend(
-    tmp_path, monkeypatch, resolution
-):
+def test_robocasa_backend_factory_routes_camera_resolution(tmp_path, monkeypatch, resolution):
     import alphaapollo.common.execution.robotics.backends as robotics_backends
 
     options = _robotics_options()
@@ -570,14 +568,15 @@ def test_robocasa_composition_routes_camera_resolution_to_backend(
             captured.append(kwargs)
 
     monkeypatch.setattr(robotics_backends, "RoboCasaBackend", RecordingBackend)
-    robot_environment._validate_robotics_environment_options(options)
-    environment = robot_environment._robotics_environment(_robot_task(), options)
+    backend = robot_backend_resources._robocasa_robot_backend(
+        options["backend"], artifact_store=ArtifactStore(tmp_path / "artifacts")
+    )
     try:
         assert len(captured) == 1
         assert captured[0]["camera_height"] == (resolution or 256)
         assert captured[0]["camera_width"] == (resolution or 256)
     finally:
-        environment.close()
+        backend.close()
 
 
 def test_the_remote_backend_composes_with_an_artifact_store(

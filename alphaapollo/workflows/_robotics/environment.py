@@ -33,6 +33,11 @@ from alphaapollo.workflows.config import (
     _positive_int,
 )
 
+_ROBOCASA_EVALUATION_REQUIRED = (
+    "The built-in RoboCasa backend requires execution.mode='robotics_evaluation' "
+    "to use the sampled reset instruction; ordinary Workflow tasks cannot own this backend"
+)
+
 _ROBOT_TASK_ENVELOPE_FIELDS = frozenset(
     {"instruction", "benchmark", "environment_version", "backend_metadata"}
 )
@@ -54,6 +59,9 @@ def _validate_robotics_environment_options(value: object) -> None:
         required={"backend"},
         where="environment.options",
     )
+    backend = _nested_resource(options["backend"], where="environment.options.backend")
+    if backend.type == "robocasa":
+        raise ConfigError(_ROBOCASA_EVALUATION_REQUIRED)
     for name in ("max_turns", "max_episode_steps"):
         if options.get(name) is not None:
             _positive_int(options[name], f"environment.options.{name}")
@@ -118,7 +126,7 @@ def _robotics_provider_names(
     if "vla" in needed:
         backend = _nested_resource(options["backend"], where="environment.options.backend")
         vla = _nested_resource(configured["vla"], where="environment.options.providers.vla")
-        if backend.type in {"libero", "robocasa"} and vla.type == "mcp":
+        if backend.type == "libero" and vla.type == "mcp":
             # Native facts are available only after reset. The provider's
             # declaration is available now, before any simulator/transport opens.
             if robot_providers._vla_action_layout(vla.options) is None:
@@ -307,6 +315,10 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     )
     from alphaapollo.common.execution.workspace import ArtifactStore
 
+    backend_resource = _nested_resource(options["backend"], where="environment.options.backend")
+    if backend_resource.type == "robocasa":
+        raise ConfigError(_ROBOCASA_EVALUATION_REQUIRED)
+
     task_payload = getattr(task, "task_payload", {})
     if isinstance(task_payload, Mapping) and task_payload.get("benchmark") == "robocasa":
         metadata = task_payload.get("backend_metadata")
@@ -333,7 +345,6 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     artifact_store = None
     if artifact_root is not None:
         artifact_store = ArtifactStore(Path(str(artifact_root)))
-    backend_resource = _nested_resource(options["backend"], where="environment.options.backend")
     if backend_resource.type == "fake":
         backend = robot_backends._fake_robot_backend(options["backend"])
     elif backend_resource.type == "libero":
@@ -342,22 +353,14 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
         backend = robot_backends._libero_robot_backend(
             options["backend"], artifact_store=artifact_store
         )
-    elif backend_resource.type == "robocasa":
-        if artifact_store is None:
-            raise ConfigError(
-                "environment.options.artifact_root is required for a RoboCasa backend"
-            )
-        backend = robot_backends._robocasa_robot_backend(
-            options["backend"], artifact_store=artifact_store
-        )
     elif backend_resource.type == "remote":
         if artifact_store is None:
             raise ConfigError("environment.options.artifact_root is required for a remote backend")
         backend = robot_backends._remote_robot_backend(options["backend"])
     else:  # validation normally catches this; keep the factory defensive for direct callers.
         raise ConfigError(
-            "environment.options.backend.type must be 'fake', 'libero', 'remote', or "
-            f"'robocasa', got {backend_resource.type!r}"
+            "ordinary Workflow environment.options.backend.type must be 'fake', "
+            f"'libero', or 'remote', got {backend_resource.type!r}"
         )
     resources: list[object] = [backend]
     try:
@@ -384,7 +387,7 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
                 ),
                 episode=episode,
             ),
-            enforce_action_capabilities=backend_resource.type in {"libero", "robocasa"},
+            enforce_action_capabilities=backend_resource.type == "libero",
         )
         resources = [episode, executor]
         # Keep ordinary tools visible for the bridge's established permission
