@@ -51,9 +51,11 @@ __all__ = [
     "continuation_from_response",
     "format_observation",
     "initial_model_content",
+    "is_review_proposal",
     "load_observation_image_blocks",
     "observation_payload",
     "observation_to_payload",
+    "perception_overlay",
     "project_model_action",
     "project_model_response",
     "robot_continuation_messages",
@@ -691,7 +693,43 @@ def _copy_fields(value: Mapping[str, Any], fields: set[str] | frozenset[str]) ->
     return {key: deepcopy(value[key]) for key in fields if key in value}
 
 
-# Image loading and orientation correction.
+# Feedback image selection, loading, and orientation correction.
+
+
+def is_review_proposal(outcome: ToolResponse | ToolError | None) -> bool:
+    """Keep the already-supplied observation for a proposal that has not acted."""
+
+    if (
+        not isinstance(outcome, ToolResponse)
+        or outcome.tool_id != "vla_act"
+        or outcome.exit_code != 0
+    ):
+        return False
+    output = json.loads(outcome.stdout)
+    return (
+        output.get("review_protocol") == "gpt6_vla_review_v1"
+        and output.get("phase") == "proposed"
+        and output.get("simulator_steps_executed") == 0
+    )
+
+
+def perception_overlay(outcome: ToolResponse | ToolError | None) -> Mapping[str, Any] | None:
+    """Select only an overlay declared among the successful tool's PNG artifacts."""
+
+    if (
+        not isinstance(outcome, ToolResponse)
+        or outcome.tool_id not in _PERCEPTION_TOOL_IDS
+        or outcome.exit_code != 0
+    ):
+        return None
+    output = json.loads(outcome.stdout)
+    overlay = output.get("overlay")
+    if overlay is not None and not any(
+        ref.id == overlay.get("artifact_id") and ref.type == "image/png"
+        for ref in outcome.artifacts
+    ):
+        raise ValueError("perception overlay is not a declared image artifact")
+    return overlay
 
 
 def load_observation_image_blocks(

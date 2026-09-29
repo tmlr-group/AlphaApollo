@@ -57,8 +57,10 @@ from alphaapollo.common.environment.robotics.projection import (
     direct_pose_proprioception,
     format_observation,
     initial_model_content,
+    is_review_proposal,
     load_observation_image_blocks,
     observation_payload,
+    perception_overlay,
     project_model_action,
     project_model_response,
 )
@@ -653,37 +655,11 @@ class RobotEnvironment(BaseEnvironment[str, Any]):
             steps_exhausted = (
                 projected is not None and not status.done and self._remaining_steps() == 0
             )
-            proposal_only = False
-            if (
-                isinstance(outcome, ToolResponse)
-                and outcome.tool_id == "vla_act"
-                and outcome.exit_code == 0
-            ):
-                output = json.loads(outcome.stdout)
-                proposal_only = (
-                    output.get("review_protocol") == "gpt6_vla_review_v1"
-                    and output.get("phase") == "proposed"
-                    and output.get("simulator_steps_executed") == 0
-                )
-            # A reviewed proposal is bound to the already supplied observation.
-            # Keep that image in the persistent thread; attach new RGB after motion.
+            proposal_only = is_review_proposal(outcome)
             if status.done or budget_overrun or steps_exhausted or proposal_only:
                 image_blocks = ()
             elif image_blocks is None:
-                overlay = None
-                if (
-                    isinstance(outcome, ToolResponse)
-                    and outcome.tool_id in {"segment", "detect_objects"}
-                    and outcome.exit_code == 0
-                ):
-                    output = json.loads(outcome.stdout)
-                    overlay = output.get("overlay")
-                    if overlay is not None and not any(
-                        ref.id == overlay.get("artifact_id") and ref.type == "image/png"
-                        for ref in outcome.artifacts
-                    ):
-                        raise ValueError("perception overlay is not a declared image artifact")
-                image_blocks = self._load_images(observation, overlay=overlay)
+                image_blocks = self._load_images(observation, overlay=perception_overlay(outcome))
         except Exception as exc:  # noqa: BLE001 - observation faults end only this Episode
             return self._fail_episode(exc, request=request, outcome=outcome)
 

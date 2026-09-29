@@ -2226,3 +2226,120 @@ def test_snapshot_uses_published_rows_while_a_worker_finishes(monkeypatch):
     current = env.execution_evidence["turns"][0]
     assert current["completion"] == "failed"
     assert current["error"]["message"] == "original timeout"
+
+
+def test_review_proposal_reuses_images_until_the_next_motion() -> None:
+    backend = FakeRobotBackend()
+    before, after = "a" * 64, "b" * 64
+    backend._observation = RobotObservation(
+        state=[],
+        artifact_refs=(ArtifactRef(id=before, type="image/png"),),
+        backend_metadata={"artifact_roles": {"fixed_camera": before}},
+    )
+    output = json.dumps(
+        {
+            "review_protocol": "gpt6_vla_review_v1",
+            "phase": "proposed",
+            "simulator_steps_executed": 0,
+        }
+    )
+    proposal = ToolBridgeResult(
+        request=ToolRequest(call_id="c1", tool_id="vla_act"),
+        response=ToolResponse(call_id="c1", tool_id="vla_act", stdout=output),
+        record=ToolCallRecord(tool_id="vla_act", stdout=output),
+    )
+    loaded = []
+
+    def load(ref):
+        loaded.append(ref.id)
+        return _png_bytes()
+
+    env = _environment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([proposal, _ok_result(call_id="c2")]),
+        load_artifact=load,
+    )
+    try:
+        env.init(_context())
+        proposed = env.step(_tool_call("vla_act"))
+        response = SimpleNamespace(
+            content="", tool_calls=(ToolCall(id="c1", name="vla_act", arguments="{}"),)
+        )
+        messages = env.continuation_messages(response, proposed)
+        assert not proposed.done
+        assert proposed.metadata["episode_steps_used"] == 0
+        assert loaded == [before]
+        assert all(message["role"] != "user" for message in messages)
+
+        # A subsequent action publishes a different authoritative camera frame.
+        backend._observation = RobotObservation(
+            state=[],
+            artifact_refs=(ArtifactRef(id=after, type="image/png"),),
+            backend_metadata={"artifact_roles": {"fixed_camera": after}},
+        )
+        backend.steps_used = 1
+        executed = env.step(_tool_call("vla_act", call_id="c2"))
+        assert loaded == [before, after]
+        response = SimpleNamespace(
+            content="", tool_calls=(ToolCall(id="c2", name="vla_act", arguments="{}"),)
+        )
+        messages = env.continuation_messages(response, executed)
+        assert executed.metadata["episode_steps_used"] == 1
+        assert messages[-1]["role"] == "user"
+        assert messages[-1]["content"][-1]["type"] == "image_url"
+        assert loaded == [before, after]  # Continuation never reloads artifacts.
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("declared_type", [None, "image/jpeg"])
+def test_undeclared_perception_overlay_fails_during_the_environment_step(declared_type):
+    backend = FakeRobotBackend()
+    source, overlay = "a" * 64, "b" * 64
+    backend._observation = RobotObservation(
+        state=[],
+        artifact_refs=(ArtifactRef(id=source, type="image/png"),),
+        backend_metadata={"artifact_roles": {"fixed_camera": source}},
+    )
+    output = json.dumps(
+        {
+            "overlay": {
+                "camera": "fixed_camera",
+                "source_artifact_id": source,
+                "artifact_id": overlay,
+            }
+        }
+    )
+    result = ToolBridgeResult(
+        request=ToolRequest(call_id="c1", tool_id="segment", arguments={"query": "cup"}),
+        response=ToolResponse(
+            call_id="c1",
+            tool_id="segment",
+            stdout=output,
+            artifacts=(
+                () if declared_type is None else (ArtifactRef(id=overlay, type=declared_type),)
+            ),
+        ),
+        record=ToolCallRecord(tool_id="segment", stdout=output),
+    )
+    loaded = []
+
+    def load(ref):
+        loaded.append(ref.id)
+        return _png_bytes()
+
+    env = _environment(
+        backend=backend,
+        tool_bridge=ScriptedBridge([result]),
+        load_artifact=load,
+    )
+    try:
+        env.init(_context())
+        transition = env.step(_tool_call("segment", '{"query":"cup"}'))
+        assert transition.done
+        assert transition.termination_reason == "internal_error"
+        assert transition.metadata["episode_steps_used"] == 0
+        _assert_internal_error_visible(transition, "overlay is not a declared image artifact")
+        assert loaded == [source]
+    finally:
+        env.close()
