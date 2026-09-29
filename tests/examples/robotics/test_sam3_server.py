@@ -1,8 +1,11 @@
-"""Contracts for the frame-agnostic MCP perception fixture."""
+"""SAM3 example entry points and their MCP perception response contract."""
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+from pathlib import Path
 from types import ModuleType
 
 from alphaapollo.common.execution.robotics.schemas import (
@@ -13,7 +16,8 @@ from alphaapollo.common.execution.robotics.schemas import (
 )
 from alphaapollo.common.execution.tools.robotics.mcp import MCPPerceptionProvider
 from alphaapollo.common.execution.tools.robotics.perception import PerceptionRequest
-from examples.robotics.services import sam3_server
+from alphaapollo.common.execution.tools.robotics.serving import sam3
+from examples.robotics.services import sam3_hf_server, sam3_server
 
 
 class _FakeFastMCP:
@@ -89,3 +93,24 @@ def test_fixture_payload_is_accepted_for_a_raw_libero_frame(monkeypatch) -> None
 
     assert result.items == ()
     assert result.metadata["pixel_frame"] == "planner_visible"
+
+
+def test_public_functions_delegate_to_the_packaged_service() -> None:
+    assert sam3_hf_server.build_server is sam3.build_server
+    assert sam3_hf_server.main is sam3.main
+
+
+def test_original_script_help_outside_repository(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[3]
+    result = subprocess.run(
+        [sys.executable, str(root / "examples/robotics/services/sam3_hf_server.py"), "--help"],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(root)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--model-path" in result.stdout
+    assert "--artifact-root" in result.stdout

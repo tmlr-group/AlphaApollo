@@ -16,6 +16,13 @@ assert SPEC is not None and SPEC.loader is not None
 verify = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(verify)
 
+ROBOCASA_SPEC = importlib.util.spec_from_file_location(
+    "robocasa_verify", VERIFY_PATH.parents[1] / "robotics-robocasa/verify.py"
+)
+assert ROBOCASA_SPEC is not None and ROBOCASA_SPEC.loader is not None
+robocasa_verify = importlib.util.module_from_spec(ROBOCASA_SPEC)
+ROBOCASA_SPEC.loader.exec_module(robocasa_verify)
+
 
 def test_distribution_versions_accept_the_cpu_torch_local_version() -> None:
     actual = {"numpy": "1.26.4", "torch": "2.5.1+cpu"}
@@ -233,3 +240,54 @@ def test_backend_smoke_closes_after_a_step_failure() -> None:
     with pytest.raises(RuntimeError, match="native step failed"):
         verify.exercise_backend(backend, object(), object(), object())
     assert backend.calls == ["reset", "observe", "execute", "close"]
+
+
+def test_robocasa_source_verifier_checks_harness_and_both_simulator_sources(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(
+        robocasa_verify, "_verify_checkout", lambda *args, **kwargs: calls.append(args)
+    )
+    monkeypatch.setattr(robocasa_verify.importlib.metadata, "version", lambda name: "installed")
+    monkeypatch.setattr(robocasa_verify.importlib, "import_module", lambda name: SimpleNamespace())
+    assert robocasa_verify.main() == 0
+    assert [(args[0], args[1]) for args in calls] == [
+        ("vla-evaluation-harness", robocasa_verify.HARNESS_REVISION),
+        ("robocasa", robocasa_verify.ROBOCASA_REVISION),
+        ("robosuite", robocasa_verify.ROBOSUITE_REVISION),
+    ]
+    assert "Scene reset/step and policy execution were not exercised." in capsys.readouterr().out
+
+
+def test_robocasa_source_verifier_rejects_foreign_import(tmp_path, monkeypatch):
+    from alphaapollo.common.execution.robotics import sources
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "setup.py").write_text("")
+    monkeypatch.setattr(sources, "source", lambda name: checkout)
+    monkeypatch.setattr(
+        robocasa_verify, "_git_head", lambda path: robocasa_verify.ROBOCASA_REVISION
+    )
+    monkeypatch.setattr(
+        robocasa_verify.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout="")
+    )
+    monkeypatch.setattr(
+        robocasa_verify.importlib,
+        "import_module",
+        lambda name: SimpleNamespace(__file__=str(tmp_path / "foreign/__init__.py")),
+    )
+    with pytest.raises(robocasa_verify.VerificationError, match="official checkout"):
+        robocasa_verify._verify_checkout(
+            "robocasa", robocasa_verify.ROBOCASA_REVISION, ("setup.py",)
+        )
+
+
+def test_robocasa_source_failure_does_not_report_readiness(monkeypatch, capsys):
+    def fail(*args, **kwargs):
+        raise robocasa_verify.VerificationError("revision mismatch")
+
+    monkeypatch.setattr(robocasa_verify, "_verify_checkout", fail)
+    assert robocasa_verify.main() == 1
+    output = capsys.readouterr()
+    assert "revision mismatch" in output.err
+    assert "passed" not in output.out

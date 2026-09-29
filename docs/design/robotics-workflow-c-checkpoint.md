@@ -49,8 +49,8 @@ do not measure model or simulator quality.
 | Direct VLA returns the native chunk; the controller owns execution/replanning | `reasoning/robotics/methods/direct.py`, controller | [test_direct.py](../../tests/reasoning/robotics/methods/test_direct.py): `test_direct_method_returns_the_complete_native_chunk_and_evidence`; [test_controller.py](../../tests/reasoning/robotics/test_controller.py): `test_direct_driver_keeps_the_complete_chunk_while_controller_replans` |
 | Single Agent borrows the controller-owned Episode; finish is a stop request, not a success oracle | Agent runner and finish adapter | [test_agentic.py](../../tests/reasoning/robotics/methods/test_agentic.py): `test_runtime_agent_runner_composes_the_controller_owned_episode`, `test_runtime_agent_finish_stops_the_canonical_runtime_before_further_work`; [test_robot_environment.py](../../tests/common/environment/test_robot_environment.py): `test_finish_cannot_fabricate_success` |
 | Multiple stages and verifier feedback retain one Episode/reset and pass stage output; simulator success stops further stages | Workflow adapter and stage environments | [test_robotics_workflow.py](../../tests/workflows/test_robotics_workflow.py): `test_configured_workflow_preserves_episode_and_passes_stage_output`, `test_verifier_feedback_loop_keeps_same_episode`, `test_oracle_success_stops_before_review_and_final` |
-| Role permissions and total budgets hold across stages; external calls respect the actual interaction budget | Common grants, Workflow stage wrapper, external bridge | [test_workflow_runner.py](../../tests/reasoning/robotics/methods/test_workflow_runner.py): `test_stage_grants_restrict_executed_and_local_tools`, `test_total_turn_budget_counts_prose_across_stages_and_has_exact_evidence`; [test_external_workflow_runner.py](../../tests/reasoning/robotics/methods/test_external_workflow_runner.py): `test_external_parallel_calls_respect_actual_interaction_budget_and_oracle` |
-| Partial failures retain completed evidence; acquired services unwind; in-flight external execution finishes before borrowed Episode cleanup | Resource lifecycle and external bridge | [test_robotics_workflow.py](../../tests/workflows/test_robotics_workflow.py): `test_workflow_failure_retains_completed_stage_evidence`; [test_robotics_resources.py](../../tests/workflows/test_robotics_resources.py): `test_managed_handshake_failure_rolls_back_policy_and_owned_process`; [test_external_workflow_runner.py](../../tests/reasoning/robotics/methods/test_external_workflow_runner.py): `test_external_timeout_defers_episode_cleanup_until_pending_call_finishes` |
+| Role permissions and total budgets hold across stages; external calls respect the actual interaction budget | Common grants, Workflow stage wrapper, external bridge | [test_workflow_runner.py](../../tests/reasoning/robotics/methods/test_workflow_runner.py): `test_stage_grants_restrict_executed_and_local_tools`, `test_total_turn_budget_counts_prose_across_stages_and_has_exact_evidence`; [test_workflow_runner.py](../../tests/reasoning/robotics/methods/test_workflow_runner.py): `test_external_parallel_calls_respect_actual_interaction_budget_and_oracle` |
+| Partial failures retain completed evidence; acquired services unwind; in-flight external execution finishes before borrowed Episode cleanup | Resource lifecycle and external bridge | [test_robotics_workflow.py](../../tests/workflows/test_robotics_workflow.py): `test_workflow_failure_retains_completed_stage_evidence`; [test_robotics_resources.py](../../tests/workflows/test_robotics_resources.py): `test_managed_handshake_failure_rolls_back_policy_and_owned_process`; [test_workflow_runner.py](../../tests/reasoning/robotics/methods/test_workflow_runner.py): `test_external_timeout_defers_episode_cleanup_until_pending_call_finishes` |
 | Memory settles only after persistence and an accepted controller verdict; persistence/fatal failure drops staged memory | Reasoning evaluator and Workflow memory adapter | [test_workflow_episode.py](../../tests/workflows/memory/test_workflow_episode.py): `test_workflow_stores_one_controller_outcome_only_after_persistence`, `test_workflow_drops_staged_memory_when_persistence_or_run_fails` |
 
 Public entry points remain `compose_resources`,
@@ -61,6 +61,10 @@ authoritative, private reset data stays outside Agent-visible context, and
 source/evidence identity is not weakened to preserve old cache hits.
 
 ## Validation for this change
+
+The commands below record the original validation. The former
+`test_external_workflow_runner.py` and `test_runner_binding.py` checks now live
+in `test_workflow_runner.py`.
 
 Validated on 2026-09-20 with Python 3.14.6 and Ruff 0.15.6. Code and regression
 revision: `c4cd8722046e809350784392787915d00c39233d`, based on
@@ -83,7 +87,7 @@ live CLI/model probe, one Linux-only TIME_WAIT check on macOS, two real LIBERO
 simulator cases, and five checks requiring an initialized OpenPI submodule.
 Bio tool tests were excluded because their optional pandas dependency is absent.
 
-The new [binding regression](../../tests/reasoning/robotics/methods/test_runner_binding.py)
+The new [binding regression](../../tests/reasoning/robotics/methods/test_workflow_runner.py)
 uses constructed memory failures with the real `AlphaApolloAgentRuntime`,
 Environment factory and tool dispatch. It checks zero model/action/staging work
 before recall succeeds, preserves the exception cause or original interrupt,

@@ -477,8 +477,12 @@ print(json.dumps({'method':'child','params':{'pid':child.pid}}), flush=True)
             os.kill(child, 0)
         except ProcessLookupError:
             break
-        state = Path(f"/proc/{child}/stat")
-        if state.exists() and state.read_text().split()[2] == "Z":
+        try:
+            state = Path(f"/proc/{child}/stat").read_text().split()[2]
+        except (FileNotFoundError, ProcessLookupError):
+            # Recheck liveness if the child disappeared while reading procfs.
+            state = None
+        if state == "Z":
             break
         time.sleep(0.02)
     else:

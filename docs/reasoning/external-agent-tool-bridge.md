@@ -301,7 +301,7 @@ policy fields the native path uses.
 protocol round trips over the SDK's in-memory transport, catalog and budget
 refusals, call serialization, image blocks, size bounds, the real subprocess
 entrypoint, and the per-agent wiring. `tests/common/execution/tools/test_mcp_content.py` pins strict
-content conversion, while `test_pi_extension.py` drives the TypeScript extension
+content conversion, while `test_external_pi.py` drives the TypeScript extension
 through Node and verifies tool-result and initial-image preservation. They run
 offline against fake backends.
 

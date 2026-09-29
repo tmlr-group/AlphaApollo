@@ -1,4 +1,4 @@
-"""Independent ensemble attempts through the real composition and persistence path."""
+"""Independent ensemble attempts, persistence, selection, and command exit semantics."""
 
 import json
 from dataclasses import replace
@@ -8,9 +8,14 @@ import pytest
 import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows._resources.runtime as runtime_resources
 import alphaapollo.workflows._robotics.backends as robot_backends
-from alphaapollo.common.execution.robotics import RobotAction, RobotObservation, RobotTransition
+from alphaapollo.common.execution.robotics import (
+    RobotAction,
+    RobotObservation,
+    RobotTransition,
+)
 from alphaapollo.common.execution.tools.robotics import VLAResult
 from alphaapollo.common.generation import ToolCall
+from alphaapollo.workflows import run as workflow_run
 from alphaapollo.workflows._robotics.ensemble import _vote_key
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.report import format_report_markdown
@@ -419,3 +424,49 @@ def test_durable_vote_key_matches_main_selection():
         _vote_key({"kind": "verification", "verdict": "fail", "candidate": "42"}, "exact_text")
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("status", "selected_successes", "abstentions", "expected_exit"),
+    [
+        ("NO_SELECTION", None, [{"reason": "no_eligible_candidates"}], 1),
+        ("PARTIAL_SELECTION", 1, [{"reason": "no_eligible_candidates"}], 1),
+        ("COMPLETE", 0, [], 0),
+    ],
+)
+def test_cli_reports_missing_selections_without_discarding_valid_replica_outcomes(
+    tmp_path, monkeypatch, capsys, status, selected_successes, abstentions, expected_exit
+):
+    raw, _ = _prepared_workflow_config(tmp_path)
+    raw["workflow"]["ensemble"] = {"replicas": 2, "strategy": "majority_vote"}
+    source = tmp_path / "run.json"
+    source.write_text(json.dumps(raw), encoding="utf-8")
+    report = {
+        "type": "robotics_ensemble",
+        "ensemble_schema_version": 2,
+        "status": status,
+        "selected_successes": selected_successes,
+        "selected_success_rate": None if abstentions else 0.0,
+        "abstentions": abstentions,
+    }
+    calls = []
+
+    def evaluate(config, **kwargs):
+        assert config.execution.mode == "robotics_evaluation"
+        assert config.workflow.ensemble.replicas == 2
+        calls.append(config)
+        return report
+
+    monkeypatch.setattr(workflow_run, "run_robotics_evaluation", evaluate)
+
+    assert workflow_run.main(["--config", str(source), "--quiet"]) == expected_exit
+    assert len(calls) == 1
+    stderr = capsys.readouterr().err
+    if abstentions:
+        assert "1 scheduled Episode(s) have no eligible candidates" in stderr
+        assert "valid replica results are preserved" in stderr
+        assert "see abstentions in the ensemble report" in stderr
+        assert "workflow failed" not in stderr
+        assert "every Episode was invalid" not in stderr
+    else:
+        assert stderr == ""

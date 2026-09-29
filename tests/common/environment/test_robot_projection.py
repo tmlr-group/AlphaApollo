@@ -7,15 +7,31 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from alphaapollo.common.artifacts.schemas import ArtifactRef
-from alphaapollo.common.environment.robotics.projection import project_model_action
+from alphaapollo.common.environment.robotics._observation_tools import ObservationTools
+from alphaapollo.common.environment.robotics.projection import (
+    agent_tool_response_payload,
+    project_model_action,
+)
 from alphaapollo.common.execution import ToolError, ToolRequest, ToolResponse
-from alphaapollo.common.execution.robotics import RobotObservation, to_public_robot_observation
+from alphaapollo.common.execution.robotics import (
+    PlannerImageTransform,
+    PublicRobotObservation,
+    PublicRobotRGBView,
+    RobotImageOrientation,
+    RobotObservation,
+    planner_image_transform,
+    to_public_robot_observation,
+    transform_stored_visible_pixel,
+)
 
 
 def _png_bytes(top_left: tuple[int, int, int] = (255, 0, 0)) -> bytes:
@@ -599,13 +615,6 @@ class TestModelVisibleImageOrientation:
         data = base64.b64decode(url.split(",", 1)[1])
         return Image.open(io.BytesIO(data)).convert("RGB")
 
-    def _decode_bytes(self, data):
-        import io
-
-        from PIL import Image
-
-        return Image.open(io.BytesIO(data)).convert("RGB")
-
     def _blocks(self, stored_orientation):
         from alphaapollo.common.environment.robotics.projection import (
             load_observation_image_blocks,
@@ -629,80 +638,25 @@ class TestModelVisibleImageOrientation:
         observation = PublicRobotObservation(rgb_views=(view,))
         return load_observation_image_blocks(observation, lambda ref: _png_bytes())
 
-    def test_raw_frames_are_turned_the_right_way_up(self) -> None:
-        blocks = self._blocks("raw")
-
-        image = self._decode(blocks[1])
-
-        # _png_bytes marks the top-left corner. The raw buffer differs from the
-        # scene by its row order alone, so the mark lands bottom-LEFT. Landing
-        # bottom-right would mean the frame was turned 180 degrees, which also
-        # mirrors it -- see the dedicated test below.
-        assert image.getpixel((0, 1)) == (255, 0, 0)
-        assert image.getpixel((0, 0)) == (0, 0, 255)
-
-    def test_correcting_a_raw_frame_never_mirrors_it(self) -> None:
-        """Guard the axis, not just the result.
-
-        A top-to-bottom flip and a 180-degree turn both put an upside-down scene
-        the right way up, and only the turn also swaps left for right. That is
-        the worse failure: the picture then looks correct while every left-right
-        relation in it is reversed, and the planner is asked exactly those
-        questions -- which object is between two others, which is on the left.
-        """
-
-        import numpy
-        from PIL import Image
-
-        blocks = self._blocks("raw")
-        corrected = numpy.array(self._decode(blocks[1]))
-        source = self._decode_bytes(_png_bytes())
-
-        flipped = numpy.array(source.transpose(Image.Transpose.FLIP_TOP_BOTTOM))
-        turned = numpy.array(source.rotate(180))
-        # The two differ only in whether left and right survive, and the marked
-        # corner alone cannot tell them apart on a symmetric image.
-        assert not numpy.array_equal(flipped, turned)
-
-        assert numpy.array_equal(corrected, flipped)
-        assert not numpy.array_equal(corrected, turned)
-
     @pytest.mark.parametrize(
-        ("stored", "corner"),
+        ("stored", "expected"),
         [
-            # raw differs from the scene by row order alone, so the mark that
-            # starts top-left lands bottom-left.
-            ("raw", (0, 1)),
-            # rotate_180 is the raw buffer already turned, which cancels the
-            # flip and leaves the scene mirrored: undoing it is a left-right
-            # flip, and the mark lands top-right. Turning it again would only
-            # put it back to raw, still upside down.
-            ("rotate_180", (1, 0)),
-            ("upright", (0, 0)),
+            ("raw", [(0, 0, 255), (0, 0, 255), (255, 0, 0), (0, 0, 255)]),
+            ("rotate_180", [(0, 0, 255), (255, 0, 0), (0, 0, 255), (0, 0, 255)]),
+            ("upright", [(255, 0, 0), (0, 0, 255), (0, 0, 255), (0, 0, 255)]),
+            (None, [(255, 0, 0), (0, 0, 255), (0, 0, 255), (0, 0, 255)]),
         ],
     )
-    def test_every_declared_orientation_lands_the_scene_upright(self, stored, corner) -> None:
-        blocks = self._blocks(stored)
-
-        image = self._decode(blocks[1])
-
-        assert image.getpixel(corner) == (255, 0, 0)
-
-    def test_the_corrected_copy_is_announced_as_png(self) -> None:
-        """Re-encoding changes the format, so the data URL has to change too.
-
-        The view contract admits any ``image/*``. Re-saving in the source format
-        would put a lossy codec in the middle of a model-visible frame, so the
-        corrected copy is always PNG -- and a data URL that still claimed the
-        stored type would be describing bytes that are no longer that type.
-        """
-
-        raw_block = self._blocks("raw")[1]
-        untouched_block = self._blocks("upright")[1]
-
-        assert raw_block["image_url"]["url"].startswith("data:image/png;base64,")
-        # An untouched frame keeps whatever the artifact declared.
-        assert untouched_block["image_url"]["url"].startswith("data:image/png;base64,")
+    def test_every_declared_orientation_matches_the_complete_raster(self, stored, expected):
+        # The asymmetric raster distinguishes vertical flips from rotations and mirroring.
+        block = self._blocks(stored)[1]
+        assert block["image_url"]["url"].startswith("data:image/png;base64,")
+        image = self._decode(block)
+        assert [
+            image.getpixel((x, y)) for y in range(image.height) for x in range(image.width)
+        ] == expected
+        if stored in (None, "upright"):
+            assert base64.b64decode(block["image_url"]["url"].split(",", 1)[1]) == _png_bytes()
 
     @staticmethod
     def _high_entropy_jpeg() -> bytes:
@@ -845,27 +799,285 @@ class TestModelVisibleImageOrientation:
                 lambda ref: oversized,
             )
 
-    def test_upright_frames_are_passed_through_untouched(self) -> None:
-        blocks = self._blocks("upright")
-
-        image = self._decode(blocks[1])
-
-        assert image.getpixel((0, 0)) == (255, 0, 0)
-
-    def test_an_undeclared_orientation_is_left_alone(self) -> None:
-        """Correcting on a guess is the failure this whole path removes.
-
-        A Backend that declares nothing has not claimed its frames are raw. The
-        shipped MuJoCo Backends all declare it; the fake one renders synthetic
-        frames with no true orientation.
-        """
-
-        blocks = self._blocks(None)
-
-        image = self._decode(blocks[1])
-
-        assert image.getpixel((0, 0)) == (255, 0, 0)
-
     def test_an_unknown_orientation_is_refused(self) -> None:
         with pytest.raises(ValueError, match="orientation is unsupported"):
             self._blocks("sideways")
+
+
+def _history_observation(orientation=None):
+    return PublicRobotObservation(
+        rgb_views=(
+            PublicRobotRGBView(
+                name="fixed_camera",
+                role="fixed_camera",
+                orientation=orientation,
+                artifact_ref=ArtifactRef(id="a" * 64, type="image/png", created_by="test"),
+            ),
+        )
+    )
+
+
+def _history_call(history, name="review_history", **arguments):
+    return history.execute(ToolRequest(call_id="test", tool_id=name, arguments=arguments))
+
+
+@pytest.mark.parametrize(
+    "orientation,bbox",
+    [
+        (None, [0, 0, 0.5, 0.5]),
+        ("raw", [0, 0.5, 0.5, 1]),
+        ("rotate_180", [0.5, 0, 1, 0.5]),
+    ],
+)
+def test_crop_uses_planner_coordinates(orientation, bbox):
+    source = _png_bytes()
+    history = ObservationTools(lambda _: source)
+    history.record(_history_observation(orientation), 0)
+    result, blocks = _history_call(
+        history, "inspect_image", observation_id=0, camera="fixed_camera", bbox=bbox
+    )
+    assert result.exit_code == 0
+    data = base64.b64decode(blocks[-1]["image_url"]["url"].split(",")[1])
+    with Image.open(io.BytesIO(data)) as image:
+        assert image.size == (512, 512)
+        assert image.getpixel((250, 250)) == (255, 0, 0)
+    assert source == _png_bytes()
+
+
+def test_history_is_bounded_and_readonly_calls_do_not_evict():
+    history = ObservationTools(lambda _: _png_bytes())
+    for step in range(40):
+        assert history.record(_history_observation(), step) == step
+    for _ in range(50):
+        assert history.record(_history_observation(), 39) == 39
+        result, _ = _history_call(history)
+    assert json.loads(result.stdout)["available_ids"] == list(range(8, 40))
+    result, _ = _history_call(history, "inspect_image", observation_id=0, camera="fixed_camera")
+    assert result.exit_code == 1
+    assert "available" in result.stdout
+    history.close()
+    assert json.loads(_history_call(history)[0].stdout)["available_ids"] == []
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"observation_ids": []},
+        {"observation_ids": [0, 0], "camera": "fixed_camera"},
+        {"observation_ids": [True], "camera": "fixed_camera"},
+        {"observation_ids": [0]},
+        {"camera": "fixed_camera"},
+        {"observation_ids": [0], "camera": "missing"},
+    ],
+)
+def test_invalid_history_requests_are_recoverable(arguments):
+    history = ObservationTools(lambda _: _png_bytes())
+    history.record(_history_observation(), 0)
+    result, blocks = _history_call(history, **arguments)
+    assert result.exit_code == 1
+    assert not blocks
+
+
+@pytest.mark.parametrize(
+    "bbox", [[0, 0, 0, 1], [1, 0, 0, 1], [-1, 0, 1, 1], [0, 0, 2, 1], [False, 0, 1, 1], [0, 1]]
+)
+def test_invalid_crop_is_recoverable(bbox):
+    history = ObservationTools(lambda _: _png_bytes())
+    history.record(_history_observation(), 0)
+    result, blocks = _history_call(
+        history, "inspect_image", observation_id=0, camera="fixed_camera", bbox=bbox
+    )
+    assert result.exit_code == 1
+    assert not blocks
+
+
+def test_history_resolves_the_old_artifact_and_labels_steps():
+    loaded = []
+
+    def load(ref):
+        loaded.append(ref.id)
+        return _png_bytes()
+
+    history = ObservationTools(load)
+    history.record(_history_observation(), 0)
+    history.record(PublicRobotObservation(), 100, ToolRequest(call_id="act", tool_id="vla_act"))
+    response, blocks = _history_call(history, observation_ids=[0], camera="fixed_camera")
+    assert response.exit_code == 0
+    assert loaded == ["a" * 64]
+    assert "step 0" in blocks[0]["text"]
+    assert json.loads(response.stdout)["frames"][0]["episode_steps_used"] == 0
+
+
+def test_missing_artifact_and_aggregate_image_limit(monkeypatch):
+    history = ObservationTools(lambda _: b"")
+    history.record(_history_observation(), 0)
+    assert _history_call(history, observation_ids=[0], camera="fixed_camera")[0].exit_code == 1
+    monkeypatch.setattr(
+        "alphaapollo.common.environment.robotics._observation_tools.MAX_MODEL_PROJECTED_CONTENT_CHARS",
+        10,
+    )
+    history = ObservationTools(lambda _: _png_bytes())
+    history.record(_history_observation(), 0)
+    response, blocks = _history_call(history, observation_ids=[0], camera="fixed_camera")
+    assert response.exit_code == 1
+    assert not blocks
+
+
+def test_full_candidate_is_public_and_provider_provenance_is_not():
+    output = {
+        "review_protocol": "gpt6_vla_review_v1",
+        "phase": "proposed",
+        "proposal_id": "current-observation-proposal",
+        "episode_steps_used": 0,
+        "simulator_steps_executed": 0,
+        "candidate_actions": [
+            {
+                "kind": "continuous",
+                "values": [0.123456] * 6 + [1],
+                "provenance": {"bddl_file": "PRIVATE-CANARY"},
+            }
+            for _ in range(50)
+        ],
+        "preview": {
+            "kind": "controller_targets",
+            "frame": "world",
+            "limitations": "Reference targets only, without contact prediction.",
+            "steps": [
+                {
+                    "position": [0.123456 * i, 0.3, 0.4],
+                    "quaternion_xyzw": [0, 0, 0, 1],
+                    "gripper_closed": True,
+                    "hidden_objects": "PRIVATE-CANARY",
+                }
+                for i in range(50)
+            ],
+            "backend_metadata": "PRIVATE-CANARY",
+        },
+        "previous_result": {
+            "mode": "student",
+            "actions_executed": 2,
+            "assessment": {
+                "execution_status": "progressing",
+                "task_progress": {
+                    "verified_completed": [],
+                    "currently_attempting": "reach",
+                    "remaining": ["grasp"],
+                    "private_state": "PRIVATE-CANARY",
+                },
+                "backend_metadata": "PRIVATE-CANARY",
+            },
+            "inference_metadata": "PRIVATE-CANARY",
+            "previous_result": {"private": "PRIVATE-CANARY"},
+        },
+        "inference_metadata": [{"hidden_state": "PRIVATE-CANARY"}],
+    }
+    response = ToolResponse(call_id="proposal", tool_id="vla_act", stdout=json.dumps(output))
+    payload = agent_tool_response_payload(response)
+    result = payload["result"]
+    assert isinstance(result, dict)
+    assert len(json.dumps(result)) > 1024
+    assert len(result["candidate_actions"]) == len(result["preview"]["steps"]) == 50
+    assert result["simulator_steps_executed"] == 0
+    assert result["previous_result"]["assessment"]["task_progress"]["remaining"] == ["grasp"]
+    assert "PRIVATE-CANARY" not in json.dumps(payload)
+
+
+def test_normal_vla_feedback_does_not_gain_proposal_fields():
+    response = ToolResponse(
+        call_id="normal",
+        tool_id="vla_act",
+        stdout=json.dumps({"actions_executed": 3, "candidate_actions": ["PRIVATE-CANARY"]}),
+    )
+    assert agent_tool_response_payload(response)["result"] == {"actions_executed": 3}
+
+
+@pytest.mark.parametrize(
+    ("orientation", "expected"),
+    [
+        (None, PlannerImageTransform.IDENTITY),
+        (RobotImageOrientation.UPRIGHT, PlannerImageTransform.IDENTITY),
+        ("upright", PlannerImageTransform.IDENTITY),
+        (RobotImageOrientation.RAW, PlannerImageTransform.FLIP_TOP_BOTTOM),
+        ("rotate_180", PlannerImageTransform.FLIP_LEFT_RIGHT),
+    ],
+)
+def test_planner_image_transform_is_the_canonical_orientation_decision(
+    orientation: RobotImageOrientation | str | None,
+    expected: PlannerImageTransform,
+) -> None:
+    assert planner_image_transform(orientation) is expected
+
+
+@pytest.mark.parametrize(
+    ("orientation", "expected"),
+    [
+        (None, (6, 1)),
+        (RobotImageOrientation.UPRIGHT, (6, 1)),
+        (RobotImageOrientation.RAW, (6, 6)),
+        (RobotImageOrientation.ROTATE_180, (1, 1)),
+    ],
+)
+def test_pixel_transform_matches_the_planner_visible_raster(
+    orientation: RobotImageOrientation | None,
+    expected: tuple[int, int],
+) -> None:
+    assert (
+        transform_stored_visible_pixel(
+            pixel_x=6,
+            pixel_y=1,
+            image_width=8,
+            image_height=8,
+            orientation=orientation,
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize("orientation", list(RobotImageOrientation) + [None])
+def test_pixel_transform_is_its_own_inverse(
+    orientation: RobotImageOrientation | None,
+) -> None:
+    visible_x, visible_y = transform_stored_visible_pixel(
+        pixel_x=2,
+        pixel_y=7,
+        image_width=11,
+        image_height=13,
+        orientation=orientation,
+    )
+
+    assert transform_stored_visible_pixel(
+        pixel_x=visible_x,
+        pixel_y=visible_y,
+        image_width=11,
+        image_height=13,
+        orientation=orientation,
+    ) == (2, 7)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error", "message"),
+    [
+        ("pixel_x", True, TypeError, "pixel_x must be an int"),
+        ("pixel_x", 1.0, TypeError, "pixel_x must be an int"),
+        ("pixel_y", False, TypeError, "pixel_y must be an int"),
+        ("pixel_y", "1", TypeError, "pixel_y must be an int"),
+        ("image_width", True, TypeError, None),
+        ("image_height", 3.0, TypeError, None),
+        ("image_width", 0, ValueError, None),
+        ("image_height", -1, ValueError, None),
+        ("pixel_x", -1, ValueError, "pixel must lie inside the image"),
+        ("pixel_x", 4, ValueError, "pixel must lie inside the image"),
+        ("pixel_y", -1, ValueError, "pixel must lie inside the image"),
+        ("pixel_y", 3, ValueError, "pixel must lie inside the image"),
+    ],
+)
+def test_pixel_transform_rejects_invalid_coordinates(field, value, error, message):
+    arguments = dict(pixel_x=1, pixel_y=1, image_width=4, image_height=3, orientation="raw")
+    arguments[field] = value
+    with pytest.raises(error, match=message):
+        transform_stored_visible_pixel(**arguments)
+
+
+def test_planner_image_transform_rejects_unknown_orientation() -> None:
+    with pytest.raises(ValueError, match="image orientation is unsupported"):
+        planner_image_transform("sideways")

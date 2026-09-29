@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +14,8 @@ from alphaapollo.common.generation.vla.serving.openpi import (
 )
 
 
-def test_server_wraps_upstream_policy_with_gpu_provenance(monkeypatch) -> None:
+@pytest.mark.parametrize("host", [None, "0.0.0.0"])
+def test_server_wraps_upstream_policy_with_gpu_provenance(monkeypatch, host) -> None:
     policy = SimpleNamespace(metadata={"upstream": "retained"})
     captured: dict = {}
 
@@ -40,10 +43,11 @@ def test_server_wraps_upstream_policy_with_gpu_provenance(monkeypatch) -> None:
         checkpoint="gs://openpi-assets/checkpoints/pi05_libero",
         checkpoint_identity="openpi-assets/pi05_libero",
         port=8123,
+        **({"host": host} if host is not None else {}),
     )
 
     assert captured["policy"]._policy is policy
-    assert captured["host"] == "127.0.0.1"
+    assert captured["host"] == (host or "127.0.0.1")
     assert captured["port"] == 8123
     assert captured["served"] is True
     assert captured["metadata"]["upstream"] == "retained"
@@ -55,41 +59,6 @@ def test_server_wraps_upstream_policy_with_gpu_provenance(monkeypatch) -> None:
     assert "checkpoint_locator" not in provenance
     assert provenance["jax_backend"] == "gpu"
     assert provenance["gpu_required"] is True
-
-
-def test_server_forwards_an_explicit_non_loopback_bind_host(monkeypatch) -> None:
-    captured: dict = {}
-
-    class FakeServer:
-        def __init__(self, **kwargs) -> None:
-            captured.update(kwargs)
-
-        def serve_forever(self) -> None:
-            pass
-
-    monkeypatch.setattr(
-        server_entrypoint,
-        "_verify_openpi_source",
-        lambda: server_entrypoint.OPENPI_SOURCE_REVISION,
-    )
-    monkeypatch.setattr(
-        server_entrypoint,
-        "_jax_provenance",
-        lambda: ("0.5.3", "gpu", [{"id": 0, "platform": "gpu", "kind": "H100"}]),
-    )
-    monkeypatch.setattr(
-        server_entrypoint, "_load_policy", lambda checkpoint: SimpleNamespace(metadata={})
-    )
-    monkeypatch.setattr(server_entrypoint, "_server_class", lambda: FakeServer)
-
-    server_entrypoint.serve(
-        checkpoint="gs://openpi-assets/checkpoints/pi05_libero",
-        checkpoint_identity="openpi-assets/pi05_libero",
-        host="0.0.0.0",
-        port=8123,
-    )
-
-    assert captured["host"] == "0.0.0.0"
 
 
 @pytest.mark.parametrize(
@@ -167,3 +136,37 @@ def test_successful_inference_receipts_are_unique_and_keep_upstream_actions():
     assert first["alphaapollo_inference"]["reported_wall_seconds"] >= 0
     recorded.reset()
     assert resets == [True] and len(calls) == 2
+
+
+def test_module_help_runs_without_third_party_dependencies(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[5]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            "import runpy, sys; "
+            "sys.path.insert(0, sys.argv.pop(1)); "
+            "import alphaapollo.common.generation.vla as vla; "
+            "from alphaapollo.common.generation.vla import VLAPolicy, OpenPIClientPolicy; "
+            "assert set(vla.__all__) <= set(dir(vla)); "
+            "assert not hasattr(vla, 'unknown_export'); "
+            "assert not any(name.split('.')[0] in ('numpy', 'jax', 'openpi') "
+            "or name.startswith(('alphaapollo.workflows', "
+            "'alphaapollo.common.generation.vla.adapters')) for name in sys.modules); "
+            "runpy.run_module('alphaapollo.common.generation.vla.serving.openpi', "
+            "run_name='__main__')",
+            str(project_root),
+            "--help",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "--checkpoint-identity" in result.stdout
+    assert "--host" in result.stdout

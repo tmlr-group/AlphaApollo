@@ -81,6 +81,22 @@ class _Adapter:
         return _result(len(self.calls) - 1)
 
 
+def _runtime_runner(**changes) -> RuntimeAgentEpisodeRunner:
+    options = {
+        "adapter": _Adapter(),
+        "load_artifact": lambda _ref: b"",
+        "system_prompt": "Control the robot.",
+        "prediction_horizon": 10,
+        "replan_steps": 5,
+        "max_vla_actions": 5,
+        "tool_timeout_s": None,
+        "runtime_max_turns": 4,
+        "quarantine": lambda _error: None,
+    }
+    options.update(changes)
+    return RuntimeAgentEpisodeRunner(**options)
+
+
 def _request(
     *,
     observation: PublicRobotObservation | None = None,
@@ -359,17 +375,7 @@ def test_runtime_agent_runner_composes_the_controller_owned_episode() -> None:
                 )
             ]
 
-    runner = RuntimeAgentEpisodeRunner(
-        adapter=_Adapter(),
-        load_artifact=lambda _ref: b"",
-        system_prompt="Control the robot.",
-        prediction_horizon=10,
-        replan_steps=5,
-        max_vla_actions=5,
-        tool_timeout_s=None,
-        runtime_max_turns=4,
-        quarantine=lambda _error: None,
-    )
+    runner = _runtime_runner()
     runner_ref["runner"] = runner
     runner.bind_runtime(InitializingRuntime())
 
@@ -412,17 +418,7 @@ def test_runtime_agent_runner_allows_an_external_runtime_without_a_turn_budget()
                 )
             ]
 
-    runner = RuntimeAgentEpisodeRunner(
-        adapter=_Adapter(),
-        load_artifact=lambda _ref: b"",
-        system_prompt="Control the robot.",
-        prediction_horizon=10,
-        replan_steps=5,
-        max_vla_actions=5,
-        tool_timeout_s=None,
-        runtime_max_turns=None,
-        quarantine=lambda _error: None,
-    )
+    runner = _runtime_runner(runtime_max_turns=None)
     runner_ref["runner"] = runner
     runner.bind_runtime(UnboundedExternalRuntime())
 
@@ -481,17 +477,7 @@ def test_external_identity_failure_is_system_invalid_before_terminal_precedence(
                 )
             ]
 
-    runner = RuntimeAgentEpisodeRunner(
-        adapter=_Adapter(),
-        load_artifact=lambda _ref: b"",
-        system_prompt="Control the robot.",
-        prediction_horizon=10,
-        replan_steps=5,
-        max_vla_actions=5,
-        tool_timeout_s=None,
-        runtime_max_turns=None,
-        quarantine=lambda _error: None,
-    )
+    runner = _runtime_runner(runtime_max_turns=None)
     runner_ref["runner"] = runner
     runner.bind_runtime(IdentityInvalidRuntime())
     backend = FakeBackend(
@@ -583,17 +569,7 @@ def test_runtime_agent_finish_stops_the_canonical_runtime_before_further_work(
             ]
 
     generation = FinishGenerationBackend()
-    runner = RuntimeAgentEpisodeRunner(
-        adapter=adapter,
-        load_artifact=lambda _ref: b"",
-        system_prompt="Control the robot.",
-        prediction_horizon=10,
-        replan_steps=5,
-        max_vla_actions=5,
-        tool_timeout_s=None,
-        runtime_max_turns=3,
-        quarantine=lambda _error: None,
-    )
+    runner = _runtime_runner(adapter=adapter, runtime_max_turns=3)
     catalog = ToolCatalog((VLA_ACT_SPEC, FINISH_SPEC))
     runtime = AlphaApolloAgentRuntime(
         generation,
@@ -869,34 +845,13 @@ def test_runtime_agent_runner_rejects_an_invalid_perception_provider() -> None:
     """A bad run-scoped provider must fail before any Episode starts."""
 
     with pytest.raises(TypeError, match="perception_provider must implement PerceptionProvider"):
-        RuntimeAgentEpisodeRunner(
-            adapter=_Adapter(),
-            load_artifact=lambda _ref: b"",
-            system_prompt="Control the robot.",
-            prediction_horizon=10,
-            replan_steps=5,
-            max_vla_actions=5,
-            tool_timeout_s=None,
-            runtime_max_turns=4,
-            quarantine=lambda _error: None,
-            tool_ids=("vla_act", "segment", "finish"),
-            perception_provider=object(),
-        )
+        _runtime_runner(tool_ids=("vla_act", "segment", "finish"), perception_provider=object())
 
 
 def _tool_runner(tool_ids: Sequence[str]) -> RuntimeAgentEpisodeRunner:
     needs_perception = bool({"segment", "detect_objects"} & set(tool_ids))
-    return RuntimeAgentEpisodeRunner(
+    return _runtime_runner(
         perception_provider=_PerceptionProvider() if needs_perception else None,
-        adapter=_Adapter(),
-        load_artifact=lambda _ref: b"",
-        system_prompt="Control the robot.",
-        prediction_horizon=10,
-        replan_steps=5,
-        max_vla_actions=5,
-        tool_timeout_s=None,
-        runtime_max_turns=4,
-        quarantine=lambda _error: None,
         tool_ids=tool_ids,
     )
 
@@ -1007,17 +962,7 @@ def test_generation_request_publishes_the_same_narrowed_schema_as_the_environmen
                 )
             ]
 
-    runner = RuntimeAgentEpisodeRunner(
-        adapter=_Adapter(),
-        load_artifact=lambda _ref: b"",
-        system_prompt="Control the robot.",
-        prediction_horizon=10,
-        replan_steps=5,
-        max_vla_actions=25,
-        tool_timeout_s=None,
-        runtime_max_turns=2,
-        quarantine=lambda _error: None,
-    )
+    runner = _runtime_runner(max_vla_actions=25, runtime_max_turns=2)
     # Exactly what the composition root passes to the Runtime.
     published = tuple(
         spec.to_openai_tool() for spec in ToolCatalog(runner.tool_specs()).list_specs()
@@ -1083,18 +1028,7 @@ def test_runner_passes_recall_beside_the_prompt_and_records_the_trajectory() -> 
             ]
 
     runner_ref: dict[str, RuntimeAgentEpisodeRunner] = {}
-    runner = RuntimeAgentEpisodeRunner(
-        adapter=_Adapter(),
-        load_artifact=lambda _ref: b"",
-        system_prompt="Control the robot.",
-        prediction_horizon=10,
-        replan_steps=5,
-        max_vla_actions=5,
-        tool_timeout_s=None,
-        runtime_max_turns=4,
-        quarantine=lambda _exc: None,
-        memory=_Memory(),
-    )
+    runner = _runtime_runner(memory=_Memory())
     runner_ref["runner"] = runner
     runner.bind_runtime(CapturingRuntime())
 
@@ -1140,17 +1074,7 @@ def test_runner_without_memory_sends_no_memory_metadata() -> None:
             ]
 
     runner_ref: dict[str, RuntimeAgentEpisodeRunner] = {}
-    runner = RuntimeAgentEpisodeRunner(
-        adapter=_Adapter(),
-        load_artifact=lambda _ref: b"",
-        system_prompt="Control the robot.",
-        prediction_horizon=10,
-        replan_steps=5,
-        max_vla_actions=5,
-        tool_timeout_s=None,
-        runtime_max_turns=4,
-        quarantine=lambda _exc: None,
-    )
+    runner = _runtime_runner()
     runner_ref["runner"] = runner
     runner.bind_runtime(CapturingRuntime())
 
@@ -1186,16 +1110,7 @@ def test_episode_teardown_leaves_the_run_scoped_perception_provider_open() -> No
     """
 
     provider = _CountingPerceptionProvider()
-    runner = RuntimeAgentEpisodeRunner(
-        adapter=_Adapter(),
-        load_artifact=lambda _ref: b"",
-        system_prompt="Control the robot.",
-        prediction_horizon=10,
-        replan_steps=5,
-        max_vla_actions=5,
-        tool_timeout_s=None,
-        runtime_max_turns=4,
-        quarantine=lambda _error: None,
+    runner = _runtime_runner(
         tool_ids=("vla_act", "segment", "detect_objects", "finish"),
         perception_provider=provider,
     )
@@ -1357,18 +1272,7 @@ def test_agent_capability_failure_is_refused_inside_recorded_tool_boundary(broke
     interaction = _interaction(Backend)
     adapter = _Adapter()
     adapter.action_layout = PRIMITIVE_ACTION_LAYOUT
-    runner = RuntimeAgentEpisodeRunner(
-        adapter=adapter,
-        load_artifact=lambda _ref: b"",
-        system_prompt="Control the robot.",
-        prediction_horizon=10,
-        replan_steps=5,
-        max_vla_actions=5,
-        tool_timeout_s=None,
-        runtime_max_turns=1,
-        quarantine=lambda _error: None,
-        tool_ids=("vla_act",),
-    )
+    runner = _runtime_runner(adapter=adapter, runtime_max_turns=1, tool_ids=("vla_act",))
 
     class Generation:
         def generate_batch(self, requests):

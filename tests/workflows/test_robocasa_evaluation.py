@@ -1,4 +1,4 @@
-"""Constructed task rows exercise OpenPI stream planning and controller boundaries.
+"""RoboCasa recipe, stream planning, and controller contracts using constructed fixtures.
 
 These CPU-only fixtures do not verify simulator assets or a live policy server.
 """
@@ -6,6 +6,7 @@ These CPU-only fixtures do not verify simulator assets or a live policy server.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -22,8 +23,9 @@ from alphaapollo.reasoning.robotics.controller import (
     EpisodeValidity,
     run_robot_episode,
 )
-from alphaapollo.workflows.config import ConfigError, parse_run_config
+from alphaapollo.workflows.config import ConfigError, compose_config_mapping, parse_run_config
 from alphaapollo.workflows.data import InputDataError, WorkflowInput
+from alphaapollo.workflows.resources import validate_composition_config
 from alphaapollo.workflows.robotics import build_robotics_episode_plan, run_robotics_evaluation
 from tests.workflows.test_robotics_evaluation import _raw_config
 
@@ -170,3 +172,37 @@ def test_missing_sampled_instruction_is_protocol_invalid(tmp_path):
 def test_stream_disallows_resume(tmp_path):
     with pytest.raises(ConfigError, match="task_stream cannot resume"):
         run_robotics_evaluation(_config(tmp_path), inputs=(_input(),), resume=True)
+
+
+def test_robocasa_v24_recipe_binds_four_tools_depth_and_native_profile(monkeypatch):
+    for name in (
+        "ALPHAAPOLLO_ROBOCASA_DATASET",
+        "ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT",
+        "ALPHAAPOLLO_ROBOTICS_RUN_DIR",
+    ):
+        monkeypatch.setenv(name, "/tmp/robocasa-config-test")
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_BASE_URL", "http://127.0.0.1:8101/v1")
+    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "qwen-test")
+    monkeypatch.setenv("ALPHAAPOLLO_ROBOCASA_CKPT_IDENTITY", "robocasa-test-checkpoint")
+    monkeypatch.setenv("ALPHAAPOLLO_SAM3_ENDPOINT", "http://127.0.0.1:8503/mcp")
+    path = (
+        Path(__file__).parents[2]
+        / "examples/robotics/configs/runs/robocasa365_openpi_pi05_v24.yaml"
+    )
+    raw = compose_config_mapping(path)
+    validate_composition_config(parse_run_config(raw))
+    backend = raw["environment"]["options"]["backend"]
+    assert backend["type"] == "robocasa"
+    assert backend["options"]["enable_depth"] is True
+    agent = raw["runtimes"]["robot_agent"]["options"]
+    assert agent["tools"] == ["vla_act", "view_env_state", "segment", "detect_objects"]
+    assert agent["max_turns"] == 60
+    assert agent["image_history_messages"] == 2
+    assert not agent["sampling"].get("provider_options")
+    assert raw["driver"]["options"]["max_vla_actions"] == 100
+    assert raw["evaluation_profile"]["benchmark"] == "robocasa"
+    assert raw["execution"]["coverage"] == {
+        "suites": ["atomic_seen", "composite_seen", "composite_unseen"],
+        "tasks": "all",
+        "rollouts": "all",
+    }

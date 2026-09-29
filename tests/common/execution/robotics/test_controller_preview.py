@@ -1,5 +1,7 @@
 """Constructed controllers verify nominal previews without simulator or model calls."""
 
+from __future__ import annotations
+
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
@@ -196,3 +198,58 @@ def test_preview_uses_gym_gripper_threshold(casa_preview, gripper, closed):
     values[6] = gripper
     result = episode.preview_actions([_action(values)])
     assert result["steps"][0]["gripper_closed"] is closed
+
+
+def _frame_controller(**overrides):
+    controller = _controller()
+    attributes = {
+        "input_type": "delta",
+        "input_ref_frame": "base",
+        "origin_ori": Rotation.from_euler("z", 90, degrees=True).as_matrix(),
+        "impedance_mode": "fixed",
+        "_goal_update_mode": "achieved",
+        "output_max": np.array([0.05] * 3 + [0.5] * 3),
+        "output_min": np.array([-0.05] * 3 + [-0.5] * 3),
+        **overrides,
+    }
+    for name, value in attributes.items():
+        setattr(controller, name, value)
+    return controller
+
+
+def _frame_action(controller):
+    current = Rotation.from_euler("xyz", [0.2, -0.3, 0.4])
+    target = Rotation.from_rotvec([0.1, 0, 0]) * current
+    return osc_action(
+        controller,
+        position=[1.02, 2, 3],
+        quaternion_xyzw=target.as_quat().tolist(),
+        gripper_closed=False,
+        current_position=[1, 2, 3],
+        current_quaternion=current.as_quat().tolist(),
+    )
+
+
+def test_world_targets_convert_translation_and_rotation_to_robot_base_frame():
+    # A 90-degree base yaw maps world +x to controller -y for both errors.
+    assert _frame_action(_frame_controller()) == pytest.approx([0, -0.4, 0, 0, -0.2, 0, -1])
+    assert _frame_action(_frame_controller(input_ref_frame="world")) == pytest.approx(
+        [0.4, 0, 0, 0.2, 0, 0, -1]
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"input_type": "absolute"}, "delta OSC_POSE"),
+        ({"impedance_mode": "variable"}, "fixed OSC impedance"),
+        ({"_goal_update_mode": "desired"}, "achieved pose"),
+        ({"input_ref_frame": "eef"}, "reference frame"),
+        ({"origin_ori": None}, "base orientation"),
+        ({"origin_ori": np.diag([-1, 1, 1])}, "base orientation"),
+        ({"origin_ori": np.zeros((3, 3))}, "base orientation"),
+    ],
+)
+def test_unsupported_controller_semantics_are_rejected(overrides, error):
+    with pytest.raises(ValueError, match=error):
+        _frame_action(_frame_controller(**overrides))

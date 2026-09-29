@@ -1,8 +1,9 @@
-"""Configuration contracts for Workflow-driven Robotics evaluation."""
+"""Configuration and prompt contracts for Workflow-driven Robotics evaluation."""
 
 from __future__ import annotations
 
 import copy
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows._resources.runtime as runtime_resources
 import alphaapollo.workflows._robotics.deployment as robot_deployment
 import alphaapollo.workflows.resources as resources_module
+from alphaapollo.common.prompts import resolve_prompt
 from alphaapollo.workflows.config import ConfigError, parse_run_config, parse_workflow_config
 from alphaapollo.workflows.resources import validate_composition_config
 from tests.workflows.test_robotics_evaluation import _raw_config as _fake_raw_config
@@ -386,3 +388,45 @@ def test_legacy_agent_memory_keeps_diagnostic_support_and_formal_rejection(
         validate_composition_config(config)
         assert config.workflow is None
         assert config.memory.adapter == adapter
+
+
+def _c2_workflow(**extra):
+    return {
+        "version": 1,
+        "name": "c2-explicit-selection",
+        "roles": [{"id": "executor", "target": "robot_agent", **extra}],
+        "steps": [{"id": "execute", "kind": "agent", "role": "executor", "output": True}],
+        "entry_step": "execute",
+        "transitions": [],
+    }
+
+
+def test_c2_resolves_through_workflow_role_without_granting_tools():
+    prompt = resolve_prompt("roles.robotics_c2")
+    config = parse_workflow_config(_c2_workflow(prompt_ref="roles.robotics_c2"))
+    role = config.roles[0]
+
+    assert role.system_prompt == prompt.system
+    assert role.input_template == "{problem}"
+    assert role.tools == ()
+    assert prompt.render_user(problem="Put the mug on the left plate.") == (
+        "Put the mug on the left plate."
+    )
+
+
+@pytest.mark.parametrize("field", ["system_prompt", "input_template"])
+def test_c2_rejects_conflicting_inline_prompt(field):
+    with pytest.raises(ConfigError, match="cannot combine prompt_ref"):
+        parse_workflow_config(
+            _c2_workflow(prompt_ref="roles.robotics_c2", **{field: "conflicting prompt"})
+        )
+
+
+def test_c2_preserves_the_historical_policy_revision():
+    # Pins the reviewed experimental artifact, not a claim of runtime enforcement.
+    prompt = resolve_prompt("roles.robotics_c2")
+    assert prompt.version == 1
+    assert (
+        hashlib.sha256(prompt.system.encode()).hexdigest()
+        == "8a553dd7835427d760931f2e67cc7a5fe2412d44f61e87d62dd0a49ebf4a8575"
+    )

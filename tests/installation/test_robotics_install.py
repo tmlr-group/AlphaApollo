@@ -17,6 +17,9 @@ DISPATCHER = REPOSITORY_ROOT / "requirements" / "install.sh"
 ROBOTICS_INSTALLER = REPOSITORY_ROOT / "requirements" / "robotics" / "install.sh"
 
 
+ROBOCASA_INSTALLER = REPOSITORY_ROOT / "requirements/robotics-robocasa/install.sh"
+
+
 def test_environments_extra_declares_the_planner_image_decoder() -> None:
     """Raw Remote/custom backends must not rely on LIBERO's transitive Pillow."""
 
@@ -298,3 +301,73 @@ def test_robotics_installer_restores_metadata_after_uv_replaces_the_venv(
     config = json.loads((venv_path / "libero" / "config.yaml").read_text(encoding="utf-8"))
     assert config["datasets"] == str(venv_path / "libero" / "datasets")
     assert verify_sentinel.exists() is (not skip_verify)
+
+
+def test_robocasa_installer_help_needs_no_installed_runtime():
+    result = subprocess.run(
+        ["bash", str(ROBOCASA_INSTALLER), "--help"], text=True, capture_output=True
+    )
+    assert result.returncode == 0
+    assert "RoboCasa365" in result.stdout
+    assert "--assets" in result.stdout
+
+
+def test_robocasa_installer_forwards_build_inputs_without_the_libero_installer(tmp_path):
+    bootstrap = tmp_path / "python"
+    bootstrap.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    bootstrap.chmod(0o755)
+    result = subprocess.run(
+        [
+            "bash",
+            str(ROBOCASA_INSTALLER),
+            "--python",
+            str(bootstrap),
+            "--root",
+            "/data/robotics",
+            "--assets",
+            "/data/assets",
+            "--mirror",
+            "/data/robotics/builds/mirrors",
+            "--base-image",
+            "explicit-base:tag",
+            "--env",
+            "robocasa365",
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        str(REPOSITORY_ROOT / "alphaapollo/common/execution/robotics/containers.py"),
+        "build",
+        "--env",
+        "robocasa",
+        "--engine",
+        "podman",
+        "--root",
+        "/data/robotics",
+        "--assets",
+        "/data/assets",
+        "--mirror",
+        "/data/robotics/builds/mirrors",
+        "--base-image",
+        "explicit-base:tag",
+    ]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [],
+        ["--root"],
+        ["--root", "/data/robotics", "--env", "libero"],
+        ["--root", "/data/robotics", "--venv", "/data/venv"],
+        ["--root", "/data/robotics", "--engine", "unknown"],
+    ],
+)
+def test_robocasa_installer_rejects_invalid_inputs_before_build(arguments):
+    result = subprocess.run(
+        ["bash", str(ROBOCASA_INSTALLER), *arguments], text=True, capture_output=True
+    )
+    assert result.returncode == 2
+    assert "RoboCasa installer:" in result.stderr
