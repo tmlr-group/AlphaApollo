@@ -62,10 +62,13 @@ This review-fix patch leaves that scoring deletion for the agreed cleanup phase.
 CALVIN data preparation is separate: its CLI produces provenance-bearing data
 and must not be described as working CALVIN evaluation.
 
-The proposed removal of the whole-graph `AgentRuntime` wrapper remains a later
-focused refactor. Preserve phase evidence, budget distinctions, early success,
-failure latches, thread-affine cleanup, and memory finalization when moving it.
-Do not combine that change with broad result-schema or non-robotics API changes.
+The subsequent [direct Workflow method refactor](robotics-workflow-method.md)
+removes the whole-graph `AgentRuntime` wrapper. It preserves phase evidence,
+budget distinctions, early success, failure latches, thread-affine cleanup, and
+memory finalization. Its focused commits also extract controller phases and
+feedback image projection, reuse resolved composition records, and resolve the
+episode tool catalog once. The validation below records the earlier review-fix
+baseline; final refactor results are recorded in the linked design and PR.
 
 ## Regression baseline
 
