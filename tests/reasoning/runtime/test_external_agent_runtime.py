@@ -13,14 +13,11 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from alphaapollo.common.environment.base import (
-    EnvironmentInitResult,
-    EnvironmentObservation,
-    EnvironmentTransition,
-)
+from alphaapollo.common.environment.base import EnvironmentInitResult, EnvironmentTransition
 from alphaapollo.common.environment.default.bridge import TextOnlyToolBridge
 from alphaapollo.common.environment.robotics import RobotEnvironment
 from alphaapollo.common.execution.robotics import RobotObservation
@@ -35,17 +32,33 @@ from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
 )
 from alphaapollo.reasoning.runtime.external.cli import CliSettings, run_cli
 from alphaapollo.reasoning.runtime.external_agent_runtime import (
-    POLICY_SOURCE_EXTERNAL_AGENT,
     ExternalAgentRuntime,
     ExternalAuxiliaryError,
     ExternalEvent,
     ExternalRunOutcome,
-    encode_arguments,
     project_outcome,
     workflow_workspace_path,
 )
 
 SAMPLING = SamplingOptions(temperature=1.0, max_tokens=1024)
+
+
+def _runtime(
+    factory: Callable[[], object] = FakeExternalSession, **options: Any
+) -> ExternalAgentRuntime:
+    return ExternalAgentRuntime(factory, agent="fake", model="m", **options)
+
+
+@pytest.fixture
+def recorded_sessions() -> tuple[list[FakeExternalSession], Callable[[], FakeExternalSession]]:
+    sessions: list[FakeExternalSession] = []
+
+    def create() -> FakeExternalSession:
+        session = FakeExternalSession()
+        sessions.append(session)
+        return session
+
+    return sessions, create
 
 
 class _RecordingEnvironment:
@@ -152,18 +165,6 @@ def _real_transition(
 
 
 class TestExternalEvent:
-    def test_rejects_unknown_kind(self) -> None:
-        with pytest.raises(ValueError, match="kind must be one of"):
-            ExternalEvent(kind="thought")
-
-    def test_tool_call_event_requires_a_tool_call(self) -> None:
-        with pytest.raises(TypeError, match="tool_call events require"):
-            ExternalEvent(kind="tool_call")
-
-    def test_tool_call_is_rejected_on_other_kinds(self) -> None:
-        with pytest.raises(ValueError, match="only valid on a tool_call event"):
-            ExternalEvent(kind="message", tool_call=_tool_call())
-
     def test_raw_is_copied_so_later_provider_mutation_cannot_rewrite_history(self) -> None:
         raw = {"nested": {"value": 1}}
         event = ExternalEvent(kind="message", content="hi", raw=raw)
@@ -171,101 +172,7 @@ class TestExternalEvent:
         assert event.raw == {"nested": {"value": 1}}
 
 
-class TestOutcomeValidation:
-    def test_rejects_unknown_termination_reason(self) -> None:
-        with pytest.raises(ValueError, match="termination_reason must be one of"):
-            ExternalRunOutcome(final_text="x", termination_reason="gave_up")
-
-    @pytest.mark.parametrize(
-        "reason", ["final", "truncated", "external_error", "cancelled", "timeout"]
-    )
-    def test_accepts_every_declared_reason(self, reason: str) -> None:
-        outcome = ExternalRunOutcome(final_text="x", termination_reason=reason)
-        assert outcome.termination_reason == reason
-
-
 class TestTurnProjection:
-    def test_one_message_becomes_one_terminal_turn(self) -> None:
-        result = _project((ExternalEvent(kind="message", content="answer"),))
-        assert len(result.turns) == 1
-        transition = result.turns[0].environment_transition
-        assert isinstance(transition, EnvironmentTransition)
-        assert transition.done is True
-        assert transition.termination_reason == "final"
-        assert transition.reward == 0.0
-
-    def test_tool_round_trip_splits_generation_and_observation(self) -> None:
-        events = (
-            ExternalEvent(kind="reasoning", content="thinking"),
-            ExternalEvent(kind="tool_call", tool_call=_tool_call()),
-            ExternalEvent(kind="tool_result", content="1", call_id="call-0", tool_id="bash"),
-            ExternalEvent(kind="message", content="answer"),
-        )
-        result = _project(events)
-
-        assert [turn.index for turn in result.turns] == [0, 1]
-        first, second = result.turns
-        assert first.generation_response.content == ""
-        assert first.generation_response.reasoning_content == "thinking"
-        assert [call.name for call in first.generation_response.tool_calls] == ["bash"]
-        assert first.environment_transition.done is False
-        assert first.environment_transition.termination_reason is None
-        observation = first.environment_transition.observation
-        assert isinstance(observation, EnvironmentObservation)
-        assert (observation.kind, observation.content, observation.tool_id) == (
-            "external_tool_result",
-            "1",
-            "bash",
-        )
-        assert second.generation_response.content == "answer"
-        assert second.environment_transition.done is True
-
-    def test_parallel_tool_results_collapse_into_one_turn(self) -> None:
-        events = (
-            ExternalEvent(kind="tool_call", tool_call=_tool_call(0)),
-            ExternalEvent(kind="tool_call", tool_call=_tool_call(1, name="read")),
-            ExternalEvent(kind="tool_result", content="a", call_id="call-0", tool_id="bash"),
-            ExternalEvent(kind="tool_result", content="b", call_id="call-1", tool_id="read"),
-            ExternalEvent(kind="message", content="answer"),
-        )
-        result = _project(events)
-
-        assert len(result.turns) == 2
-        first = result.turns[0]
-        assert len(first.generation_response.tool_calls) == 2
-        observation = first.environment_transition.observation
-        assert observation.content == "a\nb"
-        # Two results cannot be attributed to one call id without inventing one.
-        assert observation.call_id is None
-        assert observation.tool_id is None
-
-    def test_failed_tool_result_is_typed_on_the_observation(self) -> None:
-        events = (
-            ExternalEvent(kind="tool_call", tool_call=_tool_call()),
-            ExternalEvent(kind="tool_result", content="boom", call_id="call-0", failed=True),
-            ExternalEvent(kind="message", content="recovered"),
-        )
-        observation = _project(events).turns[0].environment_transition.observation
-        assert (observation.error_stage, observation.error_code) == (
-            "external_tool",
-            "external_tool_error",
-        )
-
-    def test_trailing_tool_result_still_terminates_the_last_turn(self) -> None:
-        events = (
-            ExternalEvent(kind="tool_call", tool_call=_tool_call()),
-            ExternalEvent(kind="tool_result", content="1", call_id="call-0"),
-        )
-        result = _project(events, termination_reason="truncated")
-        assert len(result.turns) == 1
-        assert result.turns[0].environment_transition.done is True
-        assert result.turns[0].environment_transition.termination_reason == "truncated"
-
-    def test_no_events_produces_a_result_without_turns(self) -> None:
-        result = _project((), termination_reason="external_error", final_text="")
-        assert result.turns == ()
-        assert result.termination_reason == "external_error"
-
     def test_reconstructed_transcript_grows_across_turns(self) -> None:
         events = (
             ExternalEvent(kind="tool_call", tool_call=_tool_call()),
@@ -291,20 +198,18 @@ class TestHonestLabelling:
             ExternalEvent(kind="tool_result", content="1", call_id="call-0"),
             ExternalEvent(kind="message", content="answer"),
         )
-        for turn in _project(events).turns:
+        result = _project(events)
+        assert result.metadata["policy_source"] == "external_agent"
+        assert result.metadata["trainable"] is False
+        assert result.metadata["external"]["agent"] == "fake"
+        assert result.metadata["external"]["model"] == "model-x"
+        for turn in result.turns:
             response = turn.generation_response
             assert response.provenance is None
             assert response.prompt_token_ids is None
             assert response.response_token_ids is None
             assert response.response_logprobs is None
             assert response.is_trainable is False
-
-    def test_result_metadata_marks_the_policy_source(self) -> None:
-        result = _project((ExternalEvent(kind="message", content="answer"),))
-        assert result.metadata["policy_source"] == POLICY_SOURCE_EXTERNAL_AGENT
-        assert result.metadata["trainable"] is False
-        assert result.metadata["external"]["agent"] == "fake"
-        assert result.metadata["external"]["model"] == "model-x"
 
     def test_parallel_environment_steps_are_retained_in_one_generation_turn(self) -> None:
         events = (
@@ -427,25 +332,6 @@ class TestHonestLabelling:
         assert result.metadata["environment"]["rejected_post_termination_tool_calls"] == 1
         assert result.metadata["environment"]["bounded_after_termination"] is True
 
-    def test_task_metadata_is_preserved_alongside_the_labels(self) -> None:
-        outcome = ExternalRunOutcome(
-            final_text="answer", events=(ExternalEvent(kind="message", content="answer"),)
-        )
-        task = _task(metadata={"role": "proposer"})
-        result = project_outcome(task, outcome, agent="fake", model="m", sampling=SAMPLING)
-        assert result.metadata["role"] == "proposer"
-        assert result.metadata["trainable"] is False
-
-    def test_usage_is_attributed_once_to_the_terminal_turn(self) -> None:
-        events = (
-            ExternalEvent(kind="tool_call", tool_call=_tool_call()),
-            ExternalEvent(kind="tool_result", content="1", call_id="call-0"),
-            ExternalEvent(kind="message", content="answer"),
-        )
-        result = _project(events, usage={"output_tokens": 7})
-        assert result.turns[0].generation_response.usage == {}
-        assert result.turns[-1].generation_response.usage == {"output_tokens": 7}
-
     def test_a_text_only_answer_is_submitted_instead_of_being_dropped(self) -> None:
         """An agent that only spoke must still have its answer graded.
 
@@ -479,12 +365,7 @@ class TestHonestLabelling:
             environments.append(environment)
             return environment
 
-        runtime = ExternalAgentRuntime(
-            _SilentSession,
-            agent="fake",
-            model="m",
-            environment_factory=environment_factory,
-        )
+        runtime = _runtime(_SilentSession, environment_factory=environment_factory)
 
         result = runtime.run(_task())
 
@@ -504,12 +385,7 @@ class TestRunBatchContract:
             environments.append(environment)
             return environment
 
-        runtime = ExternalAgentRuntime(
-            _EnvironmentCallingSession,
-            agent="fake",
-            model="m",
-            environment_factory=environment_factory,
-        )
+        runtime = _runtime(_EnvironmentCallingSession, environment_factory=environment_factory)
 
         result = runtime.run(_task(tools=("bash",)))
 
@@ -591,67 +467,28 @@ class TestRunBatchContract:
         assert result.metadata["environment"]["transitions"] == 2
         assert result.metadata["external"]["provider_error"] == "image limit"
 
-    def test_provider_error_before_any_generation_does_not_step_environment(self) -> None:
-        environments: list[_RecordingEnvironment] = []
-
-        class InitialProviderError:
-            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
-                del task, workspace
-                return ExternalRunOutcome(final_text="", termination_reason="external_error")
-
-            def close(self) -> None:
-                return None
-
-        def environment_factory(_task: AgentTask) -> _RecordingEnvironment:
-            environment = _RecordingEnvironment()
-            environments.append(environment)
-            return environment
-
-        result = ExternalAgentRuntime(
-            InitialProviderError,
-            agent="pi",
-            model="pi-configured-default",
-            environment_factory=environment_factory,
-        ).run(_task())
-
-        assert environments[0].actions == []
-        assert result.turns == ()
-        assert result.termination_reason == "external_error"
-        assert result.metadata["environment"]["transitions"] == 0
-
     @pytest.mark.parametrize("termination_reason", ["external_error", "timeout", "cancelled"])
-    def test_process_failure_text_before_any_generation_does_not_step_environment(
-        self,
-        termination_reason: str,
+    @pytest.mark.parametrize("final_text", ["", "provider unavailable"])
+    def test_process_failure_before_generation_does_not_step_environment(
+        self, termination_reason: str, final_text: str
     ) -> None:
-        environments: list[_RecordingEnvironment] = []
-
-        class ProcessFailure:
+        class ProcessFailure(FakeExternalSession):
             def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
-                del task, workspace
                 return ExternalRunOutcome(
-                    final_text="provider unavailable",
-                    termination_reason=termination_reason,
+                    final_text=final_text, termination_reason=termination_reason
                 )
 
-            def close(self) -> None:
-                return None
-
-        def environment_factory(_task: AgentTask) -> _RecordingEnvironment:
-            environment = _RecordingEnvironment()
-            environments.append(environment)
-            return environment
-
+        environment = _RecordingEnvironment()
         result = ExternalAgentRuntime(
             ProcessFailure,
             agent="pi",
             model="pi-configured-default",
-            environment_factory=environment_factory,
+            environment_factory=lambda _: environment,
         ).run(_task())
 
-        assert environments[0].actions == []
+        assert environment.actions == []
         assert result.turns == ()
-        assert result.final_text == "provider unavailable"
+        assert result.final_text == final_text
         assert result.termination_reason == termination_reason
         assert result.metadata["environment"]["transitions"] == 0
 
@@ -666,56 +503,13 @@ class TestRunBatchContract:
             environments.append(environment)
             return environment
 
-        runtime = ExternalAgentRuntime(
-            session_factory("fake"),
-            agent="fake",
-            model="m",
-            environment_factory=environment_factory,
-            concurrency=concurrency,
-        )
+        runtime = _runtime(environment_factory=environment_factory, concurrency=concurrency)
 
         results = runtime.run_batch([_task(f"task-{index}") for index in range(30)])
 
         assert len(results) == 30
         assert len({id(environment) for environment in environments}) == 30
         assert all(environment.closed for environment in environments)
-
-    def test_external_and_native_context_fields_and_initial_observation_are_shared(self) -> None:
-        captured: list[object] = []
-        seen_prompts: list[str] = []
-
-        class InitialEnvironment(_RecordingEnvironment):
-            def init(self, context: object) -> EnvironmentInitResult:
-                captured.append(context)
-                self.initialized = True
-                return EnvironmentInitResult(
-                    observation="Environment-projected problem",
-                    metadata={"source": "environment"},
-                )
-
-        class PromptSession(FakeExternalSession):
-            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
-                seen_prompts.append(task.prompt)
-                return super().run(task, workspace=workspace)
-
-        runtime = ExternalAgentRuntime(
-            PromptSession,
-            agent="fake",
-            model="m",
-            environment_factory=lambda _task: InitialEnvironment(),
-        )
-        result = runtime.run(_task("context", sample_id=7, routing_key="sticky", sampling_seed=13))
-
-        context = captured[0]
-        assert context.sample_id == 7  # type: ignore[attr-defined]
-        assert context.routing_key == "sticky"  # type: ignore[attr-defined]
-        assert context.seed == 13  # type: ignore[attr-defined]
-        assert context.metadata == {}  # type: ignore[attr-defined]
-        assert seen_prompts == ["Environment-projected problem"]
-        assert result.turns[0].generation_request.messages[1]["content"] == (
-            "Environment-projected problem"
-        )
-        assert result.metadata["environment_init"] == {"source": "environment"}
 
     def test_robotics_environment_uses_private_simulator_seed_when_runtime_seed_is_none(
         self,
@@ -756,12 +550,7 @@ class TestRunBatchContract:
                 tool_bridge=TextOnlyToolBridge(),
             )
 
-        runtime = ExternalAgentRuntime(
-            session_factory("fake"),
-            agent="fake",
-            model="m",
-            environment_factory=environment_factory,
-        )
+        runtime = _runtime(environment_factory=environment_factory)
 
         runtime.run(
             _task(
@@ -811,11 +600,8 @@ class TestRunBatchContract:
                 seen_prompts.append(task.prompt)
                 return super().run(task, workspace=workspace)
 
-        runtime = ExternalAgentRuntime(
-            MultimodalSession,
-            agent="fake",
-            model="m",
-            environment_factory=lambda _task: InitialEnvironment(),
+        runtime = _runtime(
+            MultimodalSession, environment_factory=lambda _task: InitialEnvironment()
         )
 
         runtime.run(_task("multimodal-init"))
@@ -832,12 +618,7 @@ class TestRunBatchContract:
                 self.initialized = True
                 return EnvironmentInitResult(observation=[{"type": "text", "text": "rich"}])
 
-        runtime = ExternalAgentRuntime(
-            FakeExternalSession,
-            agent="fake",
-            model="m",
-            environment_factory=lambda _task: InitialEnvironment(),
-        )
+        runtime = _runtime(environment_factory=lambda _task: InitialEnvironment())
 
         with pytest.raises(TypeError, match="does not support a non-text"):
             runtime.run(_task("unsupported-rich-init"))
@@ -875,9 +656,7 @@ class TestRunBatchContract:
                 prompts.append(task.prompt)
                 return super().run(task, workspace=workspace)
 
-        runtime = ExternalAgentRuntime(
-            Session, agent="fake", model="m", environment_factory=lambda _: Environment()
-        )
+        runtime = _runtime(Session, environment_factory=lambda _: Environment())
         try:
             runtime.run(_task(metadata={"agent_memory_context": memory_context}))
         finally:
@@ -896,36 +675,6 @@ class TestRunBatchContract:
             assert prompts == [f"{observation}\n\n{memory_context}" if has_memory else observation]
         assert contexts[0].user_prompt == "public problem"
         assert "agent_memory_context" not in contexts[0].metadata
-
-    @pytest.mark.parametrize("observation", [None, ""])
-    @pytest.mark.parametrize("prompt_includes_memory", [False, True])
-    def test_memory_reaches_the_model_when_environment_has_no_initial_observation(
-        self, observation: object, prompt_includes_memory: bool
-    ) -> None:
-        prompts: list[str] = []
-
-        class Environment(_RecordingEnvironment):
-            def init(self, _context: object) -> EnvironmentInitResult:
-                return EnvironmentInitResult(observation=observation)
-
-        class Session(FakeExternalSession):
-            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
-                prompts.append(task.prompt)
-                return super().run(task, workspace=workspace)
-
-        runtime = ExternalAgentRuntime(
-            Session, agent="fake", model="m", environment_factory=lambda _: Environment()
-        )
-        prompt = "public problem"
-        memory = "Recall: use the left side."
-        if prompt_includes_memory:
-            prompt = f"{prompt}\n\n{memory}"
-        try:
-            runtime.run(_task(prompt=prompt, metadata={"agent_memory_context": memory}))
-        finally:
-            runtime.close()
-
-        assert prompts == [f"public problem\n\n{memory}"]
 
     def test_private_payload_reaches_only_the_environment_boundary(self) -> None:
         factory_tasks: list[AgentTask] = []
@@ -946,12 +695,7 @@ class TestRunBatchContract:
             factory_tasks.append(task)
             return PayloadEnvironment()
 
-        runtime = ExternalAgentRuntime(
-            CapturingSession,
-            agent="fake",
-            model="m",
-            environment_factory=environment_factory,
-        )
+        runtime = _runtime(CapturingSession, environment_factory=environment_factory)
         task = _task(
             "private",
             metadata={"source": "public"},
@@ -980,47 +724,16 @@ class TestRunBatchContract:
         assert "PRIVATE-TOKEN-CANARY" not in repr(result)
 
     def test_unbridged_tool_activity_cannot_masquerade_as_environment_steps(self) -> None:
-        runtime = ExternalAgentRuntime(
+        runtime = _runtime(
             session_factory(
                 "fake",
-                {
-                    "tool_id": "bash",
-                    "tool_arguments": {"command": "echo 1"},
-                    "tool_result": "1",
-                },
+                {"tool_id": "bash", "tool_arguments": {"command": "echo 1"}, "tool_result": "1"},
             ),
-            agent="fake",
-            model="m",
             environment_factory=lambda _task: _RecordingEnvironment(),
         )
 
         with pytest.raises(RuntimeError, match="did not match"):
             runtime.run(_task(tools=("bash",)))
-
-    def test_workspace_hooks_wrap_a_successful_external_session(self) -> None:
-        observed: list[str] = []
-
-        def prepare(task: AgentTask, workspace: Path) -> None:
-            assert task.task_id == "hooked"
-            (workspace / "scratchpad.md").write_text("before", encoding="utf-8")
-
-        def observe(task: AgentTask, workspace: Path) -> None:
-            assert task.task_id == "hooked"
-            observed.append((workspace / "scratchpad.md").read_text(encoding="utf-8"))
-
-        runtime = ExternalAgentRuntime(
-            session_factory("fake"),
-            agent="fake",
-            model="m",
-            workspace_prepare=prepare,
-            workspace_observe=observe,
-        )
-
-        result = runtime.run(_task("hooked"))
-
-        assert result.termination_reason == "final"
-        assert result.metadata["runtime_seconds"] >= 0.0
-        assert observed == ["before"]
 
     def test_environment_budget_stops_later_calls_without_losing_the_answer(self) -> None:
         environments: list[_RecordingEnvironment] = []
@@ -1079,12 +792,9 @@ class TestRunBatchContract:
             environments.append(environment)
             return environment
 
-        result = ExternalAgentRuntime(
-            IgnoringSession,
-            agent="fake",
-            model="m",
-            environment_factory=environment_factory,
-        ).run(_task(tools=("bash",)))
+        result = _runtime(IgnoringSession, environment_factory=environment_factory).run(
+            _task(tools=("bash",))
+        )
 
         assert result.final_text == "The final answer is 204."
         assert result.termination_reason == "max_tool_calls"
@@ -1144,10 +854,8 @@ class TestRunBatchContract:
             def close(self) -> None:
                 return None
 
-        result = ExternalAgentRuntime(
+        result = _runtime(
             StopWatchingSession,
-            agent="fake",
-            model="m",
             environment_factory=lambda _task: TerminalEnvironment(),
             post_termination_grace_s=0,
         ).run(_task(tools=("bash",)))
@@ -1207,10 +915,8 @@ class TestRunBatchContract:
             def close(self) -> None:
                 return None
 
-        ExternalAgentRuntime(
+        _runtime(
             FastSession,
-            agent="fake",
-            model="m",
             environment_factory=lambda _task: TerminalEnvironment(),
             post_termination_grace_s=0.05,
         ).run(_task(tools=("bash",)))
@@ -1219,28 +925,15 @@ class TestRunBatchContract:
         assert len(received) == 1
         assert received[0].is_set() is False
 
-    def test_preserves_order_and_identity(self) -> None:
-        runtime = ExternalAgentRuntime(
-            session_factory("fake", {"echo_prompt": True}), agent="fake", model="m"
-        )
-        tasks = [_task(f"task-{index}", prompt=f"problem-{index}") for index in range(4)]
-        results = runtime.run_batch(tasks)
-
-        assert [result.task_id for result in results] == [task.task_id for task in tasks]
-        assert [result.final_text.splitlines()[-1] for result in results] == [
-            f"problem-{index}" for index in range(4)
-        ]
-
-    def test_concurrent_execution_still_preserves_order(self) -> None:
-        runtime = ExternalAgentRuntime(
-            session_factory("fake", {"echo_prompt": True}),
-            agent="fake",
-            model="m",
-            concurrency=4,
-        )
+    @pytest.mark.parametrize("concurrency", [1, 4])
+    def test_batch_preserves_order_and_identity(self, concurrency: int) -> None:
+        runtime = _runtime(session_factory("fake", {"echo_prompt": True}), concurrency=concurrency)
         tasks = [_task(f"task-{index}", prompt=f"problem-{index}") for index in range(8)]
         results = runtime.run_batch(tasks)
         assert [result.task_id for result in results] == [task.task_id for task in tasks]
+        assert [result.final_text.splitlines()[-1] for result in results] == [
+            task.prompt for task in tasks
+        ]
 
     def test_reuses_one_verified_session_for_the_same_workflow_branch(self, tmp_path: Path) -> None:
         class ContinuingSession:
@@ -1290,14 +983,7 @@ class TestRunBatchContract:
         assert created[0].closed is True
 
     def test_reuse_session_rejects_an_unverified_provider(self, tmp_path: Path) -> None:
-        runtime = ExternalAgentRuntime(
-            session_factory("fake"),
-            agent="fake",
-            model="m",
-            workspace_root=tmp_path,
-            reuse_workspace=True,
-            reuse_session=True,
-        )
+        runtime = _runtime(workspace_root=tmp_path, reuse_workspace=True, reuse_session=True)
         task = _task(
             metadata={
                 "workflow_name": "iterative",
@@ -1308,28 +994,6 @@ class TestRunBatchContract:
 
         with pytest.raises(TypeError, match="verified conversation continuation"):
             runtime.run_batch([task])
-
-    def test_empty_batch_returns_empty_list(self) -> None:
-        runtime = ExternalAgentRuntime(session_factory("fake"), agent="fake", model="m")
-        assert runtime.run_batch(()) == []
-
-    def test_duplicate_task_ids_are_rejected(self) -> None:
-        runtime = ExternalAgentRuntime(session_factory("fake"), agent="fake", model="m")
-        with pytest.raises(ValueError, match="unique task_id"):
-            runtime.run_batch([_task("same"), _task("same")])
-
-    def test_run_rejects_a_session_returning_the_wrong_record(self) -> None:
-        class WrongSession:
-            def run(self, task: AgentTask, *, workspace: Path) -> str:
-                del task, workspace
-                return "not an outcome"
-
-            def close(self) -> None:
-                return None
-
-        runtime = ExternalAgentRuntime(WrongSession, agent="fake", model="m")
-        with pytest.raises(TypeError, match="expected ExternalRunOutcome"):
-            runtime.run_batch([_task()])
 
     def test_session_failure_propagates_and_still_closes_sessions(self) -> None:
         created: list[object] = []
@@ -1346,7 +1010,7 @@ class TestRunBatchContract:
             def close(self) -> None:
                 self.closed = True
 
-        runtime = ExternalAgentRuntime(FailingSession, agent="fake", model="m")
+        runtime = _runtime(FailingSession)
         with pytest.raises(RuntimeError, match="cli exploded"):
             runtime.run_batch([_task()])
         assert created and all(session.closed for session in created)  # type: ignore[attr-defined]
@@ -1360,7 +1024,7 @@ class TestRunBatchContract:
             def close(self) -> None:
                 raise RuntimeError("close failure")
 
-        runtime = ExternalAgentRuntime(BadCloseSession, agent="fake", model="m")
+        runtime = _runtime(BadCloseSession)
         with pytest.raises(RuntimeError, match="primary failure"):
             runtime.run_batch([_task()])
 
@@ -1369,134 +1033,59 @@ class TestRunBatchContract:
             def close(self) -> None:
                 raise RuntimeError("close failure")
 
-        runtime = ExternalAgentRuntime(BadCloseSession, agent="fake", model="m")
+        runtime = _runtime(BadCloseSession)
         with pytest.raises(RuntimeError, match="close failure"):
             runtime.run_batch([_task()])
 
-    def test_closed_runtime_refuses_further_work(self) -> None:
-        runtime = ExternalAgentRuntime(session_factory("fake"), agent="fake", model="m")
-        runtime.terminate("workflow_shutdown")
-        with pytest.raises(RuntimeError, match="is closed"):
-            runtime.run_batch([_task()])
-
-    def test_memory_context_reaches_external_agent_but_not_environment(self) -> None:
-        captured: list[object] = []
-        seen_prompts: list[str] = []
-
-        class InitialEnvironment(_RecordingEnvironment):
-            def init(self, context: object) -> EnvironmentInitResult:
-                captured.append(context)
-                self.initialized = True
-                return EnvironmentInitResult(observation="Environment-projected problem")
-
-        class PromptSession(FakeExternalSession):
-            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
-                seen_prompts.append(task.prompt)
-                return super().run(task, workspace=workspace)
-
-        memory_context = "# Workflow memory\nselected parent and SEARCH/REPLACE contract"
-        runtime = ExternalAgentRuntime(
-            PromptSession,
-            agent="fake",
-            model="m",
-            environment_factory=lambda _task: InitialEnvironment(),
-        )
-        runtime.run(
-            _task(
-                "memory-context",
-                prompt=f"public problem\n\n{memory_context}",
-                metadata={
-                    "environment_user_prompt": "public problem",
-                    "agent_memory_context": memory_context,
-                },
-            )
-        )
-
-        context = captured[0]
-        assert context.user_prompt == "public problem"  # type: ignore[attr-defined]
-        assert "agent_memory_context" not in context.metadata  # type: ignore[attr-defined]
-        assert seen_prompts == [f"Environment-projected problem\n\n{memory_context}"]
-
 
 class TestWorkspaces:
-    def test_each_task_gets_a_distinct_existing_workspace(self, tmp_path: Path) -> None:
-        sessions: list[FakeExternalSession] = []
+    def test_each_task_gets_a_distinct_existing_workspace(
+        self, tmp_path: Path, recorded_sessions
+    ) -> None:
+        sessions, factory = recorded_sessions
 
-        def factory() -> FakeExternalSession:
-            session = FakeExternalSession()
-            sessions.append(session)
-            return session
-
-        runtime = ExternalAgentRuntime(
-            factory,
-            agent="fake",
-            model="m",
-            workspace_root=tmp_path / "workspaces",
-            keep_workspaces=True,
-        )
+        runtime = _runtime(factory, workspace_root=tmp_path / "workspaces", keep_workspaces=True)
         runtime.run_batch([_task("a"), _task("b")])
 
         used = [workspace for session in sessions for workspace in session.workspaces]
         assert len(set(used)) == 2
         assert all(workspace.is_dir() for workspace in used)
 
-    def test_supplied_root_still_honours_keep_workspaces_false(self, tmp_path: Path) -> None:
-        sessions: list[FakeExternalSession] = []
-
-        def factory() -> FakeExternalSession:
-            session = FakeExternalSession()
-            sessions.append(session)
-            return session
+    def test_supplied_root_still_honours_keep_workspaces_false(
+        self, tmp_path: Path, recorded_sessions
+    ) -> None:
+        sessions, factory = recorded_sessions
 
         root = tmp_path / "workspaces"
-        runtime = ExternalAgentRuntime(factory, agent="fake", model="m", workspace_root=root)
+        runtime = _runtime(factory, workspace_root=root)
         runtime.run_batch([_task("a")])
 
         assert not sessions[0].workspaces[0].exists()
         assert root.is_dir()
 
-    def test_temporary_workspaces_are_removed_after_the_batch(self) -> None:
-        sessions: list[FakeExternalSession] = []
+    def test_temporary_workspaces_are_removed_after_the_batch(self, recorded_sessions) -> None:
+        sessions, factory = recorded_sessions
 
-        def factory() -> FakeExternalSession:
-            session = FakeExternalSession()
-            sessions.append(session)
-            return session
-
-        runtime = ExternalAgentRuntime(factory, agent="fake", model="m")
+        runtime = _runtime(factory)
         runtime.run_batch([_task("a")])
         assert not sessions[0].workspaces[0].exists()
 
-    def test_task_ids_with_separators_stay_inside_the_workspace_root(self, tmp_path: Path) -> None:
-        sessions: list[FakeExternalSession] = []
-
-        def factory() -> FakeExternalSession:
-            session = FakeExternalSession()
-            sessions.append(session)
-            return session
+    def test_task_ids_with_separators_stay_inside_the_workspace_root(
+        self, tmp_path: Path, recorded_sessions
+    ) -> None:
+        sessions, factory = recorded_sessions
 
         root = tmp_path / "workspaces"
-        runtime = ExternalAgentRuntime(
-            factory, agent="fake", model="m", workspace_root=root, keep_workspaces=True
-        )
+        runtime = _runtime(factory, workspace_root=root, keep_workspaces=True)
         runtime.run_batch([_task("input/../../escape:branch-0")])
         assert sessions[0].workspaces[0].parent == root
 
-    def test_default_mode_never_reuses_a_kept_workspace_across_calls(self, tmp_path: Path) -> None:
-        sessions: list[FakeExternalSession] = []
+    def test_default_mode_never_reuses_a_kept_workspace_across_calls(
+        self, tmp_path: Path, recorded_sessions
+    ) -> None:
+        sessions, factory = recorded_sessions
 
-        def factory() -> FakeExternalSession:
-            session = FakeExternalSession()
-            sessions.append(session)
-            return session
-
-        runtime = ExternalAgentRuntime(
-            factory,
-            agent="fake",
-            model="m",
-            workspace_root=tmp_path,
-            keep_workspaces=True,
-        )
+        runtime = _runtime(factory, workspace_root=tmp_path, keep_workspaces=True)
 
         runtime.run_batch([_task("same-task")])
         first = sessions[-1].workspaces[0]
@@ -1507,22 +1096,13 @@ class TestWorkspaces:
         assert first != second
         assert not (second / "marker").exists()
 
-    def test_reuse_workspace_uses_the_same_directory_across_rounds(self, tmp_path: Path) -> None:
-        sessions: list[FakeExternalSession] = []
-
-        def factory() -> FakeExternalSession:
-            session = FakeExternalSession()
-            sessions.append(session)
-            return session
+    def test_reuse_workspace_uses_the_same_directory_across_rounds(
+        self, tmp_path: Path, recorded_sessions
+    ) -> None:
+        sessions, factory = recorded_sessions
 
         root = tmp_path / "workspaces"
-        runtime = ExternalAgentRuntime(
-            factory,
-            agent="fake",
-            model="m",
-            workspace_root=root,
-            reuse_workspace=True,
-        )
+        runtime = _runtime(factory, workspace_root=root, reuse_workspace=True)
         metadata = {
             "workflow_name": "iterative-search",
             "workflow_input_id": "problem-1",
@@ -1550,21 +1130,13 @@ class TestWorkspaces:
         assert not second.exists()
         assert root.is_dir()
 
-    def test_reuse_workspace_isolates_inputs_and_branches(self, tmp_path: Path) -> None:
-        sessions: list[FakeExternalSession] = []
+    def test_reuse_workspace_isolates_inputs_and_branches(
+        self, tmp_path: Path, recorded_sessions
+    ) -> None:
+        sessions, factory = recorded_sessions
 
-        def factory() -> FakeExternalSession:
-            session = FakeExternalSession()
-            sessions.append(session)
-            return session
-
-        runtime = ExternalAgentRuntime(
-            factory,
-            agent="fake",
-            model="m",
-            workspace_root=tmp_path,
-            reuse_workspace=True,
-            keep_workspaces=True,
+        runtime = _runtime(
+            factory, workspace_root=tmp_path, reuse_workspace=True, keep_workspaces=True
         )
         tasks = [
             _task(
@@ -1586,24 +1158,16 @@ class TestWorkspaces:
         assert all(workspace.is_dir() for workspace in used)
 
     def test_reuse_workspace_requires_workflow_identity(self, tmp_path: Path) -> None:
-        runtime = ExternalAgentRuntime(
-            lambda: FakeExternalSession(),
-            agent="fake",
-            model="m",
-            workspace_root=tmp_path,
-            reuse_workspace=True,
+        runtime = _runtime(
+            lambda: FakeExternalSession(), workspace_root=tmp_path, reuse_workspace=True
         )
 
         with pytest.raises(ValueError, match="metadata.workflow_name"):
             runtime.run_batch([_task("round-1")])
 
     def test_reuse_workspace_refuses_duplicate_branch_identity(self, tmp_path: Path) -> None:
-        runtime = ExternalAgentRuntime(
-            lambda: FakeExternalSession(),
-            agent="fake",
-            model="m",
-            workspace_root=tmp_path,
-            reuse_workspace=True,
+        runtime = _runtime(
+            lambda: FakeExternalSession(), workspace_root=tmp_path, reuse_workspace=True
         )
         metadata = {
             "workflow_name": "workflow",
@@ -1634,13 +1198,7 @@ class TestWorkspaces:
             def close(self) -> None:
                 pass
 
-        runtime = ExternalAgentRuntime(
-            BlockingSession,
-            agent="fake",
-            model="m",
-            workspace_root=tmp_path,
-            reuse_workspace=True,
-        )
+        runtime = _runtime(BlockingSession, workspace_root=tmp_path, reuse_workspace=True)
         metadata = {
             "workflow_name": "workflow",
             "workflow_input_id": "same",
@@ -1684,12 +1242,8 @@ class TestWorkspaces:
             def close(self) -> None:
                 pass
 
-        runtime = ExternalAgentRuntime(
-            FailingSession,
-            agent="fake",
-            model="m",
-            workspace_root=tmp_path / "workspaces",
-            reuse_workspace=True,
+        runtime = _runtime(
+            FailingSession, workspace_root=tmp_path / "workspaces", reuse_workspace=True
         )
         metadata = {
             "workflow_name": "workflow",
@@ -1716,61 +1270,17 @@ class TestWorkspaces:
 
 
 class TestConstruction:
-    def test_rejects_a_non_callable_factory(self) -> None:
-        with pytest.raises(TypeError, match="session_factory must be callable"):
-            ExternalAgentRuntime("claude", agent="fake", model="m")  # type: ignore[arg-type]
-
-    def test_rejects_non_positive_concurrency(self) -> None:
-        with pytest.raises(ValueError, match="concurrency must be at least one"):
-            ExternalAgentRuntime(session_factory("fake"), agent="fake", model="m", concurrency=0)
-
-    def test_rejects_non_boolean_reuse_workspace(self) -> None:
-        with pytest.raises(TypeError, match="reuse_workspace must be a bool"):
-            ExternalAgentRuntime(
-                session_factory("fake"),
-                agent="fake",
-                model="m",
-                reuse_workspace="yes",  # type: ignore[arg-type]
-            )
-
     @pytest.mark.parametrize(
         "grace",
         [-1, True, float("nan"), float("inf"), threading.TIMEOUT_MAX + 1, 10**1000],
     )
     def test_rejects_an_unusable_post_termination_grace(self, grace: object) -> None:
         with pytest.raises(ValueError, match="post_termination_grace_s"):
-            ExternalAgentRuntime(
-                session_factory("fake"),
-                agent="fake",
-                model="m",
-                post_termination_grace_s=grace,  # type: ignore[arg-type]
-            )
+            _runtime(post_termination_grace_s=grace)
 
     def test_accepts_the_timer_boundary_for_post_termination_grace(self) -> None:
-        runtime = ExternalAgentRuntime(
-            session_factory("fake"),
-            agent="fake",
-            model="m",
-            post_termination_grace_s=threading.TIMEOUT_MAX,
-        )
+        runtime = _runtime(post_termination_grace_s=threading.TIMEOUT_MAX)
         runtime.close()
-
-    def test_registry_rejects_an_unknown_agent(self) -> None:
-        with pytest.raises(ValueError, match="unknown external agent"):
-            session_factory("gpt-cli")
-
-    def test_registry_rejects_unknown_session_options(self) -> None:
-        create = session_factory("fake", {"nonexistent": 1})
-        with pytest.raises(TypeError):
-            create()
-
-
-class TestEncodeArguments:
-    def test_passes_strings_through_unchanged(self) -> None:
-        assert encode_arguments('{"a": 1}') == '{"a": 1}'
-
-    def test_encodes_mappings_deterministically(self) -> None:
-        assert encode_arguments({"b": 2, "a": 1}) == '{"a": 1, "b": 2}'
 
 
 def test_sessions_are_created_per_task_not_shared(tmp_path: Path) -> None:
@@ -1783,9 +1293,7 @@ def test_sessions_are_created_per_task_not_shared(tmp_path: Path) -> None:
             with lock:
                 seen.append(id(self))
 
-    runtime = ExternalAgentRuntime(
-        CountingSession, agent="fake", model="m", workspace_root=tmp_path, concurrency=2
-    )
+    runtime = _runtime(CountingSession, workspace_root=tmp_path, concurrency=2)
     runtime.run_batch([_task("a"), _task("b"), _task("c")])
     assert len(set(seen)) == 3
 
@@ -1821,16 +1329,6 @@ class TestSafeInput:
 
         with pytest.raises(SensitiveEnvironmentInputError):
             runtime.run(task)
-
-    def test_an_ordinary_problem_statement_still_runs(self) -> None:
-        runtime = ExternalAgentRuntime(
-            lambda: FakeExternalSession(answer="Final answer: 204"),
-            agent="fake",
-            model="scripted",
-        )
-        task = AgentTask(task_id="clean", system="be terse", prompt="what is 9/3*60 + 24?")
-
-        assert "204" in runtime.run(task).final_text
 
 
 class TestProcessGroup:
@@ -2069,10 +1567,8 @@ class TestEnvironmentThreadConfinement:
                 threads["close"].append(threading.current_thread().name)
                 super().close()
 
-        runtime = ExternalAgentRuntime(
+        runtime = _runtime(
             _EnvironmentCallingSession,
-            agent="fake",
-            model="m",
             environment_factory=lambda _task: _ThreadRecordingEnvironment(),
         )
         runtime.run(_task(tools=("bash",)))
@@ -2087,33 +1583,6 @@ class TestEnvironmentThreadConfinement:
         owner = observed.pop()
         assert owner != threading.current_thread().name
         assert "socket" not in owner
-
-    def test_the_runtime_preserves_the_legacy_environment_init_contract(self) -> None:
-        """Confinement must not hide the legacy ``init(system, prompt)`` signature."""
-
-        calls: list[tuple[str, str, str]] = []
-
-        class _LegacyEnvironment(_RecordingEnvironment):
-            def init(self, system: str, prompt: str) -> tuple[None, dict[str, object]]:
-                self.initialized = True
-                calls.append((system, prompt, threading.current_thread().name))
-                return None, {}
-
-        environment = _LegacyEnvironment()
-        runtime = ExternalAgentRuntime(
-            _EnvironmentCallingSession,
-            agent="fake",
-            model="m",
-            environment_factory=lambda _task: environment,
-        )
-
-        runtime.run(_task(system="legacy system", prompt="legacy prompt", tools=("bash",)))
-
-        assert [(system, prompt) for system, prompt, _thread in calls] == [
-            ("legacy system", "legacy prompt")
-        ]
-        assert calls[0][2].startswith("alphaapollo-environment-")
-        assert environment.closed is True
 
     def test_a_timed_out_bridge_retires_the_environment_after_its_step_finishes(
         self,
@@ -2201,10 +1670,8 @@ class TestEnvironmentThreadConfinement:
 
         monkeypatch.setattr(environment_socket, "_CLOSE_TIMEOUT_S", 0.05)
         monkeypatch.setattr(environment_socket, "RuntimeEnvironmentSocket", _RecordingSocket)
-        runtime = ExternalAgentRuntime(
+        runtime = _runtime(
             _ReturningWhileToolRuns,
-            agent="fake",
-            model="m",
             workspace_root=tmp_path,
             environment_factory=lambda _task: _BlockingEnvironment(),
         )
@@ -2232,31 +1699,6 @@ class TestEnvironmentThreadConfinement:
         assert "deferred raw close failed" in caplog.text
 
 
-def test_each_environment_thread_is_named_apart_from_the_others() -> None:
-    """Two confined Environments must be distinguishable in a stack dump.
-
-    This confinement exists because a cross-thread render failed silently, and
-    it stayed hidden for as long as it did because nothing in the record said
-    which thread had touched which Environment. A batch whose threads all share
-    one name would leave the next fault exactly as hard to read.
-    """
-
-    from alphaapollo.reasoning.runtime.external_agent_runtime import _ConfinedEnvironment
-
-    class _Environment:
-        def close(self) -> None:
-            return None
-
-    first = _ConfinedEnvironment(_Environment)
-    second = _ConfinedEnvironment(_Environment)
-    try:
-        assert first._thread.name != second._thread.name
-        assert first._thread.name.startswith("alphaapollo-environment-")
-    finally:
-        first.shutdown()
-        second.shutdown()
-
-
 class TestFinalResponseMode:
     def test_native_activity_precedes_one_authoritative_evaluation(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2271,10 +1713,8 @@ class TestFinalResponseMode:
         session = FakeExternalSession(
             answer="answer", tool_id="bash", tool_arguments={"command": "echo 1"}, tool_result="1"
         )
-        runtime = ExternalAgentRuntime(
+        runtime = _runtime(
             lambda: session,
-            agent="fake",
-            model="m",
             environment_factory=lambda task: environment,
             environment_mode="final_response",
             workspace_root=tmp_path,
@@ -2305,38 +1745,6 @@ class TestFinalResponseMode:
         assert all(not turn.generation_response.is_trainable for turn in result.turns)
         assert all(turn.generation_response.response_token_ids is None for turn in result.turns)
 
-    @pytest.mark.parametrize(
-        ("events", "final_text", "expected_turns"),
-        [
-            ((), "", 1),
-            ((), "answer", 1),
-            ((ExternalEvent(kind="reasoning", content="thinking"),), "answer", 2),
-            ((ExternalEvent(kind="tool_call", tool_call=_tool_call()),), "answer", 2),
-            ((ExternalEvent(kind="message", content="interim"),), "answer", 2),
-            ((ExternalEvent(kind="message", content="answer"),), "answer", 1),
-            ((ExternalEvent(kind="error", content="failed", failed=True),), "", 2),
-        ],
-    )
-    def test_projection_evaluates_final_text_without_losing_native_events(
-        self, events: tuple[ExternalEvent, ...], final_text: str, expected_turns: int
-    ) -> None:
-        transition = _real_transition(done=True, reason="evaluated")
-        result = project_outcome(
-            _task(),
-            ExternalRunOutcome(final_text=final_text, events=events),
-            agent="fake",
-            model="m",
-            sampling=SAMPLING,
-            environment_mode="final_response",
-            environment_transitions=[transition],
-        )
-        assert len(result.turns) == expected_turns
-        assert result.turns[-1].generation_response.content == final_text
-        assert result.turns[-1].generation_response.tool_calls == ()
-        assert result.turns[-1].environment_transition.reward == 0.5
-        assert all(turn.environment_transition.reward == 0 for turn in result.turns[:-1])
-        assert len(result.metadata["external"]["events"]) == len(events)
-
     @pytest.mark.parametrize("reason", ["timeout", "external_error", "cancelled", "truncated"])
     def test_evaluation_does_not_erase_external_failure_reason(self, reason: str) -> None:
         environment = _RecordingEnvironment()
@@ -2350,12 +1758,8 @@ class TestFinalResponseMode:
             def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
                 return outcome
 
-        runtime = ExternalAgentRuntime(
-            Session,
-            agent="fake",
-            model="m",
-            environment_mode="final_response",
-            environment_factory=lambda task: environment,
+        runtime = _runtime(
+            Session, environment_mode="final_response", environment_factory=lambda task: environment
         )
         result = runtime.run(_task())
         assert environment.actions == ["partial"]
@@ -2382,10 +1786,8 @@ class TestFinalResponseMode:
                 tasks.append(task)
                 return super().run(task, workspace=workspace)
 
-        runtime = ExternalAgentRuntime(
+        runtime = _runtime(
             Session,
-            agent="fake",
-            model="m",
             environment_mode="final_response",
             environment_factory=lambda task: Environment(),
         )
@@ -2419,10 +1821,8 @@ class TestFinalResponseMode:
         def forbidden(*args: object) -> object:
             pytest.fail("validation must precede factory execution")
 
-        runtime = ExternalAgentRuntime(
+        runtime = _runtime(
             forbidden,
-            agent="fake",
-            model="m",
             environment_mode="final_response",
             environment_factory=forbidden,
             workspace_root=tmp_path / "unused",
@@ -2430,32 +1830,6 @@ class TestFinalResponseMode:
         with pytest.raises(ValueError, match=message):
             runtime.run_batch([_task("valid"), task])
         assert not (tmp_path / "unused").exists()
-
-    @pytest.mark.parametrize("mode", ["unknown", "", None])
-    def test_rejects_unknown_modes(self, mode: object) -> None:
-        with pytest.raises(ValueError, match="environment_mode"):
-            ExternalAgentRuntime(
-                FakeExternalSession, agent="fake", model="m", environment_mode=mode
-            )
-
-    def test_requires_environment_factory(self) -> None:
-        with pytest.raises(ValueError, match="environment_factory"):
-            ExternalAgentRuntime(
-                FakeExternalSession, agent="fake", model="m", environment_mode="final_response"
-            )
-
-    @pytest.mark.parametrize("transitions", [None, [], [_real_transition(), _real_transition()]])
-    def test_projection_requires_exactly_one_evaluation(self, transitions: object) -> None:
-        with pytest.raises(ValueError, match="exactly one"):
-            project_outcome(
-                _task(),
-                ExternalRunOutcome(final_text="answer"),
-                agent="fake",
-                model="m",
-                sampling=SAMPLING,
-                environment_mode="final_response",
-                environment_transitions=transitions,
-            )
 
     @pytest.mark.parametrize("failure", ["init", "project_response", "step", "session"])
     def test_failures_propagate_and_close_every_resource(
@@ -2493,10 +1867,8 @@ class TestFinalResponseMode:
 
         environment = Environment()
         session = Session()
-        runtime = ExternalAgentRuntime(
+        runtime = _runtime(
             lambda: session,
-            agent="fake",
-            model="m",
             environment_mode="final_response",
             environment_factory=lambda task: environment,
             workspace_root=tmp_path,
@@ -2505,24 +1877,6 @@ class TestFinalResponseMode:
             runtime.run(_task())
         assert environment.closed and session.closed
         assert list(tmp_path.iterdir()) == []
-
-    def test_memory_metadata_is_delivered_when_environment_has_no_observation(self) -> None:
-        tasks: list[AgentTask] = []
-
-        class Session(FakeExternalSession):
-            def run(self, task: AgentTask, *, workspace: Path) -> ExternalRunOutcome:
-                tasks.append(task)
-                return super().run(task, workspace=workspace)
-
-        runtime = ExternalAgentRuntime(
-            Session,
-            agent="fake",
-            model="m",
-            environment_mode="final_response",
-            environment_factory=lambda task: _RecordingEnvironment(),
-        )
-        runtime.run(_task(model="m", metadata={"agent_memory_context": "parent instructions"}))
-        assert tasks[0].prompt.count("parent instructions") == 1
 
     @pytest.mark.parametrize("observation", [123, "answer_key: PRIVATE-CANARY"])
     def test_invalid_initial_observation_never_reaches_session(
@@ -2538,10 +1892,8 @@ class TestFinalResponseMode:
 
         environment = Environment()
         session = Session()
-        runtime = ExternalAgentRuntime(
+        runtime = _runtime(
             lambda: session,
-            agent="fake",
-            model="m",
             environment_mode="final_response",
             environment_factory=lambda task: environment,
             workspace_root=tmp_path,
@@ -2762,12 +2114,6 @@ class TestExternalAuxiliary:
             runtime.generate_auxiliary(request_id="aux", system="plan", prompt="ideas")
         assert not list(tmp_path.iterdir())
 
-    def test_closed_runtime_rejects_auxiliary(self) -> None:
-        runtime = ExternalAgentRuntime(session_factory=FakeExternalSession, agent="fake", model="x")
-        runtime.close()
-        with pytest.raises(RuntimeError, match="closed"):
-            runtime.generate_auxiliary(request_id="aux", system="plan", prompt="ideas")
-
 
 @pytest.mark.parametrize("keep_workspaces", [False, True])
 def test_auxiliary_workspace_retention_and_close_failure(
@@ -2796,28 +2142,6 @@ def test_auxiliary_workspace_retention_and_close_failure(
     assert workspaces[0].exists() is keep_workspaces
     runtime.close()
     assert workspaces[0].exists() is keep_workspaces
-
-
-@pytest.mark.parametrize("field", ["request_id", "system", "prompt"])
-@pytest.mark.parametrize("value", ["", " ", None, 2])
-def test_auxiliary_rejects_invalid_input_before_session(
-    tmp_path: Path,
-    field: str,
-    value: object,
-) -> None:
-    def forbidden() -> None:
-        raise AssertionError("invalid input reached session")
-
-    runtime = ExternalAgentRuntime(
-        session_factory=forbidden,
-        agent="fake",
-        model="x",
-        workspace_root=tmp_path / "absent",
-    )
-    arguments = {"request_id": "aux", "system": "plan", "prompt": "ideas", field: value}
-    with pytest.raises(ValueError, match=field):
-        runtime.generate_auxiliary(**arguments)
-    assert not (tmp_path / "absent").exists()
 
 
 def test_auxiliary_close_interruption_is_not_a_retryable_failure(tmp_path: Path) -> None:

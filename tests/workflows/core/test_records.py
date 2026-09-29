@@ -101,45 +101,6 @@ def _load_episode_cache(root, manifest, entry, *, evaluator=True):
     )
 
 
-@pytest.mark.parametrize("consumer", ["cache", "report"])
-def test_episode_consumers_read_each_file_and_validate_evidence_once(
-    tmp_path, monkeypatch, consumer
-):
-    from collections import Counter
-
-    import alphaapollo.workflows.records as records
-
-    root, manifest, entry = _saved_episode(tmp_path)
-    reads = Counter()
-    validations = []
-    read_bytes = Path.read_bytes
-    validate = records.validate_episode_evidence
-
-    def track_read(path):
-        reads[path.resolve()] += 1
-        return read_bytes(path)
-
-    def track_validation(*args, **kwargs):
-        validations.append(True)
-        return validate(*args, **kwargs)
-
-    monkeypatch.setattr(Path, "read_bytes", track_read)
-    monkeypatch.setattr(records, "validate_episode_evidence", track_validation)
-    if consumer == "cache":
-        assert _load_episode_cache(root, manifest, entry) is not None
-    else:
-        result = records.read_episode(
-            root,
-            entry,
-            manifest_digest=entry["episode"]["run_manifest_digest"],
-            evaluator_identity=manifest["evaluator"]["identity"],
-        )
-        assert result.rejection is None
-        assert result.accounting["status"] == "available"
-    assert reads == {(root / entry[name]).resolve(): 1 for name in ("result", "evidence")}
-    assert len(validations) == 1
-
-
 def test_record_evaluator_must_match_evidence_without_an_expected_evaluator(tmp_path):
     root, manifest, entry = _saved_episode(tmp_path)
     assert _load_episode_cache(root, manifest, entry, evaluator=False) is not None

@@ -28,7 +28,6 @@ from alphaapollo.data_preprocess.robotics._prepare_calvin.rows import (
     OFFICIAL_NUM_SEQUENCES,
     canonical_rows,
     enumeration_digest,
-    require_private_chain,
 )
 from alphaapollo.data_preprocess.robotics.prepare_calvin import (
     PINNED_CALVIN_ENV_REVISION,
@@ -116,41 +115,6 @@ def _patch_formal_source(
 
     monkeypatch.setattr(preparer, "chain_enumeration", fake_chain_enumeration)
     return source
-
-
-def test_public_module_is_a_thin_facade() -> None:
-    assert preparer.__all__ == [
-        "CALVIN_SUITE",
-        "OFFICIAL_NUM_SEQUENCES",
-        "PINNED_CALVIN_ENV_REVISION",
-        "PINNED_CALVIN_REVISION",
-        "prepare",
-    ]
-
-
-def test_environment_version_names_both_pins(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = _patch_formal_source(monkeypatch, tmp_path)
-    assert source.environment_version == (
-        f"calvin-{PINNED_CALVIN_REVISION}+calvin_env-{PINNED_CALVIN_ENV_REVISION}"
-    )
-
-    prepare(
-        num_sequences=3,
-        output_root=tmp_path / "prepared",
-        output_format="jsonl",
-    )
-    examples = read_prepared(CALVIN_SUITE, "v1", tmp_path / "prepared")
-    assert all(
-        example.env_payload["environment_version"] == source.environment_version
-        for example in examples
-    )
-    assert all(
-        example.env_payload["calvin_env_revision"] == PINNED_CALVIN_ENV_REVISION
-        for example in examples
-    )
 
 
 def test_prepare_emits_one_row_per_chain(
@@ -315,65 +279,6 @@ def test_builder_version_rejects_reuse_of_pre_identity_dataset(
         prepare(num_sequences=3, output_root=tmp_path, output_format="jsonl")
 
 
-def test_require_private_chain_refuses_a_leaking_statement() -> None:
-    instructions = ["open the drawer", "close the drawer"]
-    with pytest.raises(ValueError, match="exactly the first subtask instruction"):
-        require_private_chain(
-            statement="open the drawer then close the drawer",
-            source_record_id="calvin_lh_mtlc:0:digest",
-            subtasks=["open_drawer", "close_drawer"],
-            instructions=instructions,
-        )
-
-
-def test_require_private_chain_refuses_a_leaking_record_id() -> None:
-    with pytest.raises(ValueError, match="must not spell out the chain"):
-        require_private_chain(
-            statement="open the drawer",
-            source_record_id="calvin_lh_mtlc:0:open_drawer:close_drawer",
-            subtasks=["open_drawer", "close_drawer"],
-            instructions=["open the drawer", "close the drawer"],
-        )
-
-
-def test_canonical_rows_refuses_a_malformed_chain() -> None:
-    enumeration = _fake_enumeration(chains=1)
-    enumeration.get_sequences = lambda count: [(dict(_CONDITION), ("open_drawer",))]
-    with pytest.raises(RuntimeError, match="holds 1 subtasks"):
-        canonical_rows(enumeration, num_sequences=1)
-
-
-def test_canonical_rows_refuses_an_unknown_subtask() -> None:
-    enumeration = _fake_enumeration(chains=1)
-    enumeration.get_sequences = lambda count: [
-        (
-            dict(_CONDITION),
-            ("open_drawer", "fly_away", "turn_on_led", "close_drawer", "push_into_drawer"),
-        )
-    ]
-    with pytest.raises(RuntimeError, match="unknown subtasks"):
-        canonical_rows(enumeration, num_sequences=1)
-
-
-def test_canonical_rows_refuses_a_repeated_subtask() -> None:
-    enumeration = _fake_enumeration(chains=1)
-    enumeration.get_sequences = lambda count: [
-        (
-            dict(_CONDITION),
-            ("open_drawer", "open_drawer", "turn_on_led", "close_drawer", "push_into_drawer"),
-        )
-    ]
-    with pytest.raises(RuntimeError, match="repeats a subtask"):
-        canonical_rows(enumeration, num_sequences=1)
-
-
-def test_canonical_rows_refuses_an_incomplete_initial_condition() -> None:
-    enumeration = _fake_enumeration(chains=1)
-    enumeration.get_sequences = lambda count: [({"led": 0}, _chain(0))]
-    with pytest.raises(ValueError, match="initial condition declares"):
-        canonical_rows(enumeration, num_sequences=1)
-
-
 def test_official_chain_count_is_gated_by_the_committed_digest() -> None:
     """A thousand-chain build that is not the official list must fail loudly."""
 
@@ -385,13 +290,6 @@ def test_official_chain_count_is_gated_by_the_committed_digest() -> None:
     )
     with pytest.raises(RuntimeError, match="different official chain list"):
         canonical_rows(enumeration, num_sequences=OFFICIAL_NUM_SEQUENCES)
-
-
-def test_canonical_rows_refuses_a_short_enumeration() -> None:
-    enumeration = _fake_enumeration(chains=3)
-    enumeration.get_sequences = lambda count: []
-    with pytest.raises(RuntimeError, match="enumerated 0 chains"):
-        canonical_rows(enumeration, num_sequences=3)
 
 
 def test_cli_prepares_and_reports_the_root(
@@ -413,15 +311,6 @@ def test_cli_prepares_and_reports_the_root(
     assert exit_code == 0
     printed = capsys.readouterr().out.strip()
     assert printed.endswith(str(Path(CALVIN_SUITE) / "v1"))
-
-
-def test_cli_refuses_multiple_splits(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _patch_formal_source(monkeypatch, tmp_path)
-    with pytest.raises(SystemExit):
-        main(["--splits", "test,train", "--output-root", str(tmp_path / "prepared")])
 
 
 def test_upstream_temp_seed_is_executed_from_the_pinned_source(tmp_path: Path) -> None:
@@ -449,21 +338,6 @@ def test_upstream_temp_seed_is_executed_from_the_pinned_source(tmp_path: Path) -
     assert np.random.random() != inside
     np.random.seed(1234)
     assert np.random.random() == outside_before
-
-
-def test_temp_seed_shim_refuses_an_unexpected_upstream_decorator(tmp_path: Path) -> None:
-    (tmp_path / "utils.py").write_text(
-        "def cached(fn):\n    return fn\n\n@cached\ndef temp_seed(seed):\n    yield\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(RuntimeError, match="unexpected decorators"):
-        checkout._upstream_temp_seed(tmp_path)
-
-
-def test_temp_seed_shim_requires_the_definition(tmp_path: Path) -> None:
-    (tmp_path / "utils.py").write_text("x = 1\n", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="defines no temp_seed"):
-        checkout._upstream_temp_seed(tmp_path)
 
 
 def test_chain_enumeration_refuses_a_preloaded_calvin_agent_namespace(

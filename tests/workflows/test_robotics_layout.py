@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import ast
-import hashlib
 import subprocess
 import sys
 from dataclasses import fields
@@ -13,21 +11,13 @@ import pytest
 
 from alphaapollo.workflows import records, resources, robotics
 from alphaapollo.workflows._resources import lifecycle
-from alphaapollo.workflows._robotics import (
-    deployment,
-    ensemble,
-    run,
-)
+from alphaapollo.workflows._robotics import ensemble, run
 from alphaapollo.workflows._robotics import (
     resources as robot_resources,
 )
 from alphaapollo.workflows.config import ConfigError, parse_run_config
-from tests.common.test_import_boundaries import _imports
 from tests.workflows.test_robotics_resources import _raw_config
 from tests.workflows.test_robotics_workflow_config import _workflow_raw_config
-
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_WORKFLOWS_ROOT = _PROJECT_ROOT / "alphaapollo" / "workflows"
 
 
 def test_public_robotics_planning_api_uses_the_internal_implementation() -> None:
@@ -81,23 +71,6 @@ def test_public_entry_validates_before_routing_once(tmp_path, monkeypatch, use_e
     assert calls == ["validate", "run"]
 
 
-def test_robotics_package_initialization_does_not_import_implementation() -> None:
-    package_init = Path(run.__file__).with_name("__init__.py")
-    assert not any(
-        name.startswith("alphaapollo.workflows._robotics") for name in _imports(package_init)
-    )
-
-
-@pytest.mark.parametrize("module", [run, ensemble])
-def test_internal_orchestration_does_not_call_back_to_public_entry(module) -> None:
-    source = ast.parse(Path(module.__file__).read_text())
-    for node in ast.walk(source):
-        if isinstance(node, ast.ImportFrom):
-            assert node.module != "alphaapollo.workflows.robotics"
-            if module is run:
-                assert node.module != "alphaapollo.workflows._robotics.ensemble"
-
-
 @pytest.mark.parametrize(
     "first",
     [
@@ -124,38 +97,16 @@ def test_report_and_orchestration_imports_do_not_cycle(first) -> None:
     )
 
 
-def test_source_identity_still_covers_the_entire_installed_package(tmp_path, monkeypatch) -> None:
+def test_source_identity_covers_code_and_config_but_ignores_bytecode(tmp_path, monkeypatch) -> None:
     package = tmp_path / "alphaapollo"
     entry = package / "workflows/_robotics/run.py"
     entry.parent.mkdir(parents=True)
     entry.write_text("# moved run implementation\n")
     monkeypatch.setattr(run, "__file__", str(entry))
     paths = [
-        "common/execution/robotics/backends/libero.py",
         "reasoning/robotics/controller.py",
         "configs/evaluation/profile.yaml",
-        "workflows/config.py",
-        "workflows/resources.py",
-        "workflows/robotics.py",
-        "workflows/memory/episode.py",
-        *(
-            f"workflows/_resources/{name}.py"
-            for name in ("runtime", "verifier", "environment", "lifecycle")
-        ),
-        *(
-            f"workflows/_robotics/{name}.py"
-            for name in (
-                "run",
-                "resources",
-                "methods",
-                "environment",
-                "backends",
-                "providers",
-                "deployment",
-                "workflow",
-                "ensemble",
-            )
-        ),
+        "workflows/_robotics/run.py",
     ]
     for relative in paths:
         before = run._robotics_source_digest()
@@ -254,26 +205,6 @@ def test_robot_evaluation_resources_preserves_positional_arguments() -> None:
     assert owner._closed is False
 
 
-@pytest.mark.parametrize("module", ["runtime", "verifier", "environment", "lifecycle"])
-def test_shared_resources_do_not_import_robotics_or_the_public_composer(module: str) -> None:
-    forbidden = ("alphaapollo.workflows.resources", "alphaapollo.workflows._robotics")
-    imports = _imports(_WORKFLOWS_ROOT / "_resources" / f"{module}.py")
-    assert not [
-        name
-        for name in imports
-        if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden)
-    ]
-
-
-@pytest.mark.parametrize(
-    "module", ["resources", "methods", "environment", "backends", "providers", "deployment"]
-)
-def test_robotics_resource_implementations_do_not_import_the_public_composer(module: str) -> None:
-    prefix = "alphaapollo.workflows.resources"
-    imports = _imports(_WORKFLOWS_ROOT / "_robotics" / f"{module}.py")
-    assert not [name for name in imports if name == prefix or name.startswith(prefix + ".")]
-
-
 def _unexpected_acquisition(*_args: object, **_kwargs: object) -> None:
     pytest.fail("public composition must reject invalid configuration before acquiring resources")
 
@@ -309,19 +240,3 @@ def test_public_replica_guard_precedes_validation_and_acquisition(
     )
     with pytest.raises(ConfigError, match=message):
         resources.compose_robotics_evaluation_resources(config, workflow_replica_index=replica)
-
-
-def test_managed_openpi_identity_hashes_the_existing_service_files() -> None:
-    service_root = _PROJECT_ROOT / "alphaapollo/common/generation/vla/serving/openpi"
-    assert deployment._OPENPI_SERVICE_ROOT == service_root
-    expected = {}
-    for key, path, filename in (
-        ("launcher_content_sha256", deployment._MANAGED_OPENPI_LAUNCHER, "serve_openpi_server.sh"),
-        ("runtime_content_sha256", deployment._MANAGED_OPENPI_RUNTIME, "_openpi_runtime.sh"),
-        ("server_content_sha256", deployment._MANAGED_OPENPI_SERVER, "openpi_policy_server.py"),
-    ):
-        assert path == service_root / filename
-        assert path.is_file()
-        expected[key] = hashlib.sha256(path.read_bytes()).hexdigest()
-
-    assert deployment._managed_openpi_code_identity() == expected

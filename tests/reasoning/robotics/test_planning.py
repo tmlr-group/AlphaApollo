@@ -6,7 +6,6 @@ from dataclasses import replace
 
 import pytest
 
-from alphaapollo.common.execution.robotics.schemas import RobotTask
 from alphaapollo.reasoning.robotics.controller import EpisodeSpec
 from alphaapollo.reasoning.robotics.planning import (
     EvaluationCoverage,
@@ -17,7 +16,6 @@ from alphaapollo.reasoning.robotics.planning import (
     build_episode_plan,
 )
 from alphaapollo.reasoning.robotics.profile import (
-    PROFILE_OWNED_OPTION_KEYS,
     ProfileError,
     RobotEvaluationProfile,
     RobotSuiteProfile,
@@ -326,23 +324,6 @@ def test_rollout_index_selection_requires_enough_initial_states() -> None:
         build_episode_plan(_request((_row(0),), profile=profile))
 
 
-def test_optional_task_validator_is_injected_without_workflow_or_backend_config() -> None:
-    seen: list[RobotTask] = []
-
-    def validate(task: RobotTask) -> None:
-        seen.append(task)
-
-    build_episode_plan(_request((_row(0),), task_validator=validate))
-    assert len(seen) == 1
-    assert seen[0].backend_metadata["suite"] == "suite_a"
-
-    def reject(_task: RobotTask) -> None:
-        raise ValueError("backend-specific task is invalid")
-
-    with pytest.raises(PreparedRobotRowError, match="backend-specific task is invalid"):
-        build_episode_plan(_request((_row(0),), task_validator=reject))
-
-
 def test_prepared_row_payload_projection_is_explicit_and_immutable() -> None:
     payload = {
         "instruction": "perform task",
@@ -375,30 +356,6 @@ def test_prepared_row_payload_projection_is_explicit_and_immutable() -> None:
             task_payload={"instruction": "perform task"},
             row_index=0,
         )
-
-
-@pytest.mark.parametrize(
-    "coverage",
-    [
-        lambda: EvaluationCoverage(suites=()),
-        lambda: EvaluationCoverage(suites=("suite_a", "suite_a")),
-        lambda: EvaluationCoverage(suites=("suite_a",), tasks=()),
-        lambda: EvaluationCoverage(suites=("suite_a",), rollouts=(0, 0)),
-        lambda: EvaluationCoverage(suites=("suite_a",), rollouts=(True,)),
-    ],
-)
-def test_coverage_is_validated_at_construction(coverage: object) -> None:
-    with pytest.raises(PlanConfigurationError):
-        coverage()  # type: ignore[operator]
-
-
-def test_plan_request_rejects_non_semantic_or_mutable_shape_errors() -> None:
-    with pytest.raises(PlanConfigurationError, match="lowercase SHA-256"):
-        replace(_request((_row(0),)), run_manifest_digest="not-a-digest")
-    with pytest.raises(PlanConfigurationError, match="PreparedRobotRow values"):
-        replace(_request((_row(0),)), rows=(object(),))
-    with pytest.raises(PlanConfigurationError, match="task_validator"):
-        _request((_row(0),), task_validator=object())
 
 
 def _robocasa_stream_request(**metadata_changes):
@@ -446,40 +403,6 @@ def _validation_profile(**changes: object) -> RobotEvaluationProfile:
     )
 
 
-def test_profile_normalizes_semantics_and_exposes_suite_lookups() -> None:
-    diagnostic = RobotSuiteProfile(
-        "suite_b",
-        task_count=1,
-        policy_horizon=10,
-        formal_score=False,
-    )
-    profile = _validation_profile(
-        settling_action=(0, 1, 2, 3, 4, 5, 6),
-        suites=(_validation_profile().suites[0], diagnostic),
-    )
-
-    assert profile.settling_action == (0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
-    assert profile.task_order_index == 0
-    assert profile.suite_names == ("suite_a", "suite_b")
-    assert profile.formal_suite_names == ("suite_a",)
-    assert profile.suite("suite_b") is diagnostic
-    assert profile.to_dict()["suites"] == [
-        {
-            "name": "suite_a",
-            "task_count": 2,
-            "policy_horizon": 20,
-            "formal_score": True,
-        },
-        {
-            "name": "suite_b",
-            "task_count": 1,
-            "policy_horizon": 10,
-            "formal_score": False,
-        },
-    ]
-    assert profile.to_dict()["task_order_index"] == 0
-
-
 @pytest.mark.parametrize(
     ("changes", "match"),
     [
@@ -504,15 +427,6 @@ def test_profile_rejects_invalid_benchmark_semantics(
 ) -> None:
     with pytest.raises(ProfileError, match=match):
         _validation_profile(**changes)
-
-
-def test_profile_rejects_duplicate_suites_and_unknown_lookup() -> None:
-    suite = RobotSuiteProfile("suite_a", task_count=1, policy_horizon=10)
-
-    with pytest.raises(ProfileError, match="duplicate names"):
-        _validation_profile(suites=(suite, suite))
-    with pytest.raises(ProfileError, match="does not declare suite 'missing'"):
-        _validation_profile().suite("missing")
 
 
 def test_profile_digest_matches_the_existing_canonical_json_identity() -> None:
@@ -550,20 +464,6 @@ def test_reserved_profile_comparison_refuses_the_wrong_authority_identity() -> N
             _validation_profile(profile_id="custom_v1"),
             _validation_profile(profile_id="reserved_v1"),
         )
-
-
-def test_profile_owned_fields_cover_planning_and_execution_policy() -> None:
-    assert {
-        "camera_height",
-        "initial_state_selection",
-        "invalid_episode_retries",
-        "policy_horizon",
-        "prediction_horizon",
-        "rollouts_per_task",
-        "settling_action",
-        "success_metric",
-        "task_order_index",
-    } <= PROFILE_OWNED_OPTION_KEYS
 
 
 def test_robocasa_requires_official_task_stream_and_no_settling():

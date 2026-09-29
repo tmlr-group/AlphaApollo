@@ -194,20 +194,7 @@ def test_bound_episode_stays_inactive_when_public_reset_validation_fails() -> No
             ),
         ),
     )
-    episode = BackendRobotEpisode(
-        backend=backend,
-        task=RobotTask(
-            task_id="task-1",
-            benchmark="fake",
-            instruction="pick the cup",
-            environment_version="test-v1",
-        ),
-        reset_context=EpisodeResetContext(
-            episode_id="episode-1",
-            initial_state_index=0,
-            simulator_seed=7,
-        ),
-    )
+    episode = _bound_episode(backend)
 
     with pytest.raises(ValueError, match="exactly 3"):
         episode.reset()
@@ -299,20 +286,7 @@ def test_bound_episode_camera_aliases_are_never_reassigned() -> None:
     backend.camera_sets = [
         {"cam_a_image": "a" * 64, "cam_z_image": "b" * 64},
     ]
-    episode = BackendRobotEpisode(
-        backend=backend,
-        task=RobotTask(
-            task_id="task-1",
-            benchmark="fake",
-            instruction="pick the cup",
-            environment_version="test-v1",
-        ),
-        reset_context=EpisodeResetContext(
-            episode_id="episode-1",
-            initial_state_index=0,
-            simulator_seed=7,
-        ),
-    )
+    episode = _bound_episode(backend)
     reset = episode.reset()
     assert [view.name for view in reset.observation.rgb_views] == [
         "camera_view_1",
@@ -425,20 +399,7 @@ def test_bound_episode_is_poisoned_after_an_unvalidated_dispatched_action() -> N
     # irreversible poisoned state that blocks every further Backend-reaching
     # call while still allowing cleanup.
     backend = _DoubleStepBackend()
-    episode = BackendRobotEpisode(
-        backend=backend,
-        task=RobotTask(
-            task_id="task-1",
-            benchmark="fake",
-            instruction="pick the cup",
-            environment_version="test-v1",
-        ),
-        reset_context=EpisodeResetContext(
-            episode_id="episode-1",
-            initial_state_index=0,
-            simulator_seed=7,
-        ),
-    )
+    episode = _bound_episode(backend)
     episode.reset()
 
     with pytest.raises(RuntimeError, match="exactly one, got delta=2"):
@@ -857,20 +818,7 @@ def test_camera_metadata_projects_only_public_calibration_fields() -> None:
     }
     observation = _camera_observation(calibration)
     backend = FakeBackend(initial_observation=observation)
-    episode = BackendRobotEpisode(
-        backend=backend,
-        task=RobotTask(
-            task_id="task-1",
-            benchmark="fake",
-            instruction="pick the cup",
-            environment_version="test-v1",
-        ),
-        reset_context=EpisodeResetContext(
-            episode_id="episode-1",
-            initial_state_index=0,
-            simulator_seed=7,
-        ),
-    )
+    episode = _bound_episode(backend)
     episode.reset()
 
     cameras = episode.camera_metadata()

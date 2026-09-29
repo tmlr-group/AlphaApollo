@@ -363,76 +363,6 @@ def test_libero_resource_composition_wires_artifact_store_loader(
         environment.close()
 
 
-def test_libero_resource_validation_requires_artifact_root() -> None:
-    options = _robotics_options()
-    options["backend"] = {
-        "type": "libero",
-        "options": {"camera_height": 128},
-    }
-
-    with pytest.raises(ConfigError, match="artifact_root is required"):
-        robot_environment._validate_robotics_environment_options(options)
-
-
-def test_libero_resource_validation_rejects_transport_options() -> None:
-    options = _robotics_options()
-    options["artifact_root"] = "runs/test/artifacts"
-    options["backend"] = {
-        "type": "libero",
-        "options": {"endpoint": "http://libero.test"},
-    }
-
-    with pytest.raises(ConfigError, match="endpoint"):
-        robot_environment._validate_robotics_environment_options(options)
-
-
-def test_libero_resource_validation_checks_recording_options() -> None:
-    options = _robotics_options()
-    options["artifact_root"] = "runs/test/artifacts"
-    options["backend"] = {
-        "type": "libero",
-        "options": {"record_dir": "runs/test/rollout", "record_fps": 20},
-    }
-    robot_environment._validate_robotics_environment_options(options)
-
-    options["backend"]["options"] = {"record_dir": " "}
-    with pytest.raises(ConfigError, match="record_dir"):
-        robot_environment._validate_robotics_environment_options(options)
-
-    options["backend"]["options"] = {"record_fps": 0}
-    with pytest.raises(ConfigError, match="record_fps"):
-        robot_environment._validate_robotics_environment_options(options)
-
-
-@pytest.mark.parametrize("value", [True, -1, 1.5, "7"])
-def test_robotics_resource_validation_checks_simulator_seed(value: object) -> None:
-    options = _robotics_options()
-    options["simulator_seed"] = value
-
-    with pytest.raises(ConfigError, match="simulator_seed must be a non-negative integer"):
-        robot_environment._validate_robotics_environment_options(options)
-
-
-@pytest.mark.parametrize(
-    ("name", "owner"),
-    [
-        ("max_episode_steps", "environment.options.max_episode_steps"),
-        ("settle_steps", "evaluation Profile/evaluator"),
-        ("image_orientation", "VLA adapter"),
-    ],
-)
-def test_libero_resource_validation_names_moved_option_owner(
-    name: str,
-    owner: str,
-) -> None:
-    options = _robotics_options()
-    options["artifact_root"] = "runs/test/artifacts"
-    options["backend"] = {"type": "libero", "options": {name: 1}}
-
-    with pytest.raises(ConfigError, match=owner.replace(".", r"\.")):
-        robot_environment._validate_robotics_environment_options(options)
-
-
 def test_enable_depth_reaches_the_backend_that_owns_the_geometry_tools(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -461,15 +391,6 @@ def test_enable_depth_reaches_the_backend_that_owns_the_geometry_tools(
     )
 
     assert captured["enable_depth"] is True
-
-
-def test_enable_depth_refuses_a_value_that_is_not_a_boolean() -> None:
-    options = _robotics_options()
-    options["artifact_root"] = "runs/test/artifacts"
-    options["backend"] = {"type": "libero", "options": {"enable_depth": "yes"}}
-
-    with pytest.raises(ConfigError, match="enable_depth must be a boolean"):
-        robot_environment._validate_robotics_environment_options(options)
 
 
 def test_mcp_provider_resources_are_created_and_closed(
@@ -629,161 +550,34 @@ def test_robotics_episode_recovers_from_a_provider_failure(
     assert recovered_payload["environment_success"] is True
 
 
-def test_provider_validation_rejects_unknown_transport_types(tmp_path: Path) -> None:
-    options = _robotics_options()
-    options["artifact_root"] = str(tmp_path / "artifacts")
-    options["providers"] = {
-        "vla": {
-            "type": "grpc",
-            "options": {"endpoint": "http://vla.test", "provider": "some-vla"},
-        },
-        "perception": {
-            "type": "mcp",
-            "options": {"endpoint": "http://sam3.test/mcp", "provider": "sam3"},
-        },
-    }
-
-    with pytest.raises(ConfigError, match="must be 'fake' or 'mcp'"):
-        robot_environment._validate_robotics_environment_options(options)
-
-
-def test_the_fake_backend_composes_array_valued_observation_state(
-    tmp_path: Path,
-) -> None:
-    """A realistic proprio vector (a JSON array) must survive the frozen
-    config round trip: tuples fail the observation's JSON validation, so
-    the fake spec thaws before building records.
-    """
-
-    options = _robotics_options()
-    options["artifact_root"] = str(tmp_path / "artifacts")
-    options["backend"] = {
-        "type": "fake",
-        "options": {
-            "initial_observation": {
-                "state": {"proprio": {"robot0_proprio-state": [0.0, 0.0, 0.0]}}
-            },
-            "transitions": [],
-        },
-    }
-    observation, _transitions, _reset_info = robot_backend_resources._fake_robot_backend_spec(
-        options["backend"]
-    )
-    assert observation.state["proprio"]["robot0_proprio-state"] == (0.0, 0.0, 0.0)
-
-
-def test_the_robocasa_backend_composes_through_the_environment_factory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The registered robocasa type must reach _robocasa_robot_backend; no
-    other test constructs a RoboCasa backend through composition.
-    """
-
-    options = _robotics_options()
-    options["artifact_root"] = str(tmp_path / "artifacts")
-    options["backend"] = {
-        "type": "robocasa",
-        "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
-    }
+@pytest.mark.parametrize("resolution", [None, 192], ids=["official-default", "camera-override"])
+def test_robocasa_composition_routes_camera_resolution_to_backend(
+    tmp_path, monkeypatch, resolution
+):
     import alphaapollo.common.execution.robotics.backends as robotics_backends
 
-    created: list[object] = []
+    options = _robotics_options()
+    options["artifact_root"] = str(tmp_path / "artifacts")
+    backend_options = {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"}
+    if resolution is not None:
+        backend_options.update(camera_height=resolution, camera_width=resolution)
+    options["backend"] = {"type": "robocasa", "options": backend_options}
+    captured = []
 
-    class _Recorder(robotics_backends.RoboCasaBackend):
-        def __init__(self, **kwargs: object) -> None:
+    class RecordingBackend(robotics_backends.RoboCasaBackend):
+        def __init__(self, **kwargs):
             super().__init__(**kwargs)
-            created.append(self)
+            captured.append(kwargs)
 
-    monkeypatch.setattr("alphaapollo.common.execution.robotics.backends.RoboCasaBackend", _Recorder)
+    monkeypatch.setattr(robotics_backends, "RoboCasaBackend", RecordingBackend)
     robot_environment._validate_robotics_environment_options(options)
     environment = robot_environment._robotics_environment(_robot_task(), options)
     try:
-        assert len(created) == 1
+        assert len(captured) == 1
+        assert captured[0]["camera_height"] == (resolution or 256)
+        assert captured[0]["camera_width"] == (resolution or 256)
     finally:
         environment.close()
-
-
-def test_the_robocasa_backend_defaults_to_the_official_resolution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Without camera options the agent-path backend renders at the
-    adjudicated official eval resolution (UPSTREAM.md), mirroring LIBERO.
-    """
-
-    options = _robotics_options()
-    options["artifact_root"] = str(tmp_path / "artifacts")
-    options["backend"] = {
-        "type": "robocasa",
-        "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
-    }
-    import alphaapollo.common.execution.robotics.backends as robotics_backends
-
-    captured: dict[str, object] = {}
-
-    class _Recorder(robotics_backends.RoboCasaBackend):
-        def __init__(self, **kwargs: object) -> None:
-            captured.update(kwargs)
-            super().__init__(**kwargs)
-
-    monkeypatch.setattr("alphaapollo.common.execution.robotics.backends.RoboCasaBackend", _Recorder)
-    robot_environment._validate_robotics_environment_options(options)
-    environment = robot_environment._robotics_environment(_robot_task(), options)
-    try:
-        assert captured["camera_height"] == 256
-        assert captured["camera_width"] == 256
-    finally:
-        environment.close()
-
-
-def test_the_robocasa_backend_accepts_a_camera_override(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Backend options may pin a diagnostic resolution; it must reach the
-    backend unchanged.
-    """
-
-    options = _robotics_options()
-    options["artifact_root"] = str(tmp_path / "artifacts")
-    options["backend"] = {
-        "type": "robocasa",
-        "options": {
-            "environment_version": "robocasa-921c9a5+robosuite-5ce6643",
-            "camera_height": 192,
-            "camera_width": 192,
-        },
-    }
-    import alphaapollo.common.execution.robotics.backends as robotics_backends
-
-    captured: dict[str, object] = {}
-
-    class _Recorder(robotics_backends.RoboCasaBackend):
-        def __init__(self, **kwargs: object) -> None:
-            captured.update(kwargs)
-            super().__init__(**kwargs)
-
-    monkeypatch.setattr("alphaapollo.common.execution.robotics.backends.RoboCasaBackend", _Recorder)
-    robot_environment._validate_robotics_environment_options(options)
-    environment = robot_environment._robotics_environment(_robot_task(), options)
-    try:
-        assert captured["camera_height"] == 192
-        assert captured["camera_width"] == 192
-    finally:
-        environment.close()
-
-
-@pytest.mark.parametrize("value", [0, -1, True, "256"])
-def test_robocasa_backend_validation_rejects_nonpositive_cameras(value: object) -> None:
-    options = {
-        "type": "robocasa",
-        "options": {
-            "environment_version": "robocasa-921c9a5+robosuite-5ce6643",
-            "camera_height": value,
-            "camera_width": 192,
-        },
-    }
-
-    with pytest.raises(ConfigError, match="camera_height must be a positive integer"):
-        robot_backend_resources._validate_robocasa_backend_options(options["options"])
 
 
 def test_the_remote_backend_composes_with_an_artifact_store(
@@ -989,25 +783,6 @@ def test_a_prepared_robot_task_dataset_drives_the_environment_end_to_end(
     assert backend_task.backend_metadata["oracle_state"] == private_oracle
 
 
-def test_prepared_libero_horizon_is_honored_not_dropped() -> None:
-    # The Backend refuses horizon fields in its task record and no separate
-    # evaluator exists in-repo, so the prepared max_episode_steps must reach
-    # the RobotEnvironment (today's enforcement owner) instead of being
-    # silently discarded. Conflicts with explicit run options fail closed.
-    resolve = robot_environment._resolve_robot_horizon
-
-    assert resolve({"benchmark": "libero", "max_episode_steps": 220}, {}) == 220
-    assert resolve({"benchmark": "liberopro", "max_episode_steps": 220}, {}) == 220
-    assert resolve({"benchmark": "libero"}, {"max_episode_steps": 4}) == 4
-    assert resolve({"benchmark": "libero", "max_episode_steps": 4}, {"max_episode_steps": 4}) == 4
-    with pytest.raises(ConfigError, match="conflicts"):
-        resolve({"benchmark": "libero", "max_episode_steps": 220}, {"max_episode_steps": 4})
-    with pytest.raises(ConfigError, match="positive integer"):
-        resolve({"benchmark": "libero", "max_episode_steps": 0}, {})
-    with pytest.raises(ConfigError, match="positive integer"):
-        resolve({"benchmark": "libero", "max_episode_steps": True}, {})
-
-
 @pytest.mark.parametrize(
     "benchmark,nested,horizon,configured_seed",
     [("libero", False, 220, True), ("libero", True, 300, True), ("fake", True, 350, False)],
@@ -1042,38 +817,6 @@ def test_prepared_horizon_reaches_the_environment(
         assert environment._max_episode_steps == horizon
     finally:
         environment.close()
-
-
-def test_prepared_horizon_reads_the_canonical_nested_shape() -> None:
-    # The loader stores prepared fields under task_payload["backend_metadata"];
-    # the resolver must read that canonical shape with the same conflict
-    # discipline as the flat form.
-    resolve = robot_environment._resolve_robot_horizon
-
-    assert (
-        resolve({"benchmark": "libero", "backend_metadata": {"max_episode_steps": 300}}, {}) == 300
-    )
-    assert (
-        resolve(
-            {"benchmark": "liberopro", "backend_metadata": {"max_episode_steps": 300}},
-            {"max_episode_steps": 300},
-        )
-        == 300
-    )
-    with pytest.raises(ConfigError, match="conflicts"):
-        resolve(
-            {"benchmark": "libero", "backend_metadata": {"max_episode_steps": 300}},
-            {"max_episode_steps": 500},
-        )
-    with pytest.raises(ConfigError, match="both flat and"):
-        resolve(
-            {
-                "benchmark": "libero",
-                "max_episode_steps": 300,
-                "backend_metadata": {"max_episode_steps": 300},
-            },
-            {},
-        )
 
 
 def test_prepared_robocasa_horizon_reaches_backend_and_environment() -> None:

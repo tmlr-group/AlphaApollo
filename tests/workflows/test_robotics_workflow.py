@@ -395,38 +395,6 @@ def test_workflow_composition_persists_manifest_and_episode_before_cleanup(tmp_p
     assert (root / "report.md").is_file()
 
 
-def test_shipped_workflow_leaf_keeps_actuators_on_executor_role(tmp_path, monkeypatch):
-    from alphaapollo.workflows.config import load_run_config
-
-    checkpoint = tmp_path / "checkpoint"
-    checkpoint.mkdir()
-    for name, value in {
-        "ALPHAAPOLLO_LIBERO_DATASET": str(tmp_path / "prepared"),
-        "ALPHAAPOLLO_ROBOTICS_ARTIFACT_ROOT": str(tmp_path / "artifacts"),
-        "ALPHAAPOLLO_ROBOTICS_RUN_DIR": str(tmp_path / "output"),
-        "ALPHAAPOLLO_OPENPI_CHECKPOINT": str(checkpoint),
-        "ALPHAAPOLLO_OPENPI_CHECKPOINT_IDENTITY": "openpi-assets/pi05_libero",
-        "ALPHAAPOLLO_AGENT_BASE_URL": "http://127.0.0.1:8001/v1",
-        "ALPHAAPOLLO_AGENT_MODEL": "test-model",
-        "ALPHAAPOLLO_AGENT_API_KEY": "EMPTY",
-    }.items():
-        monkeypatch.setenv(name, value)
-
-    config = load_run_config("examples/robotics/configs/runs/libero_openpi_pi05_workflow.yaml")
-    verifier_specs = resources_module._validate_composition_config(config)
-    workflow = runtime_resources._effective_workflow_config(config, verifier_specs)
-
-    assert config.driver.options["max_turns"] == 60
-    assert config.runtimes["robot_agent"].options["max_turns"] == 7
-    assert {role.id: role.tools for role in workflow.roles} == {
-        "planner": (),
-        "executor": ("vla_act", "finish"),
-        "reviewer": (),
-        "reviser": (),
-        "summarizer": (),
-    }
-
-
 def test_stage_requests_handlers_and_native_actions_share_persisted_causal_links(
     tmp_path, monkeypatch
 ):

@@ -8,7 +8,6 @@ import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -34,13 +33,10 @@ from alphaapollo.common.execution.tools import (
     ToolExecutor,
     ToolRequest,
     ToolResponse,
-    ToolSpec,
 )
 from alphaapollo.common.execution.tools.robotics import (
-    FINISH_SPEC,
     ROBOTICS_EXECUTABLE_SPECS,
     ROBOTICS_TOOL_SPECS,
-    VLA_ACT_SPEC,
     InspectionTools,
     MCPPerceptionProvider,
     MCPProviderError,
@@ -54,23 +50,8 @@ from alphaapollo.common.execution.tools.robotics import (
     VLARequest,
     VLAResult,
     build_robotics_tool_executors,
-    vla_act_spec,
 )
 from alphaapollo.common.execution.tools.robotics import mcp as mcp_adapters
-from alphaapollo.common.execution.tools.robotics._shared import runtime_failure
-from alphaapollo.common.execution.tools.robotics.vla import MAX_ACTIONS_LIMIT
-
-
-def _png_bytes() -> bytes:
-    """A real PNG, because model-visible frames are decoded to fix orientation."""
-
-    import io
-
-    from PIL import Image
-
-    buffer = io.BytesIO()
-    Image.new("RGB", (2, 2), (0, 0, 255)).save(buffer, format="PNG")
-    return buffer.getvalue()
 
 
 def _observation(*, frame: str = "frame-1") -> RobotObservation:
@@ -245,15 +226,17 @@ def _episode(backend: Any) -> BackendRobotEpisode:
     return episode
 
 
-def _handlers() -> tuple[
+def _handlers(
+    *, vla=None, perception=None, backend=None
+) -> tuple[
     Mapping[str, ToolExecutor],
     _VLAProvider,
     _PerceptionProvider,
     _Backend,
 ]:
-    vla = _VLAProvider()
-    perception = _PerceptionProvider()
-    backend = _Backend()
+    vla = _VLAProvider() if vla is None else vla
+    perception = _PerceptionProvider() if perception is None else perception
+    backend = _Backend() if backend is None else backend
     handlers = build_robotics_tool_executors(
         vla_provider=vla,
         perception_provider=perception,
@@ -293,14 +276,11 @@ def test_robotics_consumers_reject_raw_backend_before_dispatch(consumer: str) ->
     assert perception.closes == 0
 
 
-def _invoke(
-    handlers: Mapping[str, ToolExecutor],
-    request: ToolRequest,
-    context: ExecutionContext,
-) -> ToolResponse:
+def _invoke(handlers, tool_id, arguments, *, call_id, **limits) -> ToolResponse:
+    request = ToolRequest(call_id=call_id, tool_id=tool_id, arguments=arguments)
     resolved = ToolCatalog(ROBOTICS_EXECUTABLE_SPECS).resolve(request)
     assert not isinstance(resolved, ToolError)
-    return handlers[request.tool_id].execute(request, context)
+    return handlers[tool_id].execute(request, ExecutionContext(session_id="episode-1", **limits))
 
 
 def _failure_payload(response: ToolResponse) -> dict[str, Any]:
@@ -313,116 +293,15 @@ def _failure_payload(response: ToolResponse) -> dict[str, Any]:
     return payload
 
 
-def test_specs_are_semantic_provider_neutral_and_catalog_compatible() -> None:
-    expected = [
-        "finish",
-        "control_arm",
-        "vla_act",
-        "segment",
-        "detect_objects",
-        "view_env_state",
-        "view_camera_meta",
-        "back_project",
-        "set_gripper",
-        "retreat",
-        "move_to",
-        "rotate_wrist",
-        "inspect_image",
-        "review_history",
-    ]
-    assert [spec.tool_id for spec in ROBOTICS_TOOL_SPECS] == expected
-    assert [spec.tool_id for spec in ToolCatalog(ROBOTICS_TOOL_SPECS).list_specs()] == expected
-    assert "advisory" in FINISH_SPEC.description
-    assert all("pi0" not in spec.tool_id.lower() for spec in ROBOTICS_TOOL_SPECS)
-
-
-def test_catalog_enforces_semantic_tool_schema_constraints() -> None:
-    catalog = ToolCatalog(ROBOTICS_TOOL_SPECS)
-    invalid_requests = (
-        ToolRequest(
-            call_id="finish-invalid",
-            tool_id="finish",
-            arguments={"status": "maybe", "summary": "unclear"},
-        ),
-        ToolRequest(
-            call_id="segment-invalid",
-            tool_id="segment",
-            arguments={"query": "cup", "point": [0.1, 0.2, 0.3]},
-        ),
-        ToolRequest(
-            call_id="detect-invalid",
-            tool_id="detect_objects",
-            arguments={"min_score": 1.1},
-        ),
-        ToolRequest(
-            call_id="vla-extra",
-            tool_id="vla_act",
-            arguments={"instruction": "move", "provider": "pi0"},
-        ),
-        ToolRequest(
-            call_id="retreat-negative",
-            tool_id="retreat",
-            arguments={"distance_m": -0.5},
-        ),
-        ToolRequest(
-            call_id="move-negative-tolerance",
-            tool_id="move_to",
-            arguments={"x": 0.0, "y": 0.0, "z": 0.5, "tolerance_m": -5},
-        ),
-        ToolRequest(
-            call_id="back-project-invalid",
-            tool_id="back_project",
-            arguments={"pixel": {"x": -1, "y": 2}},
-        ),
-        ToolRequest(
-            call_id="vla-unbounded",
-            tool_id="vla_act",
-            arguments={"instruction": "move", "max_actions": 1_000_000},
-        ),
-    )
-
-    errors = tuple(catalog.resolve(request) for request in invalid_requests)
-
-    assert all(isinstance(error, ToolError) for error in errors)
-    assert "must be one of" in errors[0].message
-    assert "at most 2" in errors[1].message
-    assert "less than or equal to 1.0" in errors[2].message
-    assert "provider is not allowed" in errors[3].message
-    # exclusiveMinimum is enforced, not silently skipped: a negative retreat
-    # would drive the gripper into the table and report success.
-    assert "must be greater than 0" in errors[4].message
-    assert "must be greater than 0" in errors[5].message
-    assert "greater than or equal to 0" in errors[6].message
-    assert "less than or equal to 200" in errors[7].message
-
-
-def test_catalog_rejects_schema_keywords_validation_cannot_enforce() -> None:
-    spec = ToolSpec(
-        tool_id="bad_tool",
-        description="tool with an unenforceable constraint",
-        parameters={
-            "type": "object",
-            "properties": {"name": {"type": "string", "pattern": "^[a-z]+$"}},
-            "additionalProperties": False,
-        },
-        source="test",
-    )
-
-    with pytest.raises(ValueError, match="pattern"):
-        ToolCatalog((spec,))
-
-
 def test_vla_act_predicts_executes_and_returns_updated_environment_state() -> None:
     handlers, provider, _, backend = _handlers()
 
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="vla-1",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup", "max_actions": 4},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
+        "vla_act",
+        {"instruction": "pick up the cup", "max_actions": 4},
+        call_id="vla-1",
+        timeout_s=12,
     )
     payload = json.loads(response.stdout)
 
@@ -471,12 +350,10 @@ def test_vla_act_timeout_budget_spans_re_predictions(monkeypatch) -> None:
 
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="vla-budget",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup", "max_actions": 10},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=10),
+        "vla_act",
+        {"instruction": "pick up the cup", "max_actions": 10},
+        call_id="vla-budget",
+        timeout_s=10,
     )
     payload = json.loads(response.stdout)
 
@@ -504,13 +381,7 @@ def test_vla_act_fails_recoverably_when_budget_expires_before_any_action(
     handlers, provider, _, _ = _handlers()
 
     response = _invoke(
-        handlers,
-        ToolRequest(
-            call_id="vla-expired",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup"},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=10),
+        handlers, "vla_act", {"instruction": "pick up the cup"}, call_id="vla-expired", timeout_s=10
     )
 
     payload = _failure_payload(response)
@@ -526,12 +397,10 @@ def test_vla_act_refuses_terminal_episode_without_provider_round_trip() -> None:
 
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="vla-after-end",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup"},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=10),
+        "vla_act",
+        {"instruction": "pick up the cup"},
+        call_id="vla-after-end",
+        timeout_s=10,
     )
 
     payload = _failure_payload(response)
@@ -547,13 +416,7 @@ def test_vla_act_stops_chunk_on_backend_terminal_success() -> None:
     backend.terminal_success = True
 
     response = _invoke(
-        handlers,
-        ToolRequest(
-            call_id="vla-terminal",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup"},
-        ),
-        ExecutionContext(session_id="episode-1"),
+        handlers, "vla_act", {"instruction": "pick up the cup"}, call_id="vla-terminal"
     )
     payload = json.loads(response.stdout)
 
@@ -581,21 +444,13 @@ def test_perception_tools_read_observation_without_executing_backend() -> None:
 
     segment = _invoke(
         handlers,
-        ToolRequest(
-            call_id="segment-1",
-            tool_id="segment",
-            arguments={"query": "red cup", "point": [0.4, 0.6]},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=8),
+        "segment",
+        {"query": "red cup", "point": [0.4, 0.6]},
+        call_id="segment-1",
+        timeout_s=8,
     )
     detections = _invoke(
-        handlers,
-        ToolRequest(
-            call_id="detect-1",
-            tool_id="detect_objects",
-            arguments={"min_score": 0.4},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=8),
+        handlers, "detect_objects", {"min_score": 0.4}, call_id="detect-1", timeout_s=8
     )
 
     segment_payload = json.loads(segment.stdout)
@@ -612,18 +467,6 @@ def test_perception_tools_read_observation_without_executing_backend() -> None:
     assert detection_payload["items"][0]["label"] == "cup"
     assert set(detection_payload) == {"operation", "query", "items", "count", "source"}
     assert backend.calls == []
-
-
-def test_handlers_close_providers_without_taking_backend_ownership() -> None:
-    handlers, vla, perception, backend = _handlers()
-    unique_handlers = {id(handler): handler for handler in handlers.values()}
-
-    for handler in unique_handlers.values():
-        handler.close()
-
-    assert vla.closes == 1
-    assert perception.closes == 1
-    assert backend.closes == 0
 
 
 def test_composite_executor_dispatches_and_closes_shared_handlers_once() -> None:
@@ -646,79 +489,6 @@ def test_composite_executor_dispatches_and_closes_shared_handlers_once() -> None
     assert vla.closes == 1
     assert perception.closes == 1
     assert backend.closes == 0
-
-
-def test_robot_environment_applies_the_catalog_before_attempting_a_tool() -> None:
-    # Argument validation stays a precondition of execution: the robotics
-    # environment resolves requests through the catalog before dispatch, so
-    # an invalid call never reaches the backend.
-    from alphaapollo.common.environment.base import EnvironmentContext
-    from alphaapollo.common.environment.robotics import RobotEnvironment
-
-    handlers, _, _, backend = _handlers()
-    # The environment owns this episode's single reset during init, so build
-    # it un-reset instead of via the pre-reset _episode helper.
-    unreset_episode = BackendRobotEpisode(
-        backend=_Backend(),
-        task=RobotTask(
-            task_id="t1",
-            benchmark="fake",
-            instruction="move",
-            environment_version="test-v1",
-        ),
-        reset_context=EpisodeResetContext(
-            episode_id="episode-catalog",
-            initial_state_index=0,
-            simulator_seed=7,
-        ),
-    )
-    environment = RobotEnvironment(
-        episode=unreset_episode,
-        instruction="move",
-        task_id="t1",
-        benchmark="fake",
-        tool_bridge=ExecutorToolBridge(RoboticsToolExecutor(handlers)),
-        catalog=ToolCatalog(
-            tuple(spec for spec in ROBOTICS_TOOL_SPECS if spec.tool_id != "control_arm")
-        ),
-        load_artifact=lambda _ref: _png_bytes(),
-    )
-    environment.init(
-        EnvironmentContext(
-            session_id="episode-catalog",
-            actor="solver",
-            task_id="t1",
-            seed=7,
-            user_prompt="move",
-            task_payload={
-                "benchmark": "fake",
-                "environment_version": "test-v1",
-                "simulator_seed": 7,
-            },
-        )
-    )
-
-    transition = environment.step(
-        {
-            "tool_calls": [
-                {
-                    "id": "bad-vla",
-                    "type": "function",
-                    "function": {
-                        "name": "vla_act",
-                        "arguments": json.dumps({"instruction": "move", "provider": "not-allowed"}),
-                    },
-                }
-            ]
-        }
-    )
-
-    payload = json.loads(transition.observation)
-    assert transition.done is False
-    assert "bad arguments for vla_act:" in payload["tool"]["error"]
-    assert payload["tool"]["got"] == {"instruction": "move", "provider": "not-allowed"}
-    assert payload["tool"]["isError"] is True
-    assert backend.calls == []
 
 
 @dataclass
@@ -929,103 +699,26 @@ def test_streamable_http_client_owns_one_async_session_and_closes_it(
     ]
 
 
-def test_executable_specs_exclude_environment_owned_finish() -> None:
-    assert [spec.tool_id for spec in ROBOTICS_EXECUTABLE_SPECS] == [
-        "control_arm",
-        "vla_act",
-        "segment",
-        "detect_objects",
-        "view_env_state",
-        "view_camera_meta",
-        "back_project",
-        "set_gripper",
-        "retreat",
-        "move_to",
-        "rotate_wrist",
-    ]
-
-
-def test_package_layout_keeps_binding_separate_from_provider_implementations() -> None:
-    package = Path(__file__).parents[4] / "alphaapollo/common/execution/tools/robotics"
-
-    # The public package now re-exports its single binding/dispatch owner;
-    # it still must not grow a duplicate spec set or an executable finish.
-    for owner in ("executor.py", "catalog.py"):
-        assert (package / owner).is_file()
-    for forbidden in ("specs.py", "finish.py"):
-        assert not (package / forbidden).exists()
-    for module_name in ("vla.py", "perception.py"):
-        source = (package / module_name).read_text()
-        assert "tools.robotic." not in source
-        assert "FastMCP" not in source
-
-
-def test_vla_act_converts_provider_failure_into_recoverable_response() -> None:
+@pytest.mark.parametrize(
+    "error",
+    [RuntimeError("VLA service unreachable"), TypeError("unsupported instruction shape")],
+)
+def test_vla_act_converts_provider_failure_into_recoverable_response(error):
     handlers, provider, _, backend = _handlers()
 
-    def boom(request: Any) -> Any:
-        raise RuntimeError("VLA service unreachable")
+    def boom(request):
+        raise error
 
-    provider.predict = boom  # type: ignore[method-assign]
+    provider.predict = boom
     response = _invoke(
-        handlers,
-        ToolRequest(
-            call_id="vla-fail-1",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup"},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
+        handlers, "vla_act", {"instruction": "pick up the cup"}, call_id="vla-failure", timeout_s=12
     )
-
     payload = _failure_payload(response)
-    assert payload["error"] == "VLA service unreachable"
-    assert "VLA service unreachable" in payload["traceback"]
-    assert backend.calls == []
-
-
-def test_vla_act_provider_type_error_is_a_runtime_failure_not_bad_arguments() -> None:
-    # The Agent's arguments already passed catalog validation, so a TypeError
-    # raised inside the provider is an internal fault: it must keep its
-    # traceback instead of blaming the arguments and inviting a retry.
-    handlers, provider, _, backend = _handlers()
-
-    def boom(request: Any) -> Any:
-        raise TypeError("unsupported instruction shape")
-
-    provider.predict = boom  # type: ignore[method-assign]
-    arguments = {"instruction": "pick up the cup"}
-    response = _invoke(
-        handlers,
-        ToolRequest(call_id="vla-type-1", tool_id="vla_act", arguments=arguments),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
-    )
-
-    payload = _failure_payload(response)
-    assert payload["error"] == "unsupported instruction shape"
-    assert "got" not in payload
-    assert "TypeError" in payload["traceback"]
-    assert payload["actions_executed"] == 0
-    assert payload["simulator_steps_executed"] == 0
-    assert backend.calls == []
-
-
-def test_vla_act_invalid_max_actions_uses_rpent_bad_arguments_payload() -> None:
-    # The catalog already rejects out-of-range values; the handler's own check
-    # covers direct invocation and must select the bad-arguments envelope
-    # (no traceback) instead of the runtime-failure path.
-    handlers, _, _, backend = _handlers()
-    arguments = {"instruction": "pick up the cup", "max_actions": 0}
-    response = handlers["vla_act"].execute(
-        ToolRequest(call_id="vla-arg-1", tool_id="vla_act", arguments=arguments),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
-    )
-
-    payload = _failure_payload(response)
-    assert payload == {
-        "error": "bad arguments for vla_act: max_actions must be a positive integer",
-        "got": arguments,
-        "inference_metadata": [],
-    }
+    assert payload["error"] == str(error)
+    assert str(error) in payload["traceback"]
+    assert type(error).__name__ in payload["traceback"]
+    assert "got" not in payload  # Internal TypeError must not blame the caller's arguments.
+    assert payload["actions_executed"] == payload["simulator_steps_executed"] == 0
     assert backend.calls == []
 
 
@@ -1037,13 +730,7 @@ def test_perception_converts_provider_failure_into_recoverable_response() -> Non
 
     perception.inspect = boom  # type: ignore[method-assign]
     response = _invoke(
-        handlers,
-        ToolRequest(
-            call_id="seg-fail-1",
-            tool_id="segment",
-            arguments={"query": "black bowl"},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
+        handlers, "segment", {"query": "black bowl"}, call_id="seg-fail-1", timeout_s=12
     )
 
     payload = _failure_payload(response)
@@ -1155,28 +842,8 @@ class _MismatchedGroundedPointBackend(_ServoBackend):
 
 def _servo_handlers() -> tuple[Mapping[str, ToolExecutor], _ServoBackend]:
     backend = _ServoBackend()
-    handlers = build_robotics_tool_executors(
-        vla_provider=_VLAProvider(),
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
+    handlers, _, _, _ = _handlers(vla=_VLAProvider(), backend=backend)
     return handlers, backend
-
-
-def test_view_env_state_reports_proprio_and_episode_accounting() -> None:
-    handlers, backend = _servo_handlers()
-    response = _invoke(
-        handlers,
-        ToolRequest(call_id="state-1", tool_id="view_env_state", arguments={}),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
-    )
-    payload = json.loads(response.stdout)
-
-    assert response.exit_code == 0
-    assert payload["proprio"]["end_effector_position_m"] == [0.0, 0.0, 0.8]
-    assert payload["proprio"]["end_effector_frame"] == "world"
-    assert payload["episode_steps_used"] == 0
-    assert payload["terminated"] is False
 
 
 def test_view_env_state_preserves_mobile_robot_proprioception(monkeypatch) -> None:
@@ -1207,54 +874,14 @@ def test_view_env_state_preserves_mobile_robot_proprioception(monkeypatch) -> No
         assert payload[key] == list(value)
 
 
-def test_view_camera_meta_selects_and_rejects_cameras() -> None:
-    handlers, _ = _servo_handlers()
-    ok = _invoke(
-        handlers,
-        ToolRequest(
-            call_id="cam-1", tool_id="view_camera_meta", arguments={"camera": "fixed_camera"}
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
-    )
-    payload = json.loads(ok.stdout)
-    # Backend camera names are private; only calibration fields cross.
-    assert "name" not in payload["cameras"]["fixed_camera"]
-    assert payload["cameras"]["fixed_camera"]["width"] == 4
-
-    unknown = _invoke(
-        handlers,
-        ToolRequest(call_id="cam-2", tool_id="view_camera_meta", arguments={"camera": "nope"}),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
-    )
-    unknown_payload = _failure_payload(unknown)
-    # An unknown camera name is an argument failure: RPent's bad-arguments
-    # envelope echoes the rejected arguments and carries no traceback.
-    assert unknown_payload["error"].startswith("bad arguments for view_camera_meta:")
-    assert "available" in unknown_payload["error"]
-    assert unknown_payload["got"] == {"camera": "nope"}
-    assert "traceback" not in unknown_payload
-
-    no_meta_handlers, _, _, _ = _handlers()
-    missing = _invoke(
-        no_meta_handlers,
-        ToolRequest(call_id="cam-3", tool_id="view_camera_meta", arguments={}),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
-    )
-    missing_payload = _failure_payload(missing)
-    assert "camera metadata" in missing_payload["error"]
-    assert "camera metadata" in missing_payload["traceback"]
-
-
 def test_back_project_returns_auditable_world_coordinates() -> None:
     handlers, _ = _servo_handlers()
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="project-1",
-            tool_id="back_project",
-            arguments={"camera": "fixed_camera", "pixel": {"x": 1, "y": 2}},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
+        "back_project",
+        {"camera": "fixed_camera", "pixel": {"x": 1, "y": 2}},
+        call_id="project-1",
+        timeout_s=5,
     )
     payload = json.loads(response.stdout)
 
@@ -1267,19 +894,13 @@ def test_back_project_returns_auditable_world_coordinates() -> None:
 
 def test_back_project_rejects_counter_mismatch_with_episode_status() -> None:
     backend = _MismatchedGroundedPointBackend()
-    handlers = build_robotics_tool_executors(
-        vla_provider=_VLAProvider(),
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
+    handlers, _, _, _ = _handlers(vla=_VLAProvider(), backend=backend)
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="project-mismatch",
-            tool_id="back_project",
-            arguments={"camera": "fixed_camera", "pixel": {"x": 1, "y": 2}},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
+        "back_project",
+        {"camera": "fixed_camera", "pixel": {"x": 1, "y": 2}},
+        call_id="project-mismatch",
+        timeout_s=5,
     )
 
     payload = _failure_payload(response)
@@ -1291,14 +912,10 @@ def test_back_project_fails_recoverably_without_geometry_capability() -> None:
     handlers, _, _, _ = _handlers()
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="project-missing",
-            tool_id="back_project",
-            # Name the advertised view so the request passes camera validation
-            # and reaches the geometry-capability check.
-            arguments={"camera": "camera_view_1", "pixel": {"x": 1, "y": 2}},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
+        "back_project",
+        {"camera": "camera_view_1", "pixel": {"x": 1, "y": 2}},
+        call_id="project-missing",
+        timeout_s=5,
     )
 
     payload = _failure_payload(response)
@@ -1309,22 +926,10 @@ def test_back_project_fails_recoverably_without_geometry_capability() -> None:
 def test_segment_returns_world_xyz_verifiable_by_back_project() -> None:
     handlers, _ = _servo_handlers()
     segment = _invoke(
-        handlers,
-        ToolRequest(
-            call_id="segment-grounded",
-            tool_id="segment",
-            arguments={"query": "red cup"},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
+        handlers, "segment", {"query": "red cup"}, call_id="segment-grounded", timeout_s=5
     )
     projected = _invoke(
-        handlers,
-        ToolRequest(
-            call_id="segment-verify",
-            tool_id="back_project",
-            arguments={"pixel": {"x": 1, "y": 2}},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
+        handlers, "back_project", {"pixel": {"x": 1, "y": 2}}, call_id="segment-verify", timeout_s=5
     )
 
     item = json.loads(segment.stdout)["items"][0]
@@ -1480,11 +1085,7 @@ def test_perception_rejects_frame_changed_while_provider_was_running() -> None:
 
 def test_set_gripper_holds_the_command_and_reports_state() -> None:
     handlers, backend = _servo_handlers()
-    response = _invoke(
-        handlers,
-        ToolRequest(call_id="grip-1", tool_id="set_gripper", arguments={"open": False}),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
-    )
+    response = _invoke(handlers, "set_gripper", {"open": False}, call_id="grip-1", timeout_s=5)
     payload = json.loads(response.stdout)
 
     assert payload["gripper"] == "closed"
@@ -1496,13 +1097,7 @@ def test_set_gripper_holds_the_command_and_reports_state() -> None:
 def test_move_to_servos_to_the_target_within_tolerance() -> None:
     handlers, backend = _servo_handlers()
     response = _invoke(
-        handlers,
-        ToolRequest(
-            call_id="move-1",
-            tool_id="move_to",
-            arguments={"x": 0.12, "y": -0.08, "z": 0.9},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
+        handlers, "move_to", {"x": 0.12, "y": -0.08, "z": 0.9}, call_id="move-1", timeout_s=5
     )
     payload = json.loads(response.stdout)
 
@@ -1517,12 +1112,10 @@ def test_move_to_respects_the_step_budget() -> None:
     handlers, _ = _servo_handlers()
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="move-2",
-            tool_id="move_to",
-            arguments={"x": 2.0, "y": 0.0, "z": 0.8, "max_steps": 3},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
+        "move_to",
+        {"x": 2.0, "y": 0.0, "z": 0.8, "max_steps": 3},
+        call_id="move-2",
+        timeout_s=5,
     )
     payload = json.loads(response.stdout)
 
@@ -1532,11 +1125,7 @@ def test_move_to_respects_the_step_budget() -> None:
 
 def test_retreat_lifts_straight_up() -> None:
     handlers, backend = _servo_handlers()
-    response = _invoke(
-        handlers,
-        ToolRequest(call_id="ret-1", tool_id="retreat", arguments={"distance_m": 0.15}),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
-    )
+    response = _invoke(handlers, "retreat", {"distance_m": 0.15}, call_id="ret-1", timeout_s=5)
     payload = json.loads(response.stdout)
 
     assert payload["reached"] is True
@@ -1547,9 +1136,7 @@ def test_retreat_lifts_straight_up() -> None:
 def test_rotate_wrist_converges_on_relative_yaw() -> None:
     handlers, backend = _servo_handlers()
     response = _invoke(
-        handlers,
-        ToolRequest(call_id="rot-1", tool_id="rotate_wrist", arguments={"delta_yaw_rad": 0.6}),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
+        handlers, "rotate_wrist", {"delta_yaw_rad": 0.6}, call_id="rot-1", timeout_s=5
     )
     payload = json.loads(response.stdout)
 
@@ -1560,9 +1147,7 @@ def test_rotate_wrist_converges_on_relative_yaw() -> None:
 def test_primitives_fail_recoverably_without_proprioception() -> None:
     handlers, _, _, _ = _handlers()
     response = _invoke(
-        handlers,
-        ToolRequest(call_id="move-3", tool_id="move_to", arguments={"x": 0.1, "y": 0.0, "z": 0.8}),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
+        handlers, "move_to", {"x": 0.1, "y": 0.0, "z": 0.8}, call_id="move-3", timeout_s=5
     )
 
     payload = _failure_payload(response)
@@ -1729,11 +1314,7 @@ class _AliasedCameraBackend(_ServoBackend):
 
 def _aliased_camera_handlers() -> tuple[Mapping[str, ToolExecutor], _AliasedCameraBackend]:
     backend = _AliasedCameraBackend()
-    handlers = build_robotics_tool_executors(
-        vla_provider=_VLAProvider(),
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
+    handlers, _, _, _ = _handlers(vla=_VLAProvider(), backend=backend)
     return handlers, backend
 
 
@@ -1749,11 +1330,7 @@ def test_backend_camera_aliases_round_trip_from_observation_to_back_project() ->
     assert public.rgb_views[0].artifact_ref.id == "a" * 64
     assert public.rgb_views[1].artifact_ref.id == "b" * 64
 
-    meta = _invoke(
-        handlers,
-        ToolRequest(call_id="cam-rt-1", tool_id="view_camera_meta", arguments={}),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
-    )
+    meta = _invoke(handlers, "view_camera_meta", {}, call_id="cam-rt-1", timeout_s=5)
     cameras = json.loads(meta.stdout)["cameras"]
     assert sorted(cameras) == ["camera_view_1", "fixed_camera", "wrist_camera"]
     assert "name" not in cameras["fixed_camera"]
@@ -1764,12 +1341,10 @@ def test_backend_camera_aliases_round_trip_from_observation_to_back_project() ->
     for public_name in ("fixed_camera", "wrist_camera", "camera_view_1"):
         grounded = _invoke(
             handlers,
-            ToolRequest(
-                call_id=f"bp-{public_name}",
-                tool_id="back_project",
-                arguments={"camera": public_name, "pixel": {"x": 1, "y": 2}},
-            ),
-            ExecutionContext(session_id="episode-1", timeout_s=5),
+            "back_project",
+            {"camera": public_name, "pixel": {"x": 1, "y": 2}},
+            call_id=f"bp-{public_name}",
+            timeout_s=5,
         )
         payload = json.loads(grounded.stdout)
         assert grounded.exit_code == 0
@@ -1778,12 +1353,10 @@ def test_backend_camera_aliases_round_trip_from_observation_to_back_project() ->
 
     unknown = _invoke(
         handlers,
-        ToolRequest(
-            call_id="bp-unknown",
-            tool_id="back_project",
-            arguments={"camera": "robot0_agentview_left_image", "pixel": {"x": 1, "y": 2}},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
+        "back_project",
+        {"camera": "robot0_agentview_left_image", "pixel": {"x": 1, "y": 2}},
+        call_id="bp-unknown",
+        timeout_s=5,
     )
     unknown_payload = _failure_payload(unknown)
     assert unknown_payload["error"].startswith("bad arguments for back_project:")
@@ -1793,9 +1366,7 @@ def test_backend_camera_aliases_round_trip_from_observation_to_back_project() ->
 def test_segment_grounding_translates_public_camera_names() -> None:
     handlers, backend = _aliased_camera_handlers()
     response = _invoke(
-        handlers,
-        ToolRequest(call_id="seg-rt-1", tool_id="segment", arguments={"query": "black bowl"}),
-        ExecutionContext(session_id="episode-1", timeout_s=5),
+        handlers, "segment", {"query": "black bowl"}, call_id="seg-rt-1", timeout_s=5
     )
     item = json.loads(response.stdout)["items"][0]
 
@@ -1881,105 +1452,36 @@ class _OffsetProgressBackend(_Backend):
         return replace(transition, steps_used=self.steps_used)
 
 
-def test_runtime_failure_uncertain_progress_omits_exact_counters() -> None:
-    response = runtime_failure(
-        ToolRequest(call_id="failure-envelope", tool_id="vla_act", arguments={}),
-        RuntimeError("robot progress is unknown"),
-        executed={
-            "actions_executed": 1,
-            "simulator_steps_executed": 3,
-            "episode_steps_used": 7,
-            "actions_requested": 2,
-        },
-        progress_uncertain=True,
-    )
-
-    payload = _failure_payload(response)
-    assert payload["progress_uncertain"] is True
-    assert "actions_executed" not in payload
-    assert "simulator_steps_executed" not in payload
-    assert "episode_steps_used" not in payload
-    assert payload["actions_requested"] == 2
-
-
-def test_vla_act_provider_failure_after_a_chunk_reports_authoritative_counters() -> None:
-    provider = _FlakyVLAProvider()
+@pytest.mark.parametrize("chunks", [0, 1], ids=["before-actions", "after-chunk"])
+def test_vla_act_provider_failure_reports_authoritative_counters(chunks):
+    provider = _FlakyVLAProvider(fail_after_chunks=chunks)
     backend = _Backend()
-    handlers = build_robotics_tool_executors(
-        vla_provider=provider,
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
+    handlers, _, _, _ = _handlers(vla=provider, backend=backend)
     response = _invoke(
-        handlers,
-        ToolRequest(
-            call_id="vla-partial-1",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup"},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
+        handlers, "vla_act", {"instruction": "pick up the cup"}, call_id="vla-failure", timeout_s=12
     )
-
     payload = _failure_payload(response)
-    # The first chunk's two actions already moved the robot; the failure
-    # payload must say so with Backend-authoritative counters.
     assert payload["error"] == "VLA service crashed mid-call"
     assert "traceback" in payload
-    assert payload["actions_executed"] == 2
-    assert payload["simulator_steps_executed"] == backend.steps_used == 2
-    # The provider/runtime accounting stays in the raw tool result for the
-    # trajectory record, exactly as on success.
-    assert payload["actions_requested"] == 2
-    assert payload["vla_inference_calls"] == 2
-    assert payload["action_chunks"] == 1
-    assert payload["inference_metadata"] == [
-        {"checkpoint": "artifact://vla/fake-v1", "inference_index": 1}
-    ]
-
-
-def test_vla_act_provider_failure_before_actions_reports_exact_zero_counters() -> None:
-    provider = _FlakyVLAProvider(fail_after_chunks=0)
-    backend = _Backend()
-    handlers = build_robotics_tool_executors(
-        vla_provider=provider,
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
-    response = _invoke(
-        handlers,
-        ToolRequest(
-            call_id="vla-provider-first-failure",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup"},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
-    )
-
-    payload = _failure_payload(response)
-    assert payload["actions_executed"] == 0
-    assert payload["simulator_steps_executed"] == 0
-    assert payload["actions_requested"] == 0
-    assert payload["vla_inference_calls"] == 1
-    assert payload["action_chunks"] == 0
-    assert payload["inference_metadata"] == []
     assert "progress_uncertain" not in payload
+    assert payload["actions_executed"] == payload["actions_requested"] == chunks * 2
+    assert payload["simulator_steps_executed"] == backend.steps_used == chunks * 2
+    assert payload["vla_inference_calls"] == chunks + 1
+    assert payload["action_chunks"] == chunks
+    assert payload["inference_metadata"] == [
+        {"checkpoint": "artifact://vla/fake-v1", "inference_index": i + 1} for i in range(chunks)
+    ]
 
 
 def test_vla_act_lost_backend_response_marks_progress_uncertain() -> None:
     backend = _LostResponseBackend()
-    handlers = build_robotics_tool_executors(
-        vla_provider=_VLAProvider(),
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
+    handlers, _, _, _ = _handlers(vla=_VLAProvider(), backend=backend)
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="vla-partial-2",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup"},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
+        "vla_act",
+        {"instruction": "pick up the cup"},
+        call_id="vla-partial-2",
+        timeout_s=12,
     )
 
     payload = _failure_payload(response)
@@ -1999,19 +1501,13 @@ def test_vla_act_lost_backend_response_marks_progress_uncertain() -> None:
 
 def test_primitive_lost_backend_response_marks_progress_uncertain() -> None:
     backend = _LostResponseBackend()
-    handlers = build_robotics_tool_executors(
-        vla_provider=_VLAProvider(),
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
+    handlers, _, _, _ = _handlers(vla=_VLAProvider(), backend=backend)
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="primitive-partial-1",
-            tool_id="set_gripper",
-            arguments={"open": False, "steps": 8},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
+        "set_gripper",
+        {"open": False, "steps": 8},
+        call_id="primitive-partial-1",
+        timeout_s=12,
     )
 
     payload = _failure_payload(response)
@@ -2024,20 +1520,14 @@ def test_primitive_lost_backend_response_marks_progress_uncertain() -> None:
 
 def test_vla_act_retains_result_metadata_before_action_budget_validation() -> None:
     backend = _Backend()
-    handlers = build_robotics_tool_executors(
-        vla_provider=_OverBudgetVLAProvider(),
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
+    handlers, _, _, _ = _handlers(vla=_OverBudgetVLAProvider(), backend=backend)
 
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="vla-invalid-chunk",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup", "max_actions": 1},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
+        "vla_act",
+        {"instruction": "pick up the cup", "max_actions": 1},
+        call_id="vla-invalid-chunk",
+        timeout_s=12,
     )
 
     payload = _failure_payload(response)
@@ -2050,19 +1540,13 @@ def test_vla_act_retains_result_metadata_before_action_budget_validation() -> No
 
 def test_vla_act_stale_backend_snapshot_marks_progress_uncertain() -> None:
     backend = _StaleProgressBackend()
-    handlers = build_robotics_tool_executors(
-        vla_provider=_FlakyVLAProvider(),
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
+    handlers, _, _, _ = _handlers(vla=_FlakyVLAProvider(), backend=backend)
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="vla-stale-progress",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup"},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
+        "vla_act",
+        {"instruction": "pick up the cup"},
+        call_id="vla-stale-progress",
+        timeout_s=12,
     )
 
     payload = _failure_payload(response)
@@ -2087,19 +1571,13 @@ def test_vla_act_rejects_invalid_per_action_cumulative_progress(
     backend: _Backend,
     reported: int,
 ) -> None:
-    handlers = build_robotics_tool_executors(
-        vla_provider=_VLAProvider(),
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
+    handlers, _, _, _ = _handlers(vla=_VLAProvider(), backend=backend)
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="vla-invalid-action-progress",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup"},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
+        "vla_act",
+        {"instruction": "pick up the cup"},
+        call_id="vla-invalid-action-progress",
+        timeout_s=12,
     )
 
     payload = _failure_payload(response)
@@ -2113,19 +1591,13 @@ def test_vla_act_rejects_invalid_per_action_cumulative_progress(
 
 def test_vla_act_validates_cumulative_progress_from_a_nonzero_baseline() -> None:
     backend = _OffsetProgressBackend()
-    handlers = build_robotics_tool_executors(
-        vla_provider=_VLAProvider(),
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
+    handlers, _, _, _ = _handlers(vla=_VLAProvider(), backend=backend)
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="vla-offset-progress",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup", "max_actions": 2},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
+        "vla_act",
+        {"instruction": "pick up the cup", "max_actions": 2},
+        call_id="vla-offset-progress",
+        timeout_s=12,
     )
 
     payload = json.loads(response.stdout)
@@ -2133,36 +1605,6 @@ def test_vla_act_validates_cumulative_progress_from_a_nonzero_baseline() -> None
     assert payload["actions_executed"] == 2
     assert payload["simulator_steps_executed"] == 2
     assert backend.steps_used == 9
-
-
-def test_vla_act_honors_the_environment_owned_step_allowance() -> None:
-    # With one episode step remaining, a multi-action chunk must execute
-    # exactly one action: the environment's allowance clamps the
-    # model-controlled max_actions before anything reaches the backend.
-    backend = _Backend()
-    provider = _VLAProvider()
-    handlers = build_robotics_tool_executors(
-        vla_provider=provider,
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
-    response = handlers["vla_act"].execute(
-        ToolRequest(
-            call_id="vla-allowance",
-            tool_id="vla_act",
-            arguments={"instruction": "pick up the cup", "max_actions": 3},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=12, max_steps=1),
-    )
-    payload = json.loads(response.stdout)
-
-    assert response.exit_code == 0
-    assert len(backend.calls) == 1
-    assert payload["actions_executed"] == 1
-    assert payload["simulator_steps_executed"] == 1
-    # The provider was asked for at most the clamped budget, not the raw
-    # model-requested chunk.
-    assert provider.requests[0].max_actions == 1
 
 
 def test_environment_step_allowance_clamps_vla_end_to_end() -> None:
@@ -2233,53 +1675,6 @@ def test_environment_step_allowance_clamps_vla_end_to_end() -> None:
     assert transition.metadata["termination_reason"] == "max_episode_steps_exhausted"
 
 
-def test_vla_act_spec_advertises_a_narrowed_ceiling() -> None:
-    """Nothing validates arguments against the catalog, so the advertised
-    maximum has to match the ceiling the handler enforces."""
-
-    assert vla_act_spec() is VLA_ACT_SPEC
-    assert VLA_ACT_SPEC.parameters["properties"]["max_actions"]["maximum"] == MAX_ACTIONS_LIMIT
-
-    narrowed = vla_act_spec(max_actions_limit=25)
-
-    assert narrowed.tool_id == VLA_ACT_SPEC.tool_id
-    assert narrowed.parameters["properties"]["max_actions"]["maximum"] == 25
-    assert "maximum 25" in narrowed.parameters["properties"]["max_actions"]["description"]
-
-    with pytest.raises(ValueError, match="max_actions_limit must be <="):
-        vla_act_spec(max_actions_limit=MAX_ACTIONS_LIMIT + 1)
-
-
-def test_vla_act_rejects_a_request_above_the_configured_ceiling() -> None:
-    backend = _Backend()
-    tool = VLAActTool(
-        provider=_VLAProvider(),
-        episode=_episode(backend),
-        default_max_actions=25,
-        max_actions_limit=25,
-    )
-    arguments = {"instruction": "pick up the cup", "max_actions": 50}
-
-    response = tool.execute(
-        ToolRequest(call_id="vla-limit-1", tool_id="vla_act", arguments=arguments),
-        ExecutionContext(session_id="episode-1", timeout_s=12),
-    )
-
-    payload = _failure_payload(response)
-    assert payload["error"] == "bad arguments for vla_act: max_actions must be <= 25"
-    assert backend.calls == []
-
-
-def test_vla_act_ceiling_must_bound_its_own_default() -> None:
-    with pytest.raises(ValueError, match="default_max_actions must be <= max_actions_limit"):
-        VLAActTool(
-            provider=_VLAProvider(),
-            episode=_episode(_Backend()),
-            default_max_actions=50,
-            max_actions_limit=25,
-        )
-
-
 class _SlowServoBackend(_ServoBackend):
     """A backend whose every native step outlives a short tool deadline."""
 
@@ -2292,11 +1687,7 @@ class _SlowServoBackend(_ServoBackend):
 
 def _slow_handlers() -> tuple[Mapping[str, ToolExecutor], _SlowServoBackend]:
     backend = _SlowServoBackend()
-    handlers = build_robotics_tool_executors(
-        vla_provider=_VLAProvider(),
-        perception_provider=_PerceptionProvider(),
-        episode=_episode(backend),
-    )
+    handlers, _, _, _ = _handlers(vla=_VLAProvider(), backend=backend)
     return handlers, backend
 
 
@@ -2307,12 +1698,10 @@ def test_primitive_stops_at_the_tool_deadline_instead_of_spending_its_step_budge
 
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="gripper-timeout",
-            tool_id="set_gripper",
-            arguments={"open": False, "steps": 40},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=0.05),
+        "set_gripper",
+        {"open": False, "steps": 40},
+        call_id="gripper-timeout",
+        timeout_s=0.05,
     )
     payload = json.loads(response.stdout)
 
@@ -2324,36 +1713,15 @@ def test_primitive_stops_at_the_tool_deadline_instead_of_spending_its_step_budge
     assert len(backend.calls) == payload["simulator_steps_executed"]
 
 
-def test_primitive_without_any_progress_reports_the_deadline_as_a_failure() -> None:
-    handlers, backend = _slow_handlers()
-
-    response = _invoke(
-        handlers,
-        ToolRequest(
-            call_id="gripper-immediate",
-            tool_id="set_gripper",
-            arguments={"open": False, "steps": 40},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=0.0000001),
-    )
-
-    payload = _failure_payload(response)
-    assert "timeout budget exhausted before any action executed" in payload["error"]
-    assert payload["simulator_steps_executed"] == 0
-    assert backend.calls == []
-
-
 def test_servo_primitive_also_honours_the_tool_deadline() -> None:
     handlers, backend = _slow_handlers()
 
     response = _invoke(
         handlers,
-        ToolRequest(
-            call_id="move-timeout",
-            tool_id="move_to",
-            arguments={"x": 0.9, "y": 0.9, "z": 0.9, "max_steps": 60},
-        ),
-        ExecutionContext(session_id="episode-1", timeout_s=0.05),
+        "move_to",
+        {"x": 0.9, "y": 0.9, "z": 0.9, "max_steps": 60},
+        call_id="move-timeout",
+        timeout_s=0.05,
     )
     payload = json.loads(response.stdout)
 

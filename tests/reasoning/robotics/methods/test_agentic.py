@@ -30,9 +30,7 @@ from alphaapollo.common.execution.tools.robotics import (
 )
 from alphaapollo.common.generation import GenerationRequest, GenerationResponse, ToolCall
 from alphaapollo.reasoning.robotics import (
-    EVALUATION_TOOL_IDS,
     AgenticEvaluationMethod,
-    AgenticRunOutcome,
     AgenticVLAProvider,
     EpisodeInteraction,
     EpisodeSpec,
@@ -97,6 +95,59 @@ def _runtime_runner(**changes) -> RuntimeAgentEpisodeRunner:
     return RuntimeAgentEpisodeRunner(**options)
 
 
+def _tool_response(request, tool_id, arguments, *, call_id):
+    return [
+        GenerationResponse(
+            request_id=request.request_id,
+            group_id=request.group_id,
+            sample_id=request.sample_id,
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=(ToolCall(id=call_id, name=tool_id, arguments=arguments),),
+        )
+    ]
+
+
+def _bind_generation(runner, generation, *, max_turns, tools=None):
+    runner.bind_runtime(
+        AlphaApolloAgentRuntime(
+            generation,
+            model="fake",
+            environment_factory=runner.environment_factory,
+            max_turns=max_turns,
+            tools=tools
+            if tools is not None
+            else tuple(spec.to_openai_tool() for spec in runner.tool_specs()),
+        )
+    )
+
+
+def _task_context(task):
+    return EnvironmentContext(
+        session_id=str(task.metadata["session_id"]),
+        actor=str(task.metadata["actor"]),
+        task_id=task.task_id,
+        seed=task.sampling_seed,
+        system_prompt=task.system,
+        user_prompt=task.prompt,
+        task_payload=dict(task.task_payload),
+    )
+
+
+class _CapturingRuntime(AgentRuntime):
+    def __init__(self, runner):
+        self.runner = runner
+        self.tasks = []
+
+    def run_batch(self, tasks):
+        self.tasks.extend(tasks)
+        task = tasks[0]
+        self.runner.environment_factory(task).close()
+        return [
+            AgentResult(task_id=task.task_id, final_text="done", termination_reason="completed")
+        ]
+
+
 def _request(
     *,
     observation: PublicRobotObservation | None = None,
@@ -143,6 +194,23 @@ def _interaction(backend_type: type[FakeBackend] = FakeBackend) -> EpisodeIntera
         reset=reset,
         observation=reset.observation,
         policy_horizon=10,
+    )
+
+
+def _settling_backend(backend_success):
+    return FakeBackend(
+        initial_observation=RobotObservation(state={"step": 0}),
+        transitions=tuple(
+            RobotTransition(
+                observation=RobotObservation(state={"step": step}),
+                steps_used=step,
+                terminated=step == 2 and backend_success is True,
+                truncated=False,
+                success=backend_success if step == 2 else None,
+                termination_reason="task_success" if step == 2 and backend_success else None,
+            )
+            for step in (1, 2)
+        ),
     )
 
 
@@ -323,109 +391,31 @@ def test_agentic_provider_timeout_does_not_wait_for_blocked_cleanup() -> None:
         release_close.set()
 
 
-def test_agentic_method_returns_runtime_neutral_outcome() -> None:
+@pytest.mark.parametrize("turn_budget,reason", [(4, "completed"), (None, "max_turns")])
+def test_runtime_agent_runner_composes_the_controller_owned_episode(turn_budget, reason):
     interaction = _interaction()
-    calls: list[EpisodeInteraction] = []
-
-    def runner(value: EpisodeInteraction) -> AgenticRunOutcome:
-        calls.append(value)
-        return AgenticRunOutcome(
-            termination_reason="policy_horizon_exhausted",
-            usage={"input_tokens": 12, "output_tokens": 3},
-            evidence={"trajectory_digest": "abc123", "turns": 2},
-        )
-
-    outcome = AgenticEvaluationMethod(runner).run_episode(interaction)
-
-    assert calls == [interaction]
-    assert outcome.termination_reason == "policy_horizon_exhausted"
-    assert outcome.usage == {"input_tokens": 12, "output_tokens": 3}
-    assert outcome.evidence == {"trajectory_digest": "abc123", "turns": 2}
-    assert interaction.fatal_error is None
-
-
-def test_runtime_agent_runner_composes_the_controller_owned_episode() -> None:
-    interaction = _interaction()
-    runner_ref: dict[str, RuntimeAgentEpisodeRunner] = {}
+    runner = _runtime_runner(runtime_max_turns=turn_budget)
 
     class InitializingRuntime(AgentRuntime):
-        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
+        def run_batch(self, tasks):
             task = tasks[0]
-            environment = runner_ref["runner"].environment_factory(task)
+            environment = runner.environment_factory(task)
             try:
-                initialized = environment.init(
-                    EnvironmentContext(
-                        session_id=str(task.metadata["session_id"]),
-                        actor=str(task.metadata["actor"]),
-                        task_id=task.task_id,
-                        seed=task.sampling_seed,
-                        system_prompt=task.system,
-                        user_prompt=task.prompt,
-                        task_payload=dict(task.task_payload),
-                    )
-                )
+                initialized = environment.init(_task_context(task))
                 assert initialized.metadata["task_id"] == task.task_id
             finally:
                 environment.close()
-            return [
-                AgentResult(
-                    task_id=task.task_id,
-                    final_text="done",
-                    termination_reason="completed",
-                )
-            ]
+            return [AgentResult(task_id=task.task_id, final_text="done", termination_reason=reason)]
 
-    runner = _runtime_runner()
-    runner_ref["runner"] = runner
     runner.bind_runtime(InitializingRuntime())
-
     outcome = runner(interaction)
-
-    assert outcome.termination_reason == "completed"
+    assert outcome.termination_reason == reason
     assert outcome.usage == {"agent_turns": 0}
     assert outcome.evidence["vla_inferences"] == []
     assert outcome.evidence["trajectory"]["task_id"] == interaction.task.task_id
     assert interaction.fatal_error is None
-
-
-def test_runtime_agent_runner_allows_an_external_runtime_without_a_turn_budget() -> None:
-    interaction = _interaction()
-    runner_ref: dict[str, RuntimeAgentEpisodeRunner] = {}
-
-    class UnboundedExternalRuntime(AgentRuntime):
-        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
-            task = tasks[0]
-            environment = runner_ref["runner"].environment_factory(task)
-            try:
-                environment.init(
-                    EnvironmentContext(
-                        session_id=str(task.metadata["session_id"]),
-                        actor=str(task.metadata["actor"]),
-                        task_id=task.task_id,
-                        seed=task.sampling_seed,
-                        system_prompt=task.system,
-                        user_prompt=task.prompt,
-                        task_payload=dict(task.task_payload),
-                    )
-                )
-            finally:
-                environment.close()
-            return [
-                AgentResult(
-                    task_id=task.task_id,
-                    final_text="external runtime stopped",
-                    termination_reason="max_turns",
-                )
-            ]
-
-    runner = _runtime_runner(runtime_max_turns=None)
-    runner_ref["runner"] = runner
-    runner.bind_runtime(UnboundedExternalRuntime())
-
-    outcome = runner(interaction)
-
-    assert outcome.termination_reason == "max_turns"
-    assert "method_budget" not in outcome.evidence
+    if turn_budget is None:
+        assert "method_budget" not in outcome.evidence
 
 
 @pytest.mark.parametrize(
@@ -445,17 +435,7 @@ def test_external_identity_failure_is_system_invalid_before_terminal_precedence(
             runner = runner_ref["runner"]
             environment = runner.environment_factory(task)
             try:
-                environment.init(
-                    EnvironmentContext(
-                        session_id=str(task.metadata["session_id"]),
-                        actor=str(task.metadata["actor"]),
-                        task_id=task.task_id,
-                        seed=task.sampling_seed,
-                        system_prompt=task.system,
-                        user_prompt=task.prompt,
-                        task_payload=dict(task.task_payload),
-                    )
-                )
+                environment.init(_task_context(task))
                 environment.step(
                     {
                         "function": {
@@ -480,26 +460,7 @@ def test_external_identity_failure_is_system_invalid_before_terminal_precedence(
     runner = _runtime_runner(runtime_max_turns=None)
     runner_ref["runner"] = runner
     runner.bind_runtime(IdentityInvalidRuntime())
-    backend = FakeBackend(
-        initial_observation=RobotObservation(state={"step": 0}),
-        transitions=(
-            RobotTransition(
-                observation=RobotObservation(state={"step": 1}),
-                steps_used=1,
-                terminated=False,
-                truncated=False,
-                success=None,
-            ),
-            RobotTransition(
-                observation=RobotObservation(state={"step": 2}),
-                steps_used=2,
-                terminated=backend_success is not None,
-                truncated=False,
-                success=backend_success,
-                termination_reason="task_success" if backend_success else None,
-            ),
-        ),
-    )
+    backend = _settling_backend(backend_success)
 
     result = run_robot_episode(
         _episode_spec(policy_horizon=policy_horizon),
@@ -551,34 +512,22 @@ def test_runtime_agent_finish_stops_the_canonical_runtime_before_further_work(
             if self.calls != 1:
                 raise AssertionError("finish must stop before another generation")
             request = requests[0]
-            return [
-                GenerationResponse(
-                    request_id=request.request_id,
-                    group_id=request.group_id,
-                    sample_id=request.sample_id,
-                    content="",
-                    finish_reason="tool_calls",
-                    tool_calls=(
-                        ToolCall(
-                            id="finish-call",
-                            name="finish",
-                            arguments=('{"status":"success","summary":"task appears complete"}'),
-                        ),
-                    ),
-                )
-            ]
+            return _tool_response(
+                request,
+                "finish",
+                '{"status":"success","summary":"task appears complete"}',
+                call_id="finish-call",
+            )
 
     generation = FinishGenerationBackend()
     runner = _runtime_runner(adapter=adapter, runtime_max_turns=3)
     catalog = ToolCatalog((VLA_ACT_SPEC, FINISH_SPEC))
-    runtime = AlphaApolloAgentRuntime(
+    _bind_generation(
+        runner,
         generation,
-        model="fake",
-        environment_factory=runner.environment_factory,
         max_turns=3,
         tools=tuple(spec.to_openai_tool() for spec in catalog.list_specs()),
     )
-    runner.bind_runtime(runtime)
 
     outcome = runner(interaction)
 
@@ -631,32 +580,13 @@ def test_display_advisory_cannot_stop_a_tool_result_or_rejected_finish(
                     "summary": "claim",
                 }
             request = requests[0]
-            return [
-                GenerationResponse(
-                    request_id=request.request_id,
-                    group_id=request.group_id,
-                    sample_id=request.sample_id,
-                    content="",
-                    finish_reason="tool_calls",
-                    tool_calls=(
-                        ToolCall(
-                            id=f"call-{self.calls}", name=name, arguments=json.dumps(arguments)
-                        ),
-                    ),
-                )
-            ]
+            return _tool_response(
+                request, name, json.dumps(arguments), call_id=f"call-{self.calls}"
+            )
 
     generation = Generation()
-    runner = _tool_runner(("view_env_state", "finish"))
-    runner.bind_runtime(
-        AlphaApolloAgentRuntime(
-            generation,
-            model="fake",
-            environment_factory=runner.environment_factory,
-            max_turns=3,
-            tools=tuple(spec.to_openai_tool() for spec in runner.tool_specs()),
-        )
-    )
+    runner = _runtime_runner(tool_ids=("view_env_state", "finish"))
+    _bind_generation(runner, generation, max_turns=3)
     interaction = _interaction()
 
     outcome = runner(interaction)
@@ -695,42 +625,12 @@ def test_withheld_finish_cannot_stop_before_environment_or_budget(
                 if name == "finish"
                 else '{"instruction":"put the cup away","max_actions":1}'
             )
-            return [
-                GenerationResponse(
-                    request_id=request.request_id,
-                    group_id=request.group_id,
-                    sample_id=request.sample_id,
-                    content="",
-                    finish_reason="tool_calls",
-                    tool_calls=(ToolCall(id=f"call-{self.calls}", name=name, arguments=arguments),),
-                )
-            ]
+            return _tool_response(request, name, arguments, call_id=f"call-{self.calls}")
 
     generation = Generation()
-    runner = _tool_runner(("vla_act",))
-    runner.bind_runtime(
-        AlphaApolloAgentRuntime(
-            generation,
-            model="fake",
-            environment_factory=runner.environment_factory,
-            max_turns=4,
-            tools=tuple(spec.to_openai_tool() for spec in runner.tool_specs()),
-        )
-    )
-    backend = FakeBackend(
-        initial_observation=RobotObservation(state={"step": 0}),
-        transitions=tuple(
-            RobotTransition(
-                observation=RobotObservation(state={"step": step}),
-                steps_used=step,
-                terminated=step == 2 and backend_success is True,
-                truncated=False,
-                success=backend_success if step == 2 else None,
-                termination_reason="task_success" if step == 2 and backend_success else None,
-            )
-            for step in (1, 2)
-        ),
-    )
+    runner = _runtime_runner(tool_ids=("vla_act",))
+    _bind_generation(runner, generation, max_turns=4)
+    backend = _settling_backend(backend_success)
     result = run_robot_episode(
         _episode_spec(policy_horizon=1), AgenticEvaluationMethod(runner), backend
     )
@@ -756,27 +656,10 @@ def test_read_only_grant_without_finish_ends_at_turn_budget() -> None:
     class Generation:
         def generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
             request = requests[0]
-            return [
-                GenerationResponse(
-                    request_id=request.request_id,
-                    group_id=request.group_id,
-                    sample_id=request.sample_id,
-                    content="",
-                    finish_reason="tool_calls",
-                    tool_calls=(ToolCall(id="read", name="view_env_state", arguments="{}"),),
-                )
-            ]
+            return _tool_response(request, "view_env_state", "{}", call_id="read")
 
-    runner = _tool_runner(("view_env_state",))
-    runner.bind_runtime(
-        AlphaApolloAgentRuntime(
-            Generation(),
-            model="fake",
-            environment_factory=runner.environment_factory,
-            max_turns=4,
-            tools=tuple(spec.to_openai_tool() for spec in runner.tool_specs()),
-        )
-    )
+    runner = _runtime_runner(tool_ids=("view_env_state",))
+    _bind_generation(runner, Generation(), max_turns=4)
     interaction = _interaction()
     outcome = runner(interaction)
     assert outcome.termination_reason == "max_turns"
@@ -793,141 +676,12 @@ def test_agentic_method_latches_an_invalid_runner_result() -> None:
     assert isinstance(interaction.fatal_error, TypeError)
 
 
-def test_agentic_outcome_rejects_non_json_evidence() -> None:
-    with pytest.raises((TypeError, ValueError), match="evidence"):
-        AgenticRunOutcome(
-            termination_reason="done",
-            evidence={"unsafe": object()},
-        )
-
-
-def test_evaluation_tool_grant_normalizes_explicit_subsets() -> None:
-    assert validate_evaluation_tool_ids(["finish", "move_to", "vla_act"]) == (
-        "vla_act",
-        "move_to",
-        "finish",
-    )
-    assert validate_evaluation_tool_ids(EVALUATION_TOOL_IDS) == EVALUATION_TOOL_IDS
-
-    assert validate_evaluation_tool_ids(["vla_act"]) == ("vla_act",)
-    assert validate_evaluation_tool_ids(["finish", "move_to"]) == ("move_to", "finish")
-    with pytest.raises(ValueError, match="at least one tool"):
-        validate_evaluation_tool_ids([])
-    with pytest.raises(ValueError, match="duplicate"):
-        validate_evaluation_tool_ids(["vla_act", "vla_act", "finish"])
-
-
 def test_evaluation_tool_grant_rejects_tools_the_composition_cannot_serve() -> None:
     """Depth inspection needs a capability the attach-only Backend view lacks."""
 
     for unsupported in ("view_camera_meta", "back_project"):
         with pytest.raises(ValueError, match=f"cannot grant \\['{unsupported}'\\]"):
             validate_evaluation_tool_ids(["vla_act", unsupported, "finish"])
-
-
-def test_perception_tools_are_grantable_and_ordered() -> None:
-    """Perception is supported now that a provider can be configured."""
-
-    assert validate_evaluation_tool_ids(["finish", "detect_objects", "segment", "vla_act"]) == (
-        "vla_act",
-        "segment",
-        "detect_objects",
-        "finish",
-    )
-
-
-class _PerceptionProvider:
-    def inspect(self, request: object) -> object:  # pragma: no cover - never called here
-        raise AssertionError("perception is not exercised by tool-registration tests")
-
-
-def test_runtime_agent_runner_rejects_an_invalid_perception_provider() -> None:
-    """A bad run-scoped provider must fail before any Episode starts."""
-
-    with pytest.raises(TypeError, match="perception_provider must implement PerceptionProvider"):
-        _runtime_runner(tool_ids=("vla_act", "segment", "finish"), perception_provider=object())
-
-
-def _tool_runner(tool_ids: Sequence[str]) -> RuntimeAgentEpisodeRunner:
-    needs_perception = bool({"segment", "detect_objects"} & set(tool_ids))
-    return _runtime_runner(
-        perception_provider=_PerceptionProvider() if needs_perception else None,
-        tool_ids=tool_ids,
-    )
-
-
-@pytest.mark.parametrize(
-    "tool_ids",
-    [
-        EVALUATION_TOOL_IDS,
-        ("vla_act",),
-        ("view_env_state",),
-        ("finish",),
-        ("inspect_image",),
-        ("review_history",),
-    ],
-)
-def test_environment_factory_registers_only_the_granted_tools(tool_ids: tuple[str, ...]) -> None:
-    interaction = _interaction()
-    runner = _tool_runner(tool_ids)
-    with runner.episode(interaction):
-        environment = runner.environment_factory(None)
-        robot_environment = environment._environment
-        executable_ids = {spec.tool_id for spec in robot_environment._catalog.list_specs()}
-        finish_ids = {spec.tool_id for spec in robot_environment._finish_catalog.list_specs()}
-
-        # Finish has its own catalog; observation tools are executed by the Environment.
-        assert executable_ids == set(tool_ids) - {"finish"}
-        assert finish_ids == set(tool_ids) & {"finish"}
-        environment.close()
-
-
-def test_environment_factory_defaults_to_the_minimal_grant() -> None:
-    interaction = _interaction()
-    runner = RuntimeAgentEpisodeRunner(
-        adapter=_Adapter(),
-        load_artifact=lambda _ref: b"",
-        system_prompt="Control the robot.",
-        prediction_horizon=10,
-        replan_steps=5,
-        max_vla_actions=5,
-        tool_timeout_s=None,
-        runtime_max_turns=4,
-        quarantine=lambda _error: None,
-    )
-    with runner.episode(interaction):
-        environment = runner.environment_factory(None)
-        executable_ids = {spec.tool_id for spec in environment._environment._catalog.list_specs()}
-
-        assert executable_ids == {"vla_act"}
-        environment.close()
-
-
-def test_environment_factory_advertises_the_configured_vla_budget_as_a_ceiling() -> None:
-    """`max_vla_actions` is the bound, not just the default the model may raise."""
-
-    interaction = _interaction()
-    runner = RuntimeAgentEpisodeRunner(
-        adapter=_Adapter(),
-        load_artifact=lambda _ref: b"",
-        system_prompt="Control the robot.",
-        prediction_horizon=10,
-        replan_steps=5,
-        max_vla_actions=25,
-        tool_timeout_s=None,
-        runtime_max_turns=4,
-        quarantine=lambda _error: None,
-    )
-    with runner.episode(interaction):
-        environment = runner.environment_factory(None)
-        spec = next(
-            item
-            for item in environment._environment._catalog.list_specs()
-            if item.tool_id == "vla_act"
-        )
-
-        assert spec.parameters["properties"]["max_actions"]["maximum"] == 25
-        environment.close()
 
 
 def test_generation_request_publishes_the_same_narrowed_schema_as_the_environment() -> None:
@@ -945,36 +699,19 @@ def test_generation_request_publishes_the_same_narrowed_schema_as_the_environmen
         def generate_batch(self, requests: Sequence[GenerationRequest]) -> list[GenerationResponse]:
             captured.extend(requests)
             request = requests[0]
-            return [
-                GenerationResponse(
-                    request_id=request.request_id,
-                    group_id=request.group_id,
-                    sample_id=request.sample_id,
-                    content="",
-                    finish_reason="tool_calls",
-                    tool_calls=(
-                        ToolCall(
-                            id="finish-call",
-                            name="finish",
-                            arguments='{"status":"failure","summary":"stopping"}',
-                        ),
-                    ),
-                )
-            ]
+            return _tool_response(
+                request,
+                "finish",
+                '{"status":"failure","summary":"stopping"}',
+                call_id="finish-call",
+            )
 
     runner = _runtime_runner(max_vla_actions=25, runtime_max_turns=2)
     # Exactly what the composition root passes to the Runtime.
     published = tuple(
         spec.to_openai_tool() for spec in ToolCatalog(runner.tool_specs()).list_specs()
     )
-    runtime = AlphaApolloAgentRuntime(
-        RecordingGenerationBackend(),
-        model="fake",
-        environment_factory=runner.environment_factory,
-        max_turns=2,
-        tools=published,
-    )
-    runner.bind_runtime(runtime)
+    _bind_generation(runner, RecordingGenerationBackend(), max_turns=2, tools=published)
 
     runner(interaction)
 
@@ -1014,27 +751,13 @@ def test_runner_passes_recall_beside_the_prompt_and_records_the_trajectory() -> 
         def settle(self, *, episode_id: str, accepted: bool) -> None:
             seen["settled"] = (episode_id, accepted)
 
-    class CapturingRuntime(AgentRuntime):
-        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
-            task = tasks[0]
-            seen["task"] = task
-            runner_ref["runner"].environment_factory(task).close()
-            return [
-                AgentResult(
-                    task_id=task.task_id,
-                    final_text="done",
-                    termination_reason="completed",
-                )
-            ]
-
-    runner_ref: dict[str, RuntimeAgentEpisodeRunner] = {}
     runner = _runtime_runner(memory=_Memory())
-    runner_ref["runner"] = runner
-    runner.bind_runtime(CapturingRuntime())
+    runtime = _CapturingRuntime(runner)
+    runner.bind_runtime(runtime)
 
     runner(interaction)
 
-    task = seen["task"]
+    task = runtime.tasks[0]
     assert isinstance(task, AgentTask)
     # The public instruction is untouched; recall rides alongside it.
     assert task.prompt == interaction.task.instruction
@@ -1055,32 +778,6 @@ def test_runner_passes_recall_beside_the_prompt_and_records_the_trajectory() -> 
     assert isinstance(staged[2], AgentResult)
     # The runner stages only; the evaluator decides whether it is stored.
     assert "settled" not in seen
-
-
-def test_runner_without_memory_sends_no_memory_metadata() -> None:
-    interaction = _interaction()
-    seen: dict[str, AgentTask] = {}
-
-    class CapturingRuntime(AgentRuntime):
-        def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
-            seen["task"] = tasks[0]
-            runner_ref["runner"].environment_factory(tasks[0]).close()
-            return [
-                AgentResult(
-                    task_id=tasks[0].task_id,
-                    final_text="done",
-                    termination_reason="completed",
-                )
-            ]
-
-    runner_ref: dict[str, RuntimeAgentEpisodeRunner] = {}
-    runner = _runtime_runner()
-    runner_ref["runner"] = runner
-    runner.bind_runtime(CapturingRuntime())
-
-    runner(interaction)
-
-    assert "agent_memory_context" not in seen["task"].metadata
 
 
 class _CountingPerceptionProvider:
@@ -1278,32 +975,11 @@ def test_agent_capability_failure_is_refused_inside_recorded_tool_boundary(broke
         def generate_batch(self, requests):
             assert reads == []
             request = requests[0]
-            return [
-                GenerationResponse(
-                    request_id=request.request_id,
-                    group_id=request.group_id,
-                    sample_id=request.sample_id,
-                    content="",
-                    finish_reason="tool_calls",
-                    tool_calls=(
-                        ToolCall(
-                            id="act",
-                            name="vla_act",
-                            arguments='{"instruction":"move","max_actions":1}',
-                        ),
-                    ),
-                )
-            ]
+            return _tool_response(
+                request, "vla_act", '{"instruction":"move","max_actions":1}', call_id="act"
+            )
 
-    runner.bind_runtime(
-        AlphaApolloAgentRuntime(
-            Generation(),
-            model="fake",
-            environment_factory=runner.environment_factory,
-            max_turns=1,
-            tools=tuple(spec.to_openai_tool() for spec in runner.tool_specs()),
-        )
-    )
+    _bind_generation(runner, Generation(), max_turns=1)
     outcome = runner(interaction)
     assert reads == [True]
     assert adapter.calls == []

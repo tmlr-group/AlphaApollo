@@ -148,6 +148,7 @@ def test_managed_service_uses_packaged_resources_outside_the_checkout(
     owned = deployment._start_managed_openpi(spec)
     assert owned is not None
     try:
+        assert os.getsid(owned.process.pid) == owned.process.pid
         assert owned.process.wait(timeout=10) == 23
     finally:
         owned.close()

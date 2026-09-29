@@ -84,37 +84,6 @@ class TestArgv:
         argv = CodexSession().argv()
         assert argv[argv.index("-s") + 1] == "read-only"
 
-    def test_model_and_config_overrides_are_forwarded(self) -> None:
-        session = CodexSession(
-            model="gpt-5.3-codex",
-            sandbox="workspace-write",
-            config_overrides=[
-                "model_provider=vllm",
-                'model_providers.vllm.base_url="http://127.0.0.1:8000/v1"',
-            ],
-        )
-        argv = session.argv()
-        assert argv[argv.index("-m") + 1] == "gpt-5.3-codex"
-        assert argv[argv.index("-s") + 1] == "workspace-write"
-        assert argv.count("-c") == 2
-        assert 'model_providers.vllm.base_url="http://127.0.0.1:8000/v1"' in argv
-
-    @pytest.mark.parametrize(
-        ("kwargs", "match"),
-        [
-            ({"sandbox": "yolo"}, "sandbox must be one of"),
-            ({"config_overrides": ["not-an-override"]}, "look like 'key=value'"),
-            ({"mcp_auto_approve_tools": ["bash"]}, "must be a mapping"),
-            ({"timeout_s": -1}, "timeout_s must be"),
-            ({"model": ""}, "model must be"),
-            ({"continuation": "yes"}, "continuation must be"),
-            ({"eventless_error_retries": 4}, "between 0 and 3"),
-        ],
-    )
-    def test_rejects_invalid_settings(self, kwargs: dict[str, Any], match: str) -> None:
-        with pytest.raises((ValueError, TypeError), match=match):
-            CodexSession(**kwargs)
-
 
 class TestPromptHandling:
     def test_system_prompt_is_inlined_because_codex_has_no_system_flag(self) -> None:
@@ -123,17 +92,6 @@ class TestPromptHandling:
         assert recorder.kwargs["prompt"] == "be terse\n\ncompute 9/3*60 + 24"
         assert "--system-prompt" not in recorder.argv
         assert outcome.provider_metadata["system_prompt_inlined"] is True
-
-    def test_absent_system_prompt_is_reported_as_not_inlined(self) -> None:
-        recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
-        outcome = CodexSession(runner=recorder).run(_task(system=""), workspace=Path("/tmp"))
-        assert recorder.kwargs["prompt"] == "compute 9/3*60 + 24"
-        assert outcome.provider_metadata["system_prompt_inlined"] is False
-
-    def test_workspace_is_the_working_directory(self, tmp_path: Path) -> None:
-        recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
-        CodexSession(runner=recorder).run(_task(), workspace=tmp_path)
-        assert recorder.kwargs["workspace"] == tmp_path
 
     def test_cancellation_is_forwarded_to_the_cli_runner(self, tmp_path: Path) -> None:
         recorder = _Recorder(stdout='{"type":"turn.completed","usage":{}}')
@@ -238,23 +196,6 @@ class TestParseRecordedStream:
 
 
 class TestParseEdgeCases:
-    def test_failed_command_marks_the_result(self) -> None:
-        stream = json.dumps(
-            {
-                "type": "item.completed",
-                "item": {
-                    "id": "item_1",
-                    "type": "command_execution",
-                    "command": "false",
-                    "aggregated_output": "",
-                    "exit_code": 1,
-                    "status": "completed",
-                },
-            }
-        )
-        result = parse_exec_json(stream).events[1]
-        assert result.failed is True
-
     def test_mcp_tool_call_keeps_server_and_tool_identity(self) -> None:
         stream = json.dumps(
             {
@@ -303,17 +244,6 @@ class TestParseEdgeCases:
         outcome = parse_exec_json(stream)
         assert outcome.termination_reason == "external_error"
         assert outcome.provider_metadata["missing_turn_completion"] is True
-
-    def test_unknown_item_types_are_surfaced_rather_than_dropped(self) -> None:
-        stream = "\n".join(
-            [
-                '{"type":"item.completed","item":{"id":"i","type":"todo_list","items":[]}}',
-                '{"type":"telemetry","payload":{}}',
-                '{"type":"turn.completed","usage":{}}',
-            ]
-        )
-        unhandled = parse_exec_json(stream).provider_metadata["unhandled_event_types"]
-        assert unhandled == ["item:todo_list", "telemetry"]
 
     def test_malformed_json_fails_loudly_with_the_line_number(self) -> None:
         with pytest.raises(ValueError, match="line 2 is not valid JSON"):

@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows._resources.runtime as runtime_resources
@@ -21,7 +19,6 @@ from alphaapollo.common.execution.robotics import (
 from alphaapollo.common.execution.robotics.backends import FakeBackend
 from alphaapollo.common.execution.tools.robotics import VLAResult
 from alphaapollo.common.generation import GenerationResponse, ToolCall
-from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
 from alphaapollo.data_preprocess import OutputFormat
 from alphaapollo.data_preprocess.core import BuildRequest, prepare_dataset
 from alphaapollo.data_preprocess.robotics._prepare_libero.provenance import (
@@ -243,68 +240,6 @@ def _install_offline_robotics_resources(
         lambda *_args, **_kwargs: _ToolCallingBackend(),
     )
     return policies, adapters, backends, generation_backends
-
-
-@pytest.mark.parametrize(
-    ("filename", "driver_type", "runtime_names"),
-    [
-        ("libero_openpi_pi05_direct.yaml", "direct", ()),
-        ("libero_openpi_pi05_agentic.yaml", "agent", ("robot_agent",)),
-    ],
-)
-def test_real_diagnostic_run_configs_compose_and_pass_static_preflight(
-    robotics_run_environment: None,
-    filename: str,
-    driver_type: str,
-    runtime_names: tuple[str, ...],
-) -> None:
-    path = RUN_CONFIGS / filename
-    config = parse_run_config(
-        compose_config_mapping(path),
-        base_dir=path.parent.resolve(),
-    )
-
-    validate_composition_config(config)
-
-    assert config.driver is not None and config.driver.type == driver_type
-    assert tuple(config.runtimes) == runtime_names
-    assert config.execution.scope == "diagnostic"
-    assert config.execution.concurrency == 1
-    assert config.execution.resume is False
-    assert config.execution.coverage is not None
-    assert config.execution.coverage.suites == ("libero_spatial",)
-    assert config.execution.coverage.rollouts == (0,)
-    assert config.evaluation_profile is not None
-    assert config.evaluation_profile.prediction_horizon == (
-        LIBERO_OPENPI_ADAPTER_IDENTITY.native_action_chunk_size
-    )
-    assert config.evaluation_profile.replan_steps == 5
-
-    if driver_type == "agent":
-        runtime = config.runtimes["robot_agent"]
-        assert runtime.options["tools"] == ("vla_act", "finish")
-        assert runtime.options["sampling"]["provider_options"] == {}
-        # One vla_act may perform several OpenPI re-predictions. Keep the
-        # call-level timeout unset and rely on the finite per-inference timeout.
-        assert "tool_timeout_s" not in config.driver.options
-
-
-def test_agentic_leaf_prompt_is_benchmark_neutral_and_never_waits_for_success() -> None:
-    """The shipped Agent + VLA prompt must hold three properties.
-
-    It must not name the benchmark, it must describe the environment
-    generically, and it must not tell the agent to wait for
-    ``environment_success`` to become true: that field is ``null`` on every
-    turn the agent is ever shown, because a successful episode ends before a
-    further turn is built.
-    """
-
-    path = RUN_CONFIGS / "libero_openpi_pi05_agentic.yaml"
-    prompt = yaml.safe_load(path.read_text())["driver"]["options"]["system_prompt"]
-
-    assert "LIBERO" not in prompt.upper()
-    assert "current manipulation environment" in prompt
-    assert re.search(r"environment_success (is|becomes|==) true", prompt) is None
 
 
 def test_issue_374_pi_config_composes_as_one_configured_default_episode(

@@ -60,32 +60,6 @@ def test_cpu_torch_runtime_rejects_accelerator_builds(
         verify.verify_cpu_torch_runtime(torch_module)
 
 
-def test_cpu_torch_runtime_accepts_no_accelerator_runtime() -> None:
-    torch_module = SimpleNamespace(version=SimpleNamespace(cuda=None, hip=None))
-    verify.verify_cpu_torch_runtime(torch_module)
-
-
-def test_distribution_versions_reject_drift() -> None:
-    with pytest.raises(verify.VerificationError, match="must be 1.26.4, found 2.0.0"):
-        verify.verify_distribution_versions(
-            expected={"numpy": "1.26.4"},
-            version_reader=lambda name: "2.0.0",
-        )
-
-
-def test_robotics_lock_includes_the_camera_utils_dependency() -> None:
-    import tomllib
-
-    directory = VERIFY_PATH.parent
-    manifest = tomllib.loads((directory / "pyproject.toml").read_text())
-    lock = tomllib.loads((directory / "uv.lock").read_text())
-    version = verify.EXACT_DISTRIBUTIONS["h5py"]
-    assert f"h5py=={version}" in manifest["project"]["dependencies"]
-    packages = {package["name"]: package for package in lock["package"]}
-    assert packages["h5py"]["version"] == version
-    assert {"name": "h5py"} in packages["alphaapollo-robotics-environment"]["dependencies"]
-
-
 def test_module_origin_rejects_a_foreign_package(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

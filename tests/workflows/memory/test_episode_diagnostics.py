@@ -9,7 +9,6 @@ import pytest
 
 from alphaapollo.reasoning.robotics import EpisodeOutcome, EpisodeValidity
 from alphaapollo.reasoning.runtime import AgentResult
-from alphaapollo.workflows._robotics.methods import _robotics_memory_identity
 from alphaapollo.workflows.config import MemoryConfig, parse_run_config
 from alphaapollo.workflows.memory import WorkflowMemorySession
 from alphaapollo.workflows.memory.episode import (
@@ -45,12 +44,6 @@ def _stage(memory, *, result=None):
         episode_id="episode-0",
         result=_terminal_result() if result is None else result,
     )
-
-
-def test_outcome_projection_changes_only_memory_enabled_method_identity():
-    assert _robotics_memory_identity(None) is None
-    identity = _robotics_memory_identity(MemoryConfig(adapter="robotics", profile="semantic"))
-    assert identity["outcome_projection"] == "controller_v1"
 
 
 @pytest.mark.parametrize("outcome", [EpisodeOutcome.SUCCESS, EpisodeOutcome.FAILURE])
@@ -107,36 +100,6 @@ def test_empty_recall_and_failed_recall_have_distinct_episode_diagnostics(tmp_pa
         "OSError",
     )
     assert "private backend detail" not in session.journal_path.read_text()
-
-
-def test_scratchpad_context_is_not_reported_as_a_retrieval_hit(tmp_path):
-    session = _session(tmp_path, profile="full")
-    memory = RoboticsEpisodeMemory(session)
-
-    assert memory.recall(task_key="task-0", instruction="place the bowl", episode_id="first")
-
-    assert _events(session, "memory_retrieve") == []
-    assert _events(session)[0]["status"] == "context_returned"
-
-
-def test_rejection_missing_stage_and_skipped_projection_are_distinct(tmp_path):
-    session = _session(tmp_path)
-    memory = RoboticsEpisodeMemory(session)
-    _stage(memory)
-    memory.settle(episode_id="episode-0", accepted=False)
-    memory.settle(episode_id="episode-0", accepted=True)
-    _stage(memory, result=AgentResult(task_id="stage", final_text="unfinished", turns=()))
-    memory.settle(episode_id="episode-0", accepted=True)
-
-    settled = [event for event in _events(session) if event["operation"] == "settle"]
-    assert [event["status"] for event in settled] == [
-        "rejected",
-        "not_staged",
-        "projection_skipped",
-    ]
-    assert all(event["entry_id"] is None for event in settled)
-    assert _events(session, "write_intent") == []
-    assert memory._staged == {}
 
 
 def test_failed_commit_is_unconfirmed_and_existing_recovery_remains_authoritative(

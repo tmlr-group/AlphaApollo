@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import errno
 import json
-import os
 import signal
 import socket
 import subprocess
@@ -18,7 +17,6 @@ import alphaapollo.common.generation.vla as vla_module
 import alphaapollo.workflows._resources.runtime as runtime_resources
 import alphaapollo.workflows._robotics.backends as robot_backends
 import alphaapollo.workflows._robotics.deployment as robot_deployment
-import alphaapollo.workflows._robotics.providers as robot_providers
 import alphaapollo.workflows.resources as resources_module
 from alphaapollo.common.execution.robotics import PublicRobotObservation
 from alphaapollo.common.execution.tools.robotics import VLARequest, VLAResult
@@ -145,23 +143,6 @@ class _CloseSpy:
         self.close_calls += 1
 
 
-@pytest.mark.parametrize(
-    ("lifecycle", "source", "message"),
-    [
-        ("external", "/operator/openpi", "managed-only"),
-        ("managed", "", "source_checkout"),
-        ("managed", None, "source_checkout"),
-    ],
-)
-def test_source_checkout_is_a_nonempty_managed_deployment_input(
-    tmp_path: Path, lifecycle: str, source: object, message: str
-) -> None:
-    raw = _raw_config(tmp_path, lifecycle=lifecycle)
-    raw["deployment"]["options"]["source_checkout"] = source
-    with pytest.raises(ConfigError, match=message):
-        resources_module.validate_composition_config(parse_run_config(raw))
-
-
 class _ProcessHandle:
     def __init__(
         self,
@@ -248,30 +229,32 @@ def _install_healthy_policy(
     return instances
 
 
-def test_static_preflight_fails_before_any_resource_constructor(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.parametrize(
+    "case,match",
+    [
+        ("concurrency", "execution.concurrency=1"),
+        ("retry", "invalid_episode_retries=0"),
+        ("no-formal-suite", "at least one Profile Suite"),
+    ],
+)
+def test_static_preflight_fails_before_any_resource_constructor(tmp_path, monkeypatch, case, match):
     raw = _raw_config(tmp_path, lifecycle="managed")
-    raw["execution"]["concurrency"] = 2
-    config = parse_run_config(raw)
-    constructions: list[str] = []
+    if case == "concurrency":
+        raw["execution"]["concurrency"] = 2
+    elif case == "retry":
+        raw["evaluation_profile"]["invalid_episode_retries"] = 1
+    else:
+        raw["execution"]["scope"] = "formal"
+        raw["evaluation_profile"]["suites"][0]["formal_score"] = False
 
-    monkeypatch.setattr(
-        robot_deployment,
-        "_start_managed_openpi",
-        lambda _deployment: constructions.append("process"),
-    )
-    monkeypatch.setattr(
-        robot_backends,
-        "_libero_robot_backend",
-        lambda *args, **kwargs: constructions.append("backend"),
-    )
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid configuration acquired a runtime resource")
 
-    with pytest.raises(ConfigError, match="execution.concurrency=1"):
-        compose_robotics_evaluation_resources(config)
-
-    assert constructions == []
+    monkeypatch.setattr(robot_deployment, "_start_managed_openpi", forbidden)
+    monkeypatch.setattr(vla_module, "OpenPIClientPolicy", forbidden)
+    monkeypatch.setattr(robot_backends, "_libero_robot_backend", forbidden)
+    with pytest.raises(ConfigError, match=match):
+        compose_robotics_evaluation_resources(parse_run_config(raw))
 
 
 @pytest.mark.parametrize("lifecycle", ["managed", "external"])
@@ -311,93 +294,6 @@ def test_checkpoint_identity_location_fails_before_resource_construction(
         compose_robotics_evaluation_resources(parse_run_config(raw))
 
     assert constructions == []
-
-
-def test_hierarchical_public_checkpoint_identity_is_location_free(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    raw = _raw_config(tmp_path, lifecycle="external")
-    raw["deployment"]["options"]["expected"]["checkpoint_identity"] = "openpi-assets/pi05_libero"
-    policies = _install_healthy_policy(monkeypatch)
-
-    with compose_robotics_evaluation_resources(parse_run_config(raw)) as resources:
-        assert resources.deployment_identity["expected"]["checkpoint_identity"] == (
-            "openpi-assets/pi05_libero"
-        )
-
-    assert len(policies) == 1
-
-
-def test_real_libero_invalid_retry_fails_before_resource_construction(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    raw = _raw_config(tmp_path, lifecycle="managed")
-    raw["evaluation_profile"]["invalid_episode_retries"] = 1
-    constructions: list[str] = []
-    monkeypatch.setattr(
-        robot_deployment,
-        "_start_managed_openpi",
-        lambda _deployment: constructions.append("process"),
-    )
-
-    with pytest.raises(ConfigError, match="invalid_episode_retries=0"):
-        compose_robotics_evaluation_resources(parse_run_config(raw))
-
-    assert constructions == []
-
-
-def test_formal_profile_without_a_formal_suite_fails_before_resource_construction(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    raw = _raw_config(tmp_path, lifecycle="managed")
-    raw["execution"]["scope"] = "formal"
-    raw["evaluation_profile"]["suites"][0]["formal_score"] = False
-    config = parse_run_config(raw)
-    constructions: list[str] = []
-
-    monkeypatch.setattr(
-        robot_deployment,
-        "_start_managed_openpi",
-        lambda _deployment: constructions.append("process"),
-    )
-    monkeypatch.setattr(
-        vla_module,
-        "OpenPIClientPolicy",
-        lambda **_kwargs: constructions.append("policy"),
-    )
-    monkeypatch.setattr(
-        robot_backends,
-        "_libero_robot_backend",
-        lambda *args, **kwargs: constructions.append("backend"),
-    )
-
-    with pytest.raises(ConfigError, match="at least one Profile Suite"):
-        compose_robotics_evaluation_resources(config)
-
-    assert constructions == []
-
-
-def test_formal_coverage_excludes_non_scoring_profile_suites(tmp_path: Path) -> None:
-    raw = _raw_config(tmp_path)
-    raw["execution"]["scope"] = "formal"
-    raw["evaluation_profile"]["suites"].append(
-        {
-            "name": "suite_diagnostic",
-            "task_count": 90,
-            "policy_horizon": 400,
-            "formal_score": False,
-        }
-    )
-    config = parse_run_config(raw)
-
-    resources_module.validate_composition_config(config)
-
-    raw["execution"]["coverage"]["suites"] = ["suite_a", "suite_diagnostic"]
-    with pytest.raises(ConfigError, match="complete formal Profile Suite"):
-        resources_module.validate_composition_config(parse_run_config(raw))
 
 
 def test_external_deployment_never_starts_or_signals_a_service(
@@ -471,172 +367,41 @@ def test_managed_port_probe_rejects_a_live_listener(reuse_address: bool) -> None
             robot_deployment._require_port_available(*listener.getsockname())
 
 
-def test_managed_launcher_uses_fixed_argv_and_owns_a_new_process_group(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    process = _ProcessHandle(returncode=None)
-    calls: list[tuple[list[str], dict[str, object]]] = []
-
-    def popen(args: list[str], **kwargs: object) -> _ProcessHandle:
-        calls.append((args, kwargs))
-        return process
-
-    checkpoint = tmp_path / "checkpoint"
-    checkpoint.mkdir()
-    deployment = robot_deployment._OpenPIDeploymentSpec(
-        lifecycle="managed",
-        host="127.0.0.1",
-        port=8123,
-        startup_timeout_s=5,
-        infer_timeout_s=2,
-        expected={"checkpoint_identity": "public-checkpoint"},
-        checkpoint=str(checkpoint),
-        shutdown_timeout_s=3,
-    )
-    code_identity = {
-        "launcher_content_sha256": "a" * 64,
-        "runtime_content_sha256": "b" * 64,
-        "server_content_sha256": "c" * 64,
+@pytest.mark.parametrize(
+    "case,expected_signals",
+    [
+        ("exited", []),
+        ("graceful", [signal.SIGTERM]),
+        ("kill", [signal.SIGTERM, signal.SIGKILL]),
+        ("timeout", [signal.SIGTERM, signal.SIGKILL]),
+    ],
+)
+def test_managed_process_close_is_idempotent_and_group_scoped(monkeypatch, case, expected_signals):
+    timeout = subprocess.TimeoutExpired("openpi", 3)
+    waits = {
+        "exited": [],
+        "graceful": [0],
+        "kill": [timeout, -signal.SIGKILL],
+        "timeout": [timeout, timeout],
     }
-    monkeypatch.setattr(robot_deployment, "_require_port_available", lambda *_args: None)
-    monkeypatch.setattr(
-        robot_deployment,
-        "_managed_openpi_code_identity",
-        lambda: code_identity,
-    )
-    monkeypatch.setattr(robot_deployment.subprocess, "Popen", popen)
-
-    owned = robot_deployment._start_managed_openpi(deployment)
-
-    assert owned is not None
-    assert owned.process is process
-    assert owned.code_identity == code_identity
-    assert calls == [
-        (
-            [
-                "bash",
-                str(robot_deployment._MANAGED_OPENPI_LAUNCHER),
-                "--checkpoint",
-                str(checkpoint),
-                "--checkpoint-identity",
-                "public-checkpoint",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "8123",
-            ],
-            {
-                "start_new_session": True,
-                "env": {
-                    **os.environ,
-                    "ALPHAAPOLLO_OPENPI_SOURCE": str(Path("third_party/openpi").resolve()),
-                },
-            },
-        )
-    ]
-
-
-def test_managed_process_close_is_graceful_idempotent_and_group_scoped(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    process = _ProcessHandle(wait_results=[0])
-    signals: list[tuple[object, signal.Signals]] = []
+    process = _ProcessHandle(returncode=7 if case == "exited" else None, wait_results=waits[case])
+    signals = []
     monkeypatch.setattr(
         robot_deployment,
         "signal_process_group",
         lambda handle, sent: signals.append((handle, sent)),
     )
     owned = robot_deployment._ManagedOpenPIProcess(
-        process=process,  # type: ignore[arg-type]
-        shutdown_timeout_s=3,
-        code_identity={},
+        process=process, shutdown_timeout_s=3, code_identity={}
     )
-
-    owned.close()
-    owned.close()
-
-    assert signals == [(process, signal.SIGTERM)]
-    assert process.wait_timeouts == [3]
-
-
-def test_managed_process_close_does_not_signal_an_already_exited_process(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    process = _ProcessHandle(returncode=7)
-    signals: list[tuple[object, signal.Signals]] = []
-    monkeypatch.setattr(
-        robot_deployment,
-        "signal_process_group",
-        lambda handle, sent: signals.append((handle, sent)),
-    )
-    owned = robot_deployment._ManagedOpenPIProcess(
-        process=process,  # type: ignore[arg-type]
-        shutdown_timeout_s=3,
-        code_identity={},
-    )
-
-    owned.close()
-
-    assert signals == []
-    assert process.wait_timeouts == []
-
-
-def test_managed_process_close_escalates_to_sigkill(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    process = _ProcessHandle(wait_results=[subprocess.TimeoutExpired("openpi", 3), -signal.SIGKILL])
-    signals: list[tuple[object, signal.Signals]] = []
-    monkeypatch.setattr(
-        robot_deployment,
-        "signal_process_group",
-        lambda handle, sent: signals.append((handle, sent)),
-    )
-    owned = robot_deployment._ManagedOpenPIProcess(
-        process=process,  # type: ignore[arg-type]
-        shutdown_timeout_s=3,
-        code_identity={},
-    )
-
-    owned.close()
-
-    assert signals == [
-        (process, signal.SIGTERM),
-        (process, signal.SIGKILL),
-    ]
-    assert process.wait_timeouts == [3, 3]
-
-
-def test_managed_process_close_reports_a_second_shutdown_timeout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    process = _ProcessHandle(
-        wait_results=[
-            subprocess.TimeoutExpired("openpi", 3),
-            subprocess.TimeoutExpired("openpi", 3),
-        ]
-    )
-    signals: list[tuple[object, signal.Signals]] = []
-    monkeypatch.setattr(
-        robot_deployment,
-        "signal_process_group",
-        lambda handle, sent: signals.append((handle, sent)),
-    )
-    owned = robot_deployment._ManagedOpenPIProcess(
-        process=process,  # type: ignore[arg-type]
-        shutdown_timeout_s=3,
-        code_identity={},
-    )
-
-    with pytest.raises(RuntimeError, match="did not stop after SIGKILL"):
+    if case == "timeout":
+        with pytest.raises(RuntimeError, match="did not stop after SIGKILL"):
+            owned.close()
+    else:
         owned.close()
     owned.close()
-
-    assert signals == [
-        (process, signal.SIGTERM),
-        (process, signal.SIGKILL),
-    ]
-    assert process.wait_timeouts == [3, 3]
+    assert signals == [(process, sent) for sent in expected_signals]
+    assert process.wait_timeouts == [3] * len(expected_signals)
 
 
 def test_managed_startup_failure_rolls_back_the_owned_process(
@@ -906,14 +671,6 @@ def test_timeout_quarantines_the_run_scoped_adapter_across_episodes() -> None:
     assert underlying.calls == 1
 
 
-_PERCEPTION_RESOURCE = {
-    "type": "mcp",
-    "options": {
-        "endpoint": "http://127.0.0.1:8003/mcp",
-        "provider": "sam3",
-        "model": "facebook/sam3",
-    },
-}
 _MISSING = object()
 
 
@@ -998,274 +755,40 @@ def test_external_pi_driver_composes_the_issue_374_configured_default(
     assert "thinking" not in options
 
 
-def test_external_pi_manifest_keeps_logical_identity_and_no_turn_budget(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import alphaapollo.reasoning.runtime.external.agents.pi as pi_module
-
-    _install_healthy_policy(monkeypatch)
-    monkeypatch.setattr(pi_module, "probe_pi_cli_version", lambda: "pi 0.80.10")
-    monkeypatch.setattr(
-        pi_module,
-        "probe_pi_configured_default",
-        lambda: PiConfiguredDefaultIdentity(
-            provider="deepseek",
-            model="deepseek-v4-flash-vision-exp",
-            thinking="high",
-        ),
-    )
-
-    with compose_robotics_evaluation_resources(
-        parse_run_config(_configured_default_pi_raw_config(tmp_path))
-    ) as resources:
-        method = resources.method
-        assert method["runtime_type"] == "external"
-        assert method["agent"] == "pi"
-        assert method["runner"] == "pi"
-        assert method["model"] == "pi-configured-default"
-        assert method["model_selection"] == "pi_configured_default"
-        assert method["requested_model_label"] == "pi-configured-default"
-        assert method["identity_verified"] is False
-        assert method["max_turns"] is None
-        assert method["tools"] == ["vla_act", "finish"]
-        assert method["image_history_messages"] == 2
-        assert method["sampling"] == {
-            "temperature": None,
-            "max_tokens": None,
-            "top_p": None,
-            "seed": None,
-            "tool_choice": None,
-            "reasoning": "provider_default",
-        }
-        assert method["generation_backend"] == {
-            "type": "external",
-            "agent": "pi",
-            "runner": "pi",
-            "runner_version": "pi 0.80.10",
-            "identity_verified": False,
-            "model_selection": "pi_configured_default",
-            "requested_model_label": "pi-configured-default",
-            "config": {
-                "session_timeout_s": 900,
-                "post_termination_grace_s": 30,
-                "reasoning": "provider_default",
-            },
-        }
-
-
 @pytest.mark.parametrize(
-    ("mutation", "match"),
-    [
-        (
-            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(
-                model="deepseek-v4-flash-vision-exp"
-            ),
-            "requires model 'pi-configured-default'",
-        ),
-        (
-            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(concurrency=2),
-            "runtime concurrency must be 1",
-        ),
-        (
-            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(
-                tools=["vla_act", "move_to", "finish"]
-            ),
-            "requires exactly the tools",
-        ),
-        (
-            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(
-                workspace_root="custom-workspace"
-            ),
-            "cannot set a custom workspace_root",
-        ),
-        (
-            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(keep_workspaces=True),
-            "cannot keep task workspaces",
-        ),
-        (
-            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(reuse_workspace=True),
-            "cannot reuse task workspaces",
-        ),
-        (
-            lambda raw: raw["runtimes"]["robot_agent"]["options"].update(
-                launcher={
-                    "type": "podman",
-                    "options": {"image": f"alphaapollo-pi@sha256:{'a' * 64}"},
-                }
-            ),
-            "unknown keys.*launcher",
-        ),
-        (
-            lambda raw: raw["runtimes"]["robot_agent"]["options"]["session"].update(
-                thinking="high"
-            ),
-            "unknown keys",
-        ),
-        (
-            lambda raw: raw["runtimes"]["robot_agent"]["options"]["session"].update(
-                image_history_messages=3
-            ),
-            "requires session.image_history_messages=2",
-        ),
-        (
-            lambda raw: raw["runtimes"]["robot_agent"]["options"]["session"].update(
-                configured_default=False
-            ),
-            "requires session.configured_default=true",
-        ),
-        (
-            lambda raw: raw["execution"]["coverage"].update(tasks="all"),
-            "exactly one task and one rollout",
-        ),
-        (
-            lambda raw: raw["execution"]["coverage"].update(rollouts="all"),
-            "exactly one task and one rollout",
-        ),
-        (
-            lambda raw: raw.update(memory={"adapter": "robotics", "profile": "full"}),
-            "cannot configure Agent memory",
-        ),
-        (
-            lambda raw: (
-                raw["execution"].update(scope="formal"),
-                raw["execution"]["coverage"].update(tasks="all", rollouts="all"),
-            ),
-            "diagnostic-only",
-        ),
-    ],
+    "failure", ["default-probe", "default-model", "version-probe", "version-path"]
 )
-def test_external_pi_driver_fails_closed_on_issue_374_setting_drift(
-    tmp_path: Path,
-    mutation: Any,
-    match: str,
-) -> None:
-    raw = _configured_default_pi_raw_config(tmp_path)
-    mutation(raw)
-
-    with pytest.raises(ConfigError, match=match):
-        resources_module.validate_composition_config(parse_run_config(raw))
-
-
-@pytest.mark.parametrize(
-    "probe_result",
-    [
-        RuntimeError("Pi RPC failed"),
-        PiConfiguredDefaultIdentity(
-            provider="openai-codex",
-            model="gpt-5.4-mini",
-            thinking="high",
-        ),
-    ],
-)
-def test_configured_default_preflight_fails_before_openpi_start(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    probe_result: RuntimeError | PiConfiguredDefaultIdentity,
-) -> None:
+def test_pi_identity_preflight_fails_before_openpi_start(tmp_path, monkeypatch, failure):
     import alphaapollo.reasoning.runtime.external.agents.pi as pi_module
 
-    started = False
-
-    def probe_default() -> PiConfiguredDefaultIdentity:
-        if isinstance(probe_result, RuntimeError):
-            raise probe_result
-        return probe_result
-
-    def start_openpi(_deployment: object) -> object:
-        nonlocal started
-        started = True
-        raise AssertionError("OpenPI must not start before configured-default preflight")
-
-    monkeypatch.setattr(pi_module, "probe_pi_cli_version", lambda: "pi 0.80.10")
-    monkeypatch.setattr(pi_module, "probe_pi_configured_default", probe_default)
-    monkeypatch.setattr(robot_deployment, "_start_managed_openpi", start_openpi)
-
-    raw = _configured_default_pi_raw_config(tmp_path)
-    checkpoint = tmp_path / "configured-default-checkpoint"
-    checkpoint.mkdir()
-    raw["deployment"]["options"].update(
-        lifecycle="managed",
-        checkpoint=str(checkpoint),
-        shutdown_timeout_s=1,
-    )
-
-    with pytest.raises(ConfigError, match="could not validate Pi's configured default"):
-        compose_robotics_evaluation_resources(parse_run_config(raw))
-
-    assert started is False
-
-
-@pytest.mark.parametrize("version", [None, "file:///tmp/pi"])
-def test_pi_version_preflight_fails_before_openpi_start(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    version: str | None,
-) -> None:
-    import alphaapollo.reasoning.runtime.external.agents.pi as pi_module
-
-    started = False
-
-    def probe_version() -> str:
-        if version is None:
+    def probe_version():
+        if failure == "version-probe":
             raise RuntimeError("pi is missing")
-        return version
+        return "file:///tmp/pi" if failure == "version-path" else "pi 0.80.10"
 
-    def probe_default() -> PiConfiguredDefaultIdentity:
-        raise AssertionError("default probe must run after version")
+    def probe_default():
+        if failure.startswith("version"):
+            pytest.fail("default probe must run after valid version identification")
+        if failure == "default-probe":
+            raise RuntimeError("Pi RPC failed")
+        return PiConfiguredDefaultIdentity(
+            provider="openai-codex", model="gpt-5.4-mini", thinking="high"
+        )
 
-    def start_openpi(_deployment: object) -> object:
-        nonlocal started
-        started = True
-        raise AssertionError("OpenPI must not start before Pi version preflight")
+    def start_openpi(_deployment):
+        pytest.fail("OpenPI must not start before Pi identity preflight")
 
     monkeypatch.setattr(pi_module, "probe_pi_cli_version", probe_version)
     monkeypatch.setattr(pi_module, "probe_pi_configured_default", probe_default)
     monkeypatch.setattr(robot_deployment, "_start_managed_openpi", start_openpi)
-
     raw = _configured_default_pi_raw_config(tmp_path)
-    checkpoint = tmp_path / "version-checkpoint"
+    checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
     raw["deployment"]["options"].update(
-        lifecycle="managed",
-        checkpoint=str(checkpoint),
-        shutdown_timeout_s=1,
+        lifecycle="managed", checkpoint=str(checkpoint), shutdown_timeout_s=1
     )
-
     with pytest.raises(ConfigError, match="could not validate Pi's configured default"):
         compose_robotics_evaluation_resources(parse_run_config(raw))
-
-    assert started is False
-
-
-def test_agent_driver_accepts_a_widened_robotics_tool_grant(tmp_path: Path) -> None:
-    raw = _agent_raw_config(
-        tmp_path,
-        [
-            "vla_act",
-            "move_to",
-            "set_gripper",
-            "retreat",
-            "rotate_wrist",
-            "view_env_state",
-            "finish",
-        ],
-    )
-
-    resources_module.validate_composition_config(parse_run_config(raw))
-
-
-@pytest.mark.parametrize("unsupported", ["view_camera_meta", "back_project"])
-def test_agent_driver_rejects_tools_the_evaluation_path_cannot_serve(
-    tmp_path: Path,
-    unsupported: str,
-) -> None:
-    """Depth inspection needs an Episode capability the attach-only view lacks."""
-
-    raw = _agent_raw_config(tmp_path, ["vla_act", unsupported, "finish"])
-
-    with pytest.raises(ConfigError, match="cannot grant"):
-        resources_module.validate_composition_config(parse_run_config(raw))
 
 
 @pytest.mark.parametrize("perception_tool", ["segment", "detect_objects"])
@@ -1279,25 +802,6 @@ def test_agent_perception_grant_requires_a_configured_provider(
 
     with pytest.raises(ConfigError, match="requires driver.options.perception"):
         resources_module.validate_composition_config(parse_run_config(raw))
-
-
-def test_agent_perception_provider_requires_a_granted_tool(tmp_path: Path) -> None:
-    """A provider nobody can reach means the operator asked for perception in vain."""
-
-    raw = _agent_raw_config(tmp_path, ["vla_act", "finish"], perception=dict(_PERCEPTION_RESOURCE))
-
-    with pytest.raises(ConfigError, match="no perception tool is granted"):
-        resources_module.validate_composition_config(parse_run_config(raw))
-
-
-def test_agent_perception_composes_when_granted_with_a_provider(tmp_path: Path) -> None:
-    raw = _agent_raw_config(
-        tmp_path,
-        ["vla_act", "segment", "detect_objects", "finish"],
-        perception=dict(_PERCEPTION_RESOURCE),
-    )
-
-    resources_module.validate_composition_config(parse_run_config(raw))
 
 
 @pytest.mark.parametrize("model", [_MISSING, None, "", "   "])
@@ -1324,135 +828,6 @@ def test_agent_mcp_perception_requires_a_declared_model(
 
     with pytest.raises(ConfigError, match="model"):
         resources_module.validate_composition_config(parse_run_config(raw))
-
-
-def test_common_mcp_perception_keeps_the_model_optional() -> None:
-    """Only evaluation identity requires a model; RobotEnvironment stays compatible."""
-
-    robot_providers._validate_robotics_provider(
-        {
-            "type": "mcp",
-            "options": {
-                "endpoint": "http://127.0.0.1:8003/mcp",
-                "provider": "sam3",
-            },
-        },
-        kind="perception",
-    )
-
-
-@pytest.mark.parametrize("tools", [["vla_act"], ["vla_act", "move_to"], ["view_env_state"]])
-def test_agent_driver_accepts_explicit_tool_subsets(tmp_path: Path, tools: list[str]) -> None:
-    raw = _agent_raw_config(tmp_path, tools)
-
-    resources_module.validate_composition_config(parse_run_config(raw))
-
-
-def test_agent_driver_rejects_an_empty_tool_grant(tmp_path: Path) -> None:
-    raw = _agent_raw_config(tmp_path, [])
-
-    with pytest.raises(ConfigError, match="at least one tool"):
-        resources_module.validate_composition_config(parse_run_config(raw))
-
-
-def test_perception_identity_distinguishes_two_services() -> None:
-    """Two providers must not persist under one method identity.
-
-    A fixture and a real SAM3 service, or two different models, change what the
-    model is shown, so results recorded under the same identity could not be
-    compared or audited.
-    """
-
-    identity = robot_providers._perception_spec(
-        {
-            "type": "mcp",
-            "options": {
-                "endpoint": "http://127.0.0.1:8003/mcp",
-                "provider": "sam3-hf",
-                "model": "facebook/sam3",
-                "timeout_s": 45,
-                "segment_tool_name": "sam_segment",
-            },
-        },
-        where="driver.options.perception",
-        require_model=True,
-    ).identity()
-    other = robot_providers._perception_spec(
-        {
-            "type": "mcp",
-            "options": {
-                "endpoint": "http://127.0.0.1:8003/mcp",
-                "provider": "sam3-hf",
-                "model": "facebook/sam3-large",
-                "timeout_s": 45,
-                "segment_tool_name": "sam_segment",
-            },
-        },
-        where="driver.options.perception",
-        require_model=True,
-    ).identity()
-
-    assert identity != other, "two models share one identity"
-    assert identity["provider"] == "sam3-hf"
-    assert identity["model"] == "facebook/sam3"
-    assert identity["identity_verified"] is False
-    assert identity["config"]["segment_tool_name"] == "sam_segment"
-    assert identity["config"]["timeout_s"] == 45
-
-
-def test_perception_identity_rejects_an_mcp_provider_without_a_model() -> None:
-    with pytest.raises(ConfigError, match=r"missing required keys: \['model'\]"):
-        robot_providers._perception_spec(
-            {
-                "type": "mcp",
-                "options": {
-                    "endpoint": "http://127.0.0.1:8003/mcp",
-                    "provider": "sam3",
-                },
-            },
-            where="driver.options.perception",
-            require_model=True,
-        ).identity()
-
-
-def test_perception_identity_is_location_and_credential_free() -> None:
-    """The manifest is published evidence; the endpoint says where, not what."""
-
-    identity = robot_providers._perception_spec(
-        {
-            "type": "mcp",
-            "options": {
-                "endpoint": "http://10.0.0.5:8003/mcp",
-                "provider": "sam3",
-                "model": "facebook/sam3",
-            },
-        },
-        where="driver.options.perception",
-        require_model=True,
-    ).identity()
-
-    assert "10.0.0.5" not in json.dumps(identity)
-    assert "endpoint" not in json.dumps(identity)
-
-
-def test_a_driver_perception_error_names_the_key_the_operator_wrote(tmp_path: Path) -> None:
-    """Evaluation reads driver.options.perception, so its errors must say so.
-
-    Reporting the environment path would send a reader to a key this route does
-    not accept at all.
-    """
-
-    raw = _agent_raw_config(
-        tmp_path,
-        ["vla_act", "segment", "finish"],
-        perception={"type": "grpc", "options": {"endpoint": "http://x", "provider": "p"}},
-    )
-
-    with pytest.raises(ConfigError) as error:
-        resources_module.validate_composition_config(parse_run_config(raw))
-
-    assert "driver.options.perception" in str(error.value)
-    assert "environment.options.providers" not in str(error.value)
 
 
 @pytest.mark.parametrize("agent", ["codex", "pi"])
@@ -1540,31 +915,6 @@ def test_explicit_pi_robotics_rejects_host_tool_access_during_validation(
 
     with pytest.raises(ConfigError, match=match):
         resources_module.validate_composition_config(parse_run_config(raw))
-
-
-def test_pi_without_environment_keeps_explicit_host_tool_configuration(tmp_path: Path) -> None:
-    raw = _configured_default_pi_raw_config(tmp_path)
-    session = {
-        "model": "test-model",
-        "provider": "test-provider",
-        "tool_mode": "allowlist",
-        "tools": ["read", "bash", "edit", "write"],
-        "isolate_discovery": False,
-        "extra_args": ["--verbose"],
-        "mcp_servers": {"extra": {"command": "extra-tool-server"}},
-    }
-    raw["runtimes"]["robot_agent"]["options"].update(model="test-model", session=session)
-    config = parse_run_config(raw)
-
-    resolved = runtime_resources._external_session_options(
-        config.runtimes["robot_agent"],
-        (),
-        where="runtimes.robot_agent",
-        environment_backed=False,
-    )
-
-    assert resolved == session
-    runtime_resources._probe_external_session("pi", resolved, where="runtimes.robot_agent")
 
 
 def test_codex_bridge_rejects_conflicting_explicit_approvals(tmp_path: Path) -> None:

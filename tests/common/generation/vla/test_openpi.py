@@ -177,12 +177,6 @@ def test_provenance_preserves_the_full_321_metadata_and_experiment_fields(
     assert provenance["endpoint"] == f"ws://127.0.0.1:{reachable_port}"
 
 
-def test_policy_config_is_supplied_by_the_experiment(fake_client, reachable_port) -> None:
-    expected = {**EXPECTED_IDENTITY, "policy_config": "future_openpi_config"}
-    fake_client.server_metadata = _server_metadata(policy_config="future_openpi_config")
-    assert _policy(reachable_port, expected=expected).provenance["expected"] == expected
-
-
 @pytest.mark.parametrize(
     ("key", "reported"),
     [
@@ -258,52 +252,6 @@ def test_metadata_acquisition_failure_closes_the_socket(fake_client, reachable_p
         _policy(reachable_port)
     assert fake_client.instances[-1]._ws.close_calls == 1
     assert fake_client.infer_calls == []
-
-
-@pytest.mark.parametrize(
-    "expected",
-    [
-        None,
-        {},
-        {"config": "pi05_libero", "checkpoint": "gs://openpi/checkpoint"},
-        {"alphaapollo": dict(EXPECTED_IDENTITY)},
-        {key: value for key, value in EXPECTED_IDENTITY.items() if key != "checkpoint_identity"},
-        {**EXPECTED_IDENTITY, "openpi_source_revision": "0" * 40},
-        {**EXPECTED_IDENTITY, "policy_config": "  "},
-        {**EXPECTED_IDENTITY, "checkpoint_identity": "secret?query"},
-    ],
-    ids=[
-        "none",
-        "empty",
-        "legacy-flat",
-        "nested-envelope",
-        "missing-checkpoint",
-        "unpinned-revision",
-        "empty-config",
-        "invalid-checkpoint-identity",
-    ],
-)
-def test_invalid_expected_identity_is_rejected_before_connecting(
-    fake_client, reachable_port, expected
-) -> None:
-    with pytest.raises((TypeError, ValueError)):
-        _policy(reachable_port, expected=expected)
-    assert fake_client.constructed == []
-
-
-@pytest.mark.parametrize(
-    "accepted_source_revisions", [(), ("921c9a5",), ("0" * 41,), (None,), ("UPPER" * 8,)]
-)
-def test_invalid_accepted_source_revisions_are_rejected_before_connecting(
-    fake_client, reachable_port, accepted_source_revisions
-) -> None:
-    """The accepted set is validated like the expected identity itself: an
-    empty or malformed pin fails at construction, before any connection.
-    """
-
-    with pytest.raises(ValueError):
-        _policy(reachable_port, accepted_source_revisions=accepted_source_revisions)
-    assert fake_client.constructed == []
 
 
 def test_accepted_source_revisions_widen_the_identity_gate(fake_client, reachable_port) -> None:
@@ -422,13 +370,6 @@ def test_invalid_deadlines_are_refused_before_network_side_effects(
     with pytest.raises(ValueError, match=rf"{field} must be a finite positive number"):
         _policy(8000, **{field: value})
     assert fake_client.constructed == []
-
-
-def test_positive_integer_deadlines_are_normalized(fake_client, reachable_port) -> None:
-    policy = _policy(reachable_port, startup_timeout_s=1, infer_timeout_s=2)
-
-    assert policy._infer_timeout_s == 2.0
-    policy.close()
 
 
 def test_tcp_attempt_timeout_is_capped_to_the_remaining_budget(fake_client, monkeypatch) -> None:

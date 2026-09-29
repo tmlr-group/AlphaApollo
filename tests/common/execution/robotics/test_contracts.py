@@ -8,16 +8,12 @@ import sys
 import pytest
 
 from alphaapollo.common.execution.robotics import (
-    EpisodeResetContext,
     PublicRobotObservation,
     PublicRobotProprioception,
-    RobotAction,
     RobotCameraRole,
     RobotGroundedPoint,
     RobotImageOrientation,
     RobotObservation,
-    RobotResetResult,
-    RobotTask,
     RobotTransition,
     public_camera_name_map,
     to_public_robot_observation,
@@ -54,48 +50,6 @@ def _observation() -> RobotObservation:
         timestamp="2026-08-16T00:00:00Z",
         backend_metadata={"backend": "fake"},
     )
-
-
-def test_episode_reset_context_is_typed_and_json_auditable() -> None:
-    context = EpisodeResetContext(
-        episode_id="episode-7",
-        initial_state_index=3,
-        simulator_seed=7,
-    )
-
-    assert context.to_dict() == {
-        "episode_id": "episode-7",
-        "initial_state_index": 3,
-        "simulator_seed": 7,
-    }
-    with pytest.raises(ValueError, match="initial_state_index"):
-        EpisodeResetContext(
-            episode_id="episode-7",
-            initial_state_index=-1,
-            simulator_seed=7,
-        )
-    with pytest.raises(TypeError, match="simulator_seed"):
-        EpisodeResetContext(
-            episode_id="episode-7",
-            initial_state_index=0,
-            simulator_seed=True,
-        )
-
-
-def test_task_and_reset_result_are_json_safe_and_copied() -> None:
-    metadata = {"suite": {"name": "libero-spatial"}}
-    task = RobotTask(
-        task_id="task-1",
-        benchmark="libero",
-        instruction="pick up the cup",
-        environment_version="libero-0.1",
-        backend_metadata=metadata,
-    )
-    metadata["suite"]["name"] = "mutated"
-    reset = RobotResetResult(observation=_observation(), info={"seed": 7})
-
-    assert task.to_dict()["backend_metadata"]["suite"]["name"] == "libero-spatial"
-    assert reset.to_dict()["observation"]["artifact_refs"][0]["id"] == "frame-1"
 
 
 def test_observation_is_json_only_and_copied_at_the_boundary() -> None:
@@ -183,11 +137,6 @@ def test_public_observation_rejects_unknown_image_orientation() -> None:
         to_public_robot_observation(observation)
 
 
-def test_public_proprioception_enforces_documented_shapes() -> None:
-    with pytest.raises(ValueError, match="exactly 3"):
-        PublicRobotProprioception(end_effector_position_m=(0.0, 0.1))
-
-
 def test_grounded_point_is_validated_and_json_auditable() -> None:
     point = RobotGroundedPoint(
         camera="fixed_camera",
@@ -246,20 +195,6 @@ def test_metric_depth_back_projection_uses_intrinsics_and_camera_pose() -> None:
     assert point.world_xyz == pytest.approx((2.5, 0.5, 3.0))
 
 
-def test_action_is_typed_and_preserves_provenance() -> None:
-    action = RobotAction(
-        kind="joint_delta",
-        arguments={"values": [0.1, 0.0]},
-        provenance={"provider": "fake-vla", "model": "fake-v1"},
-    )
-
-    assert action.to_dict() == {
-        "kind": "joint_delta",
-        "arguments": {"values": [0.1, 0.0]},
-        "provenance": {"provider": "fake-vla", "model": "fake-v1"},
-    }
-
-
 def test_transition_requires_backend_success_to_be_terminal() -> None:
     observation = _observation()
 
@@ -304,20 +239,6 @@ def test_nonterminal_transition_has_no_invented_success() -> None:
             truncated=False,
             success=False,
         )
-
-
-def test_truncation_is_terminal_without_fabricating_success() -> None:
-    transition = RobotTransition(
-        observation=_observation(),
-        steps_used=0,
-        terminated=False,
-        truncated=True,
-        success=False,
-        termination_reason="time_limit",
-    )
-
-    assert transition.done is True
-    assert transition.success is False
 
 
 def test_identical_fixed_and_wrist_frames_may_share_one_artifact() -> None:

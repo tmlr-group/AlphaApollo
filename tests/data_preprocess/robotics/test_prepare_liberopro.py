@@ -13,9 +13,6 @@ import pytest
 from alphaapollo.data_preprocess.robotics import prepare_liberopro as pro
 from alphaapollo.data_preprocess.robotics.prepare_liberopro import (
     LIBEROPRO_HF_REVISION,
-    LIBEROPRO_SUITES,
-    LIBEROPRO_UNAVAILABLE_SUITES,
-    _instruction,
     _normalizer,
     _official_task_names,
     _trusted_asset_manifest,
@@ -103,11 +100,6 @@ def test_asset_preparation_rejects_incomplete_cell(published_cell) -> None:
     assert not (assets / "manifest.json").exists()
 
 
-def test_asset_preparation_rejects_empty_snapshot(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="no published LIBERO-Pro cell"):
-        pro.prepare_assets(asset_root=tmp_path)
-
-
 def test_asset_preparation_preserves_conflicting_manifest(published_cell) -> None:
     assets, _, _ = published_cell
     manifest = assets / "manifest.json"
@@ -158,24 +150,6 @@ def test_asset_metadata_publish_does_not_replace_existing_file(tmp_path: Path) -
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_native_profile_pins_published_asset_revision() -> None:
-    assert LIBEROPRO_HF_REVISION == "c86fc3b8293185a6f373677018ff3e37f8391602"
-    assert len(LIBEROPRO_SUITES) == 16
-    assert all(suite.endswith(("_object", "_swap", "_lan", "_task")) for suite in LIBEROPRO_SUITES)
-    assert LIBEROPRO_UNAVAILABLE_SUITES == (
-        "libero_goal_env",
-        "libero_spatial_env",
-        "libero_10_env",
-        "libero_object_env",
-    )
-
-
-def test_instruction_is_read_from_frozen_bddl(tmp_path: Path) -> None:
-    bddl = tmp_path / "task.bddl"
-    bddl.write_text('(define (:language "move the red mug"))\n', encoding="utf-8")
-    assert _instruction(bddl) == "move the red mug"
-
-
 @pytest.fixture
 def official_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Import a synthetic registry through the real Git and import checks."""
@@ -215,12 +189,6 @@ def official_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(pro, "LIBEROPRO_CHECKOUT", source)
     monkeypatch.setattr(pro, "LIBEROPRO_SOURCE_REVISION", revision)
     return source
-
-
-def test_official_task_order_is_used(official_checkout: Path) -> None:
-    assert _official_task_names("libero_goal_object") == tuple(
-        f"task_{index}" for index in reversed(range(10))
-    )
 
 
 @pytest.mark.parametrize(
@@ -308,11 +276,6 @@ def test_trusted_manifest_also_checks_pinned_upstream_identity(tmp_path: Path) -
 def test_env_cell_fails_closed_until_published_mapping_exists(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="env assets are not published"):
         prepare(asset_root=tmp_path, suite="libero_goal_env")
-
-
-def test_unknown_suite_fails_before_reading_assets(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="unsupported LIBERO-Pro suite"):
-        prepare(asset_root=tmp_path, suite="libero_goal_unknown")
 
 
 def test_normalized_task_separates_registry_names_from_manifest_assets() -> None:

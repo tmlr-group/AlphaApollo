@@ -69,6 +69,37 @@ class FakeVerifier(Verifier):
         ]
 
 
+class FakeMemory:
+    def render_context(self, *args, **kwargs):
+        return ""
+
+    def task_metadata(self, *args, **kwargs):
+        return {}
+
+    def observe_output(self, *args, **kwargs):
+        pass
+
+    def is_complete(self, *args, **kwargs):
+        return False
+
+    def provenance_steps(self, *args, **kwargs):
+        return ()
+
+    def finalize_output(self, *args, output, **kwargs):
+        return output
+
+
+def _single_agent_config(step_id="solve"):
+    return {
+        "version": 1,
+        "name": "single-agent",
+        "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
+        "steps": [{"id": step_id, "kind": "agent", "role": "solver", "output": True}],
+        "entry_step": step_id,
+        "transitions": [],
+    }
+
+
 def _branching_config() -> dict[str, object]:
     return {
         "version": 1,
@@ -167,24 +198,9 @@ def test_batch_branching_routing_and_input_order() -> None:
 def test_stop_condition_preserves_real_outputs_without_running_later_nodes(
     stop_after: int,
 ) -> None:
-    class RecordingMemory:
+    class RecordingMemory(FakeMemory):
         def __init__(self) -> None:
             self.outputs: list[AgentResult | VerificationResult] = []
-
-        def render_context(self, *_args, **_kwargs) -> str:
-            return ""
-
-        def is_complete(self, *_args, **_kwargs):
-            return False
-
-        def provenance_steps(self, *_args, **_kwargs):
-            return ()
-
-        def task_metadata(self, *_args, **_kwargs):
-            return {}
-
-        def finalize_output(self, *_args, output, **_kwargs):
-            return output
 
         def observe_output(self, _workflow_input, *, output, **_kwargs) -> None:
             self.outputs.append(output)
@@ -387,24 +403,10 @@ def test_stateful_verifier_cannot_select_outside_branch_history() -> None:
 
 
 def test_shared_prompt_provenance_reaches_the_agent_task() -> None:
-    workflow = Workflow.from_config(
-        parse_workflow_config(
-            {
-                "version": 1,
-                "name": "shared_prompt",
-                "roles": [
-                    {
-                        "id": "solver",
-                        "target": "runtime",
-                        "prompt_ref": "roles.model_default",
-                    }
-                ],
-                "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
-                "entry_step": "solve",
-                "transitions": [],
-            }
-        )
-    )
+    raw = _single_agent_config("solve")
+    raw["roles"][0].pop("system_prompt")
+    raw["roles"][0].update({"prompt_ref": "roles.model_default"})
+    workflow = Workflow.from_config(parse_workflow_config(raw))
     runtime = FakeRuntime(lambda task: "answer")
 
     WorkflowExecutor(workflow, runtimes={"runtime": runtime}, verifiers={}).run(
@@ -522,29 +524,9 @@ def test_bounded_revise_loop_uses_fallback_after_budget() -> None:
 
 
 def test_explicit_empty_step_template_is_not_replaced_by_a_default() -> None:
-    raw = {
-        "version": 1,
-        "name": "empty_template",
-        "roles": [
-            {
-                "id": "solver",
-                "target": "runtime",
-                "system_prompt": "solve",
-                "input_template": "role:{problem}",
-            }
-        ],
-        "steps": [
-            {
-                "id": "answer",
-                "kind": "agent",
-                "role": "solver",
-                "input_template": "",
-                "output": True,
-            }
-        ],
-        "entry_step": "answer",
-        "transitions": [],
-    }
+    raw = _single_agent_config("answer")
+    raw["roles"][0].update({"input_template": "role:{problem}"})
+    raw["steps"][0].update({"input_template": ""})
     runtime = FakeRuntime(lambda task: f"prompt={task.prompt!r}")
 
     result = WorkflowExecutor(
@@ -644,23 +626,9 @@ def test_generic_verifier_step_interchanges_agent_and_lean4_implementations() ->
 
 
 def test_ensemble_selection_is_stable_and_preserves_branch_steps() -> None:
-    raw = {
-        "version": 1,
-        "name": "ensemble",
-        "ensemble": {"replicas": 3, "strategy": "majority_vote"},
-        "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
-        "steps": [
-            {
-                "id": "answer",
-                "kind": "agent",
-                "role": "solver",
-                "input_template": "{problem}:{branch_index}",
-                "output": True,
-            }
-        ],
-        "entry_step": "answer",
-        "transitions": [],
-    }
+    raw = _single_agent_config("answer")
+    raw["steps"][0].update({"input_template": "{problem}:{branch_index}"})
+    raw["ensemble"] = {"replicas": 3, "strategy": "majority_vote"}
     runtime = FakeRuntime(lambda task: "A" if task.metadata["branch_index"] in (0, 2) else "B")
     result = WorkflowExecutor(
         Workflow.from_config(parse_workflow_config(raw)),
@@ -720,26 +688,12 @@ def test_diverged_branches_keep_their_own_outputs_and_their_own_step_groups() ->
 
 
 def test_agent_ensemble_votes_on_declared_answer_and_empty_answers_abstain() -> None:
-    raw = {
-        "version": 1,
-        "name": "answer_vote",
-        "ensemble": {
-            "replicas": 3,
-            "strategy": "majority_vote",
-            "selection_key": "declared_answer",
-        },
-        "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
-        "steps": [
-            {
-                "id": "answer",
-                "kind": "agent",
-                "role": "solver",
-                "input_template": "{branch_index}",
-                "output": True,
-            }
-        ],
-        "entry_step": "answer",
-        "transitions": [],
+    raw = _single_agent_config("answer")
+    raw["steps"][0].update({"input_template": "{branch_index}"})
+    raw["ensemble"] = {
+        "replicas": 3,
+        "strategy": "majority_vote",
+        "selection_key": "declared_answer",
     }
     outputs = {
         0: "wrong reasoning\nFinal answer: 7",
@@ -907,14 +861,7 @@ def test_executor_rejects_runtime_reordering() -> None:
         def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
             return list(reversed(super().run_batch(tasks)))
 
-    raw = {
-        "version": 1,
-        "name": "ordered",
-        "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
-        "steps": [{"id": "answer", "kind": "agent", "role": "solver", "output": True}],
-        "entry_step": "answer",
-        "transitions": [],
-    }
+    raw = _single_agent_config("answer")
     executor = WorkflowExecutor(
         Workflow.from_config(parse_workflow_config(raw)),
         runtimes={"runtime": ReorderingRuntime(lambda task: task.prompt)},
@@ -931,21 +878,8 @@ def test_executor_rejects_runtime_reordering() -> None:
 
 
 def test_task_payload_reaches_runtime_dedicated_field_but_not_prompt_or_result() -> None:
-    raw = {
-        "version": 1,
-        "name": "private-environment-payload",
-        "roles": [
-            {
-                "id": "solver",
-                "target": "runtime",
-                "system_prompt": "solve",
-                "input_template": "{problem}\npublic={metadata}",
-            }
-        ],
-        "steps": [{"id": "answer", "kind": "agent", "role": "solver", "output": True}],
-        "entry_step": "answer",
-        "transitions": [],
-    }
+    raw = _single_agent_config("answer")
+    raw["roles"][0].update({"input_template": "{problem}\npublic={metadata}"})
     runtime = FakeRuntime(lambda task: task.prompt)
     executor = WorkflowExecutor(
         Workflow.from_config(parse_workflow_config(raw)),
@@ -1046,21 +980,9 @@ def test_workflow_result_retains_agent_and_verifier_trajectory_ids() -> None:
 
 
 def test_memory_completion_hook_must_return_bool() -> None:
-    class InvalidCompletionMemory:
-        def render_context(self, *_args: object, **_kwargs: object) -> str:
-            return ""
-
-        def task_metadata(self, *_args: object, **_kwargs: object) -> dict[str, object]:
-            return {}
-
-        def observe_output(self, *_args: object, **_kwargs: object) -> None:
-            return None
-
+    class InvalidCompletionMemory(FakeMemory):
         def is_complete(self, *_args: object, **_kwargs: object) -> str:
             return "yes"
-
-        def provenance_steps(self, *_args: object, **_kwargs: object) -> tuple[()]:
-            return ()
 
     executor = WorkflowExecutor(
         Workflow.from_config(parse_workflow_config(_branching_config())),
@@ -1091,18 +1013,8 @@ def test_memory_resume_cannot_change_configured_execution_identity() -> None:
         def provenance_steps(self, *_args: object, **_kwargs: object) -> tuple[()]:
             return ()
 
-    workflow = Workflow.from_config(
-        parse_workflow_config(
-            {
-                "version": 1,
-                "name": "memory_resume",
-                "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
-                "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
-                "entry_step": "solve",
-                "transitions": [],
-            }
-        )
-    )
+    raw = _single_agent_config("solve")
+    workflow = Workflow.from_config(parse_workflow_config(raw))
     executor = WorkflowExecutor(
         workflow,
         runtimes={"runtime": FakeRuntime(lambda _task: "answer")},
@@ -1115,37 +1027,12 @@ def test_memory_resume_cannot_change_configured_execution_identity() -> None:
 
 
 def test_memory_finalizer_cannot_invent_an_output_outside_workflow_history() -> None:
-    class InventingMemory:
-        def render_context(self, *_args: object, **_kwargs: object) -> str:
-            return ""
-
-        def task_metadata(self, *_args: object, **_kwargs: object) -> dict[str, object]:
-            return {}
-
-        def observe_output(self, *_args: object, **_kwargs: object) -> None:
-            return None
-
-        def is_complete(self, *_args: object, **_kwargs: object) -> bool:
-            return False
-
-        def provenance_steps(self, *_args: object, **_kwargs: object) -> tuple[()]:
-            return ()
-
+    class InventingMemory(FakeMemory):
         def finalize_output(self, *_args: object, **_kwargs: object) -> AgentResult:
             return AgentResult(task_id="unrelated", final_text="invented")
 
-    workflow = Workflow.from_config(
-        parse_workflow_config(
-            {
-                "version": 1,
-                "name": "memory_provenance",
-                "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
-                "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
-                "entry_step": "solve",
-                "transitions": [],
-            }
-        )
-    )
+    raw = _single_agent_config("solve")
+    workflow = Workflow.from_config(parse_workflow_config(raw))
     executor = WorkflowExecutor(
         workflow,
         runtimes={"runtime": FakeRuntime(lambda _task: "answer")},
@@ -1158,19 +1045,7 @@ def test_memory_finalizer_cannot_invent_an_output_outside_workflow_history() -> 
 
 
 def test_memory_provenance_cannot_impersonate_a_configured_step() -> None:
-    class ImpersonatingMemory:
-        def render_context(self, *_args: object, **_kwargs: object) -> str:
-            return ""
-
-        def task_metadata(self, *_args: object, **_kwargs: object) -> dict[str, object]:
-            return {}
-
-        def observe_output(self, *_args: object, **_kwargs: object) -> None:
-            return None
-
-        def is_complete(self, *_args: object, **_kwargs: object) -> bool:
-            return False
-
+    class ImpersonatingMemory(FakeMemory):
         def provenance_steps(
             self,
             workflow_input: WorkflowInput,
@@ -1188,21 +1063,8 @@ def test_memory_provenance_cannot_impersonate_a_configured_step() -> None:
                 ),
             )
 
-        def finalize_output(self, *_args: object, **kwargs: object) -> object:
-            return kwargs["output"]
-
-    workflow = Workflow.from_config(
-        parse_workflow_config(
-            {
-                "version": 1,
-                "name": "memory_provenance",
-                "roles": [{"id": "solver", "target": "runtime", "system_prompt": "solve"}],
-                "steps": [{"id": "solve", "kind": "agent", "role": "solver", "output": True}],
-                "entry_step": "solve",
-                "transitions": [],
-            }
-        )
-    )
+    raw = _single_agent_config("solve")
+    workflow = Workflow.from_config(parse_workflow_config(raw))
     executor = WorkflowExecutor(
         workflow,
         runtimes={"runtime": FakeRuntime(lambda _task: "answer")},

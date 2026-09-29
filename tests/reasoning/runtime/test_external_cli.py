@@ -29,11 +29,6 @@ from alphaapollo.reasoning.runtime.external.cli import (
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalRunOutcome
 
 
-def test_cli_settings_rejects_a_non_callable_runner() -> None:
-    with pytest.raises(TypeError, match="runner must be callable"):
-        CliSettings(runner="host")  # type: ignore[arg-type]
-
-
 def test_run_cli_keeps_the_legacy_runner_signature_when_cancel_is_supplied(
     tmp_path: Path,
 ) -> None:

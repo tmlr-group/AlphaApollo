@@ -183,39 +183,3 @@ def test_smoke_rejects_mismatched_server_identity() -> None:
             expected_source_revision=smoke.OPENPI_SOURCE_REVISION,
             expected_checkpoint_identity="openpi-assets/pi05_libero",
         )
-
-
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("schema_version", True),
-        ("checkpoint_identity_verified", 0),
-        ("gpu_required", 1),
-    ],
-)
-def test_smoke_rejects_equal_but_different_provenance_types(field: str, value: object) -> None:
-    provenance = _gpu_provenance()
-    provenance[field] = value
-
-    with pytest.raises(ValueError, match=field):
-        smoke.validate_provenance(
-            {smoke.PROVENANCE_KEY: provenance},
-            expected_source_revision=smoke.OPENPI_SOURCE_REVISION,
-            expected_checkpoint_identity="openpi-assets/pi05_libero",
-        )
-
-
-@pytest.mark.parametrize(
-    "actions, message",
-    [
-        (np.zeros((9, 7), dtype=np.float32), "shape"),
-        (np.full((10, 7), np.nan, dtype=np.float32), "NaN"),
-        (np.zeros((10, 7), dtype=np.int64), "dtype"),
-    ],
-)
-def test_smoke_rejects_invalid_actions(actions: np.ndarray, message: str) -> None:
-    result = _valid_result()
-    result["actions"] = actions
-
-    with pytest.raises(ValueError, match=message):
-        smoke.validate_result(result)

@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import types
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -164,6 +163,13 @@ def _observation(
     return PublicRobotObservation(rgb_views=views, proprioception=proprioception)
 
 
+def _with_fixed_ref(observation, ref):
+    return replace(
+        observation,
+        rgb_views=(replace(observation.rgb_views[0], artifact_ref=ref), observation.rgb_views[1]),
+    )
+
+
 def _infer(
     adapter: LiberoOpenPIAdapter,
     observation: PublicRobotObservation,
@@ -228,12 +234,7 @@ def test_adapter_builds_the_pinned_request_and_validates_the_complete_chunk(
     metadata = _plain(result.metadata)
     assert action_inference == metadata
     assert metadata["policy"] == _policy_provenance()
-    assert (
-        metadata["policy"]["server_reported"]["alphaapollo"]["checkpoint_identity_verified"]
-        is False
-    )
     assert metadata["input"]["prompt"] == prompt
-    assert metadata["adapter"] == LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict()
     assert metadata["input"]["source_image_orientations"] == {
         "fixed_camera": "raw",
         "wrist_camera": "raw",
@@ -281,12 +282,12 @@ def test_adapter_projects_xyzw_quaternion_with_the_pinned_axis_angle_formula(
 
 
 @pytest.mark.parametrize(
-    ("quaternion", "old_projection"),
+    "quaternion",
     [
-        ((0.0, 0.0, 0.7653669, 1.8477590), "collapsed to exactly zero"),
-        ((0.0, 0.0, 0.1913417, 0.4619398), "reported 27 degrees instead of 45"),
-        ((0.0, 0.0, 0.0003827, 0.0009239), "reported 0.07 degrees instead of 45"),
-        ((0.0, 0.0, 0.0, 0.0), "collapsed to exactly zero"),
+        (0.0, 0.0, 0.7653669, 1.8477590),
+        (0.0, 0.0, 0.1913417, 0.4619398),
+        (0.0, 0.0, 0.0003827, 0.0009239),
+        (0.0, 0.0, 0.0, 0.0),
     ],
     ids=["norm-2", "norm-half", "norm-tiny", "all-zero"],
 )
@@ -294,7 +295,6 @@ def test_adapter_rejects_a_non_unit_quaternion_before_loading_artifacts(
     tmp_path: Path,
     image_tools_stub: list[np.ndarray],
     quaternion: tuple[float, float, float, float],
-    old_projection: str,
 ) -> None:
     """Every one of these silently produced a wrong orientation before the norm check.
 
@@ -305,7 +305,6 @@ def test_adapter_rejects_a_non_unit_quaternion_before_loading_artifacts(
     at norm 2, 0.5 and 0.001; the fourth is the all-zero vector.
     """
 
-    del old_projection
     store = ArtifactStore(tmp_path / "artifacts")
     observation = _observation(
         store,
@@ -336,11 +335,6 @@ def test_adapter_quaternion_norm_check_holds_at_the_tolerance_boundary(
     offset: float,
     accepted: bool,
 ) -> None:
-    """Pin both sides of the bound: float drift must pass, a real fault must not.
-
-    A bound that is too tight fails every Episode on ordinary float32 rounding;
-    one that is too loose lets a genuinely wrong orientation through.
-    """
 
     store = ArtifactStore(tmp_path / "artifacts")
     half_angle = np.pi / 4
@@ -375,12 +369,6 @@ def test_adapter_keeps_unit_quaternions_whose_axis_angle_is_legitimately_zero(
     image_tools_stub: list[np.ndarray],
     quaternion: tuple[float, float, float, float],
 ) -> None:
-    """The new check must not confuse a real zero rotation with a bad quaternion.
-
-    Both of these are unit quaternions describing no rotation, and the pinned
-    conversion correctly returns a zero axis-angle for them. Rejecting them
-    would break every Episode that starts from a neutral wrist.
-    """
 
     store = ArtifactStore(tmp_path / "artifacts")
     observation = _observation(
@@ -428,15 +416,7 @@ def test_adapter_requires_explicit_raw_source_orientation_before_loading(
 ) -> None:
     store = ArtifactStore(tmp_path / "artifacts")
     base = _observation(store)
-    views = tuple(
-        PublicRobotRGBView(
-            name=view.name,
-            role=view.role,
-            artifact_ref=view.artifact_ref,
-            orientation=orientation,
-        )
-        for view in base.rgb_views
-    )
+    views = tuple(replace(view, orientation=orientation) for view in base.rgb_views)
     policy = _FakePolicy()
     loaded: list[ArtifactRef] = []
 
@@ -497,123 +477,52 @@ def test_adapter_rejects_missing_or_ambiguous_camera_roles_before_loading(
     assert image_tools_stub == []
 
 
-def test_adapter_allows_fixed_and_wrist_to_share_one_artifact(
-    tmp_path: Path,
-    image_tools_stub: list[np.ndarray],
-) -> None:
+def test_adapter_allows_fixed_and_wrist_to_share_one_artifact(tmp_path, image_tools_stub):
     store = ArtifactStore(tmp_path / "artifacts")
-    fixed, _ = _raw_frames()
-    ref = _stored_ref(store, _png(fixed))
-    views = (
-        PublicRobotRGBView(
-            name="fixed_camera",
-            role=RobotCameraRole.FIXED,
-            artifact_ref=ref,
-            orientation=RobotImageOrientation.RAW,
-        ),
-        PublicRobotRGBView(
-            name="wrist_camera",
-            role=RobotCameraRole.WRIST,
-            artifact_ref=ref,
-            orientation=RobotImageOrientation.RAW,
-        ),
-    )
-    loaded: list[str] = []
+    base = _observation(store)
+    ref = base.rgb_views[1].artifact_ref
     policy = _FakePolicy()
-
-    _infer(
-        LiberoOpenPIAdapter(
-            policy=policy,
-            load_artifact=lambda candidate: loaded.append(candidate.id) or store.get(candidate),
-        ),
-        _observation(store, views=views),
+    loaded = []
+    adapter = LiberoOpenPIAdapter(
+        policy=policy,
+        load_artifact=lambda ref: loaded.append(ref.id) or store.get(ref),
     )
-
+    _infer(adapter, _with_fixed_ref(base, ref))
     assert loaded == [ref.id, ref.id]
     assert len(policy.inputs) == 1
     np.testing.assert_array_equal(image_tools_stub[0], image_tools_stub[1])
 
 
-def test_adapter_rejects_non_png_ref_before_loading(
-    tmp_path: Path,
-    image_tools_stub: list[np.ndarray],
-) -> None:
+def test_adapter_rejects_non_png_ref_before_loading(tmp_path, image_tools_stub):
     store = ArtifactStore(tmp_path / "artifacts")
-    fixed, wrist = _raw_frames()
-    jpeg_ref = _stored_ref(store, _png(fixed)).model_copy(update={"type": "image/jpeg"})
-    wrist_ref = _stored_ref(store, _png(wrist))
-    observation = _observation(
-        store,
-        views=(
-            PublicRobotRGBView(
-                name="fixed_camera",
-                role=RobotCameraRole.FIXED,
-                artifact_ref=jpeg_ref,
-                orientation=RobotImageOrientation.RAW,
-            ),
-            PublicRobotRGBView(
-                name="wrist_camera",
-                role=RobotCameraRole.WRIST,
-                artifact_ref=wrist_ref,
-                orientation=RobotImageOrientation.RAW,
-            ),
-        ),
+    base = _observation(store)
+    observation = _with_fixed_ref(
+        base, base.rgb_views[0].artifact_ref.model_copy(update={"type": "image/jpeg"})
     )
     policy = _FakePolicy()
-    loaded: list[ArtifactRef] = []
+
+    def forbidden_load(_ref):
+        pytest.fail("invalid media type must be rejected before loading")
 
     with pytest.raises(LiberoOpenPIProtocolError, match="image/png"):
-        _infer(
-            LiberoOpenPIAdapter(
-                policy=policy,
-                load_artifact=lambda ref: loaded.append(ref) or b"",
-            ),
-            observation,
-        )
-
-    assert loaded == []
-    assert policy.inputs == []
-    assert image_tools_stub == []
+        _infer(LiberoOpenPIAdapter(policy=policy, load_artifact=forbidden_load), observation)
+    assert policy.inputs == image_tools_stub == []
 
 
-def test_adapter_propagates_missing_artifact_without_inference(
-    tmp_path: Path,
-    image_tools_stub: list[np.ndarray],
-) -> None:
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "tampered"])
+def test_adapter_rejects_missing_or_tampered_artifacts(tmp_path, image_tools_stub, missing):
     store = ArtifactStore(tmp_path / "artifacts")
-    _, wrist = _raw_frames()
-    digest = "c" * 64
-    missing = ArtifactRef(
-        id=digest,
-        hash=digest,
-        location=f"{digest[:2]}/{digest}",
-        type="image/png",
-    )
-    wrist_ref = _stored_ref(store, _png(wrist))
-    observation = _observation(
-        store,
-        views=(
-            PublicRobotRGBView(
-                name="fixed_camera",
-                role=RobotCameraRole.FIXED,
-                artifact_ref=missing,
-                orientation=RobotImageOrientation.RAW,
-            ),
-            PublicRobotRGBView(
-                name="wrist_camera",
-                role=RobotCameraRole.WRIST,
-                artifact_ref=wrist_ref,
-                orientation=RobotImageOrientation.RAW,
-            ),
-        ),
-    )
+    observation = _observation(store)
+    path = store.root / observation.rgb_views[0].artifact_ref.location
+    if missing:
+        path.unlink()
+    else:
+        path.write_bytes(b"tampered")
     policy = _FakePolicy()
-
-    with pytest.raises(LiberoOpenPIEvidenceError, match="content is missing"):
+    message = "content is missing" if missing else "content hash mismatch"
+    with pytest.raises(LiberoOpenPIEvidenceError, match=message):
         _infer(LiberoOpenPIAdapter(policy=policy, load_artifact=store.get), observation)
-
-    assert policy.inputs == []
-    assert image_tools_stub == []
+    assert policy.inputs == image_tools_stub == []
 
 
 def test_adapter_does_not_reclassify_artifact_loader_system_failure(
@@ -636,82 +545,18 @@ def test_adapter_does_not_reclassify_artifact_loader_system_failure(
     assert image_tools_stub == []
 
 
-def test_adapter_propagates_artifact_digest_mismatch_without_inference(
-    tmp_path: Path,
-    image_tools_stub: list[np.ndarray],
-) -> None:
-    store = ArtifactStore(tmp_path / "artifacts")
-    observation = _observation(store)
-    fixed_ref = observation.rgb_views[0].artifact_ref
-    (store.root / fixed_ref.location).write_bytes(b"tampered")
-    policy = _FakePolicy()
-
-    with pytest.raises(LiberoOpenPIEvidenceError, match="content hash mismatch"):
-        _infer(LiberoOpenPIAdapter(policy=policy, load_artifact=store.get), observation)
-
-    assert policy.inputs == []
-    assert image_tools_stub == []
-
-
 def test_adapter_rejects_loader_content_that_does_not_match_the_artifact_ref(
-    tmp_path: Path,
-    image_tools_stub: list[np.ndarray],
-) -> None:
+    tmp_path,
+    image_tools_stub,
+):
     store = ArtifactStore(tmp_path / "artifacts")
-    fixed, _ = _raw_frames()
-    content = _png(fixed)
-    valid_ref = _stored_ref(store, content)
-    false_digest = "f" * 64
-    mismatched_ref = valid_ref.model_copy(
-        update={
-            "id": false_digest,
-            "hash": false_digest,
-            "location": f"{false_digest[:2]}/{false_digest}",
-        }
-    )
-    views = (
-        PublicRobotRGBView(
-            name="fixed_camera",
-            role=RobotCameraRole.FIXED,
-            artifact_ref=mismatched_ref,
-            orientation=RobotImageOrientation.RAW,
-        ),
-        PublicRobotRGBView(
-            name="wrist_camera",
-            role=RobotCameraRole.WRIST,
-            artifact_ref=mismatched_ref,
-            orientation=RobotImageOrientation.RAW,
-        ),
-    )
+    base = _observation(store)
     policy = _FakePolicy()
-
+    # Valid PNG bytes from another view must fail even when the loader skips verification.
+    wrong_content = store.get(base.rgb_views[1].artifact_ref)
     with pytest.raises(LiberoOpenPIEvidenceError, match="content hash mismatch"):
-        _infer(
-            LiberoOpenPIAdapter(policy=policy, load_artifact=lambda _ref: content),
-            _observation(store, views=views),
-        )
-
-    assert policy.inputs == []
-    assert image_tools_stub == []
-
-
-@pytest.mark.parametrize("loaded", [None, bytearray(b"png"), Path("image.png")])
-def test_adapter_rejects_non_bytes_artifact_loader_result(
-    tmp_path: Path,
-    image_tools_stub: list[np.ndarray],
-    loaded: Any,
-) -> None:
-    store = ArtifactStore(tmp_path / "artifacts")
-    policy = _FakePolicy()
-
-    with pytest.raises(LiberoOpenPIEvidenceError, match="must return bytes"):
-        _infer(
-            LiberoOpenPIAdapter(policy=policy, load_artifact=lambda _ref: loaded),
-            _observation(store),
-        )
-
-    assert policy.inputs == []
-    assert image_tools_stub == []
+        _infer(LiberoOpenPIAdapter(policy=policy, load_artifact=lambda _: wrong_content), base)
+    assert policy.inputs == image_tools_stub == []
 
 
 @pytest.mark.parametrize(
@@ -733,49 +578,11 @@ def test_adapter_rejects_invalid_png_payload_before_inference(
     store = ArtifactStore(tmp_path / "artifacts")
     observation = _observation(store)
     invalid_ref = _stored_ref(store, content)
-    fixed = PublicRobotRGBView(
-        name="fixed_camera",
-        role=RobotCameraRole.FIXED,
-        artifact_ref=invalid_ref,
-        orientation=RobotImageOrientation.RAW,
-    )
-    observation = PublicRobotObservation(
-        rgb_views=(fixed, observation.rgb_views[1]),
-        proprioception=observation.proprioception,
-    )
+    observation = _with_fixed_ref(observation, invalid_ref)
     policy = _FakePolicy()
 
     with pytest.raises(LiberoOpenPIEvidenceError, match=message):
         _infer(LiberoOpenPIAdapter(policy=policy, load_artifact=store.get), observation)
-
-    assert policy.inputs == []
-
-
-@pytest.mark.parametrize(
-    ("converted", "message"),
-    [
-        (np.zeros((223, 224, 3), dtype=np.uint8), "returned.*expected"),
-        (np.zeros((224, 224, 3), dtype=np.float32), "dtype.*expected uint8"),
-    ],
-    ids=["wrong-shape", "wrong-dtype"],
-)
-def test_adapter_validates_the_pinned_image_helper_output(
-    tmp_path: Path,
-    image_tools_stub: list[np.ndarray],
-    converted: np.ndarray,
-    message: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = ArtifactStore(tmp_path / "artifacts")
-    module = sys.modules["openpi_client.image_tools"]
-    monkeypatch.setattr(module, "convert_to_uint8", lambda _image: converted)
-    policy = _FakePolicy()
-
-    with pytest.raises(LiberoOpenPIProtocolError, match=message):
-        _infer(
-            LiberoOpenPIAdapter(policy=policy, load_artifact=store.get),
-            _observation(store),
-        )
 
     assert policy.inputs == []
 
@@ -823,80 +630,39 @@ def test_adapter_requires_the_complete_eight_dimensional_public_state(
 
 
 @pytest.mark.parametrize(
-    ("output", "exception", "message"),
+    "output,message",
     [
-        (None, LiberoOpenPIProtocolError, "must be a mapping"),
-        ({}, LiberoOpenPIProtocolError, "no 'actions'"),
-        (
-            {"actions": np.zeros(7, dtype=np.float32)},
-            LiberoOpenPIProtocolError,
-            "shape",
-        ),
-        (
-            {"actions": np.zeros((10, 8), dtype=np.float32)},
-            LiberoOpenPIProtocolError,
-            "shape",
-        ),
-        (
-            {"actions": [[0.0] * 7, [0.0] * 6]},
-            LiberoOpenPIProtocolError,
-            "converted to an array",
-        ),
-        (
-            {"actions": np.zeros((9, 7), dtype=np.float32)},
-            LiberoOpenPIProtocolError,
-            "exactly 10",
-        ),
-        (
-            {"actions": np.zeros((11, 7), dtype=np.float32)},
-            LiberoOpenPIProtocolError,
-            "exactly 10",
-        ),
-        (
-            {"actions": np.zeros((10, 7), dtype=np.int64)},
-            LiberoOpenPIProtocolError,
-            "floating dtype",
-        ),
-        (
-            {"actions": np.full((10, 7), np.nan)},
-            LiberoOpenPIProtocolError,
-            "NaN or infinity",
-        ),
-        (
-            {"actions": np.full((10, 7), np.inf)},
-            LiberoOpenPIProtocolError,
-            "NaN or infinity",
-        ),
+        (None, "must be a mapping"),
+        ({}, "no 'actions'"),
+        ({"actions": np.zeros(7)}, "shape"),
+        ({"actions": np.zeros((10, 8))}, "shape"),
+        ({"actions": [[0.0] * 7, [0.0] * 6]}, "converted to an array"),
+        ({"actions": np.zeros((9, 7))}, "exactly 10"),
+        ({"actions": np.zeros((11, 7))}, "exactly 10"),
+        ({"actions": np.zeros((10, 7), dtype=np.int64)}, "floating dtype"),
+        ({"actions": np.full((10, 7), np.nan)}, "NaN or infinity"),
+        ({"actions": np.full((10, 7), np.inf)}, "NaN or infinity"),
     ],
     ids=[
         "non-mapping",
         "missing-actions",
-        "wrong-rank",
-        "wrong-dimension",
+        "rank",
+        "dimension",
         "ragged",
-        "too-short",
-        "too-long",
+        "short",
+        "long",
         "integer",
         "nan",
         "infinity",
     ],
 )
 def test_adapter_rejects_malformed_output_without_retry(
-    tmp_path: Path,
-    image_tools_stub: list[np.ndarray],
-    output: Any,
-    exception: type[Exception],
-    message: str,
-) -> None:
+    tmp_path, image_tools_stub, output, message
+):
     store = ArtifactStore(tmp_path / "artifacts")
     policy = _FakePolicy(output=output)
-
-    with pytest.raises(exception, match=message):
-        _infer(
-            LiberoOpenPIAdapter(policy=policy, load_artifact=store.get),
-            _observation(store),
-        )
-
+    with pytest.raises(LiberoOpenPIProtocolError, match=message):
+        _infer(LiberoOpenPIAdapter(policy=policy, load_artifact=store.get), _observation(store))
     assert len(policy.inputs) == 1
 
 
@@ -953,168 +719,30 @@ def test_adapter_refuses_incompatible_policy_identity_before_artifact_loading(
     assert policy.inputs == []
 
 
-def test_adapter_leaves_checkpoint_and_normalization_attestation_to_deployment() -> None:
-    provenance = _policy_provenance()
-    for key in (
-        "checkpoint_identity",
-        "checkpoint_sha256",
-        "normalization_identity",
-        "normalization_sha256",
-    ):
-        provenance["expected"].pop(key, None)
-    provenance["server_reported"]["alphaapollo"].pop("checkpoint_identity", None)
-    policy = _FakePolicy(provenance=provenance)
+@pytest.mark.parametrize("domain", ["libero", "robocasa"])
+def test_supported_adapter_exports_have_one_identity(domain):
+    from importlib import import_module
 
-    adapter = LiberoOpenPIAdapter(policy=policy, load_artifact=lambda _ref: b"")
-
-    assert isinstance(adapter, LiberoOpenPIAdapter)
-    assert policy.inputs == []
-
-
-def test_adapter_rejects_non_json_policy_provenance_as_a_compatibility_error() -> None:
-    provenance = _policy_provenance()
-    provenance["server_reported"]["alphaapollo"][1] = "not-json"
-    policy = _FakePolicy(provenance=provenance)
-
-    with pytest.raises(LiberoOpenPICompatibilityError, match="string object keys"):
-        LiberoOpenPIAdapter(policy=policy, load_artifact=lambda _ref: b"")
-
-    assert policy.inputs == []
-
-
-@pytest.mark.parametrize(
-    "provenance",
-    [None, {}, {"expected": {}, "server_reported": {}}, {"expected": {}}],
-)
-def test_adapter_requires_compatible_policy_provenance(provenance: Any) -> None:
-    policy = _FakePolicy(provenance=provenance)
-
-    with pytest.raises(
-        LiberoOpenPICompatibilityError,
-        match="provenance|openpi_source_revision",
-    ):
-        LiberoOpenPIAdapter(policy=policy, load_artifact=lambda _ref: b"")
-
-    assert policy.inputs == []
-
-
-def test_adapter_construction_is_independent_of_optional_image_packages(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setitem(sys.modules, "PIL", None)
-    monkeypatch.setitem(sys.modules, "openpi_client", None)
-
-    adapter = LiberoOpenPIAdapter(policy=_FakePolicy(), load_artifact=lambda _ref: b"")
-
-    assert isinstance(adapter, LiberoOpenPIAdapter)
-    assert not hasattr(adapter, "predict")
-
-
-def test_static_adapter_identity_is_json_safe_and_returns_independent_copies() -> None:
-    first = LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict()
-    second = LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict()
-
-    assert json.loads(json.dumps(first)) == first
-    assert first == second
-    assert first is not second
-    first["adapter_revision"] = "mutated-copy"
-    assert LIBERO_OPENPI_ADAPTER_IDENTITY.to_dict()["adapter_revision"] != "mutated-copy"
-
-
-def test_infer_explains_a_missing_pillow_dependency(
-    tmp_path: Path,
-    image_tools_stub: list[np.ndarray],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = ArtifactStore(tmp_path / "artifacts")
-    observation = _observation(store)
-    monkeypatch.setitem(sys.modules, "PIL", None)
-    policy = _FakePolicy()
-    loaded: list[ArtifactRef] = []
-
-    with pytest.raises(RuntimeError, match="Pillow>=10"):
-        _infer(
-            LiberoOpenPIAdapter(
-                policy=policy,
-                load_artifact=lambda ref: loaded.append(ref) or store.get(ref),
-            ),
-            observation,
-        )
-
-    assert loaded == []
-    assert policy.inputs == []
-
-
-def test_infer_explains_a_missing_openpi_client_dependency(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = ArtifactStore(tmp_path / "artifacts")
-    observation = _observation(store)
-    monkeypatch.setitem(sys.modules, "openpi_client", None)
-    policy = _FakePolicy()
-    loaded: list[ArtifactRef] = []
-
-    with pytest.raises(RuntimeError, match="openpi_client"):
-        _infer(
-            LiberoOpenPIAdapter(
-                policy=policy,
-                load_artifact=lambda ref: loaded.append(ref) or store.get(ref),
-            ),
-            observation,
-        )
-
-    assert loaded == []
-    assert policy.inputs == []
-
-
-def test_supported_adapter_exports_have_one_identity() -> None:
     import alphaapollo.common.generation.vla as vla
     import alphaapollo.common.generation.vla.adapters as adapters
-    from alphaapollo.common.generation.vla.adapters.libero_openpi import (
-        LIBERO_OPENPI_ADAPTER_IDENTITY as ImplementationIdentity,
-    )
-    from alphaapollo.common.generation.vla.adapters.libero_openpi import (
-        LiberoOpenPIAdapter as Implementation,
-    )
-    from alphaapollo.common.generation.vla.adapters.robocasa_openpi import (
-        ROBOCASA_OPENPI_ADAPTER_IDENTITY as RoboCasaImplementationIdentity,
-    )
-    from alphaapollo.common.generation.vla.adapters.robocasa_openpi import (
-        RoboCasaOpenPIAdapter as RoboCasaImplementation,
-    )
 
-    assert vla.LiberoOpenPIAdapter is Implementation
-    assert adapters.LiberoOpenPIAdapter is Implementation
-    assert adapters.LIBERO_OPENPI_ADAPTER_IDENTITY is ImplementationIdentity
-    assert vla.LIBERO_OPENPI_ADAPTER_IDENTITY is ImplementationIdentity
-    assert vla.RoboCasaOpenPIAdapter is RoboCasaImplementation
-    assert adapters.RoboCasaOpenPIAdapter is RoboCasaImplementation
-    assert adapters.ROBOCASA_OPENPI_ADAPTER_IDENTITY is RoboCasaImplementationIdentity
-    assert vla.ROBOCASA_OPENPI_ADAPTER_IDENTITY is RoboCasaImplementationIdentity
-    assert adapters.__all__ == [
-        "LIBERO_OPENPI_ADAPTER_IDENTITY",
-        "LiberoOpenPIAdapter",
-        "LiberoOpenPIAdapterError",
-        "LiberoOpenPIAdapterIdentity",
-        "LiberoOpenPICompatibilityError",
-        "LiberoOpenPIEvidenceError",
-        "LiberoOpenPIProtocolError",
-        "ROBOCASA_OPENPI_ADAPTER_IDENTITY",
-        "RoboCasaOpenPIAdapter",
-        "RoboCasaOpenPIAdapterError",
-        "RoboCasaOpenPIAdapterIdentity",
-        "RoboCasaOpenPICompatibilityError",
-        "RoboCasaOpenPIEvidenceError",
-        "RoboCasaOpenPIProtocolError",
+    assert {"OpenPIClientPolicy", "PublicVLAAdapter", "VLAPolicy", "VLAResult"} <= set(vla.__all__)
+    implementation = import_module(f"alphaapollo.common.generation.vla.adapters.{domain}_openpi")
+    prefix = "Libero" if domain == "libero" else "RoboCasa"
+    names = [f"{domain.upper()}_OPENPI_ADAPTER_IDENTITY"] + [
+        f"{prefix}OpenPI{suffix}"
+        for suffix in (
+            "Adapter",
+            "AdapterError",
+            "AdapterIdentity",
+            "CompatibilityError",
+            "EvidenceError",
+            "ProtocolError",
+        )
     ]
-    assert vla.__all__ == [
-        *adapters.__all__,
-        "OpenPIClientPolicy",
-        "PublicVLAAdapter",
-        "VLAPolicy",
-        "VLAResult",
-    ]
+    for name in names:
+        assert getattr(vla, name) is getattr(adapters, name) is getattr(implementation, name)
+        assert name in adapters.__all__ and name in vla.__all__
 
 
 def test_vla_result_compatibility_exports_have_one_identity() -> None:

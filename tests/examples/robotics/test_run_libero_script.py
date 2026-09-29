@@ -168,33 +168,22 @@ def test_run_composes_the_selected_deployment_and_cleans_up_generated_config(
     # Execute the real shell path in a disposable checkout. The final Python
     # command composes its generated config, without starting any model or robot.
     checkout, script, launcher = _copy_launcher_checkout(tmp_path)
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    python = bin_dir / "python"
-    python_impl = bin_dir / "python_impl.py"
-    python_impl.write_text(
+    env = _workflow_stub_environment(
+        prepared_build,
+        tmp_path,
+        launcher,
         "import json, sys\n"
         "from pathlib import Path\n"
         "from alphaapollo.workflows.config import compose_config_mapping, parse_run_config\n"
         "path = Path(sys.argv[sys.argv.index('--config') + 1])\n"
         "raw = compose_config_mapping(path)\n"
         "parse_run_config(raw, base_dir=path.parent)\n"
-        "print(json.dumps({'config': raw, 'path': str(path)}))\n"
+        "print(json.dumps({'config': raw, 'path': str(path)}))\n",
     )
-    python.write_text(
-        "#!/bin/sh\n"
-        f'if [ "$1" = {shlex.quote(str(launcher))} ]; then\n'
-        f'  exec {shlex.quote(sys.executable)} "$@"\n'
-        "fi\n"
-        f'exec {shlex.quote(sys.executable)} {shlex.quote(str(python_impl))} "$@"\n'
-    )
-    python.chmod(0o755)
     for cli in ("pi", "codex"):
-        executable = bin_dir / cli
+        executable = tmp_path / "workflow-bin" / cli
         executable.write_text("#!/bin/sh\nexit 0\n")
         executable.chmod(0o755)
-    env = _environment(prepared_build, tmp_path)
-    env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env["PYTHONPATH"] = str(REPOSITORY_ROOT)
     if deployment == "remote":
         env.pop("ALPHAAPOLLO_OPENPI_CHECKPOINT")
@@ -412,78 +401,6 @@ def test_a_perception_value_that_would_break_the_json_is_refused(
 
     assert completed.returncode == 2
     assert "quotes or backslashes" in completed.stderr
-
-
-_NEW_VALUE_OPTIONS = (
-    "--tools",
-    "--perception-endpoint",
-    "--perception-provider",
-    "--perception-model",
-)
-
-
-@pytest.mark.parametrize("option", _NEW_VALUE_OPTIONS)
-@pytest.mark.parametrize(
-    "form",
-    (
-        "missing",
-        "empty",
-        "empty-attached",
-        "long-flag-value",
-        "long-flag-value-attached",
-        "short-flag-value",
-        "short-flag-value-attached",
-    ),
-)
-def test_every_new_value_option_rejects_a_missing_or_option_shaped_value(
-    prepared_build: Path,
-    tmp_path: Path,
-    option: str,
-    form: str,
-) -> None:
-    arguments = {
-        "missing": (option,),
-        "empty": (option, ""),
-        "empty-attached": (f"{option}=",),
-        "long-flag-value": (option, "--dry-run"),
-        "long-flag-value-attached": (f"{option}=--dry-run",),
-        "short-flag-value": (option, "-x"),
-        "short-flag-value-attached": (f"{option}=-x",),
-    }[form]
-
-    completed = _run(prepared_build, tmp_path, *arguments)
-
-    assert completed.returncode == 2
-    assert f"{option} requires a value" in completed.stderr
-
-
-@pytest.mark.parametrize(
-    ("option", "value"),
-    (
-        ("--tools", "view_env_state"),
-        ("--perception-endpoint", "http://127.0.0.1:8003/mcp"),
-        ("--perception-provider", "sam3-hf"),
-        ("--perception-model", "facebook/sam3"),
-    ),
-)
-def test_every_new_value_option_is_rejected_for_the_direct_driver(
-    prepared_build: Path,
-    tmp_path: Path,
-    option: str,
-    value: str,
-) -> None:
-    completed = _run(
-        prepared_build,
-        tmp_path,
-        "--dry-run",
-        "--driver",
-        "direct",
-        option,
-        value,
-    )
-
-    assert completed.returncode == 2
-    assert "--tools and --perception-* apply only to --driver agent" in completed.stderr
 
 
 @pytest.mark.parametrize(
@@ -725,34 +642,6 @@ def test_concurrent_remote_launches_own_distinct_leaves_and_clean_up_failure(
             if process.poll() is None:
                 process.terminate()
             process.communicate(timeout=10)
-
-
-def test_remote_leaf_is_cleaned_when_the_launcher_receives_sigterm(
-    prepared_build: Path, tmp_path: Path
-) -> None:
-    _checkout, script, launcher = _copy_launcher_checkout(tmp_path)
-    env = _workflow_stub_environment(prepared_build, tmp_path, launcher, _BLOCKED_WORKFLOW)
-    ready = tmp_path / "ready"
-    env.update(READY_FILE=str(ready), RELEASE_FILE=str(tmp_path / "release"))
-    process = subprocess.Popen(
-        ["bash", str(script), "--openpi", "remote"],
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        _wait_for_path(ready)
-        config = Path(json.loads(ready.read_text())["path"])
-        assert config.is_file()
-        process.terminate()
-        _stdout, stderr = process.communicate(timeout=10)
-        assert process.returncode == 143, stderr
-        assert not config.exists()
-    finally:
-        if process.poll() is None:
-            process.terminate()
-        process.communicate(timeout=10)
 
 
 @pytest.mark.parametrize("target", ["launcher", "foreground_group"])

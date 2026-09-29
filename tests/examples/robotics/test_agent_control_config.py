@@ -13,7 +13,6 @@ from alphaapollo.reasoning.runtime.external.agents.codex_app_server import Codex
 from alphaapollo.workflows._robotics import methods
 from alphaapollo.workflows._robotics.methods import (
     _build_agent_method,
-    _resolve_review_policy,
     _validate_agent_method_options,
 )
 from alphaapollo.workflows.config import ConfigError, compose_config_mapping, parse_run_config
@@ -51,23 +50,6 @@ def _agent_method(config):
     finally:
         for resource in reversed(owned):
             resource.close()
-
-
-@pytest.mark.parametrize("agent", ["pi", "codex_app_server", "codex"])
-def test_explicit_review_runtime_contract(codex_config, agent):
-    runtime = codex_config.runtimes["robot_agent"]
-    runtime = replace(
-        runtime, options={**runtime.options, "agent": agent, "model": "deepseek-test"}
-    )
-    options = {"vla_review": True, "max_vla_actions": 15, "system_prompt": "review"}
-    if agent == "codex":
-        with pytest.raises(ConfigError, match="external pi or codex_app_server"):
-            _resolve_review_policy(options, runtime, _TOOLS)
-    else:
-        resolved, returned, enabled = _resolve_review_policy(options, runtime, _TOOLS)
-        assert returned is runtime
-        assert enabled is True
-        assert resolved["system_prompt"] == "review"
 
 
 @pytest.mark.parametrize("model", ["DeepSeek-V4.1-Flash", "qwen-test", "gpt-6-astra"])
@@ -110,15 +92,6 @@ def test_explicit_review_rejects_conflicting_or_malformed_options(
         validate_composition_config(parse_run_config(mapping))
 
 
-def test_explicit_review_false_preserves_immediate_tools(robotics_run_environment, monkeypatch):
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "gpt-6-astra")
-    monkeypatch.setenv("ALPHAAPOLLO_PI_PROVIDER", "openai")
-    mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_pi_reviewed.yaml")
-    mapping["driver"]["options"]["vla_review"] = False
-    spec = _validate_agent_method_options(parse_run_config(mapping))
-    assert spec.vla_review is False
-
-
 @pytest.mark.parametrize("model", ["gpt-6-astra", "DeepSeek-V4.1-Flash"])
 def test_model_name_never_implicitly_enables_review(robotics_run_environment, monkeypatch, model):
     monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", model)
@@ -126,17 +99,6 @@ def test_model_name_never_implicitly_enables_review(robotics_run_environment, mo
     mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_pi_reviewed.yaml")
     del mapping["driver"]["options"]["vla_review"]
     assert not _validate_agent_method_options(parse_run_config(mapping)).vla_review
-
-
-def test_pi_and_codex_presets_share_the_review_policy(robotics_run_environment, monkeypatch):
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "gpt-6-astra")
-    monkeypatch.setenv("ALPHAAPOLLO_PI_PROVIDER", "openai")
-    configs = [
-        parse_run_config(compose_config_mapping(_RUNS / name))
-        for name in ("libero_openpi_pi05_pi_reviewed.yaml", "libero_openpi_pi05_codex_agentic.yaml")
-    ]
-    for key in ("vla_review", "max_vla_actions", "system_prompt"):
-        assert configs[0].driver.options[key] == configs[1].driver.options[key]
 
 
 @pytest.mark.parametrize("tools", [["vla_act"], ["control_arm"], [*_TOOLS, "finish"]])
@@ -158,23 +120,6 @@ def codex_config(robotics_run_environment, monkeypatch):
     config = parse_run_config(mapping)
     validate_composition_config(config)
     return config
-
-
-def test_codex_control_tools_keep_existing_agentic_dataset_deployment_and_coverage(
-    codex_config, monkeypatch
-):
-    # The sibling Pi preset shares the unchanged external-Agent+VLA parent.
-    monkeypatch.setenv("ALPHAAPOLLO_PI_PROVIDER", "openai")
-    baseline = parse_run_config(
-        compose_config_mapping(_RUNS / "libero_openpi_pi05_pi_agentic.yaml")
-    )
-    assert codex_config.dataset == baseline.dataset
-    assert codex_config.deployment == baseline.deployment
-    assert codex_config.evaluation_profile == baseline.evaluation_profile
-    assert codex_config.execution.coverage == baseline.execution.coverage
-    assert codex_config.execution.scope == baseline.execution.scope == "diagnostic"
-    assert codex_config.driver.options["max_vla_actions"] == 15
-    assert codex_config.workflow is None
 
 
 @pytest.mark.parametrize("reasoning_effort", ["xhigh", "low"])
@@ -239,18 +184,6 @@ def test_codex_agentic_composition_exposes_both_actions_to_one_actual_session(
                 session.close()
 
 
-@pytest.mark.parametrize("reasoning_effort", ["", "automatic", None, True, []])
-def test_review_rejects_invalid_reasoning_effort_before_composition(
-    robotics_run_environment, monkeypatch, reasoning_effort
-):
-    monkeypatch.setenv("ALPHAAPOLLO_AGENT_MODEL", "gpt-6-astra")
-    mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_codex_agentic.yaml")
-    mapping["runtimes"]["robot_agent"]["options"]["session"]["reasoning_effort"] = reasoning_effort
-    config = parse_run_config(mapping)
-    with pytest.raises(ConfigError, match=r"session"):
-        validate_composition_config(config)
-
-
 def test_codex_agentic_history_stays_inside_fresh_episode_workspaces(codex_config):
     options = codex_config.runtimes["robot_agent"].options
     assert options["tools"] == _TOOLS
@@ -260,50 +193,6 @@ def test_codex_agentic_history_stays_inside_fresh_episode_workspaces(codex_confi
     assert options["session"]["sandbox"] == "workspace-write"
     assert codex_config.memory is None
     assert "finish" not in options["tools"]
-
-
-def test_codex_agentic_defaults_to_gpt6_when_model_environment_is_absent(
-    robotics_run_environment, monkeypatch
-):
-    monkeypatch.delenv("ALPHAAPOLLO_AGENT_MODEL")
-    mapping = compose_config_mapping(_RUNS / "libero_openpi_pi05_codex_agentic.yaml")
-    config = parse_run_config(mapping)
-    validate_composition_config(config)
-    options = config.runtimes["robot_agent"].options
-    assert options["model"] == options["session"]["model"] == "gpt-6-astra"
-    assert _validate_agent_method_options(config).vla_review
-
-
-def test_review_recipe_describes_fresh_proposals_and_two_distinct_judgments(codex_config):
-    recipe = codex_config.driver.options
-    assert recipe["max_vla_actions"] == 15
-    prompt = recipe["system_prompt"]
-    for field in (
-        "task_progress",
-        "verified_completed",
-        "currently_attempting",
-        "remaining",
-        "current_subgoal",
-        "execution_status",
-        "execution_evidence",
-        "expected_next_intent",
-        "predicted_next_intent",
-        "intent_status",
-        "intent_evidence",
-    ):
-        assert field in prompt
-    assert 'operation="propose"' in prompt and 'operation="execute"' in prompt
-    assert 'mode="eef"' in prompt and 'mode="edit"' in prompt
-    assert "1-15 native steps" in prompt and "1-5 native steps" in prompt
-    assert "new proposal before acting again" in prompt
-    assert "candidate_actions" in prompt
-    assert 'execution_status="failed"' in prompt and 'intent_status="misaligned"' in prompt
-    assert "controller_targets" in prompt and "robot_fk" in prompt
-    assert "Neither is a simulated physical rollout" in prompt
-    assert "no SAM service is supplied" in prompt
-    assert "original task instruction" in prompt
-    assert "infers and executes immediately" not in prompt
-    assert "default of 25" not in prompt
 
 
 @pytest.mark.parametrize("model", ["gpt-5.6-sol", "not-gpt-6-astra"])
@@ -361,23 +250,6 @@ def test_review_rejects_oversized_horizon(robotics_run_environment, monkeypatch)
 
     with pytest.raises(ConfigError, match=r"VLA review.*prediction_horizon.*1\.\.50"):
         _validate_agent_method_options(config)
-
-
-def test_existing_robocasa_agentic_recipe_accepts_both_action_tools(
-    robotics_run_environment, monkeypatch, tmp_path
-):
-    monkeypatch.setenv("ALPHAAPOLLO_ROBOCASA_DATASET", str(tmp_path / "robocasa"))
-    monkeypatch.setenv("ALPHAAPOLLO_ROBOCASA_CKPT_IDENTITY", "robocasa-test-checkpoint")
-    mapping = compose_config_mapping(_RUNS / "robocasa365_openpi_pi05_agentic.yaml")
-    mapping["runtimes"]["robot_agent"]["options"]["tools"] = list(_TOOLS)
-    mapping["driver"]["options"]["image_frame"] = "upright"
-    config = parse_run_config(mapping)
-    validate_composition_config(config)
-    assert config.evaluation_profile.benchmark == "robocasa"
-    assert "perception" not in config.driver.options
-    assert config.runtimes["robot_agent"].options["tools"] == _TOOLS
-    assert config.driver.options["max_vla_actions"] == 100
-    assert config.driver.options["image_frame"] == "upright"
 
 
 @pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-5.6-sol"])

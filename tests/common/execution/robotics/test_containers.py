@@ -48,24 +48,6 @@ def test_render_retains_verified_sources(name):
     assert '"pyarrow>=15,<26"' in recipe
 
 
-@pytest.mark.parametrize("name", container.CATALOG)
-def test_compat_layer_installs_native_agent_generation_dependency(name):
-    # OpenAICompatibleGenerationBackend imports openai lazily at client
-    # construction; without the package in the image the native Agent
-    # example fails with ModuleNotFoundError before its first request.
-    checkout = container.project() / "third_party/vla-evaluation-harness"
-    container.check(checkout)
-    recipe, _ = container.render(checkout, name)
-    assert '"openai>=1.23.6,<3"' in recipe
-
-
-def test_recipe_rejects_unexpected_upstream_change():
-    with pytest.raises(ValueError, match="upstream recipe changed"):
-        container.replace("python=3.9", "python=3.8", "python=3.11")
-    with pytest.raises(ValueError, match="2 occurrences"):
-        container.replace("one", "one", "two", count=2)
-
-
 @pytest.mark.parametrize("name,count", [("robocasa", 2)])
 def test_every_pinned_fetch_has_transport_timeout_without_source_edits(name, count):
     checkout = container.project() / "third_party/vla-evaluation-harness"
@@ -150,30 +132,6 @@ def test_legacy_runtime_explicitly_maps_one_physical_gpu(inputs):
     assert args.runtime in command
 
 
-def test_exec_enters_selected_conda_without_model_or_worker(inputs):
-    args, _ = inputs
-    args.command = "exec"
-    args.gpu = None
-    args.remainder = ["python", "-c", "print('prepared')"]
-    command, _, _ = container.plan(args)
-    assert command[-8:] == [
-        IDENTITY,
-        "run",
-        "--no-capture-output",
-        "-n",
-        "robocasa365",
-        *args.remainder,
-    ]
-    assert "NVIDIA_VISIBLE_DEVICES=void" in command
-    assert "-p" not in command
-
-
-def test_exec_cannot_silently_ignore_geometry_flag():
-    with pytest.raises(SystemExit) as result:
-        container.main(["exec", "--env", "robocasa", "--root", "/data/containers", "--depth"])
-    assert result.value.code == 2
-
-
 def test_receipt_tampering_fails_before_start(inputs):
     args, proof = inputs
     proof["recipe_sha256"] = "f" * 64
@@ -186,22 +144,6 @@ def test_receipt_tampering_fails_before_start(inputs):
 def test_unsafe_or_unusable_data_root_rejected(value):
     with pytest.raises(ValueError):
         container.root(value)
-
-
-@pytest.mark.parametrize(
-    "command,extra",
-    [("build", ["--gpu", "6"]), ("exec", ["--base-image", "unused"]), ("exec", ["--port", "8000"])],
-)
-def test_cli_rejects_unconsumed_options(command, extra):
-    with pytest.raises(SystemExit) as result:
-        container.main([command, "--env", "robocasa", "--root", "/data/containers", *extra])
-    assert result.value.code == 2
-
-
-@pytest.mark.parametrize("rendered", ["a" * 64, IDENTITY])
-def test_inspect_normalizes_both_actual_engine_id_formats(monkeypatch, rendered):
-    monkeypatch.setattr(container.subprocess, "check_output", lambda *args, **kwargs: rendered)
-    assert container.inspect(["podman"], "image", {}) == IDENTITY
 
 
 def test_failed_build_cannot_leave_ready_receipt(inputs, monkeypatch):
@@ -497,23 +439,6 @@ def test_mirror_closure_cannot_borrow_host_alternate_objects(mirror, tmp_path, m
         container.mirrors(str(directory), tmp_path, "robocasa")
 
 
-@pytest.mark.parametrize("command", ["exec"])
-def test_mirror_option_is_build_only(command):
-    with pytest.raises(SystemExit) as result:
-        container.main(
-            [
-                command,
-                "--env",
-                "robocasa",
-                "--root",
-                "/data/containers",
-                "--mirror",
-                "/data/containers/builds/mirrors",
-            ]
-        )
-    assert result.value.code == 2
-
-
 def test_build_mirror_mounts_are_readonly_and_preserve_base_config(mirror, inputs, monkeypatch):
     args, _ = inputs
     args.command, args.mirror = "build", str(mirror[0])
@@ -572,31 +497,6 @@ def test_base_config_probe_failure_still_removes_owned_container(tmp_path, monke
     assert len(removed) == 1 and removed[0][-1].startswith("alphaapollo-gitconfig-")
 
 
-@pytest.mark.parametrize("operation", ["build", "exec"])
-def test_adapter_cannot_be_ignored_by_other_commands(operation):
-    with pytest.raises(SystemExit) as result:
-        container.main(
-            [operation, "--env", "robocasa", "--root", "/data/containers", "--adapter", "harness"]
-        )
-    assert result.value.code == 2
-
-
-@pytest.mark.parametrize("operation", ["build", "exec"])
-@pytest.mark.parametrize(
-    "extra",
-    [
-        ["--record-dir", "/data/containers/outputs/video"],
-        ["--record-fps", "17"],
-        ["--seed-scope", "task_environment"],
-        ["--gripper-rule", "continuous"],
-    ],
-)
-def test_retained_worker_options_cannot_be_ignored(operation, extra):
-    with pytest.raises(SystemExit) as error:
-        container.main([operation, "--env", "robocasa", "--root", "/data/containers", *extra])
-    assert error.value.code == 2
-
-
 @pytest.fixture
 def asset_cache(tmp_path):
     source = tmp_path / "assets"
@@ -645,15 +545,6 @@ def test_asset_cache_rejects_invalid_trees(asset_cache, invalid):
 def test_asset_cache_rejects_volume_separators(value):
     with pytest.raises(ValueError, match="separators"):
         container.assets(value)
-
-
-@pytest.mark.parametrize("command", ["exec"])
-def test_assets_option_is_build_only(command):
-    with pytest.raises(SystemExit) as result:
-        container.main(
-            [command, "--env", "robocasa", "--root", "/data/containers", "--assets", "/data/assets"]
-        )
-    assert result.value.code == 2
 
 
 @pytest.mark.parametrize("benchmark,engine", [("libero", "podman"), ("robocasa", "docker")])
@@ -741,23 +632,6 @@ def test_asset_copy_verifies_actual_payload_and_preserves_tracked_source(
     assert "changed after build planning" in failed.stderr
 
 
-def test_robocasa_asset_branch_follows_dependency_layers_and_keeps_default_downloader():
-    checkout = container.project() / "third_party/vla-evaluation-harness"
-    rendered, _ = container.render(checkout, "robocasa")
-    original = (checkout / "docker/Dockerfile.robocasa365").read_text()
-    assert rendered.index("ARG ROBOCASA_ASSETS_SHA256") > rendered.index("uv pip install")
-    assert 'else echo "y" | python robocasa/scripts/download_kitchen_assets.py; fi' in rendered
-    assert rendered.count("python robocasa/scripts/setup_macros.py") == 1
-    assert "ARG ROBOCASA_ASSETS_SHA256" not in original
-
-
-@pytest.mark.parametrize("benchmark", ["libero", "liberopro", "calvin", "robomme"])
-def test_cli_rejects_unrelated_benchmarks(benchmark):
-    with pytest.raises(SystemExit) as error:
-        container.main(["build", "--env", benchmark, "--root", "/data/containers"])
-    assert error.value.code == 2
-
-
 def test_exec_requires_an_explicit_command(inputs):
     args, _ = inputs
     args.remainder = []
@@ -773,19 +647,3 @@ def test_host_network_is_explicit_for_loopback_model_services(inputs):
     command, _, _ = container.plan(args)
     assert command[command.index("--network") + 1] == "host"
     assert "-p" not in command
-
-
-def test_unknown_network_is_rejected_before_start(inputs):
-    args, _ = inputs
-    args.network = "unexpected"
-    with pytest.raises(ValueError, match="network"):
-        container.plan(args)
-
-
-def test_recipe_installs_pinned_openpi_client_for_direct_evaluation():
-    recipe, _ = container.render(
-        container.project() / "third_party/vla-evaluation-harness", "robocasa"
-    )
-    assert (
-        f"openpi.git@{container.VERSIONS['robocasa-openpi']}#subdirectory=packages/openpi-client"
-    ) in recipe

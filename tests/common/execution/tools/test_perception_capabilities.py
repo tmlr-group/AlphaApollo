@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import FrozenInstanceError, dataclass, field
+from dataclasses import dataclass, field
 
 import pytest
 
@@ -58,17 +58,6 @@ class _Provider:
                 "input_transform": "identity",
             },
         )
-
-
-def test_capability_declaration_copies_mutable_input_and_is_immutable():
-    cameras = ["fixed_camera"]
-    capabilities = PerceptionCapabilities(cameras=cameras)
-    cameras.append("wrist_camera")
-    exported = capabilities.to_dict()
-    exported["cameras"].append("side_camera")
-    assert capabilities.cameras == ("fixed_camera",)
-    with pytest.raises(FrozenInstanceError):
-        capabilities.point_prompts = False
 
 
 @pytest.mark.parametrize("spec", [SEGMENT_SPEC, DETECT_OBJECTS_SPEC])

@@ -146,60 +146,30 @@ def test_repeated_run_does_not_require_private_scoring_data(tmp_path: Path) -> N
     assert summary["n_correct"] == 0
 
 
-def test_scoring_contract_fails_before_execution_for_unknown_grader(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.parametrize(
+    "grader_id,answer,message",
+    [
+        ("missing_grader", "2", "unknown grader_id"),
+        ("environment_success", "environment", "execution backend's success"),
+    ],
+)
+def test_scoring_rejects_unusable_graders_before_execution(
+    tmp_path, monkeypatch, grader_id, answer, message
+):
     raw = _mapping(tmp_path)
-    raw["scoring"] = {
-        "dataset_root": str(tmp_path),
-        "source_id": "private_data",
-        "version": "v1",
-    }
+    raw["scoring"] = {"dataset_root": str(tmp_path), "source_id": "private_data", "version": "v1"}
     task = SimpleNamespace(
         task_uid="p",
         statement="problem",
-        answer="2",
+        answer=answer,
         extra={},
         source_uri="local",
-        grader_id="missing_grader",
+        grader_id=grader_id,
     )
     monkeypatch.setattr(projection_module, "read_prepared", lambda *_args: [task])
-
-    with pytest.raises(ConfigError, match="unknown grader_id"):
+    with pytest.raises(ConfigError, match=message):
         projection_module.align_public_inputs_with_private_gold(
-            parse_run_config(raw),
-            [WorkflowInput("p", "problem")],
-        )
-
-
-def test_scoring_contract_fails_before_execution_for_an_environment_graded_id(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # ``environment_success`` resolves, so the old ``get_grader`` probe passed
-    # and the refusal surfaced once per cell inside the scorer's per-cell
-    # ``except Exception`` -- an hour of matrix for a config error (#256).
-    raw = _mapping(tmp_path)
-    raw["scoring"] = {
-        "dataset_root": str(tmp_path),
-        "source_id": "private_data",
-        "version": "v1",
-    }
-    task = SimpleNamespace(
-        task_uid="p",
-        statement="problem",
-        answer="environment",
-        extra={},
-        source_uri="local",
-        grader_id="environment_success",
-    )
-    monkeypatch.setattr(projection_module, "read_prepared", lambda *_args: [task])
-
-    with pytest.raises(ConfigError, match="execution backend's success"):
-        projection_module.align_public_inputs_with_private_gold(
-            parse_run_config(raw),
-            [WorkflowInput("p", "problem")],
+            parse_run_config(raw), [WorkflowInput("p", "problem")]
         )
 
 
@@ -785,18 +755,7 @@ def test_a_cut_off_reply_is_recorded_as_cut_off_without_changing_its_score(
     assert clipped.termination_reason == clean.termination_reason
     assert clipped.verdict == clean.verdict
 
-
-def test_the_report_counts_a_cut_off_reply_apart_from_every_other_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A clipped reply is the one column a reader fixes by raising a number."""
-
-    _clip_every_reply(monkeypatch)
-    config = parse_run_config(_mapping(tmp_path))
-    task = ScoredTask(id="p", problem="1+1?", gold_answer="2")
-
-    records = run_batch(config, workdir=tmp_path / "run", problems=[task])
-    report = build_report(records, model="offline", config_digest="d", seed_base=0, k=1)
+    report = build_report([clipped], model="offline", config_digest="d", seed_base=0, k=1)
     summary = report["conditions"]["no_tool"]
 
     assert summary["n_truncated_runs"] == 1
@@ -865,6 +824,28 @@ def test_a_pre_bump_result_ledger_is_rerun_rather_than_resumed(
     assert json.loads(result_path.read_text(encoding="utf-8"))["correct"] is None
 
 
+def _ensemble_outcome(outputs, selected, *, step_id="solve", role="solver"):
+    return WorkflowResult(
+        input_id="vote",
+        workflow_name="ensemble",
+        steps=tuple(
+            StepResult(
+                input_id="vote",
+                step_id=step_id,
+                role=role,
+                iteration=1,
+                branch_index=index,
+                output=output,
+            )
+            for index, output in enumerate(outputs)
+        ),
+        output=selected,
+        selected_step_id=step_id,
+        selected_branch_index=outputs.index(selected),
+        status="completed",
+    )
+
+
 def test_exact_text_vote_keeps_grouping_branches_with_no_extractable_answer() -> None:
     """The vote audit mirrors ``selection._output_key``, not scoring's rule.
 
@@ -881,25 +862,7 @@ def test_exact_text_vote_keeps_grouping_branches_with_no_extractable_answer() ->
         AgentResult(task_id="branch-2", final_text="  "),
     )
     selected = select_result(outputs, strategy="majority_vote", selection_key="exact_text")
-    outcome = WorkflowResult(
-        input_id="vote",
-        workflow_name="ensemble",
-        steps=tuple(
-            StepResult(
-                input_id="vote",
-                step_id="solve",
-                role="solver",
-                iteration=1,
-                branch_index=index,
-                output=output,
-            )
-            for index, output in enumerate(outputs)
-        ),
-        output=selected,
-        selected_step_id="solve",
-        selected_branch_index=outputs.index(selected),
-        status="completed",
-    )
+    outcome = _ensemble_outcome(outputs, selected)
 
     vote = cell_module._ensemble_vote(
         outcome,
@@ -921,25 +884,7 @@ def test_eval_declared_answer_vote_groups_equivalent_answers_and_abstains_empty(
         AgentResult(task_id="branch-1", final_text=r"Reasoning B. \boxed{\frac{84}{2}}"),
         AgentResult(task_id="branch-2", final_text="  "),
     )
-    outcome = WorkflowResult(
-        input_id="vote",
-        workflow_name="ensemble",
-        steps=tuple(
-            StepResult(
-                input_id="vote",
-                step_id="solve",
-                role="solver",
-                iteration=1,
-                branch_index=index,
-                output=output,
-            )
-            for index, output in enumerate(outputs)
-        ),
-        output=outputs[0],
-        selected_step_id="solve",
-        selected_branch_index=0,
-        status="completed",
-    )
+    outcome = _ensemble_outcome(outputs, outputs[0])
 
     vote = cell_module._ensemble_vote(
         outcome,
@@ -963,25 +908,7 @@ def test_terminal_verifier_vote_audit_matches_candidate_selection() -> None:
         strategy="majority_vote",
         selection_key="declared_answer",
     )
-    outcome = WorkflowResult(
-        input_id="verifier-vote",
-        workflow_name="ensemble",
-        steps=tuple(
-            StepResult(
-                input_id="verifier-vote",
-                step_id="verify",
-                role="verifier",
-                iteration=1,
-                branch_index=index,
-                output=output,
-            )
-            for index, output in enumerate(outputs)
-        ),
-        output=selected,
-        selected_step_id="verify",
-        selected_branch_index=outputs.index(selected),
-        status="completed",
-    )
+    outcome = _ensemble_outcome(outputs, selected, step_id="verify", role="verifier")
 
     vote = cell_module._ensemble_vote(
         outcome,

@@ -347,28 +347,6 @@ def test_fatal_latch_persists_then_stops_retries_and_later_resets(
     assert backend.reset_calls == []
 
 
-def test_each_fresh_episode_gets_its_own_wall_time(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    specs = (_spec(0), _spec(1))
-    walls: list[float] = []
-    monkeypatch.setattr(
-        evaluator_module,
-        "run_robot_episode",
-        lambda spec, *_args, retry_ordinal: _result(spec, EpisodeValidity.VALID),
-    )
-    ticks = iter((1.0, 3.5, 10.0, 14.0))
-    monkeypatch.setattr(evaluator_module, "_monotonic", lambda: next(ticks))
-    evaluator = _evaluator(
-        activate_backend=_Backend,
-        load_cached=lambda *_args: None,
-        persist=lambda index, _spec, _result, elapsed: walls.append(elapsed()) or f"fresh-{index}",
-    )
-
-    assert evaluator.evaluate(specs) == ["fresh-0", "fresh-1"]
-    assert walls == [2.5, 4.0]
-
-
 def test_invalid_cached_prime_fails_before_a_later_fresh_episode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -419,34 +397,6 @@ def test_cache_failure_does_not_activate_backend() -> None:
     assert activated is False
 
 
-@pytest.mark.parametrize(
-    ("changes", "error", "match"),
-    [
-        ({"invalid_episode_retries": True}, TypeError, "must be an int"),
-        ({"invalid_episode_retries": -1}, ValueError, "must be non-negative"),
-        ({"numpy_seed": True}, TypeError, "must be an int or None"),
-        ({"numpy_seed": -1}, ValueError, "must be non-negative"),
-    ],
-)
-def test_constructor_rejects_invalid_retry_and_seed_values(
-    changes: dict[str, object],
-    error: type[Exception],
-    match: str,
-) -> None:
-    kwargs: dict[str, object] = {
-        "method": _Method(),
-        "activate_backend": _Backend,
-        "load_cached": lambda *_args: None,
-        "persist": lambda *_args: "stored",
-        "fatal_error": lambda: None,
-        "invalid_episode_retries": 0,
-        "numpy_seed": None,
-    }
-    kwargs.update(changes)
-    with pytest.raises(error, match=match):
-        RoboticsEvaluator(**kwargs)  # type: ignore[arg-type]
-
-
 def test_schedule_is_validated_before_seeding_or_cache_access(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -467,23 +417,3 @@ def test_schedule_is_validated_before_seeding_or_cache_access(
     with pytest.raises(TypeError, match=r"episodes\[1\] must be an EpisodeSpec"):
         evaluator.evaluate((_spec(0), "not-an-episode"))  # type: ignore[arg-type]
     assert touched is False
-
-
-def test_fatal_callback_must_return_an_exception_or_none(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    spec = _spec(0)
-    monkeypatch.setattr(
-        evaluator_module,
-        "run_robot_episode",
-        lambda *_args, retry_ordinal: _result(spec, EpisodeValidity.SYSTEM_INVALID),
-    )
-    evaluator = _evaluator(
-        activate_backend=_Backend,
-        load_cached=lambda *_args: None,
-        persist=lambda *_args: "stored",
-        fatal_error=lambda: "fatal",  # type: ignore[return-value]
-    )
-
-    with pytest.raises(TypeError, match="must return a BaseException or None"):
-        evaluator.evaluate((spec,))

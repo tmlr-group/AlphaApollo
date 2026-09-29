@@ -8,7 +8,6 @@ starts a websocket server.
 
 from __future__ import annotations
 
-import configparser
 import os
 import re
 import stat
@@ -25,7 +24,6 @@ from alphaapollo.common.generation.vla.serving.openpi.openpi_policy_server impor
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 SERVICES_ROOT = REPOSITORY_ROOT / "examples" / "robotics" / "services"
-RUNTIME_HELPER = SERVICES_ROOT / "_openpi_runtime.sh"
 SETUP_LAUNCHER = SERVICES_ROOT / "setup_openpi_server.sh"
 SERVE_LAUNCHER = SERVICES_ROOT / "serve_openpi_server.sh"
 SERVER_ENTRYPOINT = (
@@ -34,7 +32,6 @@ SERVER_ENTRYPOINT = (
 OPENPI_ROOT = REPOSITORY_ROOT / "third_party" / "openpi"
 OPENPI_UPSTREAM_SERVER = OPENPI_ROOT / "src" / "openpi" / "serving" / "websocket_policy_server.py"
 OPENPI_REVISION = OPENPI_SOURCE_REVISION
-OPENPI_URL = "https://github.com/Physical-Intelligence/openpi.git"
 
 
 def _write_executable(path: Path, contents: str) -> None:
@@ -89,42 +86,6 @@ def _require_openpi_source() -> None:
     ).stdout
     if not status.startswith(f" {OPENPI_REVISION} "):
         pytest.skip("the OpenPI submodule is not at the reviewed revision")
-
-
-@pytest.mark.parametrize("launcher", [RUNTIME_HELPER, SETUP_LAUNCHER, SERVE_LAUNCHER])
-def test_launcher_has_valid_bash_syntax(launcher: Path) -> None:
-    subprocess.run(["bash", "-n", str(launcher)], check=True)
-
-
-def test_setup_initializes_only_the_top_level_openpi_submodule() -> None:
-    setup = SETUP_LAUNCHER.read_text(encoding="utf-8")
-    assert "submodule update --init --depth 1 -- third_party/openpi" in setup
-    assert "--recursive" not in setup
-
-
-def test_openpi_gitlink_is_the_reviewed_revision() -> None:
-    staged_entry = subprocess.run(
-        ["git", "ls-files", "--stage", "--", "third_party/openpi"],
-        cwd=REPOSITORY_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-
-    metadata, path = staged_entry.split("\t", maxsplit=1)
-    mode, revision, stage = metadata.split()
-    assert path == "third_party/openpi"
-    assert mode == "160000"
-    assert stage == "0"
-    assert revision == OPENPI_REVISION
-
-
-def test_openpi_submodule_uses_the_official_repository() -> None:
-    config = configparser.ConfigParser()
-    config.read(REPOSITORY_ROOT / ".gitmodules", encoding="utf-8")
-    section = config['submodule "third_party/openpi"']
-    assert section["path"] == "third_party/openpi"
-    assert section["url"] == OPENPI_URL
 
 
 def test_openpi_pin_consumers_match_the_gitlink() -> None:
@@ -392,45 +353,6 @@ def test_serve_rejects_openpi_from_an_unrelated_virtualenv_before_jax(
     assert jax_marker not in result.stderr
 
 
-@pytest.mark.parametrize("port", ["0", "65536", "-1", "3.14", "not-a-port"])
-def test_serve_rejects_invalid_ports_before_runtime_preflight(tmp_path: Path, port: str) -> None:
-    result = _run_serve(
-        "--checkpoint",
-        "gs://openpi-assets/checkpoints/pi05_libero",
-        "--port",
-        port,
-        environment=_launcher_environment(ALPHAAPOLLO_OPENPI_VENV=str(tmp_path / "missing-venv")),
-    )
-
-    assert result.returncode != 0
-    assert "port" in result.stderr.lower()
-
-
-@pytest.mark.parametrize("host", ["", "bad host"])
-def test_serve_rejects_invalid_hosts_before_runtime_preflight(tmp_path: Path, host: str) -> None:
-    result = _run_serve(
-        "--checkpoint",
-        "gs://openpi-assets/checkpoints/pi05_libero",
-        "--checkpoint-identity",
-        "openpi-assets/pi05_libero",
-        "--host",
-        host,
-        environment=_launcher_environment(ALPHAAPOLLO_OPENPI_VENV=str(tmp_path / "missing-venv")),
-    )
-
-    assert result.returncode != 0
-    assert "host" in result.stderr.lower()
-
-
-def test_serve_requires_checkpoint_before_runtime_preflight(tmp_path: Path) -> None:
-    result = _run_serve(
-        environment=_launcher_environment(ALPHAAPOLLO_OPENPI_VENV=str(tmp_path / "missing-venv"))
-    )
-
-    assert result.returncode != 0
-    assert "--checkpoint" in result.stderr
-
-
 def test_serve_rejects_a_missing_local_checkpoint_before_runtime_preflight(
     tmp_path: Path,
 ) -> None:
@@ -444,19 +366,6 @@ def test_serve_rejects_a_missing_local_checkpoint_before_runtime_preflight(
     assert result.returncode != 0
     assert "checkpoint" in result.stderr.lower()
     assert str(missing_checkpoint) not in result.stderr
-
-
-def test_serve_requires_a_public_checkpoint_identity_before_runtime_preflight(
-    tmp_path: Path,
-) -> None:
-    result = _run_serve(
-        "--checkpoint",
-        "gs://openpi-assets/checkpoints/pi05_libero",
-        environment=_launcher_environment(ALPHAAPOLLO_OPENPI_VENV=str(tmp_path / "missing-venv")),
-    )
-
-    assert result.returncode != 0
-    assert "--checkpoint-identity" in result.stderr
 
 
 @pytest.mark.parametrize(

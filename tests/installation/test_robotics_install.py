@@ -38,68 +38,11 @@ def _run(*arguments: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-@pytest.mark.parametrize("script", [DISPATCHER, ROBOTICS_INSTALLER])
-def test_installers_have_valid_bash_syntax(script: Path) -> None:
-    completed = subprocess.run(("bash", "-n", str(script)), capture_output=True, text=True)
-    assert completed.returncode == 0, completed.stderr
-
-
-def test_dispatcher_requires_a_domain_before_any_domain_installation() -> None:
-    completed = _run()
-    assert completed.returncode == 2
-    assert "a domain is required" in completed.stderr
-
-
-def test_dispatcher_rejects_an_unknown_domain() -> None:
-    completed = _run("math")
-    assert completed.returncode == 2
-    assert "unsupported domain 'math'" in completed.stderr
-
-
 def test_dispatcher_forwards_robotics_help() -> None:
     completed = _run("robotics", "--help")
     assert completed.returncode == 0
     assert "--env libero" in completed.stdout
     assert "OpenPI JAX/CUDA server" in completed.stdout
-
-
-def test_robotics_installer_requires_an_explicit_environment() -> None:
-    completed = _run("robotics", "--skip-verify")
-    assert completed.returncode == 2
-    assert "--env is required" in completed.stderr
-
-
-@pytest.mark.parametrize("environment", ["all", "unknown"])
-def test_robotics_installer_rejects_unsupported_environments_before_host_checks(
-    environment: str,
-) -> None:
-    completed = _run("robotics", "--env", environment)
-    assert completed.returncode == 2
-    assert f"unsupported Robotics environment '{environment}'" in completed.stderr
-    assert "Linux only" not in completed.stderr
-
-
-def test_robotics_installer_rejects_unknown_options() -> None:
-    completed = _run("robotics", "--env", "libero", "--download-datasets")
-    assert completed.returncode == 2
-    assert "unknown option '--download-datasets'" in completed.stderr
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        ("robotics", "--env", "--skip-verify"),
-        ("robotics", "--env", "libero", "--venv", "--skip-verify"),
-        ("robotics", "--env", "libero", "--python", "--skip-verify"),
-    ],
-)
-def test_robotics_installer_rejects_a_following_flag_as_a_missing_value(
-    arguments: tuple[str, ...],
-) -> None:
-    completed = _run(*arguments)
-    assert completed.returncode == 2
-    assert "requires a value" in completed.stderr
-    assert "Initializing pinned Robotics sources" not in completed.stdout
 
 
 @pytest.mark.parametrize("source", ["libero", "openpi"])

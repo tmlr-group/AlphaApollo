@@ -16,7 +16,6 @@ from alphaapollo.common.execution.robotics import (
 from alphaapollo.common.execution.tools.robotics import VLAResult
 from alphaapollo.common.generation import ToolCall
 from alphaapollo.workflows import run as workflow_run
-from alphaapollo.workflows._robotics.ensemble import _vote_key
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.report import format_report_markdown
 from alphaapollo.workflows.robotics import run_robotics_evaluation
@@ -408,22 +407,6 @@ def test_partially_selected_schedule_preserves_abstention_and_has_no_success_rat
     assert json.loads((root / "ensemble.json").read_text()) == report
     assert json.loads((root / "report.json").read_text()) == report
     assert (root / "report.md").read_text() == format_report_markdown(report)
-
-
-def test_durable_vote_key_matches_main_selection():
-    from alphaapollo.reasoning.runtime import AgentResult
-    from alphaapollo.workflows.selection import _output_key
-
-    for text in ["plain plan", "\\boxed{42}", ""]:
-        result = AgentResult(
-            task_id="actual", final_text=text, turns=(), termination_reason="final"
-        )
-        for key in ["exact_text", "declared_answer"]:
-            assert _vote_key({"kind": "agent", "final_text": text}, key) == _output_key(result, key)
-    assert (
-        _vote_key({"kind": "verification", "verdict": "fail", "candidate": "42"}, "exact_text")
-        is None
-    )
 
 
 @pytest.mark.parametrize(

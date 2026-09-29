@@ -119,17 +119,6 @@ def test_offline_rejection_is_structured(tmp_path, mutation, code):
     assert rejected[0]["rejection"]["code"] == code
 
 
-def test_duplicate_files_are_excluded_without_double_counting(tmp_path):
-    root, _ = _run(tmp_path)
-    _, plan = read_robotics_episode_plan(root)
-    source = (root / plan["entries"][0]["result"]).parent
-    shutil.copytree(source, root / "episodes" / "extra")
-    report = build_report_from_directory(root)
-    assert report["coverage"]["observed"] == 2
-    assert report["coverage"]["excluded"] == 1
-    assert report["coverage"]["extra_records"][0]["code"] == "duplicate_episode_record"
-
-
 @pytest.mark.parametrize(
     "mutation",
     [

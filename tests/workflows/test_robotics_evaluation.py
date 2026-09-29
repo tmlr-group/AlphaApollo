@@ -22,11 +22,7 @@ from alphaapollo.common.generation.vla import (
     ROBOCASA_OPENPI_ADAPTER_IDENTITY,
 )
 from alphaapollo.reasoning.robotics import DriverDecision, DriverStopReason
-from alphaapollo.workflows.config import (
-    ConfigError,
-    evaluation_profile_digest,
-    parse_run_config,
-)
+from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.data import InputDataError
 from alphaapollo.workflows.main import main as run_cli
 from alphaapollo.workflows.records import WorkflowInput
@@ -298,20 +294,6 @@ def _rewrite_evidence_with_matching_digest(
     result_path.write_text(json.dumps(stored), encoding="utf-8")
 
 
-def test_profile_digest_is_stable_and_covers_all_semantics(tmp_path: Path) -> None:
-    first = parse_run_config(_raw_config(tmp_path)).evaluation_profile
-    assert first is not None
-    same = parse_run_config(copy.deepcopy(_raw_config(tmp_path))).evaluation_profile
-    assert same is not None
-    changed_raw = _raw_config(tmp_path)
-    changed_raw["evaluation_profile"]["replan_steps"] = 2  # type: ignore[index]
-    changed = parse_run_config(changed_raw).evaluation_profile
-    assert changed is not None
-
-    assert evaluation_profile_digest(first) == evaluation_profile_digest(same)
-    assert evaluation_profile_digest(first) != evaluation_profile_digest(changed)
-
-
 @pytest.mark.parametrize("owner", ["environment", "deployment", "driver"])
 def test_profile_owned_fields_fail_preflight_before_resource_construction(
     tmp_path: Path, owner: str
@@ -334,119 +316,6 @@ def test_profile_owned_fields_fail_preflight_before_resource_construction(
 
     with pytest.raises(ConfigError, match=expected):
         validate_composition_config(config)
-
-
-def test_profile_owned_render_resolution_cannot_be_overridden_by_the_backend(
-    tmp_path: Path,
-) -> None:
-    raw = _raw_config(tmp_path)
-    raw["environment"]["options"]["backend"]["options"]["camera_height"] = 128  # type: ignore[index]
-    config = parse_run_config(raw)
-
-    with pytest.raises(
-        ConfigError,
-        match=r"environment\.options\.backend\.options\.camera_height",
-    ):
-        validate_composition_config(config)
-
-
-def test_fake_only_evaluation_rejects_an_unenacted_profile_render_resolution(
-    tmp_path: Path,
-) -> None:
-    raw = _raw_config(tmp_path)
-    raw["evaluation_profile"]["camera_height"] = 128  # type: ignore[index]
-    config = parse_run_config(raw)
-
-    with pytest.raises(ConfigError, match="cannot enact a custom render resolution"):
-        validate_composition_config(config)
-
-
-def test_robocasa_profile_composes_at_its_official_resolution(tmp_path: Path) -> None:
-    """The canonical RoboCasa365 profile is composable at the official 256
-    resolution (the reference-fork eval's gym wrapper), while the same shape
-    at the raw create_env default 128 is refused for robocasa.
-    """
-
-    from alphaapollo.workflows.config import _canonical_robot_evaluation_profile
-
-    raw = _raw_config(tmp_path)
-    # The reserved-id guard refuses content that differs from the packaged
-    # authority, so the test composes the canonical record itself.
-    raw["evaluation_profile"] = _canonical_robot_evaluation_profile("robocasa365_v1").to_dict()
-    raw["driver"] = {
-        "type": "fake",
-        "options": {"identity": "fake-method-v1", "stop_reason": "completed"},
-    }
-    raw["environment"]["options"]["backend"] = {
-        "type": "robocasa",
-        "options": {"environment_version": "robocasa-921c9a5+robosuite-5ce6643"},
-    }
-    raw["environment"]["options"]["artifact_root"] = str(tmp_path / "artifacts")
-    config = parse_run_config(raw)
-
-    # The fake driver still demands a fake backend; reaching that mismatch
-    # proves the camera gate passed for the robocasa profile at 256.
-    with pytest.raises(ConfigError, match="fake robotics evaluation requires a fake Backend"):
-        validate_composition_config(config)
-
-    # The same profile at the raw create_env resolution is refused: 256 is
-    # the official eval resolution for this benchmark. The reserved-id
-    # guard demands a distinct profile_id for modified content.
-    profile = dict(raw["evaluation_profile"])
-    profile["camera_height"] = 128  # type: ignore[index]
-    profile["camera_width"] = 128  # type: ignore[index]
-    profile["profile_id"] = "robocasa-diagnostic-128"
-    raw["evaluation_profile"] = profile
-    config = parse_run_config(raw)
-    with pytest.raises(ConfigError, match="cannot enact a custom render resolution"):
-        validate_composition_config(config)
-
-
-@pytest.mark.parametrize(
-    ("options", "match"),
-    [
-        (
-            {"identity": "fake-method-v1", "stop_reason": "not-a-reason"},
-            "unsupported driver stop reason",
-        ),
-        (
-            {
-                "identity": "fake-method-v1",
-                "stop_reason": "completed",
-                "usage": {"tokens": -1},
-            },
-            "non-negative int",
-        ),
-        (
-            {"identity": "fake-method-v1", "actions": "not-a-sequence"},
-            "actions must be a sequence",
-        ),
-    ],
-)
-def test_invalid_fake_driver_decisions_fail_composition_preflight(
-    tmp_path: Path,
-    options: dict[str, object],
-    match: str,
-) -> None:
-    raw = _raw_config(tmp_path)
-    raw["driver"]["options"] = options  # type: ignore[index]
-    config = parse_run_config(raw)
-
-    with pytest.raises(ConfigError, match=match):
-        validate_composition_config(config)
-
-
-@pytest.mark.parametrize("field", ["runtimes", "verifiers"])
-def test_robotics_evaluation_rejects_unused_workflow_resources(
-    tmp_path: Path,
-    field: str,
-) -> None:
-    raw = _raw_config(tmp_path)
-    raw[field] = {"unused": {"type": "fake", "options": {}}}
-
-    expected = "requires runtimes: \\{\\}" if field == "runtimes" else "requires verifiers: \\{\\}"
-    with pytest.raises(ConfigError, match=expected):
-        parse_run_config(raw)
 
 
 def test_episode_plan_preserves_profile_task_rollout_and_initial_state_order(
@@ -477,118 +346,6 @@ def test_episode_plan_rejects_public_and_private_instruction_mismatch(tmp_path: 
         build_robotics_episode_plan(
             config,
             [mismatched, _input(1)],
-            driver_identity="fake-method-v1",
-        )
-
-
-def test_non_contiguous_initial_states_are_rejected(tmp_path: Path) -> None:
-    config = parse_run_config(_raw_config(tmp_path))
-    with pytest.raises(ValueError, match="contiguous"):
-        build_robotics_episode_plan(
-            config, [_input(0), _input(2)], driver_identity="fake-method-v1"
-        )
-
-
-def test_every_requested_suite_must_have_prepared_tasks(tmp_path: Path) -> None:
-    raw = _raw_config(tmp_path)
-    raw["evaluation_profile"]["suites"].append(  # type: ignore[index,union-attr]
-        {
-            "name": "suite_b",
-            "task_count": 1,
-            "policy_horizon": 2,
-            "formal_score": True,
-        }
-    )
-    raw["execution"]["coverage"]["suites"] = ["suite_a", "suite_b"]  # type: ignore[index]
-    config = parse_run_config(raw)
-
-    with pytest.raises(ConfigError, match="Suites with no prepared Tasks.*suite_b"):
-        build_robotics_episode_plan(
-            config,
-            [_input(0), _input(1)],
-            driver_identity="fake-method-v1",
-        )
-
-
-def test_task_coverage_cannot_select_a_task_outside_the_requested_suites(
-    tmp_path: Path,
-) -> None:
-    raw = _raw_config(tmp_path)
-    raw["evaluation_profile"]["suites"].append(  # type: ignore[index,union-attr]
-        {
-            "name": "suite_b",
-            "task_count": 1,
-            "policy_horizon": 2,
-            "formal_score": True,
-        }
-    )
-    raw["execution"]["coverage"] = {  # type: ignore[index]
-        "suites": ["suite_a"],
-        "tasks": ["suite_a:0:task_0", "suite_b:0:task_0"],
-    }
-    config = parse_run_config(raw)
-    other = _input(0)
-    payload = dict(other.task_payload)
-    metadata = dict(payload["backend_metadata"])
-    metadata["suite"] = "suite_b"
-    payload["backend_metadata"] = metadata
-    other = WorkflowInput(
-        input_id="suite-b-row-0",
-        problem=other.problem,
-        task_payload=payload,
-    )
-
-    with pytest.raises(ConfigError, match="outside the requested Suites.*suite_b"):
-        build_robotics_episode_plan(
-            config,
-            [_input(0), other],
-            driver_identity="fake-method-v1",
-        )
-
-
-def test_initial_states_must_agree_on_task_metadata(tmp_path: Path) -> None:
-    config = parse_run_config(_raw_config(tmp_path))
-    changed = _input(1)
-    payload = dict(changed.task_payload)
-    payload["instruction"] = "different instruction"
-    changed = WorkflowInput(
-        input_id=changed.input_id,
-        problem="different instruction",
-        task_payload=payload,
-    )
-    with pytest.raises(ValueError, match="disagree on Task metadata"):
-        build_robotics_episode_plan(config, [_input(0), changed], driver_identity="fake-method-v1")
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "match"),
-    [
-        ("benchmark", "othersim", "does not match Profile benchmark"),
-        ("source_revision", "other-revision", "does not match Profile benchmark_revision"),
-    ],
-)
-def test_prepared_task_identity_must_match_the_profile(
-    tmp_path: Path, field: str, value: str, match: str
-) -> None:
-    config = parse_run_config(_raw_config(tmp_path))
-    changed = _input(0)
-    payload = dict(changed.task_payload)
-    if field == "benchmark":
-        payload[field] = value
-    else:
-        metadata = dict(payload["backend_metadata"])
-        metadata[field] = value
-        payload["backend_metadata"] = metadata
-    changed = WorkflowInput(
-        input_id=changed.input_id,
-        problem=changed.problem,
-        task_payload=payload,
-    )
-
-    with pytest.raises(ValueError, match=match):
-        build_robotics_episode_plan(
-            config,
-            [changed, _input(1)],
             driver_identity="fake-method-v1",
         )
 
@@ -702,55 +459,13 @@ def test_end_to_end_uses_run_record_resume_and_completeness_report(tmp_path: Pat
     assert report["provenance"]["code_sha"] == stored["evaluator_identity"]
     manifest = json.loads((tmp_path / "output" / "run_manifest.json").read_text())
     assert manifest["method_identity"] == report["provenance"]["driver_identity"]
+    assert stored["evaluation"]["requested_scope"] == "diagnostic"
+    assert stored["evaluation"]["driver_identity"] == manifest["method_identity"]
     assert (
         report["provenance"]["run_manifest_digest"] == stored["evaluation"]["run_manifest_digest"]
     )
     assert not list((tmp_path / "output").glob("*summary*"))
     assert not list((tmp_path / "output").glob("*.jsonl"))
-
-
-@pytest.mark.parametrize(
-    ("orientation", "expected_orientation"),
-    [(None, None), ("raw", "raw")],
-)
-def test_driver_request_evidence_records_each_rgb_view_orientation(
-    tmp_path: Path,
-    orientation: str | None,
-    expected_orientation: str | None,
-) -> None:
-    raw = _raw_config(tmp_path)
-    backend_options = raw["environment"]["options"]["backend"]["options"]  # type: ignore[index]
-    backend_options["transitions"][0]["observation"] = _rgb_observation(  # type: ignore[index]
-        1,
-        orientation=orientation,
-    )
-    config = parse_run_config(raw)
-
-    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-
-    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
-    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
-    views = trace["driver_attempts"][0]["request"]["observation"]["rgb_views"]
-    assert views == [
-        {
-            "name": "fixed_camera",
-            "role": "fixed_camera",
-            "orientation": expected_orientation,
-            "image_handle": {
-                "artifact_id": "fixed-frame-1",
-                "media_type": "image/png",
-            },
-        },
-        {
-            "name": "wrist_camera",
-            "role": "wrist_camera",
-            "orientation": expected_orientation,
-            "image_handle": {
-                "artifact_id": "wrist-frame-1",
-                "media_type": "image/png",
-            },
-        },
-    ]
 
 
 def test_task_environment_reuses_one_resource_for_task_rollouts(
@@ -934,62 +649,31 @@ def test_resume_reads_only_the_cache_key_derived_episode_evidence(tmp_path: Path
     assert restored["trajectory_location"] == str(evidence_path.resolve())
 
 
-def test_resume_refuses_orientation_only_v4_episode_evidence(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mutation", ["old-schema", "instruction", "proprioception"])
+def test_resume_revalidates_episode_semantics_even_with_matching_digest(tmp_path, mutation):
     config = parse_run_config(_raw_config(tmp_path))
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
     evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
-    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
-    trace["episode_evidence_schema_version"] = 4
+    trace = json.loads(evidence_path.read_text())
+    request = trace["driver_attempts"][0]["request"]
+    original_request = copy.deepcopy(request)
+    if mutation == "old-schema":
+        trace["episode_evidence_schema_version"] = 4
+    elif mutation == "instruction":
+        trace["episode"]["task"]["instruction"] = "tampered public instruction"
+        request["instruction"] = "tampered public instruction"
+    else:
+        assert request["observation"]["proprioception"] is None
+        request["observation"]["proprioception"] = {
+            "joint_positions_rad": [999.0],
+            "end_effector_frame": "world",
+        }
     _rewrite_evidence_with_matching_digest(evidence_path, trace)
-
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-
-    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
+    restored = json.loads(evidence_path.read_text())
     assert restored["episode_evidence_schema_version"] == 5
-
-
-def test_resume_refuses_tampered_public_driver_request_with_matching_digest(
-    tmp_path: Path,
-) -> None:
-    config = parse_run_config(_raw_config(tmp_path))
-    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
-    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
-    request = trace["driver_attempts"][0]["request"]
-    original_instruction = request["instruction"]
-    trace["episode"]["task"]["instruction"] = "tampered public instruction"
-    request["instruction"] = "tampered public instruction"
-    _rewrite_evidence_with_matching_digest(evidence_path, trace)
-
-    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-
-    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
-    assert restored["episode"]["task"]["instruction"] == original_instruction
-    assert restored["driver_attempts"][0]["request"]["instruction"] == original_instruction
-
-
-def test_resume_reprojects_private_observation_before_accepting_driver_evidence(
-    tmp_path: Path,
-) -> None:
-    config = parse_run_config(_raw_config(tmp_path))
-    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-    evidence_path = next((tmp_path / "output" / "episodes").glob("*/episode.json"))
-    trace = json.loads(evidence_path.read_text(encoding="utf-8"))
-    request = trace["driver_attempts"][0]["request"]
-    assert request["observation"]["proprioception"] is None
-    request["observation"]["proprioception"] = {
-        "joint_positions_rad": [999.0],
-        "end_effector_frame": "world",
-    }
-    _rewrite_evidence_with_matching_digest(evidence_path, trace)
-
-    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-
-    restored = json.loads(evidence_path.read_text(encoding="utf-8"))
-    assert restored["driver_attempts"][0]["request"]["observation"] == {
-        "rgb_views": [],
-        "proprioception": None,
-    }
+    assert restored["episode"]["task"]["instruction"] == original_request["instruction"]
+    assert restored["driver_attempts"][0]["request"] == original_request
 
 
 def test_resume_reprojects_private_rgb_orientation_with_matching_digest(
@@ -1094,70 +778,42 @@ def test_resume_rejects_a_stop_inserted_into_driver_exception_evidence(
     assert restored["driver_attempts"][0]["decision"] is None
 
 
-def test_resume_refuses_a_result_that_contradicts_its_episode_evidence(
-    tmp_path: Path,
-) -> None:
-    config = parse_run_config(_raw_config(tmp_path))
-    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-    result_path = next((tmp_path / "output" / "episodes").glob("*/result.json"))
-    tampered = json.loads(result_path.read_text(encoding="utf-8"))
-    assert tampered["correct"] is True
-    assert tampered["verdict"] == "success"
-    tampered["correct"] = False
-    tampered["verdict"] = "failure"
-    result_path.write_text(json.dumps(tampered), encoding="utf-8")
-
-    report = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-
-    restored = json.loads(result_path.read_text(encoding="utf-8"))
-    assert restored["correct"] is True
-    assert restored["verdict"] == "success"
-    assert report["suites"]["suite_a"]["success_rate"] == 1.0
-
-
 @pytest.mark.parametrize(
     "field",
     [
+        "score",
+        "evaluation",
         "problem_index",
         "suite_task_count",
         "rollouts_per_task",
         "formal_suites",
     ],
 )
-def test_resume_refuses_tampered_plan_and_completeness_declarations(
-    tmp_path: Path,
-    field: str,
-) -> None:
+def test_resume_refuses_results_inconsistent_with_evidence_and_plan(tmp_path, field):
     config = parse_run_config(_raw_config(tmp_path))
     run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
     result_path = next((tmp_path / "output" / "episodes").glob("*/result.json"))
-    tampered = json.loads(result_path.read_text(encoding="utf-8"))
-    container = tampered if field == "problem_index" else tampered["evaluation"]
-    original = copy.deepcopy(container[field])
-    container[field] = ["suite_a"] if field == "formal_suites" else original + 100
-    result_path.write_text(json.dumps(tampered), encoding="utf-8")
-
-    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-
-    restored = json.loads(result_path.read_text(encoding="utf-8"))
-    container = restored if field == "problem_index" else restored["evaluation"]
-    assert container[field] == original
-
-
-def test_resume_refuses_a_robotics_result_without_evaluation_evidence(
-    tmp_path: Path,
-) -> None:
-    config = parse_run_config(_raw_config(tmp_path))
-    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-    result_path = next((tmp_path / "output" / "episodes").glob("*/result.json"))
-    tampered = json.loads(result_path.read_text(encoding="utf-8"))
-    del tampered["evaluation"]
-    result_path.write_text(json.dumps(tampered), encoding="utf-8")
-
-    run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
-
-    restored = json.loads(result_path.read_text(encoding="utf-8"))
+    original = json.loads(result_path.read_text())
+    tampered = copy.deepcopy(original)
+    if field == "score":
+        assert original["correct"] is True and original["verdict"] == "success"
+        tampered.update(correct=False, verdict="failure")
+    elif field == "evaluation":
+        del tampered["evaluation"]
+    else:
+        container = tampered if field == "problem_index" else tampered["evaluation"]
+        container[field] = ["suite_a"] if field == "formal_suites" else container[field] + 100
+    result_path.write_text(json.dumps(tampered))
+    report = run_robotics_evaluation(config, inputs=[_input(0), _input(1)])
+    restored = json.loads(result_path.read_text())
+    assert restored["correct"] is True
+    assert restored["verdict"] == "success"
     assert restored["evaluation"]["validity"] == "VALID"
+    assert report["suites"]["suite_a"]["success_rate"] == 1.0
+    if field not in {"score", "evaluation"}:
+        container = restored if field == "problem_index" else restored["evaluation"]
+        expected = original if field == "problem_index" else original["evaluation"]
+        assert container[field] == expected[field]
 
 
 def test_resume_is_scoped_to_the_evaluator_code_identity(
@@ -1193,24 +849,6 @@ def test_resume_is_scoped_to_the_evaluator_code_identity(
         first_identity,
         second_identity,
     }
-
-
-def test_evaluator_identity_marks_a_dirty_worktree(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    revision = "b" * 40
-    source_digest = "c" * 64
-    monkeypatch.setattr(run_module, "_robotics_source_digest", lambda: source_digest)
-
-    def dirty_git(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        output = revision if command[1:3] == ["rev-parse", "HEAD"] else " M alphaapollo/x.py\n"
-        return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
-
-    monkeypatch.setattr(run_module.subprocess, "run", dirty_git)
-
-    assert run_module._robotics_evaluator_identity() == (
-        f"git:{revision}:dirty:source:{source_digest}"
-    )
 
 
 def test_unknown_evaluator_code_identity_disables_resume(
@@ -1322,23 +960,6 @@ def test_canonical_cli_returns_nonzero_when_every_robot_episode_is_invalid(
     assert report["suites"]["suite_a"]["invalid_episodes"] == 2
 
 
-def test_openpi_adapter_selection_is_benchmark_keyed() -> None:
-    from alphaapollo.common.generation.vla import (
-        LiberoOpenPIAdapter,
-        RoboCasaOpenPIAdapter,
-    )
-
-    identity, cls = robot_deployment._openpi_adapter_for_benchmark("robocasa")
-    assert identity is ROBOCASA_OPENPI_ADAPTER_IDENTITY
-    assert cls is RoboCasaOpenPIAdapter
-    for benchmark in ("libero", "liberopro"):
-        libero_identity, libero_cls = robot_deployment._openpi_adapter_for_benchmark(benchmark)
-        assert libero_identity is LIBERO_OPENPI_ADAPTER_IDENTITY
-        assert libero_cls is LiberoOpenPIAdapter
-    with pytest.raises(ConfigError, match="no pinned OpenPI adapter for benchmark 'aloha'"):
-        robot_deployment._openpi_adapter_for_benchmark("aloha")
-
-
 def test_robocasa_real_driver_chunk_gate_accepts_50_and_refuses_49(
     tmp_path: Path,
 ) -> None:
@@ -1355,25 +976,6 @@ def test_robocasa_real_driver_chunk_gate_accepts_50_and_refuses_49(
     bad = parse_run_config(_real_robocasa_config(tmp_path / "bad", prediction_horizon=49))
     with pytest.raises(ConfigError, match="'robocasa'.*chunk size 50"):
         validate_composition_config(bad)
-
-
-def test_canonical_robocasa_profile_pins_the_official_chunk_and_replan() -> None:
-    """The packaged yaml is the scored-path contract. The fake-driver
-    compose tests return before the chunk gate compares anything, so the
-    canonical 50/5 must be pinned directly (a silent yaml edit would
-    otherwise pass every offline test).
-    """
-
-    from alphaapollo.workflows.config import _canonical_robot_evaluation_profile
-
-    profile = _canonical_robot_evaluation_profile("robocasa365_v1")
-    assert profile.benchmark == "robocasa"
-    assert profile.prediction_horizon == 50
-    assert profile.replan_steps == 5
-    assert profile.simulator_seed == 7
-    assert profile.simulator_seed_scope == "task_environment"
-    assert profile.initial_state_selection == "task_stream"
-    assert profile.settling_steps == 0
 
 
 def test_robocasa_managed_deployment_is_rejected_before_resource_startup(

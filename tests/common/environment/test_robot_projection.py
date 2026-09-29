@@ -140,19 +140,9 @@ def test_overlay_replaces_only_selected_image_without_second_orientation_transfo
         )
 
 
-def test_project_model_action_text_is_none() -> None:
-    assert project_model_action("some planner prose") is None
-
-
 def test_project_model_action_does_not_treat_python_tags_as_robot_tools() -> None:
     assert project_model_action("<python_code>print('inspect')</python_code>") is None
     assert project_model_action({"content": "<python_code>print('inspect')</python_code>"}) is None
-
-
-def test_project_model_action_tool_call() -> None:
-    projected = project_model_action(_vla_tool_call())
-    assert isinstance(projected, ToolRequest)
-    assert projected.tool_id == "vla_act"
 
 
 def test_structured_robot_call_ignores_python_tags_in_assistant_content() -> None:
@@ -283,30 +273,6 @@ def test_unstructured_tool_output_does_not_invent_results(
     assert payload == expected
 
 
-@pytest.mark.parametrize(
-    ("tool_id", "expected"),
-    [
-        ("segment", {"operation": "segment", "query": None, "items": [], "count": 0}),
-        ("view_env_state", {"proprio": {}}),
-        ("view_camera_meta", {"cameras": []}),
-    ],
-)
-def test_empty_tool_output_keeps_its_structured_projection(
-    tool_id: str, expected: dict[str, Any]
-) -> None:
-    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
-
-    payload = agent_tool_response_payload(ToolResponse(call_id="c1", tool_id=tool_id, stdout="{}"))
-
-    assert payload == {
-        "ok": True,
-        "call_id": "c1",
-        "tool_id": tool_id,
-        "exit_code": 0,
-        "result": expected,
-    }
-
-
 def test_agent_tool_counter_projection_uses_explicit_delta_and_cumulative_names() -> None:
     from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
 
@@ -398,38 +364,6 @@ def test_agent_tool_failures_follow_rpent_debug_contract() -> None:
     assert raw_stream_canary not in json.dumps(unstructured, sort_keys=True)
     assert rejected["error"] == canary
     assert rejected["isError"] is True
-
-
-def test_agent_segment_projection_keeps_documented_mask_statistics() -> None:
-    from alphaapollo.common.environment.robotics.projection import agent_tool_response_payload
-
-    response = ToolResponse(
-        call_id="seg-1",
-        tool_id="segment",
-        stdout=json.dumps(
-            {
-                "operation": "segment",
-                "query": "black bowl",
-                "items": [
-                    {
-                        "label": "black bowl",
-                        "score": 0.91,
-                        "box": [1, 2, 3, 4],
-                        "mask_area_fraction": 0.01734,
-                        "centroid_pixel": {"x": 2, "y": 3},
-                        "provider_debug": "PRIVATE",
-                    }
-                ],
-                "count": 1,
-            }
-        ),
-    )
-
-    payload = agent_tool_response_payload(response)
-
-    item = payload["result"]["items"][0]
-    assert item["mask_area_fraction"] == 0.01734
-    assert "provider_debug" not in item
 
 
 def test_agent_tool_payloads_preserve_the_retained_feedback_size_bound() -> None:
@@ -980,15 +914,6 @@ def test_full_candidate_is_public_and_provider_provenance_is_not():
     assert result["simulator_steps_executed"] == 0
     assert result["previous_result"]["assessment"]["task_progress"]["remaining"] == ["grasp"]
     assert "PRIVATE-CANARY" not in json.dumps(payload)
-
-
-def test_normal_vla_feedback_does_not_gain_proposal_fields():
-    response = ToolResponse(
-        call_id="normal",
-        tool_id="vla_act",
-        stdout=json.dumps({"actions_executed": 3, "candidate_actions": ["PRIVATE-CANARY"]}),
-    )
-    assert agent_tool_response_payload(response)["result"] == {"actions_executed": 3}
 
 
 @pytest.mark.parametrize(

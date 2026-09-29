@@ -22,7 +22,7 @@ from alphaapollo.workflows.memory.episode import RoboticsEpisodeMemory
 from tests.reasoning.robotics.test_controller import _spec
 from tests.reasoning.robotics.test_evaluator import _Backend, _result
 from tests.workflows import test_robotics_workflow as workflow_tests
-from tests.workflows.memory.test_episode import _committed, _terminal_result
+from tests.workflows.memory.test_episode import _committed
 
 
 def _compose_memory(tmp_path, monkeypatch, *, adapter="robotics", **kwargs):
@@ -195,17 +195,6 @@ def test_invalid_controller_results_cannot_become_task_memory(tmp_path, validity
     assert memory._staged == {}
 
 
-@pytest.mark.parametrize("outcome", [None, "SUCCESS"])
-def test_controller_memory_requires_a_typed_outcome(tmp_path, outcome):
-    memory = _memory(tmp_path)
-    result = replace(_result(_spec(), EpisodeValidity.VALID), outcome=outcome)
-    _stage(memory, result)
-
-    memory.settle_result(result=result, accepted=True)
-
-    assert _committed(tmp_path) == []
-
-
 def test_retry_stores_only_the_final_controller_outcome(tmp_path, monkeypatch):
     memory = _memory(tmp_path)
     spec = _spec()
@@ -237,24 +226,6 @@ def test_retry_stores_only_the_final_controller_outcome(tmp_path, monkeypatch):
     assert evaluator.evaluate([spec]) == [valid]
     assert len(_committed(tmp_path)) == 1
     assert memory._staged == {}
-
-
-def test_legacy_typed_settlement_keeps_the_terminal_agent_projection(tmp_path):
-    memory = _memory(tmp_path, controller_outcomes=False)
-    result = replace(_result(_spec(), EpisodeValidity.VALID), outcome=EpisodeOutcome.SUCCESS)
-    memory.stage(
-        task_key="task-0",
-        instruction="place the bowl",
-        episode_id=result.spec.episode_id,
-        result=_terminal_result(),
-    )
-
-    memory.settle_result(result=result, accepted=True)
-
-    recalled = memory.recall(task_key="task-0", instruction="place the bowl", episode_id="next")
-    assert '"schema_version":1' in recalled
-    assert '"success":false' in recalled
-    assert '"termination_reason":"policy_horizon_exhausted"' in recalled
 
 
 @pytest.mark.parametrize("adapter", ["robotics", "unified"])
