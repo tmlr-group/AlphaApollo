@@ -221,10 +221,10 @@ contents. Source/test/configuration files remained identical during validation.
 
 | Command / check | Observed result |
 | --- | --- |
-| `python -m pytest -q -ra --import-mode=importlib --ignore=tests/learning tests` | 5,125 passed, 57 skipped; 197.43 s, A100 Python 3.11.14, CUDA disabled. |
-| `python -m pytest -q -ra --import-mode=importlib tests/learning` | 157 passed, 1 skipped; 34.59 s, A100 Python 3.12.13, CUDA disabled. |
+| `python -m pytest -q -ra --ignore=tests/learning tests` | 5,125 passed, 57 skipped; 197.43 s, A100 Python 3.11.14, CUDA disabled. |
+| `python -m pytest -q -rs tests/learning` | 157 passed, 1 skipped; 34.59 s, A100 Python 3.12.13, CUDA disabled. |
 | The two explicitly enabled native LIBERO test files shown above | 15 passed; 43.56 s, A100 Python 3.11.14 with EGL and real local MCP transport. |
-| `python -m pytest -q -ra --import-mode=importlib tests/examples/robotics/test_openpi_server_launcher.py` | 6 passed, 5 skipped; 0.23 s. The staging directory's dependency symlinks do not satisfy the strict submodule-initialization check. |
+| `python -m pytest -q -ra tests/examples/robotics/test_openpi_server_launcher.py` | 6 passed, 5 skipped; 0.23 s. The staging directory's dependency symlinks do not satisfy the strict submodule-initialization check. |
 | Local affected-boundary command below | 2,623 passed, 135 skipped; 62.81 s, macOS Python 3.14.6. |
 | `ruff check alphaapollo tests requirements demo` | Passed with Ruff 0.15.6. |
 | `ruff format --check alphaapollo tests requirements demo` | Passed; 797 Python files. |
