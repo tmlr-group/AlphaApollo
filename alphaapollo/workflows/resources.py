@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -251,16 +251,29 @@ def _validate_math_memory_composition(config: RunConfig) -> None:
         raise ConfigError(f"invalid MathMemory composition: {exc}") from exc
 
 
+@dataclass(frozen=True, slots=True)
+class _ResolvedComposition:
+    verifier_specs: dict[str, verifier_resources._AgentVerifierSpec | None]
+    robotics: robot_resources._RoboticsEvaluationSpec | None = None
+
+
 def _validate_composition_config(
     config: RunConfig,
 ) -> dict[str, verifier_resources._AgentVerifierSpec | None]:
+    """Keep the shared validator's Verifier mapping interface."""
+
+    return _resolve_composition_config(config).verifier_specs
+
+
+def _resolve_composition_config(config: RunConfig) -> _ResolvedComposition:
     if not isinstance(config, RunConfig):
         raise TypeError("config must be a RunConfig")
     _validate_math_memory_composition(config)
+    robotics = None
     if config.execution.mode == "robotics_evaluation":
-        robot_resources._validate_robotics_evaluation_config(config)
+        robotics = robot_resources._validate_robotics_evaluation_config(config)
         if config.workflow is None:
-            return {}
+            return _ResolvedComposition(verifier_specs={}, robotics=robotics)
     for name, resource in config.runtimes.items():
         runtime_resources._validate_runtime_resource(name, resource)
     if config.execution.mode == "workflow":
@@ -274,9 +287,11 @@ def _validate_composition_config(
     verifier_resources._fake_verifier_formats(resolved)
     _validate_environment_requirement(config, resolved)
     _validate_tool_composition(config, resolved)
-    if config.execution.mode == "robotics_evaluation":
-        robot_methods._validate_robotics_workflow_options(config, resolved)
-    return resolved
+    if robotics is not None:
+        robotics = replace(
+            robotics, method=robot_methods._validate_robotics_workflow_options(config, resolved)
+        )
+    return _ResolvedComposition(verifier_specs=resolved, robotics=robotics)
 
 
 def _validate_environment_requirement(
@@ -590,10 +605,12 @@ def compose_robotics_evaluation_resources(
     ):
         raise ConfigError("workflow_replica_index must select a configured ensemble replica")
 
-    verifier_specs = _validate_composition_config(config)
+    resolved = _resolve_composition_config(config)
+    assert resolved.robotics is not None
     return robot_resources.compose_robotics_evaluation_resources(
         config,
-        verifier_specs=verifier_specs,
+        spec=resolved.robotics,
+        verifier_specs=resolved.verifier_specs,
         root=root,
         workflow_replica_index=workflow_replica_index,
     )

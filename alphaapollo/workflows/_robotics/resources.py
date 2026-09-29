@@ -33,6 +33,7 @@ from alphaapollo.workflows._robotics import backends, methods
 from alphaapollo.workflows._robotics import deployment as deployment_resources
 from alphaapollo.workflows.config import (
     ConfigError,
+    ResourceConfig,
     RunConfig,
     _closed_options,
     _nested_resource,
@@ -79,7 +80,16 @@ def _validate_evaluation_profile_ownership(config: RunConfig) -> None:
         )
 
 
-def _validate_robotics_evaluation_config(config: RunConfig) -> None:
+@dataclass(frozen=True, slots=True)
+class _RoboticsEvaluationSpec:
+    """Resolved configuration passed from preflight to resource acquisition."""
+
+    backend: ResourceConfig
+    method: methods._AgentMethodSpec | methods._WorkflowMethodSpec | None = None
+    deployment: deployment_resources._OpenPIDeploymentSpec | None = None
+
+
+def _validate_robotics_evaluation_config(config: RunConfig) -> _RoboticsEvaluationSpec:
     _validate_evaluation_profile_ownership(config)
     profile = config.evaluation_profile
     assert profile is not None
@@ -126,7 +136,7 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             raise ConfigError("fake robotics evaluation requires a fake Backend")
         if config.execution.scope != "diagnostic":
             raise ConfigError("fake robotics evaluation can only request diagnostic scope")
-        return
+        return _RoboticsEvaluationSpec(backend=backend)
 
     if backend.type not in {"libero", "robocasa"}:
         raise ConfigError(
@@ -175,9 +185,10 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             raise ConfigError(f"robotics evaluation {driver_type} driver requires deployment")
         if config.execution.scope != "diagnostic":
             raise ConfigError("robotics evaluation without VLA deployment is diagnostic-only")
-        methods._validate_agent_method_options(config)
-        return
-    deployment_resources._openpi_deployment_spec(
+        return _RoboticsEvaluationSpec(
+            backend=backend, method=methods._validate_agent_method_options(config)
+        )
+    deployment = deployment_resources._openpi_deployment_spec(
         config.deployment, adapter_identity=adapter_identity
     )
 
@@ -188,13 +199,18 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             required=set(),
             where="driver.options",
         )
-        return
+        return _RoboticsEvaluationSpec(backend=backend, deployment=deployment)
 
     if driver_type != "agent":  # RunConfig normally rejects this first.
         raise ConfigError("robotics evaluation driver.type must be fake, direct, or agent")
     if config.workflow is not None:
-        return
-    methods._validate_agent_method_options(config)
+        # Workflow method resolution follows the shared Verifier validation.
+        return _RoboticsEvaluationSpec(backend=backend, deployment=deployment)
+    return _RoboticsEvaluationSpec(
+        backend=backend,
+        method=methods._validate_agent_method_options(config),
+        deployment=deployment,
+    )
 
 
 @dataclass(slots=True)
@@ -258,6 +274,7 @@ class RobotEvaluationResources:
 def compose_robotics_evaluation_resources(
     config: RunConfig,
     *,
+    spec: _RoboticsEvaluationSpec,
     root: Path | None = None,
     workflow_replica_index: int | None = None,
     verifier_specs: Mapping[str, verifier_resources._AgentVerifierSpec | None],
@@ -265,24 +282,16 @@ def compose_robotics_evaluation_resources(
     """Acquire a validated run-scoped method without resetting the simulator.
 
     The public entry point completes composition validation and supplies the
-    resolved Verifier bindings before this function acquires any resource.
+    resolved method, deployment and Verifier bindings before acquisition.
 
     ``root`` is the run root the caller resolved, which a ``workdir`` argument
     can move off ``output.directory``. Only memory reads it, and only so its
     journal stays with the run whose Episodes it describes.
     """
 
-    backend_resource = _nested_resource(
-        config.environment.options["backend"], where="environment.options.backend"
-    )
+    backend_resource = spec.backend
+    method_spec = spec.method
     assert config.driver is not None
-    method_spec = None
-    if config.driver.type == "agent":
-        method_spec = (
-            methods._validate_robotics_workflow_options(config, verifier_specs)
-            if config.workflow is not None
-            else methods._validate_agent_method_options(config)
-        )
     pi_configured_default, pi_runner_version = methods._probe_agent_runtime(
         method_spec if isinstance(method_spec, methods._AgentMethodSpec) else None
     )
@@ -378,9 +387,8 @@ def compose_robotics_evaluation_resources(
     adapter_identity, adapter_class = deployment_resources._openpi_adapter_for_benchmark(
         config.evaluation_profile.benchmark
     )
-    deployment = deployment_resources._openpi_deployment_spec(
-        config.deployment, adapter_identity=adapter_identity
-    )
+    deployment = spec.deployment
+    assert deployment is not None
     owned: list[object] = []
     try:
         api_key = deployment_resources._deployment_api_key(deployment)
