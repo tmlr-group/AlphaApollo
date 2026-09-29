@@ -157,7 +157,9 @@ tools fail at preflight. The older `robodojo_gpt_hybrid.yaml` ordinary-Workflow
 pilot still accepts one externally owned worker; it is a separate entry point.
 
 Each case starts a fresh policy at inference index 0. Worker startup, policy
-connection/metadata, inference and shutdown have deadlines. Heartbeat timeout
+connection/metadata, inference and shutdown have deadlines. The worker's
+`startup_timeout_s` bounds connection acquisition; after connecting, each RPC
+uses `timeout_s` even when startup used nearly all its budget. Heartbeat timeout
 is disabled for first JAX compilation; Apollo's inference deadline remains.
 Uncertain motions are never retried. A failed policy persists the invalid
 episode, closes both services and aborts later episodes.

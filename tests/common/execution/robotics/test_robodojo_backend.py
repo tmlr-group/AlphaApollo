@@ -321,3 +321,66 @@ def test_wrong_or_used_policy_server_rejected(setup, field, value):
         RoboDojoOpenPIAdapter(
             policy=WrongPolicy(), load_artifact=setup.store.get, checkpoint_sha256="a" * 64
         )
+
+
+@pytest.mark.parametrize("connect_timeout", [None, 0.05])
+def test_connected_worker_uses_rpc_timeout_for_delayed_responses(
+    tmp_path, monkeypatch, connect_timeout
+):
+    import hashlib
+    import socket
+    import threading
+
+    from alphaapollo.common.execution.robotics.backends import robodojo
+
+    # Constructed codec reproducing the pinned client's socket ownership.
+    # This test measures transport deadlines, not RPC serialization or Isaac.
+    source = b"""
+import socket
+class RPCClient:
+    def __init__(self, host, port, timeout):
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(timeout)
+    def close(self):
+        self.sock.close()
+"""
+    path = tmp_path / "hybrid_rollout/robodojo/robodojo_server/protocol.py"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(source)
+    monkeypatch.setattr(robodojo, "_PROTOCOL_SHA256", hashlib.sha256(source).hexdigest())
+    connect_budgets = []
+    create_connection = socket.create_connection
+
+    def tracked_connect(address, *, timeout):
+        connect_budgets.append(timeout)
+        return create_connection(address, timeout=timeout)
+
+    monkeypatch.setattr(socket, "create_connection", tracked_connect)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        client = robodojo.connect_robodojo(
+            source_checkout=str(tmp_path),
+            host="127.0.0.1",
+            port=listener.getsockname()[1],
+            timeout_s=2,
+            connect_timeout_s=connect_timeout,
+        )
+        peer, _ = listener.accept()
+        release = threading.Event()
+
+        def respond():
+            release.wait(0.15)
+            peer.sendall(b"ready")
+
+        thread = threading.Thread(target=respond)
+        thread.start()
+        try:
+            assert client.sock.recv(5) == b"ready"
+            assert client.sock.gettimeout() == 2
+            assert connect_budgets == [2 if connect_timeout is None else connect_timeout]
+        finally:
+            release.set()
+            thread.join(timeout=3)
+            client.close()
+            peer.close()

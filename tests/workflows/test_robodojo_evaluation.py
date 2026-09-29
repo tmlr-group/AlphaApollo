@@ -399,3 +399,26 @@ def test_cleanup_kills_descendant_when_launcher_exits_first(tmp_path):
         except ProcessLookupError:
             pass
         process.wait(timeout=3)
+
+
+def test_slow_worker_startup_preserves_the_rpc_budget(prepared, peers, monkeypatch):
+    prepared.raw["execution"]["coverage"]["rollouts"] = [0]
+    worker = prepared.raw["environment"]["options"]["backend"]["options"]
+    worker.update(startup_timeout_s=300, timeout_s=300)
+    clock = iter((0.0, 299.0))
+    monkeypatch.setattr(
+        robodojo,
+        "time",
+        SimpleNamespace(monotonic=lambda: next(clock, 299.0), sleep=lambda _: None),
+    )
+    connections = []
+
+    def connect(**kwargs):
+        connections.append(kwargs)
+        return peers.workers[-1]
+
+    monkeypatch.setattr(robodojo, "connect_robodojo", connect)
+    report = run_robotics_evaluation(parse_run_config(prepared.raw))
+    assert report["coverage"]["valid_success"] == 1
+    assert connections[0]["connect_timeout_s"] == 1
+    assert connections[0]["timeout_s"] == 300

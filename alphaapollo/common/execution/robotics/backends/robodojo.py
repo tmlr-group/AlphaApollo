@@ -44,7 +44,14 @@ CAMERAS = {
 }
 
 
-def connect_robodojo(*, source_checkout: str, host: str, port: int, timeout_s: float):
+def connect_robodojo(
+    *,
+    source_checkout: str,
+    host: str,
+    port: int,
+    timeout_s: float,
+    connect_timeout_s: float | None = None,
+):
     """Reuse the exact upstream wire codec without adding its tree to sys.path.
 
     The digest verifies the local codec only, not the remote simulator install.
@@ -56,7 +63,17 @@ def connect_robodojo(*, source_checkout: str, host: str, port: int, timeout_s: f
         raise ValueError(f"RoboDojo RPC codec must match GPT-as-Policy {GPT_AS_POLICY_REVISION}")
     module = types.ModuleType("_apollo_robodojo_wire")
     exec(compile(source, str(path), "exec"), module.__dict__)
-    return module.RPCClient(host, port, timeout=timeout_s)
+    client = module.RPCClient(
+        host, port, timeout=timeout_s if connect_timeout_s is None else connect_timeout_s
+    )
+    try:
+        # The native constructor keeps its connect timeout on the socket.
+        # A nearly exhausted startup budget must not shorten later RPCs.
+        client.sock.settimeout(timeout_s)
+    except BaseException:
+        client.close()
+        raise
+    return client
 
 
 def _array(value, shape, name):

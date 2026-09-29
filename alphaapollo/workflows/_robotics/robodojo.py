@@ -298,7 +298,8 @@ class RoboDojoEvaluationRuntime:
                     source_checkout=self.worker["source_checkout"],
                     host="127.0.0.1",
                     port=self.worker["port"],
-                    timeout_s=min(remaining, self.worker["timeout_s"]),
+                    timeout_s=self.worker["timeout_s"],
+                    connect_timeout_s=min(remaining, self.worker["timeout_s"]),
                 )
                 break
             except ConnectionRefusedError:
