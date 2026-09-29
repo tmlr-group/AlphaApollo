@@ -62,7 +62,6 @@ def test_agentic_facade_reexports_split_implementations() -> None:
         "outcome": ("AgenticRunFailure", "AgenticRunOutcome"),
         "runner": ("AgenticEvaluationMethod", "RuntimeAgentEpisodeRunner"),
         "vla_provider": ("AgenticVLAProvider",),
-        "workflow_runner": ("WorkflowAgentEpisodeRunner",),
         "workflow_session": ("WorkflowEpisodeSession",),
     }
     for module_name, names in owners.items():
@@ -71,3 +70,7 @@ def test_agentic_facade_reexports_split_implementations() -> None:
         )
         for name in names:
             assert getattr(agentic, name) is getattr(implementation, name), name
+
+    assert robotics.WorkflowEpisodeSession is agentic.WorkflowEpisodeSession
+    methods = import_module("alphaapollo.reasoning.robotics.methods")
+    assert methods.WorkflowEpisodeSession is agentic.WorkflowEpisodeSession

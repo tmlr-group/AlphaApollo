@@ -48,7 +48,7 @@ from alphaapollo.reasoning.robotics.methods import (
     AgenticVLAProvider,
     DirectEvaluationMethod,
     RuntimeAgentEpisodeRunner,
-    WorkflowAgentEpisodeRunner,
+    WorkflowEpisodeSession,
     validate_evaluation_tool_ids,
 )
 from alphaapollo.reasoning.robotics.metrics import (
@@ -120,7 +120,7 @@ __all__ = [
     "RunScopedVLAAdapter",
     "RobotSuiteProfile",
     "RuntimeAgentEpisodeRunner",
-    "WorkflowAgentEpisodeRunner",
+    "WorkflowEpisodeSession",
     "aggregate_robotics_metrics",
     "build_episode_evidence_payload",
     "build_episode_plan",

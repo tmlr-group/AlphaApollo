@@ -20,7 +20,7 @@ from alphaapollo.reasoning.runtime.external.bridge.environment_socket import (
 from alphaapollo.reasoning.runtime.external_agent_runtime import ExternalEvent, ExternalRunOutcome
 from alphaapollo.workflows import resources as resources_module
 from alphaapollo.workflows.config import parse_run_config
-from tests.reasoning.robotics.methods.test_workflow_runner import _Adapter, _Backend
+from tests.reasoning.robotics.methods.test_workflow_session import _Adapter, _Backend
 from tests.reasoning.robotics.test_controller import _spec
 from tests.workflows.test_robotics_workflow import _evidence, _run
 from tests.workflows.test_robotics_workflow_config import _workflow_raw_config

@@ -19,7 +19,7 @@ from alphaapollo.workflows import run as workflow_run
 from alphaapollo.workflows.config import ConfigError, parse_run_config
 from alphaapollo.workflows.report import format_report_markdown
 from alphaapollo.workflows.robotics import run_robotics_evaluation
-from tests.reasoning.robotics.methods.test_workflow_runner import _Backend
+from tests.reasoning.robotics.methods.test_workflow_session import _Backend
 from tests.workflows.test_robotics_resources import _install_healthy_policy
 from tests.workflows.test_robotics_workflow import _prepared_workflow_config
 

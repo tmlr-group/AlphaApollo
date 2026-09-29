@@ -51,12 +51,6 @@ class WorkflowEpisodeSession(AgentEpisodeSession):
         assert isinstance(episode, WorkflowEpisode)
         return episode
 
-    def remaining_environment_turns(self) -> int:
-        return self._bound_episode().remaining_environment_turns()
-
-    def episode_done(self) -> bool:
-        return self._bound_episode().episode_done()
-
     def controller_terminated(self) -> bool:
         return self._bound_episode().controller_terminated()
 

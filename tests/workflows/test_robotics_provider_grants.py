@@ -15,7 +15,7 @@ from alphaapollo.workflows._resources import runtime as runtime_resources
 from alphaapollo.workflows._robotics import backends, environment, providers
 from alphaapollo.workflows._robotics.environment import _robotics_environment
 from alphaapollo.workflows.config import ConfigError, parse_run_config
-from tests.reasoning.robotics.methods.test_workflow_runner import (
+from tests.reasoning.robotics.methods.test_workflow_session import (
     _call,
     _Generation,
     _interaction,

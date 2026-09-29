@@ -8,7 +8,7 @@ from alphaapollo.reasoning.robotics.methods.agentic import (
     AgenticRunOutcome,
     AgenticVLAProvider,
     RuntimeAgentEpisodeRunner,
-    WorkflowAgentEpisodeRunner,
+    WorkflowEpisodeSession,
     validate_evaluation_tool_ids,
 )
 from alphaapollo.reasoning.robotics.methods.direct import DirectEvaluationMethod
@@ -22,6 +22,6 @@ __all__ = [
     "AgenticVLAProvider",
     "DirectEvaluationMethod",
     "RuntimeAgentEpisodeRunner",
-    "WorkflowAgentEpisodeRunner",
+    "WorkflowEpisodeSession",
     "validate_evaluation_tool_ids",
 ]

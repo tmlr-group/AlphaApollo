@@ -43,8 +43,7 @@ reasoning/
 │   │       ├── outcome.py          # the run outcome contract and its validation
 │   │       ├── session.py          # shared task, memory, tool ownership and episode evidence
 │   │       ├── workflow_session.py # per-episode stage views and total Environment turn budget
-│   │       ├── runner.py           # single-Agent execution adapter and evaluation method
-│   │       └── workflow_runner.py  # thin compatibility adapter over the Workflow session
+│   │       └── runner.py           # single-Agent execution adapter and evaluation method
 │   ├── manifests.py                # run manifests and Episode resume validation
 │   └── metrics.py                  # task/Suite/formal score aggregation
 └── verification/
