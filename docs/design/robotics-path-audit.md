@@ -77,3 +77,30 @@ negative path with scripted policy actions. Native Workflow/controller baselines
 remain in `test_robotics_workflow_libero.py` and the Workflow, controller, tools,
 and Agentic tests. Run summaries must distinguish executed checks, optional skips,
 constructed fixtures, real transport/simulator, and real model inference.
+
+## Validation record (2026-09-29)
+
+The review fixes were tested from an isolated Linux checkout whose 29 changed
+files matched the locally committed content by SHA-256. The harness was built
+from its pinned checkout; native LIBERO configuration pointed at the pinned
+sources. No third-party revision was changed.
+
+| Check | Result |
+| --- | --- |
+| `python -m pytest -q -ra --import-mode=importlib --ignore=tests/learning` | 5,756 passed, 52 skipped on Python 3.11. |
+| `python -m pytest -q tests/learning` in the existing learning environment | 157 passed, 1 skipped on Python 3.12; the installed verl revision matches the repository pin. |
+| `ALPHAAPOLLO_RUN_LIBERO_MCP_SMOKE=1 ALPHAAPOLLO_RUN_LIBERO_WORKFLOW_SMOKE=1 python -m pytest -q -s --import-mode=importlib tests/workflows/test_robotics_mcp_actions.py tests/workflows/test_robotics_workflow_libero.py` | 14 passed in each of the existing and freshly installed locked environments, including four native LIBERO cases using EGL and two real loopback MCP cases. |
+| `uv lock --project requirements/robotics --check` | Passed after refreshing project metadata; all 103 locked package versions and sources are unchanged. |
+| Documented `bash requirements/install.sh robotics --env libero` into a fresh Python 3.11 virtual environment, with verification enabled | Passed: frozen dependency installation, compatibility check for 99 installed packages, pinned source/module-origin checks, and real LIBERO reset/observe/step under EGL. |
+| Ruff lint/format, schema export, compileall, and `git diff --check` | Passed in the local fix worktree. |
+
+The compatible MCP action produced one service call and one simulator step.
+Changing only its declared coordinate frame produced zero service calls and zero
+simulator steps. Both Workflow cases shared one reset across two stages, enforced
+the policy/agent budgets, and closed the backend and stage Environment.
+
+The native tests use scripted generation/policy actions: they validate actual
+simulator and transport behavior, not model quality or a live external CLI/model
+service. Optional live service, Podman, external data, and missing optional-package
+tests remain skipped; `megatron.bridge` accounts for the learning skip. This was
+not a GPU training validation.
