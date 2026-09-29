@@ -1201,3 +1201,54 @@ def test_direct_preflight_refuses_before_inference_and_preserves_settling(unavai
     assert accounting["metrics"]["confirmed_settling_steps"]["value"] == 1
     checks[0]["parent_id"] = "foreign-execution"
     assert project_robotics_accounting(payload)["status"] == "rejected"
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize(
+    ("error_type", "validity"),
+    [
+        (RuntimeError, EpisodeValidity.SYSTEM_INVALID),
+        (RobotProtocolError, EpisodeValidity.PROTOCOL_INVALID),
+        (RobotEvidenceError, EpisodeValidity.EVIDENCE_INVALID),
+    ],
+)
+def test_method_failure_after_an_action_keeps_driver_attribution(
+    interactive: bool, error_type: type[Exception], validity: EpisodeValidity
+) -> None:
+    class InteractiveMethod:
+        def run_episode(self, interaction: EpisodeInteraction) -> object:
+            interaction.execute_policy(_action())
+            raise error_type("method failed after action")
+
+    class DecisionMethod:
+        calls = 0
+
+        def decide(self, request: DriverRequest) -> DriverDecision:
+            self.calls += 1
+            if self.calls == 1:
+                return DriverDecision(actions=(_action(), _action()))
+            raise error_type("method failed after action")
+
+    backend = FakeBackend(
+        initial_observation=_observation(), transitions=(_transition(1), _transition(2))
+    )
+    method = InteractiveMethod() if interactive else DecisionMethod()
+    result = run_robot_episode(_spec(policy_horizon=3), method, backend)
+
+    assert result.validity is validity
+    assert result.failure_stage is EpisodeFailureStage.DRIVER
+    assert result.outcome is None
+    assert result.policy_steps == 1
+    assert len(result.actions) == len(result.action_attempts) == 2
+    assert len(result.driver_attempts) == (1 if interactive else 2)
+    attempt = result.driver_attempts[-1]
+    assert attempt.executed_actions == int(interactive)
+    assert attempt.error == f"{error_type.__name__}: method failed after action"
+    if interactive:
+        assert attempt.decision.stop_reason is DriverStopReason.UNRECOVERABLE
+        assert attempt.decision.evidence["action_attempt_start"] == 1
+        assert attempt.decision.evidence["action_attempt_end"] == 2
+    else:
+        assert attempt.request.call_index == 1
+        assert attempt.decision is None
+    assert backend.observe() == _observation(2)  # Cleanup remains evaluator-owned.

@@ -408,6 +408,22 @@ class _EpisodeEvidenceError(RuntimeError):
         super().__init__(message)
 
 
+@dataclass(slots=True)
+class _MethodPhaseState:
+    """Method-phase summary and the failure stage that must survive an exception.
+
+    Action and attempt evidence keep their existing owners. This record carries
+    only the active phase and terminal classification back to the Controller.
+    """
+
+    stage: EpisodeFailureStage = EpisodeFailureStage.DRIVER
+    validity: EpisodeValidity = EpisodeValidity.VALID
+    outcome: EpisodeOutcome = EpisodeOutcome.FAILURE
+    failure_stage: EpisodeFailureStage | None = None
+    terminal_reason: str | None = None
+    error: str | None = None
+
+
 def _instruction(task: RobotTask, observation: RobotObservation) -> str:
     if task.benchmark != "robocasa":
         return task.instruction
@@ -568,191 +584,38 @@ def run_robot_episode(
             episode_execution_id=episode_execution_id,
             execution_journal=journal,
         )
-        if isinstance(method, InteractiveRoboticsEvaluationMethod):
-            stage = EpisodeFailureStage.DRIVER
-            request = _public_driver_request(
-                spec,
-                interaction.observation,
-                remaining_policy_steps=interaction.remaining_policy_steps,
-                call_index=0,
-                episode_execution_id=episode_execution_id,
-            )
-            decision: DriverDecision | None = None
-            attempt_error: str | None = None
-            try:
-                agent_outcome = method.run_episode(interaction)
-                _validate_interaction_matches_backend(interaction, backend)
-                agent_stop, usage, agent_evidence = _parse_driver_outcome(agent_outcome)
-                stop_reason = _interactive_stop_reason(agent_stop)
-                decision = DriverDecision(
-                    stop_reason=stop_reason,
-                    usage=usage,
-                    evidence={
-                        "execution_mode": "interactive",
-                        "action_attempt_start": len(settling_attempts),
-                        "action_attempt_end": len(settling_attempts)
-                        + len(interaction.action_attempts),
-                        "agent_termination_reason": agent_stop,
-                        "agent": agent_evidence,
-                    },
-                )
-                # The Backend oracle and policy horizon outrank the Agent's stop reason.
-                if backend.success is True:
-                    outcome = EpisodeOutcome.SUCCESS
-                    terminal_reason = backend.termination_reason or "task_success"
-                elif (backend.terminated or backend.truncated) and not (
-                    spec.task.benchmark == "robocasa"
-                    and interaction.horizon_exhausted
-                    and backend.truncated
-                    and backend.success is False
-                    and backend.termination_reason == "native_horizon"
-                ):
-                    raise _EpisodeProtocolError(
-                        "backend terminated without benchmark success before the "
-                        "evaluator-owned policy horizon",
-                        stage=EpisodeFailureStage.POLICY,
-                    )
-                elif not interaction.horizon_exhausted:
-                    if stop_reason is DriverStopReason.METHOD_BUDGET_EXHAUSTED:
-                        _validate_auditable_method_budget(agent_evidence)
-                    elif stop_reason is DriverStopReason.UNRECOVERABLE:
-                        raise RuntimeError("Agent runtime reported an unrecoverable termination")
-                    failure_stage = EpisodeFailureStage.DRIVER
-                    terminal_reason = f"driver_stop:{stop_reason.value}"
-            except BaseException as exc:
-                attempt_error = _exception_text(exc)
-                if decision is None:
-                    evidence: dict[str, object] = {
-                        "execution_mode": "interactive",
-                        "action_attempt_start": len(settling_attempts),
-                        "action_attempt_end": len(settling_attempts)
-                        + len(interaction.action_attempts),
-                        "controller_synthesized": True,
-                    }
-                    agent_failure = getattr(exc, "evidence", None)
-                    if isinstance(agent_failure, Mapping):
-                        evidence["agent"] = dict(agent_failure)
-                    decision = DriverDecision(
-                        stop_reason=DriverStopReason.UNRECOVERABLE, evidence=evidence
-                    )
-                raise
-            finally:
-                # A malformed failure payload may prevent even a synthetic decision.
-                if decision is not None:
-                    driver_attempts.append(
-                        DriverAttemptEvidence(
-                            request=request,
-                            decision=decision,
-                            executed_actions=sum(
-                                item.consumed for item in interaction.action_attempts
-                            ),
-                            error=attempt_error,
-                        )
-                    )
-        else:
-            while not interaction.horizon_exhausted:
-                stage = EpisodeFailureStage.DRIVER
-                request = _public_driver_request(
+        phase = _MethodPhaseState()
+        try:
+            if isinstance(method, InteractiveRoboticsEvaluationMethod):
+                _run_interactive_phase(
                     spec,
-                    interaction.observation,
-                    remaining_policy_steps=interaction.remaining_policy_steps,
-                    call_index=len(driver_attempts),
+                    method,
+                    backend,
+                    interaction,
+                    phase=phase,
+                    driver_attempts=driver_attempts,
+                    settling_attempt_count=len(settling_attempts),
                     episode_execution_id=episode_execution_id,
                 )
-                decision = None
-                attempt_error = None
-                attempt_start = len(interaction.action_attempts)
-                action_start = len(interaction.actions)
-                cursor_before = interaction.policy_steps
-                try:
-                    with execution_scope(
-                        journal, f"{episode_execution_id}/driver/{request.call_index}"
-                    ):
-                        candidate_decision = method.decide(request)
-                    if isinstance(candidate_decision, DriverDecision):
-                        decision = candidate_decision
-                    _validate_driver_did_not_mutate_backend(
-                        backend,
-                        expected_steps=interaction.raw_step_origin + cursor_before,
-                        expected_observation=interaction.observation,
-                    )
-                    if (
-                        interaction.policy_steps != cursor_before
-                        or len(interaction.actions) != action_start
-                        or len(interaction.action_attempts) != attempt_start
-                    ):
-                        raise _EpisodeProtocolError(
-                            "decision Driver mutated the EpisodeInteraction cursor", stage=stage
-                        )
-                    if decision is None:
-                        response_type = (
-                            f"{type(candidate_decision).__module__}."
-                            f"{type(candidate_decision).__qualname__}"
-                        )
-                        raise _EpisodeProtocolError(
-                            f"driver.decide() must return DriverDecision, got {response_type}",
-                            stage=stage,
-                        )
-                    if decision.stop_reason is not None:
-                        failure_stage = EpisodeFailureStage.DRIVER
-                        terminal_reason = f"driver_stop:{decision.stop_reason.value}"
-                        if decision.stop_reason is DriverStopReason.METHOD_BUDGET_EXHAUSTED:
-                            validity = EpisodeValidity.EVIDENCE_INVALID
-                            error = (
-                                "METHOD_BUDGET_EXHAUSTED cannot be scored without a predeclared "
-                                "method budget and auditable exhaustion evidence"
-                            )
-                        elif decision.stop_reason is DriverStopReason.UNRECOVERABLE:
-                            validity = EpisodeValidity.SYSTEM_INVALID
-                            error = "driver reported UNRECOVERABLE"
-                        attempt_error = error
-                        break
-                    if len(decision.actions) != spec.prediction_horizon:
-                        raise _EpisodeProtocolError(
-                            "driver ActionChunk length must equal prediction_horizon "
-                            f"({spec.prediction_horizon}), got {len(decision.actions)}",
-                            stage=stage,
-                        )
-                    execute_count = min(spec.replan_steps, interaction.remaining_policy_steps)
-                    for action in decision.actions[:execute_count]:
-                        stage = EpisodeFailureStage.POLICY
-                        with execution_scope(
-                            journal, f"{episode_execution_id}/driver/{request.call_index}"
-                        ):
-                            transition = interaction.execute_policy(action)
-                        if transition.success is True:
-                            outcome = EpisodeOutcome.SUCCESS
-                            terminal_reason = transition.termination_reason or "task_success"
-                            break
-                        if transition.done and not (
-                            spec.task.benchmark == "robocasa"
-                            and interaction.horizon_exhausted
-                            and transition.truncated
-                            and transition.success is False
-                            and transition.termination_reason == "native_horizon"
-                        ):
-                            raise _EpisodeProtocolError(
-                                "backend terminated without benchmark success before the "
-                                "evaluator-owned policy horizon",
-                                stage=stage,
-                            )
-                except BaseException as exc:
-                    attempt_error = _exception_text(exc)
-                    raise
-                finally:
-                    driver_attempts.append(
-                        DriverAttemptEvidence(
-                            request=request,
-                            decision=decision,
-                            executed_actions=sum(
-                                item.consumed
-                                for item in interaction.action_attempts[attempt_start:]
-                            ),
-                            error=attempt_error,
-                        )
-                    )
-                if outcome is EpisodeOutcome.SUCCESS:
-                    break
+            else:
+                _run_decision_phase(
+                    spec,
+                    method,
+                    backend,
+                    interaction,
+                    phase=phase,
+                    driver_attempts=driver_attempts,
+                    journal=journal,
+                    episode_execution_id=episode_execution_id,
+                )
+        finally:
+            # The helper's active stage survives both ordinary errors and interrupts.
+            stage = phase.stage
+        validity = phase.validity
+        outcome = phase.outcome
+        failure_stage = phase.failure_stage
+        terminal_reason = phase.terminal_reason
+        error = phase.error
 
         if terminal_reason is None:
             assert interaction.horizon_exhausted
@@ -791,6 +654,209 @@ def run_robot_episode(
         reset=reset,
         error=error,
     )
+
+
+def _run_interactive_phase(
+    spec: EpisodeSpec,
+    method: InteractiveRoboticsEvaluationMethod,
+    backend: RobotBackend,
+    interaction: EpisodeInteraction,
+    *,
+    phase: _MethodPhaseState,
+    driver_attempts: list[DriverAttemptEvidence],
+    settling_attempt_count: int,
+    episode_execution_id: str,
+) -> None:
+    """Record one interactive invocation before returning control for finalization."""
+
+    phase.stage = EpisodeFailureStage.DRIVER
+    request = _public_driver_request(
+        spec,
+        interaction.observation,
+        remaining_policy_steps=interaction.remaining_policy_steps,
+        call_index=0,
+        episode_execution_id=episode_execution_id,
+    )
+    decision: DriverDecision | None = None
+    attempt_error: str | None = None
+    try:
+        agent_outcome = method.run_episode(interaction)
+        _validate_interaction_matches_backend(interaction, backend)
+        agent_stop, usage, agent_evidence = _parse_driver_outcome(agent_outcome)
+        stop_reason = _interactive_stop_reason(agent_stop)
+        decision = DriverDecision(
+            stop_reason=stop_reason,
+            usage=usage,
+            evidence={
+                "execution_mode": "interactive",
+                "action_attempt_start": settling_attempt_count,
+                "action_attempt_end": settling_attempt_count + len(interaction.action_attempts),
+                "agent_termination_reason": agent_stop,
+                "agent": agent_evidence,
+            },
+        )
+        # The Backend oracle and policy horizon outrank the Agent's stop reason.
+        if backend.success is True:
+            phase.outcome = EpisodeOutcome.SUCCESS
+            phase.terminal_reason = backend.termination_reason or "task_success"
+        elif (backend.terminated or backend.truncated) and not (
+            spec.task.benchmark == "robocasa"
+            and interaction.horizon_exhausted
+            and backend.truncated
+            and backend.success is False
+            and backend.termination_reason == "native_horizon"
+        ):
+            raise _EpisodeProtocolError(
+                "backend terminated without benchmark success before the "
+                "evaluator-owned policy horizon",
+                stage=EpisodeFailureStage.POLICY,
+            )
+        elif not interaction.horizon_exhausted:
+            if stop_reason is DriverStopReason.METHOD_BUDGET_EXHAUSTED:
+                _validate_auditable_method_budget(agent_evidence)
+            elif stop_reason is DriverStopReason.UNRECOVERABLE:
+                raise RuntimeError("Agent runtime reported an unrecoverable termination")
+            phase.failure_stage = EpisodeFailureStage.DRIVER
+            phase.terminal_reason = f"driver_stop:{stop_reason.value}"
+    except BaseException as exc:
+        attempt_error = _exception_text(exc)
+        if decision is None:
+            evidence: dict[str, object] = {
+                "execution_mode": "interactive",
+                "action_attempt_start": settling_attempt_count,
+                "action_attempt_end": settling_attempt_count + len(interaction.action_attempts),
+                "controller_synthesized": True,
+            }
+            agent_failure = getattr(exc, "evidence", None)
+            if isinstance(agent_failure, Mapping):
+                evidence["agent"] = dict(agent_failure)
+            decision = DriverDecision(stop_reason=DriverStopReason.UNRECOVERABLE, evidence=evidence)
+        raise
+    finally:
+        # A malformed failure payload may prevent even a synthetic decision.
+        if decision is not None:
+            driver_attempts.append(
+                DriverAttemptEvidence(
+                    request=request,
+                    decision=decision,
+                    executed_actions=sum(item.consumed for item in interaction.action_attempts),
+                    error=attempt_error,
+                )
+            )
+
+
+def _run_decision_phase(
+    spec: EpisodeSpec,
+    method: RoboticsEvaluationMethod,
+    backend: RobotBackend,
+    interaction: EpisodeInteraction,
+    *,
+    phase: _MethodPhaseState,
+    driver_attempts: list[DriverAttemptEvidence],
+    journal: ExecutionJournal,
+    episode_execution_id: str,
+) -> None:
+    """Alternate Driver decisions and policy actions, retaining the active fault stage."""
+
+    while not interaction.horizon_exhausted:
+        phase.stage = EpisodeFailureStage.DRIVER
+        request = _public_driver_request(
+            spec,
+            interaction.observation,
+            remaining_policy_steps=interaction.remaining_policy_steps,
+            call_index=len(driver_attempts),
+            episode_execution_id=episode_execution_id,
+        )
+        decision = None
+        attempt_error = None
+        attempt_start = len(interaction.action_attempts)
+        action_start = len(interaction.actions)
+        cursor_before = interaction.policy_steps
+        try:
+            with execution_scope(journal, f"{episode_execution_id}/driver/{request.call_index}"):
+                candidate_decision = method.decide(request)
+            if isinstance(candidate_decision, DriverDecision):
+                decision = candidate_decision
+            _validate_driver_did_not_mutate_backend(
+                backend,
+                expected_steps=interaction.raw_step_origin + cursor_before,
+                expected_observation=interaction.observation,
+            )
+            if (
+                interaction.policy_steps != cursor_before
+                or len(interaction.actions) != action_start
+                or len(interaction.action_attempts) != attempt_start
+            ):
+                raise _EpisodeProtocolError(
+                    "decision Driver mutated the EpisodeInteraction cursor", stage=phase.stage
+                )
+            if decision is None:
+                response_type = (
+                    f"{type(candidate_decision).__module__}.{type(candidate_decision).__qualname__}"
+                )
+                raise _EpisodeProtocolError(
+                    f"driver.decide() must return DriverDecision, got {response_type}",
+                    stage=phase.stage,
+                )
+            if decision.stop_reason is not None:
+                phase.failure_stage = EpisodeFailureStage.DRIVER
+                phase.terminal_reason = f"driver_stop:{decision.stop_reason.value}"
+                if decision.stop_reason is DriverStopReason.METHOD_BUDGET_EXHAUSTED:
+                    phase.validity = EpisodeValidity.EVIDENCE_INVALID
+                    phase.error = (
+                        "METHOD_BUDGET_EXHAUSTED cannot be scored without a predeclared "
+                        "method budget and auditable exhaustion evidence"
+                    )
+                elif decision.stop_reason is DriverStopReason.UNRECOVERABLE:
+                    phase.validity = EpisodeValidity.SYSTEM_INVALID
+                    phase.error = "driver reported UNRECOVERABLE"
+                attempt_error = phase.error
+                break
+            if len(decision.actions) != spec.prediction_horizon:
+                raise _EpisodeProtocolError(
+                    "driver ActionChunk length must equal prediction_horizon "
+                    f"({spec.prediction_horizon}), got {len(decision.actions)}",
+                    stage=phase.stage,
+                )
+            execute_count = min(spec.replan_steps, interaction.remaining_policy_steps)
+            for action in decision.actions[:execute_count]:
+                phase.stage = EpisodeFailureStage.POLICY
+                with execution_scope(
+                    journal, f"{episode_execution_id}/driver/{request.call_index}"
+                ):
+                    transition = interaction.execute_policy(action)
+                if transition.success is True:
+                    phase.outcome = EpisodeOutcome.SUCCESS
+                    phase.terminal_reason = transition.termination_reason or "task_success"
+                    break
+                if transition.done and not (
+                    spec.task.benchmark == "robocasa"
+                    and interaction.horizon_exhausted
+                    and transition.truncated
+                    and transition.success is False
+                    and transition.termination_reason == "native_horizon"
+                ):
+                    raise _EpisodeProtocolError(
+                        "backend terminated without benchmark success before the "
+                        "evaluator-owned policy horizon",
+                        stage=phase.stage,
+                    )
+        except BaseException as exc:
+            attempt_error = _exception_text(exc)
+            raise
+        finally:
+            driver_attempts.append(
+                DriverAttemptEvidence(
+                    request=request,
+                    decision=decision,
+                    executed_actions=sum(
+                        item.consumed for item in interaction.action_attempts[attempt_start:]
+                    ),
+                    error=attempt_error,
+                )
+            )
+        if phase.outcome is EpisodeOutcome.SUCCESS:
+            break
 
 
 def _project_policy_evidence(
