@@ -221,10 +221,11 @@ class RuntimeEnvironmentSocket:
         try:
             if request.get("method") == "list_tools":
                 describe = getattr(self._environment, "tool_specs", None)
+                specs = describe() if callable(describe) else None
                 tools = (
                     None
-                    if not callable(describe)
-                    else [spec.to_openai_tool() for spec in describe() if spec.model_visible]
+                    if specs is None
+                    else [spec.to_openai_tool() for spec in specs if spec.model_visible]
                 )
                 self._send_response(connection, {"tools": tools})
                 return

@@ -28,6 +28,7 @@ from alphaapollo.common.execution import (
     ToolRequest,
     ToolResponse,
 )
+from alphaapollo.common.execution.tools.base import ToolSpec
 from alphaapollo.common.execution.tools.registry import ToolCatalog
 from alphaapollo.common.execution.tools.schemas import ToolCallRecord
 
@@ -293,6 +294,13 @@ class GatewayToolBridge:
         self._session: ToolGatewaySession | None = None
         self._closed = False
 
+    def tool_specs(self) -> tuple[ToolSpec, ...]:
+        return tuple(
+            spec
+            for spec in self._gateway.runtime.catalog.list_specs()
+            if self._allowed_tool_ids is None or spec.tool_id in self._allowed_tool_ids
+        )
+
     @property
     def closed(self) -> bool:
         return self._closed
@@ -381,6 +389,9 @@ class FakeToolBridge:
 class TextOnlyToolBridge:
     """Treat every model action as final output without exposing any tools."""
 
+    def tool_specs(self) -> tuple[ToolSpec, ...]:
+        return ()
+
     def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
         del context
         return ToolBridgeResult(model_output=_extract_text_output(action))
@@ -420,6 +431,16 @@ class ExecutorToolBridge:
             raise ValueError("allowed_tool_ids must contain only non-empty strings")
         self._tool_calls = 0
         self._closed = False
+
+    def tool_specs(self) -> tuple[ToolSpec, ...] | None:
+        catalog = getattr(self._executor, "catalog", None)
+        if catalog is None:
+            return None
+        return tuple(
+            spec
+            for spec in catalog.list_specs()
+            if self._allowed_tool_ids is None or spec.tool_id in self._allowed_tool_ids
+        )
 
     def dispatch(self, action: Any, context: ExecutionContext) -> ToolBridgeResult:
         if self._closed:

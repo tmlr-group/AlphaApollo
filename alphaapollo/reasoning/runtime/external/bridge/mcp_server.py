@@ -56,7 +56,6 @@ from alphaapollo.common.execution.tools.base import (
     PUBLIC_TOOL_IDS,
     ExecutionContext,
     ToolSpec,
-    get_tool_spec,
     list_tool_specs,
 )
 from alphaapollo.common.execution.tools.registry import ToolCatalog
@@ -82,7 +81,9 @@ def _resolve_tool_spec(tool_id: str, *, environment_owned: bool) -> ToolSpec:
     """
 
     try:
-        return get_tool_spec(tool_id)
+        # Legacy Environments have no catalog endpoint. Keep the same canonical
+        # workspace + Math fallback used by standalone MCP sessions.
+        return _tool_specs((tool_id,))[0]
     except KeyError as workspace_miss:
         if not environment_owned:
             raise
@@ -129,7 +130,9 @@ def build_server(
     if isinstance(tool_ids, (str, bytes)) or not tool_ids:
         raise ValueError("tool_ids must be a non-empty sequence of tool ids")
     describe = getattr(bridge, "tool_specs", None) if environment_owned else None
-    specs = describe() if callable(describe) else specs
+    environment_specs = describe() if callable(describe) else None
+    if environment_specs is not None:
+        specs = environment_specs
     if specs is None:
         specs = tuple(
             _resolve_tool_spec(str(tool_id), environment_owned=environment_owned)

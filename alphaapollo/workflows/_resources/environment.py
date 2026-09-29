@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from alphaapollo.common.execution.tools import ToolCatalog
+from alphaapollo.common.execution.tools import ToolCatalog, ToolSpec
 from alphaapollo.reasoning.runtime.evidence import (
     generation_provenance_record as _generation_provenance_record,
 )
@@ -111,6 +111,11 @@ class _OwnedEnvironment:
     def __init__(self, environment: object) -> None:
         self._environment = environment
         self._closed = False
+
+    def tool_specs(self) -> tuple[ToolSpec, ...] | None:
+        """Preserve the wrapped Environment's optional, possibly dynamic catalog."""
+        describe = getattr(self._environment, "tool_specs", None)
+        return describe() if callable(describe) else None
 
     def init(self, context: object) -> object:
         return self._environment.init(context)  # type: ignore[attr-defined, no-any-return]

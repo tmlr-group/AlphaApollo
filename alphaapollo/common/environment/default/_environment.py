@@ -112,6 +112,11 @@ class DefaultEnvironment(BaseEnvironment[str, Any]):
         self._session: EnvironmentSession | None = None
         self._closed_without_session = False
 
+    def tool_specs(self) -> tuple[Any, ...] | None:
+        """Advertise the same granted tools the composed bridge executes."""
+        describe = getattr(self._tool_bridge, "tool_specs", None)
+        return describe() if callable(describe) else None
+
     @property
     def session(self) -> EnvironmentSession | None:
         return self._session
