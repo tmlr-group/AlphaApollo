@@ -106,3 +106,59 @@ def test_refuses_unknown_or_wrong_sized_gene_axis(tmp_path, names):
     matrix.write_h5ad(path)
     with pytest.raises(ValueError, match="gene axis"):
         state_operation._restore_gene_axis(path, ["A", "B"])
+
+
+def test_generated_sample_ids_keep_repeated_source_aliases(tmp_path):
+    import anndata as ad
+    import numpy as np
+
+    matrix = ad.AnnData(np.array([[1.0], [2.0]]))
+    matrix.obs_names = ["same_basal", "same_basal"]
+    path = tmp_path / "generated.h5ad"
+    matrix.write_h5ad(path)
+    identity = {"control": "non-targeting", "expression_space": "checkpoint_native_X_hvg"}
+    with pytest.warns(UserWarning, match="Observation names are not unique"):
+        state_operation._restore_gene_axis(path, ["G"], expression_contract=identity)
+    restored = ad.read_h5ad(path)
+    assert restored.obs_names.is_unique
+    assert restored.obs.source_obs_name.tolist() == ["same_basal", "same_basal"]
+    assert dict(restored.uns["apollo_expression"]) == identity
+    np.testing.assert_array_equal(restored.X, matrix.X)
+
+
+def test_missing_basal_contract_fails_before_native_inference(tmp_path, monkeypatch):
+    import json
+
+    import anndata as ad
+    import numpy as np
+
+    basal = tmp_path / "basal.h5ad"
+    matrix = ad.AnnData(np.ones((1, 1)), obs={"gene": ["non-targeting"], "cell_line": ["k562"]})
+    matrix.var_names = ["G"]
+    matrix.write_h5ad(basal)
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps({"gene_axis": ["G"]}))
+    monkeypatch.setattr(state_operation, "_PUBLIC_MAPPING", str(mapping))
+    monkeypatch.setattr(state_operation, "_verify_baked_checkpoint", lambda _: None)
+    monkeypatch.setattr(state_operation, "_input_path", lambda *args: str(basal))
+    monkeypatch.setattr(
+        state_operation,
+        "verify_state_image_identity",
+        lambda **kwargs: {
+            "model_spec_digest": "b" * 64,
+            "tool_contract_version": "1",
+            "model_spec": {
+                "checkpoint_sha256": "a" * 64,
+                "public_mapping_digest": "c" * 64,
+                "gene_axis_digest": "d" * 64,
+                "cell_context": "k562",
+            },
+        },
+    )
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("must not launch STATE")
+
+    monkeypatch.setattr(state_operation.subprocess, "run", unexpected)
+    with pytest.raises(ValueError, match="basal expression identity"):
+        state_operation.run_state(_request())

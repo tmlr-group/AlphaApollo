@@ -77,6 +77,7 @@ cp -a \
   "${repo_root}/alphaapollo/common/execution/tools/bio/response_matrix.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_operation.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_image_identity.py" \
+  "${repo_root}/examples/bio/patch_cell_load.py" \
   "${context}/bio_tool/"
 cp -a "${repo_root}/examples/bio/arc_state_patch/state" "${context}/arc_state_patch/"
 

@@ -9,10 +9,11 @@ inputs:
   dataset_id: ${oc.env:BIO_PERTURBHD_DATASET_ID,replogle_k562_essential_full}
   perturbhd_parquet: ${oc.env:BIO_PERTURBHD_PARQUET}
   gpu: ${oc.env:BIO_GPU,0}
-  cells_per_perturbation: 8
+  candidate_scope: model_test
+  cells_per_perturbation: 64  # Match the reviewed STATE cell-set window.
 inference_budget:
   call_policy: up_to  # Agent may finish early. Omit or use exact for the legacy protocol.
-  total_candidate_cells: 4000
+  total_candidate_cells: 16000  # Includes the scout; adjust for the frozen candidate count.
   max_state_calls: 4
   max_cells_per_candidate: 64
   seed_schedule: [42, 43, 44, 45]

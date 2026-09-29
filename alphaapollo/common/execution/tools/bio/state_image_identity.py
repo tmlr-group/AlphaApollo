@@ -144,6 +144,18 @@ def verify_state_image_identity(
     return identity
 
 
+def state_expression_contract(spec: dict[str, Any], *, control: str) -> dict[str, str]:
+    """Identity shared by basal inputs, native outputs, and a frozen readout."""
+    return {
+        "expression_space": "checkpoint_native_X_hvg",
+        "control": control,
+        "checkpoint_sha256": spec["checkpoint_sha256"],
+        "public_mapping_digest": spec["public_mapping_digest"],
+        "gene_axis_digest": spec["gene_axis_digest"],
+        "cell_context": spec["cell_context"],
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--identity", type=Path, required=True)

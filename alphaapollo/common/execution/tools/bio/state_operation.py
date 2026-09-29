@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from .state_image_identity import verify_state_image_identity
+    from .state_image_identity import state_expression_contract, verify_state_image_identity
 except ImportError:  # pragma: no cover - standalone in-container import
-    from state_image_identity import verify_state_image_identity
+    from state_image_identity import state_expression_contract, verify_state_image_identity
 
 _MODEL_DIR = "/models/state-model"
 _CHECKPOINT = f"{_MODEL_DIR}/checkpoints/best.ckpt"
@@ -123,7 +123,9 @@ def _mean_effects(
         adata.file.close()
 
 
-def _restore_gene_axis(output: Path, gene_axis: Sequence[str]) -> None:
+def _restore_gene_axis(
+    output: Path, gene_axis: Sequence[str], *, expression_contract: Mapping[str, str] | None = None
+) -> None:
     """Restore the verified checkpoint axis when native STATE drops column names."""
     import anndata as ad
 
@@ -132,11 +134,16 @@ def _restore_gene_axis(output: Path, gene_axis: Sequence[str]) -> None:
         raise ValueError("STATE public gene axis must be non-empty and unique")
     matrix = ad.read_h5ad(output)
     actual = matrix.var_names.tolist()
-    if actual == expected:
-        return
-    if len(actual) != len(expected) or actual != [str(i) for i in range(len(expected))]:
+    if actual != expected and (
+        len(actual) != len(expected) or actual != [str(i) for i in range(len(expected))]
+    ):
         raise ValueError("STATE output gene axis does not match the verified checkpoint")
     matrix.var_names = expected
+    if not matrix.obs_names.is_unique:
+        matrix.obs["source_obs_name"] = matrix.obs_names.astype(str)
+        matrix.obs_names = [f"prediction_{i}" for i in range(matrix.n_obs)]
+    if expression_contract is not None:
+        matrix.uns["apollo_expression"] = dict(expression_contract)
     matrix.write_h5ad(output)
 
 
@@ -181,6 +188,28 @@ def run_state(request: Mapping[str, Any]) -> Mapping[str, Any]:
         raise RuntimeError("STATE request tool contract does not match the baked image")
     basal = _input_path(request, "basal")
     candidates = _input_path(request, "candidates")
+    import anndata as ad
+    import numpy as np
+
+    mapping = json.loads(Path(_PUBLIC_MAPPING).read_text())
+    expression_contract = state_expression_contract(identity["model_spec"], control=control)
+    matrix = ad.read_h5ad(basal, backed="r")
+    try:
+        if matrix.var_names.tolist() != mapping["gene_axis"]:
+            raise ValueError("basal gene axis does not match the verified checkpoint")
+        values = matrix.X[:]
+        if not np.isfinite(values.toarray() if hasattr(values, "toarray") else values).all():
+            raise ValueError("basal expression must be finite")
+        if dict(matrix.uns.get("apollo_expression", {})) != expression_contract:
+            raise ValueError("basal expression identity is absent or incompatible")
+        if celltype_col not in matrix.obs or set(
+            matrix.obs[celltype_col].astype(str).str.casefold()
+        ) != {expression_contract["cell_context"].casefold()}:
+            raise ValueError("basal cell context does not match the verified checkpoint")
+        if pert_col not in matrix.obs or set(matrix.obs[pert_col].astype(str)) != {control}:
+            raise ValueError("basal input must contain only the declared control population")
+    finally:
+        matrix.file.close()
     _OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     command = [
         "state",
@@ -211,8 +240,7 @@ def run_state(request: Mapping[str, Any]) -> Mapping[str, Any]:
     completed = subprocess.run(command, check=False, capture_output=True, text=False)
     if completed.returncode != 0:
         raise RuntimeError("STATE backend failed")
-    mapping = json.loads(Path(_PUBLIC_MAPPING).read_text())
-    _restore_gene_axis(_OUTPUT, mapping["gene_axis"])
+    _restore_gene_axis(_OUTPUT, mapping["gene_axis"], expression_contract=expression_contract)
     effects = _mean_effects(
         output=_OUTPUT,
         pert_col=pert_col,

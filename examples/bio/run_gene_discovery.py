@@ -57,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="compatibility identity; STATE executes from the pinned sandbox image",
     )
+    parser.add_argument("--candidate-scope", choices=["model_test", "all_supported"], default=None)
     parser.add_argument("--gpu")
     parser.add_argument("--rounds", type=int)
     parser.add_argument("--fixed-tool-max-calls", type=int)
@@ -98,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         "out",
         "state_cli",
         "gpu",
+        "candidate_scope",
         "rounds",
         "fixed_tool_max_calls",
         "proposal_top_k",
@@ -143,6 +145,7 @@ def main(argv: list[str] | None = None) -> int:
                 else DEFAULT_STATE_MODEL_BINDING
             ),
             state_cli=args.state_cli or Path("state"),
+            candidate_scope=args.candidate_scope or "model_test",
             gpu=args.gpu or "0",
         ),
         rounds=args.rounds if args.rounds is not None else DEFAULT_ROUNDS,

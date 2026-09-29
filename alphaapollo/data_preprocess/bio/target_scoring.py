@@ -19,6 +19,10 @@ class TargetScoringConfig(BaseModel):
         default_factory=lambda: [10.0 ** (-2 + 7 * i / 15) for i in range(16)], min_length=1
     )
 
+    cv_folds: int = Field(default=5, ge=3)
+    cv_seed: int = Field(default=42, ge=0)
+    standardize: bool = True
+
     @model_validator(mode="after")
     def validate_alphas(self):
         if any(alpha <= 0 for alpha in self.alphas):
@@ -43,15 +47,24 @@ def fit_train_mapping(
     split_column: str,
     control: str,
     alphas: Sequence[float],
+    cv_folds: int = 5,
+    cv_seed: int = 42,
+    standardize: bool = True,
 ) -> tuple[Any, tuple[str, ...], float]:
-    """Fit the existing StandardScaler/RidgeCV recipe using only TRAIN targets."""
+    """Select Ridge inside TRAIN; evaluate the entire recipe on outer held-out folds."""
     import anndata as ad
     import numpy as np
     import pandas as pd
-    from sklearn.linear_model import RidgeCV
+    from scipy.stats import spearmanr
+    from sklearn.linear_model import Ridge
+    from sklearn.metrics import mean_squared_error, r2_score
+    from sklearn.model_selection import GridSearchCV, KFold
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
 
+    config = TargetScoringConfig(
+        alphas=list(alphas), cv_folds=cv_folds, cv_seed=cv_seed, standardize=standardize
+    )
     train = benchmark.loc[
         (benchmark["pheno"] == phenotype) & (benchmark[split_column] == "train")
     ].copy()
@@ -76,12 +89,63 @@ def fit_train_mapping(
     if len(train) < 3:
         raise ValueError("target mapping requires at least three training candidates")
     ids = tuple(train["pert"].astype(str))
-    x = np.stack([means[gene] - means[control] for gene in ids])
+    # Ridge explores weak penalties on correlated, high-dimensional features.
+    x = np.stack([means[gene] - means[control] for gene in ids]).astype(float)
     y = train["mean_diff"].to_numpy(float)
     if not np.isfinite(x).all() or not np.isfinite(y).all():
         raise ValueError("training features and targets must be finite")
     features = pd.DataFrame(x, columns=feature_ids)
-    model = make_pipeline(StandardScaler(), RidgeCV(alphas=list(alphas))).fit(features, y)
+
+    def fit(x_train, y_train):
+        # Preprocessing is fitted separately in every inner fold, never before CV.
+        search = GridSearchCV(
+            make_pipeline(
+                StandardScaler(with_mean=config.standardize, with_std=config.standardize), Ridge()
+            ),
+            {"ridge__alpha": config.alphas},
+            scoring="neg_mean_squared_error",
+            cv=KFold(min(config.cv_folds, len(y_train)), shuffle=True, random_state=config.cv_seed),
+            n_jobs=1,
+            error_score="raise",
+        )
+        return search.fit(x_train, y_train).best_estimator_
+
+    oof = np.empty_like(y)
+    baseline = np.empty_like(y)
+    folds = np.empty(len(y), dtype=int)
+    fold_alphas = []
+    for fold, (training, held) in enumerate(
+        KFold(min(config.cv_folds, len(y)), shuffle=True, random_state=config.cv_seed).split(
+            features
+        )
+    ):
+        fitted = fit(features.iloc[training], y[training])
+        oof[held] = fitted.predict(features.iloc[held])
+        baseline[held] = y[training].mean()
+        folds[held] = fold
+        fold_alphas.append(float(fitted[-1].alpha))
+    model = fit(features, y)
+    rho = float(spearmanr(y, oof).statistic) if np.std(y) and np.std(oof) else None
+    model.calibration_diagnostics_ = {
+        "scope": "TRAIN-only nested cross-validation; not independent TEST evidence",
+        "training_cells_per_candidate": {
+            "min": int(min(np.count_nonzero(labels == gene) for gene in ids)),
+            "max": int(max(np.count_nonzero(labels == gene) for gene in ids)),
+        },
+        "training_control_cells": int(np.count_nonzero(labels == control)),
+        "config": config.model_dump(mode="json"),
+        "candidate_ids": list(ids),
+        "fold_ids": folds.tolist(),
+        "observed": y.tolist(),
+        "predicted": oof.tolist(),
+        "fold_alphas": fold_alphas,
+        "oof_r2": float(r2_score(y, oof)),
+        "oof_mse": float(mean_squared_error(y, oof)),
+        "oof_spearman": rho,
+        "train_mean_mse": float(mean_squared_error(y, baseline)),
+        "prediction_sd_over_target_sd": float(np.std(oof) / np.std(y)) if np.std(y) else None,
+        "alpha_at_grid_boundary": float(model[-1].alpha) in (min(alphas), max(alphas)),
+    }
     return model, ids, float(model.score(features, y))
 
 
@@ -92,17 +156,24 @@ def freeze_mapping(
     if tuple(getattr(model, "feature_names_in_", ())) != tuple(feature_ids):
         raise ValueError("mapping gene axis must match the ordered TRAIN feature IDs")
     scaler, ridge = model.steps[0][1], model.steps[1][1]
-    coefficient = ridge.coef_ / scaler.scale_
+    coefficient = ridge.coef_ / (scaler.scale_ if scaler.with_std else 1.0)
     if len(coefficient) != len(feature_ids):
         raise ValueError("mapping feature axis size mismatch")
     return {
         "schema_version": 2,
-        "method": "standard-scaled-ridgecv-train-only-v1",
+        "method": "nested-pipeline-ridge-train-only-v2",
         "phenotype": phenotype,
         "feature_ids": list(feature_ids),
         "coefficients": coefficient.tolist(),
-        "intercept": float(ridge.intercept_ - scaler.mean_ @ coefficient),
-        "selected_alpha": float(ridge.alpha_),
+        "intercept": float(
+            ridge.intercept_ - (scaler.mean_ @ coefficient if scaler.with_mean else 0.0)
+        ),
+        "selected_alpha": float(ridge.alpha),
+        "validation": {
+            key: value
+            for key, value in model.calibration_diagnostics_.items()
+            if key not in {"candidate_ids", "fold_ids", "observed", "predicted"}
+        },
         "train_candidate_ids": list(train_ids),
     }
 
@@ -129,6 +200,13 @@ def validate_mapping(mapping: Mapping[str, Any]) -> None:
         for value in [*coefficients, mapping.get("intercept")]
     ):
         raise ValueError("frozen target coefficients and intercept must be finite numbers")
+    identity = mapping.get("expression_identity")
+    if identity is not None and (
+        not isinstance(identity, dict)
+        or not {"control", "expression_space"}.issubset(identity)
+        or any(not isinstance(value, str) or not value for value in identity.values())
+    ):
+        raise ValueError("invalid frozen expression identity")
     if not isinstance(mapping.get("phenotype"), str) or not mapping["phenotype"].strip():
         raise ValueError("target mapping phenotype must be non-empty")
 
@@ -144,7 +222,22 @@ def score_matrix(
     try:
         if matrix.var_names.tolist() != mapping["feature_ids"]:
             raise ValueError("prediction gene axis does not match the frozen target mapping")
-        means = mean_by_label(matrix, matrix.obs["gene"].astype(str).to_numpy())
+        identity = mapping.get("expression_identity")
+        if identity is not None:
+            if (
+                identity.get("control") != control
+                or dict(matrix.uns.get("apollo_expression", {})) != identity
+            ):
+                raise ValueError(
+                    "prediction expression space/control identity does not match the frozen mapping"
+                )
+        labels = matrix.obs["gene"].astype(str).to_numpy()
+        missing = (set(candidate_ids) | {control}) - set(labels)
+        if missing:
+            raise ValueError(
+                f"prediction matrix is missing requested populations: {sorted(missing)}"
+            )
+        means = mean_by_label(matrix, labels)
     finally:
         matrix.file.close()
     coefficients = np.asarray(mapping["coefficients"], dtype=float)

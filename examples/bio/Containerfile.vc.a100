@@ -36,6 +36,7 @@ COPY arc_state_patch/state/ /root/.local/share/uv/tools/arc-state/lib/python3.13
 
 RUN chmod -R a+rX /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state \
     && /root/.local/share/uv/tools/arc-state/bin/python -m py_compile /opt/alphaapollo-bio/*.py \
+    && /opt/arc-state/bin/python /opt/alphaapollo-bio/patch_cell_load.py /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/cell_load/dataset/_perturbation.py \
     && /opt/arc-state/bin/python /opt/alphaapollo-bio/state_image_identity.py --identity /opt/alphaapollo-bio/state-model-identity.json --mapping /opt/alphaapollo-bio/state-public-mapping.json \
     && /root/.local/share/uv/tools/arc-state/bin/python -m py_compile \
         /root/.local/share/uv/tools/arc-state/lib/python3.13/site-packages/state/_cli/_tx/_predict.py \

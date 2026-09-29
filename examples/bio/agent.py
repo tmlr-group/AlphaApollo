@@ -445,7 +445,10 @@ def _proposal_prompt(
         "the trusted "
         "coordinator will preserve the accepted order for all remaining candidates."
         if proposal_top_k is not None
-        else "Return the complete frozen ranking exactly once."
+        else (
+            f"Return all {len(candidates)} frozen candidates exactly once in ranking, "
+            "not only the top hits."
+        )
     )
     if solution_only:
         exploration_contract = prompts.agent_only_instruction
@@ -459,7 +462,9 @@ def _proposal_prompt(
     if not solution_only:
         output_contract += (
             " Return exactly one JSON object with keys ranking and rationale, "
-            "plus scratchpad when requested. rationale may be a string or a non-empty JSON object."
+            "plus scratchpad when requested. scratchpad must be a JSON string, never an object. "
+            "rationale may be a string or a non-empty JSON object. "
+            "Before submitting, check ranking length, uniqueness, and candidate membership."
         )
     memory_contract = (
         "The reasoning_memory entries are coordinator-verified prior experiments. Treat each "

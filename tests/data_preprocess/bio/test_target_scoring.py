@@ -63,6 +63,12 @@ def test_train_only_serialized_mapping_matches_estimator(tmp_path, sparse):
         other, feature_ids=matrix.var_names, phenotype="target", train_ids=ids
     )
     assert "held" not in train_ids
+    diagnostics = model.calibration_diagnostics_
+    assert len(diagnostics["predicted"]) == len(train_ids)
+    assert set(diagnostics["fold_ids"]) == set(range(4))
+    assert diagnostics["oof_mse"] >= 0
+    assert "observed" not in frozen["validation"]
+    assert "predicted" not in frozen["validation"]
     scores = score_matrix(path, frozen, ("A", "B", "C", "D", "held"), control="control")
     np.testing.assert_allclose(
         list(scores.values()),
@@ -124,3 +130,53 @@ def test_invalid_mapper_fails_before_matrix_access(tmp_path, change):
     mapping.update(change)
     with pytest.raises(ValueError):
         score_matrix(tmp_path / "must-not-be-opened.h5ad", mapping, ("A",), control="control")
+
+
+def test_fold_scaler_never_sees_all_training_rows_during_selection(tmp_path, monkeypatch):
+    import anndata as ad
+    from sklearn.preprocessing import StandardScaler
+
+    fit_sizes = []
+    original_fit = StandardScaler.fit
+
+    def record(self, x, *args, **kwargs):
+        fit_sizes.append(len(x))
+        return original_fit(self, x, *args, **kwargs)
+
+    monkeypatch.setattr(StandardScaler, "fit", record)
+    matrix = ad.AnnData(
+        np.arange(14, dtype=float).reshape(7, 2),
+        obs={"gene": ["control", "A", "B", "C", "D", "E", "F"]},
+    )
+    matrix.var_names = ["G1", "G2"]
+    path = tmp_path / "train.h5ad"
+    matrix.write_h5ad(path)
+    frame = pd.DataFrame(
+        {
+            "pert": list("ABCDEF"),
+            "pheno": ["t"] * 6,
+            "split": ["train"] * 6,
+            "mean_diff": [1.0, 2.0, 0.0, 3.0, 2.0, 4.0],
+        }
+    )
+    model, ids, _ = fit_train_mapping(
+        path,
+        frame,
+        phenotype="t",
+        split_column="split",
+        control="control",
+        alphas=[0.1, 1.0],
+        cv_folds=3,
+    )
+    # Only the final refit may see all six rows; CV preprocessing sees smaller folds.
+    assert fit_sizes.count(6) == 1
+    assert min(fit_sizes) < 4
+    frozen = freeze_mapping(model, feature_ids=matrix.var_names, phenotype="t", train_ids=ids)
+    frozen["expression_identity"] = {"control": "control", "expression_space": "verified"}
+    with pytest.raises(ValueError, match="expression space/control"):
+        score_matrix(path, frozen, ["A"], control="control")
+    matrix.uns["apollo_expression"] = frozen["expression_identity"]
+    matrix.write_h5ad(path)
+    assert np.isfinite(score_matrix(path, frozen, ["A"], control="control")["A"])
+    with pytest.raises(ValueError, match="missing requested populations"):
+        score_matrix(path, frozen, ["missing"], control="control")

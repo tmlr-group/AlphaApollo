@@ -39,6 +39,7 @@ cp -a \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_operation.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_parity_operation.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/state_image_identity.py" \
+  "${repo_root}/examples/bio/patch_cell_load.py" \
   "${repo_root}/alphaapollo/common/execution/tools/bio/container_entrypoint.py" \
   "${context}/bio_tool/"
 

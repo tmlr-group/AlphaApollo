@@ -8,6 +8,7 @@ out of Git.
 
 | Entry point | Implementation | Responsibility |
 | --- | --- | --- |
+| `patch_cell_load.py` | Image build only | Honor named/categorical source cell indices |
 | `gene_discovery.py` | `_gene_discovery/run.py` | Prepare, compose, execute, evaluate |
 | `gene_discovery.py` | `_gene_discovery/report.py` | Render retained evidence |
 | `adaptive_vc.py` | `_adaptive_vc/budget.py` | Reserve and settle inference budget |
@@ -185,13 +186,16 @@ experiment:
 
 The packaged Gene Discovery run enables TRAIN-only calibration. Set
 `target_scoring: null` to reproduce raw global response magnitude. The calibrated
-mode fits the existing StandardScaler/RidgeCV recipe on released TRAIN predictions
-and TRAIN phenotype values, freezes numeric coefficients before the scout, and
+mode selects Ridge regularization with the scaler fitted inside each TRAIN CV fold,
+records outer-fold predictions, freezes numeric coefficients before the scout, and
 applies them to each live STATE matrix with a verified feature axis. No validation
 or test targets enter fitting or Agent input. `effects` then means signed target
 prediction (higher is better); `global_abs_effects` retains the original magnitude.
 The run saves `frozen-target-mapping.json` with its digest, feature axis, TRAIN IDs,
-alpha and training-fit R²; that R² is not held-out performance.
+alpha, training-fit R² and aggregate outer-fold metrics. Training R² is not held-out
+performance. Full TRAIN OOF predictions stay in private-preparation/mapper-validation.json.
+The input manifest and candidate policy are described in
+[the validation workflow](../../docs/apollo-bio/readout-validation.md).
 
 Each STATE manifest includes cumulative means, variation and observation counts.
 `effect_std` is dispersion across completed calls. With one observation, zero does

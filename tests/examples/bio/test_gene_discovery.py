@@ -258,6 +258,12 @@ def test_precomputed_state_evidence_requires_matching_published_provenance(
 
     prepared = _load_precomputed_state_evidence(inputs, state_tool)
 
+    from dataclasses import replace
+
+    with pytest.raises(ValueError, match="cached scores lack TRAIN holdout"):
+        _load_precomputed_state_evidence(
+            replace(inputs, expression_identity={"verified": True}), state_tool
+        )
     assert prepared.effects == {"G1": 0.1, "G2": 0.2}
     assert prepared.state_output_sha256 == hashlib.sha256(output.read_bytes()).hexdigest()
 

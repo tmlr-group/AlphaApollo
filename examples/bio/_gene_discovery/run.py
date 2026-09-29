@@ -606,6 +606,9 @@ def _run_adaptive_gene_discovery(
             split_column=prepared_inputs.split_column,
             control=CONTROL,
             alphas=target_scoring.alphas,
+            cv_folds=target_scoring.cv_folds,
+            cv_seed=target_scoring.cv_seed,
+            standardize=target_scoring.standardize,
         )
         if set(train_ids) & set(prepared_inputs.candidates):
             raise ValueError("target mapping TRAIN candidates overlap the evaluation candidates")
@@ -614,6 +617,16 @@ def _run_adaptive_gene_discovery(
             feature_ids=load_state_public_mapping(binding.model_spec).gene_axis,
             phenotype=prepared_inputs.phenotype,
             train_ids=train_ids,
+        )
+        from alphaapollo.common.execution.tools.bio.state_image_identity import (
+            state_expression_contract,
+        )
+
+        target_mapping["expression_identity"] = state_expression_contract(
+            binding.model_spec.model_dump(mode="json"), control=CONTROL
+        )
+        (paths.run_dir / "private-preparation" / "mapper-validation.json").write_bytes(
+            _json_bytes(calibration.calibration_diagnostics_)
         )
         target_mapping["training_r2"] = train_r2
         target_mapping["checkpoint_sha256"] = binding.checkpoint_sha256
@@ -658,6 +671,8 @@ def _run_adaptive_gene_discovery(
         state_output_sha256=matrix_ref.hash,
         train_count=len(target_mapping["train_candidate_ids"]) if target_mapping else 0,
         calibration_r2=target_mapping["training_r2"] if target_mapping else 0.0,
+        calibration_validation=target_mapping["validation"] if target_mapping else None,
+        candidate_audit=prepared_inputs.candidate_audit,
         calibration_alpha=target_mapping["selected_alpha"] if target_mapping else None,
         state_output=state_output,
         dataset_id=prepared_inputs.dataset_id,
@@ -1023,6 +1038,28 @@ def _load_precomputed_state_evidence(
         raise ValueError("precomputed STATE evidence uses a different runtime binding")
     if tool.get("state_revision") != prepared_inputs.checkpoint_sha256:
         raise ValueError("precomputed STATE evidence uses a different checkpoint")
+    if prepared_inputs.expression_identity is not None:
+        if not provenance.get("calibration_validation"):
+            raise ValueError(
+                "cached scores lack TRAIN holdout validation; reuse the raw STATE output to refit"
+            )
+        import anndata as ad
+
+        from alphaapollo.common.execution.tools.bio.state_image_identity import (
+            state_expression_contract,
+        )
+
+        matrix = ad.read_h5ad(output, backed="r")
+        try:
+            expected_contract = state_expression_contract(
+                dict(prepared_inputs.expression_identity), control=CONTROL
+            )
+            if dict(matrix.uns.get("apollo_expression", {})) != expected_contract:
+                raise ValueError("cached STATE expression contract mismatch")
+            if matrix.var_names.tolist() != prepared_inputs.expression_identity["gene_axis"]:
+                raise ValueError("cached STATE gene axis mismatch")
+        finally:
+            matrix.file.close()
     return PreparedGeneDiscovery(
         candidates=candidates,
         effects=effects,
@@ -1033,6 +1070,8 @@ def _load_precomputed_state_evidence(
         state_output_sha256=output_sha256,
         train_count=int(provenance["calibration_examples"]),
         calibration_r2=float(provenance["calibration_r2"]),
+        calibration_validation=provenance.get("calibration_validation"),
+        candidate_audit=prepared_inputs.candidate_audit,
         state_output=output,
         dataset_id=prepared_inputs.dataset_id,
         phenotype=prepared_inputs.phenotype,

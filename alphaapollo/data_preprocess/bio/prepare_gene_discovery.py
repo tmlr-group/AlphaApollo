@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from alphaapollo.common.execution.bio.state import (
     STATE_INFERENCE_SEED,
@@ -48,6 +49,7 @@ class GeneDiscoveryInputs:
     cells_per_perturbation: int = 64
     phenotype: str = PHENOTYPE
     split_column: str = SPLIT_COLUMN
+    candidate_scope: Literal["model_test", "all_supported"] = "model_test"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +70,8 @@ class PreparedGeneDiscovery:
     dataset_id: str = DATASET_ID
     phenotype: str = PHENOTYPE
     split_column: str = SPLIT_COLUMN
+    candidate_audit: Mapping[str, Any] | None = None
+    calibration_validation: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +91,8 @@ class PreparedGeneDiscoveryInputs:
     seed: int = STATE_INFERENCE_SEED
     phenotype: str = PHENOTYPE
     split_column: str = SPLIT_COLUMN
+    candidate_audit: Mapping[str, Any] | None = None
+    expression_identity: Mapping[str, Any] | None = None
 
 
 def validate_gene_discovery_binding(
@@ -145,7 +151,11 @@ def prepare_gene_discovery_inputs(
     for required in (checkpoint, released_prediction, released_real, paths.perturbhd_parquet):
         if not Path(required).is_file():
             raise FileNotFoundError(f"required demo input is missing: {required}")
-    if paths.cells_per_perturbation < 1:
+    if (
+        isinstance(paths.cells_per_perturbation, bool)
+        or not isinstance(paths.cells_per_perturbation, int)
+        or paths.cells_per_perturbation < 1
+    ):
         raise ValueError("cells_per_perturbation must be positive")
 
     checkpoint_sha256 = _sha256(checkpoint)
@@ -163,11 +173,54 @@ def prepare_gene_discovery_inputs(
     if task_rows.empty:
         raise ValueError(f"PerturbHD parquet does not contain phenotype {paths.phenotype!r}")
 
+    if task_rows["pert"].duplicated().any():
+        raise ValueError("task perturbations must be unique")
+    if not np.isfinite(task_rows["mean_diff"].to_numpy(float)).all():
+        raise ValueError("task target values must be finite")
+    if paths.candidate_scope not in {"model_test", "all_supported"}:
+        raise ValueError("candidate_scope must be model_test or all_supported")
     supported = set(public_mapping.perturbation_axis) - {CONTROL}
     validation_genes = set(
         task_rows.loc[task_rows[paths.split_column] == SPLIT_NAME, "pert"].astype(str)
     )
-    candidates = tuple(sorted(validation_genes & supported))
+    membership = public_mapping.split_membership[binding.model_spec.cell_context]
+    groups = {
+        "train": set(membership.train),
+        "validation": set(membership.validation),
+        "test": set(membership.test),
+    }
+    candidate_rows = []
+    for gene in sorted(validation_genes):
+        model_split = next((name for name, genes in groups.items() if gene in genes), "unlisted")
+        included = gene in supported and (
+            paths.candidate_scope == "all_supported" or model_split == "test"
+        )
+        candidate_rows.append(
+            {
+                "candidate_id": gene,
+                "benchmark_split": SPLIT_NAME,
+                "model_split": model_split,
+                "included": included,
+                "reason": "included"
+                if included
+                else (
+                    "outside_model_axis"
+                    if gene not in supported
+                    else "outside_requested_model_split"
+                ),
+            }
+        )
+    candidates = tuple(row["candidate_id"] for row in candidate_rows if row["included"])
+    candidate_audit = {
+        "scope": paths.candidate_scope,
+        "cell_context": binding.model_spec.cell_context,
+        "benchmark_split_column": paths.split_column,
+        "benchmark_population": len(validation_genes),
+        "selected_count": len(candidates),
+        "hit_definition": "top_2_percent_signed_full_benchmark_validation_including_ties",
+        "budget_denominator": "selected_candidates",
+        "rows": candidate_rows,
+    }
     if len(candidates) < 2:
         raise ValueError("STATE and PerturbHD do not share enough validation candidates")
 
@@ -180,29 +233,50 @@ def prepare_gene_discovery_inputs(
         raise ValueError("chosen compatibility slice drops an official validation hit")
     labels = {gene: gene in full_hits for gene in candidates}
 
+    from .expression_identity import load_expression_manifest
+
+    expression_identity = load_expression_manifest(model_dir, binding, control=CONTROL)
+    state_output = paths.run_dir / "private-preparation" / "state-predicted.h5ad"
+    if reuse_state_output and state_output.is_file():
+        raise ValueError(
+            "existing STATE output requires explicit provenance-checked reuse "
+            "in a fresh run directory"
+        )
     paths.run_dir.mkdir(parents=True, exist_ok=True)
     private = paths.run_dir / "private-preparation"
     private.mkdir(parents=True, exist_ok=True)
     private.chmod(0o700)
+    (private / "candidate-audit.json").write_text(json.dumps(candidate_audit, indent=2) + "\n")
+    (private / "expression-manifest.json").write_text(
+        json.dumps(expression_identity, indent=2) + "\n"
+    )
     basal_path = private / "basal.h5ad"
     candidate_tsv = private / "candidates.tsv"
     state_output = private / "state-predicted.h5ad"
-    if not reuse_state_output or not state_output.is_file():
-        real = ad.read_h5ad(released_real, backed="r")
-        try:
-            control_rows = np.flatnonzero(real.obs["gene"].astype(str).to_numpy() == CONTROL)
-            if len(control_rows) < paths.cells_per_perturbation:
-                raise ValueError("released data has too few basal control cells")
-            basal = real[control_rows[: paths.cells_per_perturbation]].to_memory()
-        finally:
-            real.file.close()
-        basal.write_h5ad(basal_path)
-        pd.DataFrame(
-            {
-                "perturbation": candidates,
-                "num_cells": [paths.cells_per_perturbation] * len(candidates),
-            }
-        ).to_csv(candidate_tsv, sep="\t", index=False)
+    real = ad.read_h5ad(released_real, backed="r")
+    try:
+        control_rows = np.flatnonzero(real.obs["gene"].astype(str).to_numpy() == CONTROL)
+        if len(control_rows) < paths.cells_per_perturbation:
+            raise ValueError("released data has too few basal control cells")
+        basal = real[control_rows[: paths.cells_per_perturbation]].to_memory()
+    finally:
+        real.file.close()
+    from alphaapollo.common.execution.tools.bio.state_image_identity import (
+        state_expression_contract,
+    )
+
+    if not np.isfinite(basal.X.toarray() if hasattr(basal.X, "toarray") else basal.X).all():
+        raise ValueError("basal expression must be finite")
+    basal.uns["apollo_expression"] = state_expression_contract(
+        binding.model_spec.model_dump(mode="json"), control=CONTROL
+    )
+    basal.write_h5ad(basal_path)
+    pd.DataFrame(
+        {
+            "perturbation": candidates,
+            "num_cells": [paths.cells_per_perturbation] * len(candidates),
+        }
+    ).to_csv(candidate_tsv, sep="\t", index=False)
     return PreparedGeneDiscoveryInputs(
         candidates=candidates,
         labels=labels,
@@ -217,6 +291,8 @@ def prepare_gene_discovery_inputs(
         phenotype=paths.phenotype,
         split_column=paths.split_column,
         seed=binding.seed,
+        candidate_audit=candidate_audit,
+        expression_identity=expression_identity,
     )
 
 
@@ -246,13 +322,24 @@ def load_gene_discovery_evidence(
         control=CONTROL,
         alphas=TargetScoringConfig().alphas,
     )
-    ridge = calibration.steps[-1][1]
 
     mapping = freeze_mapping(
         calibration,
         feature_ids=calibration.feature_names_in_,
         phenotype=prepared.phenotype,
         train_ids=train_ids,
+    )
+    if prepared.expression_identity is None:
+        raise ValueError("prepared inputs lack a verified expression manifest")
+    from alphaapollo.common.execution.tools.bio.state_image_identity import (
+        state_expression_contract,
+    )
+
+    mapping["expression_identity"] = state_expression_contract(
+        dict(prepared.expression_identity), control=CONTROL
+    )
+    (prepared.state_output.parent / "mapper-validation.json").write_text(
+        json.dumps(calibration.calibration_diagnostics_, indent=2)
     )
     effects = score_matrix(prepared.state_output, mapping, candidates, control=CONTROL)
     return PreparedGeneDiscovery(
@@ -265,8 +352,10 @@ def load_gene_discovery_evidence(
         state_output_sha256=state_receipt.output_sha256,
         train_count=len(train_ids),
         calibration_r2=train_r2,
+        calibration_validation=mapping["validation"],
+        candidate_audit=prepared.candidate_audit,
         state_output=prepared.state_output,
-        calibration_alpha=float(ridge.alpha_),
+        calibration_alpha=mapping["selected_alpha"],
         dataset_id=prepared.dataset_id,
         phenotype=prepared.phenotype,
         split_column=prepared.split_column,

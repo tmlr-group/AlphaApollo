@@ -63,6 +63,17 @@ class AdaptiveVCPredictor:
                 raise ValueError("frozen target mapping digest mismatch")
             if target_mapping.get("checkpoint_sha256") != self._binding.checkpoint_sha256:
                 raise ValueError("target mapping checkpoint mismatch")
+            from alphaapollo.common.execution.tools.bio.state_image_identity import (
+                state_expression_contract,
+            )
+
+            identity = target_mapping.get("expression_identity")
+            if identity is not None and identity != state_expression_contract(
+                self._binding.model_spec.model_dump(mode="json"), control=CONTROL
+            ):
+                raise ValueError(
+                    "target mapping expression contract does not match the STATE binding"
+                )
             expected_axis = load_state_public_mapping(self._binding.model_spec).gene_axis
             if tuple(target_mapping["feature_ids"]) != expected_axis:
                 raise ValueError("target mapping gene axis does not match the STATE binding")
@@ -130,6 +141,14 @@ class AdaptiveVCPredictor:
                 )
                 data["score_direction"] = "higher_is_better"
                 data["target_mapping_digest"] = self._target_mapping["digest"]
+                data["calibration"] = {
+                    "score_type": "predicted_mean_diff_not_hit_probability",
+                    "validation": self._target_mapping.get("validation"),
+                    "uncertainty": (
+                        "no calibrated interval; repeated STATE samples "
+                        "are not biological replicates"
+                    ),
+                }
             snapshot = self._ledger.complete(
                 reservation_id,
                 effects=data["effects"],

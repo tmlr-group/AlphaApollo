@@ -30,6 +30,7 @@ def main() -> None:
         default=Path("state"),
         help="compatibility identity; STATE executes from the pinned sandbox image",
     )
+    parser.add_argument("--candidate-scope", choices=["model_test", "all_supported"], default=None)
     parser.add_argument("--gpu", default="0")
     args = parser.parse_args()
     result = run_vc_baseline(
@@ -40,6 +41,7 @@ def main() -> None:
             dataset_id=args.dataset_id,
             state_model_binding=args.state_model_binding,
             state_cli=args.state_cli,
+            candidate_scope=args.candidate_scope or "model_test",
             gpu=args.gpu,
         )
     )

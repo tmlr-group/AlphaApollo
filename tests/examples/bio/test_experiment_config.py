@@ -309,7 +309,12 @@ def test_target_scoring_and_output_boundary_round_trip(tmp_path):
     source = tmp_path / "run.yaml"
     parsed = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
     assert parsed.experiment.proposal_top_k == 7
-    assert parsed.to_mapping()["target_scoring"] == raw["target_scoring"]
+    assert parsed.to_mapping()["target_scoring"] == {
+        **raw["target_scoring"],
+        "cv_folds": 5,
+        "cv_seed": 42,
+        "standardize": True,
+    }
     assert (
         GeneDiscoveryRunConfig.from_mapping(
             parsed.to_mapping(), source=source, validate_inputs=False

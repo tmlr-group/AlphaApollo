@@ -615,6 +615,12 @@ def run_tx_predict(args: ap.ArgumentParser):
             adata_pred = anndata.AnnData(X=pred_bulk, obs=obs)
             adata_real = anndata.AnnData(X=real_bulk, obs=obs)
 
+        gene_names = var_dims.get("gene_names")
+        if gene_names is None or len(gene_names) != adata_pred.n_vars or adata_real.n_vars != len(gene_names):
+            raise ValueError("pseudobulk expression width does not match the checkpoint gene axis")
+        adata_pred.var_names = [str(gene) for gene in gene_names]
+        adata_real.var_names = adata_pred.var_names.copy()
+
         clip_anndata_values(adata_pred, max_value=14.0)
         clip_anndata_values(adata_real, max_value=14.0)
         logger.info("Clipped pseudobulk adata_pred and adata_real X values to [0.0, 14.0].")

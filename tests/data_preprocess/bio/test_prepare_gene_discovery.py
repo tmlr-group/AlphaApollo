@@ -14,6 +14,7 @@ from alphaapollo.data_preprocess.bio import GeneDiscoveryInputs
 prepare_module = importlib.import_module("alphaapollo.data_preprocess.bio.prepare_gene_discovery")
 
 
+@pytest.mark.parametrize("scope", ["model_test", "all_supported"])
 @pytest.mark.parametrize(
     "phenotype, split_column",
     [
@@ -26,6 +27,7 @@ def test_candidates_come_from_the_inference_axis_not_released_predictions(
     monkeypatch: pytest.MonkeyPatch,
     phenotype: str,
     split_column: str,
+    scope: str,
 ) -> None:
     ad = pytest.importorskip("anndata")
     np = pytest.importorskip("numpy")
@@ -37,11 +39,14 @@ def test_candidates_come_from_the_inference_axis_not_released_predictions(
     checkpoint.parent.mkdir(parents=True)
     checkpoint.write_bytes(b"checkpoint")
     checkpoint_sha256 = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
-    ad.AnnData(X=np.zeros((1, 2)), obs={"gene": ["A"]}).write_h5ad(
-        evaluation_dir / "adata_pred.h5ad"
-    )
+    ad.AnnData(
+        X=np.zeros((2, 2)),
+        obs={"gene": ["A", "non-targeting"], "cell_line": ["k562"] * 2},
+        var=pd.DataFrame(index=["G1", "G2"]),
+    ).write_h5ad(evaluation_dir / "adata_pred.h5ad")
     ad.AnnData(
         X=np.zeros((8, 2)),
+        var=pd.DataFrame(index=["G1", "G2"]),
         obs={
             "gene": ["non-targeting"] * 8,
             "cell_line": ["k562"] * 8,
@@ -51,22 +56,46 @@ def test_candidates_come_from_the_inference_axis_not_released_predictions(
     parquet = tmp_path / "replogle_k562_essential_full-h.all-all.pq"
     pd.DataFrame(
         {
-            "pert": ["A", "B"],
-            "pheno": [phenotype] * 2,
-            "mean_diff": [0.1, 1.0],
-            split_column: ["val", "val"],
+            "pert": ["A", "B", "C", "D"],
+            "pheno": [phenotype] * 4,
+            "mean_diff": [0.1, 1.0, 0.0, 0.0],
+            split_column: ["val"] * 4,
         }
     ).to_parquet(parquet)
     binding = SimpleNamespace(
         checkpoint_sha256=checkpoint_sha256,
         seed=7,
-        model_spec=SimpleNamespace(cell_context="k562"),
+        model_spec_digest="m" * 64,
+        model_spec=SimpleNamespace(
+            cell_context="k562",
+            gene_axis_digest="g" * 64,
+            model_dump=lambda **_: {
+                "cell_context": "k562",
+                "checkpoint_sha256": checkpoint_sha256,
+                "public_mapping_digest": "p" * 64,
+                "gene_axis_digest": "g" * 64,
+            },
+        ),
     )
     monkeypatch.setattr(prepare_module, "load_state_model_binding", lambda _: binding)
-    monkeypatch.setattr(
-        prepare_module,
-        "load_state_public_mapping",
-        lambda _: SimpleNamespace(perturbation_axis=("A", "B", "non-targeting")),
+    mapping = SimpleNamespace(
+        perturbation_axis=("A", "B", "C", "D", "non-targeting"),
+        gene_axis=("G1", "G2"),
+        digest="p" * 64,
+        source=SimpleNamespace(model_dump=lambda **_: {"revision": "test"}),
+        split_membership={"k562": SimpleNamespace(train=("C",), validation=(), test=("A", "B"))},
+    )
+    monkeypatch.setattr(prepare_module, "load_state_public_mapping", lambda _: mapping)
+    from alphaapollo.data_preprocess.bio import expression_identity
+
+    monkeypatch.setattr(expression_identity, "load_state_public_mapping", lambda _: mapping)
+    evidence = tmp_path / "evidence.txt"
+    evidence.write_text("Synthetic named-axis fixture; no numerical transform.")
+    expression_identity.write_expression_manifest(
+        model_dir,
+        binding,
+        expression_space=expression_identity.EXPRESSION_SPACE,
+        source_evidence=evidence,
     )
 
     prepared = prepare_module.prepare_gene_discovery_inputs(
@@ -79,12 +108,34 @@ def test_candidates_come_from_the_inference_axis_not_released_predictions(
             cells_per_perturbation=2,
             phenotype=phenotype,
             split_column=split_column,
+            candidate_scope=scope,
         ),
         reuse_state_output=False,
     )
 
-    assert prepared.candidates == ("A", "B")
-    assert prepared.labels == {"A": False, "B": True}
+    expected = ("A", "B") if scope == "model_test" else ("A", "B", "C", "D")
+    assert prepared.candidates == expected
+    assert prepared.labels == {gene: gene == "B" for gene in expected}
+    assert {
+        row["candidate_id"]: row["model_split"] for row in prepared.candidate_audit["rows"]
+    } == {"A": "test", "B": "test", "C": "train", "D": "unlisted"}
+    basal = ad.read_h5ad(prepared.basal_path)
+    assert basal.uns["apollo_expression"]["checkpoint_sha256"] == checkpoint_sha256
+    # A swapped numerical space or mutated release must fail before a new run.
+    import json
+
+    manifest_path = model_dir / expression_identity.MANIFEST_NAME
+    manifest = json.loads(manifest_path.read_text())
+    manifest["expression_space"] = "unknown"
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="expression_space mismatch"):
+        expression_identity.load_expression_manifest(model_dir, binding, control="non-targeting")
+    manifest["expression_space"] = expression_identity.EXPRESSION_SPACE
+    manifest_path.write_text(json.dumps(manifest))
+    with (evaluation_dir / "adata_pred.h5ad").open("ab") as handle:
+        handle.write(b"changed")
+    with pytest.raises(ValueError, match="digest/shape mismatch"):
+        expression_identity.load_expression_manifest(model_dir, binding, control="non-targeting")
 
     assert prepared.seed == 7
     assert prepared.phenotype == phenotype

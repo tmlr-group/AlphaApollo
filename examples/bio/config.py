@@ -218,7 +218,7 @@ class GeneDiscoveryRunConfig:
             {
                 key: value
                 for key, value in inputs.items()
-                if key not in {"phenotype", "split_column"}
+                if key not in {"phenotype", "split_column", "candidate_scope"}
             },
             {
                 "state_model_dir",
@@ -261,7 +261,10 @@ class GeneDiscoveryRunConfig:
             cells_per_perturbation=cells,
             phenotype=inputs.get("phenotype", PHENOTYPE),
             split_column=inputs.get("split_column", SPLIT_COLUMN),
+            candidate_scope=inputs.get("candidate_scope", "model_test"),
         )
+        if prepared_inputs.candidate_scope not in {"model_test", "all_supported"}:
+            raise ValueError("inputs.candidate_scope must be model_test or all_supported")
         for name in ("phenotype", "split_column"):
             value = getattr(prepared_inputs, name)
             if not isinstance(value, str) or not value.strip():
@@ -450,6 +453,7 @@ class GeneDiscoveryRunConfig:
                 "perturbhd_parquet": str(self.inputs.perturbhd_parquet),
                 "gpu": self.inputs.gpu,
                 "cells_per_perturbation": self.inputs.cells_per_perturbation,
+                "candidate_scope": self.inputs.candidate_scope,
             },
             "inference_budget": {
                 "total_candidate_cells": self.inference_budget.total_candidate_cells,
