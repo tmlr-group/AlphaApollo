@@ -179,6 +179,7 @@ def _real_libero_config(tmp_path: Path) -> dict[str, object]:
     profile.update(
         benchmark_revision="8f1084e3132a39270c3a13ebe37270a43ece2a01",
         rollouts_per_task=1,
+        initial_state_selection="task_stream",
         prediction_horizon=LIBERO_OPENPI_ADAPTER_IDENTITY.native_action_chunk_size,
         replan_steps=5,
         suites=[
@@ -271,16 +272,18 @@ def _real_libero_input(task_index: int) -> WorkflowInput:
         task_payload={
             "instruction": "perform task",
             "benchmark": "libero",
-            "environment_version": "libero-v1.0.1",
+            "environment_version": ("libero-8f1084e3132a39270c3a13ebe37270a43ece2a01"),
             "backend_metadata": {
                 "suite": "libero_spatial",
-                "task_order_index": task_index,
+                "task_order_index": 0,
                 "task_index": task_index,
                 "task_name": task_name,
                 "problem_folder": "libero_spatial",
                 "bddl_file": f"{task_name}.bddl",
                 "init_states_file": f"{task_name}.pruned_init",
-                "initial_state_index": 0,
+                "initial_state_count": 50,
+                "protocol": "openpi",
+                "action_format": "libero_7d",
                 "source_revision": "8f1084e3132a39270c3a13ebe37270a43ece2a01",
             },
         },
@@ -1374,6 +1377,20 @@ def test_canonical_robocasa_profile_pins_the_official_chunk_and_replan() -> None
     assert profile.simulator_seed_scope == "task_environment"
     assert profile.initial_state_selection == "task_stream"
     assert profile.settling_steps == 0
+
+
+@pytest.mark.parametrize(
+    "profile_id",
+    ["openpi_pi05_libero_v1", "libero_lifelong_v1", "liberopro_native_v1"],
+)
+def test_canonical_libero_profiles_use_task_level_reset_streams(profile_id) -> None:
+    from alphaapollo.workflows.config import _canonical_robot_evaluation_profile
+
+    profile = _canonical_robot_evaluation_profile(profile_id)
+    assert profile.benchmark in {"libero", "liberopro"}
+    assert profile.initial_state_selection == "task_stream"
+    assert profile.simulator_seed_scope == "task_environment"
+    assert profile.invalid_episode_retries == 0
 
 
 def test_robocasa_managed_deployment_is_rejected_before_resource_startup(

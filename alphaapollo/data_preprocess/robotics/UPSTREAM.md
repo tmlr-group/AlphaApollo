@@ -6,21 +6,19 @@ documents only the upstream it reads, and neither vendors upstream source.
 
 ## LIBERO upstream and provenance boundary
 
-AlphaApollo registers the official repository as `third_party/libero`, pinned
-to `8f1084e3132a39270c3a13ebe37270a43ece2a01`. `prepare_libero.py` reads only
-that checkout through `get_benchmark_dict()` and generates one row per Task and
-Initial State. It does not accept caller-supplied Task metadata or source paths,
-download Demonstrations, convert trajectories, or start the Simulator.
+AlphaApollo packages `snapshots/libero_task_catalog.jsonl`, generated from
+official LIBERO revision `8f1084e3132a39270c3a13ebe37270a43ece2a01`
+through the pinned VLA harness boundary. `prepare_libero.py` validates the
+catalog digest and source pins, then emits one row per Task. It does not accept
+caller-supplied Task metadata or source paths, import a simulator, download
+Demonstrations, convert trajectories, or start MuJoCo.
 
 ```text
-AlphaApollo gitlink
+packaged catalog + metadata sidecar
         │
-        ▼
-third_party/libero @ 8f1084e...
-        │
-        ├── Task registry and language
-        ├── BDDL, Initial States, and assets
-        └── optional Demonstration provenance
+        ├── harness and simulator pins
+        ├── content digest
+        └── Task registry identity and Initial-State count
                 │
                 ▼
          Prepared Dataset
@@ -41,12 +39,11 @@ therefore records `unverified` license and ownership values by default; callers
 may set explicit values only when the selected official artifacts provide the
 corresponding evidence.
 
-`source_revision` is derived from the actual submodule `HEAD` and recorded in
-the manifest and prepared rows. Preparation refuses a different revision,
-tracked source changes, hidden index flags, and untracked files that can affect
-the benchmark import or generated metadata. It permits downloaded
-Demonstrations and other runtime outputs because those files are not read by
-this pipeline.
+`source_revision` comes from the catalog's enforced upstream pin and is recorded
+in the manifest and prepared rows. Preparation rejects a changed catalog,
+sidecar, harness pin, simulator pin, row count, suite count, or task ordering.
+The generator separately requires an explicit clean checkout at the pinned
+revision; ordinary preparation has no checkout fallback.
 
 `environment_version` is a separate runtime compatibility label required by
 the shared robotics task schema. It neither selects source files nor proves the
@@ -57,25 +54,30 @@ prepared task, and executing Backend.
 The official benchmark `Task` record uses `language` for the instruction and a
 separate `problem="Libero"` label. The preparer writes `language` to the public
 `statement` and preserves `problem` as private source metadata. Demonstration
-HDF5s are a separate optional download, so their presence does not affect
-`source_record_id` or `task_uid`.
+HDF5s are outside the task catalog and cannot affect `source_record_id` or
+`task_uid`.
 
-LIBERO remains an optional robotics dependency rather than an AlphaApollo
-package extra. Its benchmark import requires the dedicated robotics runtime
-stack, while the BDDL, Initial-State, and asset directories are consumed
-straight from the pinned submodule. Initialize it with:
+### Task catalog migration
+
+Builder 10 / dataset v2 stores one immutable row per official Task and records
+`initial_state_count`; the Evaluation Profile expands that Task into ordered
+rollouts. Builder 10 replaces the builder-9 submodule input with the packaged
+catalog. Earlier builds are not interchangeable with this provenance boundary;
+rebuild both built-in LIBERO profile inputs rather than relabeling a directory.
+
+Maintainers regenerate or check the catalog from an explicit clean official
+checkout before changing either source pin:
 
 ```bash
-git submodule update --init --depth 1 third_party/libero
+python -m alphaapollo.data_preprocess.robotics.generate_libero_catalog \
+  --benchmark libero \
+  --source-root /absolute/path/to/LIBERO
 ```
 
-The pinned checkout calls `torch.load()` without `weights_only`. PyTorch 2.6+
-changed that default while the committed Initial-State files contain NumPy
-arrays. AlphaApollo keeps the safer loader enabled and scopes a NumPy-only
-`safe_globals` allowance through one compatibility context shared by dataset
-preparation and runtime reset. A shared lock serializes that process-wide
-allowance; AlphaApollo neither sets `weights_only=False` globally nor modifies
-the official checkout.
+Add `--check` to compare an existing packaged catalog without replacing it.
+Catalog generation reads Initial States under AlphaApollo's scoped NumPy-only
+safe-globals compatibility context. Runtime reset applies the same compatibility
+inside the harness image; host preparation never unpickles Initial States.
 
 ## CALVIN upstream and provenance boundary
 
@@ -231,7 +233,8 @@ between profile, prepared task, and executing backend.
 Native LIBERO-Pro follows issue #463 and profile `liberopro_native_v1`:
 
 - Official source: `Zxy-MLlab/LIBERO-PRO` at
-  `13613f0cc90e3869b157d34f7a88e7d6041cd423`, installed as `third_party/liberopro`.
+  `13613f0cc90e3869b157d34f7a88e7d6041cd423`, installed only inside the pinned
+  harness image.
 - Published assets: `zhouxueyang/LIBERO-Pro` at HF revision
   `c86fc3b8293185a6f373677018ff3e37f8391602`.
 - The complete native benchmark contains 16 `object/swap/lan/task` cells;
@@ -240,14 +243,16 @@ Native LIBERO-Pro follows issue #463 and profile `liberopro_native_v1`:
   from downloaded files only after checking their pinned upstream identities.
   This manifest is not supplied by the HF dataset. The command also writes
   verified upstream tree metadata for offline preparation.
-- Task preparation validates the Pro checkout revision and source integrity before
-  importing its registry, and validates asset contents before loading initial states.
-  The runtime requires each prepared asset path to match its registry task as well
-  as its recorded hash before reset.
+- Task preparation validates the packaged Pro catalog and published asset
+  contents before loading initial states. The runtime requires each prepared
+  asset path to match its catalog task as well as its recorded hash before reset.
 - The Python preparer includes `environment_version` in the build identity. Reusing
   a build with a different version is rejected; use a separate output root or
   explicitly rebuild with `if_exists="refresh"`. Builds created before this field
   was fingerprinted also require rebuilding.
+- Builder 3 / dataset v2 stores one row per official Task and replaces the host
+  Pro checkout with the digest-bound catalog. Older builds must be rebuilt rather
+  than relabeled.
 
 See [asset preparation commands](../README.md#prepare-libero-pro-task-metadata).
 No packaged LIBERO-Pro distribution is an accepted source of benchmark identity.

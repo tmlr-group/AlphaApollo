@@ -1,4 +1,4 @@
-"""Canonical Task × Initial State row construction for official LIBERO."""
+"""Canonical task-row construction for official LIBERO."""
 
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ DEFAULT_SPLIT = {
     "libero_90": "train",
     "libero_10": "test",
 }
+EXPECTED_TASK_COUNT = {suite: 90 if suite == "libero_90" else 10 for suite in LIBERO_SUITES}
+MINIMUM_INITIAL_STATE_COUNT = 50
 
 
 def nonempty_string(value: Any, *, field: str) -> str:
@@ -77,7 +79,7 @@ def canonical_rows(
     suite: str,
     task_order_index: int,
 ) -> list[dict[str, Any]]:
-    """Generate input rows directly from official LIBERO task metadata."""
+    """Generate one input row per official LIBERO task."""
 
     benchmarks = get_benchmark_dict()
     if not isinstance(benchmarks, Mapping):
@@ -102,8 +104,12 @@ def canonical_rows(
         task_count = int(get_num_tasks())
     except Exception as exc:
         raise ValueError(f"LIBERO suite {suite!r} did not report a task count: {exc}") from exc
-    if task_count <= 0:
-        raise ValueError(f"LIBERO suite {suite!r} has no tasks")
+    expected_task_count = EXPECTED_TASK_COUNT[suite]
+    if task_count != expected_task_count:
+        raise ValueError(
+            f"LIBERO suite {suite!r} must expose exactly {expected_task_count} tasks, "
+            f"found {task_count}"
+        )
 
     rows: list[dict[str, Any]] = []
     for task_index in range(task_count):
@@ -132,55 +138,32 @@ def canonical_rows(
                 f"LIBERO initial states are unavailable for suite {suite!r}, "
                 f"task_index {task_index}: {exc}"
             ) from exc
-        if initial_state_count <= 0:
+        if initial_state_count < MINIMUM_INITIAL_STATE_COUNT:
             raise ValueError(
-                f"LIBERO task_index {task_index} in suite {suite!r} has no initial states"
+                f"LIBERO task_index {task_index} in suite {suite!r} has "
+                f"{initial_state_count} initial states; at least "
+                f"{MINIMUM_INITIAL_STATE_COUNT} are required"
             )
 
-        demonstration_path: str | None = None
-        get_demonstration = getattr(benchmark, "get_task_demonstration", None)
-        if callable(get_demonstration):
-            try:
-                demonstration_path = nonempty_string(
-                    get_demonstration(task_index),
-                    field="official demonstration path",
-                )
-            except (AssertionError, FileNotFoundError, IndexError, OSError):
-                # Demonstrations are provenance, not required execution input.
-                demonstration_path = None
-
-        for initial_state_index in range(initial_state_count):
-            row: dict[str, Any] = {
-                # A canonical row is one task and one initial state, so those
-                # fields alone identify it. Stating the id here keeps identity
-                # independent of whether the demonstration HDF5s happen to be
-                # downloaded: LIBERO ships datasets separately, and folding an
-                # optional provenance field into task_uid would stop prepared
-                # builds from joining across machines.
-                "source_record_id": _compose_identity(
-                    [
-                        suite,
-                        str(task_order_index),
-                        str(task_index),
-                        task_fields["task_name"],
-                        str(initial_state_index),
-                    ]
-                ),
-                "suite": suite,
-                "task_order_index": task_order_index,
-                "task_index": task_index,
-                "task_name": task_fields["task_name"],
-                "language": task_fields["language"],
-                "problem_folder": task_fields["problem_folder"],
-                "bddl_file": task_fields["bddl_file"],
-                "init_states_file": task_fields["init_states_file"],
-                "initial_state_index": initial_state_index,
-            }
-            if "problem" in task_fields:
-                row["problem"] = task_fields["problem"]
-            if demonstration_path is not None:
-                row["demonstration_path"] = demonstration_path
-            rows.append(row)
+        row: dict[str, Any] = {
+            # The prepared dataset identifies the immutable task. Episode
+            # ordinals select initial states at evaluation time.
+            "source_record_id": _compose_identity(
+                [suite, str(task_order_index), str(task_index), task_fields["task_name"]]
+            ),
+            "suite": suite,
+            "task_order_index": task_order_index,
+            "task_index": task_index,
+            "task_name": task_fields["task_name"],
+            "language": task_fields["language"],
+            "problem_folder": task_fields["problem_folder"],
+            "bddl_file": task_fields["bddl_file"],
+            "init_states_file": task_fields["init_states_file"],
+            "initial_state_count": initial_state_count,
+        }
+        if "problem" in task_fields:
+            row["problem"] = task_fields["problem"]
+        rows.append(row)
     return rows
 
 
@@ -215,13 +198,13 @@ def canonical_normalizer(
             raw.get("task_order_index"), field="task_order_index"
         )
         task_index = nonnegative_integer(raw.get("task_index"), field="task_index")
-        initial_state_index = nonnegative_integer(
-            raw.get("initial_state_index"), field="initial_state_index"
+        initial_state_count = nonnegative_integer(
+            raw.get("initial_state_count"), field="initial_state_count"
         )
-        demonstration_path = raw.get("demonstration_path")
-        if demonstration_path is not None:
-            demonstration_path = nonempty_string(demonstration_path, field="demonstration path")
-
+        if initial_state_count < MINIMUM_INITIAL_STATE_COUNT:
+            raise ValueError(
+                f"LIBERO initial_state_count must be at least {MINIMUM_INITIAL_STATE_COUNT}"
+            )
         backend_metadata: dict[str, Any] = {
             "suite": row_suite,
             "task_order_index": task_order_index,
@@ -230,10 +213,10 @@ def canonical_normalizer(
             "problem_folder": problem_folder,
             "bddl_file": bddl_file,
             "init_states_file": init_states_file,
-            "initial_state_index": initial_state_index,
+            "initial_state_count": initial_state_count,
+            "protocol": "openpi",
+            "action_format": "libero_7d",
         }
-        if demonstration_path is not None:
-            backend_metadata["demonstration_path"] = demonstration_path
 
         source_metadata: dict[str, Any] = {}
         if "problem" in raw:
@@ -262,9 +245,7 @@ def canonical_normalizer(
                 "source_instruction_key": "language",
                 "source_id_key": "source_record_id",
                 "source_suite_key": "suite",
-                "source_demo_id_key": (
-                    "demonstration_path" if demonstration_path is not None else None
-                ),
+                "source_demo_id_key": None,
                 "source_fields": sorted(raw),
                 "source_metadata": source_metadata,
             },

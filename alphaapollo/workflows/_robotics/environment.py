@@ -333,14 +333,18 @@ def _robotics_environment(task: object, options: Mapping[str, Any]) -> object:
     from alphaapollo.common.execution.workspace import ArtifactStore
 
     task_payload = getattr(task, "task_payload", {})
-    if isinstance(task_payload, Mapping) and task_payload.get("benchmark") == "robocasa":
+    if isinstance(task_payload, Mapping) and task_payload.get("benchmark") in {
+        "libero",
+        "liberopro",
+        "robocasa",
+    }:
         metadata = task_payload.get("backend_metadata")
         if task_payload.get("protocol") == "openpi" or (
             isinstance(metadata, Mapping) and metadata.get("protocol") == "openpi"
         ):
             raise ConfigError(
-                "RoboCasa OpenPI task streams require execution.mode='robotics_evaluation' "
-                "to use the sampled reset instruction"
+                "OpenPI robotics task streams require execution.mode='robotics_evaluation' "
+                "to schedule contiguous resets"
             )
 
     allowed_tools = tuple(getattr(task, "tools", ()) or ())

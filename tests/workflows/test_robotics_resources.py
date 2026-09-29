@@ -21,6 +21,7 @@ import alphaapollo.workflows._robotics.deployment as robot_deployment
 import alphaapollo.workflows._robotics.providers as robot_providers
 import alphaapollo.workflows.resources as resources_module
 from alphaapollo.common.execution.robotics import PublicRobotObservation
+from alphaapollo.common.execution.robotics.backends.harness import REVISION as HARNESS_REVISION
 from alphaapollo.common.execution.tools.robotics import VLARequest, VLAResult
 from alphaapollo.common.generation.vla import LIBERO_OPENPI_ADAPTER_IDENTITY
 from alphaapollo.reasoning.robotics import (
@@ -55,7 +56,7 @@ def _profile() -> dict[str, object]:
         "prediction_horizon": LIBERO_OPENPI_ADAPTER_IDENTITY.native_action_chunk_size,
         "replan_steps": 5,
         "invalid_episode_retries": 0,
-        "initial_state_selection": "rollout_index_mod_available",
+        "initial_state_selection": "task_stream",
         "success_metric": "backend_task_success",
         "suites": [
             {
@@ -127,6 +128,16 @@ def _raw_config(
         "scoring": {"type": "robotics_episode"},
         "evaluation_profile": _profile(),
     }
+
+
+def test_harness_backed_libero_rejects_legacy_initial_state_selection(
+    tmp_path: Path,
+) -> None:
+    raw = _raw_config(tmp_path)
+    raw["evaluation_profile"]["initial_state_selection"] = "rollout_index_mod_available"
+
+    with pytest.raises(ConfigError, match="initial_state_selection='task_stream'"):
+        resources_module.validate_composition_config(parse_run_config(raw))
 
 
 class _CloseSpy:
@@ -789,6 +800,31 @@ def test_method_identity_is_derived_and_omits_endpoint_and_secret(
         assert "54321" not in persisted_identity
         assert secret not in persisted_identity
         assert policies[0].api_key == secret
+
+
+def test_libero_manifest_records_harness_ceiling_and_pending_reset_verification(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_healthy_policy(monkeypatch)
+
+    with compose_robotics_evaluation_resources(
+        parse_run_config(_raw_config(tmp_path, lifecycle="external"))
+    ) as resources:
+        assert resources.backend_identity == {
+            "type": "libero",
+            "benchmark_revision": "benchmark-1",
+            "camera_height": 256,
+            "camera_width": 256,
+            "environment_version": None,
+            "enable_depth": False,
+            "native_horizon": 12,
+            "adapter": "harness",
+            "harness_revision": HARNESS_REVISION,
+            "diagnostic_only": False,
+            "assets_verified": False,
+            "verification_stage": "reset",
+        }
 
 
 def test_inference_timeout_is_bound_into_the_manifest_method_identity(

@@ -1,9 +1,8 @@
-"""Prepare canonical LIBERO task metadata from AlphaApollo's pinned checkout.
+"""Prepare canonical LIBERO task metadata from the packaged harness catalog.
 
-The formal source is ``third_party/libero`` at the revision recorded by the
-repository gitlink. Preparation reads the official ``get_benchmark_dict()`` API
-and emits one row per Task and Initial State. It does not read Demonstration
-trajectories or start a Simulator.
+The catalog was generated from the simulator revision pinned by the harness
+image. Preparation needs no simulator checkout or import and emits one immutable
+row per Task. Episode ordinals select Initial States at evaluation time.
 """
 
 from __future__ import annotations
@@ -11,8 +10,8 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from pathlib import Path
-from urllib.parse import quote
 
+from alphaapollo.common.execution.robotics.backends.libero.runtime import LIBERO_REVISION
 from alphaapollo.data_preprocess.core import (
     BuildRequest,
     ExistingPolicy,
@@ -21,35 +20,40 @@ from alphaapollo.data_preprocess.core import (
     prepare_dataset,
 )
 from alphaapollo.data_preprocess.io import default_root
-from alphaapollo.data_preprocess.robotics._prepare_libero.checkout import benchmark_api
-from alphaapollo.data_preprocess.robotics._prepare_libero.provenance import (
-    PINNED_LIBERO_REVISION,
-    require_pinned_source,
+from alphaapollo.data_preprocess.robotics._prepare_libero.catalog import (
+    LIBERO_SNAPSHOT_PATH,
+    libero_rows,
 )
 from alphaapollo.data_preprocess.robotics._prepare_libero.rows import (
     DEFAULT_SPLIT,
     LIBERO_SUITES,
     canonical_normalizer,
-    canonical_rows,
     nonempty_string,
     nonnegative_integer,
     suite_name,
 )
 
-__all__ = ["LIBERO_SUITES", "PINNED_LIBERO_REVISION", "prepare"]
+__all__ = [
+    "LIBERO_ENVIRONMENT_VERSION",
+    "LIBERO_SUITES",
+    "PINNED_LIBERO_REVISION",
+    "prepare",
+]
 
 BUILDER_NAME = "libero"
-BUILDER_VERSION = "8"
+BUILDER_VERSION = "10"
+PINNED_LIBERO_REVISION = LIBERO_REVISION
+LIBERO_ENVIRONMENT_VERSION = f"libero-{PINNED_LIBERO_REVISION}"
 
 
 def prepare(
     *,
     suite: str,
-    environment_version: str,
+    environment_version: str | None = None,
     task_order_index: int = 0,
     dataset_name: str | None = None,
     output_root: Path | None = None,
-    dataset_version: str = "v1",
+    dataset_version: str = "v2",
     split: str | None = None,
     output_format: OutputFormat | str = OutputFormat.PARQUET,
     if_exists: ExistingPolicy | str = ExistingPolicy.REUSE,
@@ -57,19 +61,29 @@ def prepare(
     original_content_owner: str = "unverified",
     original_content_license: str = "unverified",
 ) -> PreparedDataset:
-    """Prepare official Task × Initial State rows from the pinned submodule.
+    """Prepare official task rows from the packaged harness catalog.
 
-    ``environment_version`` records the runtime compatibility label carried by
-    the prepared task. It does not select LIBERO source files; formal evaluation
-    profiles and runtime preflight remain responsible for enforcing that label.
+    ``environment_version`` is retained as a migration check. Callers cannot
+    relabel the pinned source as another runtime environment.
     """
 
     normalized_suite = suite_name(suite)
-    environment_version = nonempty_string(
-        environment_version,
-        field="environment_version",
-    )
+    if dataset_version != "v2":
+        raise ValueError("LIBERO task-row datasets require dataset_version='v2'")
+    if environment_version is not None:
+        environment_version = nonempty_string(
+            environment_version,
+            field="environment_version",
+        )
+        if environment_version != LIBERO_ENVIRONMENT_VERSION:
+            raise ValueError(
+                "LIBERO environment_version is derived from the pinned source; "
+                f"expected {LIBERO_ENVIRONMENT_VERSION!r}"
+            )
+    environment_version = LIBERO_ENVIRONMENT_VERSION
     task_order_index = nonnegative_integer(task_order_index, field="task_order_index")
+    if task_order_index != 0:
+        raise ValueError("the packaged LIBERO harness catalog supports only task_order_index=0")
     split_name = (
         DEFAULT_SPLIT[normalized_suite] if split is None else nonempty_string(split, field="split")
     )
@@ -83,14 +97,10 @@ def prepare(
         field="original_content_license",
     )
 
-    source_root, source_revision = require_pinned_source()
+    source_revision = PINNED_LIBERO_REVISION
+    rows, catalog_digest = libero_rows(normalized_suite)
     source_id = dataset_name or normalized_suite
-    source_name = (
-        "libero://pinned/"
-        f"{quote(source_revision, safe='')}/"
-        f"{quote(normalized_suite, safe='')}/"
-        f"{task_order_index}"
-    )
+    source_name = f"libero://catalog/{LIBERO_SNAPSHOT_PATH.name}/{normalized_suite}"
     request = BuildRequest(
         dataset_name=source_id,
         dataset_version=dataset_version,
@@ -101,13 +111,6 @@ def prepare(
         output_format=OutputFormat(output_format),
         if_exists=ExistingPolicy(if_exists),
     )
-
-    with benchmark_api(source_root) as get_benchmark_dict:
-        rows = canonical_rows(
-            get_benchmark_dict,
-            suite=normalized_suite,
-            task_order_index=task_order_index,
-        )
 
     return prepare_dataset(
         request,
@@ -122,7 +125,8 @@ def prepare(
         builder_name=BUILDER_NAME,
         builder_version=BUILDER_VERSION,
         build_options={
-            "source_mode": "pinned-submodule",
+            "source_mode": "packaged-harness-task-catalog",
+            "catalog_sha256": catalog_digest,
             "suite": normalized_suite,
             "task_order_index": task_order_index,
             "environment_version": environment_version,
@@ -140,17 +144,16 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--suite", required=True, choices=LIBERO_SUITES)
     parser.add_argument(
         "--environment-version",
-        required=True,
         help=(
-            "Runtime compatibility label recorded in prepared tasks; the evaluation "
-            "profile remains authoritative at execution time."
+            "Optional migration assertion; must equal the version derived from the "
+            "pinned LIBERO revision."
         ),
     )
     parser.add_argument(
         "--dataset-name",
         help="Prepared Dataset name; defaults to the selected LIBERO suite.",
     )
-    parser.add_argument("--dataset-version", default="v1")
+    parser.add_argument("--dataset-version", default="v2")
     parser.add_argument(
         "--task-order-index",
         type=int,

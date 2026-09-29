@@ -128,6 +128,15 @@ def _validate_robotics_evaluation_config(config: RunConfig) -> None:
             raise ConfigError("RoboDojo evaluation requires artifact_root")
         validate_config(config)
         return
+    if (
+        backend.type == "libero"
+        and profile.benchmark in {"libero", "liberopro"}
+        and profile.initial_state_selection != "task_stream"
+    ):
+        raise ConfigError(
+            "harness-backed LIBERO evaluations require "
+            "evaluation_profile.initial_state_selection='task_stream'"
+        )
     if driver_type == "fake":
         methods._fake_evaluation_method_spec(config.driver)
         if backend.type != "fake":
@@ -369,20 +378,31 @@ def compose_robotics_evaluation_resources(
                 if backend_resource.type == "libero"
                 else backends._robocasa_robot_backend
             )
+            backend_identity = {
+                "type": backend_resource.type,
+                "benchmark_revision": profile.benchmark_revision,
+                "camera_height": profile.camera_height,
+                "camera_width": profile.camera_width,
+                "environment_version": backend_resource.options.get("environment_version"),
+                "enable_depth": backend_resource.options.get("enable_depth", False),
+                **native_options,
+            }
+            if backend_resource.type == "libero":
+                from alphaapollo.common.execution.robotics.backends.harness import REVISION
+
+                backend_identity.update(
+                    adapter="harness",
+                    harness_revision=REVISION,
+                    diagnostic_only=False,
+                    assets_verified=False,
+                    verification_stage="reset",
+                )
             return RobotEvaluationResources(
                 driver=evaluation_method,
                 method=method,
                 adapter_identity={"type": "none"},
                 deployment_identity={"type": "none"},
-                backend_identity={
-                    "type": backend_resource.type,
-                    "benchmark_revision": profile.benchmark_revision,
-                    "camera_height": profile.camera_height,
-                    "camera_width": profile.camera_width,
-                    "environment_version": backend_resource.options.get("environment_version"),
-                    "enable_depth": backend_resource.options.get("enable_depth", False),
-                    **native_options,
-                },
+                backend_identity=backend_identity,
                 checkpoint_identity_verified=False,
                 _backend_factory=lambda: backend_builder(
                     config.environment.options["backend"],
@@ -452,6 +472,15 @@ def compose_robotics_evaluation_resources(
             **native_options,
         }
         if backend_resource.type == "libero":
+            from alphaapollo.common.execution.robotics.backends.harness import REVISION
+
+            backend_identity.update(
+                adapter="harness",
+                harness_revision=REVISION,
+                diagnostic_only=False,
+                assets_verified=False,
+                verification_stage="reset",
+            )
             backend_factory = lambda: backends._libero_robot_backend(  # noqa: E731
                 config.environment.options["backend"],
                 artifact_store=store,

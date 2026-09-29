@@ -21,9 +21,8 @@ jobs:
       - name: Verify pinned runtime submodules
         if: matrix.python-version == '3.10'
         run: |
-          git submodule update --init --depth 1 third_party/verl third_party/libero
+          git submodule update --init --depth 1 third_party/verl
           test "$(git -C third_party/verl rev-parse HEAD)" = "74cebc50d424d91a0de967291cf070907c05a47b"
-          test "$(git -C third_party/libero rev-parse HEAD)" = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
       - name: Verify pinned OpenPI server source
         if: matrix.python-version == '3.10'
         env:
@@ -95,52 +94,26 @@ jobs:
             tests/learning/test_rollout_tensors.py \
             tests/learning/on_policy/test_runtime_contract.py
 
-  robotics-install:
+  robotics-boundary:
     runs-on: ubuntu-22.04
-    env:
-      MPLBACKEND: Agg
-      MUJOCO_GL: osmesa
-      PYOPENGL_PLATFORM: osmesa
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install administrator-owned rendering prerequisites
+      - run: python -m pip install -e ".[dev,data-parquet]"
+      - name: Confirm harness-only simulator boundary
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            ffmpeg \
-            libgl1-mesa-dev \
-            libglew-dev \
-            libglfw3-dev \
-            libosmesa6-dev \
-            patchelf
-      - name: Install the pinned environment tool
-        run: python -m pip install uv==0.12.7
-      - name: Confirm the source submodules start uninitialized
-        run: |
-          test ! -f third_party/libero/libero/libero/__init__.py
-          test ! -f third_party/openpi/packages/openpi-client/pyproject.toml
-      - name: Install and verify the locked LIBERO evaluator
-        run: bash requirements/install.sh robotics --env libero
-      - name: Independently confirm the Robotics lockfile is current
-        run: uv lock --project requirements/robotics --check
-      - name: Re-run verification from the installed interpreter
-        run: |
-          export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
-          .venv-robotics/bin/python -I requirements/robotics/verify.py
-      - name: Run the canonical Direct and Agentic fixtures from the installed environment
-        run: |
-          export LIBERO_CONFIG_PATH="$PWD/.venv-robotics/libero"
-          .venv-robotics/bin/python -m pytest -q \
-            tests/examples/robotics/test_robotics_evaluation_runs.py
-      - name: Confirm installation boundaries
-        run: |
-          test ! -d third_party/openpi/.venv
-          test -z "$(find .venv-robotics/libero/datasets -mindepth 1 -print -quit)"
-          git diff --exit-code -- requirements/robotics/uv.lock
+          test ! -e third_party/libero
+          test ! -e third_party/liberopro
+          git submodule update --init --depth 1 third_party/vla-evaluation-harness
+          python -m pytest -q \
+            tests/common/execution/robotics/test_containers.py \
+            tests/common/execution/robotics/test_sources.py \
+            tests/data_preprocess/robotics/test_prepare_libero.py \
+            tests/data_preprocess/robotics/test_prepare_liberopro.py \
+            tests/installation/test_robotics_install.py \
+            tests/installation/test_robotics_verify.py
 
   wheel:
     runs-on: ubuntu-latest
@@ -159,6 +132,17 @@ jobs:
           from importlib.resources import files
 
           from alphaapollo._schema_export import SCHEMA_OWNERS
+          from alphaapollo.common.execution.robotics.backends.libero.runtime import (
+              LIBERO_SUITES,
+              LIBEROPRO_SUITES,
+          )
+          from alphaapollo.data_preprocess.robotics._prepare_libero.catalog import (
+              libero_rows,
+              liberopro_task_names,
+          )
+
+          assert sum(len(libero_rows(suite)[0]) for suite in LIBERO_SUITES) == 130
+          assert sum(len(liberopro_task_names(suite)[0]) for suite in LIBEROPRO_SUITES) == 160
 
           for owner in SCHEMA_OWNERS:
               expected = {f"{name}.json" for name in owner.models}

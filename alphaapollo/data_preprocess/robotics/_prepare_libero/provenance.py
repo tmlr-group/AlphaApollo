@@ -6,9 +6,6 @@ import os
 import subprocess
 from pathlib import Path
 
-PINNED_LIBERO_REVISION = "8f1084e3132a39270c3a13ebe37270a43ece2a01"
-_REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
-LIBERO_ROOT = _REPOSITORY_ROOT / "third_party" / "libero"
 _LOAD_AFFECTING_SUFFIXES = frozenset({".py", ".pyi", ".so", ".pyd", ".dylib", ".pth"})
 _NON_SOURCE_RUNTIME_ROOTS = (
     Path("libero/datasets"),
@@ -32,7 +29,7 @@ def _git_output(repo_root: Path, *arguments: str) -> bytes:
     except (OSError, subprocess.CalledProcessError) as exc:
         stderr = getattr(exc, "stderr", b"")
         detail = os.fsdecode(stderr).strip() if stderr else str(exc)
-        raise RuntimeError(f"could not inspect pinned LIBERO submodule with Git: {detail}") from exc
+        raise RuntimeError(f"could not inspect catalog source checkout with Git: {detail}") from exc
     return result.stdout
 
 
@@ -92,10 +89,10 @@ def _verify_source_tree(root: Path) -> None:
             )
 
 
-def require_pinned_source() -> tuple[Path, str]:
-    """Return the initialized, clean official submodule and its actual revision."""
+def verify_pinned_source(root: Path, expected_revision: str) -> str:
+    """Verify an explicit LIBERO-family checkout used to regenerate a catalog."""
 
-    root = LIBERO_ROOT.resolve()
+    root = root.expanduser().resolve()
     package_root = root / "libero" / "libero"
     required = (
         package_root / "benchmark",
@@ -104,21 +101,7 @@ def require_pinned_source() -> tuple[Path, str]:
         package_root / "assets",
     )
     if not (root / ".git").exists() or any(not path.is_dir() for path in required):
-        raise RuntimeError(
-            "the pinned LIBERO submodule is not initialized; run "
-            "`git submodule update --init --depth 1 third_party/libero`"
-        )
-
-    return root, verify_pinned_source(root, PINNED_LIBERO_REVISION)
-
-
-def verify_pinned_source(root: Path, expected_revision: str) -> str:
-    """Verify a LIBERO-family checkout before importing its task registry."""
-
-    if not (root / ".git").exists():
-        raise RuntimeError(
-            f"{root.name} submodule is not initialized; initialize the pinned checkout"
-        )
+        raise RuntimeError(f"LIBERO catalog source is not a complete Git checkout: {root}")
     revision = os.fsdecode(_git_output(root, "rev-parse", "--verify", "HEAD^{commit}")).strip()
     if revision != expected_revision:
         raise RuntimeError(
