@@ -11,13 +11,15 @@ inputs:
   gpu: ${oc.env:BIO_GPU,0}
   cells_per_perturbation: 8
 inference_budget:
+  call_policy: up_to  # Agent may finish early. Omit or use exact for the legacy protocol.
   total_candidate_cells: 4000
   max_state_calls: 4
   max_cells_per_candidate: 64
   seed_schedule: [42, 43, 44, 45]
 experiment:
+  tools: [state_predict, artifact_get, response_analyze, effect_to_hit_rank]
   task:
-    rounds: 4  # Total STATE forward calls, including the initial scout.
+    rounds: 4  # Maximum STATE forwards, including the initial scout, under up_to.
     proposal_top_k: null  # Defaults to ceil(candidate_count * grading budget fraction).
   # Defaults: alphaapollo/configs/bio/prompts.yaml. Override any instruction here.
   prompts: {}

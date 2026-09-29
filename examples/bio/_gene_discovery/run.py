@@ -175,6 +175,8 @@ def create_state_only_executor(config: Mapping[str, Any]) -> BioScientificToolEx
                 "effect_semantics": (
                     "predicted change in target pathway activity; larger is stronger"
                 ),
+                "score_direction": "higher_is_better",
+                "execution_mode": "cached_response",
                 "checkpoint_sha256": str(config["state_revision"]),
                 "state_image_reference": str(config["state_image_reference"]),
                 "state_image_digest": str(config["state_image_digest"]),
@@ -587,6 +589,7 @@ def _run_adaptive_gene_discovery(
             "max_state_calls": budget.max_state_calls,
             "max_cells_per_candidate": budget.max_cells_per_candidate,
             "seed_schedule": list(budget.seed_schedule),
+            "call_policy": budget.call_policy,
         },
     }
     target_mapping = None
@@ -775,6 +778,15 @@ def _run_adaptive_prepared_demo(
             "scout_response_manifest_artifact_id": scout_manifest_id,
             "state_rounds_total": rounds,
             "state_rounds_remaining": rounds - len(ledger.snapshot()["calls"]),
+            "state_call_policy": ledger.call_policy,
+            "state_execution_mode": "fresh_inference",
+            "input_summary": {
+                "candidate_count": len(prepared.candidates),
+                "initial_coverage": "all frozen candidates",
+                "initial_evidence_source": "coordinator scout; charged to the shared budget",
+                "control": CONTROL,
+                "target_mapping": "TRAIN-only signed phenotype" if target_scoring_active else None,
+            },
         },
         task_context_provider=lambda: {"vc_evidence": ledger.snapshot()},
         trace_sink=traces.append,
@@ -783,16 +795,7 @@ def _run_adaptive_prepared_demo(
     head = proposer(
         ProposalContext(accepted_head=head, gold_free_artifact_refs=head.state_evidence_refs)
     )
-    snapshot = ledger.snapshot()
-    state_calls = [item for item in traces[-1].tool_evidence if item.tool_id == "state_predict"]
-    if len(state_calls) < rounds - 1:
-        raise RuntimeError(
-            "Agent must complete all remaining STATE rounds before its final solution"
-        )
-    if len(snapshot["calls"]) != rounds or any(
-        call["status"] != "completed" for call in snapshot["calls"]
-    ):
-        raise RuntimeError("STATE forward rounds did not complete; no evaluation is released")
+    snapshot = ledger.validate_completion()
     strategies.append(head)
 
     evaluation_index = tuple(
@@ -821,7 +824,7 @@ def _run_adaptive_prepared_demo(
     final_evaluation = compared["agent_adaptive"]
     initial_evaluation = compared["vc_scout"]
     payload = {
-        "schema_version": 3,
+        "schema_version": 4,
         "kind": "state_gene_discovery_demo",
         "run_id": f"gene-adaptive-{uuid.uuid4().hex[:10]}",
         "task": {
@@ -845,6 +848,9 @@ def _run_adaptive_prepared_demo(
             "rounds_requested": rounds,
             "round_unit": "state_forward_including_scout",
             "state_rounds_completed": len(snapshot["calls"]),
+            "state_call_policy": ledger.call_policy,
+            "stopped_before_call_limit": len(snapshot["calls"]) < rounds,
+            "termination_reason": traces[-1].termination_reason,
             "agent_sessions": 1,
             "locked": True,
             "accepted_head": head.strategy_id,
@@ -1123,6 +1129,7 @@ def _run_prepared_demo(
             },
             "discovery_budget_count": budget_count,
             "only_tool": "state_predict",
+            "state_execution_mode": "cached_response",
             "tool_policy": prompts.fixed_tool_instruction,
             "tool_call_example": {
                 "candidate_ids": list(prepared.candidates),

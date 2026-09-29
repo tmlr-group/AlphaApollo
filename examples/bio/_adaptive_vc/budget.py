@@ -10,7 +10,9 @@ import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from alphaapollo.common.execution.tools.bio.scientific import StateBudgetExceeded
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,8 +23,11 @@ class AdaptiveVCBudget:
     max_state_calls: int
     max_cells_per_candidate: int
     seed_schedule: tuple[int, ...]
+    call_policy: Literal["exact", "up_to"] = "exact"
 
     def __post_init__(self) -> None:
+        if self.call_policy not in ("exact", "up_to"):
+            raise ValueError("call_policy must be exact or up_to")
         for name, value in (
             ("total_candidate_cells", self.total_candidate_cells),
             ("max_state_calls", self.max_state_calls),
@@ -52,13 +57,14 @@ class AdaptiveVCBudget:
         if self.max_state_calls != state_rounds:
             raise ValueError("max_state_calls must equal the total STATE rounds, including scout")
         scout_cost = len(candidates) * cells_per_candidate
-        minimum_episode_cost = scout_cost + (state_rounds - 1) * cells_per_candidate
+        required_followups = state_rounds - 1 if self.call_policy == "exact" else 0
+        minimum_episode_cost = scout_cost + required_followups * cells_per_candidate
         if minimum_episode_cost > self.total_candidate_cells:
             raise ValueError("total_candidate_cells cannot cover scout plus one batch per round")
         if cells_per_candidate > self.max_cells_per_candidate:
             raise ValueError("max_cells_per_candidate cannot cover one inference quantum")
         remaining_capacity = len(candidates) * (self.max_cells_per_candidate - cells_per_candidate)
-        if remaining_capacity < (state_rounds - 1) * cells_per_candidate:
+        if remaining_capacity < required_followups * cells_per_candidate:
             raise ValueError("per-candidate caps cannot cover one batch per Agent round")
 
 
@@ -124,16 +130,16 @@ class AdaptiveVCBudgetLedger:
                 raise ValueError("STATE call_id has already consumed budget")
             index = len(calls)
             if index >= self._budget.max_state_calls:
-                raise RuntimeError("STATE call budget is exhausted")
+                raise StateBudgetExceeded("STATE call budget is exhausted")
             cost = len(selected) * self._quantum
             if self._used_cells(calls) + cost > self._budget.total_candidate_cells:
-                raise RuntimeError("STATE candidate-cell budget is exhausted")
+                raise StateBudgetExceeded("STATE candidate-cell budget is exhausted")
             per_candidate = self._candidate_cells(calls)
             if any(
                 per_candidate[candidate] + self._quantum > self._budget.max_cells_per_candidate
                 for candidate in selected
             ):
-                raise RuntimeError("STATE per-candidate cell budget is exhausted")
+                raise StateBudgetExceeded("STATE per-candidate cell budget is exhausted")
             record = {
                 "call_index": index,
                 "call_id": call_id,
@@ -188,6 +194,22 @@ class AdaptiveVCBudgetLedger:
             self._validate_state(state)
             return self._snapshot(state)
 
+    @property
+    def call_policy(self) -> str:
+        return self._budget.call_policy
+
+    def validate_completion(self) -> dict[str, Any]:
+        """Never grade an unfinished/failed inference, even when early stopping is allowed."""
+        snapshot = self.snapshot()
+        calls = snapshot["calls"]
+        if (
+            not calls
+            or any(call["status"] != "completed" for call in calls)
+            or (self.call_policy == "exact" and len(calls) != self._budget.max_state_calls)
+        ):
+            raise RuntimeError("STATE forward rounds did not complete; no evaluation is released")
+        return snapshot
+
     def _snapshot(self, state: Mapping[str, Any]) -> dict[str, Any]:
         calls = state["calls"]
         completed = [call for call in calls if call["status"] == "completed"]
@@ -234,6 +256,7 @@ class AdaptiveVCBudgetLedger:
         return {
             "total_candidate_cells": self._budget.total_candidate_cells,
             "max_state_calls": self._budget.max_state_calls,
+            "call_policy": self._budget.call_policy,
             "max_cells_per_candidate": self._budget.max_cells_per_candidate,
             "seed_schedule": list(self._budget.seed_schedule),
         }

@@ -486,6 +486,16 @@ def _proposal_prompt(
 
 def _tool_evidence(result: Any) -> tuple[AgentToolEvidence, ...]:
     observations: dict[str, str] = {}
+    # External runtimes combine parallel results into one observation without a call ID.
+    # Their reconstructed transcript already preserves each result's original identity.
+    if result.turns:
+        for message in result.turns[-1].generation_request.messages:
+            if message.get("role") != "tool":
+                continue
+            call_id = message.get("tool_call_id")
+            content = message.get("content")
+            if isinstance(call_id, str) and isinstance(content, str):
+                observations[call_id] = content
     calls: list[Any] = []
     for turn in result.turns:
         calls.extend(turn.generation_response.tool_calls)
@@ -493,7 +503,7 @@ def _tool_evidence(result: Any) -> tuple[AgentToolEvidence, ...]:
         call_id = getattr(observation, "call_id", None)
         content = getattr(observation, "content", "")
         if isinstance(call_id, str) and isinstance(content, str):
-            observations[call_id] = content
+            observations.setdefault(call_id, content)
     evidence: list[AgentToolEvidence] = []
     for call in calls:
         arguments = call.arguments
@@ -526,6 +536,13 @@ def _artifact_ids(content: str) -> tuple[str, ...]:
 
     def visit(item: Any) -> None:
         if isinstance(item, Mapping):
+            # MCP wraps artifact_get's JSON result in a serialized stdout field.
+            stdout = item.get("stdout")
+            if isinstance(stdout, str):
+                try:
+                    visit(json.loads(stdout))
+                except json.JSONDecodeError:
+                    pass
             artifact = item.get("artifact")
             if isinstance(artifact, Mapping) and isinstance(artifact.get("id"), str):
                 found.append(artifact["id"])

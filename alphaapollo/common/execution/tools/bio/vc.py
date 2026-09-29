@@ -286,6 +286,8 @@ class SandboxedVCPredictor:
         if evidence_ref is None:
             raise RuntimeError("STATE sandbox response omitted its evidence artifact")
         data = result.model_dump(mode="json")
+        data["execution_mode"] = "fresh_inference"
+        data["score_direction"] = "absolute_magnitude"
         data["checkpoint_sha256"] = self._checkpoint_sha256
         data["image_reference"] = self._image_reference
         data["provenance"] = {

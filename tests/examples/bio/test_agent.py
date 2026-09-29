@@ -37,6 +37,50 @@ from examples.bio.agent import (
 from examples.bio.prompts import BioPromptConfig
 
 
+def test_parallel_tool_evidence_uses_call_ids_not_result_order():
+    from alphaapollo.common.generation.base import SamplingOptions, ToolCall
+    from alphaapollo.reasoning.runtime.external_agent_runtime import (
+        ExternalEvent,
+        ExternalRunOutcome,
+        project_outcome,
+    )
+
+    calls = (
+        ToolCall(
+            id="analysis", name="response_analyze", arguments='{"response_artifact_id":"state"}'
+        ),
+        ToolCall(id="read", name="artifact_get", arguments='{"artifact_id":"binary"}'),
+    )
+    events = (
+        *(ExternalEvent(kind="tool_call", tool_call=call) for call in calls),
+        ExternalEvent(
+            kind="tool_result",
+            call_id="read",
+            tool_id="artifact_get",
+            content='{"error":"invalid_tool_input"}',
+            failed=True,
+        ),
+        ExternalEvent(
+            kind="tool_result",
+            call_id="analysis",
+            tool_id="response_analyze",
+            content=json.dumps({"stdout": '{"artifact":{"id":"verified-analysis"}}'}),
+        ),
+        ExternalEvent(kind="message", content="final"),
+    )
+    result = project_outcome(
+        AgentTask(task_id="parallel", system="test", prompt="test"),
+        ExternalRunOutcome(final_text="final", events=events),
+        agent="pi",
+        model="fixture",
+        sampling=SamplingOptions(temperature=0.0, max_tokens=10),
+    )
+    evidence = agent_runtime._tool_evidence(result)
+    assert evidence[0].artifact_refs == ("verified-analysis",)
+    assert evidence[1].artifact_refs == ()
+    assert json.loads(evidence[1].observation) == {"error": "invalid_tool_input"}
+
+
 def _executor(tmp_path: Path) -> BioScientificToolExecutor:
     store = ArtifactStore(tmp_path / "artifacts")
     basal = store.ref(store.put(b"{}", type_="application/json", created_by="test"))

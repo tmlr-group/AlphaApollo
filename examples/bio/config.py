@@ -268,7 +268,7 @@ class GeneDiscoveryRunConfig:
                 raise ValueError(f"inputs.{name} must be a non-empty string")
         inference_budget = _mapping(raw["inference_budget"], "Gene Discovery inference_budget")
         _exact_keys(
-            inference_budget,
+            {key: value for key, value in inference_budget.items() if key != "call_policy"},
             {
                 "total_candidate_cells",
                 "max_state_calls",
@@ -285,6 +285,7 @@ class GeneDiscoveryRunConfig:
             max_state_calls=inference_budget["max_state_calls"],
             max_cells_per_candidate=inference_budget["max_cells_per_candidate"],
             seed_schedule=tuple(seed_schedule),
+            call_policy=inference_budget.get("call_policy", "exact"),
         )
         if budget.max_state_calls != experiment.rounds:
             raise ValueError(
@@ -455,6 +456,7 @@ class GeneDiscoveryRunConfig:
                 "max_state_calls": self.inference_budget.max_state_calls,
                 "max_cells_per_candidate": self.inference_budget.max_cells_per_candidate,
                 "seed_schedule": list(self.inference_budget.seed_schedule),
+                "call_policy": self.inference_budget.call_policy,
             },
             "runtime": {
                 "agent": self.agent,

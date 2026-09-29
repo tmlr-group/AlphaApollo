@@ -172,6 +172,7 @@ def create_adaptive_state_executor(config: Mapping[str, Any]) -> BioScientificTo
         max_state_calls=int(config["budget"]["max_state_calls"]),
         max_cells_per_candidate=int(config["budget"]["max_cells_per_candidate"]),
         seed_schedule=tuple(int(seed) for seed in config["budget"]["seed_schedule"]),
+        call_policy=config["budget"].get("call_policy", "exact"),
     )
     ledger = AdaptiveVCBudgetLedger(
         Path(str(config["budget_ledger"])),

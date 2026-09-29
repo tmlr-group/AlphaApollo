@@ -145,14 +145,31 @@ Remove `--validate-config` to run. Config mode writes `resolved-config.yaml`
 and `config-digest.txt`; `demo_run.json` retains the same digest. Its
 `inference_budget` block fixes candidate-cells, STATE calls, per-candidate cells,
 and one seed per call. Config version 3 defines `experiment.task.rounds` as the
-**total STATE forward calls, including the initial all-candidate scout**. It must
-equal `inference_budget.max_state_calls`. One continuous Agent session uses the
-remaining calls; other granted tools have no call-count limit and consume no
-STATE rounds. The call ledger, rather than the number of model messages, verifies
-completion. `inference-budget.json` records every
-reservation, result, and failure. The evaluator receives the scout ranking and
-final Agent ranking in one invocation after the last round. The legacy
+**STATE call limit, including the initial all-candidate scout**. It must equal
+`inference_budget.max_state_calls`. `call_policy: up_to` allows the Agent to finish
+before that limit. The packaged run uses this policy and exposes `state_predict`,
+`artifact_get`, `response_analyze`, and `effect_to_hit_rank`. Omitting `call_policy`
+or setting it to `exact` preserves the legacy requirement to complete every call.
+One continuous Agent session chooses subsequent candidates and tools. Other granted
+tools consume no STATE rounds; the session timeout still bounds the episode.
+The initial scout is coordinator-selected and counts toward the budget.
+`inference-budget.json` records every reservation, result, and failure. Completion
+is checked against this ledger. Failed or unfinished inference blocks evaluation
+under both policies. The evaluator receives the scout, accumulated automatic, and
+final Agent rankings in one invocation after the final answer. The legacy
 arguments remain available, but cannot mix with `--config`.
+An allocation beyond a call, total-cell or per-candidate cap returns
+`state_budget_exceeded` before inference or charging. The Agent can reduce an
+allocation if capacity remains. This differs from a failed, already charged forward.
+
+See [the optimization and validation report](OPTIMIZATION_REPORT.md) for measured behavior and limitations.
+
+The workflow is: validate inputs and freeze the task → charge the shared scout →
+give the Agent the input summary, evidence and budget → let it choose analysis,
+new inference or a final answer → freeze the ranking → evaluate hidden outcomes.
+The report records the call policy, actual call count and whether the Agent stopped
+before the call limit. This protocol does not expose hidden evaluation feedback
+during the episode.
 
 Target scoring and the submitted prefix are independently configurable:
 
@@ -177,6 +194,11 @@ The run saves `frozen-target-mapping.json` with its digest, feature axis, TRAIN 
 alpha and training-fit R²; that R² is not held-out performance.
 
 Each STATE manifest includes cumulative means, variation and observation counts.
+`effect_std` is dispersion across completed calls. With one observation, zero does
+not establish repeatability. Repeated model samples do not measure biological
+confidence. Tool replies expose their existing input-artifact provenance; analysis
+of the same matrix remains one shared prediction source, not independent validation.
+DE on generated cells and downstream enrichment describe those simulations.
 `effect_to_hit_rank.score_scope` accepts `auto` (default), `cumulative`, or `latest`.
 `auto` selects accumulated `effect_mean` when present and otherwise uses the single
 response's effects. The returned `score_scope` states which evidence was ranked;
@@ -189,6 +211,12 @@ Wrong-kind inputs return `expected_state_response_manifest` or
 Signed scoring and
 the frozen mapping digest survive both analysis and ranking. This prevents a last-call
 ranking from being presented alongside four-call statistics as if they were identical.
+STATE replies declare `execution_mode`: `fresh_inference` or `cached_response`.
+`response_analyze` summarizes existing scores; it does not analyze the cell matrix.
+Ranking now requires an explicit `score_direction` (`higher_is_better` or
+`absolute_magnitude`). Older artifacts without it receive
+`missing_or_invalid_score_direction`; regenerate them with a declared scoring
+contract rather than assuming that absolute magnitude matches the task.
 Final evaluation compares Agent output with an automatic descending cumulative-score
 ranking on the identical acquired evidence. A higher result than the old magnitude
 baseline alone does not establish an Agent benefit over calibrated STATE. If Agent
@@ -214,8 +242,9 @@ experiment:
       Explain the selected-versus-alternative tradeoff before calling STATE.
       No evaluation feedback is available during this episode.
     adaptive_tool_instruction: >-
-      Complete the remaining STATE calls in this session under the frozen budget.
-      Analysis tools may be called as often as needed between STATE calls.
+      Follow task_context.state_call_policy: exact requires every call;
+      up_to allows early completion. Read the remaining budget after inference.
+      Choose analysis tools when they address a decision-relevant question.
 ```
 
 The same prompt resolver supplies the adaptive and legacy Gene entry points and

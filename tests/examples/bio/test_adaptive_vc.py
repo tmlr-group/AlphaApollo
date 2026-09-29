@@ -91,16 +91,42 @@ def test_budget_requires_one_unique_seed_per_call() -> None:
         )
 
 
+def test_up_to_needs_only_scout_capacity_but_enforces_cell_budget(tmp_path):
+    budget = AdaptiveVCBudget(16, 3, 8, (42, 43, 44), call_policy="up_to")
+    budget.validate_episode(candidates=("G1", "G2"), cells_per_candidate=8, state_rounds=3)
+    ledger = AdaptiveVCBudgetLedger(
+        tmp_path / "budget.json", budget=budget, candidates=("G1", "G2"), cells_per_candidate=8
+    )
+    ledger.initialize()
+    ledger.reserve("scout", ("G1", "G2"))
+    ledger.complete(
+        "scout",
+        effects={"G1": -1.0, "G2": 0.1},
+        predicted_cells_artifact_id="matrix",
+        evidence_artifact_id="evidence",
+        elapsed_ms=1,
+    )
+    assert ledger.validate_completion()["budget"]["remaining_state_calls"] == 2
+    with pytest.raises(RuntimeError, match="candidate-cell budget"):
+        ledger.reserve("extra", ("G2",))
+    assert ledger.snapshot()["budget"]["used_state_calls"] == 1
+    with pytest.raises(ValueError, match="scout plus one batch"):
+        AdaptiveVCBudget(16, 3, 8, (42, 43, 44)).validate_episode(
+            candidates=("G1", "G2"), cells_per_candidate=8, state_rounds=3
+        )
+
+
+@pytest.mark.parametrize("call_policy", ["exact", "up_to"])
 @pytest.mark.parametrize("target_scoring", [False, True])
 def test_adaptive_executor_charges_the_real_state_predictor_boundary(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_scoring: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_scoring: bool, call_policy: str
 ) -> None:
     store_path = tmp_path / "artifacts"
     basal = tmp_path / "basal.h5ad"
     candidates = tmp_path / "candidates.tsv"
     basal.write_bytes(b"basal")
     candidates.write_text("perturbation\tnum_cells\nG1\t8\nG2\t8\n", encoding="utf-8")
-    budget = AdaptiveVCBudget(32, 2, 16, (42, 43))
+    budget = AdaptiveVCBudget(32, 2, 16, (42, 43), call_policy=call_policy)
     ledger = AdaptiveVCBudgetLedger(
         tmp_path / "budget.json",
         budget=budget,
@@ -194,6 +220,7 @@ def test_adaptive_executor_charges_the_real_state_predictor_boundary(
                 "max_state_calls": 2,
                 "max_cells_per_candidate": 16,
                 "seed_schedule": [42, 43],
+                "call_policy": call_policy,
             },
         }
     )
@@ -218,6 +245,22 @@ def test_adaptive_executor_charges_the_real_state_predictor_boundary(
     expected_effects = {"G1": -3.0, "G2": 1.0} if target_scoring else {"G1": 42.0, "G2": 42.0}
     assert ledger.snapshot()["calls"][0]["effects"] == expected_effects
     assert result["cumulative_evidence"] == ledger.snapshot()["evidence"]
+    executor.execute(
+        ToolRequest(
+            call_id="second", tool_id="state_predict", arguments={"candidate_ids": ["G1", "G2"]}
+        ),
+        ExecutionContext(session_id="test"),
+    )
+    before = ledger.snapshot()
+    refused = executor.execute(
+        ToolRequest(
+            call_id="over-budget", tool_id="state_predict", arguments={"candidate_ids": ["G1"]}
+        ),
+        ExecutionContext(session_id="test"),
+    )
+    assert refused.exit_code == 2
+    assert json.loads(refused.stderr)["error"]["code"] == "state_budget_exceeded"
+    assert ledger.snapshot() == before
     if target_scoring:
         assert result["global_abs_effects"] == {"G1": 42.0, "G2": 42.0}
         assert result["score_direction"] == "higher_is_better"
@@ -254,8 +297,13 @@ def test_adaptive_rounds_withhold_metrics_until_the_final_ranking() -> None:
 @pytest.mark.parametrize(
     "state_rounds,completion", [(1, "complete"), (3, "complete"), (3, "early"), (3, "failed")]
 )
+@pytest.mark.parametrize("call_policy", ["exact", "up_to"])
 def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state_rounds: int, completion: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state_rounds: int,
+    completion: str,
+    call_policy: str,
 ) -> None:
     state_output = tmp_path / "state.h5ad"
     state_output.write_bytes(b"state")
@@ -271,7 +319,9 @@ def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
         calibration_r2=0.0,
         state_output=state_output,
     )
-    budget = AdaptiveVCBudget(64, state_rounds, 32, tuple(range(42, 42 + state_rounds)))
+    budget = AdaptiveVCBudget(
+        64, state_rounds, 32, tuple(range(42, 42 + state_rounds)), call_policy=call_policy
+    )
     ledger = AdaptiveVCBudgetLedger(
         tmp_path / "budget.json",
         budget=budget,
@@ -289,8 +339,10 @@ def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
     )
 
     class FakeProposer:
-        def __init__(self, _runtime, *, trace_sink, proposal_top_k, **_):
+        def __init__(self, _runtime, *, trace_sink, proposal_top_k, task_context, **_):
             assert proposal_top_k == 1  # ceil(2 * 0.05), not a hard-coded top ten.
+            assert task_context["state_call_policy"] == call_policy
+            assert task_context["state_execution_mode"] == "fresh_inference"
             self._trace_sink = trace_sink
 
         def __call__(self, context):
@@ -325,7 +377,7 @@ def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
                         AgentToolEvidence(
                             str(i), "state_predict", {"candidate_ids": ["G2"]}, "result"
                         )
-                        for i in range(1, state_rounds)
+                        for i in range(1, state_rounds if completion != "early" else 1)
                     ),
                     termination_reason="final",
                 )
@@ -366,7 +418,7 @@ def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
             config_digest="config",
         )
 
-    if completion != "complete":
+    if completion == "failed" or (completion == "early" and call_policy == "exact"):
         with pytest.raises(RuntimeError, match="STATE forward rounds did not complete"):
             execute()
         assert calls == []
@@ -377,5 +429,8 @@ def test_adaptive_harness_evaluates_scout_and_final_in_one_call(
     assert payload["provenance"]["evaluation_calls_during_episode"] == 0
     assert payload["provenance"]["final_evaluation_calls"] == 1
 
-    assert payload["runtime"]["state_rounds_completed"] == state_rounds
+    completed = 1 if completion == "early" else state_rounds
+    assert payload["runtime"]["state_rounds_completed"] == completed
+    assert payload["runtime"]["state_call_policy"] == call_policy
+    assert payload["runtime"]["stopped_before_call_limit"] == (completed < state_rounds)
     assert payload["runtime"]["agent_sessions"] == 1

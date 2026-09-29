@@ -134,6 +134,28 @@ def test_prompt_overrides_are_resolved_and_change_run_identity(tmp_path: Path) -
     )
 
 
+@pytest.mark.parametrize("policy", ["exact", "up_to"])
+def test_call_policy_survives_config_roundtrip(tmp_path, policy):
+    raw = _run_mapping(tmp_path)
+    raw["inference_budget"]["call_policy"] = policy
+    source = tmp_path / "gene.yaml"
+    config = GeneDiscoveryRunConfig.from_mapping(raw, source=source, validate_inputs=False)
+    restored = GeneDiscoveryRunConfig.from_mapping(
+        config.to_mapping(), source=source, validate_inputs=False
+    )
+    assert restored.inference_budget.call_policy == policy
+    assert restored.digest == config.digest
+
+
+def test_unknown_call_policy_fails_before_execution(tmp_path):
+    raw = _run_mapping(tmp_path)
+    raw["inference_budget"]["call_policy"] = "unlimited"
+    with pytest.raises(ValueError, match="call_policy"):
+        GeneDiscoveryRunConfig.from_mapping(
+            raw, source=tmp_path / "gene.yaml", validate_inputs=False
+        )
+
+
 @pytest.mark.parametrize(
     "overrides",
     [

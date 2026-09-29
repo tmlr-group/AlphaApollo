@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -27,10 +28,12 @@ class FakeState:
         self.calls.append(kwargs)
         return StatePrediction(
             data={
+                "score_direction": "absolute_magnitude",
+                "execution_mode": "cached_response",
                 "effects": {
                     candidate: index + 0.5
                     for index, candidate in enumerate(kwargs["candidate_ids"])
-                }
+                },
             },
             predicted_cells=self.predicted_cells,
         )
@@ -139,6 +142,8 @@ def test_state_analysis_ranking_and_validation_are_artifact_backed(tmp_path) -> 
         context,
     )
     analysis_body = _stdout(analyzed)
+    assert analysis_body["result"]["source_execution_mode"] == "cached_response"
+    assert analysis_body["provenance"]["input_artifact_ids"] == [predicted_body["artifact"]["id"]]
     ranked = executor.execute(
         _request(
             "effect_to_hit_rank",
@@ -262,7 +267,10 @@ def test_artifact_get_has_no_host_path_and_bridge_enforces_budget(tmp_path) -> N
 @pytest.mark.parametrize("signed, expected", [(False, ["G1", "G2"]), (True, ["G2", "G1"])])
 def test_effect_ranking_retains_declared_target_direction(tmp_path, signed, expected):
     store, _, _, _, executor, context = _setup(tmp_path)
-    data = {"effects": {"G1": -10.0, "G2": 1.0}}
+    data = {
+        "effects": {"G1": -10.0, "G2": 1.0},
+        "score_direction": "absolute_magnitude",
+    }
     if signed:
         data.update(score_direction="higher_is_better", target_mapping_digest="frozen-mapping")
     ref = store.ref(
@@ -285,6 +293,63 @@ def test_effect_ranking_retains_declared_target_direction(tmp_path, signed, expe
         )
     )
     assert ranking["result"]["ranking"] == expected
+
+
+@pytest.mark.parametrize("direction", [None, "lower_is_better", "", 1, []])
+def test_ranking_refuses_to_guess_an_unknown_direction(tmp_path, direction):
+    store, _, _, _, executor, context = _setup(tmp_path)
+    data = {"effects": {"G1": -10.0, "G2": 1.0}}
+    if direction is not None:
+        data["score_direction"] = direction
+    ref = store.ref(
+        store.put(
+            json.dumps({"kind": "response_analysis", "data": data}).encode(),
+            type_="application/vnd.alphaapollo.bio+json",
+            created_by="fixture",
+        )
+    )
+    executor.grant_artifact(ref)
+    response = executor.execute(
+        _request("effect_to_hit_rank", {"analysis_artifact_id": ref.id}), context
+    )
+    assert response.exit_code == 2
+    assert json.loads(response.stderr)["error"]["code"] == "missing_or_invalid_score_direction"
+    assert response.artifacts == ()
+
+
+def test_captured_k562_negative_scores_cannot_displace_positive_scores(tmp_path):
+    captured = json.loads(
+        (Path(__file__).parent / "fixtures" / "k562_signed_effects.json").read_text()
+    )
+    store, basal, state, validator, _, context = _setup(tmp_path)
+    executor = BioScientificToolExecutor(
+        artifact_store=store,
+        state_predictor=state,
+        benchmark_validator=validator,
+        state_revision="capture",
+        benchmark_revision="unused",
+        state_basal_artifact=basal,
+        frozen_candidate_ids=tuple(captured["effects"]),
+    )
+    ref = store.ref(
+        store.put(
+            json.dumps({"kind": "state_response", "data": captured}).encode(),
+            type_=STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE,
+            created_by="captured-fixture",
+        )
+    )
+    executor.grant_artifact(ref)
+    analysis = _stdout(
+        executor.execute(_request("response_analyze", {"response_artifact_id": ref.id}), context)
+    )
+    ranked = _stdout(
+        executor.execute(
+            _request("effect_to_hit_rank", {"analysis_artifact_id": analysis["artifact"]["id"]}, 2),
+            context,
+        )
+    )
+    assert ranked["result"]["ranking"] == ["HSPE1", "RBMX2", "PNPT1", "TRAPPC4"]
+    assert analysis["result"]["source_execution_mode"] == "cached_response"
 
 
 @pytest.mark.parametrize(

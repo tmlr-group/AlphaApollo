@@ -103,7 +103,12 @@ class EffectToHitRankInput(BaseModel):
 class ArtifactGetInput(BaseModel):
     model_config = _STRICT
 
-    artifact_id: str = Field(min_length=1)
+    artifact_id: str = Field(
+        min_length=1,
+        description=(
+            "Granted JSON artifact ID. Predicted-cell matrix IDs are binary and invalid here."
+        ),
+    )
 
 
 class BenchmarkValidateInput(BaseModel):
@@ -134,6 +139,10 @@ class StatePrediction:
     predicted_cells: ArtifactRef
     sandbox_receipt: Mapping[str, Any] | None = None
     sandbox_evidence_artifact: ArtifactRef | None = None
+
+
+class StateBudgetExceeded(RuntimeError):
+    """The requested allocation was refused before reserving or running inference."""
 
 
 @runtime_checkable
@@ -168,12 +177,17 @@ def _schema(model: type[BaseModel]) -> dict[str, Any]:
 _TOOL_DEFINITIONS = (
     (
         "state_predict",
-        "Predict cellular responses and return manifest/matrix artifact IDs for follow-up tools.",
+        "Obtain STATE responses for selected frozen candidates. Check execution_mode: "
+        "fresh_inference runs the model; cached_response only reads existing predictions. "
+        "Returns response_manifest_artifact_id for analysis, scores with score_direction, "
+        "and allocation/remaining_budget when inference is budgeted.",
         StatePredictInput,
     ),
     (
         "response_analyze",
-        "Summarize a STATE response artifact without reading benchmark labels.",
+        "Summarize existing STATE effect scores and cumulative evidence; no matrix analysis "
+        "or new inference. Pass the response_manifest_artifact_id from STATE; use the returned "
+        "artifact.id with effect_to_hit_rank.",
         ResponseAnalyzeInput,
     ),
     (
@@ -184,7 +198,9 @@ _TOOL_DEFINITIONS = (
     (
         "effect_to_hit_rank",
         "Rank cumulative mean evidence by default; return the actual score_scope. "
-        "Signed target predictions sort descending; undeclared effects use absolute magnitude.",
+        "Reads score_direction from the stored analysis; never pass it as an argument. "
+        "higher_is_better sorts signed values descending; "
+        "absolute_magnitude sorts absolute values. Missing direction is an error.",
         EffectToHitRankInput,
     ),
     (
@@ -204,12 +220,16 @@ _TOOL_DEFINITIONS = (
     ),
     (
         "differential_expression",
-        "Rank genes per candidate against the task-bound basal reference.",
+        "Rank predicted gene changes per candidate against the task-bound basal reference. "
+        "This analyzes simulated cells, not independent biological replicates. Effects and "
+        "p-values describe the simulation; they do not validate real biological activity.",
         DifferentialExpressionInput,
     ),
     (
         "pathway_enrich",
-        "Enrich task-bound pathways from a visible differential-expression artifact.",
+        "Enrich task-bound pathways from a differential-expression artifact. This reuses "
+        "the same predicted response, not independent evidence. Enrichment significance "
+        "alone does not establish target activation; omitted top-n rows do not imply absence.",
         PathwayEnrichInput,
     ),
     (
@@ -458,6 +478,8 @@ class BioScientificToolExecutor:
             if request.tool_id == "response_matrix_inspect":
                 return self._response_matrix_inspect(request, context, arguments)
             return self._benchmark_validate(request, context, arguments)
+        except StateBudgetExceeded:
+            return self._error(request, "state_budget_exceeded", exit_code=2)
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return self._error(request, "invalid_tool_input", exit_code=2)
         except Exception:  # injected scientific backends fail as typed responses
@@ -812,6 +834,8 @@ class BioScientificToolExecutor:
             "candidate_count": len(normalized),
             "max_abs_effect": max(abs(value) for value in normalized.values()),
         }
+        if "execution_mode" in data:
+            analysis["source_execution_mode"] = data["execution_mode"]
         for key in (
             "effect_semantics",
             "score_direction",
@@ -860,7 +884,10 @@ class BioScientificToolExecutor:
             effects = data.get("effects")
         if not isinstance(effects, Mapping) or not effects:
             raise ValueError("analysis artifact has no effects")
-        signed = data.get("score_direction") == "higher_is_better"
+        direction = data.get("score_direction")
+        if direction not in ("higher_is_better", "absolute_magnitude"):
+            return self._error(request, "missing_or_invalid_score_direction", exit_code=2)
+        signed = direction == "higher_is_better"
         scored = [
             (
                 str(candidate),
@@ -878,7 +905,7 @@ class BioScientificToolExecutor:
             request,
             context,
             kind="hit_ranking",
-            revision="apollo-bio-effect-rank-v2",
+            revision="apollo-bio-effect-rank-v3",
             input_ids=(analysis_ref.id,),
             data={
                 "ranking": ranking,
@@ -1018,7 +1045,11 @@ class BioScientificToolExecutor:
         if result_artifact_id_field is not None:
             result[result_artifact_id_field] = ref.id
         stdout = json.dumps(
-            {"artifact": _artifact_ref_payload(ref), "result": result},
+            {
+                "artifact": _artifact_ref_payload(ref),
+                "provenance": payload["provenance"],
+                "result": result,
+            },
             sort_keys=True,
             separators=(",", ":"),
         )
@@ -1060,6 +1091,7 @@ __all__ = [
     "ResponseMatrixInspectInput",
     "StatePredictInput",
     "StatePrediction",
+    "StateBudgetExceeded",
     "StatePredictor",
     "STATE_RESPONSE_MANIFEST_ARTIFACT_TYPE",
     "bio_tool_catalog",
