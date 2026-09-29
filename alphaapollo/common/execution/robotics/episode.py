@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from inspect import getattr_static
 from types import MappingProxyType
 from typing import Any, ClassVar, Literal
 
@@ -23,6 +22,7 @@ from alphaapollo.common.execution.robotics.protocol import (
     ROBOT_EPISODE_CAPABILITY,
     RobotBackend,
     RobotGeometryBackend,
+    implements_robot_backend,
     read_robot_action_capabilities,
 )
 from alphaapollo.common.execution.robotics.schemas import (
@@ -41,25 +41,7 @@ from alphaapollo.common.execution.robotics.schemas import (
 
 from .evidence import action_with_scope, occurrence
 
-_BACKEND_MEMBERS = (
-    "reset",
-    "observe",
-    "execute",
-    "status",
-    "close",
-    "terminated",
-    "truncated",
-    "success",
-    "termination_reason",
-    "steps_used",
-)
 _MISSING = object()
-
-
-def _implements_robot_backend(value: object) -> bool:
-    """Check backend structure without evaluating live-state properties."""
-
-    return all(getattr_static(value, name, _MISSING) is not _MISSING for name in _BACKEND_MEMBERS)
 
 
 def _freeze_public_json(value: Any) -> Any:
@@ -217,7 +199,7 @@ class BackendRobotEpisode:
         task: RobotTask,
         reset_context: EpisodeResetContext,
     ) -> None:
-        if not _implements_robot_backend(backend):
+        if not implements_robot_backend(backend):
             raise TypeError("backend must implement RobotBackend")
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")

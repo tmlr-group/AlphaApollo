@@ -972,3 +972,33 @@ def test_back_project_backend_failures_are_opaque(caplog: pytest.LogCaptureFixtu
     _assert_private_camera_details_are_absent(_formatted_exception(caught.value))
     _assert_private_camera_details_are_absent(caplog.text)
     episode.close()
+
+
+def test_backend_structure_checks_do_not_read_descriptors_before_reset_or_after_close():
+    from alphaapollo.common.execution.robotics.protocol import implements_robot_backend
+
+    class GuardedBackend(FakeBackend):
+        state_reads = 0
+
+        @property
+        def steps_used(self):
+            self.state_reads += 1
+            self._require_active("steps_used")
+            return super().steps_used
+
+    backend = GuardedBackend(initial_observation=RobotObservation(state={}))
+    assert implements_robot_backend(backend)
+    episode = _bound_episode(backend)
+    assert backend.state_reads == 0
+    public_reset = episode.reset()
+    assert public_reset.status.episode_steps_used == 0
+    assert backend.steps_used == 0
+    episode.close()
+    reads_before_check = backend.state_reads
+    assert implements_robot_backend(backend)
+    assert backend.state_reads == reads_before_check
+    with pytest.raises(RuntimeError, match="closed"):
+        _ = backend.steps_used
+    assert not implements_robot_backend(object())
+    with pytest.raises(TypeError, match="backend must implement RobotBackend"):
+        _bound_episode(object())

@@ -32,6 +32,7 @@ from alphaapollo.common.execution.robotics.protocol import (
     RobotBackend,
     RobotGeometryBackend,
     RobotProtocolError,
+    implements_robot_backend,
     read_robot_action_capabilities,
 )
 from alphaapollo.common.execution.robotics.schemas import (
@@ -54,28 +55,8 @@ __all__ = [
 ]
 
 
-_ROBOT_BACKEND_MEMBERS = (
-    "reset",
-    "observe",
-    "execute",
-    "status",
-    "close",
-    "terminated",
-    "truncated",
-    "success",
-    "termination_reason",
-    "steps_used",
-)
 _MISSING = object()
 _HORIZON_REASON = "policy_horizon_exhausted"
-
-
-def _implements_robot_backend(value: object) -> bool:
-    """Check the structural contract without evaluating live properties."""
-
-    return all(
-        getattr_static(value, name, _MISSING) is not _MISSING for name in _ROBOT_BACKEND_MEMBERS
-    )
 
 
 def _non_negative_int(value: object, *, name: str) -> int:
@@ -164,7 +145,7 @@ class EpisodeInteraction:
         episode_execution_id: str | None = None,
         execution_journal: ExecutionJournal | None = None,
     ) -> None:
-        if not _implements_robot_backend(backend):
+        if not implements_robot_backend(backend):
             raise TypeError("backend must implement RobotBackend")
         if not isinstance(task, RobotTask):
             raise TypeError("task must be a RobotTask")

@@ -41,6 +41,7 @@ from alphaapollo.common.artifacts.schemas import ArtifactRef
 from alphaapollo.common.execution.robotics._libero_initial_states import (
     libero_initial_state_load_context,
 )
+from alphaapollo.common.execution.robotics.backends import imaging
 from alphaapollo.common.execution.robotics.backends.recording import (
     EpisodeRecorder,
     VideoSinkFactory,
@@ -219,21 +220,7 @@ def _utc_now() -> str:
 
 
 def _encode_png(image: Any) -> bytes:
-    """Encode an RGB observation without importing robotics extras at module load."""
-
-    try:
-        import imageio.v3 as iio
-        import numpy as np
-    except ImportError as exc:
-        raise RuntimeError(
-            "LIBERO image encoding requires the optional robotics dependencies"
-        ) from exc
-    array = np.asarray(image)
-    if array.ndim != 3 or array.shape[-1] != 3:
-        raise ValueError(f"LIBERO RGB image must have HxWx3 shape, got {array.shape}")
-    if array.dtype != np.uint8:
-        array = array.astype(np.uint8)
-    return iio.imwrite("<bytes>", array, extension=".png")
+    return imaging.encode_png(image, source="LIBERO")
 
 
 def _distribution_for_suite(suite: str) -> LiberoDistribution:
@@ -1283,7 +1270,7 @@ class LiberoBackend:
                 f"pixel ({pixel_x}, {pixel_y}) is outside camera {camera!r} image {width}x{height}"
             )
         raw_x, raw_y = pixel_x, pixel_y
-        depth_m = self._depth_value(depth, pixel_x=raw_x, pixel_y=raw_y)
+        depth_m = imaging.depth_pixel(depth, pixel_x=raw_x, pixel_y=raw_y)
         observation = self.observe()
         return ground_metric_depth(
             camera=camera,
@@ -1932,23 +1919,6 @@ class LiberoBackend:
         if warnings:
             info["transition_warnings"] = warnings
         return value, info
-
-    @staticmethod
-    def _depth_value(depth: Any, *, pixel_x: int, pixel_y: int) -> float:
-        try:
-            value = depth[pixel_y][pixel_x]
-        except (IndexError, KeyError, TypeError) as exc:
-            raise ValueError("depth buffer does not match the advertised camera size") from exc
-        if hasattr(value, "item") and callable(value.item):
-            value = value.item()
-        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-            if len(value) != 1:
-                raise ValueError("depth pixels must be scalar or single-channel")
-            value = value[0]
-        depth_m = float(value)
-        if not math.isfinite(depth_m) or depth_m <= 0:
-            raise ValueError(f"invalid metric depth {depth_m!r} at pixel ({pixel_x}, {pixel_y})")
-        return depth_m
 
     def _update_depth_maps(self, raw: Mapping[str, Any], *, environment: Any) -> list[str]:
         """Refresh the backend-private depth maps, degrading instead of raising.

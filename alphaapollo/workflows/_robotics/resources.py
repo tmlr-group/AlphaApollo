@@ -271,6 +271,54 @@ class RobotEvaluationResources:
         return False
 
 
+def _native_backend_binding(
+    config: RunConfig,
+    backend: ResourceConfig,
+    *,
+    artifact_store: object,
+) -> tuple[dict[str, Any], Callable[[], object]]:
+    """Bind Profile-owned backend options without acquiring a simulator."""
+
+    profile = config.evaluation_profile
+    assert profile is not None
+    if backend.type == "libero":
+        builder = backends._libero_robot_backend
+        # Leave room for settling and the final policy step, regardless of
+        # which action tool the Agent chooses.
+        native_options = {
+            "native_horizon": max(s.policy_horizon for s in profile.suites)
+            + profile.settling_steps
+            + 1
+        }
+    elif backend.type == "robocasa":
+        builder = backends._robocasa_robot_backend
+        native_options = {}
+    else:
+        raise ConfigError(
+            f"robotics evaluation composes LIBERO and RoboCasa backends only, got {backend.type!r}"
+        )
+    identity = {
+        "type": backend.type,
+        "benchmark_revision": profile.benchmark_revision,
+        "camera_height": profile.camera_height,
+        "camera_width": profile.camera_width,
+        "environment_version": backend.options.get("environment_version"),
+        "enable_depth": backend.options.get("enable_depth", False),
+        **native_options,
+    }
+
+    def build_backend() -> object:
+        return builder(
+            config.environment.options["backend"],
+            artifact_store=artifact_store,
+            camera_height=profile.camera_height,
+            camera_width=profile.camera_width,
+            **native_options,
+        )
+
+    return identity, build_backend
+
+
 def compose_robotics_evaluation_resources(
     config: RunConfig,
     *,
@@ -321,18 +369,6 @@ def compose_robotics_evaluation_resources(
         )
 
     assert config.evaluation_profile is not None
-    profile = config.evaluation_profile
-    # The Profile owns the policy cutoff, with room for settling and the
-    # final policy step regardless of which action tool the Agent chooses.
-    native_options = (
-        {
-            "native_horizon": max(s.policy_horizon for s in profile.suites)
-            + profile.settling_steps
-            + 1
-        }
-        if backend_resource.type == "libero"
-        else {}
-    )
     if config.deployment is None:
         from alphaapollo.common.execution.workspace import ArtifactStore
 
@@ -352,33 +388,17 @@ def compose_robotics_evaluation_resources(
                 pi_runner_version=pi_runner_version,
             )
             owned.append(evaluation_method)
-            backend_builder = (
-                backends._libero_robot_backend
-                if backend_resource.type == "libero"
-                else backends._robocasa_robot_backend
+            backend_identity, backend_factory = _native_backend_binding(
+                config, backend_resource, artifact_store=store
             )
             return RobotEvaluationResources(
                 driver=evaluation_method,
                 method=method,
                 adapter_identity={"type": "none"},
                 deployment_identity={"type": "none"},
-                backend_identity={
-                    "type": backend_resource.type,
-                    "benchmark_revision": profile.benchmark_revision,
-                    "camera_height": profile.camera_height,
-                    "camera_width": profile.camera_width,
-                    "environment_version": backend_resource.options.get("environment_version"),
-                    "enable_depth": backend_resource.options.get("enable_depth", False),
-                    **native_options,
-                },
+                backend_identity=backend_identity,
                 checkpoint_identity_verified=False,
-                _backend_factory=lambda: backend_builder(
-                    config.environment.options["backend"],
-                    artifact_store=store,
-                    camera_height=profile.camera_height,
-                    camera_width=profile.camera_width,
-                    **native_options,
-                ),
+                _backend_factory=backend_factory,
                 _owned=owned,
             )
         except BaseException:
@@ -420,7 +440,6 @@ def compose_robotics_evaluation_resources(
         store = ArtifactStore(Path(str(config.environment.options["artifact_root"])))
         adapter = adapter_class(policy=policy, load_artifact=store.get)
         fatal_adapter = RunScopedVLAAdapter(adapter, close_policy=policy.close)
-        profile = config.evaluation_profile
         deployment_identity, verified = deployment_resources._resolved_openpi_identity(
             policy, deployment, managed
         )
@@ -429,39 +448,15 @@ def compose_robotics_evaluation_resources(
                 "formal robotics evaluation requires a content-verified OpenPI checkpoint; "
                 "the current handshake reports checkpoint_identity_verified=false"
             )
-        backend_identity = {
-            "type": backend_resource.type,
-            "benchmark_revision": profile.benchmark_revision,
-            "camera_height": profile.camera_height,
-            "camera_width": profile.camera_width,
-            "environment_version": backend_resource.options.get("environment_version"),
-            "enable_depth": backend_resource.options.get("enable_depth", False),
-            **native_options,
-        }
-        if backend_resource.type == "libero":
-            backend_factory = lambda: backends._libero_robot_backend(  # noqa: E731
-                config.environment.options["backend"],
-                artifact_store=store,
-                camera_height=profile.camera_height,
-                camera_width=profile.camera_width,
-                **native_options,
-            )
-        elif backend_resource.type == "robocasa":
+        backend_identity, backend_factory = _native_backend_binding(
+            config, backend_resource, artifact_store=store
+        )
+        if backend_resource.type == "robocasa":
             from alphaapollo.common.execution.robotics.backends.harness import REVISION
 
+            # Preserve the deployment path's additional adapter provenance.
             backend_identity.update(
                 adapter="harness", harness_revision=REVISION, diagnostic_only=True
-            )
-            backend_factory = lambda: backends._robocasa_robot_backend(  # noqa: E731
-                config.environment.options["backend"],
-                artifact_store=store,
-                camera_height=profile.camera_height,
-                camera_width=profile.camera_width,
-            )
-        else:
-            raise ConfigError(
-                "robotics evaluation composes LIBERO and RoboCasa backends only, "
-                f"got {backend_resource.type!r}"
             )
 
         evaluation_method, method = methods._build_evaluation_method(

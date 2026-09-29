@@ -86,6 +86,24 @@ class RobotBackend(Protocol):
     def steps_used(self) -> int: ...
 
 
+def implements_robot_backend(value: object) -> TypeGuard[RobotBackend]:
+    """Check backend structure without evaluating live-state properties."""
+
+    members = (
+        "reset",
+        "observe",
+        "execute",
+        "status",
+        "close",
+        "terminated",
+        "truncated",
+        "success",
+        "termination_reason",
+        "steps_used",
+    )
+    return all(getattr_static(value, name, _MISSING) is not _MISSING for name in members)
+
+
 @runtime_checkable
 class RobotGeometryBackend(Protocol):
     """Optional live-scene grounding in the backend's stored image frame.

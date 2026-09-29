@@ -1,9 +1,8 @@
 """Robosuite observation encoding and camera/depth helpers.
 
-Single consumer today (the RoboCasa backend); a second benchmark joins when
-its migration consumes this module instead of copying it. Scope is strictly
-robosuite image/depth/camera work -- JSON projection and clock helpers live
-with the benchmark that uses them.
+LIBERO and RoboCasa share RGB encoding and scalar depth access. Camera discovery
+and depth-map refresh stay benchmark-specific where their observation contracts
+differ; the generic robosuite helpers below serve RoboCasa.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ ImageEncoder = Callable[[Any], bytes]
 DepthConverter = Callable[[Any, Any], Any]
 
 
-def encode_png(image: Any) -> bytes:
+def encode_png(image: Any, *, source: str = "benchmark") -> bytes:
     """Encode an RGB observation without importing robotics extras at load."""
 
     try:
@@ -27,11 +26,11 @@ def encode_png(image: Any) -> bytes:
         import numpy as np
     except ImportError as exc:
         raise RuntimeError(
-            "benchmark image encoding requires the optional robotics dependencies"
+            f"{source} image encoding requires the optional robotics dependencies"
         ) from exc
     array = np.asarray(image)
     if array.ndim != 3 or array.shape[-1] != 3:
-        raise ValueError(f"benchmark RGB image must have HxWx3 shape, got {array.shape}")
+        raise ValueError(f"{source} RGB image must have HxWx3 shape, got {array.shape}")
     if array.dtype != np.uint8:
         array = array.astype(np.uint8)
     return iio.imwrite("<bytes>", array, extension=".png")
