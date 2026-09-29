@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -139,6 +140,7 @@ class CodexSession:
         self._closed = False
         self._thread_id: str | None = None
         self._system_prompt: str | None = None
+        self._usage_baseline: dict[str, Any] | None = None
 
     @property
     def supports_continuation(self) -> bool:
@@ -187,6 +189,7 @@ class CodexSession:
             raise ValueError("a continued Codex conversation cannot change its system prompt")
         outcome: ExternalRunOutcome | None = None
         retries = 0
+        retried_outcomes: list[ExternalRunOutcome] = []
         for attempt in range(self._eventless_error_retries + 1):
             resuming = self._thread_id is not None
             # Codex has no --system-prompt, so the role's system text is prepended
@@ -218,6 +221,8 @@ class CodexSession:
                 break
             if attempt < self._eventless_error_retries:
                 retries += 1
+                if self._continuation:
+                    retried_outcomes.append(outcome)
         assert outcome is not None
         if retries:
             outcome = ExternalRunOutcome(
@@ -230,7 +235,93 @@ class CodexSession:
                     "eventless_error_retries": retries,
                 },
             )
+        if self._continuation:
+            outcome = self._incremental_usage(outcome, retried_outcomes)
         return outcome
+
+    def _incremental_usage(
+        self, outcome: ExternalRunOutcome, retried_outcomes: Sequence[ExternalRunOutcome]
+    ) -> ExternalRunOutcome:
+        """Codex emits thread totals, including usage restored on resume."""
+
+        cumulative = dict(outcome.usage)
+        subsets = {
+            "cached_input_tokens": "input_tokens",
+            "cache_write_input_tokens": "input_tokens",
+            "reasoning_output_tokens": "output_tokens",
+        }
+        keys = {"input_tokens", "output_tokens"} | (
+            (cumulative.keys() | (self._usage_baseline or {}).keys()) & subsets.keys()
+        )
+        baseline = (
+            {key: 0 for key in keys} if self._usage_baseline is None else dict(self._usage_baseline)
+        )
+        usage: dict[str, Any] = {}
+        errors: dict[str, str] = {}
+        for key in sorted(keys):
+            current, previous = cumulative.get(key), baseline.get(key)
+            if not all(
+                isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                for value in (current, previous)
+            ):
+                usage[key] = None
+                errors[key] = "missing or invalid cumulative count or baseline"
+            elif current < previous:
+                usage[key] = None
+                errors[key] = "cumulative count decreased"
+            else:
+                usage[key] = current - previous
+        for subset, total in subsets.items():
+            if subset not in usage:
+                continue
+            if usage[subset] is None:
+                usage[total] = None
+            elif usage[total] is not None and usage[subset] > usage[total]:
+                usage[subset] = usage[total] = None
+                errors[subset] = f"increment exceeds {total}"
+        if retried_outcomes:
+            # A context-limit failure can reset Codex's thread counters. Do not
+            # subtract the old baseline after an unobserved or decreasing retry.
+            previous_usage = baseline
+            retry_errors = {}
+            for index, attempt in enumerate((*retried_outcomes, outcome)):
+                for key in ("input_tokens", "output_tokens"):
+                    current, previous = attempt.usage.get(key), previous_usage.get(key)
+                    if (
+                        not all(
+                            isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                            for value in (current, previous)
+                        )
+                        or current < previous
+                    ):
+                        retry_errors[f"attempt[{index}].{key}"] = (
+                            "retry cumulative count is unavailable or decreased"
+                        )
+                previous_usage = attempt.usage
+            if retry_errors:
+                usage = dict.fromkeys(keys)
+                errors.update(retry_errors)
+        # Even an incomplete snapshot becomes the next baseline: retaining an
+        # older total would silently charge an unobserved turn to a later one.
+        self._usage_baseline = cumulative
+        metadata = {
+            **outcome.provider_metadata,
+            "usage_semantics": "incremental",
+            "usage_cumulative": cumulative,
+            "usage_baseline": baseline,
+        }
+        if retried_outcomes:
+            metadata["usage_retry_attempts"] = [
+                {
+                    "usage": dict(attempt.usage),
+                    "termination_reason": attempt.termination_reason,
+                    "provider_metadata": dict(attempt.provider_metadata),
+                }
+                for attempt in retried_outcomes
+            ]
+        if errors:
+            metadata["usage_errors"] = errors
+        return replace(outcome, usage=usage, provider_metadata=metadata)
 
     def close(self) -> None:
         self._closed = True
