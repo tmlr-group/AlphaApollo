@@ -27,7 +27,7 @@ alphaapollo/workflows/
 │   ├── providers.py  # VLA construction; resolved perception options, construction, identity.
 │   ├── deployment.py # OpenPI declarations, identity, service startup and shutdown.
 │   ├── run.py        # Single-run planning adaptation, manifests, persistence, and reports.
-│   ├── workflow.py   # Shared WorkflowExecutor adapter within a borrowed Episode.
+│   ├── workflow.py   # Direct Workflow method, stage evidence, and shared WorkflowExecutor.
 │   └── ensemble.py   # Independent replicas, output selection, and aggregation.
 ├── data.py           # Public input loading, private-gold alignment, and durable projections.
 ├── records.py        # Record persistence, verified reads, and saved Robotics plans.
@@ -75,7 +75,9 @@ Ordinary Workflows create a task-owned RobotEnvironment through
 `_robotics/environment.py`. Evaluation composition acquires the policy and method
 through `_robotics/resources.py`, and delays Backend activation until the run is
 ready. The Controller owns the Episode borrowed by configured Workflow stages;
-stage changes do not reset or close that Episode or the shared policy. Both
+a direct Workflow method calls the shared executor, and its episode tool session
+lends stage environments. Stage changes do not reset or close that Episode or
+the shared policy. See [Workflow method ownership](../../docs/design/robotics-workflow-method.md). Both
 routes use the same Runtime, Verifier, tool-grant and shutdown implementations.
 Both routes bind ordinary tool handlers through Common's
 `build_robotics_tool_executors`. Ordinary Workflows acquire only providers needed

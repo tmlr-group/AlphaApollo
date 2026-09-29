@@ -785,10 +785,9 @@ def _build_robotics_workflow_method(
     """Compose configured roles around one shared, controller-owned episode."""
 
     from alphaapollo.reasoning.robotics.methods.agentic import (
-        AgenticEvaluationMethod,
-        WorkflowAgentEpisodeRunner,
+        WorkflowEpisodeSession,
     )
-    from alphaapollo.workflows._robotics.workflow import RoboticsWorkflowRuntime
+    from alphaapollo.workflows._robotics.workflow import RoboticsWorkflowMethod
 
     assert config.workflow is not None and config.driver is not None
     profile = config.evaluation_profile
@@ -798,11 +797,11 @@ def _build_robotics_workflow_method(
     perception_provider = spec.perception.build() if spec.perception is not None else None
     if perception_provider is not None:
         owned.append(perception_provider)
-    bridge = WorkflowAgentEpisodeRunner(
+    session = WorkflowEpisodeSession(
         adapter=adapter,
         load_artifact=load_artifact,
         # Stage prompts are authored only by Workflow roles. This root prompt
-        # is never sent to a model; the adapter invokes those roles instead.
+        # is retained only in the aggregate task/evidence projection.
         system_prompt="Robotics Workflow episode",
         prediction_horizon=profile.prediction_horizon,
         replan_steps=profile.replan_steps,
@@ -818,7 +817,7 @@ def _build_robotics_workflow_method(
             None if spec.perception is None else spec.perception.identity()
         ),
     )
-    specs = {spec.tool_id: spec for spec in bridge.tool_specs()}
+    specs = {spec.tool_id: spec for spec in session.tool_specs()}
     runtimes: dict[str, Any] = {}
     formats = verifier_resources._fake_verifier_formats(verifier_specs)
     runtime_identities: dict[str, Any] = {}
@@ -827,7 +826,7 @@ def _build_robotics_workflow_method(
         runtime, backend = runtime_resources._build_runtime(
             name,
             config.runtimes[name],
-            environment_factory=bridge.environment_factory,
+            environment_factory=session.environment_factory,
             verifier_formats=formats.get(name, {}),
             tools=tuple(specs[tool].to_openai_tool() for tool in selected),
             tool_ids=selected,
@@ -851,15 +850,15 @@ def _build_robotics_workflow_method(
             "max_turns": None if external else runtime_config.get("max_turns", 6),
         }
         if external:
-            session = runtime_config.get("session", {})
+            session_options = runtime_config.get("session", {})
             runtime_identities[name].update(
                 agent=runtime_config["agent"],
                 sampling_controlled_by="external_agent",
-                session_timeout_s=session.get("timeout_s", 600),
+                session_timeout_s=session_options.get("timeout_s", 600),
                 post_termination_grace_s=runtime_config.get("post_termination_grace_s", 30),
             )
-    graph_runtime = RoboticsWorkflowRuntime(
-        workflow, bridge, runtimes, branch_index=workflow_replica_index
+    workflow_method = RoboticsWorkflowMethod(
+        workflow, session, runtimes, branch_index=workflow_replica_index
     )
     verifiers: dict[str, object] = {}
     for name, verifier_spec in verifier_specs.items():
@@ -869,12 +868,11 @@ def _build_robotics_workflow_method(
                 verifier_spec, config=replace(verifier_spec.config, tools=effective_role.tools)
             )
         verifier, dependencies = verifier_resources._build_verifier(
-            config.verifiers[name], verifier_spec, graph_runtime.runtimes
+            config.verifiers[name], verifier_spec, workflow_method.runtimes
         )
         owned.extend((*dependencies, verifier))
         verifiers[name] = verifier
-    graph_runtime.bind_verifiers(verifiers)
-    bridge.bind_runtime(graph_runtime)
+    workflow_method.bind_verifiers(verifiers)
     method: dict[str, Any] = {
         "driver": "agent",
         "orchestration": "workflow",
@@ -898,7 +896,7 @@ def _build_robotics_workflow_method(
         method["memory"] = memory_identity
     if workflow_replica_index is not None:
         method["ensemble_replica_index"] = workflow_replica_index
-    return AgenticEvaluationMethod(bridge), method
+    return workflow_method, method
 
 
 def _robotics_workflow_digest(value: object) -> str:

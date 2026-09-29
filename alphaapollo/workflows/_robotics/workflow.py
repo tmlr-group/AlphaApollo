@@ -3,8 +3,8 @@
 
 """Run the shared Workflow graph inside one controller-owned robot episode.
 
-Stage runtimes borrow their Environment from the episode runner. This adapter
-owns only graph execution and the projection of its actual child trajectories;
+Stage runtimes borrow their Environment from an explicit episode tool session.
+This method directly invokes the shared executor and projects child trajectories;
 the evaluator still decides success, validity, persistence, and memory settlement.
 """
 
@@ -12,11 +12,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from alphaapollo.reasoning.robotics.controller import EpisodeResult
+from alphaapollo.reasoning.robotics.interaction import EpisodeInteraction
 from alphaapollo.reasoning.robotics.methods.agentic import (
     AgenticRunFailure,
-    WorkflowAgentEpisodeRunner,
+    AgenticRunOutcome,
+    WorkflowEpisodeSession,
 )
 from alphaapollo.reasoning.runtime import AgentResult, AgentRuntime, AgentTask, AgentTurn
 from alphaapollo.reasoning.runtime.evidence import agent_trajectory_record, json_value
@@ -25,6 +28,9 @@ from alphaapollo.reasoning.verification.base import _validate_result_batch
 from alphaapollo.workflows.data import _step_result_record, _workflow_output_record
 from alphaapollo.workflows.executor import WorkflowExecutor
 from alphaapollo.workflows.records import Workflow, WorkflowInput, WorkflowResult
+
+if TYPE_CHECKING:
+    from alphaapollo.reasoning.robotics.methods._agentic.workflow_session import WorkflowEpisode
 
 
 @dataclass
@@ -77,12 +83,12 @@ class _RecordedStageRuntime(AgentRuntime):
         name: str,
         runtime: AgentRuntime,
         invocations: list[_StageInvocation],
-        runner: WorkflowAgentEpisodeRunner,
+        session: WorkflowEpisodeSession,
     ) -> None:
         self._name = name
         self._runtime = runtime
         self._invocations = invocations
-        self._runner = runner
+        self._session = session
 
     def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
         if len(tasks) != 1:
@@ -106,7 +112,7 @@ class _RecordedStageRuntime(AgentRuntime):
             # Returned Runtime stops still belong to the controller: its
             # measured oracle/horizon outranks them. Identity violations and
             # raised failures remain fatal; a method budget grants no exemption.
-            if identity_error or (failed_return and not self._runner.controller_terminated()):
+            if identity_error or (failed_return and not self._session.controller_terminated()):
                 raise RuntimeError(
                     f"Workflow stage {tasks[0].task_id!r} failed: "
                     f"{identity_error or invocation.result.termination_reason}"
@@ -127,13 +133,18 @@ class _RecordedStageRuntime(AgentRuntime):
         return [invocation.result]
 
 
-class RoboticsWorkflowRuntime(AgentRuntime):
-    """Present one configured graph through the existing episode runner seam."""
+class RoboticsWorkflowMethod:
+    """Execute a graph directly against one controller-owned episode.
+
+    Stage runtimes receive the session environment factory during composition.
+    The aggregate AgentResult is evidence for persistence and memory, never an
+    extra Runtime invocation or an authority on simulator success.
+    """
 
     def __init__(
         self,
         workflow: Workflow,
-        runner: WorkflowAgentEpisodeRunner,
+        session: WorkflowEpisodeSession,
         runtimes: Mapping[str, AgentRuntime],
         *,
         branch_index: int | None = None,
@@ -142,11 +153,11 @@ class RoboticsWorkflowRuntime(AgentRuntime):
             raise ValueError("Robotics Workflow branches cannot share one mutable episode")
         self._workflow = workflow
         self._branch_index = branch_index
-        self._runner = runner
+        self._session = session
         self._invocations: list[_StageInvocation] = []
         self._verifier_invocations: list[_VerifierInvocation] = []
         self.runtimes = {
-            name: _RecordedStageRuntime(name, runtime, self._invocations, runner)
+            name: _RecordedStageRuntime(name, runtime, self._invocations, session)
             for name, runtime in runtimes.items()
         }
         self._verifiers: Mapping[str, Verifier] | None = None
@@ -159,12 +170,32 @@ class RoboticsWorkflowRuntime(AgentRuntime):
             for name, verifier in verifiers.items()
         }
 
-    def run_batch(self, tasks: Sequence[AgentTask]) -> list[AgentResult]:
-        if len(tasks) != 1:
-            raise ValueError("a Robotics Workflow requires exactly one episode")
+    def run_episode(self, interaction: EpisodeInteraction) -> AgenticRunOutcome:
+        if not isinstance(interaction, EpisodeInteraction):
+            raise TypeError("interaction must be an EpisodeInteraction")
+        interaction.raise_if_fatal()
+        try:
+            with self._session.episode(interaction) as episode:
+                result = self._run_workflow(episode.task, episode)
+                outcome = episode.complete(result)
+                interaction.raise_if_fatal()
+                return outcome
+        except Exception as exc:
+            interaction.latch_fatal(exc)
+            raise
+
+    def settle_episode_memory(self, *, episode_id: str, accepted: bool) -> None:
+        self._session.settle_episode_memory(episode_id=episode_id, accepted=accepted)
+
+    def settle_episode_result(self, *, result: EpisodeResult, accepted: bool) -> None:
+        self._session.settle_episode_result(result=result, accepted=accepted)
+
+    def close(self) -> None:
+        """Run resources own runtimes/services; the episode scope owns its tools."""
+
+    def _run_workflow(self, task: AgentTask, episode: WorkflowEpisode) -> AgentResult:
         if self._verifiers is None:
             raise RuntimeError("Workflow verifiers have not been bound")
-        task = tasks[0]
         self._invocations.clear()
         self._verifier_invocations.clear()
         # Only explicit public attribution enters Workflow templates. The reset
@@ -185,18 +216,18 @@ class RoboticsWorkflowRuntime(AgentRuntime):
                 self._workflow,
                 self.runtimes,
                 self._verifiers,
-                stop_condition=self._runner.episode_done,
+                stop_condition=episode.episode_done,
                 branch_index=self._branch_index,
             )
             result = executor.run(workflow_input)
-            aggregate = self._aggregate(task, result)
-            if result.status != "completed" and not self._runner.episode_done():
+            aggregate = self._aggregate(task, result, episode=episode)
+            if result.status != "completed" and not episode.episode_done():
                 raise RuntimeError("Robotics Workflow ended without its output or an episode stop")
-            return [aggregate]
+            return aggregate
         except AgenticRunFailure:
             raise
         except Exception as exc:
-            aggregate = self._aggregate(task, result, failed=True)
+            aggregate = self._aggregate(task, result, episode=episode, failed=True)
             raise AgenticRunFailure(
                 f"Robotics Workflow failed: {type(exc).__name__}: {exc}",
                 evidence={
@@ -206,7 +237,12 @@ class RoboticsWorkflowRuntime(AgentRuntime):
             ) from exc
 
     def _aggregate(
-        self, task: AgentTask, result: WorkflowResult | None, *, failed: bool = False
+        self,
+        task: AgentTask,
+        result: WorkflowResult | None,
+        *,
+        episode: WorkflowEpisode,
+        failed: bool = False,
     ) -> AgentResult:
         turns: list[AgentTurn] = []
         stages: list[dict[str, Any]] = []
@@ -267,7 +303,7 @@ class RoboticsWorkflowRuntime(AgentRuntime):
             reason = last_reason
         if failed:
             reason = "workflow_error"
-        elif reason == "completed" and self._runner.remaining_environment_turns() == 0:
+        elif reason == "completed" and episode.remaining_environment_turns() == 0:
             reason = "max_turns"
         return AgentResult(
             task_id=task.task_id,
@@ -281,7 +317,7 @@ class RoboticsWorkflowRuntime(AgentRuntime):
                     "name": self._workflow.name,
                     "status": "failed" if failed else result.status if result else "incomplete",
                     "selected_step_id": None if result is None else result.selected_step_id,
-                    "episode_stopped": self._runner.episode_done() if not failed else False,
+                    "episode_stopped": episode.episode_done() if not failed else False,
                     "stages": stages,
                     "output": (
                         None

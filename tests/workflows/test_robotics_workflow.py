@@ -17,6 +17,8 @@ import alphaapollo.workflows._robotics.methods as robot_methods
 from alphaapollo.common.execution.robotics import RobotObservation, RobotTransition
 from alphaapollo.common.generation import ToolCall
 from alphaapollo.reasoning.robotics import EpisodeOutcome, EpisodeValidity, run_robot_episode
+from alphaapollo.reasoning.robotics.controller import InteractiveRoboticsEvaluationMethod
+from alphaapollo.reasoning.runtime import AgentRuntime
 from alphaapollo.reasoning.runtime.evidence import json_value
 from alphaapollo.workflows import resources as resources_module
 from alphaapollo.workflows.config import parse_run_config
@@ -126,6 +128,11 @@ def test_configured_workflow_preserves_episode_and_passes_stage_output(
     method, identity, backend, requests, owned = _compose(
         tmp_path, monkeypatch, finish_content=finish_content
     )
+    # The configured graph reaches the Controller as a method. AgentRuntime is
+    # reserved for the actual stages and agent-backed verifiers.
+    assert isinstance(method, InteractiveRoboticsEvaluationMethod)
+    assert not isinstance(method, AgentRuntime)
+    assert not hasattr(method, "run_batch")
     try:
         result = _run(method, backend)
     finally:

@@ -113,7 +113,7 @@ def test_bound_capabilities_match_model_schema_requests_and_identity(
         physical.append(backend)
         try:
             with resources.compose_robotics_evaluation_resources(config) as owned:
-                outcome = owned.evaluation_method._runner(interaction)
+                outcome = owned.evaluation_method.run_episode(interaction)
                 assert outcome.usage["agent_turns"] == 2
                 identity = owned.method["perception"]
                 assert identity["identity_verified"] is False

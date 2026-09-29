@@ -52,7 +52,7 @@ def test_workflow_stores_one_controller_outcome_only_after_persistence(
     method, identity, backend, _, owned = _compose_memory(
         tmp_path, monkeypatch, adapter=adapter, **options
     )
-    memory = method._runner._memory
+    memory = method._session._memory
     persisted = tmp_path / "persisted-episode.txt"
     spec = _spec(prediction_horizon=10, replan_steps=5, policy_horizon=10)
     staged = []
@@ -104,7 +104,7 @@ def test_workflow_stores_one_controller_outcome_only_after_persistence(
 @pytest.mark.parametrize("failure", ["persistence", "fatal"])
 def test_workflow_drops_staged_memory_when_persistence_or_run_fails(tmp_path, monkeypatch, failure):
     method, _, backend, _, owned = _compose_memory(tmp_path, monkeypatch)
-    memory = method._runner._memory
+    memory = method._session._memory
     persisted = False
 
     def persist(*_args):

@@ -24,11 +24,10 @@ from alphaapollo.common.generation import GenerationResponse, ToolCall
 from alphaapollo.common.generation.vla.adapters.libero_openpi import LIBERO_OPENPI_ACTION_LAYOUT
 from alphaapollo.reasoning.robotics import EpisodeSpec, EpisodeValidity, run_robot_episode
 from alphaapollo.reasoning.robotics.methods.agentic import (
-    AgenticEvaluationMethod,
-    WorkflowAgentEpisodeRunner,
+    WorkflowEpisodeSession,
 )
 from alphaapollo.reasoning.runtime import AlphaApolloAgentRuntime
-from alphaapollo.workflows._robotics.workflow import RoboticsWorkflowRuntime
+from alphaapollo.workflows._robotics.workflow import RoboticsWorkflowMethod
 from alphaapollo.workflows.config import parse_workflow_config
 from alphaapollo.workflows.records import Workflow
 
@@ -167,7 +166,7 @@ def test_real_libero_stages_share_state_budget_and_cleanup(
     backend = _ObservedLiberoBackend(artifact_store=store, camera_height=64, camera_width=64)
     policy = _ScriptedPolicy(backend)
     generation = _ScriptedGeneration()
-    runner = WorkflowAgentEpisodeRunner(
+    session = WorkflowEpisodeSession(
         adapter=policy,
         load_artifact=store.get,
         system_prompt="Run the configured simulator smoke Workflow.",
@@ -208,13 +207,12 @@ def test_real_libero_stages_share_state_budget_and_cleanup(
     native = AlphaApolloAgentRuntime(
         generation,
         model="scripted-smoke-fixture",
-        environment_factory=runner.environment_factory,
+        environment_factory=session.environment_factory,
         max_turns=4,
-        tools=tuple(spec.to_openai_tool() for spec in runner.tool_specs()),
+        tools=tuple(spec.to_openai_tool() for spec in session.tool_specs()),
     )
-    runtime = RoboticsWorkflowRuntime(workflow, runner, {"native": native})
-    runtime.bind_verifiers({})
-    runner.bind_runtime(runtime)
+    method = RoboticsWorkflowMethod(workflow, session, {"native": native})
+    method.bind_verifiers({})
     closed_environments = []
     close_environment = RobotEnvironment.close
 
@@ -224,9 +222,7 @@ def test_real_libero_stages_share_state_budget_and_cleanup(
 
     monkeypatch.setattr(RobotEnvironment, "close", record_close)
     try:
-        result = run_robot_episode(
-            _episode_spec(policy_horizon), AgenticEvaluationMethod(runner), backend
-        )
+        result = run_robot_episode(_episode_spec(policy_horizon), method, backend)
     finally:
         backend.close()
 

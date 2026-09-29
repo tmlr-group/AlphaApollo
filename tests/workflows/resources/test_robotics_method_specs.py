@@ -84,19 +84,23 @@ def test_composed_limits_and_method_identity_remain_compatible(
     monkeypatch.setattr(mcp, "StreamableHTTPMCPClient", _Client)
     with compose_robotics_evaluation_resources(parse_run_config(raw)) as resources:
         method = resources.method
-        runner = resources.evaluation_method._runner
-        assert runner._max_vla_actions == method["max_vla_actions"] == (17 if override else 25)
-        assert runner._tool_timeout_s == method["tool_timeout_s"] == (7 if override else None)
+        session = (
+            resources.evaluation_method._session
+            if workflow
+            else resources.evaluation_method._runner
+        )
+        assert session._max_vla_actions == method["max_vla_actions"] == (17 if override else 25)
+        assert session._tool_timeout_s == method["tool_timeout_s"] == (7 if override else None)
         expected_turns = 12 if workflow else (9 if override else 6)
-        assert runner._runtime_max_turns == method["max_turns"] == expected_turns
-        action_spec = next(spec for spec in runner.tool_specs() if spec.tool_id == "vla_act")
+        assert session._runtime_max_turns == method["max_turns"] == expected_turns
+        action_spec = next(spec for spec in session.tool_specs() if spec.tool_id == "vla_act")
         assert (
             action_spec.parameters["properties"]["max_actions"]["maximum"]
             == (method["max_vla_actions"])
         )
         assert ("perception" in method) == (perception is not None)
         if perception == "mcp":
-            client = runner._perception_provider.client
+            client = session._perception_provider.client
             assert client.default_timeout_s == 30.0
             assert method["perception"]["config"]["timeout_s"] is None
         digest = hashlib.sha256(

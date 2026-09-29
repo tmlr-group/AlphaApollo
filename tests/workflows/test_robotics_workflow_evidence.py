@@ -11,7 +11,7 @@ from alphaapollo.reasoning.robotics import AgenticRunFailure
 from alphaapollo.reasoning.runtime import AgentTask
 from alphaapollo.reasoning.runtime.evidence import json_value
 from alphaapollo.reasoning.verification import AgentVerifier, AgentVerifierConfig
-from alphaapollo.workflows._robotics.workflow import RoboticsWorkflowRuntime
+from alphaapollo.workflows._robotics.workflow import RoboticsWorkflowMethod
 from alphaapollo.workflows.config import parse_workflow_config
 from alphaapollo.workflows.records import Workflow
 from tests.workflows.core.test_executor import FakeRuntime, FakeVerifier
@@ -63,9 +63,7 @@ def _graph(*, fail_at: str | None = None):
         return "actual candidate"
 
     runtime = FakeRuntime(answer)
-    graph = RoboticsWorkflowRuntime(
-        workflow, _LiveEpisode(), {"runtime": runtime, "judge": runtime}
-    )
+    graph = RoboticsWorkflowMethod(workflow, _LiveEpisode(), {"runtime": runtime, "judge": runtime})
 
     class CustomVerifier(FakeVerifier):
         def verify_batch(self, requests):
@@ -93,8 +91,14 @@ def _graph(*, fail_at: str | None = None):
     return graph
 
 
+def _run(graph, task):
+    # This fixture exercises graph evidence only. Resource-composed controller
+    # tests cover run_episode, the session scope, and memory settlement.
+    return graph._run_workflow(task, graph._session)
+
+
 def test_custom_and_agent_verifier_outputs_are_preserved_without_duplicate_trajectories() -> None:
-    result = _graph().run(AgentTask(task_id="episode", system="episode", prompt="robot task"))
+    result = _run(_graph(), AgentTask(task_id="episode", system="episode", prompt="robot task"))
     workflow = json_value(result.metadata["workflow"])
 
     assert workflow["status"] == "completed"
@@ -122,8 +126,9 @@ def test_custom_and_agent_verifier_outputs_are_preserved_without_duplicate_traje
 @pytest.mark.parametrize("fail_at", ["final", "review", "check"])
 def test_verifier_evidence_survives_later_runtime_or_verifier_failure(fail_at: str) -> None:
     with pytest.raises(AgenticRunFailure) as caught:
-        _graph(fail_at=fail_at).run(
-            AgentTask(task_id="episode", system="episode", prompt="robot task")
+        _run(
+            _graph(fail_at=fail_at),
+            AgentTask(task_id="episode", system="episode", prompt="robot task"),
         )
 
     workflow = caught.value.evidence["workflow"]
@@ -149,8 +154,8 @@ def test_verifier_evidence_survives_later_runtime_or_verifier_failure(fail_at: s
 
 def test_verifier_evidence_does_not_leak_between_episodes() -> None:
     graph = _graph()
-    graph.run(AgentTask(task_id="first", system="episode", prompt="first task"))
-    result = graph.run(AgentTask(task_id="second", system="episode", prompt="second task"))
+    _run(graph, AgentTask(task_id="first", system="episode", prompt="first task"))
+    result = _run(graph, AgentTask(task_id="second", system="episode", prompt="second task"))
     verifications = result.metadata["workflow"]["verifications"]
 
     assert len(verifications) == 2
