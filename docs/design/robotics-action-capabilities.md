@@ -111,3 +111,87 @@ The existing execution journal stores `capability_check` occurrences with
 Accounting validates their ancestry and treats a completed pre-handler refusal
 as zero handler entries, rather than an uninstrumented dispatch. Old third-party
 backends without the optional interface retain their existing evaluation path.
+
+## Ordinary Workflow MCP policy binding
+
+`execution.mode: workflow` with `environment.type: robotics` retains the
+per-task Environment contract and may call an operator-owned MCP policy service.
+It does not produce the controller-owned evaluation evidence or promise that
+multiple stages share one physical Episode. Use `robotics_evaluation` for those
+requirements (see the [path audit](robotics-path-audit.md)).
+
+When an ordinary Workflow grants `vla_act` against built-in LIBERO,
+its MCP binding must declare `environment.options.providers.vla.options.action_layout`.
+Missing or malformed declarations fail composition before a backend or transport
+is acquired. The declaration is parsed into the canonical `RobotActionLayout`;
+unknown keys and inconsistent component widths are rejected. Native semantics
+are available only after reset, so the existing shared matcher compares the
+layout against the live controller before entering the VLA handler. A mismatch
+makes no policy inference call and executes no policy action.
+
+For a service that actually emits the LIBERO OpenPI 7-D convention, the VLA
+provider portion of the Environment options is:
+
+```yaml
+providers:
+  vla:
+    type: mcp
+    options:
+      endpoint: http://127.0.0.1:8000/mcp
+      provider: operator-owned-libero-policy
+      action_layout:
+        layout_id: openpi_libero_osc_7d.v1
+        action_kind: continuous
+        controller_type: osc_pose
+        control_mode: delta_achieved_goal
+        robot_ids: [primary]
+        end_effector_ids: [primary]
+        components:
+          - name: position
+            width: 3
+            representation: delta_xyz
+            unit: normalized_command
+            frame: world
+            value_range: [-1, 1]
+          - name: rotation
+            width: 3
+            representation: axis_angle_delta
+            unit: normalized_command
+            frame: world
+            value_range: [-1, 1]
+          - name: gripper
+            width: 1
+            representation: binary_close_positive
+            unit: normalized_command
+            frame: gripper
+            value_range: [-1, 1]
+```
+
+This is an operator declaration about the selected service, not service identity
+verification. Confirm its emitted action convention before copying the example;
+neither the provider name nor a seven-value vector proves those semantics.
+There is no automatic LIBERO default and no adaptation of mismatched vectors.
+Current RoboCasa task streams require `robotics_evaluation`; adding a layout
+does not make their retired ordinary Workflow path executable.
+The optional `dimensions` field, when supplied, must equal the component sum.
+Python callers can supply a `RobotActionLayout` directly to `MCPVLAProvider`.
+The declaration remains optional for callers on the existing unchecked fake or
+third-party backend path; this change does not claim those backends publish
+native capability evidence. An unused configured MCP provider needs no layout,
+but a malformed explicitly configured layout is always rejected.
+
+Regression coverage lives in `tests/workflows/test_robotics_mcp_actions.py`:
+ordinary `compose_resources` and its owned Environment accept matching semantics,
+reject a different frame even with the same width, and close their resources.
+For native LIBERO plus a real loopback MCP transport, run in the installed
+Robotics environment with its renderer and assets configured:
+
+```bash
+ALPHAAPOLLO_RUN_LIBERO_MCP_SMOKE=1 python -m pytest -q -s \
+  tests/workflows/test_robotics_mcp_actions.py -k real_libero
+```
+
+That opt-in test uses scripted policy actions, not a real model. It checks one
+simulator action and one service call for a compatible binding, and zero of each
+for an incompatible binding. It is execution/cleanup evidence, not a task-success
+or model-quality measurement.

@@ -1,0 +1,79 @@
+# Robotics path decisions for PR #583
+
+Scope: main `a3be42c14780a252b15e3eb492ad4f03c52eab6c` compared with PR head
+`405b5c00d68e3041bc9eb74be5d4218d03e4778d`, plus the review fixes described below.
+This audit records consumers and migration boundaries before the subsequent
+Workflow ownership refactor. It does not authorize changing ordinary Math
+Workflows, public result schemas, or the single shared Episode contract.
+
+## The two retained execution contracts
+
+| Path | Current consumer and behavior | Decision |
+| --- | --- | --- |
+| Ordinary Workflow with `environment.type: robotics` | `workflows.resources.compose_resources` binds its task-owned Environment factory to native/external runtimes. `_robotics/environment.py` acquires only providers granted by that task; supports operator-owned MCP policy/perception services, direct semantic tools without a VLA deployment, and the generic remote backend. | Retain as the generic task-owned Environment integration. It does not require an evaluation profile or the OpenPI deployment protocol, and is not an evaluator implementation. The native/external runtime consumers and ordinary resource-composition regressions remain active. |
+| `execution.mode: robotics_evaluation` | `workflows.main` dispatches to `workflows.robotics`; `_robotics/resources.py` assembles `RoboticsEvaluator`, controller, and Direct/Agentic/Workflow methods. Current runnable LIBERO/RoboCasa configurations use this path. | Retain as the canonical scored robotics run. Controller owns reset/settling, authority, action budgets, evidence, and stage-shared Episode lifetime. |
+
+The first path cannot stand in for the second: creating an Environment for each
+Agent task does not establish a shared physical Episode across stages. Conversely,
+requiring evaluation composition for all Environment users would remove the
+operator-owned generic MCP/remote integration or require a new adapter for it.
+The old ordinary-demo files are no longer present; tests alone are not evidence
+of deployed external users. The retention decision is based on these distinct
+current production entry-point contracts, not a claim about unknown users.
+The [MCP binding recipe](robotics-action-capabilities.md#ordinary-workflow-mcp-policy-binding)
+and composition tests cover the retained ordinary path. Future consolidation must
+explicitly migrate these capabilities before retiring its composition entry.
+
+## Main implementation inventory
+
+The rows cover the main-side robotics packages, workflow binding, data producers,
+and example entry points. Retained library primitives each have a named current
+consumer rather than a second evaluator merely kept for compatibility.
+
+| Main surface | Current consumer / replacement | Decision and migration |
+| --- | --- | --- |
+| `common/environment/robotics/{environment,projection}.py` | Ordinary task factory; controller-owned Agentic/Workflow stage Environment; observation/tool feedback and finalization. | Retain the common Environment and projection contract. Evaluation stages borrow an existing Episode; ordinary tasks own their Episode. |
+| `common/execution/robotics/{protocol,schemas,geometry}.py` | All backends, `BackendRobotEpisode`, controller/interaction, semantic tools and observation projection. Geometry is consumed by live LIBERO and RoboCasa grounding. | Retain canonical records/protocols and geometry, shared by both execution paths. |
+| `backends/fake.py` | Offline config composition and deterministic controller, tool, cleanup and failure-path regressions. | Retain a deliberately constructed backend; do not report its results as native validation. |
+| `backends/libero.py` | Ordinary `_libero_robot_backend` and evaluation backend factories; current LIBERO/LIBERO-Pro run presets. | Retain one backend, including native reset identity, live controller facts, and recorded action evidence. |
+| `backends/remote.py` | `_remote_robot_backend` ordinary Environment composition constructs `RemoteBackend` with `HttpRobotRpcTransport`. | Retain generic RPC/backend boundary; it is not replaced by the harness-specific session protocol. Generic remote backends do not yet publish the optional native capability contract. |
+| `backends/recording.py` | LIBERO and RoboCasa backends create `EpisodeRecorder`; inspection and video workflows consume its files. | Retain per-native-step recording. Agent transcripts cannot reconstruct all steps inside one tool call. |
+| Ordinary Workflow `backend.type: robocasa` constructor branch | No executable current task: the backend requires `protocol: openpi`, while ordinary Environment rejects that task stream because its instruction is only known after reset. These guards are already present on the audited head. | Retire this unreachable branch in a separately approved cleanup; this patch records the decision without changing accepted configuration syntax. Current users must select `robotics_evaluation` and regenerate old fixed-scene data. Evaluation retains the shared RoboCasa backend. |
+| Old monolithic `backends/robocasa.py` | Replaced by `backends/robocasa/`, which implements the pinned harness task-stream protocol and keeps `RoboCasaBackend` as the canonical public name. | Old implementation already removed. Reprepare fixed-scene data for the harness and use `robotics_evaluation`; old fixed-scene rows and ordinary OpenPI task-stream execution are explicitly rejected. See [harness migration](../environments/robotics-harness.md). |
+| `common/execution/tools/robotics/{vla,perception,inspection,primitives}.py` and exports | Common `build_robotics_tool_executors` serves ordinary Environment and Agentic evaluation tools; VLA, perception, geometry and direct primitives have active grants/config consumers. | Retain tool semantics under one builder. Do not replace world-frame primitives with a same-width but differently framed action layout. |
+| `common/execution/tools/robotics/mcp.py` | Ordinary VLA and perception factories; evaluation perception binding. | Retain provider adapters and owned transport. MCP VLA now accepts explicit validated action semantics. Built-in backend compositions with a VLA grant require them; live matching remains before the handler. |
+| `_shared.py` private `proprio_view` / `proprio_value` | No callers remain. Tools consume `PublicRobotProprioception` from the canonical observation projection. | Removed in these review fixes; no public package export or stored schema changes. |
+| Main robotics blocks in `workflows/resources.py` | Now owned by `_robotics/{backends,providers,environment}.py`; public resources API delegates to them. | Retain one ordinary resource implementation, not an old parallel block. Evaluation reuses backend/provider/tool owners where the contracts match. |
+| `workflows/memory/robotics.py` | The memory adapter registry selects `RoboticsMemoryAdapter`; evaluation adds episode handoff/persistence through `workflows/memory/episode.py`. | Retain memory preparation/projection. These are different evidence entry points, not competing robot controllers. |
+| `data_preprocess/robotics/{prepare_libero,prepare_liberopro}.py` | Prepared-data commands, evaluation input loaders, examples, and provenance checks. | Retain producer APIs; LIBERO checkout/provenance/row internals now share `_prepare_libero`. |
+| `prepare_robocasa.py`, snapshot generator, old full-scene snapshot | Current preparation emits official task-stream metadata; pinned target snapshot scopes the supported task set. | Retain current producers. Old fixed-scene snapshot is already removed; regenerate rather than reuse its rows. |
+| `examples/robotics/run_libero_demo.py`, `configs/{libero_demo,robocasa_demo}.yaml`, demo input pairs | `run_libero.py`, `run_libero.sh`, `configs/runs/*`, and prepared datasets. | Already removed; migrate to evaluation presets and prepared data. No fallback launches the retired demos. |
+| `services/{vla_server,pi05_vla_server,serve_local,stop_local}` | Packaged OpenPI service and managed/external deployment; SAM3 has a separate perception service. | Already removed. Use the supported OpenPI WebSocket deployment, not an emulation of the old VLA MCP launcher. Retained generic MCP VLA is for separately supplied services. |
+| `services/{sam3_server,sam3_hf_server}.py` | `sam3_hf_server.py` delegates to the packaged SAM3 service; `sam3_server.py` is a documented transport-only fixture with no detections. Evaluation/ordinary perception consumers remain. | Retain distinct launch modes; perception is not replaced by the VLA deployment. |
+| `demo/adapters/vla_view.py` and bundled VLA cases | Demo content/visualization consumers. | Retain presentation artifacts; they do not execute a second robotics pipeline. |
+
+## Adjacent unfinished work
+
+`reasoning/robotics/chain_metrics.py` was added by this PR, not inherited from
+main. Only its own unit test imports it; no current CALVIN backend, evaluator or
+report produces/consumes `ChainOutcome`. It should be removed in the next cleanup
+patch unless integrated with an actual CALVIN execution/reporting consumer.
+This review-fix patch leaves that scoring deletion for the agreed cleanup phase.
+CALVIN data preparation is separate: its CLI produces provenance-bearing data
+and must not be described as working CALVIN evaluation.
+
+The proposed removal of the whole-graph `AgentRuntime` wrapper remains a later
+focused refactor. Preserve phase evidence, budget distinctions, early success,
+failure latches, thread-affine cleanup, and memory finalization when moving it.
+Do not combine that change with broad result-schema or non-robotics API changes.
+
+## Regression baseline
+
+`tests/workflows/test_robotics_mcp_actions.py` tests the public ordinary resource
+composition, missing/malformed declarations before acquisition, compatible VLA
+calls, same-width semantic mismatches before prediction, and resource closure.
+An explicitly enabled native LIBERO/local MCP smoke covers the same positive and
+negative path with scripted policy actions. Native Workflow/controller baselines
+remain in `test_robotics_workflow_libero.py` and the Workflow, controller, tools,
+and Agentic tests. Run summaries must distinguish executed checks, optional skips,
+constructed fixtures, real transport/simulator, and real model inference.

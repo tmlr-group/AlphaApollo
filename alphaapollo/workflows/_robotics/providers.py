@@ -24,6 +24,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from alphaapollo.common.execution.robotics import RobotActionComponent, RobotActionLayout
 from alphaapollo.common.execution.tools.robotics.perception import PerceptionCapabilities
 from alphaapollo.workflows.config import (
     ConfigError,
@@ -310,7 +311,7 @@ def _validate_robotics_provider(
         return
     if resource.type != "mcp":
         raise ConfigError(f"{where}.type must be 'fake' or 'mcp', got {resource.type!r}")
-    allowed = {"endpoint", "provider", "model", "tool_name", "timeout_s"}
+    allowed = {"endpoint", "provider", "model", "tool_name", "timeout_s", "action_layout"}
     required = {"endpoint", "provider"}
     if require_model:
         required.add("model")
@@ -320,6 +321,7 @@ def _validate_robotics_provider(
         required=required,
         where=f"{where}.options",
     )
+    _vla_action_layout(options, where=f"{where}.options.action_layout")
     for name in ("endpoint", "provider"):
         _non_empty_string(
             options[name],
@@ -342,21 +344,80 @@ def _validate_robotics_provider(
         raise ConfigError(f"{where}.options.timeout_s must be finite and positive")
 
 
+def _vla_action_layout(
+    options: Mapping[str, Any],
+    *,
+    where: str = "environment.options.providers.vla.options.action_layout",
+) -> RobotActionLayout | None:
+    """Parse an explicit service binding; never infer semantics from vector width."""
+
+    if "action_layout" not in options:
+        return None
+    fields = {
+        "layout_id",
+        "action_kind",
+        "controller_type",
+        "control_mode",
+        "components",
+        "robot_ids",
+        "end_effector_ids",
+    }
+    declared = _closed_options(
+        options["action_layout"], allowed=fields | {"dimensions"}, required=fields, where=where
+    )
+    raw_components = declared["components"]
+    if isinstance(raw_components, (str, bytes)) or not isinstance(raw_components, Sequence):
+        raise ConfigError(f"{where}.components must be a sequence")
+    components = []
+    for index, raw in enumerate(raw_components):
+        component_where = f"{where}.components[{index}]"
+        component_fields = {"name", "width", "representation", "unit", "frame"}
+        component = _closed_options(
+            raw,
+            allowed=component_fields | {"value_range"},
+            required=component_fields,
+            where=component_where,
+        )
+        value_range = component.get("value_range")
+        if value_range is not None:
+            if isinstance(value_range, (str, bytes)) or not isinstance(value_range, Sequence):
+                raise ConfigError(f"{component_where}.value_range must be a two-value sequence")
+            component = {**component, "value_range": tuple(value_range)}
+        try:
+            components.append(RobotActionComponent(**component))
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"{component_where}: {exc}") from exc
+    try:
+        layout = RobotActionLayout(
+            **{key: declared[key] for key in fields - {"components"}},
+            components=components,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{where}: {exc}") from exc
+    if "dimensions" in declared and (
+        type(declared["dimensions"]) is not int or declared["dimensions"] != layout.dimensions
+    ):
+        raise ConfigError(f"{where}.dimensions must equal the sum of component widths")
+    return layout
+
+
 def _mcp_vla_provider(value: object) -> object:
     from alphaapollo.common.execution.tools.robotics.mcp import (
         MCPVLAProvider,
         StreamableHTTPMCPClient,
     )
 
+    _validate_robotics_provider(value, kind="vla")
     resource = _nested_resource(value, where="environment.options.providers.vla")
     if resource.type != "mcp":
         raise ConfigError("environment.options.providers.vla.type must be 'mcp'")
     options = _closed_options(
         resource.options,
-        allowed={"endpoint", "provider", "model", "tool_name", "timeout_s"},
+        allowed={"endpoint", "provider", "model", "tool_name", "timeout_s", "action_layout"},
         required={"endpoint", "provider"},
         where="environment.options.providers.vla.options",
     )
+    action_layout = _vla_action_layout(options)
     timeout = options.get("timeout_s")
     if timeout is None:
         timeout = 30.0
@@ -367,6 +428,7 @@ def _mcp_vla_provider(value: object) -> object:
             provider=options["provider"],
             model=options.get("model"),
             tool_name=options.get("tool_name", "vla_act"),
+            action_layout=action_layout,
         )
     except BaseException:
         client.close()

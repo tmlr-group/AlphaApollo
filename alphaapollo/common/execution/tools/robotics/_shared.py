@@ -21,7 +21,6 @@ from alphaapollo.common.artifacts.schemas import require_json_value
 from alphaapollo.common.execution.robotics import (
     PublicRobotObservation,
     PublicRobotProprioception,
-    RobotObservation,
 )
 from alphaapollo.common.execution.tools.base import ToolRequest, ToolResponse
 
@@ -37,8 +36,6 @@ __all__ = [
     "object_schema",
     "public_observation_payload",
     "public_proprioception_payload",
-    "proprio_value",
-    "proprio_view",
     "runtime_failure",
     "thaw_json",
 ]
@@ -196,35 +193,3 @@ def thaw_json(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [thaw_json(item) for item in value]
     return value
-
-
-def proprio_view(observation: RobotObservation) -> dict[str, Any]:
-    """Return the proprioceptive mapping from a nested or flat observation state.
-
-    Backends either nest robot state under ``state.proprio`` or publish it
-    flat; every consumer (inspection and primitives alike) must resolve both
-    shapes the same way, or one tool reports a backend the other rejects.
-    """
-
-    state = observation.state
-    if isinstance(state, Mapping):
-        proprio = state.get("proprio")
-        if isinstance(proprio, Mapping):
-            return dict(proprio)
-        return {
-            str(key): value
-            for key, value in state.items()
-            if any(marker in str(key) for marker in ("eef", "gripper", "joint", "base"))
-        }
-    return {}
-
-
-def proprio_value(proprio: Mapping[str, Any], key: str) -> Any:
-    """Look up one proprioception field, tolerating an unprefixed key name."""
-
-    if key in proprio:
-        return proprio[key]
-    prefix = "robot0_"
-    if key.startswith(prefix):
-        return proprio.get(key[len(prefix) :])
-    return None

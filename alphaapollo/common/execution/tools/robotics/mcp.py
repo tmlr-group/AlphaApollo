@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Protocol, runtime_checkable
 
-from alphaapollo.common.execution.robotics import RobotAction
+from alphaapollo.common.execution.robotics import RobotAction, RobotActionLayout
 from alphaapollo.common.execution.robotics.evidence import (
     actions_from_occurrence,
     occurrence,
@@ -413,8 +413,12 @@ class MCPVLAProvider(VLAProvider):
     provider: str
     model: str | None = None
     tool_name: str = "vla_act"
+    # An operator binding declaration, not a claim verified by the remote service.
+    action_layout: RobotActionLayout | None = None
 
     def __post_init__(self) -> None:
+        if self.action_layout is not None and not isinstance(self.action_layout, RobotActionLayout):
+            raise TypeError("action_layout must be RobotActionLayout or None")
         if not isinstance(self.client, MCPToolClient):
             raise TypeError("client must implement MCPToolClient")
         for name, value in (("provider", self.provider), ("tool_name", self.tool_name)):

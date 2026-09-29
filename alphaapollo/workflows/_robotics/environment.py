@@ -115,6 +115,17 @@ def _robotics_provider_names(
     for kind in needed:
         if kind not in configured:
             raise ConfigError(f"{where} requires environment.options.providers.{kind}")
+    if "vla" in needed:
+        backend = _nested_resource(options["backend"], where="environment.options.backend")
+        vla = _nested_resource(configured["vla"], where="environment.options.providers.vla")
+        if backend.type in {"libero", "robocasa"} and vla.type == "mcp":
+            # Native facts are available only after reset. The provider's
+            # declaration is available now, before any simulator/transport opens.
+            if robot_providers._vla_action_layout(vla.options) is None:
+                raise ConfigError(
+                    f"{where} requires environment.options.providers.vla.options.action_layout "
+                    f"for the {backend.type} backend; declare the MCP service's action semantics"
+                )
     return tuple(needed)
 
 
