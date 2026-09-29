@@ -30,10 +30,11 @@ Design rules:
 
 from __future__ import annotations
 
-from verl.trainer.main_ppo import TaskRunner, create_rl_dataset, create_rl_sampler
+from verl.trainer.main_ppo_v0 import BaseTaskRunner
+from verl.trainer.ppo.utils import create_rl_dataset, create_rl_sampler
 
 
-class AlphaApolloTaskRunner(TaskRunner):
+class AlphaApolloTaskRunner(BaseTaskRunner):
     def run(self, config):
         from omegaconf import OmegaConf
         from verl.utils import hf_processor, hf_tokenizer
