@@ -82,6 +82,14 @@ not a mathematically invalid answer. For Math tools delivered through MCP, a
 failed result also carries deterministic `guidance` describing the valid usage
 or dependency correction; successful results never carry this field.
 
+Workflow evidence interprets this envelope only for Runtime-owned tool transitions
+or external calls in the known `alphaapollo.` / `mcp__alphaapollo__` namespace.
+Native and third-party output stays opaque content: application JSON keys such
+as `tool_id`, `ok`, or `error` do not override the provider's execution status.
+Unqualified names alone (including Pi `bash`) do not establish provenance;
+Runtime-owned Pi calls retain their canonical transition, while direct native
+calls use the normalized provider status and preserve the original content.
+
 ## Registration and routing
 
 `ToolCatalog` remains the generic schema authority. The Math catalog aggregates

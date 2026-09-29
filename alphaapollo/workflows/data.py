@@ -1242,26 +1242,35 @@ def _external_tool_event_payloads(
                 raise TrajectoryEvidenceError(
                     f"external tool result {call.id!r} content must be a string"
                 )
-            try:
-                decoded = json.loads(content)
-            except json.JSONDecodeError:
+            # Only the known AlphaApollo MCP namespace establishes this protocol.
+            # Native/third-party JSON is application data, including unqualified
+            # names that might also exist in our catalog (for example Pi bash).
+            if not call.name.startswith(("alphaapollo.", "mcp__alphaapollo__")):
                 response = {"content": content}
             else:
-                response = decoded if isinstance(decoded, dict) else {"content": decoded}
-            response_tool_id = response.get("tool_id") if response is not None else None
-            if isinstance(response_tool_id, str) and _external_tool_id(response_tool_id) != tool_id:
-                raise TrajectoryEvidenceError(
-                    f"external tool result {call.id!r} names {response_tool_id!r}, "
-                    f"expected {tool_id!r}"
-                )
-            if response is not None and response.get("ok") is False:
-                failed = True
-            error = response.get("error") if response is not None else None
-            if isinstance(error, Mapping):
-                stage = error.get("stage")
-                code = error.get("code")
-                attempted_value = error.get("attempted")
-                attempted = attempted_value if isinstance(attempted_value, bool) else None
+                try:
+                    decoded = json.loads(content)
+                except json.JSONDecodeError:
+                    response = {"content": content}
+                else:
+                    response = decoded if isinstance(decoded, dict) else {"content": decoded}
+                response_tool_id = response.get("tool_id") if response is not None else None
+                if (
+                    isinstance(response_tool_id, str)
+                    and _external_tool_id(response_tool_id) != tool_id
+                ):
+                    raise TrajectoryEvidenceError(
+                        f"external tool result {call.id!r} names {response_tool_id!r}, "
+                        f"expected {tool_id!r}"
+                    )
+                if response is not None and response.get("ok") is False:
+                    failed = True
+                error = response.get("error") if response is not None else None
+                if isinstance(error, Mapping):
+                    stage = error.get("stage")
+                    code = error.get("code")
+                    attempted_value = error.get("attempted")
+                    attempted = attempted_value if isinstance(attempted_value, bool) else None
 
         payload: dict[str, Any] = {
             "role": role,
